@@ -249,13 +249,15 @@ pub struct PanelLauncherDesc {
     pub order: i32,
     /// Singleton tab is already open: omitted from `"New tab"` launcher cards, kept in `+` menu.
     pub opened: bool,
+    /// `+` runs this entry directly instead of opening its menu; the first in `order` wins.
+    pub primary: bool,
     /// A published command whose chord the entry shows when `shortcut` has none (a plugin's).
     pub command: Option<&'static str>,
 }
 
 impl PanelLauncherDesc {
     pub fn new(id: &'static str, title: impl Into<String>, icon: impl Into<IconSource>, order: i32) -> Self {
-        Self { id, title: title.into(), description: None, icon: icon.into(), shortcut: &[], order, opened: false, command: None }
+        Self { id, title: title.into(), description: None, icon: icon.into(), shortcut: &[], order, opened: false, primary: false, command: None }
     }
 
     pub fn description(mut self, description: Option<String>) -> Self {
@@ -275,6 +277,11 @@ impl PanelLauncherDesc {
 
     pub fn opened(mut self, opened: bool) -> Self {
         self.opened = opened;
+        self
+    }
+
+    pub fn primary(mut self, primary: bool) -> Self {
+        self.primary = primary;
         self
     }
 

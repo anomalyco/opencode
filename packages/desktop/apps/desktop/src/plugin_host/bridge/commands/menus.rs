@@ -88,6 +88,7 @@ pub fn panel_menu_items(app: &App, i: usize, session: &str) -> Vec<crate::panels
                 .description(detail)
                 .command(s.keybind.as_deref().map(intern))
                 .opened(opened)
+                .primary(s.primary == Some(true))
         })
         .collect()
 }

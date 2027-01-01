@@ -523,6 +523,9 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         }
         tx.instant();
         host.wake_panel_launchers();
+        if crate::menus::run_primary_launcher(host, pane, tx) {
+            return true;
+        }
         if resolve_side_region(host).is_none_or(|reg| crate::menus::add_menu_entries(&reg).is_empty()) {
             return false;
         }
