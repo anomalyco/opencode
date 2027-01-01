@@ -10,6 +10,12 @@ const SERVICE: &str = r#"
 import { appendFile, rename, writeFile } from "node:fs/promises"
 const [registration, log] = process.argv.slice(2)
 const urls = (process.env.FAKE_URLS ?? "").split(",").filter(Boolean)
+const handoff = {
+  directory: registration + ".daemon",
+  instanceID: "instance-1",
+  ticket: "ticket-1",
+  expiresAt: Date.now() + 30_000,
+}
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -18,6 +24,7 @@ const server = Bun.serve({
     await appendFile(log, `${process.pid} ${request.method} ${path}\n`)
     if (path === "/api/info")
       return Response.json({ version: "fake", pid: process.pid, urls: [...urls, server.url.origin], paths: { tmp: "/tmp" } })
+    if (path === "/api/experimental/persistent-pty/handoff") return Response.json({ handoff })
     if (path === "/api/experimental/persistent-pty/shutdown") return new Response(null, { status: 204 })
     if (path === "/api/pair") return Response.json({ code: "CODE7", expires_in: 300 })
     if (path === "/api/config") return Response.json([])
@@ -28,6 +35,9 @@ process.on("SIGTERM", async () => {
   await appendFile(log, `${process.pid} SIGTERM\n`)
   process.exit(0)
 })
+await appendFile(log + ".handoff", `${process.pid}\t${process.env.OPENCODE_PTY_HANDOFF ?? "unset"}\n`)
+const delay = Number(process.env.OPENCODE_TEST_REGISTER_DELAY_MS ?? "0")
+if (delay > 0) await Bun.sleep(delay)
 await writeFile(registration + ".tmp", JSON.stringify({ id: crypto.randomUUID(), version: "fake", url: server.url.origin, pid: process.pid, password: "private" }))
 await rename(registration + ".tmp", registration)
 "#;
@@ -55,7 +65,7 @@ impl Sandbox {
             r#"#!/bin/sh
 echo "$*" >> '{log}'
 case "$*" in
-  "serve --service") exec bun '{service}' '{registration}' '{log}' ;;
+  "serve --service") exec bun '{service}' "${{OPENCODE_TEST_REGISTRATION:-{registration}}}" '{log}' ;;
   "service set remote true")
     mkdir -p '{data}/opentunnel/default'
     printf '{{"hostname":"t1.tunnel.test","id":"t","certificateExpiry":"2099-01-01T00:00:00.000Z"}}' > '{data}/opentunnel/default/tunnel.json'
@@ -110,8 +120,23 @@ esac
     }
 
     fn registration(&self) -> Option<serde_json::Value> {
-        let text = std::fs::read_to_string(self.path("state/opencode/service-local.json")).ok()?;
+        self.registration_at("state/opencode/service-local.json")
+    }
+
+    fn registration_at(&self, relative: &str) -> Option<serde_json::Value> {
+        let text = std::fs::read_to_string(self.path(relative)).ok()?;
         serde_json::from_str(&text).ok()
+    }
+
+    // The OPENCODE_PTY_HANDOFF the service with this pid received when it started, or "unset".
+    fn handoff_env(&self, pid: u64) -> String {
+        let prefix = format!("{pid}\t");
+        std::fs::read_to_string(self.path("log.handoff"))
+            .unwrap_or_default()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .unwrap_or_else(|| panic!("no handoff environment recorded for pid {pid}"))
+            .to_owned()
     }
 
     fn config(&self) -> serde_json::Value {
@@ -171,6 +196,24 @@ esac
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
+        // `/proc` does not exist on macOS, so also stop any process still recorded in a sandbox registration file.
+        for entry in std::fs::read_dir(self.path("state/opencode")).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !name.starts_with("service") || !name.ends_with(".json") {
+                continue;
+            }
+            let pid = std::fs::read_to_string(entry.path())
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .and_then(|value| value["pid"].as_i64())
+                .and_then(|pid| i32::try_from(pid).ok())
+                .filter(|&pid| pid > 0)
+                .and_then(rustix::process::Pid::from_raw);
+            if let Some(pid) = pid {
+                let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
+            }
+        }
         let needle = self.root.path().as_os_str().as_encoded_bytes().to_vec();
         for entry in std::fs::read_dir("/proc").into_iter().flatten().flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|pid| pid.parse::<i32>().ok()) else { continue };
@@ -207,13 +250,15 @@ fn start_status_stop_and_restart() {
     assert_eq!(sandbox.log().matches("serve --service").count(), 1);
     assert_eq!(text(&sandbox.run(&["service", "status"], &[]).stdout), text(&start.stdout));
 
-    // Restart: SIGTERM, then a new service. No explicit terminal shutdown: the daemon stops with its owner.
+    // Restart: publish persistent terminals, SIGTERM the old service, then start a new one with the handoff.
     let restart = sandbox.run(&["service", "restart"], &[]);
     assert!(restart.status.success(), "{}", text(&restart.stderr));
     let second = sandbox.registration().unwrap();
     assert_ne!(pid(&second), pid(&first));
     assert_eq!(text(&restart.stdout), format!("{}\n", second["url"].as_str().unwrap()));
-    assert_eq!(sandbox.requests(pid(&first)), ["SIGTERM"]);
+    assert_eq!(sandbox.requests(pid(&first)), ["POST /api/experimental/persistent-pty/handoff", "SIGTERM"]);
+    let handoff: serde_json::Value = serde_json::from_str(&sandbox.handoff_env(pid(&second))).unwrap();
+    assert_eq!(handoff["ticket"], "ticket-1");
 
     let stop = sandbox.run(&["service", "stop"], &[]);
     assert!(stop.status.success(), "{}", text(&stop.stderr));
@@ -221,6 +266,106 @@ fn start_status_stop_and_restart() {
     assert!(sandbox.registration().is_none());
     assert_eq!(sandbox.requests(pid(&second)), ["SIGTERM"]);
     assert_eq!(text(&sandbox.run(&["service", "status"], &[]).stdout), "stopped\n");
+}
+
+#[test]
+fn restart_hands_a_ticket_to_a_replacement_in_another_channel() {
+    let Some(sandbox) = Sandbox::new() else { return };
+    let other = "state/opencode/service-oc-y.json";
+    let registration = sandbox.path(other);
+    let env = [("OPENCODE_TEST_REGISTRATION", registration.to_str().unwrap())];
+    let start = sandbox.run(&["service", "start"], &env);
+    assert!(start.status.success(), "{}", text(&start.stderr));
+    let first = sandbox.registration_at(other).unwrap();
+    assert!(sandbox.registration().is_none());
+
+    let restart = sandbox.run(&["service", "restart"], &env);
+    assert!(restart.status.success(), "{}", text(&restart.stderr));
+    let second = sandbox.registration_at(other).unwrap();
+    assert_ne!(pid(&second), pid(&first));
+    assert_eq!(text(&restart.stdout), format!("{}\n", second["url"].as_str().unwrap()));
+    assert!(sandbox.registration().is_none());
+    assert_eq!(sandbox.requests(pid(&first)), ["POST /api/experimental/persistent-pty/handoff", "SIGTERM"]);
+    let handoff: serde_json::Value = serde_json::from_str(&sandbox.handoff_env(pid(&second))).unwrap();
+    assert_eq!(handoff["ticket"], "ticket-1");
+    assert_eq!(handoff["instanceID"], "instance-1");
+    assert!(!sandbox.path("state/opencode/service-oc-y.json.pty-handoff").exists());
+
+    let stop = sandbox.run(&["service", "stop"], &env);
+    assert!(stop.status.success(), "{}", text(&stop.stderr));
+    assert!(sandbox.registration_at(other).is_none());
+}
+
+#[test]
+fn restart_waits_for_its_replacement_when_another_channel_is_running() {
+    let Some(sandbox) = Sandbox::new() else { return };
+    let start = sandbox.run(&["service", "start"], &[]);
+    assert!(start.status.success(), "{}", text(&start.stderr));
+    let first = sandbox.registration().unwrap();
+
+    // Start an unrelated second channel directly so discovery does not reuse channel `local`.
+    let other = "state/opencode/service-oc-b.json";
+    let mut other_child = Command::new("bun")
+        .arg(sandbox.path("service.ts"))
+        .arg(sandbox.path(other))
+        .arg(sandbox.path("log"))
+        .spawn()
+        .unwrap();
+    // Reap the direct child as soon as it exits so `service stop` does not see a zombie via `kill(pid, 0)`.
+    let other_reaper = std::thread::spawn(move || other_child.wait());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let second_channel = loop {
+        if let Some(info) = sandbox.registration_at(other) {
+            break info;
+        }
+        assert!(std::time::Instant::now() < deadline, "second channel did not register");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+
+    // Delay the replacement's registration past several poll intervals so `started_elsewhere` sees `oc-b` first.
+    let restart = sandbox.run(&["service", "restart"], &[("OPENCODE_TEST_REGISTER_DELAY_MS", "200")]);
+    assert!(restart.status.success(), "{}", text(&restart.stderr));
+    let replacement = sandbox.registration().unwrap();
+    assert_ne!(pid(&replacement), pid(&first));
+    assert_ne!(pid(&replacement), pid(&second_channel));
+    assert_ne!(replacement["url"], second_channel["url"]);
+    assert_eq!(text(&restart.stdout), format!("{}\n", replacement["url"].as_str().unwrap()));
+    assert_eq!(sandbox.requests(pid(&first)), ["POST /api/experimental/persistent-pty/handoff", "SIGTERM"]);
+    assert!(sandbox.requests(pid(&second_channel)).is_empty());
+    assert_eq!(sandbox.registration_at(other).as_ref(), Some(&second_channel));
+    let handoff: serde_json::Value = serde_json::from_str(&sandbox.handoff_env(pid(&replacement))).unwrap();
+    assert_eq!(handoff["ticket"], "ticket-1");
+    assert_eq!(handoff["directory"], format!("{}.daemon", sandbox.path("state/opencode/service-local.json").display()));
+    assert!(!sandbox.path("state/opencode/service-local.json.pty-handoff").exists());
+
+    let stop_local = sandbox.run(&["service", "stop"], &[]);
+    assert!(stop_local.status.success(), "{}", text(&stop_local.stderr));
+    let stop_other = sandbox.run(&["service", "stop"], &[("OPENCODE_CHANNEL", "oc-b")]);
+    assert!(stop_other.status.success(), "{}", text(&stop_other.stderr));
+    let _ = other_reaper.join();
+    assert!(sandbox.registration().is_none());
+    assert!(sandbox.registration_at(other).is_none());
+}
+
+#[test]
+fn restart_no_handoff_drops_persistent_terminals() {
+    let Some(sandbox) = Sandbox::new() else { return };
+    let start = sandbox.run(&["service", "start"], &[]);
+    assert!(start.status.success(), "{}", text(&start.stderr));
+    let first = sandbox.registration().unwrap();
+
+    let restart = sandbox.run(&["service", "restart", "--no-handoff"], &[]);
+    assert!(restart.status.success(), "{}", text(&restart.stderr));
+    let second = sandbox.registration().unwrap();
+    assert_ne!(pid(&second), pid(&first));
+    assert_eq!(text(&restart.stdout), format!("{}\n", second["url"].as_str().unwrap()));
+    assert_eq!(sandbox.requests(pid(&first)), ["SIGTERM"]);
+    assert_eq!(sandbox.handoff_env(pid(&second)), "unset");
+    assert!(!sandbox.path("state/opencode/service-local.json.pty-handoff").exists());
+
+    let stop = sandbox.run(&["service", "stop"], &[]);
+    assert!(stop.status.success(), "{}", text(&stop.stderr));
+    assert!(sandbox.registration().is_none());
 }
 
 #[test]

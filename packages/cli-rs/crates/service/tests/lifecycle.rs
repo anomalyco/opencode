@@ -79,6 +79,7 @@ impl Fixture {
             command,
             env: Vec::new(),
             version: None,
+            ignore: Vec::new(),
             timing: fast(),
         }
     }

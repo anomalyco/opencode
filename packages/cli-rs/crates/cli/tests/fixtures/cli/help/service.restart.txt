@@ -4,6 +4,9 @@
 [1mUSAGE[0m
   [36mopencode service restart [flags][0m
 
+[1mFLAGS[0m
+  [32m--handoff[0m    Preserve persistent terminals across the restart (disable with --no-handoff)
+
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information
   [32m--version[0m, [32m-v[0m                                                       Show version information

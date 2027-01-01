@@ -11,6 +11,7 @@ use opencode_local::paths::Paths;
 
 use crate::connect::{self, Connection, Env, Source};
 use crate::discover;
+use crate::stop;
 
 /// An API client for `connection`. For a managed service it follows the service when it restarts;
 /// otherwise it is `connection.endpoint.client(transport)`.
@@ -93,7 +94,7 @@ impl Transport for Follow {
                 let route = self.route.read().expect("route lock");
                 (route.file.clone(), route.generation)
             };
-            let found = connect::restart(self.inner.clone(), &self.paths, &self.env, &file)
+            let found = connect::restart(self.inner.clone(), &self.paths, &self.env, &file, stop::Pty::Handoff)
                 .await
                 .map_err(|error| error.to_string())?;
             self.apply(found, generation, "service.restart")
