@@ -179,6 +179,25 @@ export function args(file: string, command: string) {
   return ["-c", command]
 }
 
+const WINDOWS_PATHEXT = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
+
+/**
+ * Restores the variables Windows needs to resolve bare command names when the server was started without them.
+ * PowerShell turns a missing PATHEXT into `.CPL`, so that value counts as missing.
+ */
+export function windowsEnv(env: Readonly<Record<string, string | undefined>>) {
+  const find = (name: string) => Object.keys(env).find((key) => key.toUpperCase() === name)
+  const result = { ...env }
+  const pathext = find("PATHEXT")
+  if (!pathext || !env[pathext] || env[pathext]?.toUpperCase() === ".CPL") result[pathext ?? "PATHEXT"] = WINDOWS_PATHEXT
+  const comspec = find("COMSPEC")
+  if (!comspec || !env[comspec]) {
+    const root = find("SYSTEMROOT")
+    result[comspec ?? "COMSPEC"] = path.win32.join((root && env[root]) || "C:\\Windows", "System32", "cmd.exe")
+  }
+  return result
+}
+
 export function environment(bin?: string, filter?: { compatible?: boolean }) {
   return select(process.env.SHELL, undefined, filter, bin)
 }
