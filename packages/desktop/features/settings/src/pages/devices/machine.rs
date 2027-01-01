@@ -60,6 +60,8 @@ pub enum PairPhase {
     PairCode(Box<PairCodeData>),
     Paired {
         device_name: Option<String>,
+        cli_connect: Option<String>,
+        copied: bool,
     },
     Ended {
         reason: String,
@@ -307,8 +309,14 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     }
                 }
                 PairPollOutcome::Paired { device_name } => {
+                    let cli_connect = match &state.pair {
+                        PairPhase::PairCode(data) if data.tab == PairTab::Cli => {
+                            Some(super::dialog::cli_connect_command(&data.urls))
+                        }
+                        _ => None,
+                    };
                     effects.push(Effect::CancelPoll);
-                    state.pair = PairPhase::Paired { device_name };
+                    state.pair = PairPhase::Paired { device_name, cli_connect, copied: false };
                     let seq = state.bump();
                     state.latest_load_seq = seq;
                     effects.push(Effect::FetchDevices { server, seq });
@@ -331,10 +339,18 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
         }
         Event::CopyPairField { field, text } => {
-            if let PairPhase::PairCode(data) = &mut state.pair {
-                effects.push(Effect::CopyText(text));
-                data.copied = Some(field);
-                state.touch();
+            match &mut state.pair {
+                PairPhase::PairCode(data) => {
+                    effects.push(Effect::CopyText(text));
+                    data.copied = Some(field);
+                    state.touch();
+                }
+                PairPhase::Paired { copied, .. } => {
+                    effects.push(Effect::CopyText(text));
+                    *copied = true;
+                    state.touch();
+                }
+                _ => {}
             }
         }
         Event::CancelPair { server } => {
