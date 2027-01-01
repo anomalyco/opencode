@@ -137,16 +137,17 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
         .map(PathBuf::from)
         .or_else(tsc_on_path)
         .unwrap_or_else(|| PathBuf::from("tsc"));
-    let result =
-        std::process::Command::new(&tsc).current_dir(root).arg("-p").arg(&config).output().map_err(|error| {
-            if error.kind() == ErrorKind::NotFound {
-                return error::Error::msg(format!(
-                    "could not run `{}`: install TypeScript (`tsc`) on PATH or set OPENCODE_TSC",
-                    tsc.display()
-                ));
-            }
-            error::Error::msg(format!("failed to run `{}`: {error}", tsc.display()))
-        })?;
+    let mut command = std::process::Command::new(&tsc);
+    opencode_util::strip_otel_env(&mut command);
+    let result = command.current_dir(root).arg("-p").arg(&config).output().map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            return error::Error::msg(format!(
+                "could not run `{}`: install TypeScript (`tsc`) on PATH or set OPENCODE_TSC",
+                tsc.display()
+            ));
+        }
+        error::Error::msg(format!("failed to run `{}`: {error}", tsc.display()))
+    })?;
     if !result.status.success() {
         let out = rewrite_tsc_paths(&String::from_utf8_lossy(&result.stdout), root, &temp_root);
         let err = rewrite_tsc_paths(&String::from_utf8_lossy(&result.stderr), root, &temp_root);

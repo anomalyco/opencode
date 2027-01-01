@@ -180,6 +180,8 @@ the terminal, runs the program, waits, and sets the terminal up again.
 
 - It runs in `cwd`; else in the TUI's working directory when that exists here (a remote server's may not); else in
   the TUI's own directory.
+- It inherits the TUI's environment with `OTEL_*` variables stripped (ASCII case-insensitive), so collector
+  credentials and telemetry config do not leak. `Foreground` has no `env` field.
 - The reply is `{ "code": <exit code or null> }`, plus `"signal"` on Unix, or the error when it did not start.
 - One program has the terminal at a time, shared with `$EDITOR`. A request while one waits or runs is refused, and so
   is one in a headless TUI or from a plugin disabled before the program started.

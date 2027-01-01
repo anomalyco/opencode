@@ -71,7 +71,9 @@ fn list(context: &Context, args: &SessionListArgs) -> error::Result<()> {
 fn page(output: &str) -> error::Result<()> {
     let system_root = std::env::var("SYSTEMROOT").or_else(|_| std::env::var("windir")).ok();
     let (program, args) = pager(std::env::consts::OS, system_root.as_deref());
-    let Ok(mut pager) = Command::new(program).args(args).stdin(Stdio::piped()).spawn() else {
+    let mut command = Command::new(program);
+    opencode_util::strip_otel_env(&mut command);
+    let Ok(mut pager) = command.args(args).stdin(Stdio::piped()).spawn() else {
         return print(output);
     };
     // Quitting `less` before it read everything closes the pipe; that is not an error.
