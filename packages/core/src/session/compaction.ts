@@ -330,12 +330,13 @@ export const layer = Layer.effect(
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
-      const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+      // The kept tail replays in the session model's context, so size it with the session model's scale.
+      const swapped = held ? yield* usePrecomputed(trigger, held, budget, native) : undefined
       const compaction = swapped
         ? Effect.succeed(swapped)
         : native
           ? compactNatively(selected, budget, settings.keep)
-          : summarize(selected, budget, settings.keep)
+          : summarize(selected, budget, settings.keep, Token.scale(context.model))
       return yield* compaction.pipe(
         Effect.matchEffect({
           // A window replays only on the model it is stamped with. One a hook supplied for a summary was not written by
@@ -412,10 +413,16 @@ export const layer = Layer.effect(
 
       const model = yield* selectModel(context, settings.buffer, false)
       const usage: SessionUsage.Recorded[] = []
-      const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
-        messages: context.messages.slice(0, anchorIndex),
-        usage: (recorded) => usage.push(recorded),
-      }).pipe(
+      const fiber = yield* summarize(
+        { reason: "auto", context: model.context },
+        model.cap,
+        settings.keep,
+        Token.scale(context.model),
+        {
+          messages: context.messages.slice(0, anchorIndex),
+          usage: (recorded) => usage.push(recorded),
+        },
+      ).pipe(
         Effect.tapCause((cause) =>
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
@@ -522,12 +529,13 @@ export const layer = Layer.effect(
       trigger: Trigger,
       budget: number,
       keep: number,
+      tailScale: number,
       background?: Background,
     ): Effect.fn.Return<Result, Failure> {
       const context = trigger.context
       const scale = Token.scale(context.model)
       const messages = background?.messages ?? context.messages
-      const split = splitConversation(messages, keep, scale)
+      const split = splitConversation(messages, keep, tailScale)
       if (split === undefined) return yield* Effect.fail(NOTHING_TO_COMPACT)
       // A background summary covers all of its messages; what follows them is kept when it is swapped in.
       const keepID = background ? undefined : split.keepID
