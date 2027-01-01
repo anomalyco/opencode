@@ -585,7 +585,7 @@ test "defaults, retry delay, content-encoding, media type, URL sanitization, and
     assert def.idle_timeout == .Some(std.time.millis(900_000))
     assert def.total_timeout is .None
     assert def.error_body_timeout is .None
-    assert GZIP_SSE_WIRE_SLACK == 67_108_864u64
+    assert GZIP_WIRE_SLACK == 67_108_864u64
     assert truncate_display_chars("abc", 2u64) == "ab…"
     assert truncate_display_chars("héllo", 2u64) == "hé…"
     assert truncate_display_chars("hé", 2u64) == "hé"
@@ -606,7 +606,7 @@ test "defaults, retry delay, content-encoding, media type, URL sanitization, and
     assert retry_delay_ms(AdapterConfig { base_delay: std.time.millis(0) }, 0u64, .None) == 0u64
 
     assert gzip_sse_wire_cap(std.u64.MAX) == std.u64.MAX
-    assert gzip_sse_wire_cap(256u64) == 256u64 * 2u64 + GZIP_SSE_WIRE_SLACK
+    assert gzip_sse_wire_cap(256u64) == 256u64 * 2u64 + GZIP_WIRE_SLACK
     assert remaining_ms_ceil(100u64, 100u64) == 0u64
     assert remaining_ms_ceil(100u64, 200u64) == 0u64
     assert remaining_ms_ceil(101u64, 100u64) == 1u64

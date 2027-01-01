@@ -268,25 +268,25 @@ test "media part helpers, defaults, cache classification, and ProviderConfig.bui
     assert g_post.url == g_cfg.endpoint_url(req.model)
     assert aist_header_val(g_post.headers, "x-goog-api-key") == .Some("gk-test")
     assert g_post.timeout_ms == 900_000
-    assert g_post.body == encode_request(req, g_cfg)
+    assert g_post.body == try_encode_request(req, g_cfg)?
 
     let a_cfg = provider_anthropic("ak-test")
     let a_post: HttpPost = ProviderConfig.build_post(a_cfg, req)?
     assert a_post.url == a_cfg.endpoint_url(req.model)
     assert aist_header_val(a_post.headers, "x-api-key") == .Some("ak-test")
     assert aist_header_val(a_post.headers, "Authorization").is_none()
-    assert a_post.body == encode_request(req, a_cfg)
+    assert a_post.body == try_encode_request(req, a_cfg)?
 
     let c_cfg = provider_opencode("ok-test")
     let c_post: HttpPost = c_cfg.build_post(req)?
     assert c_post.url == c_cfg.endpoint_url(req.model)
     assert aist_header_val(c_post.headers, "Authorization") == .Some("Bearer ok-test")
-    assert c_post.body == encode_request(req, c_cfg)
+    assert c_post.body == try_encode_request(req, c_cfg)?
 
     let r_cfg = provider_openai_responses("rk-test")
     let r_post: HttpPost = r_cfg.build_post(req)?
     assert r_post.url == r_cfg.endpoint_url(req.model)
-    assert r_post.body == encode_request(req, r_cfg)
+    assert r_post.body == try_encode_request(req, r_cfg)?
 }
 
 priv struct AistErrPair {

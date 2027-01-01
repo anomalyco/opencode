@@ -183,7 +183,7 @@ pub struct Request {
     pub metadata_user_id: str = "",
     pub reasoning: Option<RequestReasoning> = .None,
     /// Portable reasoning effort (e.g. `"none"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`),
-    /// lowered in `encode_request` via `lower_reasoning` when `reasoning` is `.None`.
+    /// lowered in `try_encode_request` via `lower_reasoning` when `reasoning` is `.None`.
     pub reasoning_effort: str = "",
     /// Optional model reasoning capabilities passed to `lower_reasoning` when `reasoning_effort` is set.
     pub reasoning_capabilities: Option<ReasoningCapabilities> = .None,

@@ -116,7 +116,7 @@ priv fn aih_parse_imf_fixdate_ms(s: str, lo: u64, hi: u64, now_ms: u64) -> Optio
     if s.byte(lo + 22u64) != ':' { return .None }
     let .Some(second) = aih_parse_fixed_digits(s, lo + 23u64, 2u64) else { return .None }
     if !std.text.matches_at(s, lo + 25u64, " GMT") { return .None }
-    if month < 1u64 || month > 12u64 || day < 1u64 || day > 31u64 { return .None }
+    if day < 1u64 || day > 31u64 { return .None }
     if hour > 23u64 || minute > 59u64 || second > 59u64 { return .None }
     let date: std.time.Date = try {
         std.time.date(year.to_i32(), std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))?
@@ -142,10 +142,6 @@ pub fn parse_retry_after_ms_at(header_val: str, now_ms: u64) -> Option<u64> {
     aih_parse_imf_fixdate_ms(header_val, lo, hi, now_ms)
 }
 
-/// Convenience wrapper over `parse_retry_after_ms_at` with `now_ms = 0` (HTTP-dates disabled).
-pub fn parse_retry_after_ms(header_val: str) -> Option<u64> {
-    parse_retry_after_ms_at(header_val, 0u64)
-}
 
 /// Resolves a retry delay in milliseconds from response headers (ASCII case-insensitive),
 /// preferring the first valid `retry-after-ms` (integer or fractional, rounded up), then
@@ -164,10 +160,6 @@ pub fn parse_retry_after_headers_at(headers: Vec<Header>, now_ms: u64) -> Option
     fallback
 }
 
-/// Convenience wrapper over `parse_retry_after_headers_at` with `now_ms = 0`.
-pub fn parse_retry_after_headers(headers: Vec<Header>) -> Option<u64> {
-    parse_retry_after_headers_at(headers, 0u64)
-}
 
 /// Parses the first `x-should-retry` response header (strict `"true"` / `"false"`, matching
 /// upstream `retryHint` in `packages/ai/src/schema/errors.ts`).
@@ -250,17 +242,11 @@ pub fn classify_http_response_at(
     ais_classify_error(eff_status, codes, msg, trimmed, retry_after_ms, should_retry_hdr)
 }
 
-/// Convenience wrapper over `classify_http_response_at` with `now_ms = 0`.
-pub fn classify_http_response(protocol: Protocol, status: u16, headers: Vec<Header>, body: str) -> Error {
-    classify_http_response_at(protocol, status, headers, body, 0u64)
-}
-
-/// Protocol-aware 3-argument wrapper around `classify_http_response` with no response headers.
+/// Protocol-aware 3-argument wrapper around `classify_http_response_at` with no response headers.
 /// Named `classify_http_error_for` (matching `provider_opencode_for`) to avoid colliding with
 /// the locked 4-argument `classify_http_error` in `src/error_classify.blood`.
 pub fn classify_http_error_for(protocol: Protocol, status: u16, body: str) -> Error {
-    let no_headers: Vec<Header> = []
-    classify_http_response(protocol, status, no_headers, body)
+    classify_http_response_at(protocol, status, [], body, 0u64)
 }
 
 /// Classifies a blank or `[DONE]` named SSE `event: error` payload without tying the caller to a

@@ -1,9 +1,26 @@
 /// Unified multi-protocol request encoding and streaming SSE codec dispatch (`namespace ai`).
 namespace ai
 
+@derive(Copy, Eq)
+priv enum AidCodecKind {
+    OpenAiChat,
+    MistralChat,
+    OpenAiResponses,
+    Anthropic,
+    Google,
+}
+
+priv fn aid_codec_kind(protocol: Protocol) -> AidCodecKind {
+    match protocol {
+        .OpenAiChat => .OpenAiChat,
+        .OpenAiResponses => .OpenAiResponses,
+        .Anthropic => .Anthropic,
+        .Google => .Google,
+    }
+}
+
 pub struct CodecState {
-    priv protocol: Protocol,
-    priv use_mistral: bool = false,
+    priv kind: AidCodecKind,
     priv oac: ChatStreamState = ChatStreamState.new(),
     priv mst: MistralChatState = mistral_chat_state_new(),
     priv ant: AnthropicStreamState = AnthropicStreamState.new(),
@@ -13,17 +30,21 @@ pub struct CodecState {
 }
 
 pub fn CodecState.new(protocol: Protocol) -> CodecState {
-    CodecState { protocol }
+    CodecState { kind: aid_codec_kind(protocol) }
 }
 
 /// Allocates a streaming decoder for `config`, selecting the native Mistral Chat codec when
 /// `config.protocol == .OpenAiChat && config.id == "mistral"` while keeping `Protocol` at the four
 /// core SSE variants.
 pub fn CodecState.for_config(config: ProviderConfig) -> CodecState {
+    let kind: AidCodecKind = if config.protocol == .OpenAiChat && config.id == "mistral" {
+        .MistralChat
+    } else {
+        aid_codec_kind(config.protocol)
+    }
     CodecState {
-        protocol: config.protocol,
-        use_mistral: config.protocol == .OpenAiChat && config.id == "mistral",
-        oar: if config.protocol == .OpenAiResponses {
+        kind,
+        oar: if kind == .OpenAiResponses {
             oar_state_for_provider(config.id)
         } else {
             ResponsesStreamState.new()
@@ -32,12 +53,9 @@ pub fn CodecState.for_config(config: ProviderConfig) -> CodecState {
 }
 
 priv fn aid_finish_inner(mut st: CodecState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
-    if st.use_mistral {
-        mistral_chat_finish(mut st.mst, mut out, mode)?
-        return
-    }
-    match st.protocol {
+    match st.kind {
         .OpenAiChat => openai_chat_finish(mut st.oac, mut out, mode)?
+        .MistralChat => mistral_chat_finish(mut st.mst, mut out, mode)?
         .OpenAiResponses => openai_responses_finish(mut st.oar, mut out, mode)?
         .Anthropic => anthropic_finish(mut st.ant, mut out, mode)?
         .Google => google_finish(mut st.ggl, mut out, mode)?
@@ -142,28 +160,17 @@ priv fn aid_apply_native_reasoning(body: str, pid: str, native_json: str, max_to
     body.clone()
 }
 
-pub fn encode_request(req: Request, config: ProviderConfig) -> str {
-    try {
-        try_encode_request(req, config)?
-    } catch {
-        Error { .. } => "{}",
-    }
-}
-
 pub fn CodecState.feed(mut st: CodecState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     if st.failed_error is .Some(prev) {
         fail ais_copy_error(prev)
     }
     let err_opt: Option<Error> = try {
-        if st.use_mistral {
-            mistral_chat_feed_data(mut st.mst, data, mut out)?
-        } else {
-            match st.protocol {
-                .OpenAiChat => openai_chat_feed_data(mut st.oac, data, mut out)?
-                .OpenAiResponses => openai_responses_feed_data(mut st.oar, data, mut out)?
-                .Anthropic => anthropic_feed_data(mut st.ant, data, mut out)?
-                .Google => google_feed_data(mut st.ggl, data, mut out)?
-            }
+        match st.kind {
+            .OpenAiChat => openai_chat_feed_data(mut st.oac, data, mut out)?
+            .MistralChat => mistral_chat_feed_data(mut st.mst, data, mut out)?
+            .OpenAiResponses => openai_responses_feed_data(mut st.oar, data, mut out)?
+            .Anthropic => anthropic_feed_data(mut st.ant, data, mut out)?
+            .Google => google_feed_data(mut st.ggl, data, mut out)?
         }
         .None
     } catch { e => .Some(e) }
@@ -191,9 +198,9 @@ pub fn CodecState.finish(mut st: CodecState, mut out: Vec<StreamEvent>, mode: Fi
 }
 
 pub fn CodecState.finish_reason(st: CodecState) -> Option<FinishReason> {
-    if st.use_mistral { return st.mst.finish_reason() }
-    match st.protocol {
+    match st.kind {
         .OpenAiChat => st.oac.finish_reason
+        .MistralChat => st.mst.finish_reason()
         .OpenAiResponses => st.oar.finish_reason
         .Anthropic => st.ant.finish_reason
         .Google => st.ggl.finish_reason
@@ -201,9 +208,9 @@ pub fn CodecState.finish_reason(st: CodecState) -> Option<FinishReason> {
 }
 
 pub fn CodecState.raw_finish(st: CodecState) -> str {
-    if st.use_mistral { return st.mst.raw_finish() }
-    match st.protocol {
+    match st.kind {
         .OpenAiChat => st.oac.raw_finish.clone()
+        .MistralChat => st.mst.raw_finish()
         .OpenAiResponses => st.oar.raw_finish.clone()
         .Anthropic => st.ant.raw_finish.clone()
         .Google => st.ggl.raw_finish.clone()
@@ -212,16 +219,16 @@ pub fn CodecState.raw_finish(st: CodecState) -> str {
 
 /// Returns the provider-supplied finish detail (such as Gemini candidate `finishMessage`), if any.
 pub fn CodecState.finish_detail(st: CodecState) -> Option<str> {
-    match st.protocol {
+    match st.kind {
         .Google => st.ggl.finish_detail()
-        .OpenAiChat | .OpenAiResponses | .Anthropic => .None
+        .OpenAiChat | .MistralChat | .OpenAiResponses | .Anthropic => .None
     }
 }
 
 pub fn CodecState.usage(st: CodecState) -> Usage {
-    if st.use_mistral { return st.mst.usage() }
-    match st.protocol {
+    match st.kind {
         .OpenAiChat => st.oac.usage
+        .MistralChat => st.mst.usage()
         .OpenAiResponses => st.oar.usage
         .Anthropic => st.ant.usage
         .Google => st.ggl.usage

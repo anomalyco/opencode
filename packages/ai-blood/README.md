@@ -14,7 +14,7 @@ Standalone, pure Sans-I/O streaming multi-provider LLM SDK written in Blood (`na
 - `http_adapter/` — optional `ai_http` streaming SSE adapter (`AdapterConfig`, `post_sse`) and loopback tests (run under `BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1` in CI).
 - `replay/` — `ai_replay` cassette parser, `ai_replay.main` oracle runner, and protocol replay tests.
 - `oracle/` — generated `index.jsonl` and `recordings.sha256` referencing the shared `../ai/test/fixtures/recordings` corpus (no copied cassette or catalog JSON files are committed; catalogs are validated directly from `../ai/src/providers/catalog/*.json`).
-- `tools/` — the TypeScript-vs-Blood differential cassette runner (`diff_cassettes.ts`, run via Bun against `@opencode/ai`) and stdlib-only Python scripts (`index_recordings.py`, `sync_catalog.py`, `summarize_oracle.py`, `check_noncore_parity.py`, and `check_provider_parity.py`) plus their `test_*.py` unit tests.
+- `tools/` — the TypeScript-vs-Blood differential cassette runner (`diff_cassettes.ts`, run via Bun against `@opencode/ai`) and stdlib-only Python scripts (`index_recordings.py`, `check_noncore_parity.py`, and `check_provider_parity.py`) plus their `test_*.py` unit tests.
 - `scripts/` — `pins.env`, `bootstrap.sh`, and `remote-gate.sh`.
 
 ## Quickstart

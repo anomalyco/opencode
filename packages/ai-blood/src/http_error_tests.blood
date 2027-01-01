@@ -10,117 +10,117 @@ priv fn aih_retryable_err(err: Error, want_kind: ErrorKind, want_status: u16, wa
 }
 
 test "parse_retry_after_ms handles delta-seconds, clamping, whitespace, and invalid values" {
-    assert parse_retry_after_ms("0") == .Some(0u64)
-    assert parse_retry_after_ms("000") == .Some(0u64)
-    assert parse_retry_after_ms("1") == .Some(1_000u64)
-    assert parse_retry_after_ms(" 3 ") == .Some(3_000u64)
-    assert parse_retry_after_ms("\t4  \r\n") == .Some(4_000u64)
-    assert parse_retry_after_ms("007") == .Some(7_000u64)
-    assert parse_retry_after_ms("86400") == .Some(86_400_000u64)
-    assert parse_retry_after_ms("86401") == .Some(86_401_000u64)
-    assert parse_retry_after_ms("100000") == .Some(100_000_000u64)
-    assert parse_retry_after_ms("9007199254740.991") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("9007199254740.992") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("18446744073709551615") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("18446744073709551616") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("99999999999999999999999999") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("") is .None
-    assert parse_retry_after_ms("   \t\r\n") is .None
-    assert parse_retry_after_ms("-1") is .None
-    assert parse_retry_after_ms("-0") is .None
-    assert parse_retry_after_ms("+1") is .None
-    assert parse_retry_after_ms("1.5") == .Some(1_500u64)
-    assert parse_retry_after_ms("0.0") == .Some(0u64)
-    assert parse_retry_after_ms("0.0001") == .Some(1u64)
-    assert parse_retry_after_ms("0.001") == .Some(1u64)
-    assert parse_retry_after_ms("0.001000") == .Some(1u64)
-    assert parse_retry_after_ms("0.001001") == .Some(2u64)
-    assert parse_retry_after_ms("1.234567890123456789") == .Some(1_235u64)
-    assert parse_retry_after_ms("86399.999") == .Some(86_399_999u64)
-    assert parse_retry_after_ms("86399.9991") == .Some(86_400_000u64)
-    assert parse_retry_after_ms("86400.0001") == .Some(86_400_001u64)
-    assert parse_retry_after_ms("18446744073709551615.9") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("18446744073709551616.0") == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_ms("18446744073709551615.abc") is .None
-    assert parse_retry_after_ms(".5") is .None
-    assert parse_retry_after_ms("1.") is .None
-    assert parse_retry_after_ms("1.2.3") is .None
-    assert parse_retry_after_ms("1e3") is .None
-    assert parse_retry_after_ms("abc") is .None
-    assert parse_retry_after_ms("12s") is .None
-    assert parse_retry_after_ms("1 2") is .None
-    assert parse_retry_after_ms("1_000") is .None
-    assert parse_retry_after_ms("Wed, 21 Oct 2026 07:28:00 GMT") is .None
+    assert parse_retry_after_ms_at("0", 0u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("000", 0u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("1", 0u64) == .Some(1_000u64)
+    assert parse_retry_after_ms_at(" 3 ", 0u64) == .Some(3_000u64)
+    assert parse_retry_after_ms_at("\t4  \r\n", 0u64) == .Some(4_000u64)
+    assert parse_retry_after_ms_at("007", 0u64) == .Some(7_000u64)
+    assert parse_retry_after_ms_at("86400", 0u64) == .Some(86_400_000u64)
+    assert parse_retry_after_ms_at("86401", 0u64) == .Some(86_401_000u64)
+    assert parse_retry_after_ms_at("100000", 0u64) == .Some(100_000_000u64)
+    assert parse_retry_after_ms_at("9007199254740.991", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("9007199254740.992", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551615", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551616", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("99999999999999999999999999", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("", 0u64) is .None
+    assert parse_retry_after_ms_at("   \t\r\n", 0u64) is .None
+    assert parse_retry_after_ms_at("-1", 0u64) is .None
+    assert parse_retry_after_ms_at("-0", 0u64) is .None
+    assert parse_retry_after_ms_at("+1", 0u64) is .None
+    assert parse_retry_after_ms_at("1.5", 0u64) == .Some(1_500u64)
+    assert parse_retry_after_ms_at("0.0", 0u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("0.0001", 0u64) == .Some(1u64)
+    assert parse_retry_after_ms_at("0.001", 0u64) == .Some(1u64)
+    assert parse_retry_after_ms_at("0.001000", 0u64) == .Some(1u64)
+    assert parse_retry_after_ms_at("0.001001", 0u64) == .Some(2u64)
+    assert parse_retry_after_ms_at("1.234567890123456789", 0u64) == .Some(1_235u64)
+    assert parse_retry_after_ms_at("86399.999", 0u64) == .Some(86_399_999u64)
+    assert parse_retry_after_ms_at("86399.9991", 0u64) == .Some(86_400_000u64)
+    assert parse_retry_after_ms_at("86400.0001", 0u64) == .Some(86_400_001u64)
+    assert parse_retry_after_ms_at("18446744073709551615.9", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551616.0", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551615.abc", 0u64) is .None
+    assert parse_retry_after_ms_at(".5", 0u64) is .None
+    assert parse_retry_after_ms_at("1.", 0u64) is .None
+    assert parse_retry_after_ms_at("1.2.3", 0u64) is .None
+    assert parse_retry_after_ms_at("1e3", 0u64) is .None
+    assert parse_retry_after_ms_at("abc", 0u64) is .None
+    assert parse_retry_after_ms_at("12s", 0u64) is .None
+    assert parse_retry_after_ms_at("1 2", 0u64) is .None
+    assert parse_retry_after_ms_at("1_000", 0u64) is .None
+    assert parse_retry_after_ms_at("Wed, 21 Oct 2026 07:28:00 GMT", 0u64) is .None
 }
 
 test "parse_retry_after_headers prefers retry-after-ms, matches case-insensitively, and falls back" {
     let empty: Vec<Header> = []
-    assert parse_retry_after_headers(empty) is .None
-    assert parse_retry_after_headers([Header { name: "X-Other", value: "1" }]) is .None
-    assert parse_retry_after_headers([
+    assert parse_retry_after_headers_at(empty, 0u64) is .None
+    assert parse_retry_after_headers_at([Header { name: "X-Other", value: "1" }], 0u64) is .None
+    assert parse_retry_after_headers_at([
         Header { name: "Retry-After-Ms", value: "250" },
         Header { name: "Retry-After", value: "9" },
-    ]) == .Some(250u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(250u64)
+    assert parse_retry_after_headers_at([
         Header { name: "RETRY-AFTER", value: "9" },
         Header { name: "rEtRy-AfTeR-mS", value: " 15 \t" },
-    ]) == .Some(15u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(15u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "0" },
         Header { name: "retry-after", value: "5" },
-    ]) == .Some(0u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(0u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "bad" },
         Header { name: "retry-after", value: "2" },
-    ]) == .Some(2_000u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(2_000u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "   " },
         Header { name: "RETRY-AFTER", value: " 3 " },
-    ]) == .Some(3_000u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(3_000u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "1.5" },
         Header { name: "retry-after", value: "4" },
-    ]) == .Some(2u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(2u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "18446744073709551616" },
         Header { name: "retry-after", value: "6" },
-    ]) == .Some(9_007_199_254_740_991u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "100000000" },
-    ]) == .Some(100_000_000u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(100_000_000u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after", value: "100000" },
-    ]) == .Some(100_000_000u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(100_000_000u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "bad" },
         Header { name: "retry-after", value: "1.5" },
-    ]) == .Some(1_500u64)
+    ], 0u64) == .Some(1_500u64)
     // x-retry-after-ms is ignored (upstream reads only retry-after-ms and retry-after).
-    assert parse_retry_after_headers([
+    assert parse_retry_after_headers_at([
         Header { name: "x-retry-after-ms", value: "120" },
         Header { name: "retry-after", value: "9" },
-    ]) == .Some(9_000u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(9_000u64)
+    assert parse_retry_after_headers_at([
         Header { name: "x-retry-after-ms", value: "120" },
         Header { name: "retry-after-ms", value: "45" },
         Header { name: "retry-after", value: "9" },
-    ]) == .Some(45u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(45u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "bad" },
         Header { name: "X-Retry-After-Ms", value: "100000000" },
-    ]) is .None
-    assert parse_retry_after_headers([
+    ], 0u64) is .None
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "bad" },
         Header { name: "x-retry-after-ms", value: "18446744073709551616" },
         Header { name: "retry-after", value: "0.25" },
-    ]) == .Some(250u64)
-    assert parse_retry_after_headers([
+    ], 0u64) == .Some(250u64)
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "bad" },
         Header { name: "retry-after", value: "bad" },
-    ]) is .None
-    assert parse_retry_after_headers([
+    ], 0u64) is .None
+    assert parse_retry_after_headers_at([
         Header { name: "retry-after-ms", value: "+10" },
-    ]) is .None
+    ], 0u64) is .None
 }
 
 test "parse_retry_after_ms_at and headers_at parse IMF-fixdate with injected now_ms and overflow caps" {
@@ -166,14 +166,14 @@ test "parse_should_retry_headers matches strict true and false only" {
     assert parse_should_retry_headers([Header { name: "x-should-retry", value: "maybe" }]) is .None
 
     // retry_after_ms is only attached to QuotaExceeded, RateLimit, and ProviderInternal.
-    let inv = classify_http_response(.OpenAiChat, 400u16, [Header { name: "retry-after-ms", value: "500" }], "{\"error\":{\"message\":\"bad\"}}")
+    let inv = classify_http_response_at(.OpenAiChat, 400u16, [Header { name: "retry-after-ms", value: "500" }], "{\"error\":{\"message\":\"bad\"}}", 0u64)
     assert inv.kind == .InvalidRequest && inv.retry_after_ms is .None
-    let auth = classify_http_response(.OpenAiChat, 401u16, [Header { name: "retry-after", value: "5" }], "{\"error\":{\"message\":\"nope\"}}")
+    let auth = classify_http_response_at(.OpenAiChat, 401u16, [Header { name: "retry-after", value: "5" }], "{\"error\":{\"message\":\"nope\"}}", 0u64)
     assert auth.kind == .Authentication && auth.retry_after_ms is .None
-    let quota = classify_http_response(.OpenAiChat, 402u16, [Header { name: "retry-after-ms", value: "500" }], "{\"error\":{\"message\":\"pay\"}}")
+    let quota = classify_http_response_at(.OpenAiChat, 402u16, [Header { name: "retry-after-ms", value: "500" }], "{\"error\":{\"message\":\"pay\"}}", 0u64)
     assert quota.kind == .QuotaExceeded && quota.retry_after_ms == .Some(500u64)
     // Status-less invalid_argument does not suppress SERVER_ERROR_TEXT.
-    let sse_ia = classify_http_response(.Google, 0u16, [], "{\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"Service unavailable, please try again\"}}")
+    let sse_ia = classify_http_response_at(.Google, 0u16, [], "{\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"Service unavailable, please try again\"}}", 0u64)
     assert sse_ia.kind == .ProviderInternal && sse_ia.retryable
 }
 
@@ -211,7 +211,7 @@ test "classifies all eight upstream http-error recording shapes with parity" {
     let r3_no_hdr: Error = classify_http_error_for(.OpenAiResponses, 429u16, retry_body)
     assert aih_retryable_err(r3_no_hdr, .RateLimit, 429u16, retry_msg)
     assert r3_no_hdr.retry_after_ms is .None
-    let r3: Error = classify_http_response(
+    let r3: Error = classify_http_response_at(
         .OpenAiResponses,
         429u16,
         [
@@ -219,6 +219,7 @@ test "classifies all eight upstream http-error recording shapes with parity" {
             Header { name: "retry-after-ms", value: "10" },
         ],
         retry_body,
+        0u64,
     )
     assert aih_retryable_err(r3, .RateLimit, 429u16, retry_msg)
     assert r3.retry_after_ms == .Some(10u64)
@@ -321,18 +322,20 @@ test "classifies status ranges, JSON code refinement, precedence, and non-JSON f
     assert aih_retryable_err(classify_http_error_for(.Anthropic, 0u16, "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"), .ProviderInternal, 0u16, "Overloaded")
 
     // x-should-retry override applies to both direct and refined errors, except FreeLimitGoActiveError
-    let no_retry: Error = classify_http_response(
+    let no_retry: Error = classify_http_response_at(
         .OpenAiChat,
         400u16,
         [Header { name: "x-should-retry", value: "false" }],
         "{\"error\":{\"code\":\"throttlingexception\",\"message\":\"slow down\"}}",
+        0u64,
     )
     assert aih_fatal_err(no_retry, .RateLimit, 400u16, "slow down")
-    let go_active: Error = classify_http_response(
+    let go_active: Error = classify_http_response_at(
         .OpenAiChat,
         429u16,
         [Header { name: "x-should-retry", value: "true" }],
         "{\"error\":{\"code\":\"FreeLimitGoActiveError\",\"message\":\"switch model\"}}",
+        0u64,
     )
     assert aih_fatal_err(go_active, .QuotaExceeded, 429u16, "switch model")
 }
@@ -433,19 +436,21 @@ test "retry headers and overrides apply only to failed HTTP responses" {
     let ok_raw: Error = classify_http_error(200u16, "ok", .Some(5_000u64), .Some(false))
     assert ok_raw.retry_after_ms is .None && ok_raw.retryable
 
-    let redir_resp: Error = classify_http_response(
+    let redir_resp: Error = classify_http_response_at(
         .OpenAiChat,
         302u16,
         [Header { name: "retry-after-ms", value: "500" }],
         "moved",
+        0u64,
     )
     assert redir_resp.retry_after_ms is .None
 
-    let status0_resp: Error = classify_http_response(
+    let status0_resp: Error = classify_http_response_at(
         .OpenAiChat,
         0u16,
         [Header { name: "retry-after", value: "2" }, Header { name: "x-should-retry", value: "false" }],
         "{\"error\":{\"code\":503,\"message\":\"down\"}}",
+        0u64,
     )
     assert status0_resp.status == 503u16 && status0_resp.kind == .ProviderInternal
     assert status0_resp.retry_after_ms is .None && status0_resp.retryable
@@ -459,11 +464,12 @@ test "retry headers and overrides apply only to failed HTTP responses" {
     )
     assert fail_date.kind == .ProviderInternal && fail_date.retryable && fail_date.retry_after_ms == .Some(2_500u64)
 
-    let fail_frac: Error = classify_http_response(
+    let fail_frac: Error = classify_http_response_at(
         .OpenAiChat,
         429u16,
         [Header { name: "Retry-After", value: "1.5" }],
         "slow down",
+        0u64,
     )
     assert fail_frac.kind == .RateLimit && fail_frac.retryable && fail_frac.retry_after_ms == .Some(1_500u64)
 }
@@ -473,7 +479,7 @@ test "classify_http_response extracts x-amzn-errortype in namespace#Code:uri for
     let plain_400: Error = classify_http_error_for(.Anthropic, 400u16, body)
     assert aih_fatal_err(plain_400, .InvalidRequest, 400u16, "too many calls")
 
-    let throttled: Error = classify_http_response(
+    let throttled: Error = classify_http_response_at(
         .Anthropic,
         400u16,
         [Header {
@@ -481,10 +487,11 @@ test "classify_http_response extracts x-amzn-errortype in namespace#Code:uri for
             value: "com.amazonaws.bedrock#ThrottlingException:http://internal.amazon.com/coral/com.amazonaws.bedrock/",
         }],
         body,
+        0u64,
     )
     assert aih_retryable_err(throttled, .RateLimit, 400u16, "too many calls")
 
-    let unavail: Error = classify_http_response(
+    let unavail: Error = classify_http_response_at(
         .OpenAiChat,
         0u16,
         [Header {
@@ -492,10 +499,11 @@ test "classify_http_response extracts x-amzn-errortype in namespace#Code:uri for
             value: "com.amazonaws.bedrock#ServiceUnavailableException:http://internal.amazon.com/coral/",
         }],
         "{\"message\":\"retry later\"}",
+        0u64,
     )
     assert aih_retryable_err(unavail, .ProviderInternal, 0u16, "retry later")
 
-    let validation: Error = classify_http_response(
+    let validation: Error = classify_http_response_at(
         .Anthropic,
         0u16,
         [Header {
@@ -503,27 +511,30 @@ test "classify_http_response extracts x-amzn-errortype in namespace#Code:uri for
             value: "com.amazonaws.bedrock#ValidationException:http://internal.amazon.com/coral/",
         }],
         "{\"message\":\"bad input\"}",
+        0u64,
     )
     assert aih_fatal_err(validation, .InvalidRequest, 0u16, "bad input")
 
     // Bare Code:uri without namespace, surrounding ASCII whitespace, and multiple headers.
-    let no_ns: Error = classify_http_response(
+    let no_ns: Error = classify_http_response_at(
         .Anthropic,
         400u16,
         [Header { name: "x-amzn-errortype", value: "ThrottlingException:http://internal.amazon.com/coral/" }],
         body,
+        0u64,
     )
     assert aih_retryable_err(no_ns, .RateLimit, 400u16, "too many calls")
 
-    let padded: Error = classify_http_response(
+    let padded: Error = classify_http_response_at(
         .Anthropic,
         400u16,
         [Header { name: "x-amzn-errortype", value: "  com.amazonaws.bedrock#ThrottlingException :http://internal.amazon.com/coral/ " }],
         body,
+        0u64,
     )
     assert aih_retryable_err(padded, .RateLimit, 400u16, "too many calls")
 
-    let multi: Error = classify_http_response(
+    let multi: Error = classify_http_response_at(
         .Anthropic,
         400u16,
         [
@@ -531,32 +542,36 @@ test "classify_http_response extracts x-amzn-errortype in namespace#Code:uri for
             Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#ThrottlingException:http://internal.amazon.com/coral/" },
         ],
         body,
+        0u64,
     )
     assert aih_retryable_err(multi, .RateLimit, 400u16, "too many calls")
 
     // Degenerate header values with empty code slice do not misclassify.
-    let empty_ns: Error = classify_http_response(
+    let empty_ns: Error = classify_http_response_at(
         .Anthropic,
         0u16,
         [Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#" }],
         "{\"message\":\"plain\"}",
+        0u64,
     )
     assert aih_retryable_err(empty_ns, .ProviderUnknown, 0u16, "plain")
 
-    let empty_colon: Error = classify_http_response(
+    let empty_colon: Error = classify_http_response_at(
         .Anthropic,
         0u16,
         [Header { name: "x-amzn-errortype", value: ":http://internal.amazon.com/coral/" }],
         "{\"message\":\"plain\"}",
+        0u64,
     )
     assert aih_retryable_err(empty_colon, .ProviderUnknown, 0u16, "plain")
 
     // Embedded wire status combines with x-amzn-errortype via the shared collector.
-    let embedded: Error = classify_http_response(
+    let embedded: Error = classify_http_response_at(
         .OpenAiChat,
         0u16,
         [Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#ValidationException:http://internal.amazon.com/coral/" }],
         "{\"status\":429,\"message\":\"throttled\"}",
+        0u64,
     )
     assert aih_retryable_err(embedded, .RateLimit, 429u16, "throttled")
 }
@@ -654,46 +669,46 @@ test "classify_http_error matches TokenHub context-limit and anchored Bedrock by
 
 test "classify_http_response handles Gemini QuotaFailure short windows and RetryInfo.retryDelay" {
     let per_min = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 2000000\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateContentPaidTierInputTokensPerModelPerMinute\",\"quotaValue\":\"2000000\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"23s\"}]}}"
-    let r1 = classify_http_response(.Google, 429u16, [], per_min)
+    let r1 = classify_http_response_at(.Google, 429u16, [], per_min, 0u64)
     assert r1.kind == .RateLimit && r1.retryable && r1.retry_after_ms == .Some(23_000u64)
 
     // Retry-After header takes precedence over RetryInfo.retryDelay.
     let hdrs: Vec<Header> = [Header { name: "retry-after", value: "5" }]
-    let r_hdr = classify_http_response(.Google, 429u16, hdrs, per_min)
+    let r_hdr = classify_http_response_at(.Google, 429u16, hdrs, per_min, 0u64)
     assert r_hdr.kind == .RateLimit && r_hdr.retryable && r_hdr.retry_after_ms == .Some(5_000u64)
 
     // Singleton array wrapper and fractional seconds (exact, no float drift).
     let arr = "[{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 15\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"12.345s\"}]}}]"
-    let r2 = classify_http_response(.Google, 429u16, [], arr)
+    let r2 = classify_http_response_at(.Google, 429u16, [], arr, 0u64)
     assert r2.kind == .RateLimit && r2.retryable && r2.retry_after_ms == .Some(12_345u64)
 
     // Per-second quota with millisecond RetryInfo (and fractional ms rounding up).
     let per_sec = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 10\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerSecondPerProjectPerModel\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"500ms\"}]}}"
-    let r3 = classify_http_response(.Google, 429u16, [], per_sec)
+    let r3 = classify_http_response_at(.Google, 429u16, [], per_sec, 0u64)
     assert r3.kind == .RateLimit && r3.retryable && r3.retry_after_ms == .Some(500u64)
 
     let frac_ms = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"1.2ms\"}]}}"
-    let r_fms = classify_http_response(.Google, 429u16, [], frac_ms)
+    let r_fms = classify_http_response_at(.Google, 429u16, [], frac_ms, 0u64)
     assert r_fms.kind == .QuotaExceeded && !r_fms.retryable && r_fms.retry_after_ms == .Some(2u64)
 
     // Per-day, limit: 0, quotaValue "0" / 0, and missing QuotaFailure stay QuotaExceeded.
     let per_day = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 100\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"quotaValue\":\"100\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"38s\"}]}}"
-    let r_day = classify_http_response(.Google, 429u16, [], per_day)
+    let r_day = classify_http_response_at(.Google, 429u16, [], per_day, 0u64)
     assert r_day.kind == .QuotaExceeded && !r_day.retryable && r_day.retry_after_ms == .Some(38_000u64)
 
     let lim_zero = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 0, model: g\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"42s\"}]}}"
-    let r_lz = classify_http_response(.Google, 429u16, [], lim_zero)
+    let r_lz = classify_http_response_at(.Google, 429u16, [], lim_zero, 0u64)
     assert r_lz.kind == .QuotaExceeded && !r_lz.retryable && r_lz.retry_after_ms == .Some(42_000u64)
 
     let qv_zero_str = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\",\"quotaValue\":\"0\"}]}]}}"
-    assert classify_http_response(.Google, 429u16, [], qv_zero_str).kind == .QuotaExceeded
+    assert classify_http_response_at(.Google, 429u16, [], qv_zero_str, 0u64).kind == .QuotaExceeded
 
     let qv_zero_num = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\",\"quotaValue\":0}]}]}}"
-    assert classify_http_response(.Google, 429u16, [], qv_zero_num).kind == .QuotaExceeded
+    assert classify_http_response_at(.Google, 429u16, [], qv_zero_num, 0u64).kind == .QuotaExceeded
 
     // Invalid retryDelay strings are ignored.
     let bad_delay = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"-5s\"}]}}"
-    assert classify_http_response(.Google, 429u16, [], bad_delay).retry_after_ms == .None
+    assert classify_http_response_at(.Google, 429u16, [], bad_delay, 0u64).retry_after_ms == .None
 }
 
 test "classify_http_error matches tightened context-window, body-cap, and no-body rules" {

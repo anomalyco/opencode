@@ -50,19 +50,6 @@ priv fn aii_test_decode_err(proto: ImageProtocol, ct: str, body: str) -> Option<
     aii_test_decode_status_err(proto, 200u16, ct, body)
 }
 
-priv fn aii_test_auto_status_err(url: str, status: u16, ct: str, body: str) -> Option<ErrorKind> {
-    let r: Option<ErrorKind> = try {
-        let _: ImageResponse = decode_image_auto(url, status, ct, body)?
-        .None
-    } catch {
-        Error { kind, .. } => .Some(kind),
-    }
-    r
-}
-
-priv fn aii_test_auto_err(url: str, ct: str, body: str) -> Option<ErrorKind> {
-    aii_test_auto_status_err(url, 200u16, ct, body)
-}
 
 priv fn image_decode_err_retryable(proto: ImageProtocol, ct: str, body: str, want_kind: ErrorKind, want_retryable: bool) -> bool {
     let r: bool = try {
@@ -255,7 +242,7 @@ test "aii_encode_request_all_protocols" {
 
 test "aii_decode_openai_sse_xai_meta_and_zai" {
     let oai_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"revised_prompt\":\"refined\"}],\"output_format\":\"jpeg\",\"usage\":{\"input_tokens\":18,\"output_tokens\":272,\"total_tokens\":290}}"
-    let oai: ImageResponse = decode_image_auto("https://api.openai.com/v1/images/generations", 200u16, "application/json", oai_body)?
+    let oai: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", oai_body)?
     assert oai.protocol == .OpenAi
     assert oai.status == "completed"
     assert oai.images.len() == 1u64
@@ -266,7 +253,7 @@ test "aii_decode_openai_sse_xai_meta_and_zai" {
 
     // OpenRouter-shaped prompt_tokens/completion_tokens/cost and item media_type.
     let or_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_PNG_B64}\",\"media_type\":\"image/png\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":1680,\"total_tokens\":1692,\"cost\":0.05}}"
-    let or_resp: ImageResponse = decode_image_auto("https://openrouter.ai/api/v1/images/generations", 200u16, "application/json", or_body)?
+    let or_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", or_body)?
     assert or_resp.images[0u64].media_type == "image/png"
     let .Some(oru) = or_resp.usage else { assert false; return }
     assert oru.input_tokens == 12u64 && oru.has_cost && aii_test_near(oru.cost_usd, 0.05)
@@ -278,7 +265,7 @@ test "aii_decode_openai_sse_xai_meta_and_zai" {
 
     // OpenAI SSE skips partial preview and captures completed image + usage.
     let sse_body: str = "event: image_generation.partial_image\ndata: {\"type\":\"image_generation.partial_image\",\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"output_format\":\"jpeg\",\"partial_image_index\":0}\n\nevent: image_generation.completed\ndata: {\"type\":\"image_generation.completed\",\"b64_json\":\"${AII_TEST_PNG_B64}\",\"output_format\":\"png\",\"usage\":{\"input_tokens\":5,\"output_tokens\":20,\"total_tokens\":25}}\n\n"
-    let sse: ImageResponse = decode_image_auto("https://api.openai.com/v1/images/generations", 200u16, "text/event-stream; charset=utf-8", sse_body)?
+    let sse: ImageResponse = decode_image_response(.OpenAi, 200u16, "text/event-stream; charset=utf-8", sse_body)?
     assert sse.images.len() == 1u64
     assert sse.images[0u64].media_type == "image/png"
     assert sse.images[0u64].b64_json == AII_TEST_PNG_B64
@@ -291,7 +278,7 @@ test "aii_decode_openai_sse_xai_meta_and_zai" {
 
     // xAI drops moderated item and computes cost_in_usd_ticks / 1e10.
     let xai_body: str = "{\"data\":[{\"respect_moderation\":false},{\"b64_json\":\"${AII_TEST_JPEG_B64}\",\"mime_type\":\"image/jpeg\"}],\"usage\":{\"cost_in_usd_ticks\":200000000}}"
-    let xai: ImageResponse = decode_image_auto("https://api.x.ai/v1/images/generations", 200u16, "application/json", xai_body)?
+    let xai: ImageResponse = decode_image_response(.Xai, 200u16, "application/json", xai_body)?
     assert xai.protocol == .Xai
     assert xai.images.len() == 1u64
     let .Some(xu) = xai.usage else { assert false; return }
@@ -300,13 +287,13 @@ test "aii_decode_openai_sse_xai_meta_and_zai" {
 
     // Meta defaults to image/webp when output_format is omitted.
     let meta_body: str = "{\"data\":[{\"b64_json\":\"${AII_TEST_WEBP_B64}\"}]}"
-    let meta: ImageResponse = decode_image_auto("https://api.meta.ai/v1/images/generations", 200u16, "application/json", meta_body)?
+    let meta: ImageResponse = decode_image_response(.Meta, 200u16, "application/json", meta_body)?
     assert meta.protocol == .Meta
     assert meta.images[0u64].media_type == "image/webp"
 
     // Z.ai returns URL and request_id fallback as job_id.
     let zai_body: str = "{\"data\":[{\"url\":\"https://example.com/out.png\"}],\"request_id\":\"req-99\"}"
-    let zai: ImageResponse = decode_image_auto("https://api.z.ai/api/paas/v4/images/generations", 200u16, "application/json", zai_body)?
+    let zai: ImageResponse = decode_image_response(.Zai, 200u16, "application/json", zai_body)?
     assert zai.protocol == .Zai
     assert zai.images[0u64].url == "https://example.com/out.png"
     assert zai.job_id == .Some("req-99")
@@ -458,7 +445,6 @@ test "aii_decode_rejects_malformed_empty_and_filtered" {
     assert mm_1039_ok
     assert aii_test_decode_err(.Minimax, "application/json", "{\"base_resp\":{\"status_code\":0},\"metadata\":{\"failed_count\":\"1\"}}") == .Some(.ContentFilter)
     assert aii_test_decode_err(.Zai, "application/json", "{\"data\":[]}") == .Some(.InvalidOutput)
-    assert aii_test_auto_err("https://api.openai.com/v1/responses", "text/event-stream", "") == .Some(.Unsupported)
 }
 
 test "aii_responses_hosted_image_generation_detection_and_decode" {
@@ -470,7 +456,7 @@ test "aii_responses_hosted_image_generation_detection_and_decode" {
     // Meta Responses delivers image_generation_call only inside response.completed without output_format.
     let meta_sse: str = "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_m1\",\"output\":[]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_m1\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_m1\",\"status\":\"completed\",\"result\":\"${AII_TEST_WEBP_B64}\"}],\"usage\":{\"input_tokens\":4015,\"input_tokens_details\":{\"cached_tokens\":3968},\"output_tokens\":299,\"output_tokens_details\":{\"reasoning_tokens\":66},\"total_tokens\":4314}}}\n\ndata: [DONE]\n\n"
     assert detect_image_protocol("https://api.meta.ai/v1/responses", meta_sse, "text/event-stream") == .Some(.Meta)
-    let meta_resp: ImageResponse = decode_image_auto("https://api.meta.ai/v1/responses", 200u16, "text/event-stream", meta_sse)?
+    let meta_resp: ImageResponse = decode_image_response(.Meta, 200u16, "text/event-stream", meta_sse)?
     assert meta_resp.protocol == .Meta
     assert meta_resp.job_id == .Some("resp_m1")
     assert meta_resp.images.len() == 1u64
@@ -480,7 +466,7 @@ test "aii_responses_hosted_image_generation_detection_and_decode" {
 
     // OpenAI Responses emits the same image_generation_call id in output_item.done and response.completed.
     let oai_sse: str = "event: response.image_generation_call.partial_image\ndata: {\"type\":\"response.image_generation_call.partial_image\",\"item_id\":\"ig_o1\",\"partial_image_b64\":\"${AII_TEST_PNG_B64}\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"ig_o1\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"revised_prompt\":\"flat black triangle\",\"result\":\"${AII_TEST_JPEG_B64}\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_o1\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_o1\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"revised_prompt\":\"flat black triangle\",\"result\":\"${AII_TEST_JPEG_B64}\"}],\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cache_write_tokens\":2},\"output_tokens\":20,\"output_tokens_details\":{\"reasoning_tokens\":7},\"total_tokens\":30}}}\n\n"
-    let oai_resp: ImageResponse = decode_image_auto("https://api.openai.com/v1/responses", 200u16, "text/event-stream; charset=utf-8", oai_sse)?
+    let oai_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "text/event-stream; charset=utf-8", oai_sse)?
     assert oai_resp.protocol == .OpenAi
     assert oai_resp.job_id == .Some("resp_o1")
     assert oai_resp.images.len() == 1u64
@@ -491,7 +477,7 @@ test "aii_responses_hosted_image_generation_detection_and_decode" {
 
     // Non-streaming Responses JSON with hosted image_generation_call.
     let oai_json: str = "{\"id\":\"resp_j1\",\"object\":\"response\",\"status\":\"completed\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_j1\",\"status\":\"completed\",\"result\":\"${AII_TEST_PNG_B64}\"}]}"
-    let json_resp: ImageResponse = decode_image_auto("https://api.openai.com/v1/responses", 200u16, "application/json", oai_json)?
+    let json_resp: ImageResponse = decode_image_response(.OpenAi, 200u16, "application/json", oai_json)?
     assert json_resp.protocol == .OpenAi && json_resp.job_id == .Some("resp_j1") && json_resp.images.len() == 1u64
     assert json_resp.images[0u64].media_type == "image/png"
 
@@ -513,8 +499,6 @@ test "aii_decode_classifies_non_2xx_http_status" {
     assert aii_test_decode_err_is(.Xai, 400u16, "application/json", "{\"error\":{\"message\":\"bad size\"}}", .InvalidRequest)
     assert aii_test_decode_err_is(.CloudflareWorkersAi, 500u16, "image/png", "", .ProviderInternal)
     assert aii_test_decode_status_err(.OpenAi, 302u16, "text/plain", "redirect") == .Some(.ProviderUnknown)
-    assert aii_test_auto_status_err("https://api.openai.com/v1/responses", 429u16, "application/json", "{\"error\":{\"message\":\"rate limit\"}}") == .Some(.RateLimit)
-    assert aii_test_auto_status_err("https://api.openai.com/v1/images/generations", 401u16, "application/json", "{\"error\":{\"message\":\"bad key\"}}") == .Some(.Authentication)
     let accepted: ImageResponse = decode_image_response(.GoogleInteractions, 202u16, "application/json", "{\"id\":\"int-2\",\"status\":\"in_progress\"}")?
     assert accepted.job_id == .Some("int-2") && accepted.status == "in_progress"
 }
@@ -522,7 +506,6 @@ test "aii_decode_classifies_non_2xx_http_status" {
 test "aii_decode_rejects_status_zero" {
     assert aii_test_decode_err_is(.OpenAi, 0u16, "application/json", "{\"data\":[{\"url\":\"https://example.com/a.png\"}]}", .ProviderUnknown)
     assert aii_test_decode_err_is(.OpenAi, 0u16, "application/json", "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
-    assert aii_test_auto_status_err("https://api.openai.com/v1/images/generations", 0u16, "application/json", "{\"data\":[{\"url\":\"https://example.com/a.png\"}]}") == .Some(.ProviderUnknown)
 }
 
 test "aii_decode_data_url_edge_cases" {

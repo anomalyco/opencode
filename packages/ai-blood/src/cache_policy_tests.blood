@@ -529,37 +529,7 @@ test "tail breakpoint skips trailing and interleaved effort and tools markers" {
     assert !is_effort_update_slot(aicp_msg(.User, [CachePartSlot { kind: .Effort }]))
 }
 
-test "effort update resolution freezes top-level effort and strips drifted history" {
-    let empty: Vec<EffortUpdate> = []
-    let r_empty: EffortResolution = resolve_effort_updates(empty, .Some("high"))
-    assert r_empty.keep_markers
-    assert r_empty.effort == .Some("high")
-
-    let low_from_high: Vec<EffortUpdate> = [EffortUpdate { effort: .Some("low"), previous: .Some("high") }]
-    let r_match: EffortResolution = resolve_effort_updates(low_from_high, .Some("low"))
-    assert r_match.keep_markers
-    assert r_match.effort == .Some("high")
-
-    let r_drift: EffortResolution = resolve_effort_updates(low_from_high, .Some("medium"))
-    assert !r_drift.keep_markers
-    assert r_drift.effort == .Some("medium")
-
-    let r_unsup: EffortResolution = apply_effort_updates(false, low_from_high, .Some("low"))
-    assert !r_unsup.keep_markers
-    assert r_unsup.effort == .Some("low")
-
-    let r_sup: EffortResolution = apply_effort_updates(true, low_from_high, .Some("low"))
-    assert r_sup.keep_markers
-    assert r_sup.effort == .Some("high")
-
-    let round_trip: Vec<EffortUpdate> = [
-        EffortUpdate { effort: .Some("low"), previous: .None },
-        EffortUpdate { effort: .None, previous: .Some("low") },
-    ]
-    let r_default: EffortResolution = resolve_effort_updates(round_trip, .None)
-    assert r_default.keep_markers
-    assert r_default.effort is .None
-
+test "ReasoningEffort parses and formats canonical wire values" {
     assert ReasoningEffort.parse("none") == .Some(.Off)
     assert ReasoningEffort.parse("minimal") == .Some(.Minimal)
     assert ReasoningEffort.parse("low") == .Some(.Low)

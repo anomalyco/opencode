@@ -30,8 +30,7 @@ namespace ai_http
 priv const NS_PER_MS: u64 = 1_000_000u64
 priv const CANCEL_SLICE_NS: u64 = 50_000_000u64
 priv const GZIP_STEP_BYTES: u64 = 65_536u64
-priv const GZIP_SSE_WIRE_SLACK: u64 = 67_108_864u64
-priv const GZIP_ERROR_WIRE_SLACK: u64 = 67_108_864u64
+priv const GZIP_WIRE_SLACK: u64 = 67_108_864u64
 priv const MAX_ERROR_BODY_DISPLAY_CHARS: u64 = 2_000u64
 
 /// Configuration for `post_sse`.
@@ -95,8 +94,7 @@ pub struct AdapterConfig {
     /// Permits cleartext `http://` URLs when `true` (fail-closed `false` by default).
     pub allow_http: bool = false,
     /// Permits non-global RFC 6890 addresses when `true` (fail-closed `false` by default;
-    /// refusals surface as retryable `ai.ErrorKind.Network` because `pkg/http` maps
-    /// `http.FetchError.PrivateAddress` to `http.RequestError.Connect`).
+    /// refusals map to `ai.ErrorKind.Network` with `retryable: false`).
     pub allow_private_ips: bool = false,
     /// Wire protocol used when classifying HTTP error responses and named SSE `event: error` frames.
     pub protocol: ai.Protocol = .OpenAiChat,
@@ -224,7 +222,7 @@ priv struct BodyPump {
 
 priv fn gzip_sse_wire_cap(max_out: u64) -> u64 {
     if max_out == std.u64.MAX { return std.u64.MAX }
-    std.u64.saturating_add(std.u64.saturating_mul(max_out, 2u64), GZIP_SSE_WIRE_SLACK)
+    std.u64.saturating_add(std.u64.saturating_mul(max_out, 2u64), GZIP_WIRE_SLACK)
 }
 
 priv fn BodyPump.new(kind: SupportedEncoding, max_out: u64, status: u16, secrecy: Secrecy) -> BodyPump {
@@ -1029,7 +1027,7 @@ priv fn read_error_body_gzip(
     caller_cancel: Option<std.tasks.CancelToken>,
     deadline_ns: Option<u64>,
 ) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
-    let wire_cap = std.u64.saturating_add(max_bytes, GZIP_ERROR_WIRE_SLACK)
+    let wire_cap = std.u64.saturating_add(max_bytes, GZIP_WIRE_SLACK)
     let gz = GzipStream.new(max_bytes, wire_cap, .TruncateAndFinish)
     loop {
         if out.len() >= max_bytes {
@@ -1469,25 +1467,8 @@ pub fn run_step(
         .Ok(p) => p,
         .Err(err) => return .Err(err),
     }
-    let step_cfg = AdapterConfig {
-        max_retries: config.max_retries,
-        base_delay: config.base_delay,
-        backoff_cap: config.backoff_cap,
-        max_delay: config.max_delay,
-        max_timeout_retries: config.max_timeout_retries,
-        unexecuted_only: config.unexecuted_only,
-        max_decompressed_bytes: config.max_decompressed_bytes,
-        max_error_body_bytes: config.max_error_body_bytes,
-        connect_timeout: config.connect_timeout,
-        headers_timeout: config.headers_timeout,
-        idle_timeout: config.idle_timeout,
-        total_timeout: config.total_timeout,
-        error_body_timeout: config.error_body_timeout,
-        accept_gzip: config.accept_gzip,
-        allow_http: config.allow_http,
-        allow_private_ips: config.allow_private_ips,
-        protocol: provider.protocol,
-    }
+    let step_cfg = config.clone()
+    step_cfg.protocol = provider.protocol
     let attempt: u64 = 0u64
     let timeouts: u64 = 0u64
     let total_deadline = compute_total_deadline(step_cfg.total_timeout)

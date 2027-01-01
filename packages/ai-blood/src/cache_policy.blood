@@ -366,23 +366,6 @@ pub fn ReasoningEffort.parse(s: str) -> Option<ReasoningEffort> {
     }
 }
 
-/// One mid-conversation effort-update marker (mirrors upstream `EffortPart`).
-/// Uses `Option<str>` to match upstream open-string reasoning efforts (`None` = model default).
-@derive(Eq, Show)
-pub struct EffortUpdate {
-    pub effort: Option<str> = .None,
-    pub previous: Option<str> = .None,
-}
-
-/// Decision for top-level reasoning effort and mid-conversation effort markers
-/// (mirrors upstream `resolveEffortUpdates` in `effort-updates.ts`).
-/// When valid markers stay in place, the top-level effort freezes at the first marker's
-/// `previous` value so the provider prompt cache stays warm across effort changes.
-@derive(Eq, Show)
-pub struct EffortResolution {
-    pub keep_markers: bool,
-    pub effort: Option<str> = .None,
-}
 
 priv fn aicp_root_len(tree: CacheToolTree) -> u64 {
     let total: u64 = tree.nodes.len()
@@ -599,22 +582,6 @@ priv fn aicp_mark_messages(
     }
 }
 
-priv fn aicp_opt_str_clone(s: Option<str>) -> Option<str> {
-    match s {
-        .Some(v) => .Some(v.clone()),
-        .None => .None,
-    }
-}
-
-priv fn aicp_opt_str_eq(a: Option<str>, b: Option<str>) -> bool {
-    match a {
-        .Some(x) => match b {
-            .Some(y) => x == y,
-            .None => false,
-        },
-        .None => b.is_none(),
-    }
-}
 
 /// Extracts explicit inline-marker capability from a model's cache capability
 /// (mirrors upstream `explicitCache`).
@@ -944,39 +911,6 @@ pub fn plan_cache_for_request(
     aicp_plan_request_cache(layout, explicit, policy)
 }
 
-/// Resolves the frozen top-level reasoning effort and whether mid-conversation effort markers
-/// remain valid (mirrors upstream `resolveEffortUpdates`).
-/// If the last marker disagrees with `current` (reverted/forked history), markers are stripped
-/// and `current` is kept; otherwise markers stay and top-level effort freezes at `updates[0].previous`.
-pub fn resolve_effort_updates(
-    updates: Vec<EffortUpdate>,
-    current: Option<str>,
-) -> EffortResolution {
-    let n: u64 = updates.len()
-    if n == 0u64 {
-        return EffortResolution { keep_markers: true, effort: aicp_opt_str_clone(current) }
-    }
-    if !aicp_opt_str_eq(updates[n - 1u64].effort, current) {
-        return EffortResolution { keep_markers: false, effort: aicp_opt_str_clone(current) }
-    }
-    EffortResolution {
-        keep_markers: true,
-        effort: aicp_opt_str_clone(updates[0u64].previous),
-    }
-}
-
-/// Combines protocol support check with `resolve_effort_updates` (mirrors upstream
-/// `applyEffortUpdates` followed by `resolveEffortUpdates`).
-pub fn apply_effort_updates(
-    supported: bool,
-    updates: Vec<EffortUpdate>,
-    current: Option<str>,
-) -> EffortResolution {
-    if !supported {
-        return EffortResolution { keep_markers: false, effort: aicp_opt_str_clone(current) }
-    }
-    resolve_effort_updates(updates, current)
-}
 
 priv fn is_bedrock_claude_5m(model: str) -> bool {
     model.contains("anthropic.claude-3-5-sonnet-20241022-v2:0")
