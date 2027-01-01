@@ -15,7 +15,7 @@ pub struct MediaJobOptions {
     /// Optional provider-supplied polling URL (relative or absolute).
     pub polling_url: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
     pub max_response_bytes: u64 = 67_108_864u64,
     pub retry: RetryOptions = RetryOptions {},
@@ -35,7 +35,7 @@ pub struct ImageOptions {
     pub previous_interaction_id: str = "",
     pub openai_image_input: Option<OpenAiImageInput> = .None,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
     pub max_response_bytes: u64 = 67_108_864u64,
     pub retry: RetryOptions = RetryOptions {},
@@ -54,7 +54,7 @@ pub struct VideoOptions {
     pub image_url: str = "",
     pub extra_json: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
     pub max_response_bytes: u64 = 67_108_864u64,
     pub retry: RetryOptions = RetryOptions {},
@@ -68,7 +68,7 @@ pub struct SpeechOptions {
     pub speed: Option<f64> = .None,
     pub language: Option<str> = .None,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
     pub max_response_bytes: u64 = 67_108_864u64,
     pub retry: RetryOptions = RetryOptions {},
@@ -94,7 +94,7 @@ pub struct TranscriptionOptions {
     pub speakers: Option<u64> = .None,
     pub timestamps: Option<TranscriptionTimestamps> = .None,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     /// Defaults to 64 MiB (above `http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES`).
     pub max_response_bytes: u64 = 67_108_864u64,
     pub retry: RetryOptions = RetryOptions {},
@@ -110,7 +110,7 @@ pub struct EmbedOptions {
     pub auto_truncate: Option<bool> = .None,
     pub batch: bool = false,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
 }
@@ -124,7 +124,7 @@ pub struct DecisionOptions {
     pub prompt_cache_ttl: Option<str> = .None,
     pub safety_identifier: Option<str> = .None,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
 }
@@ -133,7 +133,7 @@ pub struct DecisionOptions {
 pub struct ExtractOptions {
     pub raw_fields_json: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
 }
@@ -553,10 +553,18 @@ priv enum AimcBody {
     Bytes { content_type: str, data: Vec<u8> },
 }
 
+@derive(Copy, Eq)
+priv enum AimcRetryMode {
+    Standard,
+    UnexecutedOnly,
+    Never,
+}
+
 priv struct AimcCallPolicy {
     timeout: http.ClientTimeout,
     max_response_bytes: u64,
     retry: RetryOptions,
+    retry_mode: AimcRetryMode = .Standard,
 }
 
 priv fn aimc_auth_headers(
@@ -680,7 +688,7 @@ priv fn aimc_vertex_config(p: Provider) -> VertexConfig fails { Error } {
     VertexConfig {
         auth: move vauth,
         project: project.clone(),
-        r#region: location.clone(),
+        r#region: aipr_vertex_location(location),
         base_url: base_url.clone(),
         protocol: .Google,
     }
@@ -728,11 +736,7 @@ priv fn aimc_cf_gateway_run_endpoint(p: Provider) -> AimcEndpoint fails { Error 
     } = p.kind else {
         fail ais_invalid_req("expected cloudflare-ai-gateway provider")
     }
-    let key = aipr_secret_str(p.auth, "cloudflare-ai-gateway")?
-    let gw_key = match gateway_api_key {
-        .Some(k) => k.expose().to_owned(),
-        .None => "",
-    }
+    let (key, gw_key) = aipr_cf_gateway_keys(p.auth, gateway_api_key)?
     let cfg = CloudflareAiGatewayConfig {
         account_id: account_id.clone(),
         gateway_id: gateway_id.clone(),
@@ -814,7 +818,9 @@ priv fn aimc_build_client_request(
             http.ClientBody.Json { data: data.clone() }
         },
         .Bytes { content_type, data } => {
-            if content_type.len() > 0u64 && !hdrs.contains("Content-Type") {
+            // Multipart boundary must always replace any caller- or provider-supplied Content-Type.
+            let is_multipart = std.text.ascii_lower_str(content_type).starts_with("multipart/form-data")
+            if content_type.len() > 0u64 && (is_multipart || !hdrs.contains("Content-Type")) {
                 try {
                     hdrs.set("Content-Type", content_type)?
                 } catch {
@@ -847,29 +853,49 @@ priv fn aimc_execute_raw(
     loop {
         aic_check_cancelled()?
         let creq = aimc_build_client_request(method, url, headers, body, policy)?
-        let step: Result<http.ClientResponse, Error> = try {
-            let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(creq)
-            let resp = match move res {
-                .Ok(r) => r,
-                .Err(ce) => fail aic_map_client_error(ce, err_proto, aic_wall_ms()),
-            }
-            if resp.status < 200u16 || resp.status >= 300u16 {
-                let hs = aic_from_client_headers(resp.headers)
-                let text_body = std.text.from_utf8_lossy(resp.body.view_of())
-                fail classify_http_response_at(err_proto, resp.status, hs, text_body, aic_wall_ms())
-            }
-            resp
-        }
-        match move step {
-            .Ok(resp) => return resp,
-            .Err(err) => {
-                if !aic_should_retry(err, policy.retry, attempt, timeouts) {
-                    fail err
+        let not_sent = false
+        let retry_hint: Option<bool> = .None
+        let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(creq)
+        let err_opt: Option<Error> = match move res {
+            .Ok(resp) => {
+                if resp.status >= 200u16 && resp.status < 300u16 {
+                    return resp
                 }
-                aic_wait_retry(err, policy.retry, attempt)?
-                if err.kind == .Timeout { timeouts += 1u64 }
-                attempt += 1u64
+                let hs = aic_from_client_headers(resp.headers)
+                if resp.status >= 400u16 {
+                    retry_hint = parse_should_retry_headers(hs)
+                }
+                let text_body = std.text.from_utf8_lossy(resp.body.view_of())
+                .Some(classify_http_response_at(err_proto, resp.status, hs, text_body, aic_wall_ms()))
             },
+            .Err(ce) => {
+                match ce {
+                    .Request { kind: .Connect { .. } | .Dns { .. }, .. } => { not_sent = true },
+                    .Response { status, headers: rh, kind: .Status, .. } => {
+                        if status >= 400u16 {
+                            retry_hint = parse_should_retry_headers(aic_from_client_headers(rh))
+                        }
+                    },
+                    _ => (),
+                }
+                .Some(aic_map_client_error(ce, err_proto, aic_wall_ms()))
+            },
+        }
+        if err_opt is .Some(err) {
+            let can_retry = match policy.retry_mode {
+                .Never => false,
+                .Standard => aic_should_retry(err, policy.retry, attempt, timeouts),
+                .UnexecutedOnly => attempt < policy.retry.max_retries
+                    && err.kind != .Cancelled
+                    && err.kind != .QuotaExceeded
+                    && is_unexecuted_error(err, not_sent, retry_hint),
+            }
+            if !can_retry {
+                fail err
+            }
+            aic_wait_retry(err, policy.retry, attempt)?
+            if err.kind == .Timeout { timeouts += 1u64 }
+            attempt += 1u64
         }
     }
 }
@@ -1157,6 +1183,7 @@ pub fn ai.image.start(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .UnexecutedOnly,
     }
     if aimc_is_openai_multipart_edit(proto, req) {
         let (ct, data) = aimc_build_openai_image_multipart(model.provider.provider_id, req)?
@@ -1255,6 +1282,7 @@ pub fn ai.image.cancel(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .Never,
     }
     let _ = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
 }
@@ -1374,6 +1402,7 @@ pub fn ai.video.start(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .UnexecutedOnly,
     }
     let resp = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
     let body = aimc_resp_text(resp, "video")?
@@ -1450,6 +1479,7 @@ pub fn ai.video.cancel(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .Never,
     }
     let _ = aimc_send_media_req(model.provider, ep, mreq, options.headers, policy)?
 }
@@ -1554,6 +1584,7 @@ pub fn ai.speech.generate(
         format: aial_clone_opt_str(options.format),
         speed: options.speed,
         language: aial_clone_opt_str(options.language),
+        allow_language: model.provider.provider_id == "opencode",
     }
     let body = encode_speech_request(proto, req)?
     let (path, decode_fmt) = aimc_speech_path(proto, req)?
@@ -1561,6 +1592,7 @@ pub fn ai.speech.generate(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .UnexecutedOnly,
     }
     let resp = aimc_send(
         model.provider, ep, http.Method.Post, path, [], options.headers, .Json { data: body }, policy,
@@ -1872,6 +1904,7 @@ priv fn aimc_poll_assemblyai_until_done(
     ep: AimcEndpoint,
     move current: TranscriptionResponse,
     job_id: str,
+    polling_url: str,
     caller_headers: Vec<Header>,
     policy: AimcCallPolicy,
     poll: PollPolicy,
@@ -1879,8 +1912,12 @@ priv fn aimc_poll_assemblyai_until_done(
 ) -> TranscriptionResponse needs { http.Client, std.sys.Clock } fails { Error } {
     let attempt: u64 = 0u64
     let is_initial = allow_unknown_initial
-    let enc_id = encode_path_segment(job_id, "transcription job_id", .InvalidRequest)?
-    let path = "/v2/transcript/${enc_id}"
+    let path = if polling_url.trim().len() > 0u64 {
+        polling_url.trim()
+    } else {
+        let enc_id = encode_path_segment(job_id, "transcription job_id", .InvalidRequest)?
+        "/v2/transcript/${enc_id}"
+    }
     loop {
         let st = std.text.ascii_lower_str(current.status.trim())
         if st == "completed" {
@@ -1923,6 +1960,7 @@ pub fn ai.transcription.start(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .UnexecutedOnly,
     }
     if proto == .AssemblyAi {
         let audio_url = match options.audio_url {
@@ -1987,7 +2025,7 @@ pub fn ai.transcription.generate(
         retry: options.retry,
     }
     aimc_poll_assemblyai_until_done(
-        model, ep, move initial, job_id, options.headers, policy, options.poll, true,
+        model, ep, move initial, job_id, "", options.headers, policy, options.poll, true,
     )?
 }
 
@@ -2033,7 +2071,7 @@ pub fn ai.transcription.result(
         retry: options.retry,
     }
     aimc_poll_assemblyai_until_done(
-        model, ep, move first, job_id, options.headers, policy, options.poll, false,
+        model, ep, move first, job_id, options.polling_url, options.headers, policy, options.poll, false,
     )?
 }
 
@@ -2225,6 +2263,7 @@ pub fn decide(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .UnexecutedOnly,
     }
     let resp = aimc_execute_raw(
         http.Method.Post, url, headers, .Json { data: req_body.clone() }, err_proto, policy,
@@ -2265,6 +2304,7 @@ pub fn ai.experimental.extract(
         timeout: options.timeout,
         max_response_bytes: options.max_response_bytes,
         retry: options.retry,
+        retry_mode: .UnexecutedOnly,
     }
     let resp = aimc_send(
         model.provider, ep, http.Method.Post, "/${model_path}", [], options.headers,

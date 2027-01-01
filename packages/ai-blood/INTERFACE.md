@@ -12,7 +12,8 @@ Public contract for the `ai` Blood library (`namespace ai`, pinned to Blood `0.0
   - Tests: `http.Client.Stub(move stub), std.sys.Clock.Fixed` (no sockets/TLS/FFI) or `tls.Unaudited`.
   - No TLS: `tls.Disabled` (with `http.Client.Reactor` for cleartext `http://` or private IPs).
 - **Bedrock SigV4:** `amazon_bedrock` signs requests with unaudited `std.crypto` (`sha256` and `hmac_sha256`) using `std.sys.Clock.wall()` (or `now_unix_s` in `ai.codec.encode_request`).
-- **Retries:** built-in AI-aware retry (`RetryOptions`, default `max_retries: 2`) retries `RateLimit` (`429`), overloaded (`529`), transient `5xx`/network/timeout failures, and pre-first-event SSE errors, honoring `x-should-retry`, `retry-after-ms`, and `Retry-After`. Never retries `Cancelled`, `ContentFilter`, or `QuotaExceeded`. Sleeps are sliced to observe `std.tasks.scope_cancelled()`.
+- **Timeouts:** option structs default to `http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 }` (matching `@opencode/ai`).
+- **Retries:** built-in AI-aware retry (`RetryOptions`, default `max_retries: 2`) retries `RateLimit` (`429`), overloaded (`529`), transient `5xx`/network/timeout failures, and pre-first-event SSE errors, honoring `x-should-retry`, `retry-after-ms`, and `Retry-After`. Billed media submits (`image`/`video`/`transcription` `start`, `speech.generate`), `decide`, and `ai.experimental.extract` retry only when clearly unexecuted (rate limits, `503`/`529`, DNS/connect failure, or explicit `x-should-retry: true`); `cancel` never retries; `embed` and `status`/`result` polls use standard retry. Never retries `Cancelled`, `ContentFilter`, or `QuotaExceeded`. Sleeps are sliced to observe `std.tasks.scope_cancelled()`.
 
 ## Providers, Auth, and Models (`src/provider.blood`, `src/media_client.blood`)
 
@@ -110,7 +111,7 @@ pub fn ai.codec.encode_request(
     model: Model,
     messages: Vec<Message>,
     options: TextOptions = TextOptions {},
-    now_unix_s: i64 = 0i64,
+    now_unix_s: Option<i64> = .None,
 ) -> http.ClientRequest fails { Error }
 
 pub fn ai.codec.classify_error(

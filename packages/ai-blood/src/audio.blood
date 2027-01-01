@@ -74,6 +74,8 @@ priv struct SpeechRequest {
     pub format: Option<str> = .None,
     pub speed: Option<f64> = .None,
     pub language: Option<str> = .None,
+    /// Allows `language` on `SpeechProtocol.OpenAi` for hosts such as `opencode` that accept it.
+    pub allow_language: bool = false,
 }
 
 /// Decoded speech synthesis response payload holding raw audio bytes (both for raw `audio/*` and
@@ -560,7 +562,7 @@ priv fn aia_encode_openai_speech(
     if voice.len() == 0u64 {
         fail ais_invalid_req("OpenAI speech requires a non-empty voice")
     }
-    if lang_opt.is_some() {
+    if lang_opt.is_some() && !req.allow_language {
         fail ais_unsupported("OpenAI speech does not support language")
     }
     if fmt_opt is .Some(fmt) {
@@ -578,6 +580,9 @@ priv fn aia_encode_openai_speech(
     }
     if req.speed is .Some(sp) {
         aia_push_kv_f64(mut b, "speed", sp)
+    }
+    if lang_opt is .Some(lang) {
+        ais_push_kv_str(mut b, "language", lang)
     }
     ais_wrap_object(mut b)
 }

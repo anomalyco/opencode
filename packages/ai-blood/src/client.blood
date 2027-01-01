@@ -57,7 +57,7 @@ pub struct TextOptions {
     pub system_cache: Option<CacheHint> = .None,
     pub cached_content: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
     pub anthropic: AnthropicRequestOptions = AnthropicRequestOptions {},
@@ -75,7 +75,7 @@ pub struct LoopOptions {
     pub reasoning: Option<RequestReasoning> = .None,
     pub disable_parallel_tool_use: bool = false,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub retry: RetryOptions = RetryOptions {},
 }
 
@@ -84,7 +84,7 @@ pub struct CompactOptions {
     pub instructions: str = "",
     pub previous_response_id: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
 }
@@ -178,6 +178,7 @@ pub linear struct TextStream {
     priv kind: AidCodecKind,
     priv queue: Vec<StreamEvent>,
     priv queue_at: u64,
+    priv pending_error: Option<Error>,
     priv eof: bool,
     priv finished: bool,
 }
@@ -473,6 +474,12 @@ priv fn aic_read_error_body(mut body: http.BodyHandle) -> str needs { http.Clien
 priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
     let err_proto = aid_codec_error_protocol(s.kind)
     while s.queue_at >= s.queue.len() {
+        if s.pending_error is .Some(err) {
+            let out_err = ais_copy_error(err)
+            s.pending_error = .None
+            s.finished = true
+            fail out_err
+        }
         if s.finished { return }
         if s.queue.len() > 0u64 {
             s.queue.clear()
@@ -480,7 +487,11 @@ priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
         }
         if s.eof {
             s.finished = true
-            s.decoder.finish(mut s.queue, .RequireReason)?
+            let fin_res: Result<(), Error> = try s.decoder.finish(mut s.queue, .RequireReason)
+            if fin_res is .Err(err) {
+                s.pending_error = .Some(err)
+                continue
+            }
             return
         }
         aic_check_cancelled()?
@@ -494,7 +505,19 @@ priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
             s.eof = true
         }
         if chunk.data.len() > 0u64 {
-            s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)?
+            let feed_res: Result<(), Error> =
+                try s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)
+            match move feed_res {
+                .Ok(()) => {
+                    if aid_codec_is_terminal(s.decoder.codec) {
+                        s.eof = true
+                    }
+                },
+                .Err(err) => {
+                    // Hold the error until any events decoded earlier in this chunk are drained.
+                    s.pending_error = .Some(err)
+                },
+            }
         }
     }
 }
@@ -572,6 +595,7 @@ priv fn aic_open_stream_once(
         kind: built.kind,
         queue: [],
         queue_at: 0u64,
+        pending_error: .None,
         eof: false,
         finished: false,
     }

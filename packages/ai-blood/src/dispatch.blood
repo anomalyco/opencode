@@ -26,6 +26,21 @@ priv fn aid_codec_is_event_stream(kind: AidCodecKind) -> bool {
     kind == .BedrockConverse
 }
 
+/// Whether `st` has seen its protocol's terminal frame, matching `protocol.stream.terminal` in
+/// `@opencode/ai`. `OpenAiChat` and `MistralChat` wait for `[DONE]` (not `finish_reason`) so
+/// trailing usage chunks are preserved; `Anthropic`, `Google`, and `BedrockConverse` have no
+/// `stream.terminal` predicate upstream and read to EOF (preserving trailing `metadata`/usage).
+priv fn aid_codec_is_terminal(st: CodecState) -> bool {
+    match st.kind {
+        .OpenAiChat => st.oac.done_sealed,
+        .MistralChat => st.mst.done,
+        .OpenAiResponses => st.oar.terminal_kind != .Pending || st.oar.sealed,
+        .Cohere => stream_is_sealed(st.coh.lifecycle),
+        .GoogleInteractions => stream_is_sealed(st.gi.lifecycle),
+        .Anthropic | .Google | .BedrockConverse => false,
+    }
+}
+
 priv fn aid_codec_error_protocol(kind: AidCodecKind) -> Protocol {
     match kind {
         .OpenAiChat | .MistralChat | .Cohere | .BedrockConverse => .OpenAiChat,

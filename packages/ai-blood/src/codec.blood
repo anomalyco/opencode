@@ -24,16 +24,20 @@ pub struct ai.codec.Decoder {
 /// Encodes a streaming text request for `model` into a ready-to-send `http.ClientRequest`.
 ///
 /// Applies provider routing, auth headers, `anthropic-beta` flags, portable reasoning lowering,
-/// and `Accept-Encoding: identity` (unless overridden in `options.headers`). `now_unix_s` is used
-/// only when signing AWS SigV4 requests for `amazon_bedrock`.
+/// and `Accept-Encoding: identity` (unless overridden in `options.headers`). `now_unix_s` is
+/// required when signing AWS SigV4 requests for `amazon_bedrock` (`Auth.Aws`); omitting it fails
+/// with `ErrorKind.InvalidRequest`. Other providers ignore it.
 pub fn ai.codec.encode_request(
     model: Model,
     messages: Vec<Message>,
     options: TextOptions = TextOptions {},
-    now_unix_s: i64 = 0i64,
+    now_unix_s: Option<i64> = .None,
 ) -> http.ClientRequest fails { Error } {
+    if model.provider.kind is .Bedrock { .. } && model.provider.auth is .Aws { .. } && now_unix_s.is_none() {
+        fail ais_invalid_req("ai.codec.encode_request requires now_unix_s when signing amazon-bedrock requests with Auth.Aws")
+    }
     let req = aic_build_request(model, messages, options)?
-    let built = aipr_build_text_post(model, req, now_unix_s)?
+    let built = aipr_build_text_post(model, req, now_unix_s ?? 0i64)?
     aic_to_client_request(built.post, options.timeout, options.max_response_bytes, true)?
 }
 
