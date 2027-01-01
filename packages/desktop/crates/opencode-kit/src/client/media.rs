@@ -318,7 +318,7 @@ impl Server {
         use std::io::Read as _;
 
         let agent = self.agent();
-        let url = format!("{}{path}", self.base);
+        let url = self.endpoint_url(path);
         let mut resp = super::http::call_idempotent(None, || {
             let mut req = agent
                 .get(&url)

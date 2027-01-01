@@ -222,13 +222,21 @@ fn check(s: &Arc<Stream>, expected_epoch: u64, at: Instant, wall: SystemTime) {
 /// HTTP `2xx` responses, `Ok(false)` for non-`2xx` HTTP errors (e.g. `401`/`503`, which must not
 /// be treated as healthy), and `Err(WireError)` on transport refusal or silence past [`CHECK`].
 fn answers(server: &Server) -> Result<bool, WireError> {
-    let config = net_trust::agent_config_for(&server.base)
+    let agent = if let Some(cfg) = server.p2p_config() {
+        super::p2p::p2p_agent(cfg, 0)
+    } else {
+        let config = net_trust::agent_config_for(&server.base)
+            .timeout_global(Some(CHECK))
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_idle_connections(0);
+        net_trust::build_agent(if http::loopback(&server.base) { config.proxy(None) } else { config }.build())
+    };
+    let mut req = agent
+        .get(server.endpoint_url("/api/info"))
+        .config()
         .timeout_global(Some(CHECK))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_idle_connections(0);
-    let agent = net_trust::build_agent(if http::loopback(&server.base) { config.proxy(None) } else { config }.build());
-    let mut req = agent.get(format!("{}/api/info", server.base));
+        .build();
     if let Some(a) = &server.auth {
         req = req.header("Authorization", a);
     }

@@ -198,13 +198,13 @@ impl Server {
     /// thread, so an `https` server's first use reads the certificate store there, not where the
     /// server was named.
     pub(crate) fn agent(&self) -> std::borrow::Cow<'_, ureq::Agent> {
-        let (cached_base, agent) = self.agent.get_or_init(|| (self.base.clone(), agent_for(&self.base)));
-        if *cached_base == self.base {
-            std::borrow::Cow::Borrowed(agent)
-        } else {
-            // Defensive fallback if an external embedder mutated `pub base` after construction.
-            std::borrow::Cow::Owned(agent_for(&self.base))
-        }
+        let make = || {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(cfg) = &self.p2p { return super::p2p::p2p_agent(cfg, MAX_IDLE_CONNECTIONS_PER_SERVER); }
+            agent_for(&self.base)
+        };
+        let (cached_base, agent) = self.agent.get_or_init(|| (self.base.clone(), make()));
+        if *cached_base == self.base { std::borrow::Cow::Borrowed(agent) } else { std::borrow::Cow::Owned(make()) }
     }
 
     /// Approximate Rust-heap bytes retained by this server's lazily initialized HTTP agent
