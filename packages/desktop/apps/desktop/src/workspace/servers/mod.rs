@@ -243,9 +243,9 @@ impl Server {
 }
 
 /// What a check found (`ServerProbeResult`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Health {
-    Healthy,
+    Healthy { hostname: Option<String> },
     /// The server rejects the saved credentials.
     Unauthorized,
     Unreachable,
@@ -412,7 +412,7 @@ fn finish_check(
         machine::wipe_string(pw);
     }
     match res {
-        Ok(_) => Health::Healthy,
+        Ok(info) => Health::Healthy { hostname: info.hostname },
         Err(opencode_kit::servers::probe::RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
     }
@@ -450,7 +450,7 @@ pub(super) async fn check_http(http: &machine::Http, timeout: Duration) -> Healt
         )
         .await
         {
-            opencode_kit::servers::ProbeResult::Healthy { .. } => Health::Healthy,
+            opencode_kit::servers::ProbeResult::Healthy { hostname, .. } => Health::Healthy { hostname },
             opencode_kit::servers::ProbeResult::Unauthorized => Health::Unauthorized,
             opencode_kit::servers::ProbeResult::Unreachable => Health::Unreachable,
         };

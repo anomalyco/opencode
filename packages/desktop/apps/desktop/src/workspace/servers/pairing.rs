@@ -117,9 +117,12 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     // The token works on every address: keep the first one when it answers.
     if i != 0 && first_answered == Some(true) {
         let first_url = &link.urls[0];
-        let first_ok = opencode_kit::async_task::block_on_fast(
-            super::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
-        ) == super::Health::Healthy;
+        let first_ok = matches!(
+            opencode_kit::async_task::block_on_fast(
+                super::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
+            ),
+            super::Health::Healthy { .. }
+        );
         if first_ok {
             return Redeemed::Paired(Pairing { url: first_url.clone(), password: token });
         }
@@ -393,8 +396,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     let server_name = enrolled
         .server_name
         .or(probe_hostname)
-        .or_else(|| link.name.clone())
-        .or(Some(enrolled.assigned_name));
+        .or_else(|| link.name.clone());
     P2pPairOutcome::Done(Event::SubmitSucceeded {
         attempt,
         http: Http {
@@ -417,7 +419,7 @@ fn finish_pair(
 ) -> (super::machine::Event, Option<(String, Pairing)>) {
     use super::machine::{Error, Event, Http};
     let error = match health {
-        super::Health::Healthy => {
+        super::Health::Healthy { hostname } => {
             return (
                 Event::SubmitSucceeded {
                     attempt,
@@ -427,7 +429,7 @@ fn finish_pair(
                         password: Some(paired.password),
                         relays: None,
                         p2p_device_id: None,
-                        server_name: None,
+                        server_name: hostname,
                     },
                 },
                 None,
@@ -492,9 +494,10 @@ pub(super) async fn pair(
         }
     };
     if let Some(url) = preferred.filter(|u| *u != paired.url)
-        && super::check_secret(&url, None, Some(&paired.password), Duration::from_secs(30)).await == super::Health::Healthy
+        && let health @ super::Health::Healthy { .. } =
+            super::check_secret(&url, None, Some(&paired.password), Duration::from_secs(30)).await
     {
-        return finish_pair(attempt, code, Pairing { url, password: paired.password }, super::Health::Healthy);
+        return finish_pair(attempt, code, Pairing { url, password: paired.password }, health);
     }
     let health = super::check_secret(&paired.url, None, Some(&paired.password), Duration::from_secs(30)).await;
     finish_pair(attempt, code, paired, health)

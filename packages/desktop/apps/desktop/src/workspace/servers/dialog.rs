@@ -367,12 +367,15 @@ fn step_dialog(s: &mut App, tx: &mut Tx, step: impl FnOnce(&mut Dialog) -> Optio
 
 fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
-        Effect::ConnectHttp { attempt, http } => {
+        Effect::ConnectHttp { attempt, mut http } => {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
                 let health = super::check_http(&http, Duration::from_secs(30)).await;
                 let event = match health {
-                    super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
+                    super::Health::Healthy { hostname } => {
+                        http.server_name = http.server_name.or(hostname);
+                        Event::SubmitSucceeded { attempt, http }
+                    }
                     super::Health::Unauthorized => {
                         drop(http);
                         Event::SubmitFailed { attempt, error: Error::Unauthorized }
@@ -666,8 +669,10 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
             password_field,
         ]));
     }
-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("rune.dialog.server.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     let adding = state.target == Target::Add;
+    if !adding {
+        body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("rune.dialog.server.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+    }
     let switch = if adding && state.method == Method::Link {
         use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
         const KEY: &str = "dialog-server-advanced";

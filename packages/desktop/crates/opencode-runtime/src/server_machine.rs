@@ -404,7 +404,7 @@ impl State {
         let value = if self.method == Method::Link { &self.draft.link } else { &self.draft.url };
         let name = Some(self.draft.name.trim().to_owned())
             .filter(|n| !n.is_empty())
-            .or_else(|| http.server_name.clone().filter(|n| !n.trim().is_empty()))
+            .or_else(|| (self.target == Target::Add).then(|| http.server_name.clone()).flatten().filter(|n| !n.trim().is_empty()))
             .or_else(|| pairing::pairing_link(value).and_then(|link| link.name));
         let worker_enabled = match &self.target {
             Target::Edit(o) => o.worker_enabled,

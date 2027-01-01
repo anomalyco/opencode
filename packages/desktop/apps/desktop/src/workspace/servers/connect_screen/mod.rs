@@ -673,7 +673,7 @@ fn run_effect(s: &mut App, effect: ScreenEffect, tx: &mut Tx) {
 
 fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
     match effect {
-        Effect::ConnectHttp { attempt, http } => {
+        Effect::ConnectHttp { attempt, mut http } => {
             if is_mixed_content(&http.url) {
                 drop(http);
                 dispatch_attempt(s, attempt, Event::SubmitFailed { attempt, error: Error::Redeem(t!("server.connect.mixedContent").to_owned()) }, tx);
@@ -683,7 +683,10 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
             crate::plugin_host::tasks::run_foreground_async(async move {
                 let health = super::check_http(&http, Duration::from_secs(30)).await;
                 let event = match health {
-                    super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
+                    super::Health::Healthy { hostname } => {
+                        http.server_name = http.server_name.or(hostname);
+                        Event::SubmitSucceeded { attempt, http }
+                    }
                     super::Health::Unauthorized => {
                         drop(http);
                         Event::SubmitFailed { attempt, error: Error::Unauthorized }
