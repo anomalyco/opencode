@@ -827,10 +827,11 @@ impl GroupView {
             Kind::Media => (None, None),
         };
         inner.open.set(header.is_some() && mode.is_some());
-        // An exploration group shows its tools' media itself, open or closed; the others do while they are closed, and
-        // only with rich media.
-        let explores = group.kind == Kind::Exploration && grouped;
-        let shows = explores || group.kind == Kind::Media || header.is_some() && mode.is_none() && cx.rich_media;
+        // With `folded_media`, an exploration group shows its tools' media itself, open or closed; the others do while
+        // they are closed, and only with rich media.
+        let explores = cx.folded_media && group.kind == Kind::Exploration && grouped;
+        let folded = cx.folded_media && cx.rich_media && header.is_some() && mode.is_none();
+        let shows = explores || folded || group.kind == Kind::Media;
         self.show_media(cx, if shows { tools(cx, group, pending) } else { Vec::new() });
         inner.paint(header);
         let children = mode.map_or(&[][..], |_| &group.children[..]);
