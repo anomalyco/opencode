@@ -117,6 +117,55 @@ test("merges inline CLI config content over the global config", async () => {
   }
 })
 
+test("expands environment variables and keeps the references when saving", async () => {
+  await using directory = await tmpdir()
+  const file = path.join(directory.path, "cli.json")
+  const previous = process.env.OPENCODE_TEST_PLUGINS
+  const plugins = [
+    "{env:OPENCODE_TEST_PLUGINS}/hello",
+    { package: "acme@1", options: { token: "{env:OPENCODE_TEST_PLUGINS}" } },
+  ]
+  await Bun.write(file, JSON.stringify({ plugins, theme: { name: "a{env:OPENCODE_TEST_UNSET}b" } }))
+  process.env.OPENCODE_TEST_PLUGINS = String.raw`C:\plugins`
+
+  try {
+    const result = await run(
+      directory.path,
+      Effect.gen(function* () {
+        const service = yield* Config.Service
+        const loaded = yield* service.get()
+        const updated = yield* service.update((draft) => {
+          draft.mouse = false
+          draft.plugins = [
+            "first",
+            ...(draft.plugins ?? []).map((entry) =>
+              typeof entry === "string" ? entry : { ...entry, package: "acme@2" },
+            ),
+          ]
+        })
+        const removed = yield* service.update((draft) => {
+          draft.plugins = draft.plugins?.filter((entry) => entry !== "first")
+        })
+        return { loaded, updated, removed }
+      }),
+    )
+    const expanded = String.raw`C:\plugins/hello`
+    const options = { token: String.raw`C:\plugins` }
+    expect(result.loaded.plugins).toEqual([expanded, { package: "acme@1", options }])
+    expect(result.loaded.theme).toEqual({ name: "ab" })
+    expect(result.updated.plugins).toEqual(["first", expanded, { package: "acme@2", options }])
+    expect(result.removed.plugins).toEqual([expanded, { package: "acme@2", options }])
+    expect(await Bun.file(file).json()).toMatchObject({
+      mouse: false,
+      theme: { name: "a{env:OPENCODE_TEST_UNSET}b" },
+      plugins: [plugins[0], { package: "acme@2", options: { token: "{env:OPENCODE_TEST_PLUGINS}" } }],
+    })
+  } finally {
+    if (previous === undefined) delete process.env.OPENCODE_TEST_PLUGINS
+    else process.env.OPENCODE_TEST_PLUGINS = previous
+  }
+})
+
 test("keeps the last good config during a partial save and applies the next valid edit", async () => {
   await using directory = await tmpdir()
   const service = await run(directory.path, Config.Service)

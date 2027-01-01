@@ -36,6 +36,19 @@ OpenCode adds `$schema` when it creates or migrates this file. Valid edits reloa
 
 Unknown settings are ignored. Keep `$schema` so your editor flags invalid values.
 
+### Environment variables
+
+Use `{env:VARIABLE_NAME}` inside a string value to substitute an environment variable:
+
+```json title="cli.json"
+{
+  "plugins": ["{env:MY_PLUGINS}/hello"]
+}
+```
+
+If the variable is not set, it is replaced with an empty string. Changing settings from the TUI keeps the references in
+the file.
+
 ### Legacy `tui.json`
 
 V1 kept terminal client settings in `tui.json`. V2 reads it once, as a migration source, and never layers it under
