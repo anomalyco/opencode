@@ -26,6 +26,7 @@ pub enum Page {
     Shortcuts,
     Terminal,
     Servers,
+    Devices,
     Experimental,
     About,
     /// A plugin's own page (`SettingsPage` without a host page), by its contribution key.
@@ -51,6 +52,7 @@ impl Page {
             Page::Shortcuts => "shortcuts",
             Page::Terminal => "terminal",
             Page::Servers => "servers",
+            Page::Devices => "devices",
             Page::Experimental => "experimental",
             Page::About => "about",
             Page::Plugin(id) => id,
@@ -83,6 +85,7 @@ impl Page {
             "shortcuts" | "keybinds" => Page::Shortcuts,
             "terminal" => Page::Terminal,
             "servers" | "server" => Page::Servers,
+            "devices" => Page::Devices,
             "experimental" => Page::Experimental,
             "about" => Page::About,
             // A project's page names no project; its list stands in.
@@ -107,6 +110,7 @@ impl Page {
             Page::Shortcuts => t!("settings.shortcuts.title"),
             Page::Terminal => t!("rune.settings.tab.terminal"),
             Page::Servers => t!("settings.section.server"),
+            Page::Devices => t!("rune.settings.tab.devices"),
             Page::Experimental => t!("settings.tab.experimental"),
             Page::About => t!("settings.tab.about"),
             Page::Plugin(_) => "",
@@ -127,7 +131,7 @@ impl Page {
     pub fn per_server(&self) -> bool {
         matches!(
             self,
-            Page::Providers | Page::Models | Page::Roles | Page::Extensions | Page::Projects | Page::Worktrees | Page::Project(..)
+            Page::Providers | Page::Models | Page::Roles | Page::Extensions | Page::Projects | Page::Worktrees | Page::Devices | Page::Project(..)
         )
     }
 
@@ -147,6 +151,7 @@ impl Page {
             Page::Shortcuts => &ic::KEYBOARD,
             Page::Terminal => &ic::TERMINAL,
             Page::Servers => &ic::SERVER,
+            Page::Devices => &ic::MONITOR,
             Page::Experimental => &ic::FLASK,
             Page::About => &ic::INFO,
             Page::Project(_, tab) => tab.icon(),
