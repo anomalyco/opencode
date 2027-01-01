@@ -1087,6 +1087,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-p2p",
  "opencode-pickers",
  "opencode-platform",
  "opencode-plugin-runtime",

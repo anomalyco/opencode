@@ -180,19 +180,33 @@ impl StreamShared {
     }
 
     /// Removes the front outbound frame after `bp_conn_send` returns `BP_OK` and returns whether
-    /// a deferred FIN (`bp_conn_close_stream`) should now be sent.
+    /// a deferred FIN (`bp_conn_close_stream`) should now be sent. Fires the readiness waker when
+    /// outbound queue space reopens below `MAX_TX_QUEUE_BYTES` so non-blocking writers recover
+    /// immediately from `WouldBlock`.
     pub(crate) fn pop_tx_front(&self) -> bool {
-        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(frame) = st.tx_queue.pop_front() {
-            st.tx_queued_bytes = st.tx_queued_bytes.saturating_sub(frame.len());
-            self.condvar.notify_all();
+        let (send_fin, waker) = {
+            let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut wake = None;
+            if let Some(frame) = st.tx_queue.pop_front() {
+                let was_full = st.tx_queued_bytes >= MAX_TX_QUEUE_BYTES;
+                st.tx_queued_bytes = st.tx_queued_bytes.saturating_sub(frame.len());
+                self.condvar.notify_all();
+                if was_full && (st.tx_queued_bytes < MAX_TX_QUEUE_BYTES || st.tx_queue.is_empty()) {
+                    wake = st.waker.clone();
+                }
+            }
+            let send_fin = if st.tx_queue.is_empty() && st.fin_pending {
+                st.fin_pending = false;
+                true
+            } else {
+                false
+            };
+            (send_fin, wake)
+        };
+        if let Some(w) = waker {
+            w();
         }
-        if st.tx_queue.is_empty() && st.fin_pending {
-            st.fin_pending = false;
-            true
-        } else {
-            false
-        }
+        send_fin
     }
 
     pub(crate) fn has_tx_work(&self) -> bool {

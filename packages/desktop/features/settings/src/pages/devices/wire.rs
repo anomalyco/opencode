@@ -65,7 +65,7 @@ impl DeviceInfo {
         self.has_capability("worker")
             || self.kind == DeviceKind::Worker
             || self.role.eq_ignore_ascii_case("worker")
-            || self.role.eq_ignore_ascii_case("desktop")
+            || (self.capabilities.is_empty() && self.role.eq_ignore_ascii_case("desktop"))
     }
 
     pub fn badges(&self) -> Vec<CapabilityBadge> {
@@ -81,9 +81,11 @@ pub fn capability_badges(
 ) -> Vec<CapabilityBadge> {
     let has_client = capabilities.iter().any(|c| c.eq_ignore_ascii_case("client"));
     let has_worker = capabilities.iter().any(|c| c.eq_ignore_ascii_case("worker"));
-    let is_desktop = role.eq_ignore_ascii_case("desktop") || (has_client && has_worker);
-    if is_desktop {
+    if (has_client && has_worker) || (capabilities.is_empty() && role.eq_ignore_ascii_case("desktop")) {
         return vec![CapabilityBadge::Desktop, CapabilityBadge::Worker];
+    }
+    if role.eq_ignore_ascii_case("desktop") && has_client {
+        return vec![CapabilityBadge::Desktop];
     }
     if has_worker || kind == DeviceKind::Worker || role.eq_ignore_ascii_case("worker") {
         return vec![CapabilityBadge::Worker];

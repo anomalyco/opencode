@@ -144,6 +144,28 @@ impl SignalClient {
         !self.urls.is_empty()
     }
 
+    pub(crate) fn is_fatal(&self) -> bool {
+        matches!(self.state, SignalState::Fatal(_) | SignalState::Closed)
+    }
+
+    /// Merges any newly requested relay URLs into this endpoint's candidate list without
+    /// duplicating existing entries or tearing down a live relay session.
+    pub(crate) fn add_relays(&mut self, relays: &[String]) {
+        let was_empty = self.urls.is_empty();
+        for url in relays {
+            let trimmed = url.trim();
+            if !trimmed.is_empty() && !self.urls.iter().any(|u| u == trimmed) {
+                self.urls.push(trimmed.to_owned());
+            }
+        }
+        if was_empty
+            && !self.urls.is_empty()
+            && let SignalState::Disconnected { retry_at, .. } = &mut self.state
+        {
+            *retry_at = Instant::now();
+        }
+    }
+
     /// Marks the oneshot poller interest disarmed after `poller.wait` delivered `poll_key`.
     pub(crate) fn on_poll_event(&mut self) {
         self.armed = None;

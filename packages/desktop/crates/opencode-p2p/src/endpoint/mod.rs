@@ -34,6 +34,9 @@ pub(crate) fn now_unix_secs() -> u64 {
 }
 
 pub(crate) enum DriverCmd {
+    AddRelays {
+        relays: Vec<String>,
+    },
     WaitSignalReady {
         reply: Sender<Result<(), P2pError>>,
     },
@@ -95,6 +98,7 @@ pub(crate) struct EndpointInner {
     pub(super) poller: Arc<Poller>,
     pub(super) public_key: [u8; 32],
     pub(super) stopped: Arc<AtomicBool>,
+    pub(super) unusable: Arc<AtomicBool>,
 }
 
 impl Drop for EndpointInner {
@@ -149,7 +153,9 @@ impl P2pEndpoint {
         let (boot_tx, boot_rx) = channel();
 
         let stopped = Arc::new(AtomicBool::new(false));
+        let unusable = Arc::new(AtomicBool::new(false));
         let thread_stopped = Arc::clone(&stopped);
+        let thread_unusable = Arc::clone(&unusable);
         let thread_poller = Arc::clone(&poller);
         let thread_cmd_tx = cmd_tx.clone();
         let stun = stun_addr.or_else(|| {
@@ -159,7 +165,17 @@ impl P2pEndpoint {
             .name("opencode-p2p-driver".to_owned())
             .stack_size(DRIVER_STACK_BYTES)
             .spawn(move || {
-                run_driver(lib, identity, relays, stun, thread_poller, thread_cmd_tx, cmd_rx, boot_tx);
+                run_driver(
+                    lib,
+                    identity,
+                    relays,
+                    stun,
+                    thread_poller,
+                    thread_cmd_tx,
+                    cmd_rx,
+                    boot_tx,
+                    thread_unusable,
+                );
                 thread_stopped.store(true, Ordering::Release);
             })
             .map_err(|e| P2pError::ConnectFailed(format!("failed to spawn p2p driver: {e}")))?;
@@ -168,7 +184,7 @@ impl P2pEndpoint {
             .recv()
             .map_err(|_| P2pError::ConnectFailed("p2p driver exited during startup".into()))??;
 
-        Ok(Self { inner: Arc::new(EndpointInner { cmd_tx, poller, public_key, stopped }) })
+        Ok(Self { inner: Arc::new(EndpointInner { cmd_tx, poller, public_key, stopped, unusable }) })
     }
 
     pub fn public_key(&self) -> &[u8; 32] {
@@ -178,6 +194,27 @@ impl P2pEndpoint {
     /// True if this endpoint's driver thread has exited.
     pub fn is_stopped(&self) -> bool {
         self.inner.stopped.load(Ordering::Acquire)
+    }
+
+    /// True while the driver thread is alive and its signaling client has not entered a terminal
+    /// fatal state (such as `duplicate_login`).
+    pub fn is_usable(&self) -> bool {
+        !self.inner.stopped.load(Ordering::Acquire) && !self.inner.unusable.load(Ordering::Acquire)
+    }
+
+    /// True if two handles refer to the same underlying endpoint driver.
+    pub(crate) fn same_endpoint(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Merges newly requested relay URLs into this running endpoint's signaling candidate list.
+    pub fn add_relays(&self, relays: &[String]) {
+        if relays.is_empty() || !self.is_usable() {
+            return;
+        }
+        if self.inner.cmd_tx.send(DriverCmd::AddRelays { relays: relays.to_vec() }).is_ok() {
+            self.inner.poller.notify().ok();
+        }
     }
 
     /// Flushes any pending close/abort frames and waits up to `timeout` for the driver to exit.

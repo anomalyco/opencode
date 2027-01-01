@@ -607,8 +607,13 @@ pub fn http_row<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSer
 #[inline(never)]
 fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden: bool, authenticate: Option<El>, dots: El) -> El {
     let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
+    let address = if opencode_kit::client::parse_p2p_url(&server.url).is_some() {
+        "p2p".to_owned()
+    } else {
+        server.url.clone()
+    };
     row().w_full().gap(16.0).center_y()
-        .child(server_lead(p, health, server.label(), server.url.clone(), badge, hidden))
+        .child(server_lead(p, health, server.label(), address, badge, hidden))
         .child(row().gap(8.0).center_y().children(authenticate).child(dots))
 }
 

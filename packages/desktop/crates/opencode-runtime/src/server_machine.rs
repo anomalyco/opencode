@@ -50,6 +50,8 @@ pub struct Original {
     pub password: Option<SecretString>,
     pub unauthorized: bool,
     pub worker_enabled: Option<bool>,
+    pub relays: Option<Vec<String>>,
+    pub p2p_device_id: Option<String>,
 }
 
 impl fmt::Debug for Original {
@@ -61,6 +63,8 @@ impl fmt::Debug for Original {
             .field("password", &self.password)
             .field("unauthorized", &self.unauthorized)
             .field("worker_enabled", &self.worker_enabled)
+            .field("relays", &self.relays)
+            .field("p2p_device_id", &self.p2p_device_id)
             .finish()
     }
 }
@@ -72,18 +76,12 @@ pub enum Target {
 }
 
 /// Non-secret form fields; the password stays solely in the host's non-`Clone` `SecretInput` until submit.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Draft {
     pub link: String,
     pub url: String,
     pub name: String,
     pub allow_worker: bool,
-}
-
-impl Default for Draft {
-    fn default() -> Self {
-        Self { link: String::new(), url: String::new(), name: String::new(), allow_worker: true }
-    }
 }
 
 impl fmt::Debug for Draft {
@@ -109,12 +107,15 @@ pub enum Error {
     ConnectionFailed,
 }
 
-/// Where a server lives.
+/// Where a server lives (HTTP/HTTPS or `p2p://<64-hex>`).
 #[derive(PartialEq, Eq)]
 pub struct Http {
     pub url: String,
     pub username: Option<String>,
     pub password: Option<SecretString>,
+    pub relays: Option<Vec<String>>,
+    pub p2p_device_id: Option<String>,
+    pub server_name: Option<String>,
 }
 
 impl fmt::Debug for Http {
@@ -123,6 +124,9 @@ impl fmt::Debug for Http {
             .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password)
+            .field("relays", &self.relays)
+            .field("p2p_device_id", &self.p2p_device_id)
+            .field("server_name", &self.server_name)
             .finish()
     }
 }
@@ -336,11 +340,12 @@ impl State {
             self.status = Status::Editing { error: None };
             return Vec::new();
         }
-        let Some(url) = pairing::server_address(&value) else {
+        let is_p2p = opencode_kit::client::parse_p2p_url(value.trim()).is_some();
+        let Some(url) = (if is_p2p { pairing::normalize(&value) } else { pairing::server_address(&value) }) else {
             self.status = Status::Editing { error: Some(Error::AddressInvalid) };
             return Vec::new();
         };
-        let password = (!password.is_empty()).then_some(password);
+        let password = (!is_p2p && !password.is_empty()).then_some(password);
         let name = Some(self.draft.name.trim().to_owned()).filter(|n| !n.is_empty());
         // Nothing changed: close, unless the server rejects these credentials, so saving checks them.
         if let Target::Edit(o) = &self.target
@@ -357,15 +362,29 @@ impl State {
             self.close();
             return vec![Effect::Close { saved: false }];
         }
-        let username = match &self.target {
-            Target::Edit(o) if password.is_some() && url == o.url => o.username.clone(),
-            _ => None,
+        let (username, relays, p2p_device_id) = match &self.target {
+            Target::Edit(o) if url == o.url => (
+                password.is_some().then(|| o.username.clone()).flatten(),
+                o.relays.clone(),
+                o.p2p_device_id.clone(),
+            ),
+            _ => (None, None, None),
         };
         let attempt = next_attempt();
         self.attempt = attempt;
         self.status = Status::Submitting { attempt };
         vec![
-            Effect::ConnectHttp { attempt, http: Http { url, username, password: password.map(SecretString::new) } },
+            Effect::ConnectHttp {
+                attempt,
+                http: Http {
+                    url,
+                    username,
+                    password: password.map(SecretString::new),
+                    relays,
+                    p2p_device_id,
+                    server_name: None,
+                },
+            },
             Effect::TimerStart { attempt },
         ]
     }
@@ -374,6 +393,7 @@ impl State {
         let value = if self.method == Method::Link { &self.draft.link } else { &self.draft.url };
         let name = Some(self.draft.name.trim().to_owned())
             .filter(|n| !n.is_empty())
+            .or_else(|| http.server_name.clone().filter(|n| !n.trim().is_empty()))
             .or_else(|| pairing::pairing_link(value).and_then(|link| link.name));
         let server = Saved { http, name, worker_enabled: Some(self.draft.allow_worker) };
         let save = match &self.target {

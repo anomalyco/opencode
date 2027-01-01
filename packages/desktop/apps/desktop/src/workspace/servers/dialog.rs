@@ -190,7 +190,13 @@ pub(crate) fn open_impl(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
         Some(orig) => Target::Edit(orig),
         None => Target::Add,
     };
-    let state = State::new(target);
+    let mut state = State::new(target);
+    // Desktop Add server displays the worker checkbox, so default it ON only here (never on
+    // ConnectServerScreen, which has no checkbox).
+    #[cfg(not(target_arch = "wasm32"))]
+    if state.target == Target::Add {
+        state.draft.allow_worker = true;
+    }
     open_with_state(s, state);
 }
 
@@ -248,6 +254,8 @@ fn original(server: &super::Server) -> Original {
         password: server.password.as_deref().map(SecretString::new),
         unauthorized: super::health::is_unauthorized(&key) || super::runtime::signed_out(&key),
         worker_enabled: server.worker_enabled,
+        relays: server.relays.clone(),
+        p2p_device_id: server.p2p_device_id.clone(),
     }
 }
 
@@ -354,7 +362,7 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::ConnectHttp { attempt, http } => {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
+                let health = super::check_http(&http, Duration::from_secs(30)).await;
                 let event = match health {
                     super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
                     super::Health::Unauthorized => {
@@ -619,6 +627,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     }
     let invalid = v.error.is_some();
     let pairing_in_url = state.method == Method::Password && pairing::pairing_link(&state.draft.url).is_some();
+    let p2p_in_url = state.method == Method::Password && opencode_kit::client::parse_p2p_url(&state.draft.url).is_some();
     if state.method == Method::Password {
         let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
         g.extend(error);
@@ -631,7 +640,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         body = body.child(group(g));
     }
     body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
-    if state.method == Method::Password && !pairing_in_url {
+    if state.method == Method::Password && !pairing_in_url && !p2p_in_url {
         let password_field = secret_field(
             k,
             p.field_selection,

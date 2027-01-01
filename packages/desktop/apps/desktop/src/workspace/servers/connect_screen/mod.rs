@@ -474,6 +474,8 @@ pub(crate) fn open_impl(s: &mut App, url: Option<String>, tx: &mut Tx) {
             password: None,
             unauthorized: true,
             worker_enabled: None,
+            relays: None,
+            p2p_device_id: None,
         }),
         None => Target::Add,
     };
@@ -678,7 +680,7 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
             }
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let health = super::check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), Duration::from_secs(30)).await;
+                let health = super::check_http(&http, Duration::from_secs(30)).await;
                 let event = match health {
                     super::Health::Healthy => Event::SubmitSucceeded { attempt, http },
                     super::Health::Unauthorized => {

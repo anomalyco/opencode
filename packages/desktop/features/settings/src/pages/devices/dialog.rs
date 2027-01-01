@@ -39,15 +39,16 @@ fn is_published_version(v: &str) -> bool {
         && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
 }
 
-fn headless_join_command(version: Option<&str>, code: &str) -> String {
+fn headless_join_command(version: Option<&str>, code: &str) -> (String, bool) {
     let Some(ver) = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v)) else {
-        return format!("opencode-worker join {code} --install");
+        return (format!("opencode-worker join {code} --install"), false);
     };
-    if ver.contains("-dev-") {
+    let cmd = if ver.contains("-dev-") {
         format!("curl -fsSL https://opencode.ai/worker | CHANNEL=dev VERSION={ver} sh -s -- join {code}")
     } else {
         format!("curl -fsSL https://opencode.ai/worker | VERSION={ver} sh -s -- join {code}")
-    }
+    };
+    (cmd, true)
 }
 
 fn copy_box<H: SettingsHost + 'static>(
@@ -102,23 +103,11 @@ fn tab_pill<H: SettingsHost + 'static>(p: &Pal, id: &'static str, label: &'stati
     })
 }
 
-fn preferred_server_url(urls: &[String]) -> (Option<&str>, bool) {
-    let reachable = urls.iter().find(|u| !is_loopback_url(u)).map(String::as_str);
-    let loopback_only = !urls.is_empty() && reachable.is_none();
-    (reachable.or_else(|| urls.first().map(String::as_str)), loopback_only)
-}
-
-fn pairing_link_for(data: &PairCodeData) -> (Option<String>, bool) {
-    let (base, loopback_only) = preferred_server_url(&data.urls);
-    if let Some(u) = base
-        && !loopback_only
-    {
-        return (Some(format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code)), false);
-    }
-    if data.words {
-        return (Some(format!("https://opencode.ai/pair#{}", data.code)), loopback_only);
-    }
-    (base.map(|u| format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code)), loopback_only)
+fn reachable_connect_link(data: &PairCodeData) -> Option<String> {
+    data.urls
+        .iter()
+        .find(|u| !is_loopback_url(u))
+        .map(|u| format!("{}/auth/connect/{}", u.trim_end_matches('/'), data.code))
 }
 
 fn link_row<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData, link: String) -> El {
@@ -154,37 +143,40 @@ fn link_row<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData, link: Strin
 }
 
 fn mobile_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let (link, loopback_only) = pairing_link_for(data);
     let mut out = col()
         .w_full()
         .gap(10.0)
         .child(text(t!("rune.settings.devices.pair.mobileDesc")).font(META).color(p.muted).wrap());
-    if let Some(link) = link {
+    if let Some(link) = reachable_connect_link(data) {
         out = out.child(link_row::<H>(p, data, link));
-    }
-    if loopback_only {
+    } else {
         out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
     }
     out
 }
 
 fn desktop_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let (link, loopback_only) = pairing_link_for(data);
     let mut out = col()
         .w_full()
         .gap(10.0)
         .child(text(t!("rune.settings.devices.pair.desktopDesc")).font(META).color(p.muted).wrap());
-    if let Some(link) = link {
+    if data.words {
+        out = out.child(link_row::<H>(p, data, format!("opencode://pair#{}", data.code)));
+    } else if let Some(link) = reachable_connect_link(data) {
         out = out.child(link_row::<H>(p, data, link));
-    }
-    if loopback_only {
+    } else {
         out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
     }
     out
 }
 
 fn headless_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let cmd = headless_join_command(data.version.as_deref(), &data.code);
+    let (cmd, published) = headless_join_command(data.version.as_deref(), &data.code);
+    let note = if published {
+        t!("rune.settings.devices.pair.headlessNote")
+    } else {
+        t!("rune.settings.devices.pair.headlessLocalNote")
+    };
     col()
         .w_full()
         .gap(10.0)
@@ -197,7 +189,7 @@ fn headless_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData
             data.copied == Some(CopiedField::Command),
             CopiedField::Command,
         ))
-        .child(text(t!("rune.settings.devices.pair.headlessNote")).font(META).color(p.muted).wrap())
+        .child(text(note).font(META).color(p.muted).wrap())
 }
 
 fn close_dialog(s: &mut dyn SettingsHost, tx: &mut Tx) {

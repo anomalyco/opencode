@@ -23,7 +23,7 @@ pub fn build_qr_icon(payload: &str) -> Option<OwnedIcon> {
             let x = i % width + BORDER;
             let y = i / width + BORDER;
             use std::fmt::Write as _;
-            let _ = write!(body, "M{x} {y}h1v1h-1z");
+            let _ = write!(body, "M{x} {y}h1v1h-1z").is_ok();
         }
     }
     body.push_str(r#"" fill="currentColor" shape-rendering="crispEdges"/>"#);

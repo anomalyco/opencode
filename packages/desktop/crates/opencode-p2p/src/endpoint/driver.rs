@@ -57,6 +57,7 @@ pub(super) struct Driver {
     srflx_v4: Option<StunMappedV4>,
     stun_tx_id: Option<[u8; 12]>,
     pub(super) signal: SignalClient,
+    unusable: Arc<AtomicBool>,
     next_conn_id: u64,
     pub(super) conns: HashMap<u64, ActiveConn>,
     by_peer_hex: HashMap<String, u64>,
@@ -94,6 +95,7 @@ pub(super) fn run_driver(
     cmd_tx: Sender<DriverCmd>,
     cmd_rx: Receiver<DriverCmd>,
     boot_tx: Sender<Result<(), P2pError>>,
+    unusable: Arc<AtomicBool>,
 ) {
     let engine = lib.engine_new(MAX_ENGINE_CONNS);
     if engine == 0 {
@@ -155,6 +157,7 @@ pub(super) fn run_driver(
         srflx_v4: None,
         stun_tx_id,
         signal,
+        unusable,
         next_conn_id: 1,
         conns: HashMap::new(),
         by_peer_hex: HashMap::new(),
@@ -242,6 +245,7 @@ impl Driver {
 
     fn handle_cmd(&mut self, cmd: DriverCmd) {
         match cmd {
+            DriverCmd::AddRelays { relays } => self.signal.add_relays(&relays),
             DriverCmd::WaitSignalReady { reply } => self.signal.wait_ready(reply),
             DriverCmd::PairLookup { lookup_pub, reply } => {
                 self.signal.send_pair_lookup(lookup_pub, reply);
@@ -650,6 +654,9 @@ impl Driver {
 
     fn poll_signal(&mut self) {
         let evs = self.signal.poll(&self.poller, Instant::now());
+        if self.signal.is_fatal() {
+            self.unusable.store(true, Ordering::Release);
+        }
         for ev in evs {
             self.handle_signal_event(ev);
         }

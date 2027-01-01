@@ -271,6 +271,140 @@ fn finish_redeem(redeemed: Redeemed, link: Link) -> Result<(String, Pairing), su
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+fn format_p2p_error(err: &opencode_p2p::P2pError) -> String {
+    match err {
+        opencode_p2p::P2pError::LibraryUnavailable { .. } => {
+            opencode_i18n::t!("rune.dialog.server.p2pLibraryMissing").to_owned()
+        }
+        opencode_p2p::P2pError::NotFound => opencode_i18n::t!("server.connect.link.expired").to_owned(),
+        opencode_p2p::P2pError::CodeUnavailable(opencode_p2p::PairStatus::Used) => {
+            "That pairing code was already used. Create a new one in Settings › Devices.".to_owned()
+        }
+        opencode_p2p::P2pError::CodeUnavailable(opencode_p2p::PairStatus::Closed) => {
+            "That pairing code was cancelled or expired. Create a new one in Settings › Devices.".to_owned()
+        }
+        opencode_p2p::P2pError::InvalidCode(_) => opencode_i18n::t!("server.connect.link.invalid").to_owned(),
+        other => format!("Peer-to-peer pairing failed: {other}"),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn p2p_error_allows_http_fallback(err: &opencode_p2p::P2pError) -> bool {
+    matches!(
+        err,
+        opencode_p2p::P2pError::LibraryUnavailable { .. }
+            | opencode_p2p::P2pError::NotFound
+            | opencode_p2p::P2pError::Signal { .. }
+            | opencode_p2p::P2pError::ConnectFailed(_)
+            | opencode_p2p::P2pError::Timeout(_)
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum P2pPairOutcome {
+    Done(super::machine::Event),
+    FallbackHttp,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
+    use super::machine::{Error, Event, Http};
+    if !is_four_word_code(&link.code) {
+        return P2pPairOutcome::FallbackHttp;
+    }
+    let has_reachable_http = link.urls.iter().any(|u| !is_loopback(u));
+    if !opencode_p2p::is_library_available() {
+        return if has_reachable_http {
+            P2pPairOutcome::FallbackHttp
+        } else {
+            P2pPairOutcome::Done(Event::SubmitFailed {
+                attempt,
+                error: Error::Redeem(opencode_i18n::t!("rune.dialog.server.p2pLibraryMissing").to_owned()),
+            })
+        };
+    }
+    let seed = match super::p2p_identity::load_or_create_seed() {
+        Ok(s) => s,
+        Err(msg) => {
+            return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::Redeem(msg) });
+        }
+    };
+    let relays = super::p2p_identity::default_relays();
+    let hostname = super::p2p_identity::local_hostname();
+    let platform = super::p2p_identity::local_platform();
+    let code = link.code.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Err(err) = std::thread::Builder::new()
+        .name("opencode-p2p-pair".to_owned())
+        .spawn(move || {
+            let res = opencode_p2p::pair_with_words(&code, &relays, &seed, "desktop", &hostname, platform);
+            let _ = tx.send(res);
+        })
+    {
+        return P2pPairOutcome::Done(Event::SubmitFailed {
+            attempt,
+            error: Error::Redeem(format!("Failed to start pairing thread: {err}")),
+        });
+    }
+    let enrolled = match rx.recv() {
+        Ok(Ok(e)) => e,
+        Ok(Err(err)) => {
+            if has_reachable_http && p2p_error_allows_http_fallback(&err) {
+                return P2pPairOutcome::FallbackHttp;
+            }
+            return P2pPairOutcome::Done(Event::SubmitFailed {
+                attempt,
+                error: Error::Redeem(format_p2p_error(&err)),
+            });
+        }
+        Err(_) => {
+            return P2pPairOutcome::Done(Event::SubmitFailed {
+                attempt,
+                error: Error::ConnectionFailed,
+            });
+        }
+    };
+
+    let p2p_srv = opencode_kit::client::Server::p2p(opencode_kit::client::P2pServerConfig::new(
+        enrolled.server_pub,
+        enrolled.relay_urls.clone(),
+        seed,
+    ));
+    let probe = opencode_kit::servers::probe::probe_server_conn(
+        &p2p_srv,
+        Duration::from_secs(15),
+        opencode_kit::servers::probe::PROBE_RETRIES,
+        opencode_kit::servers::probe::PROBE_RETRY_DELAY,
+    )
+    .await;
+    let probe_hostname = match probe {
+        opencode_kit::servers::ProbeResult::Healthy { hostname, .. } => hostname,
+        opencode_kit::servers::ProbeResult::Unauthorized => {
+            return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::Unauthorized });
+        }
+        opencode_kit::servers::ProbeResult::Unreachable => {
+            return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::ConnectionFailed });
+        }
+    };
+    let server_name = enrolled
+        .server_name
+        .or(probe_hostname)
+        .or_else(|| link.name.clone())
+        .or(Some(enrolled.assigned_name));
+    P2pPairOutcome::Done(Event::SubmitSucceeded {
+        attempt,
+        http: Http {
+            url: format!("p2p://{}", enrolled.server_pub_hex),
+            username: None,
+            password: None,
+            relays: Some(enrolled.relay_urls),
+            p2p_device_id: Some(enrolled.device_id),
+            server_name,
+        },
+    })
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn finish_pair(
     attempt: u64,
@@ -282,7 +416,17 @@ fn finish_pair(
     let error = match health {
         super::Health::Healthy => {
             return (
-                Event::SubmitSucceeded { attempt, http: Http { url: paired.url, username: None, password: Some(paired.password) } },
+                Event::SubmitSucceeded {
+                    attempt,
+                    http: Http {
+                        url: paired.url,
+                        username: None,
+                        password: Some(paired.password),
+                        relays: None,
+                        p2p_device_id: None,
+                        server_name: None,
+                    },
+                },
                 None,
             );
         }
@@ -292,8 +436,8 @@ fn finish_pair(
     (Event::SubmitFailed { attempt, error }, Some((code, paired)))
 }
 
-/// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
-/// then checks the server, the edited address first.
+/// `controller.ts`'s `pair`: prefers native `blood-p2p` for four-word codes, else redeems an HTTP
+/// connect link (or reuses the token of the code it redeemed last) and checks the server.
 pub(super) async fn pair(
     attempt: u64,
     value: &str,
@@ -301,6 +445,15 @@ pub(super) async fn pair(
     last: Option<(String, Pairing)>,
 ) -> (super::machine::Event, Option<(String, Pairing)>) {
     use super::machine::Event;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(link) = pairing_link(value)
+        && is_four_word_code(&link.code)
+    {
+        match try_pair_p2p(attempt, &link).await {
+            P2pPairOutcome::Done(ev) => return (ev, None),
+            P2pPairOutcome::FallbackHttp => {}
+        }
+    }
     let plan = match prepare_pair(value, last) {
         Ok(p) => p,
         Err(error) => return (Event::SubmitFailed { attempt, error }, None),

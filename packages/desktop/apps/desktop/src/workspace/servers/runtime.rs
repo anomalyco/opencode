@@ -133,7 +133,12 @@ fn same_endpoint(a: &Server, b: &Server) -> bool {
     if super::registry::same_server_endpoint(a, b) { return true; }
     a.base == b.base && a.auth_header() == b.auth_header()
 }
-fn strip_scheme(url: &str) -> String { url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned() }
+fn strip_scheme(url: &str) -> String {
+    if let Some(hex) = url.strip_prefix("p2p://") {
+        return format!("p2p · {}", hex.get(..8).unwrap_or(hex));
+    }
+    url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
+}
 
 /// Above this length, exact `ServerKey` scans switch to a SipHash `HashMap`/`HashSet`.
 const INDEX_THRESHOLD: usize = 8;
@@ -481,6 +486,10 @@ pub fn reported(probe: &opencode_servers::health::Probe) {
 /// password, its files another machine's unless it's on the app's own loopback port.
 fn server_for(conn: &ServerConn, own: Option<&Server>) -> Server {
     let key = conn.key();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(p2p) = super::p2p_identity::client_server(conn) {
+        return p2p.with_scope(key.as_str()).with_remote_files();
+    }
     let Some(http) = conn.http().filter(|_| !conn.builtin()) else {
         return own.cloned().unwrap_or_else(|| Server::new(opencode_kit::client::DEFAULT_SERVER)).with_scope(key.as_str());
     };

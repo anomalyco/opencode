@@ -582,11 +582,25 @@ pub(super) fn tag_of_host(host: &dyn ServerRuntimeHost, key: &ServerKey) -> Opti
 }
 
 /// The connection to `conn`'s server the probes and the folder picker use: the app's own as
-/// launch found it, another with its password.
+/// launch found it, a direct `blood-p2p` server, or another HTTP server with its password.
 pub fn server_for(conn: &ServerConn) -> Option<opencode_kit::client::Server> {
     let key = conn.key();
     if conn.builtin() {
         return super::runtime::own_server().map(|s| s.with_scope(key.as_str()));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(p2p) = super::p2p_identity::client_server(conn) {
+        let reused = super::runtime::with_runtime_listed(|listed, _| {
+            listed.iter().find_map(|item| {
+                (item.key == key && item.server.p2p_config() == p2p.p2p_config())
+                    .then(|| item.server.clone().with_scope(key.as_str()).with_remote_files())
+            })
+        });
+        return Some(reused.unwrap_or_else(|| p2p.with_scope(key.as_str()).with_remote_files()));
+    }
+    #[cfg(target_arch = "wasm32")]
+    if conn.is_p2p() {
+        return None;
     }
     let http = conn.http()?;
     let expected = http.apply_auth(opencode_kit::client::Server::anonymous(&http.url));

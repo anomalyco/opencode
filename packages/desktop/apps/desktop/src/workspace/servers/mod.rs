@@ -13,6 +13,8 @@ pub mod health;
 pub(crate) mod host;
 pub mod indicator;
 pub mod machine;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod p2p_identity;
 pub mod pairing;
 pub mod registry;
 pub mod remove;
@@ -20,6 +22,8 @@ pub mod runtime;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sidecar;
 mod snap;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod worker_handoff;
 
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -180,7 +184,7 @@ pub fn sync_local_server_disabled(disabled: bool, persists: bool) -> bool {
     }
 }
 
-/// A server added by address.
+/// A server added by address or paired over `blood-p2p`.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Server {
     pub url: String,
@@ -190,6 +194,8 @@ pub struct Server {
     pub label: Option<String>,
     pub auth_token: Option<bool>,
     pub worker_enabled: Option<bool>,
+    pub relays: Option<Vec<String>>,
+    pub p2p_device_id: Option<String>,
 }
 
 impl std::fmt::Debug for Server {
@@ -202,6 +208,8 @@ impl std::fmt::Debug for Server {
             .field("label", &self.label)
             .field("has_auth_token", &self.auth_token.is_some())
             .field("worker_enabled", &self.worker_enabled)
+            .field("relays", &self.relays)
+            .field("p2p_device_id", &self.p2p_device_id)
             .finish()
     }
 }
@@ -214,12 +222,20 @@ impl Server {
             label: self.label,
             auth_token: self.auth_token,
             worker_enabled: self.worker_enabled,
+            relays: self.relays,
+            p2p_device_id: self.p2p_device_id,
         }
     }
 
     /// `serverName`: its name, else its address without the scheme.
     pub fn label(&self) -> String {
-        self.name.clone().unwrap_or_else(|| self.url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/').to_owned())
+        self.name.clone().unwrap_or_else(|| {
+            if let Some(hex) = self.url.strip_prefix("p2p://") {
+                let short = hex.get(..8).unwrap_or(hex);
+                return format!("p2p · {short}");
+            }
+            self.url.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/').to_owned()
+        })
     }
 }
 
@@ -301,7 +317,18 @@ fn load() -> Vec<Server> {
     opencode_servers::registry::parse_server_list_str(&raw)
         .into_iter()
         .filter_map(|conn| {
-            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token, worker_enabled } = conn else { return None };
+            let opencode_servers::registry::ServerConn::Http {
+                http,
+                display_name,
+                label,
+                auth_token,
+                worker_enabled,
+                relays,
+                p2p_device_id,
+            } = conn
+            else {
+                return None;
+            };
             Some(Server {
                 url: http.url,
                 username: http.username,
@@ -310,6 +337,8 @@ fn load() -> Vec<Server> {
                 label,
                 auth_token,
                 worker_enabled,
+                relays,
+                p2p_device_id,
             })
         })
         .collect()
@@ -327,6 +356,8 @@ fn save(list: &[Server]) {
                 s.label.as_deref(),
                 s.auth_token,
                 s.worker_enabled,
+                s.relays.as_deref(),
+                s.p2p_device_id.as_deref(),
             )
         })
         .collect();
@@ -382,6 +413,52 @@ pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Op
     }
 }
 
+/// Probes an HTTP or `p2p://` [`machine::Http`] endpoint with `GET /api/info`.
+pub(super) async fn check_http(http: &machine::Http, timeout: Duration) -> Health {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(p2p_srv) = p2p_identity::client_server_for_url(&http.url, http.relays.as_deref()) {
+        return match opencode_kit::servers::probe::probe_server_conn(
+            &p2p_srv,
+            timeout,
+            opencode_kit::servers::probe::PROBE_RETRIES,
+            opencode_kit::servers::probe::PROBE_RETRY_DELAY,
+        )
+        .await
+        {
+            opencode_kit::servers::ProbeResult::Healthy { .. } => Health::Healthy,
+            opencode_kit::servers::ProbeResult::Unauthorized => Health::Unauthorized,
+            opencode_kit::servers::ProbeResult::Unreachable => Health::Unreachable,
+        };
+    }
+    #[cfg(target_arch = "wasm32")]
+    if opencode_kit::client::parse_p2p_url(&http.url).is_some() {
+        return Health::Unreachable;
+    }
+    check_secret(&http.url, http.username.as_deref(), http.password.as_ref(), timeout).await
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn server_pub_hex_of(url: &str) -> Option<String> {
+    opencode_kit::client::parse_p2p_url(url).map(|b| opencode_p2p::hex_encode(&b))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sync_worker_handoff(entry: &Server, prev_enabled: Option<bool>) {
+    let want = entry.worker_enabled.unwrap_or(false);
+    if !want && prev_enabled != Some(true) {
+        return;
+    }
+    let Some(client_srv) = registry::server_for(&entry.clone().into_conn()) else {
+        return;
+    };
+    let pub_hex = server_pub_hex_of(&entry.url);
+    if want {
+        worker_handoff::enable_worker_for_server(client_srv, pub_hex, entry.relays.clone().unwrap_or_default());
+    } else {
+        worker_handoff::disable_worker_for_server(client_srv, pub_hex);
+    }
+}
+
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
 /// version bump and checks it afresh.
 pub(super) fn add_saved(server: machine::Saved) {
@@ -394,23 +471,41 @@ pub(super) fn add_saved(server: machine::Saved) {
         label: None,
         auth_token: None,
         worker_enabled: server.worker_enabled,
+        relays: server.http.relays,
+        p2p_device_id: server.http.p2p_device_id,
     };
-    with(|r| {
-        match r.list.iter_mut().find(|x| x.url == url) {
+    let (saved_entry, prev_worker) = with(|r| {
+        let prev = match r.list.iter_mut().find(|x| x.url == url) {
             Some(x) => {
+                let prev_w = x.worker_enabled;
                 if let Some(pw) = x.password.as_mut() {
                     machine::wipe_string(pw);
                 }
                 entry.label = x.label.take();
                 entry.auth_token = x.auth_token;
-                *x = entry;
+                if entry.relays.is_none() {
+                    entry.relays = x.relays.take();
+                }
+                if entry.p2p_device_id.is_none() {
+                    entry.p2p_device_id = x.p2p_device_id.take();
+                }
+                *x = entry.clone();
+                prev_w
             }
-            None => r.list.push(entry),
-        }
+            None => {
+                r.list.push(entry.clone());
+                None
+            }
+        };
         bump_version();
         save(&r.list);
+        (entry, prev)
     });
     changed();
+    #[cfg(not(target_arch = "wasm32"))]
+    sync_worker_handoff(&saved_entry, prev_worker);
+    #[cfg(target_arch = "wasm32")]
+    let _ = (saved_entry, prev_worker);
 }
 
 /// `servers.remove`.
@@ -423,12 +518,21 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
         Some((server, at))
     });
     if gone.is_some() && crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(url); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((ref server, _)) = gone
+        && server.worker_enabled == Some(true)
+        && let Some(client_srv) = registry::server_for(&server.clone().into_conn())
+    {
+        worker_handoff::disable_worker_for_server(client_srv, server_pub_hex_of(&server.url));
+    }
     changed();
     gone
 }
 
 /// A removed server's Undo: listed again at `index`, password and name as they were.
 pub fn put_back(server: Server, index: usize) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let restored = server.clone();
     with(|r| {
         r.list.retain(|x| x.url != server.url);
         let at = index.min(r.list.len());
@@ -437,6 +541,8 @@ pub fn put_back(server: Server, index: usize) {
         save(&r.list);
     });
     changed();
+    #[cfg(not(target_arch = "wasm32"))]
+    sync_worker_handoff(&restored, None);
 }
 
 /// Removes `url` and offers it back via [`ServerRuntimeHost::offer_removed_server_undo`].
