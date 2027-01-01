@@ -108,8 +108,8 @@ export async function createAcpFixture(
   }
 }
 
-// ACP exits without waiting for its standalone server, which holds files under root until its own teardown ends.
-// On Windows removal fails with EBUSY until then, which can outlast fs.rm's own retries, so retry for longer.
+// A standalone server holds files under root until its own teardown ends, which can be after an ACP process that was
+// killed. On Windows removal fails with EBUSY until then, which can outlast fs.rm's own retries, so retry for longer.
 async function removeRoot(root: string, deadline = Date.now() + 15_000): Promise<void> {
   try {
     await fs.rm(root, { recursive: true, force: true })

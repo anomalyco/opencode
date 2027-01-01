@@ -33,7 +33,7 @@ export const Event = Credential.Event
 export const expiring = (value: OAuth, now: number, margin: Duration.Input = Duration.minutes(5)) =>
   value.expires !== 0 && value.expires <= now + Duration.toMillis(margin)
 
-// Stays under the 3 seconds a private server gets to stop before it is killed (`forceKillAfter` in the CLI's
+// Stays under the 3 seconds a private server gets to stop before it is killed (`STOP_TIMEOUT` in the CLI's
 // standalone.ts).
 const SHUTDOWN_GRACE = Duration.seconds(2)
 
