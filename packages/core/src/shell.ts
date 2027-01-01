@@ -213,8 +213,8 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
 
-// Guards local project output directories while a command is creating its file or running without the daemon,
-// so `cleanup` cannot `rmdir` a directory between `ensureDir` and opening the output file.
+// Guards local project output directories while a command is creating its file, so `cleanup` cannot `rmdir` a
+// directory between `ensureDir` and opening the output file.
 const activeOutputDirs = new Map<string, number>()
 const removingOutputDirs = new Map<string, Promise<void>>()
 
@@ -278,20 +278,10 @@ export const cleanup = Effect.fn("Shell.cleanup")(function* () {
     files.flat().filter((file) => processes.get(file)?.lifecycle.status !== "running"),
     RETENTION,
   )
-  const runningDirs = new Set(
-    [...processes.values()]
-      .filter((process) => process.lifecycle.status === "running")
-      .map((process) => path.dirname(process.outputPath)),
-  )
-  yield* Effect.forEach(
-    projects,
-    (project) => {
-      const dir = path.join(directory, project.name)
-      if (runningDirs.has(dir)) return Effect.void
-      return removeEmptyOutputDir(dir)
-    },
-    { concurrency: 8, discard: true },
-  )
+  yield* Effect.forEach(projects, (project) => removeEmptyOutputDir(path.join(directory, project.name)), {
+    concurrency: 8,
+    discard: true,
+  })
   const cutoff = Date.now() - Duration.toMillis(RETENTION)
   yield* Effect.forEach(
     processes.values(),
@@ -1215,8 +1205,6 @@ const spawnProcess = (
   return manageCommandProcess(runFork, input.info.time.started, (hasExited) =>
     Effect.gen(function* () {
       if (input.target.local) {
-        const outputDir = path.dirname(input.outputPath)
-        yield* Effect.acquireRelease(acquireOutputDir(outputDir), () => releaseOutputDir(outputDir))
         const handle = yield* input.target.spawner
           .spawn(
             ChildProcess.make(input.info.shell, input.args, {
