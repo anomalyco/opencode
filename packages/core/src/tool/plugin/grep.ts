@@ -53,26 +53,32 @@ const note = (match: EncodedOutput[number]) => {
 const notice = (shown: number) =>
   `(Results are truncated: showing first ${shown} results. Consider using a more specific path or pattern.)`
 
-// Shows whole matches up to the tool output byte limit, leaving room for the truncation notice.
+// Shows whole matches up to the tool output byte limit, leaving room for the truncation notice only when it is needed.
 const render = (matches: EncodedOutput, truncated: boolean, maxBytes = ToolOutput.MAX_BYTES) => {
   const lines = matches.length === 0 ? ["No matches found"] : [`Found ${matches.length} matches`]
   const budget = maxBytes - Buffer.byteLength(`\n\n${notice(matches.length)}`)
   let bytes = Buffer.byteLength(lines[0]!)
   let current = ""
+  let rendered = 0
+  // The matches that still fit next to the notice, and where their lines end.
   let shown = 0
+  let end = lines.length
   for (const match of matches) {
     const next = current === match.entry.path ? [] : [...(current ? [""] : []), `${match.entry.path}:`]
     next.push(`  Line ${match.line}${note(match)}: ${match.text}`)
     const size = next.reduce((total, line) => total + Buffer.byteLength(line) + 1, 0)
-    if (bytes + size > budget) break
+    if (bytes + size > maxBytes) break
     bytes += size
     lines.push(...next)
     current = match.entry.path
-    shown++
+    rendered++
+    if (bytes > budget) continue
+    shown = rendered
+    end = lines.length
   }
-  const cut = truncated || shown < matches.length
-  if (cut) lines.push("", notice(shown))
-  return { content: lines.join("\n"), truncated: cut }
+  const cut = truncated || rendered < matches.length
+  if (!cut) return { content: lines.join("\n"), truncated: false }
+  return { content: [...lines.slice(0, end), "", notice(shown)].join("\n"), truncated: true }
 }
 
 /** Format raw search matches into concise model content. */
