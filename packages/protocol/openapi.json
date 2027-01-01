@@ -23671,10 +23671,17 @@
             "$ref": "#/components/schemas/Device.Kind"
           },
           "capabilities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Device.Capability"
-            }
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Device.Capability"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "workerId": {
             "anyOf": [
@@ -23751,7 +23758,7 @@
             ]
           }
         },
-        "required": ["id", "role", "kind", "capabilities", "current", "status"],
+        "required": ["id", "role", "kind", "current", "status"],
         "additionalProperties": false
       },
       "Device.Kind": {

@@ -12903,7 +12903,8 @@ pub struct DeviceInfo {
     pub name: Option<Option<String>>,
     pub role: String,
     pub kind: DeviceKind,
-    pub capabilities: Vec<DeviceCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<DeviceCapability>>,
     #[serde(
         rename = "workerId",
         default,

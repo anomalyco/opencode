@@ -2830,7 +2830,7 @@ export type DeviceInfo = {
   name?: string | null | undefined
   role: string
   kind: DeviceKind
-  capabilities: Array<DeviceCapability>
+  capabilities?: Array<DeviceCapability> | undefined
   workerId?: string | null | undefined
   platform?: string | null | undefined
   pairedAt?: number | null | undefined

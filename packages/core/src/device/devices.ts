@@ -250,6 +250,8 @@ export interface Interface {
   readonly onRevoke: (hook: RevocationHook) => () => void
   /** Looks up a client device by its `dev_*` ID from cache. */
   readonly getClient: (id: string) => ClientDevice | undefined
+  /** Looks up a client device by its linked `workerId` from cache. */
+  readonly getClientByWorkerId: (workerId: string) => ClientDevice | undefined
   /** Looks up a legacy token record by its `old_*` ID from cache. */
   readonly getLegacyToken: (id: string) => LegacyTokenDevice | undefined
 }
@@ -1121,6 +1123,8 @@ const layer = Layer.effect(
       },
 
       getClient: (id) => byId.get(id),
+
+      getClientByWorkerId: (workerId) => byWorkerId.get(workerId),
 
       getLegacyToken: (id) => legacyById.get(id),
     })

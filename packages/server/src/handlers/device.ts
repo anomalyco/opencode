@@ -1078,11 +1078,13 @@ export const makeDevice = Effect.gen(function* () {
 
     update: Effect.fn("DeviceHandler.update")(function* (id: string, payload: Device.UpdatePayload) {
       yield* requireEnabled
-      const targetId = devices.getClient(id)?.workerId ?? id
+      const client = devices.getClient(id) ?? devices.getClientByWorkerId(id)
+      const targetId = client?.workerId ?? id
+      const responseId = client?.id ?? targetId
       const result = yield* machines.update(Environment.ID.make(targetId), payload).pipe(
         Effect.catchTags({
           "Machines.NotFound": (error) =>
-            Effect.fail(new DeviceNotFoundError({ device: error.machine, message: error.message })),
+            Effect.fail(new DeviceNotFoundError({ device: responseId, message: error.message })),
           "Machine.InvalidVersion": (error) =>
             Effect.fail(new InvalidRequestError({ message: error.message, kind: "invalid_version", field: "version" })),
           "Machine.NotSent": (error) =>
@@ -1090,25 +1092,25 @@ export const makeDevice = Effect.gen(function* () {
               new ServiceUnavailableError({
                 message:
                   error.offline._tag === "Refused"
-                    ? `${targetId} is offline: ${describeRefusal(error.offline.reason)}`
-                    : `${targetId} is offline; its worker updates once it reconnects and is asked again.`,
-                service: targetId,
+                    ? `${responseId} is offline: ${describeRefusal(error.offline.reason)}`
+                    : `${responseId} is offline; its worker updates once it reconnects and is asked again.`,
+                service: responseId,
               }),
             ),
           "Machine.Unknown": () =>
             Effect.fail(
               new ServiceUnavailableError({
-                message: `Lost connection to ${targetId}; the update may or may not have started.`,
-                service: targetId,
+                message: `Lost connection to ${responseId}; the update may or may not have started.`,
+                service: responseId,
               }),
             ),
           "Machine.UpdateTimeout": (error) =>
-            Effect.fail(new ServiceUnavailableError({ message: error.message, service: targetId })),
+            Effect.fail(new ServiceUnavailableError({ message: error.message, service: responseId })),
           "Machine.UpdateFailed": (error) =>
-            Effect.fail(new ConflictError({ message: error.message, resource: targetId })),
+            Effect.fail(new ConflictError({ message: error.message, resource: responseId })),
         }),
       )
-      return { data: { device: targetId, ...result } }
+      return { data: { device: responseId, ...result } }
     }),
 
     pairCancel: Effect.fn("DeviceHandler.pairCancel")(function* (id: string) {

@@ -72,7 +72,7 @@ export const Info = Schema.Struct({
   role: Schema.String,
   kind: Kind,
   /** Capabilities enabled for this device (`["client"]`, `["worker"]`, or `["client", "worker"]`). */
-  capabilities: Schema.Array(Capability),
+  capabilities: Schema.optional(Schema.Array(Capability)),
   /** Linked worker machine ID when this client device also provides worker capability. */
   workerId: Schema.optional(Schema.NullOr(Schema.String)),
   platform: Schema.optional(Schema.NullOr(Schema.String)),

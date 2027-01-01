@@ -1767,7 +1767,7 @@ declare module "opencode:plugin" {
     name?: string | null
     role: string
     kind: DeviceKind
-    capabilities: DeviceCapability[]
+    capabilities?: DeviceCapability[] | null
     workerId?: string | null
     platform?: string | null
     pairedAt?: number | null

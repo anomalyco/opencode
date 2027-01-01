@@ -2831,7 +2831,7 @@ export type ExperimentalDeviceListOutput = ReadonlyArray<{
   readonly name?: string | null | undefined
   readonly role: string
   readonly kind: "worker" | "client" | "legacy"
-  readonly capabilities: ReadonlyArray<"client" | "worker">
+  readonly capabilities?: ReadonlyArray<"client" | "worker"> | undefined
   readonly workerId?: string | null | undefined
   readonly platform?: string | null | undefined
   readonly pairedAt?: number | null | undefined

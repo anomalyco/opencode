@@ -98,7 +98,10 @@ describe("device client", () => {
             },
             {
               id: "dev_abc",
-              role: "client",
+              role: "desktop",
+              kind: "client",
+              capabilities: ["client", "worker"],
+              workerId: "dax-studio",
               platform: "darwin/arm64",
               lastSeenAt: 1_700_000_000_000,
             },
@@ -122,7 +125,14 @@ describe("device client", () => {
     const list = await client.list()
     expect(list).toHaveLength(2)
     expect(list[0]).toMatchObject({ id: "gpu", role: "worker", runningProcesses: 2 })
-    expect(list[1]).toMatchObject({ id: "dev_abc", role: "client", current: true, platform: "darwin/arm64" })
+    expect(list[1]).toMatchObject({
+      id: "dev_abc",
+      role: "desktop",
+      capabilities: ["client", "worker"],
+      workerId: "dax-studio",
+      current: true,
+      platform: "darwin/arm64",
+    })
 
     const added = await client.add({ name: "gpu" })
     expect(added.code).toBe("violin-garden-tiger-lamp")
@@ -373,9 +383,19 @@ describe("device remove", () => {
     expect(stderr.some((line) => line.includes("--yes"))).toBe(true)
   })
 
-  test("removalWarnings returns empty for normal non-current device", () => {
+  test("removalWarnings returns empty for normal non-current device and warns for linked desktop workers", () => {
     expect(removalWarnings({ id: "dev_1", role: "client" })).toEqual([])
     expect(removalWarnings({ id: "gpu", role: "worker", runningProcesses: 0 })).toEqual([])
+    const linkedWarnings = removalWarnings({
+      id: "dev_desk1",
+      role: "desktop",
+      kind: "client",
+      capabilities: ["client", "worker"],
+      workerId: "dax-studio",
+      runningProcesses: 2,
+    })
+    expect(linkedWarnings).toHaveLength(1)
+    expect(linkedWarnings[0]).toContain("2 running processes")
   })
 })
 
@@ -395,6 +415,31 @@ describe("device update", () => {
     )
     expect(result.updates).toEqual([{ name: "gpu", version: "0.3.0", mode: "force" }])
     expect(result.stdout).toEqual(["gpu is restarting on worker 0.3.0."])
+  })
+
+  test("--all includes linked desktop devices with worker capability", async () => {
+    const result = await update(
+      { all: true },
+      {
+        lists: [
+          [
+            { id: "dev_phone", role: "client", capabilities: ["client"], status: { type: "online" } },
+            {
+              id: "dev_desk1",
+              role: "desktop",
+              kind: "client",
+              capabilities: ["client", "worker"],
+              workerId: "dax-studio",
+              status: { type: "online", os: "darwin", arch: "arm64", version: "0.2.0" },
+            },
+          ],
+        ],
+        update: () => ({ version: "0.3.0", state: "downloading" }),
+      },
+    )
+    expect(result.updates).toEqual([{ name: "dev_desk1", mode: "drain" }])
+    expect(result.stdout).toEqual(["dev_desk1 is downloading worker 0.3.0."])
+    expect(result.failed).toBe(false)
   })
 
   test("needs exactly one of a name and --all", async () => {
