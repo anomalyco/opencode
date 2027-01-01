@@ -14,6 +14,7 @@ import { McpTool } from "../tool/mcp.js"
 
 import { type Invocation, matchesAuthor } from "./author.js"
 import type { AutomationEvent } from "./event.js"
+import { AutomationLifecycle } from "./lifecycle.js"
 
 const MAX_OUTPUT_BYTES = 32 * 1024
 const CODE_LIMITS: CodeMode.ExecutionLimits = { maxOutputBytes: MAX_OUTPUT_BYTES }
@@ -128,7 +129,7 @@ export const authorize = Effect.fnUntraced(function* (
         {
           ...request(item),
           // No `save`: "always" would save a project-wide allow, while runs are allowed through Unattended.
-          metadata: { automation: name, trigger, unattended: true, code: action.code, tools: [...scanned.tools] },
+          metadata: { automation: name, trigger: AutomationLifecycle.encodeTrigger(trigger), unattended: true, code: action.code, tools: [...scanned.tools] },
         },
         patternOptions,
       ),

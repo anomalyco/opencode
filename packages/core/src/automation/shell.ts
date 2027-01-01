@@ -12,6 +12,7 @@ import { Shell } from "../shell.js"
 import { ShellPermissions } from "../shell/permissions.js"
 import { ShellSelect } from "../shell/select.js"
 import { type Invocation, matchesAuthor } from "./author.js"
+import { AutomationLifecycle } from "./lifecycle.js"
 
 export const authorize = Effect.fnUntraced(function* (
   owner: SessionSchema.Info,
@@ -51,7 +52,7 @@ export const authorize = Effect.fnUntraced(function* (
       permission.assert({
         ...request,
         ...(invocation ?? { sessionID: owner.id, agent: agent.id }),
-        metadata: { automation: name, trigger, unattended: true, command: action.command },
+        metadata: { automation: name, trigger: AutomationLifecycle.encodeTrigger(trigger), unattended: true, command: action.command },
       }),
     { discard: true },
   )

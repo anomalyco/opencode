@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto"
 import os from "node:os"
 import path from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import { and, asc, eq, gt, isNotNull, isNull, lte, min, or } from "drizzle-orm"
+import { and, asc, eq, gt, inArray, isNotNull, isNull, lte, min, or } from "drizzle-orm"
 import {
   absurd,
   Cause,
@@ -140,11 +140,18 @@ export class DisabledError extends Schema.TaggedError<DisabledError>()("Automati
  * Internal create input. Accepts `event` triggers (requiring a local-session tool `invocation`) and optional
  * `sessionID`/`directory` (for sessionless prompt-to-session callers); public `Automation.CreateInput` is assignable.
  */
+export interface StoredZone {
+  readonly tz: string
+  readonly triggerTz?: string
+}
+
 export interface ServiceCreateInput {
   readonly sessionID?: SessionSchema.ID
   readonly directory?: string
   readonly name: string
   readonly trigger: Trigger
+  /** Explicit IANA time zone stored alongside a non-cron trigger for display and wall-clock `expires` edits. */
+  readonly tz?: string
   readonly action: ActionInput
   readonly expires?: DateTime.Utc
 }
@@ -153,8 +160,12 @@ export interface ServiceCreateInput {
 export interface ServiceUpdateInput {
   readonly name?: string
   readonly trigger?: Trigger
+  /** Explicit IANA time zone stored alongside a non-cron trigger (pass `null` to clear an explicit trigger zone). */
+  readonly tz?: string | null
   readonly expires?: DateTime.Utc | null
   readonly action?: ActionUpdate
+  /** Replaces the entire action, including switching `action.type` (used by the tool and experimental HTTP adapter). */
+  readonly replaceAction?: ActionInput
 }
 
 export interface ListInput {
@@ -205,6 +216,8 @@ export interface Interface {
   /** Runs an active timer automation once now, leaving its schedule as it was. Event watches can't run now. */
   readonly runNow: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | ConflictError>
   readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | DisabledError>
+  /** Stored IANA time zones (and explicit `at`/`every` trigger zones) for the given automation IDs. */
+  readonly zones: (ids: ReadonlyArray<ID>) => Effect.Effect<ReadonlyMap<ID, StoredZone>>
   /** Whether automations are enabled in the config of `directory`. */
   readonly enabled: (directory: string) => Effect.Effect<boolean, FileSystem.DirectoryNotFoundError>
   /** Runs every automation that is due now, at most once each. */
@@ -257,7 +270,10 @@ const limited = <A, E, R, A2, E2, R2>(
 }
 
 /** What create and update validate: create's input, where an update may also pass null to clear an expiry. */
-type PrepareInput = Omit<ServiceCreateInput, "expires"> & { readonly expires?: DateTime.Utc | null }
+type PrepareInput = Omit<ServiceCreateInput, "expires" | "tz"> & {
+  readonly expires?: DateTime.Utc | null
+  readonly tz?: string | null
+}
 
 const defaultTarget = (to: Target | undefined, owner?: SessionSchema.Info): Target | undefined =>
   to ?? (owner === undefined ? undefined : { type: "session", sessionID: owner.id })
@@ -1541,8 +1557,18 @@ const layer = Layer.effect(
           `Use the session's current agent for the ${trigger.type === "event" ? "watch" : "automation"}`,
         ).pipe(instances.provide(owner), Effect.catchTag("FileSystem.DirectoryNotFoundError", missingDirectory))
       const zone = yield* resolveZone(
-        kept ? previous.tz : trigger.type === "cron" ? trigger.tz : config.timezone,
+        trigger.type === "cron"
+          ? trigger.tz
+          : input.tz === null
+            ? config.timezone
+            : (input.tz ?? (kept ? previous.tz : config.timezone)),
       )
+      const triggerTz =
+        trigger.type === "at" || trigger.type === "every"
+          ? input.tz === null
+            ? undefined
+            : (input.tz ?? (kept ? previous.triggerTz : undefined))
+          : undefined
       const authorizeWatch = Effect.fnUntraced(function* (trigger: EventTrigger) {
         if (!owner || !invocation)
           return yield* new InvalidError({
@@ -1590,6 +1616,7 @@ const layer = Layer.effect(
         ...(sessionID !== undefined && { sessionID }),
         name: input.name,
         tz: DateTime.zoneToString(zone),
+        ...(triggerTz !== undefined && { triggerTz }),
         action,
         ...(expiresAt !== undefined && { expiresAt }),
         plan,
@@ -1630,7 +1657,7 @@ const layer = Layer.effect(
       }),
       update: Effect.fn("Automation.update")(function* (id, input, invocation) {
         const record = yield* findVisible(id)
-        if (input.action !== undefined && input.action.type !== record.action.type)
+        if (input.replaceAction === undefined && input.action !== undefined && input.action.type !== record.action.type)
           return yield* new ConflictError({
             reason: `Cannot change automation action from ${record.action.type} to ${input.action.type}; remove and recreate it instead`,
           })
@@ -1640,22 +1667,26 @@ const layer = Layer.effect(
           })
         const triggerChanged =
           input.trigger !== undefined && !AutomationLifecycle.sameTrigger(input.trigger, record.schedule.trigger)
+        const tzChanged =
+          input.tz !== undefined && (input.tz === null ? record.triggerTz !== undefined : input.tz !== record.triggerTz)
         if (
           input.name === undefined &&
           !triggerChanged &&
+          !tzChanged &&
           input.expires === undefined &&
+          input.replaceAction === undefined &&
           !hasActionPatch(input.action)
         )
           return info(record)
         const owner = record.sessionID === undefined ? undefined : yield* existing(record.sessionID)
         const trigger = triggerChanged && input.trigger !== undefined ? input.trigger : record.schedule.trigger
-        const action = mergeAction(record.action, input.action)
+        const action: ActionInput = input.replaceAction ?? mergeAction(record.action, input.action)
         // What create approves in the creating session is approved there again, so only that session can change it.
         if (
           owner &&
           invocation &&
           invocation.sessionID !== owner.id &&
-          (trigger.type === "event" || action.type !== "prompt" || action.to.type === "subagent")
+          (trigger.type === "event" || action.type !== "prompt" || action.to?.type === "subagent")
         )
           return yield* new InvalidError({
             reason: `Update this automation from its owning session (${owner.id}) to approve the action or trigger`,
@@ -1665,6 +1696,7 @@ const layer = Layer.effect(
             sessionID: owner?.id,
             name: input.name ?? record.name,
             trigger,
+            tz: input.tz,
             action,
             expires: input.expires,
           },
@@ -1684,11 +1716,14 @@ const layer = Layer.effect(
               }),
             )
           const expiresAt = input.expires === undefined ? current.expiresAt : prepared.definition.expiresAt
+          const zoneChanged = triggerChanged || tzChanged
+          const triggerTz = zoneChanged ? prepared.definition.triggerTz : current.triggerTz
           const change = {
             ...(current.sessionID !== undefined && { sessionID: current.sessionID }),
             name: input.name ?? current.name,
-            tz: triggerChanged ? prepared.definition.tz : current.tz,
-            action: mergeAction(current.action, input.action),
+            tz: zoneChanged ? prepared.definition.tz : current.tz,
+            ...(triggerTz !== undefined && { triggerTz }),
+            action: input.replaceAction !== undefined ? prepared.definition.action : mergeAction(current.action, input.action),
             ...(expiresAt !== undefined && { expiresAt }),
             plan: prepared.definition.plan,
             expires: input.expires,
@@ -1832,6 +1867,30 @@ const layer = Layer.effect(
         // Frees the slot of a run that never ends.
         yield* FiberMap.remove(runs, id)
       }),
+      zones: (ids) => {
+        if (ids.length === 0) return Effect.succeed(new Map<ID, StoredZone>())
+        return db
+          .select({ id: AutomationTable.id, tz: AutomationTable.tz, trigger: AutomationTable.trigger })
+          .from(AutomationTable)
+          .where(inArray(AutomationTable.id, [...ids]))
+          .all()
+          .pipe(
+            Effect.orDie,
+            Effect.map(
+              (rows) =>
+                new Map<ID, StoredZone>(
+                  rows.map((row) => [
+                    row.id,
+                    {
+                      tz: row.tz,
+                      ...((row.trigger.type === "at" || row.trigger.type === "every") &&
+                        row.trigger.tz !== undefined && { triggerTz: row.trigger.tz }),
+                    },
+                  ]),
+                ),
+            ),
+          )
+      },
       enabled: (directory) => settings(directory).pipe(Effect.map((value) => value.enabled)),
       tick,
       run,

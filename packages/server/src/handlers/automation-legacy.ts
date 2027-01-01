@@ -52,7 +52,8 @@ export const makeAutomation = Effect.gen(function* () {
   ) =>
     effect.pipe(
       Effect.catchTag("Automation.ConflictError", () => automations.get(id)),
-      Effect.map((info) => wrap(AutomationLegacyAdapter.toInfo(info))),
+      Effect.flatMap((info) => AutomationLegacyAdapter.render(automations, info)),
+        Effect.map(wrap),
       Effect.catchTags(baseErrors),
     )
 
@@ -76,14 +77,16 @@ export const makeAutomation = Effect.gen(function* () {
       ),
     get: (id: Automation.ID) =>
       automations.get(id).pipe(
-        Effect.map((info) => wrap(AutomationLegacyAdapter.toInfo(info))),
+        Effect.flatMap((info) => AutomationLegacyAdapter.render(automations, info)),
+        Effect.map(wrap),
         Effect.catchTags(baseErrors),
       ),
     pause: (id: Automation.ID) => lifecycle(id, automations.pause(id)),
     resume: (id: Automation.ID) => lifecycle(id, automations.resume(id)),
     run: (id: Automation.ID) =>
       automations.runNow(id).pipe(
-        Effect.map((info) => wrap(AutomationLegacyAdapter.toInfo(info))),
+        Effect.flatMap((info) => AutomationLegacyAdapter.render(automations, info)),
+        Effect.map(wrap),
         Effect.catchTags({ ...baseErrors, "Automation.ConflictError": invalid }),
       ),
     remove: (id: Automation.ID) =>

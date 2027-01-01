@@ -5,6 +5,7 @@
  */
 export * as AutomationLegacyAdapter from "./automation-legacy.js"
 
+import os from "node:os"
 import path from "node:path"
 import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { Model } from "@opencode/schema/model"
@@ -54,9 +55,8 @@ const parseExpires = (raw: string, zone: DateTime.TimeZone, now: number) =>
     onSome: (ms) => Effect.succeed(DateTime.makeUnsafe(ms)),
   })
 
-const configuredZone = (locations: LocationServiceMap.Interface, directory: string | undefined) => {
-  if (directory === undefined || !path.isAbsolute(directory) || !locations.configEntries)
-    return Effect.succeed<string | undefined>(undefined)
+const configuredZone = (locations: LocationServiceMap.Interface, directory: string) => {
+  if (!path.isAbsolute(directory) || !locations.configEntries) return Effect.succeed<string | undefined>(undefined)
   const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(directory) })
   return locations.configEntries(ref).pipe(
     Effect.map((entries) => Config.latest(entries, "timezone")),
@@ -65,13 +65,14 @@ const configuredZone = (locations: LocationServiceMap.Interface, directory: stri
 }
 
 /** @deprecated Removed in the next minor. */
-export const toInfo = (info: Automation.Info): AutomationLegacy.Info => {
+export const toInfo = (info: Automation.Info, stored?: Automation.StoredZone): AutomationLegacy.Info => {
   const rawTrigger = info.schedule.trigger
+  const triggerTz = stored?.triggerTz === undefined ? {} : { tz: stored.triggerTz }
   const trigger: AutomationLegacy.Trigger =
     rawTrigger.type === "at"
-      ? { type: "at", at: DateTime.formatIso(rawTrigger.at) }
+      ? { type: "at", at: DateTime.formatIso(rawTrigger.at), ...triggerTz }
       : rawTrigger.type === "every"
-        ? { type: "every", every: Automation.formatDuration(rawTrigger.every) }
+        ? { type: "every", every: Automation.formatDuration(rawTrigger.every), ...triggerTz }
         : rawTrigger
   const rawAction = info.action
   const action: AutomationLegacy.Action =
@@ -103,7 +104,7 @@ export const toInfo = (info: Automation.Info): AutomationLegacy.Info => {
     sessionID: info.sessionID,
     directory: info.directory,
     trigger,
-    tz: rawTrigger.type === "cron" ? rawTrigger.tz : DateTime.zoneToString(DateTime.zoneMakeLocal()),
+    tz: rawTrigger.type === "cron" ? rawTrigger.tz : (stored?.tz ?? DateTime.zoneToString(DateTime.zoneMakeLocal())),
     action,
     expires: info.time.expires,
     status: info.schedule.state.type,
@@ -120,6 +121,10 @@ export const toInfo = (info: Automation.Info): AutomationLegacy.Info => {
 }
 
 /** @deprecated Removed in the next minor. */
+export const render = (automations: Automation.Interface, info: Automation.Info) =>
+  automations.zones([info.id]).pipe(Effect.map((zones) => toInfo(info, zones.get(info.id))))
+
+/** @deprecated Removed in the next minor. */
 export const create = Effect.fnUntraced(function* (
   deps: {
     readonly automations: Automation.Interface
@@ -129,7 +134,9 @@ export const create = Effect.fnUntraced(function* (
   input: AutomationLegacy.CreateInput,
 ) {
   const owner = input.sessionID === undefined ? undefined : yield* deps.sessions.get(input.sessionID)
-  const defaultTz = yield* configuredZone(deps.locations, owner?.location.directory ?? input.directory)
+  // Match Automation.Service's default directory (os.homedir()) when neither sessionID nor directory is provided.
+  const defaultTz = yield* configuredZone(deps.locations, owner?.location.directory ?? input.directory ?? os.homedir())
+  const explicitTz = input.trigger.type === "at" || input.trigger.type === "every" ? input.trigger.tz : undefined
   const tz = input.trigger.type === "event" ? defaultTz : (input.trigger.tz ?? defaultTz)
   const zone = yield* lift(AutomationTime.zone(tz))
   const now = yield* Clock.currentTimeMillis
@@ -153,10 +160,11 @@ export const create = Effect.fnUntraced(function* (
     directory: input.directory,
     name: input.name,
     trigger,
+    tz: explicitTz,
     action,
     expires,
   })
-  return toInfo(created)
+  return yield* render(deps.automations, created)
 })
 
 /** @deprecated Removed in the next minor. */
@@ -166,12 +174,19 @@ export const update = Effect.fnUntraced(function* (
   input: AutomationLegacy.Update,
 ) {
   const current = yield* deps.automations.get(id)
+  const stored = (yield* deps.automations.zones([id])).get(id)
   const defaultTz = yield* configuredZone(deps.locations, current.directory)
-  const currentTz = current.schedule.trigger.type === "cron" ? current.schedule.trigger.tz : defaultTz
+  const currentTz = current.schedule.trigger.type === "cron" ? current.schedule.trigger.tz : (stored?.tz ?? defaultTz)
   const tz = input.trigger === undefined || input.trigger.type === "event" ? currentTz : (input.trigger.tz ?? defaultTz)
   const zone = yield* lift(AutomationTime.zone(tz))
   const now = yield* Clock.currentTimeMillis
   const trigger = input.trigger === undefined ? undefined : yield* parseTrigger(input.trigger, zone, now)
+  const nextTz =
+    input.trigger === undefined
+      ? undefined
+      : input.trigger.type === "at" || input.trigger.type === "every"
+        ? (input.trigger.tz ?? null)
+        : undefined
   const expires =
     input.expires === undefined
       ? undefined
@@ -179,41 +194,62 @@ export const update = Effect.fnUntraced(function* (
         ? null
         : yield* parseExpires(input.expires, zone, now)
   const kind = input.action?.type ?? current.action.type
-  if (input.timeout !== undefined && input.timeout !== false && kind === "prompt")
-    return yield* invalid("timeout is only allowed for code and shell actions")
+  const prevTimeout = current.action.type === "prompt" ? undefined : current.action.timeout
+  if (kind === "prompt" && (input.timeout !== undefined ? input.timeout !== false : prevTimeout !== undefined))
+    return yield* invalid(
+      input.timeout === undefined
+        ? "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt"
+        : "timeout is only allowed for code and shell actions",
+    )
   const timeout =
     input.timeout === undefined
       ? undefined
       : input.timeout === false
         ? null
         : ((yield* lift(AutomationTime.parseTimeout(input.timeout))) ?? null)
-  const action = buildActionUpdate(current, input.action, timeout, input.state)
+  const actionPatch = buildActionPatch(current, input.action, timeout, prevTimeout, input.state)
   const updated = yield* deps.automations
-    .update(id, { name: input.name, trigger, expires, action })
+    .update(id, { name: input.name, trigger, tz: nextTz, expires, ...actionPatch })
     .pipe(Effect.catchTag("Automation.ConflictError", (error) => Effect.fail(invalid(error.reason))))
-  return toInfo(updated)
+  return yield* render(deps.automations, updated)
 })
 
-function buildActionUpdate(
+function buildActionPatch(
   current: Automation.Info,
   next: AutomationLegacy.ActionInput | undefined,
   timeout: number | null | undefined,
+  prevTimeout: number | undefined,
   state: Schema.Json | undefined,
-): Automation.ActionUpdate | undefined {
-  if (next !== undefined) {
-    switch (next.type) {
-      case "prompt":
-        return { type: "prompt", prompt: next.prompt, ...(next.to !== undefined && { to: parseTarget(next.to) }) }
-      case "code":
-        return { type: "code", code: next.code, args: next.args === undefined ? null : next.args, timeout, state }
-      case "shell":
-        return { type: "shell", command: next.command, timeout }
-    }
+): Pick<Automation.ServiceUpdateInput, "action" | "replaceAction"> {
+  if (next === undefined) {
+    if (current.action.type === "code" && (timeout !== undefined || state !== undefined))
+      return { action: { type: "code", timeout, state } }
+    if (current.action.type === "shell" && timeout !== undefined) return { action: { type: "shell", timeout } }
+    return {}
   }
-  if (current.action.type === "code" && (timeout !== undefined || state !== undefined))
-    return { type: "code", timeout, state }
-  if (current.action.type === "shell" && timeout !== undefined) return { type: "shell", timeout }
-  return undefined
+  const effectiveTimeout = timeout === undefined ? prevTimeout : (timeout ?? undefined)
+  // Legacy PATCH replaces the full action: switching kinds is allowed, and omitting `prompt.to` resets to the owner.
+  if (next.type !== current.action.type || (next.type === "prompt" && next.to === undefined)) {
+    if (next.type === "prompt")
+      return {
+        replaceAction: {
+          type: "prompt",
+          prompt: next.prompt,
+          ...(next.to !== undefined && { to: parseTarget(next.to) }),
+        },
+      }
+    if (next.type === "code")
+      return { replaceAction: { type: "code", code: next.code, args: next.args, state, timeout: effectiveTimeout } }
+    return { replaceAction: { type: "shell", command: next.command, timeout: effectiveTimeout } }
+  }
+  switch (next.type) {
+    case "prompt":
+      return { action: { type: "prompt", prompt: next.prompt, to: next.to && parseTarget(next.to) } }
+    case "code":
+      return { action: { type: "code", code: next.code, args: next.args === undefined ? null : next.args, timeout, state } }
+    case "shell":
+      return { action: { type: "shell", command: next.command, timeout } }
+  }
 }
 
 /** @deprecated Removed in the next minor. */
@@ -257,7 +293,7 @@ export const list = Effect.fnUntraced(function* (
     cursor = page.cursor.next
   } while (cursor !== undefined)
   // A deleted folder may no longer resolve to its Project, so also match automations that ran there.
-  return items
-    .filter((item) => directory === undefined || item.projectID === owner || item.directory === directory)
-    .map(toInfo)
+  const filtered = items.filter((item) => directory === undefined || item.projectID === owner || item.directory === directory)
+  const zones = yield* deps.automations.zones(filtered.map((item) => item.id))
+  return filtered.map((item) => toInfo(item, zones.get(item.id)))
 })

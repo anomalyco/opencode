@@ -3354,7 +3354,7 @@ describe("Automation", () => {
         expect(asked[0]).toMatchObject({
           metadata: {
             automation: "thread",
-            trigger: { type: "every", every: 60_000 },
+            trigger: { type: "every", every: "1 minute" },
             unattended: true,
             tools: ["slack.read_thread", "slack.post"],
           },

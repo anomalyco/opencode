@@ -208,6 +208,7 @@ const parseCreate = Effect.fnUntraced(function* (
   defaultTz: string | undefined,
 ) {
   const now = yield* Clock.currentTimeMillis
+  const explicitTz = input.trigger.type === "at" || input.trigger.type === "every" ? input.trigger.tz : undefined
   const tz = input.trigger.type === "event" ? defaultTz : (input.trigger.tz ?? defaultTz)
   const zone = yield* lift(AutomationTime.zone(tz))
   const trigger = yield* parseTrigger(input.trigger, zone, now)
@@ -225,20 +226,27 @@ const parseCreate = Effect.fnUntraced(function* (
       : input.action.type === "code"
         ? { type: "code", code: input.action.code, args: input.action.args, state: input.state, timeout }
         : { type: "shell", command: input.action.command, timeout }
-  return { sessionID, name: input.name, trigger, action, expires } satisfies Automation.ServiceCreateInput
+  return { sessionID, name: input.name, trigger, tz: explicitTz, action, expires } satisfies Automation.ServiceCreateInput
 })
 
 const parseUpdate = Effect.fnUntraced(function* (
   current: Automation.Info,
   changes: UpdateFields,
+  storedTz: string | undefined,
   defaultTz: string | undefined,
 ) {
   const now = yield* Clock.currentTimeMillis
-  const currentTz = current.schedule.trigger.type === "cron" ? current.schedule.trigger.tz : defaultTz
+  const currentTz = current.schedule.trigger.type === "cron" ? current.schedule.trigger.tz : (storedTz ?? defaultTz)
   const tz =
     changes.trigger === undefined || changes.trigger.type === "event" ? currentTz : (changes.trigger.tz ?? defaultTz)
   const zone = yield* lift(AutomationTime.zone(tz))
   const trigger = changes.trigger === undefined ? undefined : yield* parseTrigger(changes.trigger, zone, now)
+  const nextTz =
+    changes.trigger === undefined
+      ? undefined
+      : changes.trigger.type === "at" || changes.trigger.type === "every"
+        ? (changes.trigger.tz ?? null)
+        : undefined
   const expires =
     changes.expires === undefined
       ? undefined
@@ -246,48 +254,59 @@ const parseUpdate = Effect.fnUntraced(function* (
         ? null
         : yield* parseExpires(changes.expires, zone, now)
   const kind = changes.action?.type ?? current.action.type
-  if (changes.timeout !== undefined && changes.timeout !== false && kind === "prompt")
-    return yield* invalid("timeout is only allowed for code and shell actions")
+  const prevTimeout = current.action.type === "prompt" ? undefined : current.action.timeout
+  if (kind === "prompt" && (changes.timeout !== undefined ? changes.timeout !== false : prevTimeout !== undefined))
+    return yield* invalid(
+      changes.timeout === undefined
+        ? "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt"
+        : "timeout is only allowed for code and shell actions",
+    )
   const timeout =
     changes.timeout === undefined
       ? undefined
       : changes.timeout === false
         ? null
         : ((yield* lift(AutomationTime.parseTimeout(changes.timeout))) ?? null)
-  const action = buildActionUpdate(current, changes.action, timeout, changes.state)
-  return { name: changes.name, trigger, expires, action } satisfies Automation.ServiceUpdateInput
+  const actionPatch = buildActionPatch(current, changes.action, timeout, prevTimeout, changes.state)
+  return { name: changes.name, trigger, tz: nextTz, expires, ...actionPatch } satisfies Automation.ServiceUpdateInput
 })
 
-function buildActionUpdate(
+function buildActionPatch(
   current: Automation.Info,
   next: ToolActionInput | undefined,
   timeout: number | null | undefined,
+  prevTimeout: number | undefined,
   state: Schema.Json | undefined,
-): Automation.ActionUpdate | undefined {
-  if (next !== undefined) {
-    switch (next.type) {
-      case "prompt":
-        return {
+): Pick<Automation.ServiceUpdateInput, "action" | "replaceAction"> {
+  if (next === undefined) {
+    if (current.action.type === "code" && (timeout !== undefined || state !== undefined))
+      return { action: { type: "code", timeout, state } }
+    if (current.action.type === "shell" && timeout !== undefined) return { action: { type: "shell", timeout } }
+    return {}
+  }
+  const effectiveTimeout = timeout === undefined ? prevTimeout : (timeout ?? undefined)
+  // The tool's `action` replaces the whole action: switching kinds is allowed, and omitting `prompt.to` resets to owner.
+  if (next.type !== current.action.type || (next.type === "prompt" && next.to === undefined)) {
+    if (next.type === "prompt")
+      return {
+        replaceAction: {
           type: "prompt",
           prompt: next.prompt,
           ...(next.to !== undefined && { to: parseTarget(next.to) }),
-        }
-      case "code":
-        return {
-          type: "code",
-          code: next.code,
-          args: next.args === undefined ? null : next.args,
-          timeout,
-          state,
-        }
-      case "shell":
-        return { type: "shell", command: next.command, timeout }
-    }
+        },
+      }
+    if (next.type === "code")
+      return { replaceAction: { type: "code", code: next.code, args: next.args, state, timeout: effectiveTimeout } }
+    return { replaceAction: { type: "shell", command: next.command, timeout: effectiveTimeout } }
   }
-  if (current.action.type === "code" && (timeout !== undefined || state !== undefined))
-    return { type: "code", timeout, state }
-  if (current.action.type === "shell" && timeout !== undefined) return { type: "shell", timeout }
-  return undefined
+  switch (next.type) {
+    case "prompt":
+      return { action: { type: "prompt", prompt: next.prompt, to: next.to && parseTarget(next.to) } }
+    case "code":
+      return { action: { type: "code", code: next.code, args: next.args === undefined ? null : next.args, timeout, state } }
+    case "shell":
+      return { action: { type: "shell", command: next.command, timeout } }
+  }
 }
 
 export const Plugin = {
@@ -329,10 +348,13 @@ export const Plugin = {
         return yield* automations.get(id, { projectID: session.projectID })
       })
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
-    const changed = (verb: string) => (info: Automation.Info) => {
-      const view = toView(info, timezone())
-      return { output: view, content: `${verb}: ${summary(view)}` }
-    }
+    const changed = (verb: string) => (info: Automation.Info) =>
+      automations.zones([info.id]).pipe(
+        Effect.map((zones) => {
+          const view = toView(info, zones.get(info.id), timezone())
+          return { output: view, content: `${verb}: ${summary(view)}` }
+        }),
+      )
 
     yield* ctx.tool
       .transform((editor) => {
@@ -352,7 +374,7 @@ export const Plugin = {
           execute: (input, context) =>
             parseCreate(input, context.sessionID, timezone()).pipe(
               Effect.flatMap((parsed) => automations.create(parsed, Permission.invocation(context))),
-              Effect.map(changed("Created")),
+              Effect.flatMap(changed("Created")),
               Effect.mapError(failure),
             ),
         })
@@ -367,7 +389,8 @@ export const Plugin = {
               // Decoding drops unknown keys, so a call like `{ id, prompt }` would otherwise save nothing and report success.
               Effect.flatMap((current) =>
                 Object.values(changes).some((value) => value !== undefined)
-                  ? parseUpdate(current, changes, timezone()).pipe(
+                  ? automations.zones([id]).pipe(
+                      Effect.flatMap((zones) => parseUpdate(current, changes, zones.get(id)?.tz, timezone())),
                       Effect.flatMap((parsed) => automations.update(id, parsed, Permission.invocation(context))),
                     )
                   : Effect.fail(
@@ -376,7 +399,7 @@ export const Plugin = {
                       ),
                     ),
               ),
-              Effect.map(changed("Updated")),
+              Effect.flatMap(changed("Updated")),
               Effect.mapError(failure),
             ),
         })
@@ -398,7 +421,8 @@ export const Plugin = {
                 cursor = page.cursor.next
               } while (cursor !== undefined)
               const tz = timezone()
-              const list = items.map((item) => toView(item, tz))
+              const zones = yield* automations.zones(items.map((item) => item.id))
+              const list = items.map((item) => toView(item, zones.get(item.id), tz))
               return {
                 output: { now, automations: list },
                 content: [`Now: ${now}`, ...(list.length === 0 ? ["No automations."] : list.map(summary))].join("\n"),
@@ -414,7 +438,7 @@ export const Plugin = {
           execute: (input, context) =>
             owned(input.id, context.sessionID).pipe(
               Effect.andThen(automations.pause(input.id)),
-              Effect.map(changed("Paused")),
+              Effect.flatMap(changed("Paused")),
               Effect.mapError(failure),
             ),
         })
@@ -428,7 +452,7 @@ export const Plugin = {
           execute: (input, context) =>
             owned(input.id, context.sessionID).pipe(
               Effect.andThen(automations.resume(input.id)),
-              Effect.map(changed("Resumed")),
+              Effect.flatMap(changed("Resumed")),
               Effect.mapError(failure),
             ),
         })
@@ -528,9 +552,16 @@ function clip(text: string) {
   return text.length > 80 ? `${text.slice(0, 79)}…` : text
 }
 
-function toView(info: Automation.Info, defaultTz: string | undefined): View {
+function toView(
+  info: Automation.Info,
+  stored: Automation.StoredZone | undefined,
+  defaultTz: string | undefined,
+): View {
   const rawTrigger = info.schedule.trigger
-  const tz = rawTrigger.type === "cron" ? rawTrigger.tz : (defaultTz ?? DateTime.zoneToString(DateTime.zoneMakeLocal()))
+  const tz =
+    rawTrigger.type === "cron"
+      ? rawTrigger.tz
+      : (stored?.tz ?? defaultTz ?? DateTime.zoneToString(DateTime.zoneMakeLocal()))
   const local = (time: DateTime.Utc | undefined) => {
     if (time === undefined) return undefined
     return Option.match(DateTime.zoneMakeNamed(tz), {
@@ -538,11 +569,12 @@ function toView(info: Automation.Info, defaultTz: string | undefined): View {
       onSome: (zone) => DateTime.formatIsoOffset(DateTime.setZone(time, zone)),
     })
   }
+  const triggerTz = stored?.triggerTz === undefined ? {} : { tz: stored.triggerTz }
   const trigger: ToolTrigger =
     rawTrigger.type === "at"
-      ? { type: "at", at: DateTime.formatIso(rawTrigger.at) }
+      ? { type: "at", at: DateTime.formatIso(rawTrigger.at), ...triggerTz }
       : rawTrigger.type === "every"
-        ? { type: "every", every: Automation.formatDuration(rawTrigger.every) }
+        ? { type: "every", every: Automation.formatDuration(rawTrigger.every), ...triggerTz }
         : rawTrigger
   const rawAction = info.action
   const action: ToolAction =

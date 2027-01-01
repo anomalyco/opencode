@@ -127,7 +127,13 @@ const memory = () => {
             ...info,
             name: changes.name ?? info.name,
             schedule: changes.trigger ? schedule(changes.trigger, status) : info.schedule,
-            action: mergeAction(info.action, changes.action),
+            action: changes.replaceAction
+              ? changes.replaceAction.type === "prompt"
+                ? { ...changes.replaceAction, to: changes.replaceAction.to ?? { type: "session", sessionID: info.sessionID! } }
+                : changes.replaceAction.type === "code"
+                  ? { ...changes.replaceAction, state: changes.replaceAction.state ?? null }
+                  : changes.replaceAction
+              : mergeAction(info.action, changes.action),
             time: {
               created: info.time.created,
               updated: now,
@@ -143,6 +149,7 @@ const memory = () => {
     resume: (id) => setStatus(id, "active"),
     runNow: find,
     remove: (id) => find(id).pipe(Effect.map(() => void rows.delete(id))),
+    zones: () => Effect.succeed(new Map()),
     enabled: () => Effect.sync(() => config.enabled),
     tick: Effect.void,
     run: Effect.never,
@@ -310,7 +317,7 @@ describe("AutomationTools", () => {
       ).toMatchObject({ id: "aut_1", name: "build", trigger: { type: "every", every: "2 hours" } })
       expect(update).toHaveBeenCalledWith(
         "aut_1",
-        { name: undefined, trigger: { type: "every", every: 7_200_000 }, expires: null, action: undefined },
+        { name: undefined, trigger: { type: "every", every: 7_200_000 }, tz: null, expires: null },
         expect.objectContaining({ sessionID, agent: toolIdentity.agent }),
       )
       yield* run(registry, "automation_create", {
@@ -327,6 +334,7 @@ describe("AutomationTools", () => {
         {
           name: undefined,
           trigger: undefined,
+          tz: undefined,
           expires: undefined,
           action: { type: "code", timeout: undefined, state: 3 },
         },

@@ -82,6 +82,8 @@ export type Record = {
   readonly name: string
   /** Kept populated for the `NOT NULL` SQLite `tz` column so older binaries can still read rows. */
   readonly tz: string
+  /** Explicit `tz` carried on a stored `at` or `every` trigger JSON, if one was supplied. */
+  readonly triggerTz?: string
   readonly action: Automation.Action
   readonly expiresAt?: number
   readonly history: History
@@ -132,6 +134,7 @@ export type Definition = {
   readonly sessionID?: SessionSchema.ID
   readonly name: string
   readonly tz: string
+  readonly triggerTz?: string
   readonly action: Automation.Action
   readonly expiresAt?: number
   readonly plan: Plan
@@ -315,12 +318,14 @@ const decodeAction = (
   }
 }
 
-const encodeTrigger = (trigger: Automation.Trigger): StoredTrigger => {
+/** Encodes a trigger into its string-formatted wire/storage shape (also used in permission-ask metadata). */
+export const encodeTrigger = (trigger: Automation.Trigger, triggerTz?: string): StoredTrigger => {
+  const tz = triggerTz === undefined ? {} : { tz: triggerTz }
   switch (trigger.type) {
     case "at":
-      return { type: "at", at: DateTime.formatIso(trigger.at) }
+      return { type: "at", at: DateTime.formatIso(trigger.at), ...tz }
     case "every":
-      return { type: "every", every: Automation.formatDuration(trigger.every) }
+      return { type: "every", every: Automation.formatDuration(trigger.every), ...tz }
     case "cron":
       return { type: "cron", cron: trigger.cron, tz: trigger.tz }
     case "event":
@@ -368,6 +373,8 @@ export const decode = (row: Row): Result.Result<Record, string> => {
     directory: row.directory,
     name: row.name,
     tz: row.tz,
+    ...((columns.success.trigger.type === "at" || columns.success.trigger.type === "every") &&
+      columns.success.trigger.tz !== undefined && { triggerTz: columns.success.trigger.tz }),
     action: decodeAction(columns.success.action, columns.success.state, row.timeout),
     ...(row.expires_at !== null && { expiresAt: row.expires_at }),
     history: {
@@ -423,7 +430,7 @@ export const encode = (record: Record) => {
     session_id: record.sessionID ?? null,
     directory: record.directory,
     name: record.name,
-    trigger: encodeTrigger(schedule.trigger),
+    trigger: encodeTrigger(schedule.trigger, record.triggerTz),
     tz: record.tz,
     action: encodeAction(action),
     status: status(schedule),
@@ -539,6 +546,7 @@ const definition = (input: Definition) => ({
   ...(input.sessionID !== undefined && { sessionID: input.sessionID }),
   name: input.name,
   tz: input.tz,
+  ...(input.triggerTz !== undefined && { triggerTz: input.triggerTz }),
   action: input.action,
   ...(input.expiresAt !== undefined && { expiresAt: input.expiresAt }),
 })
