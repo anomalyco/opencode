@@ -51,10 +51,8 @@ pub fn tab_label<H: TerminalSurfaceHost + 'static>(
             #[cfg(not(target_arch = "wasm32"))]
             rename::menu(s, &menu_id, press, tx);
         })
-        // At the strip's narrowest the glyph gives way with the title, each by its share of
-        // their width, as Desktop's `<Icon>` and `truncate` span shrink in their flex row: a
-        // 72-wide tab shows a dot and "C…".
-        .child(icon(&grid::TERMINAL_ICON, 16.0).shrink().min_w(0.0).color(if active { p.icon } else { p.icon_muted }))
+        // Only the title gives up space as the panel narrows.
+        .child(icon(&grid::TERMINAL_ICON, 16.0).color(if active { p.icon } else { p.icon_muted }))
         .child(
             text(title.to_owned())
                 .key("terminal-tab-title")
