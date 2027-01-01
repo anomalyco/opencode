@@ -11,7 +11,7 @@ use crate::classify::reported_code;
 use crate::error::Result;
 use crate::error::{AiError, AiErrorReason};
 use crate::media::MediaMode;
-use crate::protocols::shared::{subtract_tokens, sum_tokens};
+use crate::protocols::shared::{is_gemini_content_filtered, subtract_tokens, sum_tokens};
 use crate::schema::events::{
     AudioMeter, ImageMeter, Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
 };
@@ -19,21 +19,6 @@ use crate::schema::finish::{FinishDetails, FinishReason, PartialResponse};
 #[cfg(feature = "transcription")]
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::NativeMetadata;
-
-const CONTENT_FILTER_REASONS: &[&str] = &[
-    "IMAGE_SAFETY",
-    "RECITATION",
-    "SAFETY",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "MODEL_ARMOR",
-    "IMAGE_PROHIBITED_CONTENT",
-    "IMAGE_RECITATION",
-    "LANGUAGE",
-    "ESCALATION",
-    "PUP_LIMITED_DISABLED",
-];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModalityTokenCount {
@@ -314,7 +299,7 @@ pub fn check_stopped<P>(
     partial: &str,
 ) -> Option<AiError> {
     let finish_reason = chunk.first_finish_reason()?;
-    if CONTENT_FILTER_REASONS.contains(&finish_reason) {
+    if is_gemini_content_filtered(finish_reason) {
         return Some(
             AiError::new(
                 AiErrorReason::ContentFilter,

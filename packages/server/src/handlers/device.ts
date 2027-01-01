@@ -346,22 +346,16 @@ export namespace DeviceP2p {
           const testing = yield* P2p.Testing
           const scope = yield* Scope.Scope
 
-          // If the native blood-p2p binding is permanently absent on this platform/runtime, opt out cleanly
-          // without booting the config Location or starting a policy watcher for a non-existent endpoint.
-          const initialBinding = yield* Effect.promise(() => testing.load())
-          if (!initialBinding) return
-
-          configuredRelays = yield* relaysConfig
-
-          const isOn = yield* enabled
-
           const bindIfAllowed = Effect.gen(function* () {
             if (handle) return
             if (!(yield* enabled)) return
             if ((yield* policyDenied) !== undefined) return
 
             const binding = yield* Effect.promise(() => testing.load())
-            if (!binding) return
+            if (!binding) {
+              canBind = false
+              return
+            }
 
             configuredRelays = yield* relaysConfig
 
@@ -523,7 +517,6 @@ export namespace DeviceP2p {
 
           const bindSerialized = bindLock.withPermits(1)(bindIfAllowed)
           ensureBound = bindSerialized
-          canBind = isOn
 
           const hasPairedP2pDevices = Effect.gen(function* () {
             const pairedMachines = yield* machines.list().pipe(Effect.orElseSucceed(() => []))
@@ -532,13 +525,25 @@ export namespace DeviceP2p {
             return pairedDevices.some((device) => device.kind !== "legacy")
           })
 
-          // Bind eagerly only when this server already has paired P2P workers/clients; otherwise bind lazily
-          // on the first pairing code so unused servers don't create state files or hold idle relay sockets.
-          if (canBind && (yield* hasPairedP2pDevices)) {
-            yield* bindSerialized
+          // Check the `devices` flag before calling `testing.load()` so compiled builds do not extract
+          // the native blood-p2p shared library when `devices` is disabled.
+          canBind = false
+          const isOn = yield* enabled
+          if (isOn) {
+            const initialBinding = yield* Effect.promise(() => testing.load())
+            canBind = initialBinding !== undefined
+            if (canBind) {
+              configuredRelays = yield* relaysConfig
+              // Bind eagerly only when this server already has paired P2P workers/clients; otherwise bind lazily
+              // on the first pairing code so unused servers don't create state files or hold idle relay sockets.
+              if (yield* hasPairedP2pDevices) {
+                yield* bindSerialized
+              }
+            }
           }
 
-          // Watch live config changes for managed policy (`experimental.server.pair: deny`) and relay updates.
+          // Watch live config changes for managed policy (`experimental.server.pair: deny`),
+          // enabling `devices` after startup, and relay updates.
           yield* bus.subscribe(ConfigEvent.Updated).pipe(
             Stream.runForEach(() =>
               Effect.gen(function* () {
@@ -564,14 +569,19 @@ export namespace DeviceP2p {
                   }
                   return
                 }
+                const nowEnabled = yield* enabled
+                if (!nowEnabled) {
+                  canBind = false
+                  return
+                }
                 const nextRelays = yield* relaysConfig
                 configuredRelays = nextRelays
-                const nowEnabled = yield* enabled
-                canBind = nowEnabled
+                const available = handle !== undefined || (yield* Effect.promise(() => testing.load())) !== undefined
+                canBind = available
                 if (handle && Array.isArray(nextRelays)) {
                   yield* handle.updateRelays(nextRelays)
                 }
-                if (!handle && nowEnabled && (yield* hasPairedP2pDevices)) {
+                if (!handle && canBind && (yield* hasPairedP2pDevices)) {
                   yield* bindSerialized
                 }
               }).pipe(Effect.ignore),

@@ -15,13 +15,13 @@ use crate::api::{ApiImpl, ApiKind};
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::generation::{
-    AwaitOptions, GenerationJob, GenerationRoute, GenerationStatus, JobOptions, ProgressEvent,
-    StartedGeneration, result_events, wait,
+    AwaitOptions, GenerationJob, GenerationStatus, JobOptions, ProgressEvent, StartedGeneration,
+    result_events, wait,
 };
 use crate::media::protocol::{
-    DecodeContext, ImageRouteProtocol, MediaMode, MediaProtocolKind, ResolvedExchange,
-    call_followup, call_get_with_retry, is_valid_aspect_ratio, make_poll_context,
-    merge_native_defaults, not_queued_error, resolve_exchange, submit_media_body,
+    DecodeContext, ImageRouteProtocol, MediaMode, MediaProtocolKind, is_valid_aspect_ratio,
+    merge_native_defaults, not_queued_error, queued_cancel, queued_result, queued_status,
+    resolve_exchange, start_queued, submit_media_body,
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
@@ -130,6 +130,7 @@ impl ImageRequest {
 
 /// Completed image generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ImageResponse {
     /// Generated or input image assets.
     pub images: Vec<MediaAsset>,
@@ -146,6 +147,7 @@ pub struct ImageResponse {
 
 /// Terminal metadata carried by [`ImageEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ImageFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,6 +158,61 @@ pub struct ImageFinishEvent {
     /// Warnings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warnings: Option<Vec<String>>,
+}
+
+impl ImageResponse {
+    /// Create a new `ImageResponse`.
+    pub fn new(images: impl IntoIterator<Item = MediaAsset>) -> Self {
+        Self {
+            images: images.into_iter().collect(),
+            usage: None,
+            native: None,
+            warnings: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+
+    /// Set response warnings.
+    pub fn warnings(mut self, warnings: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.warnings = Some(warnings.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+impl ImageFinishEvent {
+    /// Create a new `ImageFinishEvent`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+
+    /// Set response warnings.
+    pub fn warnings(mut self, warnings: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.warnings = Some(warnings.into_iter().map(Into::into).collect());
+        self
+    }
 }
 
 /// Provider-neutral image stream event.
@@ -529,10 +586,7 @@ impl<'a> ImageClient<'a> {
         id: &str,
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
-        self.client.ensure_not_disposed()?;
-        let run_options = job_options.run.clone();
-        let route = self.attach(model, id, "status", job_options, run_options)?;
-        route.status().await
+        queued_status(self.client, image_protocol(model), model, id, job_options).await
     }
 
     /// Read the finished result for a queued image job ID.
@@ -551,10 +605,7 @@ impl<'a> ImageClient<'a> {
         id: &str,
         job_options: JobOptions,
     ) -> Result<ImageResponse> {
-        self.client.ensure_not_disposed()?;
-        let run_options = job_options.run.clone();
-        let route = self.attach(model, id, "result", job_options, run_options)?;
-        route.result().await
+        queued_result(self.client, image_protocol(model), model, id, job_options).await
     }
 
     /// Ask the provider to cancel a queued image job.
@@ -568,29 +619,12 @@ impl<'a> ImageClient<'a> {
     }
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
-        self.client.ensure_not_disposed()?;
-        let run_options = job_options.run.clone();
-        let route = self.attach(model, id, "cancel", job_options, run_options)?;
-        match route.cancel() {
-            Some(fut) => fut.await,
-            None => Err(AiError::new(
-                AiErrorReason::Unsupported {
-                    operation: "image.cancel".into(),
-                    provider: Some(model.provider().to_owned()),
-                    route: Some(model.api().name().to_owned()),
-                },
-                format!(
-                    "{}/{} has no way to cancel an image generation",
-                    model.provider(),
-                    model.api().name()
-                ),
-            )),
-        }
+        queued_cancel(self.client, image_protocol(model), model, id, job_options).await
     }
 
     async fn submit_request(
         &self,
-        mut request: ImageRequest,
+        request: ImageRequest,
         protocol: &Arc<dyn ImageRouteProtocol>,
         mode: MediaMode,
         run_options: &RunOptions,
@@ -599,13 +633,7 @@ impl<'a> ImageClient<'a> {
         crate::media::protocol::MediaBody,
         crate::transport::ExecutedResponse,
     )> {
-        if let Some(opts) = &request.native {
-            opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut request.native_raw, opts.to_wire_map());
-        }
-        request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
-        let merged_http = request.model.http().merge(&request.http);
-        request.http = merged_http;
+        let request = prepare_image_request(request, protocol.id())?;
         let exchange = resolve_exchange(
             &request.model,
             protocol.base_url_for(&request.model),
@@ -622,163 +650,35 @@ impl<'a> ImageClient<'a> {
 
     async fn start_inner(
         &self,
-        mut request: ImageRequest,
+        request: ImageRequest,
         protocol: &Arc<dyn ImageRouteProtocol>,
         run_options: &RunOptions,
     ) -> Result<StartedGeneration<ImageResponse>> {
-        if let Some(opts) = &request.native {
-            opts.validate_for(protocol.id())?;
-            deep_merge_json(&mut request.native_raw, opts.to_wire_map());
-        }
-        request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
-        request.http = request.model.http().merge(&request.http);
-        let exchange = Arc::new(resolve_exchange(
-            &request.model,
-            protocol.base_url_for(&request.model),
-            Some(&request.http),
-            request.api_key.clone(),
-            run_options,
-        )?);
-        let body = protocol.encode_request(&request, MediaMode::Generate)?;
-        let path = protocol.path(&request, MediaMode::Generate);
+        let request = prepare_image_request(request, protocol.id())?;
         let model = request.model.clone();
-        let started = crate::retry::retry_future(
-            self.client.retry_for(run_options),
-            crate::retry::RetryKind::Unexecuted,
-            self.client.clock().as_ref(),
-            || async {
-                let response =
-                    submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
-                protocol
-                    .decode_start(
-                        response,
-                        DecodeContext {
-                            request: request.clone(),
-                            body: body.clone(),
-                            mode: MediaMode::Generate,
-                            clock: self.client.clock().clone(),
-                        },
-                    )
-                    .await
-            },
-        )
-        .await?;
-        let route = build_image_generation_route(
-            self.client.clone(),
-            model,
-            protocol.clone(),
-            started.token.clone(),
-            exchange,
-        );
-        Ok(StartedGeneration {
-            id: started.token,
-            status: started.status,
-            route,
-        })
-    }
-
-    fn attach(
-        &self,
-        model: &Model,
-        id: &str,
-        operation: &str,
-        job_options: JobOptions,
-        run_options: RunOptions,
-    ) -> Result<GenerationRoute<ImageResponse>> {
-        let protocol = image_protocol(model)?;
-        if protocol.kind() != MediaProtocolKind::Queued {
-            return Err(not_queued_error("image", model, operation));
-        }
-        let exchange = Arc::new(resolve_exchange(
-            model,
-            protocol.base_url_for(model),
-            None,
-            job_options.api_key,
-            &run_options,
-        )?);
-        Ok(build_image_generation_route(
-            self.client.clone(),
-            model.clone(),
+        let http = request.http.clone();
+        let api_key = request.api_key.clone();
+        start_queued(
+            self.client,
             protocol,
-            id.to_owned(),
-            exchange,
-        ))
+            request,
+            &model,
+            &http,
+            api_key,
+            run_options,
+        )
+        .await
     }
 }
 
-fn build_image_generation_route(
-    client: Client,
-    model: Model,
-    protocol: Arc<dyn ImageRouteProtocol>,
-    token: String,
-    exchange: Arc<ResolvedExchange>,
-) -> GenerationRoute<ImageResponse> {
-    let status_client = client.clone();
-    let status_model = model.clone();
-    let status_protocol = protocol.clone();
-    let status_token = token.clone();
-    let status_exchange = exchange.clone();
-
-    let result_client = client.clone();
-    let result_model = model.clone();
-    let result_protocol = protocol.clone();
-    let result_token = token.clone();
-    let result_exchange = exchange.clone();
-
-    let cancel_fn = protocol.cancel_request(&token).map(|(method, path)| {
-        let cancel_client = client.clone();
-        let cancel_model = model.clone();
-        let cancel_exchange = exchange.clone();
-        Arc::new(
-            move || -> crate::transport::BoxFuture<'static, Result<()>> {
-                let cancel_client = cancel_client.clone();
-                let cancel_model = cancel_model.clone();
-                let cancel_exchange = cancel_exchange.clone();
-                let path = path.clone();
-                Box::pin(async move {
-                    let _ = call_followup(
-                        &cancel_client,
-                        &cancel_model,
-                        &cancel_exchange,
-                        method,
-                        &path,
-                    )
-                    .await?;
-                    Ok(())
-                })
-            },
-        ) as Arc<dyn Fn() -> crate::transport::BoxFuture<'static, Result<()>> + Send + Sync>
-    });
-
-    GenerationRoute::new(
-        move || {
-            let client = status_client.clone();
-            let model = status_model.clone();
-            let protocol = status_protocol.clone();
-            let token = status_token.clone();
-            let exchange = status_exchange.clone();
-            Box::pin(async move {
-                let path = protocol.status_path(&token);
-                let resp = call_get_with_retry(&client, &model, &exchange, &path).await?;
-                let ctx = make_poll_context(token, &model, &exchange, client.clock().clone());
-                protocol.decode_status(resp, ctx).await
-            })
-        },
-        move || {
-            let client = result_client.clone();
-            let model = result_model.clone();
-            let protocol = result_protocol.clone();
-            let token = result_token.clone();
-            let exchange = result_exchange.clone();
-            Box::pin(async move {
-                let path = protocol.result_path(&token);
-                let resp = call_get_with_retry(&client, &model, &exchange, &path).await?;
-                let ctx = make_poll_context(token, &model, &exchange, client.clock().clone());
-                protocol.decode_result(resp, ctx).await
-            })
-        },
-        cancel_fn,
-    )
+fn prepare_image_request(mut request: ImageRequest, protocol_id: &str) -> Result<ImageRequest> {
+    if let Some(opts) = &request.native {
+        opts.validate_for(protocol_id)?;
+        deep_merge_json(&mut request.native_raw, opts.to_wire_map());
+    }
+    request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
+    request.http = request.model.http().merge(&request.http);
+    Ok(request)
 }
 
 fn image_protocol(model: &Model) -> Result<Arc<dyn ImageRouteProtocol>> {

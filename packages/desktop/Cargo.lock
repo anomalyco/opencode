@@ -1617,6 +1617,7 @@ dependencies = [
  "opencode-search",
  "opencode-servers",
  "opencode-ui",
+ "qrcode",
  "rune",
  "rune-kit-core",
  "rune-theme-opencode",

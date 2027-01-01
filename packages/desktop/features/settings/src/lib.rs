@@ -47,6 +47,7 @@ pub const OVERLAY_ID: &str = "dialog.settings";
 pub const PROVIDER_REMOVAL_OVERLAY_ID: &str = "dialog.settings.provider_removal";
 pub const WORKTREE_DELETE_OVERLAY_ID: &str = "dialog.settings.worktree_delete";
 pub const ABOUT_NOTICES_OVERLAY_ID: &str = "dialog.settings.about_notices";
+pub const DEVICE_PAIR_OVERLAY_ID: &str = "dialog.settings.device_pair";
 pub use pages::go_usage::OVERLAY_ID as GO_USAGE_OVERLAY_ID;
 pub use pages::theme_picker::OVERLAY_ID as THEME_PICKER_OVERLAY_ID;
 
@@ -648,6 +649,7 @@ fn open_settings_inner(
 pub fn close_settings(host: &mut dyn SettingsHost) {
     if host.is_settings_window() { return; }
     let was_open = host.settings_open();
+    pages::devices::leave(host);
     host.set_settings_open(false);
     search::clear(host);
     let now = host.clock();
@@ -773,6 +775,7 @@ pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     changed |= pages::project::poll(host, tx);
     changed |= pages::about::poll(host, now, tx);
     changed |= pages::projects::poll(host);
+    changed |= pages::devices::poll(host, now, tx);
     changed
 }
 

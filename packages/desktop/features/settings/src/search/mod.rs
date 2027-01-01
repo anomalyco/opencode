@@ -232,6 +232,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::General => "preferences language spellcheck updates background tray",
             Page::Chat => "sessions timeline messages composer defaults transcript detail code wrap",
             Page::Terminal => "shell console font leader marks integration",
+            Page::Devices => "devices workers clients paired remote blood-p2p add remove",
             _ => "",
         };
         let id = format!("{}::{label}", page.id());

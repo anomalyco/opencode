@@ -37,11 +37,20 @@ impl SessionSyncSnapshot {
     }
 }
 
-#[derive(Default)]
 pub(super) struct SessionSyncTracker {
     prefer_in_app: bool,
     per_window: BTreeMap<u64, BTreeMap<String, String>>,
     last_sent: Option<SessionSyncSnapshot>,
+}
+
+impl Default for SessionSyncTracker {
+    fn default() -> Self {
+        Self {
+            prefer_in_app: true,
+            per_window: BTreeMap::new(),
+            last_sent: None,
+        }
+    }
 }
 
 impl SessionSyncTracker {

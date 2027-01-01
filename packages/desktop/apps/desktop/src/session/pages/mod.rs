@@ -674,7 +674,8 @@ impl crate::App {
                 messages.iter().position(|m| m.id() == isl || t.messages[..end].iter().any(|o| o.id() == m.id()))
             });
             let closed = island.is_some() && (page.cursor.is_none() || overlap_at.is_some());
-            // Memory and older history must never rewind a live delta or local echo.
+            // Memory and older history must never rewind a live delta or local echo; only backfill stripped tool bytes.
+            let backfilled = if page.history || stale_cache { t.backfill_tool_files(&messages) } else { usize::MAX };
             let mut split_older = Vec::new();
             let mut seen_new = HashSet::new();
             if page.history && island.is_some() {
@@ -747,8 +748,8 @@ impl crate::App {
             };
             let lifted_any = !lifted.is_empty();
             if lifted_any { t.messages.extend(lifted); t.bump_structural_rev(); }
-            let pure = if first || echo_dropped || lifted_any { 0 } else { prepended };
-            let dirty = if pure > 0 { None } else if echo_dropped || lifted_any { Some(0) } else { (dirty != usize::MAX).then_some(dirty) };
+            let pure = if first || echo_dropped || lifted_any || backfilled != usize::MAX { 0 } else { prepended };
+            let dirty = if pure > 0 { None } else if echo_dropped || lifted_any { Some(0) } else { Some(dirty.min(backfilled)).filter(|&d| d != usize::MAX) };
             (dirty, (first, delivered, pure))
         });
         if !first && prepended > 0 { self.transcript_edits.record_prepend(id, prepended); }

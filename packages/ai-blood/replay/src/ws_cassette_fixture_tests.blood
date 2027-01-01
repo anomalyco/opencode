@@ -1,0 +1,82 @@
+/// Recorded-fixture replay tests for `ws_cassette.blood` (requires `fixtures/recordings` or `BLOOD_AI_RECORDINGS_DIR`).
+namespace ai_replay
+
+test "replays all six recorded upstream WebSocket interactions cleanly and chunk-invariantly" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let total: u64 = 0u64
+
+        // 1/4: multi-turn tool call over one socket (1 interaction, 111 events, 2 turns).
+        let cont_ixs: Vec<WsInteraction> = load_ws_cassette(
+            air_read_fixture("openai-responses-websocket/continues-a-tool-call-over-one-socket.json")?
+        )?
+        assert cont_ixs.len() == 1u64
+        total = total + cont_ixs.len()
+        assert cont_ixs[0].url.starts_with("wss://")
+        assert cont_ixs[0].events.len() == 111u64
+        assert airws_count_dir(cont_ixs[0], .Send) == 2u64
+        assert airws_count_dir(cont_ixs[0], .Recv) == 109u64
+        // Concatenating two completed turns stops at the first terminal response and ignores trailing frames.
+        let cont_all: AirwsReplay = airws_replay_invariant(cont_ixs[0])?
+        assert cont_all.invariant && cont_all.summary.finish == .Some(.ToolCalls) && cont_all.summary.text.len() == 0u64
+        let cont_turns: Vec<WsInteraction> = airws_split_turns(cont_ixs[0])
+        assert cont_turns.len() == 2u64
+        let ct0: AirwsReplay = airws_replay_invariant(cont_turns[0])?
+        assert ct0.invariant
+        assert ct0.summary.reasoning.len() > 0u64
+        assert ct0.summary.tool_names.len() == 1u64
+        assert ct0.summary.tool_names[0] == "get_weather"
+        let cont_args: std.json.Value = std.json.decode<std.json.Value>(ct0.summary.tool_args[0].clone())?
+        assert ai.internal.json_str(cont_args, "city") == .Some("Paris")
+        assert ct0.summary.finish == .Some(.ToolCalls)
+        let ct1: AirwsReplay = airws_replay_invariant(cont_turns[1])?
+        assert ct1.invariant && ct1.summary.text == "Paris is sunny." && ct1.summary.finish == .Some(.Stop)
+
+        // 2/4: reconnect after drop with full context reconstruction (2 interactions).
+        let recon_ixs: Vec<WsInteraction> = load_ws_cassette(
+            air_read_fixture("openai-responses-websocket/reconstructs-full-context-after-reconnect.json")?
+        )?
+        assert recon_ixs.len() == 2u64
+        total = total + recon_ixs.len()
+        assert recon_ixs[0].events.len() == 13u64
+        assert recon_ixs[1].events.len() == 11u64
+        let rc0: AirwsReplay = airws_replay_invariant(recon_ixs[0])?
+        assert rc0.invariant && rc0.summary.text == "Alpha." && rc0.summary.finish == .Some(.Stop)
+        let rc1: AirwsReplay = airws_replay_invariant(recon_ixs[1])?
+        assert rc1.invariant && rc1.summary.text == "Beta." && rc1.summary.finish == .Some(.Stop)
+
+        // 3/4: explicit continuation rejection (multiline error frame) then recovery (2 interactions).
+        let recov_ixs: Vec<WsInteraction> = load_ws_cassette(
+            air_read_fixture("openai-responses-websocket/recovers-from-explicit-continuation-rejection.json")?
+        )?
+        assert recov_ixs.len() == 2u64
+        total = total + recov_ixs.len()
+        assert recov_ixs[0].events.len() == 11u64
+        assert recov_ixs[1].events.len() == 13u64
+        let rv0: AirwsReplay = airws_replay_invariant(recov_ixs[0])?
+        assert rv0.invariant && rv0.summary.text == "Ready." && rv0.summary.finish == .Some(.Stop)
+        let recov_turns: Vec<WsInteraction> = airws_split_turns(recov_ixs[1])
+        assert recov_turns.len() == 2u64
+        assert airws_expect_err_invariant(ws_to_sse(recov_ixs[1]), .InvalidRequest, 400u16, false, "Previous response")
+        assert airws_expect_err_invariant(ws_to_sse(recov_turns[0]), .InvalidRequest, 400u16, false, "Previous response")
+        let rv1_t1: AirwsReplay = airws_replay_invariant(recov_turns[1])?
+        assert rv1_t1.invariant && rv1_t1.summary.text == "Recovered." && rv1_t1.summary.finish == .Some(.Stop)
+
+        // 4/4: pooled two-turn WebSocket example (6th interaction in the corpus).
+        let pool_ixs: Vec<WsInteraction> = load_ws_cassette(
+            air_read_fixture("examples/websocket/pool.json")?
+        )?
+        assert pool_ixs.len() == 1u64
+        total = total + pool_ixs.len()
+        assert pool_ixs[0].events.len() == 30u64
+        let pool_all: AirwsReplay = airws_replay_invariant(pool_ixs[0])?
+        assert pool_all.invariant && pool_all.summary.text == "Ok." && pool_all.summary.finish == .Some(.Stop)
+        let pool_turns: Vec<WsInteraction> = airws_split_turns(pool_ixs[0])
+        assert pool_turns.len() == 2u64
+        let pt0: AirwsReplay = airws_replay_invariant(pool_turns[0])?
+        assert pt0.invariant && pt0.summary.text == "Ok." && pt0.summary.finish == .Some(.Stop)
+        let pt1: AirwsReplay = airws_replay_invariant(pool_turns[1])?
+        assert pt1.invariant && pt1.summary.text == "You asked me to remember the number 7." && pt1.summary.finish == .Some(.Stop)
+
+        assert total == 6u64
+    }
+}

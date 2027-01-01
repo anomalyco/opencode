@@ -20,7 +20,9 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
-use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
+use crate::protocols::shared::{
+    apply_request_headers, build_request_url, flatten_request, project_tool_schemas,
+};
 use crate::provider::AuthSource;
 use crate::retry::{RetryKind, RetryOptions, retry_future, retry_stream};
 use crate::schema::events::{
@@ -152,6 +154,7 @@ impl Client {
 
     /// Build a client over the default `reqwest` + `rustls` transport.
     #[cfg(feature = "reqwest-transport")]
+    #[allow(clippy::expect_used, reason = "one-time default HTTP client bootstrap")]
     pub fn default_http() -> Self {
         Self::builder()
             .transport(Arc::new(
@@ -243,11 +246,7 @@ impl Client {
                 resolved.http = merged_http;
                 validate_request(&resolved)?;
                 let pricing = PricingContext::from_request(&resolved, None);
-                let route = format!(
-                    "{}/{}",
-                    resolved.model.provider(),
-                    resolved.model.api().name()
-                );
+                let route = resolved.model.route_label();
                 let flat = match flatten_request(&resolved) {
                     std::borrow::Cow::Borrowed(_) => resolved,
                     std::borrow::Cow::Owned(flat) => flat,
@@ -272,11 +271,7 @@ impl Client {
                 let timeouts = merged_http.timeout.unwrap_or_default();
                 timeouts.validate()?;
                 let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
-                let route = format!(
-                    "{}/{}",
-                    resolved.model.provider(),
-                    resolved.model.api().name()
-                );
+                let route = resolved.model.route_label();
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -688,55 +683,19 @@ impl Client {
 }
 
 macro_rules! define_request_call {
-    (
-        $(#[$meta:meta])*
-        pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
-            run = $run_method:ident;
-            websocket = true;
-        }
-    ) => {
-        $(#[$meta])*
-        #[must_use = "call builders do nothing unless you `.await` them"]
-        pub struct $Name<'a> {
-            client: &'a Client,
-            request: $Req,
-            options: RunOptions,
-        }
-
-        impl<'a> $Name<'a> {
-            /// Attach a per-call HTTP middleware (applied inside client-wide middlewares).
-            pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
-                self.options = self.options.middleware(middleware);
-                self
-            }
-
-            /// Route this call over a WebSocket session.
-            pub fn websocket(mut self, options: WebSocketOptions) -> Self {
-                self.options = self.options.websocket(options);
-                self
-            }
-
-            /// Merge an existing [`RunOptions`] value into this call.
-            pub fn run_options(mut self, options: RunOptions) -> Self {
-                self.options = self.options.merge(options);
-                self
-            }
-        }
-
-        impl<'a> std::future::IntoFuture for $Name<'a> {
-            type Output = Result<$Out>;
-            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
-
-            fn into_future(self) -> Self::IntoFuture {
-                Box::pin(self.client.$run_method(self.request, self.options))
-            }
+    (@websocket true) => {
+        /// Route this call over a WebSocket session.
+        pub fn websocket(mut self, options: WebSocketOptions) -> Self {
+            self.options = self.options.websocket(options);
+            self
         }
     };
+    (@websocket false) => {};
     (
         $(#[$meta:meta])*
         pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
             run = $run_method:ident;
-            websocket = false;
+            websocket = $ws:tt;
         }
     ) => {
         $(#[$meta])*
@@ -753,6 +712,8 @@ macro_rules! define_request_call {
                 self.options = self.options.middleware(middleware);
                 self
             }
+
+            define_request_call!(@websocket $ws);
 
             /// Merge an existing [`RunOptions`] value into this call.
             pub fn run_options(mut self, options: RunOptions) -> Self {
@@ -1406,14 +1367,7 @@ fn compile_language_request(
 
     validate_request(&resolved)?;
 
-    let mut query = resolved.model.query().clone();
     let merged_http = resolved.model.http().merge(&resolved.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
 
     let mut body = if protocol.supports_namespaces() {
         protocol.encode_request(&resolved)?
@@ -1430,36 +1384,29 @@ fn compile_language_request(
         .path
         .clone()
         .unwrap_or_else(|| protocol.request_path(&resolved, &body));
-    let url = join_url(base_url, &path, &query)?;
+    let url = build_request_url(base_url, &path, &resolved.model, &merged_http)?;
 
     let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
 
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    if let Some(resolve_headers) = &resolved.model.api().overrides.request_headers {
-        for (k, v) in resolve_headers(&resolved) {
-            http_request.set_header(k, v);
-        }
-    }
-    for (k, v) in resolved.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    if auth_mode == AuthResolution::Sync
-        && let Some((auth_header, auth_value)) = resolved
+    let auth_header = match auth_mode {
+        AuthResolution::Sync => resolved
             .model
             .auth()
-            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
+            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?,
+        AuthResolution::Deferred => None,
+    };
+    let mut http_request = HttpRequest::new("POST", url);
+    http_request.set_header("content-type", "application/json");
+    apply_request_headers(
+        &mut http_request,
+        &resolved.model,
+        protocol.fixed_headers(),
+        Some(&resolved),
+        auth_header,
+        &merged_http,
+    );
     for (k, v) in protocol.extra_headers(&resolved, &body, &http_request.headers) {
         http_request.set_header(k, v);
     }
@@ -2613,7 +2560,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        assert_eq!(model.default_top_p(), Some(0.95));
+        assert_eq!(model.generation().top_p, Some(0.95));
 
         let from_defaults =
             prepare_request(&TextRequest::prompt(model.clone(), "hi"), Some(&NoopProto));
@@ -2633,7 +2580,7 @@ mod tests {
                 ModelDefinition::default().generation(GenerationOptions::new().top_p(0.7)),
             )
             .unwrap();
-        assert_eq!(model_top_p.default_top_p(), Some(0.7));
+        assert_eq!(model_top_p.generation().top_p, Some(0.7));
 
         let req = TextRequest::prompt(model_top_p, "hi")
             .max_tokens(300)
@@ -2686,7 +2633,7 @@ mod tests {
     fn join_url_replaces_existing_query_param_without_duplicates() {
         let mut query = std::collections::BTreeMap::new();
         query.insert("deployment".to_owned(), "private".to_owned());
-        let url = join_url(
+        let url = crate::protocols::shared::join_url(
             "https://gateway.example/v1",
             "/chat/completions?deployment=old&keep=1",
             &query,

@@ -792,7 +792,12 @@ const layer = Layer.effect(
             })
             .pipe(
               // A pause or trigger edit must not interrupt an accepted handoff before its checkpoint.
-              Effect.andThen(complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done)),
+              Effect.andThen(
+                complete(
+                  { ...result, note: { ...result.note, lastMessageID: messageID, lastDeliverySessionID: target.id } },
+                  done,
+                ),
+              ),
               Effect.uninterruptible,
               // Check the handoff location before accepting a run, even when the code ran elsewhere.
               instances.provide(target),
@@ -826,7 +831,12 @@ const layer = Layer.effect(
                 return yield* settle(record, run, {
                   ended: yield* Clock.currentTimeMillis,
                   updated: now,
-                  note: { lastOutcome: "skipped" },
+                  note: {
+                    lastOutcome: "skipped",
+                    lastOutput: target.revert
+                      ? "Session is reverted; previous prompt is still pending"
+                      : "Previous prompt is still pending in the session inbox",
+                  },
                 })
               }
             }

@@ -1,0 +1,2882 @@
+/// OpenAI Responses streaming wire codec (`namespace ai`, prefix `oar_`).
+namespace ai
+
+@derive(Copy, Eq)
+priv enum OarCallStatus {
+    Pending,
+    ProvisionalCompleted,
+    Completed,
+    Incomplete,
+}
+
+@derive(Copy, Eq)
+priv enum OarTerminalKind {
+    Pending,
+    Completed,
+    Incomplete,
+    Failed,
+}
+
+@derive(Copy, Eq)
+priv enum OarArgsState {
+    Absent,
+    Empty,
+    Text,
+    Fragmented,
+}
+
+priv enum OarArgsField {
+    Absent,
+    Empty,
+    Text { value: str },
+}
+
+priv fn OarArgsField.is_present(field: OarArgsField) -> bool {
+    match field {
+        .Absent => false,
+        .Empty | .Text => true,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum OarReasoningPartState {
+    Active,
+    CanConclude,
+    Closed,
+}
+
+priv struct OarOutputSlot {
+    output_index: u64,
+    item_kind: str,
+    item_id: str,
+}
+
+priv struct OarCustomField {
+    name: str,
+    field: str,
+}
+
+priv struct OarReasoningItem {
+    item_id: str,
+    encrypted_content: Option<str> = .None,
+    closed: bool = false,
+    sig_emitted: bool = false,
+}
+
+priv struct OarReasoningPart {
+    item_id: str,
+    is_raw: bool = false,
+    summary_index: u64,
+    event_id: str,
+    opened: bool = false,
+    state: OarReasoningPartState = .Active,
+    acc: std.bytes.Bytes,
+}
+
+priv struct OarTextPart {
+    item_id: str,
+    content_index: u64,
+    is_refusal: bool = false,
+    acc: std.bytes.Bytes,
+}
+
+priv struct OarContentEntry {
+    ci: u64,
+    is_refusal: bool,
+    snap: Option<str>,
+}
+
+priv struct OarCallSlot {
+    priv output_index: Option<u64> = .None,
+    priv item_id: str = "",
+    priv item_aliases: Vec<str> = [],
+    priv call_id: str = "",
+    priv published_id: str = "",
+    priv id_is_synthetic: bool = false,
+    priv name: str = "",
+    priv is_custom: bool = false,
+    priv kind_known: bool = false,
+    priv custom_field: str = "",
+    priv custom_prefix_emitted: bool = false,
+    priv custom_diverged: bool = false,
+    priv custom_closed: bool = false,
+    priv args: std.bytes.Bytes,
+    priv args_state: OarArgsState = .Absent,
+    priv saw_delta: bool = false,
+    priv saw_snapshot: bool = false,
+    priv saw_args_done: bool = false,
+    priv started: bool = false,
+    priv ended: bool = false,
+    priv done: bool = false,
+    priv status: OarCallStatus = .Pending,
+}
+
+pub struct ResponsesStreamState {
+    priv step_started: bool = false,
+    priv text_open: bool = false,
+    priv text_seq: u64 = 0,
+    priv active_message_id: str = "",
+    priv active_reasoning_item: str = "",
+    priv output_slots: Vec<OarOutputSlot> = [],
+    priv custom_fields: Vec<OarCustomField> = [],
+    priv ritems: Vec<OarReasoningItem> = [],
+    priv rparts: Vec<OarReasoningPart> = [],
+    priv tparts: Vec<OarTextPart> = [],
+    priv calls: Vec<OarCallSlot> = [],
+    priv completed_hosted: Vec<str> = [],
+    priv completed_compactions: Vec<str> = [],
+    priv omit_ci_container: bool = false,
+    priv refused: bool = false,
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv usage: Usage = Usage {},
+    priv saw_input_tokens: bool = false,
+    priv saw_output_tokens: bool = false,
+    priv saw_total_tokens: bool = false,
+    priv terminal_kind: OarTerminalKind = .Pending,
+    priv sealed: bool = false,
+    priv failed_error: Option<Error> = .None,
+    priv finished: bool = false,
+}
+
+pub fn ResponsesStreamState.new() -> ResponsesStreamState { ResponsesStreamState {} }
+
+priv fn oar_state_for_provider(provider_id: str) -> ResponsesStreamState {
+    ResponsesStreamState { omit_ci_container: provider_id == "alibaba" }
+}
+
+@derive(std.Json)
+priv struct OarDevMsgJson {
+    @std.Json(rename: "type") kind: str,
+    role: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct OarTextItemJson {
+    @std.Json(rename: "type") kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+priv struct OarContentMsgJson {
+    @std.Json(rename: "type") kind: str,
+    role: str,
+    @std.Json(omit_empty: true) status: str,
+    content: Vec<OarTextItemJson>,
+}
+
+@derive(std.Json)
+priv struct OarFnCallJson {
+    @std.Json(rename: "type") kind: str,
+    call_id: str,
+    name: str,
+    arguments: str,
+    status: str,
+}
+
+@derive(std.Json)
+priv struct OarReasoningJson {
+    @std.Json(rename: "type") kind: str,
+    encrypted_content: str,
+    summary: Vec<OarTextItemJson>,
+}
+
+@derive(std.Json)
+priv struct OarFnCallOutputJson {
+    @std.Json(rename: "type") kind: str,
+    call_id: str,
+    output: str,
+}
+
+@derive(std.Json)
+priv struct OarRawContentMsgJson {
+    @std.Json(rename: "type") kind: str,
+    role: str,
+    @std.Json(omit_empty: true) status: str,
+    @std.Json(raw: true) content: str,
+}
+
+@derive(std.Json)
+priv struct OarFnCallOutputRawJson {
+    @std.Json(rename: "type") kind: str,
+    call_id: str,
+    @std.Json(raw: true) output: str,
+}
+
+@derive(std.Json)
+priv struct OarInputImageJson {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty: true) image_url: str,
+    @std.Json(omit_empty: true) file_id: str,
+    detail: str,
+}
+
+@derive(std.Json)
+priv struct OarInputFileJson {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty: true) filename: str,
+    @std.Json(omit_empty: true) file_data: str,
+    @std.Json(omit_empty: true) file_url: str,
+    @std.Json(omit_empty: true) file_id: str,
+}
+
+@derive(std.Json)
+priv struct OarInputAudioJson {
+    @std.Json(rename: "type") kind: str,
+    @std.Json(omit_empty: true) audio_url: str,
+    @std.Json(omit_empty: true) file_id: str,
+}
+
+@derive(std.Json)
+priv struct OarToolDefJson {
+    @std.Json(rename: "type") kind: str,
+    name: str,
+    description: str,
+    @std.Json(raw: true) parameters: str,
+    strict: bool,
+}
+
+@derive(std.Json)
+priv struct OarNamedChoiceJson {
+    @std.Json(rename: "type") kind: str,
+    name: str,
+}
+
+@derive(std.Json)
+priv struct OarReasoningCfgJson {
+    @std.Json(omit_empty: true) effort: str,
+    @std.Json(omit_empty: true) summary: str,
+}
+
+@derive(std.Json)
+priv struct OarRequestJson {
+    model: str,
+    stream: bool,
+    store: bool,
+    @std.Json(omit_empty: true) include: Vec<str>,
+    @std.Json(raw: true) input: str,
+    @std.Json(omit_empty: true) tools: Vec<OarToolDefJson>,
+    @std.Json(raw: true, omit_empty: true) tool_choice: str,
+    @std.Json(omit_empty: true) max_output_tokens: Option<u64>,
+    @std.Json(raw: true, omit_empty: true) temperature: str,
+    @std.Json(omit_empty: true) reasoning: Option<OarReasoningCfgJson>,
+    @std.Json(omit_empty: true) prompt_cache_key: str,
+}
+
+@derive(Copy, Eq)
+priv enum OarAudioUrlPolicy {
+    RejectRemote,
+    AllowRemote,
+}
+
+priv fn oar_encode_media_item(media: MediaPart, audio_urls: OarAudioUrlPolicy) -> Option<str> {
+    let inline_mt: str = ""
+    let inline_b64: str = ""
+    let inline_src: AisInlineMedia = ais_media_inline(media)
+    match inline_src {
+        .Inline { media_type, data_base64, .. } => {
+            inline_mt = media_type
+            inline_b64 = data_base64
+        }
+        .Invalid => return .None,
+        .Absent => (),
+    }
+    let eff_mt: str = if inline_b64.len() > 0u64 { inline_mt } else { media.media_type.clone() }
+    let base: str = ais_media_base_type(eff_mt)
+    if base.starts_with("image/") {
+        let raw_detail: str = ais_opt_str_or_empty(media.detail)
+        let detail: str = if raw_detail.len() > 0u64 { raw_detail } else { "auto" }
+        if inline_b64.len() > 0u64 {
+            let item = OarInputImageJson {
+                kind: "input_image",
+                image_url: ais_media_data_url(eff_mt, inline_b64),
+                file_id: "",
+                detail,
+            }
+            return .Some(std.json.encode<OarInputImageJson>(item))
+        }
+        let ref_url: str = ais_media_http_url(media)
+        if ref_url.len() > 0u64 {
+            let item = OarInputImageJson {
+                kind: "input_image",
+                image_url: ref_url,
+                file_id: "",
+                detail,
+            }
+            return .Some(std.json.encode<OarInputImageJson>(item))
+        }
+        let fid: str = ais_media_file_id(media)
+        if fid.len() > 0u64 {
+            let item = OarInputImageJson {
+                kind: "input_image",
+                image_url: "",
+                file_id: fid,
+                detail,
+            }
+            return .Some(std.json.encode<OarInputImageJson>(item))
+        }
+        return .None
+    }
+    if base.starts_with("audio/") {
+        // Native Responses audio takes `input_audio` with a base64 `audio_url` data URL or an
+        // uploaded `file_id`; Meta Responses also accepts remote HTTP(S) `audio_url` values.
+        if inline_b64.len() > 0u64 {
+            let item = OarInputAudioJson {
+                kind: "input_audio",
+                audio_url: ais_media_data_url(eff_mt, inline_b64),
+                file_id: "",
+            }
+            return .Some(std.json.encode<OarInputAudioJson>(item))
+        }
+        if audio_urls == .AllowRemote {
+            let ref_url: str = ais_media_http_url(media)
+            if ref_url.len() > 0u64 {
+                let item = OarInputAudioJson {
+                    kind: "input_audio",
+                    audio_url: ref_url,
+                    file_id: "",
+                }
+                return .Some(std.json.encode<OarInputAudioJson>(item))
+            }
+        }
+        let fid: str = ais_media_file_id(media)
+        if fid.len() > 0u64 {
+            let item = OarInputAudioJson {
+                kind: "input_audio",
+                audio_url: "",
+                file_id: fid,
+            }
+            return .Some(std.json.encode<OarInputAudioJson>(item))
+        }
+        return .None
+    }
+    if base.len() > 0u64 && !base.starts_with("video/") {
+        if inline_b64.len() > 0u64 {
+            let raw_fname: str = ais_opt_str_or_empty(media.filename)
+            let fname: str = if raw_fname.len() > 0u64 {
+                raw_fname
+            } else if base == "application/pdf" {
+                "document.pdf"
+            } else {
+                "file"
+            }
+            let item = OarInputFileJson {
+                kind: "input_file",
+                filename: fname,
+                file_data: ais_media_data_url(eff_mt, inline_b64),
+                file_url: "",
+                file_id: "",
+            }
+            return .Some(std.json.encode<OarInputFileJson>(item))
+        }
+        // OpenAI rejects `filename` alongside `file_url` or `file_id` as mutually exclusive.
+        let ref_url: str = ais_media_http_url(media)
+        if ref_url.len() > 0u64 {
+            let item = OarInputFileJson {
+                kind: "input_file",
+                filename: "",
+                file_data: "",
+                file_url: ref_url,
+                file_id: "",
+            }
+            return .Some(std.json.encode<OarInputFileJson>(item))
+        }
+        let fid: str = ais_media_file_id(media)
+        if fid.len() > 0u64 {
+            let item = OarInputFileJson {
+                kind: "input_file",
+                filename: "",
+                file_data: "",
+                file_url: "",
+                file_id: fid,
+            }
+            return .Some(std.json.encode<OarInputFileJson>(item))
+        }
+    }
+    .None
+}
+
+priv fn oar_encode_tool_output(
+    call_id: str,
+    content: str,
+    parts: Vec<ToolResultPart>,
+    audio_urls: OarAudioUrlPolicy,
+) -> str {
+    if parts.len() > 0u64 && ais_tool_result_has_media(parts) {
+        let out_b = std.bytes.Bytes.with_capacity(128)
+        let encoded_media: bool = false
+        if content.len() > 0u64 {
+            ais_push_json_item(mut out_b, std.json.encode<OarTextItemJson>(OarTextItemJson { kind: "input_text", text: content.clone() }))
+        }
+        for rpi: u64 in 0u64..parts.len() {
+            match parts[rpi] {
+                .Text { text } => {
+                    if text.len() > 0u64 {
+                        ais_push_json_item(mut out_b, std.json.encode<OarTextItemJson>(OarTextItemJson { kind: "input_text", text: text.clone() }))
+                    }
+                }
+                .Media { media } => {
+                    if oar_encode_media_item(media, audio_urls) is .Some(raw) {
+                        ais_push_json_item(mut out_b, raw)
+                        encoded_media = true
+                    }
+                }
+            }
+        }
+        if encoded_media {
+            return std.json.encode<OarFnCallOutputRawJson>(OarFnCallOutputRawJson {
+                kind: "function_call_output",
+                call_id: call_id.clone(),
+                output: ais_wrap_array(mut out_b),
+            })
+        }
+    }
+    std.json.encode<OarFnCallOutputJson>(OarFnCallOutputJson {
+        kind: "function_call_output",
+        call_id: call_id.clone(),
+        output: ais_tool_result_text(content, parts),
+    })
+}
+
+pub fn openai_responses_encode_request(req: Request, config: ProviderConfig) -> str {
+    let audio_urls: OarAudioUrlPolicy = if config.id == "meta" {
+        .AllowRemote
+    } else {
+        .RejectRemote
+    }
+    let items_b = std.bytes.Bytes.with_capacity(256)
+    if req.system.len() > 0 {
+        ais_push_json_item(mut items_b, std.json.encode<OarDevMsgJson>(OarDevMsgJson { kind: "message", role: "developer", content: req.system.clone() }))
+    }
+    for mi in 0..req.messages.len() {
+        match req.messages[mi].role {
+            .System => {
+                let text_b = std.bytes.Bytes.new()
+                for pi in 0..req.messages[mi].parts.len() {
+                    let part: Part = req.messages[mi].parts[pi].clone()
+                    match part {
+                        .Text { text, .. } => text_b.push_str(text),
+                        .Reasoning | .ToolCall | .ToolResult | .Media => (),
+                    }
+                }
+                let ts: str = text_b.to_str() ?? ""
+                ais_push_json_item(mut items_b, std.json.encode<OarDevMsgJson>(OarDevMsgJson { kind: "message", role: "developer", content: ts }))
+            }
+            .User => {
+                let content_b = std.bytes.Bytes.with_capacity(128)
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            ais_push_json_item(mut content_b, std.json.encode<OarTextItemJson>(OarTextItemJson { kind: "input_text", text: text.clone() }))
+                        }
+                        .Media { media } => {
+                            if oar_encode_media_item(media, audio_urls) is .Some(raw) {
+                                ais_push_json_item(mut content_b, raw)
+                            }
+                        }
+                        .Reasoning | .ToolCall | .ToolResult => (),
+                    }
+                }
+                if content_b.len() > 0 {
+                    ais_push_json_item(mut items_b, std.json.encode<OarRawContentMsgJson>(OarRawContentMsgJson { kind: "message", role: "user", status: "", content: ais_wrap_array(mut content_b) }))
+                }
+            }
+            .Assistant => {
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            if text.len() == 0 { continue }
+                            let msg = OarContentMsgJson {
+                                kind: "message",
+                                role: "assistant",
+                                status: "completed",
+                                content: [OarTextItemJson { kind: "output_text", text: text.clone() }],
+                            }
+                            ais_push_json_item(mut items_b, std.json.encode<OarContentMsgJson>(msg))
+                        }
+                        .ToolCall { id, name, arguments_json, .. } => {
+                            let call = OarFnCallJson { kind: "function_call", call_id: id.clone(), name: name.clone(), arguments: arguments_json.clone(), status: "completed" }
+                            ais_push_json_item(mut items_b, std.json.encode<OarFnCallJson>(call))
+                        }
+                        .Reasoning { text, signature, protocol, .. } => {
+                            if protocol.len() == 0 || protocol == "openai-responses" {
+                                let enc: str = ais_opt_str_or_empty(signature)
+                                if enc.len() > 0 {
+                                    let summary: Vec<OarTextItemJson> = if text.len() > 0 {
+                                        [OarTextItemJson { kind: "summary_text", text: text.clone() }]
+                                    } else {
+                                        []
+                                    }
+                                    ais_push_json_item(mut items_b, std.json.encode<OarReasoningJson>(OarReasoningJson { kind: "reasoning", encrypted_content: enc, summary }))
+                                }
+                            }
+                        }
+                        .Media { media } => {
+                            if oar_encode_media_item(media, audio_urls) is .Some(raw) {
+                                let mb = std.bytes.Bytes.with_capacity(raw.len() + 2)
+                                ais_push_json_item(mut mb, raw)
+                                ais_push_json_item(mut items_b, std.json.encode<OarRawContentMsgJson>(OarRawContentMsgJson {
+                                    kind: "message",
+                                    role: "user",
+                                    status: "",
+                                    content: ais_wrap_array(mut mb),
+                                }))
+                            }
+                        }
+                        .ToolResult => (),
+                    }
+                }
+            }
+            .Tool => {
+                for pi in 0..req.messages[mi].parts.len() {
+                    match req.messages[mi].parts[pi] {
+                        .ToolResult { call_id, content, parts, .. } => {
+                            ais_push_json_item(mut items_b, oar_encode_tool_output(call_id, content, parts, audio_urls))
+                        }
+                        .Text | .Reasoning | .ToolCall | .Media => (),
+                    }
+                }
+            }
+        }
+    }
+    let tools: Vec<OarToolDefJson> = []
+    let tool_choice: str = ""
+    if req.tools.len() > 0 {
+        for ti in 0..req.tools.len() {
+            tools.push(OarToolDefJson {
+                kind: "function",
+                name: req.tools[ti].name.clone(),
+                description: req.tools[ti].description.clone(),
+                parameters: ais_raw_json_object(req.tools[ti].parameters_json),
+                strict: false,
+            })
+        }
+        let tc_opt: Option<ToolChoice> = req.tool_choice.clone()
+        tool_choice = match tc_opt {
+            .Some(.Auto) => "\"auto\"",
+            .Some(.Disabled) => "\"none\"",
+            .Some(.Required) => "\"required\"",
+            .Some(.Named { name }) => std.json.encode<OarNamedChoiceJson>(OarNamedChoiceJson { kind: "function", name }),
+            .None => "",
+        }
+    }
+    let temperature: str = ais_opt_raw_num(req.temperature_raw)
+    let include: Vec<str> = match req.include {
+        .Some(xs) => xs.clone(),
+        .None => ["reasoning.encrypted_content"],
+    }
+    let reasoning: Option<OarReasoningCfgJson> = match req.reasoning {
+        .Some(r) => {
+            if r.enabled && (r.effort.len() > 0u64 || r.summary.len() > 0u64) {
+                .Some(OarReasoningCfgJson { effort: r.effort.clone(), summary: r.summary.clone() })
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+    std.json.encode<OarRequestJson>(OarRequestJson {
+        model: req.model.clone(),
+        stream: true,
+        store: req.store ?? false,
+        include,
+        input: ais_wrap_array(mut items_b),
+        tools,
+        tool_choice,
+        max_output_tokens: req.max_tokens,
+        temperature,
+        reasoning,
+        prompt_cache_key: ais_prompt_cache_key(req),
+    })
+}
+
+priv fn oar_opt_u64_eq(a: Option<u64>, b: u64) -> bool {
+    match a {
+        .Some(v) => v == b,
+        .None => false,
+    }
+}
+
+priv fn oar_u64_vec_contains(xs: Vec<u64>, target: u64) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == target { return true }
+    }
+    false
+}
+
+priv fn oar_norm_id(raw: str) -> str {
+    if raw.trim_view().len() == 0 { "" } else { raw.clone() }
+}
+
+priv fn oar_opt_str_present(v: std.json.DocNode, key: str) -> Option<str> fails { Error } {
+    ais_doc_opt_str_strict(v, key, key)?
+}
+
+priv fn oar_opt_str_checked(v: std.json.DocNode, key: str) -> str fails { Error } {
+    oar_opt_str_present(v, key)? ?? ""
+}
+
+priv fn oar_req_str(v: std.json.DocNode, key: str, msg: str) -> str fails { Error } {
+    match oar_opt_str_present(v, key)? {
+        .Some(s) => s,
+        .None => fail ais_invalid_out(msg),
+    }
+}
+
+priv fn oar_read_args_field_key(v: std.json.DocNode, key: str) -> OarArgsField fails { Error } {
+    match v.get(key) {
+        .None => .Absent,
+        .Some(fv) => match fv.kind() {
+            .Str => if fv.len() == 0u64 {
+                .Empty
+            } else {
+                match fv.as_str() {
+                    .Some(value) => .Text { value },
+                    .None => .Empty,
+                }
+            },
+            .Null | .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("tool ${key} must be a string")
+            }
+        },
+    }
+}
+
+priv fn oar_read_call_args(v: std.json.DocNode, is_custom: bool) -> OarArgsField fails { Error } {
+    let key: str = if is_custom { "input" } else { "arguments" }
+    oar_read_args_field_key(v, key)?
+}
+
+priv fn oar_apply_usage(mut st: ResponsesStreamState, u: std.json.DocNode) {
+    if !u.is_object() { return }
+    let counts_changed: bool = false
+    if ais_doc_opt_u64(u, "input_tokens") is .Some(v) {
+        st.usage.input_tokens = v
+        st.saw_input_tokens = true
+        counts_changed = true
+    }
+    if ais_doc_opt_u64(u, "output_tokens") is .Some(v) {
+        st.usage.output_tokens = v
+        st.saw_output_tokens = true
+        counts_changed = true
+    }
+    if u.get("input_tokens_details") is .Some(det) {
+        if ais_doc_opt_u64(det, "cached_tokens") is .Some(v) { st.usage.cache_read_tokens = v }
+        if ais_doc_opt_u64(det, "cache_write_tokens") is .Some(v) { st.usage.cache_write_tokens = v }
+    }
+    if u.get("output_tokens_details") is .Some(odet) {
+        if ais_doc_opt_u64(odet, "reasoning_tokens") is .Some(v) { st.usage.reasoning_tokens = v }
+    }
+    if ais_doc_opt_u64(u, "total_tokens") is .Some(v) {
+        st.usage.total_tokens = v
+        st.saw_total_tokens = true
+    } else if counts_changed || (!st.saw_total_tokens && (st.saw_input_tokens || st.saw_output_tokens)) {
+        st.saw_total_tokens = false
+        st.usage.total_tokens = std.u64.saturating_add(st.usage.input_tokens, st.usage.output_tokens)
+    }
+}
+
+priv fn oar_apply_billing(mut st: ResponsesStreamState, u_opt: Option<std.json.DocNode>, root: std.json.DocNode, resp_opt: Option<std.json.DocNode>) {
+    let from_u: Option<f64> = match u_opt {
+        .Some(u) => if u.is_object() { ais_doc_opt_cost_f64(u, "cost") } else { .None },
+        .None => .None,
+    }
+    let from_root: Option<f64> = if from_u.is_some() { from_u } else { ais_doc_opt_copilot_cost(root) }
+    let cost_opt: Option<f64> = if from_root.is_some() {
+        from_root
+    } else {
+        match resp_opt {
+            .Some(rv) => if rv.is_object() { ais_doc_opt_copilot_cost(rv) } else { .None },
+            .None => .None,
+        }
+    }
+    if cost_opt is .Some(c) {
+        st.usage.cost_usd = c
+        st.usage.has_cost = true
+    }
+}
+
+priv fn oar_record_custom_tools(mut st: ResponsesStreamState, resp: std.json.DocNode) {
+    let .Some(tools) = resp.get("tools") else { return }
+    if !tools.is_array() { return }
+    let it: std.json.DocElems = tools.elems()
+    while it.next(tools) is .Some(tv) {
+        if ais_doc_opt_str_eq(tv, "type", "custom") {
+            let tname: str = ais_doc_opt_str(tv, "name") ?? ""
+            let tfield: str = ais_doc_opt_str(tv, "field") ?? ""
+            if tname.len() > 0 && tfield.len() > 0 {
+                let found_idx: Option<u64> = .None
+                for fi in 0..st.custom_fields.len() {
+                    if st.custom_fields[fi].name == tname {
+                        found_idx = .Some(fi)
+                        break
+                    }
+                }
+                match found_idx {
+                    .Some(fi) => { st.custom_fields[fi].field = tfield },
+                    .None => st.custom_fields.push(OarCustomField { name: tname, field: tfield }),
+                }
+            }
+        }
+    }
+}
+
+priv fn oar_resolve_custom_field(st: ResponsesStreamState, name: str, current: str) -> str {
+    if current.len() > 0 { return current.clone() }
+    if name.len() > 0 {
+        for fi in 0..st.custom_fields.len() {
+            if st.custom_fields[fi].name == name {
+                return st.custom_fields[fi].field.clone()
+            }
+        }
+    }
+    "input"
+}
+
+priv fn oar_freeform_escape(raw: str) -> str {
+    if raw.len() == 0 { return "" }
+    let quoted: str = ais_json_str(raw)
+    if quoted.len() > 2 {
+        quoted[1..quoted.len() - 1].clone()
+    } else {
+        ""
+    }
+}
+
+priv fn oar_freeform_stream_start(field_name: str, raw: str) -> str {
+    let fname: str = if field_name.len() > 0 { field_name } else { "input" }
+    let esc: str = oar_freeform_escape(raw)
+    let b = std.bytes.Bytes.with_capacity(fname.len() + esc.len() + 6)
+    b.push_byte('{')
+    std.json.push_str(mut b, fname)
+    b.push_str(":\"")
+    b.push_str(esc)
+    b.to_str() ?? ""
+}
+
+priv fn oar_encode_custom(field_name: str, raw: str) -> str {
+    let fname: str = if field_name.len() > 0 { field_name } else { "input" }
+    let b = std.bytes.Bytes.with_capacity(fname.len() + raw.len() + 8)
+    b.push_byte('{')
+    std.json.push_str(mut b, fname)
+    b.push_byte(':')
+    std.json.push_str(mut b, raw)
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+priv fn oar_latch_failure(mut st: ResponsesStreamState, err: Error) -> Error {
+    for c in mut st.calls {
+        c.status = .Incomplete
+    }
+    if st.failed_error is .Some(prev) {
+        return ais_copy_error(prev)
+    }
+    st.failed_error = .Some(ais_copy_error(err))
+    ais_copy_error(err)
+}
+
+priv fn oar_find_output_slot(st: ResponsesStreamState, idx: u64) -> Option<u64> {
+    for i in 0..st.output_slots.len() {
+        if st.output_slots[i].output_index == idx { return .Some(i) }
+    }
+    .None
+}
+
+priv fn oar_is_call_kind(kind: str) -> bool {
+    kind == "function_call" || kind == "custom_tool_call"
+}
+
+priv fn oar_output_slot_is_non_call(st: ResponsesStreamState, idx: u64) -> bool {
+    match oar_find_output_slot(st, idx) {
+        .Some(pos) => st.output_slots[pos].item_kind.len() > 0 && !oar_is_call_kind(st.output_slots[pos].item_kind),
+        .None => false,
+    }
+}
+
+priv fn oar_register_output_slot(mut st: ResponsesStreamState, idx: u64, kind: str, item_id: str) {
+    match oar_find_output_slot(st, idx) {
+        .Some(pos) => {
+            if kind.len() > 0 && st.output_slots[pos].item_kind.len() == 0 {
+                st.output_slots[pos].item_kind = kind.clone()
+            }
+            if item_id.len() > 0 && st.output_slots[pos].item_id.len() == 0
+                && (st.output_slots[pos].item_kind.len() == 0 || st.output_slots[pos].item_kind == kind)
+            {
+                st.output_slots[pos].item_id = item_id.clone()
+            }
+        }
+        .None => st.output_slots.push(OarOutputSlot {
+            output_index: idx,
+            item_kind: kind.clone(),
+            item_id: item_id.clone(),
+        }),
+    }
+}
+
+priv fn oar_register_opt_slot(mut st: ResponsesStreamState, oi: Option<u64>, kind: str, item_id: str) {
+    if oi is .Some(idx) { oar_register_output_slot(mut st, idx, kind, item_id) }
+}
+
+priv fn oar_resolve_slot_id(st: ResponsesStreamState, kind: str, raw_id: str, oi: Option<u64>) -> str {
+    if oi is .Some(idx) {
+        if oar_find_output_slot(st, idx) is .Some(pos) {
+            if st.output_slots[pos].item_kind == kind && st.output_slots[pos].item_id.len() > 0 {
+                return st.output_slots[pos].item_id.clone()
+            }
+        }
+    }
+    raw_id.clone()
+}
+
+priv fn oar_slot_has_item_id(slot: OarCallSlot, item_id: str) -> bool {
+    if item_id.len() == 0 { return false }
+    if slot.item_id == item_id { return true }
+    for ai in 0..slot.item_aliases.len() {
+        if slot.item_aliases[ai] == item_id { return true }
+    }
+    false
+}
+
+priv fn oar_slot_add_item_alias(mut st: ResponsesStreamState, ci: u64, item_id: str) {
+    if item_id.len() == 0 { return }
+    if st.calls[ci].item_id.len() == 0 {
+        st.calls[ci].item_id = item_id.clone()
+        return
+    }
+    if oar_slot_has_item_id(st.calls[ci], item_id) { return }
+    st.calls[ci].item_aliases.push(item_id.clone())
+}
+
+priv fn oar_find_call_by_oi(st: ResponsesStreamState, idx: u64) -> Option<u64> {
+    for ci in 0..st.calls.len() {
+        if oar_opt_u64_eq(st.calls[ci].output_index, idx) { return .Some(ci) }
+    }
+    .None
+}
+
+priv fn oar_find_call_by_item(st: ResponsesStreamState, item_id: str) -> Option<u64> fails { Error } {
+    if item_id.len() == 0 { return .None }
+    let found: Option<u64> = .None
+    for ci in 0..st.calls.len() {
+        if oar_slot_has_item_id(st.calls[ci], item_id) {
+            if found.is_some() {
+                fail ais_invalid_out("ambiguous tool item_id")
+            }
+            found = .Some(ci)
+        }
+    }
+    found
+}
+
+priv fn oar_find_call_by_call_id(st: ResponsesStreamState, call_id: str) -> Option<u64> fails { Error } {
+    if call_id.len() == 0 { return .None }
+    let found: Option<u64> = .None
+    for ci in 0..st.calls.len() {
+        if !st.calls[ci].id_is_synthetic && st.calls[ci].call_id.len() > 0 && st.calls[ci].call_id == call_id {
+            if found.is_some() {
+                fail ais_invalid_out("ambiguous tool call_id")
+            }
+            found = .Some(ci)
+        }
+    }
+    found
+}
+
+priv fn oar_merge_call_matches(by_oi: Option<u64>, by_item: Option<u64>, by_call: Option<u64>) -> Option<u64> fails { Error } {
+    let chosen: Option<u64> = by_oi
+    if by_item is .Some(ci) {
+        if chosen is .Some(prev) {
+            if prev != ci {
+                fail ais_invalid_out("contradictory tool call item_id")
+            }
+        } else {
+            chosen = .Some(ci)
+        }
+    }
+    if by_call is .Some(ci) {
+        if chosen is .Some(prev) {
+            if prev != ci {
+                fail ais_invalid_out("contradictory tool call call_id")
+            }
+        } else {
+            chosen = .Some(ci)
+        }
+    }
+    chosen
+}
+
+priv fn oar_push_call_slot(mut st: ResponsesStreamState, oi: Option<u64>, item_id: str, call_id: str, name: str) -> u64 {
+    st.calls.push(OarCallSlot {
+        output_index: oi,
+        item_id: item_id.clone(),
+        call_id: call_id.clone(),
+        name: name.clone(),
+        args: std.bytes.Bytes.new(),
+    })
+    st.calls.len() - 1
+}
+
+priv fn oar_call_kind_str(is_custom: bool) -> str {
+    if is_custom { "custom_tool_call" } else { "function_call" }
+}
+
+priv fn oar_update_existing_call(
+    mut st: ResponsesStreamState,
+    ci: u64,
+    item_id: str,
+    call_id: str,
+    is_custom: bool,
+    name: str,
+    allow_alias: bool,
+) fails { Error } {
+    if call_id.len() > 0 && st.calls[ci].call_id.len() > 0 && st.calls[ci].call_id != call_id {
+        fail ais_invalid_out("contradictory call_id for tool call")
+    }
+    if call_id.len() > 0 && st.calls[ci].started && st.calls[ci].published_id != call_id {
+        fail ais_invalid_out("cannot rename published tool call id")
+    }
+    let needs_alias: bool = item_id.len() > 0 && st.calls[ci].item_id.len() > 0 && !oar_slot_has_item_id(st.calls[ci], item_id)
+    if needs_alias && !allow_alias {
+        fail ais_invalid_out("contradictory item_id for tool call")
+    }
+    oar_check_call_meta(st.calls[ci], is_custom, name)?
+    if needs_alias {
+        oar_slot_add_item_alias(mut st, ci, item_id)
+    } else if item_id.len() > 0 && st.calls[ci].item_id.len() == 0 {
+        st.calls[ci].item_id = item_id.clone()
+    }
+    if call_id.len() > 0 && st.calls[ci].call_id.len() == 0 {
+        st.calls[ci].call_id = call_id.clone()
+    }
+}
+
+priv fn oar_create_call_slot(
+    mut st: ResponsesStreamState,
+    oi: Option<u64>,
+    item_id: str,
+    call_id: str,
+    is_custom: bool,
+    name: str,
+) -> u64 {
+    let ci: u64 = oar_push_call_slot(mut st, oi, item_id, call_id, name)
+    if oi is .Some(idx) {
+        oar_register_output_slot(mut st, idx, oar_call_kind_str(is_custom), item_id)
+    }
+    ci
+}
+
+priv fn oar_resolve_streaming_call(
+    mut st: ResponsesStreamState,
+    oi: Option<u64>,
+    item_id: str,
+    call_id: str,
+    is_custom: bool,
+    name: str,
+) -> u64 fails { Error } {
+    let by_oi: Option<u64> = match oi {
+        .Some(idx) => {
+            if oar_output_slot_is_non_call(st, idx) {
+                fail ais_invalid_out("output_index belongs to non-tool item")
+            }
+            oar_find_call_by_oi(st, idx)
+        }
+        .None => .None,
+    }
+    let by_item: Option<u64> = oar_find_call_by_item(st, item_id)?
+    let by_call: Option<u64> = oar_find_call_by_call_id(st, call_id)?
+    match oar_merge_call_matches(by_oi, by_item, by_call)? {
+        .Some(ci) => {
+            if oi is .Some(idx) {
+                if st.calls[ci].output_index is .Some(prev_idx) {
+                    if prev_idx != idx {
+                        fail ais_invalid_out("contradictory output_index for tool call")
+                    }
+                }
+            }
+            oar_update_existing_call(mut st, ci, item_id, call_id, is_custom, name, oar_opt_u64_eq(by_oi, ci))?
+            if oi is .Some(idx) {
+                if st.calls[ci].output_index.is_none() {
+                    st.calls[ci].output_index = .Some(idx)
+                }
+                let reg_iid: str = st.calls[ci].item_id.clone()
+                oar_register_output_slot(mut st, idx, oar_call_kind_str(is_custom), reg_iid)
+            }
+            ci
+        }
+        .None => {
+            if oi.is_none() && item_id.len() == 0 && call_id.len() == 0 {
+                fail ais_invalid_out("ambiguous tool call event missing identifier")
+            }
+            oar_create_call_slot(mut st, oi, item_id, call_id, is_custom, "")
+        }
+    }
+}
+
+priv fn oar_resolve_terminal_call(
+    mut st: ResponsesStreamState,
+    oi: u64,
+    item_id: str,
+    call_id: str,
+    is_custom: bool,
+    name: str,
+) -> u64 fails { Error } {
+    let by_oi: Option<u64> = oar_find_call_by_oi(st, oi)
+    let by_item: Option<u64> = oar_find_call_by_item(st, item_id)?
+    let by_call: Option<u64> = oar_find_call_by_call_id(st, call_id)?
+    match oar_merge_call_matches(by_oi, by_item, by_call)? {
+        .Some(ci) => {
+            let allow_alias: bool = oar_opt_u64_eq(by_oi, ci)
+                || (oar_opt_u64_eq(by_call, ci) && match st.calls[ci].output_index {
+                    .Some(prev_idx) => prev_idx == oi,
+                    .None => true,
+                })
+            oar_update_existing_call(mut st, ci, item_id, call_id, is_custom, name, allow_alias)?
+            if st.calls[ci].output_index.is_none() && !oar_output_slot_is_non_call(st, oi) {
+                st.calls[ci].output_index = .Some(oi)
+                let reg_iid: str = st.calls[ci].item_id.clone()
+                oar_register_output_slot(mut st, oi, oar_call_kind_str(is_custom), reg_iid)
+            }
+            ci
+        },
+        .None => {
+            let slot_oi: Option<u64> = if oar_output_slot_is_non_call(st, oi) { .None } else { .Some(oi) }
+            oar_create_call_slot(mut st, slot_oi, item_id, call_id, is_custom, name)
+        },
+    }
+}
+
+priv fn oar_check_call_meta(slot: OarCallSlot, is_custom: bool, name: str) fails { Error } {
+    if slot.kind_known && slot.is_custom != is_custom {
+        fail ais_invalid_out("contradictory tool call kind")
+    }
+    if name.len() > 0 && slot.name.len() > 0 && slot.name != name {
+        fail ais_invalid_out("contradictory tool call name")
+    }
+}
+
+priv fn oar_apply_call_meta(mut st: ResponsesStreamState, ci: u64, is_custom: bool, name: str, field_opt: str) fails { Error } {
+    oar_check_call_meta(st.calls[ci], is_custom, name)?
+    if !st.calls[ci].kind_known {
+        st.calls[ci].is_custom = is_custom
+        st.calls[ci].kind_known = true
+    }
+    if name.len() > 0 && st.calls[ci].name.len() == 0 {
+        st.calls[ci].name = name.clone()
+    }
+    if is_custom && field_opt.len() > 0 {
+        if st.calls[ci].custom_field.len() == 0 {
+            if st.calls[ci].started && st.calls[ci].custom_prefix_emitted && field_opt != "input" {
+                st.calls[ci].custom_diverged = true
+            }
+            st.calls[ci].custom_field = field_opt.clone()
+        } else if st.calls[ci].custom_field != field_opt {
+            if st.calls[ci].started && st.calls[ci].custom_prefix_emitted {
+                st.calls[ci].custom_diverged = true
+            }
+            st.calls[ci].custom_field = field_opt.clone()
+        }
+    }
+}
+
+priv fn oar_close_text(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>) {
+    if st.text_open {
+        st.text_open = false
+        out.push(StreamEvent.TextEnd { id: "t_${st.text_seq}" })
+        st.text_seq = st.text_seq.wrapping_add(1u64)
+    }
+}
+
+priv fn oar_take_nonempty_sig(sig: Option<str>) -> Option<str> {
+    match sig {
+        .Some(e) => if e.len() > 0 { .Some(e.clone()) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn oar_check_ritem_sig(st: ResponsesStreamState, ri_opt: Option<u64>, item: std.json.DocNode) -> Option<str> fails { Error } {
+    let enc_opt: Option<str> = oar_opt_str_present(item, "encrypted_content")?
+    let .Some(enc) = enc_opt else { return .None }
+    if ri_opt is .Some(ri) {
+        if st.ritems[ri].sig_emitted {
+            // Providers using randomized AEAD/Fernet re-encrypt with a fresh nonce on response.completed;
+            // keep the already-emitted ciphertext and reject only an explicit empty wipe.
+            if enc.len() == 0 && oar_take_nonempty_sig(st.ritems[ri].encrypted_content).is_some() {
+                fail ais_invalid_out("contradictory reasoning encrypted_content")
+            }
+            return .None
+        }
+    }
+    if enc.len() > 0 { .Some(enc) } else { .None }
+}
+
+priv fn oar_find_ritem(st: ResponsesStreamState, item_id: str) -> Option<u64> {
+    for i in 0..st.ritems.len() {
+        if st.ritems[i].item_id == item_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn oar_push_ritem(mut st: ResponsesStreamState, item_id: str) -> u64 {
+    st.ritems.push(OarReasoningItem {
+        item_id: item_id.clone(),
+    })
+    st.ritems.len() - 1
+}
+
+priv fn oar_ensure_ritem(mut st: ResponsesStreamState, item_id: str) -> u64 {
+    match oar_find_ritem(st, item_id) {
+        .Some(ri) => ri,
+        .None => oar_push_ritem(mut st, item_id),
+    }
+}
+
+priv fn oar_resolve_reasoning_id(st: ResponsesStreamState, raw_id: str, oi: Option<u64>) -> str {
+    let slot_id: str = oar_resolve_slot_id(st, "reasoning", raw_id, oi)
+    if slot_id.len() > 0 { return slot_id }
+    if oi is .Some(idx) {
+        return "rs_${idx}"
+    }
+    if st.active_reasoning_item.len() > 0 {
+        return st.active_reasoning_item.clone()
+    }
+    "r_0"
+}
+
+priv fn oar_reasoning_index(root: std.json.DocNode, fallback_content: bool) -> u64 fails { Error } {
+    let si_opt: Option<u64> = ais_doc_opt_u64_strict(root, "summary_index", "summary_index")?
+    if si_opt is .Some(si) { return si }
+    if fallback_content {
+        return ais_doc_opt_u64_strict(root, "content_index", "content_index")? ?? 0
+    }
+    0
+}
+
+priv fn oar_find_rpart(st: ResponsesStreamState, item_id: str, is_raw: bool, summary_index: u64) -> Option<u64> {
+    for i in 0..st.rparts.len() {
+        if st.rparts[i].item_id == item_id && st.rparts[i].is_raw == is_raw && st.rparts[i].summary_index == summary_index {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn oar_push_rpart(mut st: ResponsesStreamState, item_id: str, is_raw: bool, summary_index: u64) -> u64 {
+    let eid: str = "${item_id}:${summary_index}"
+    st.rparts.push(OarReasoningPart {
+        item_id: item_id.clone(),
+        is_raw,
+        summary_index,
+        event_id: eid,
+        acc: std.bytes.Bytes.new(),
+    })
+    st.rparts.len() - 1
+}
+
+priv fn oar_find_or_add_rpart(mut st: ResponsesStreamState, item_id: str, is_raw: bool, summary_index: u64) -> u64 {
+    if oar_find_rpart(st, item_id, is_raw, summary_index) is .Some(i) { return i }
+    oar_push_rpart(mut st, item_id, is_raw, summary_index)
+}
+
+priv fn oar_ritem_has_summary(st: ResponsesStreamState, item_id: str) -> bool {
+    for i in 0..st.rparts.len() {
+        if st.rparts[i].item_id == item_id && !st.rparts[i].is_raw && st.rparts[i].acc.len() > 0 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn oar_raw_matches_summary(st: ResponsesStreamState, item_id: str, idx: u64, snap: str) -> bool {
+    if snap.len() == 0 { return false }
+    let .Some(rp) = oar_find_rpart(st, item_id, true, idx) else { return false }
+    if !st.rparts[rp].opened || st.rparts[rp].acc.len() == 0 { return false }
+    let raw_acc: str = st.rparts[rp].acc.to_str() ?? ""
+    raw_acc == snap
+}
+
+priv fn oar_rpart_zero_opened(st: ResponsesStreamState, item_id: str) -> bool {
+    for i in 0..st.rparts.len() {
+        if st.rparts[i].item_id == item_id && st.rparts[i].summary_index == 0 && st.rparts[i].opened {
+            return true
+        }
+    }
+    false
+}
+
+priv fn oar_close_open_rparts_except(mut st: ResponsesStreamState, keep_item: str, keep_raw: bool, keep_idx: Option<u64>, mut out: Vec<StreamEvent>) {
+    for pi in 0..st.rparts.len() {
+        if st.rparts[pi].opened && st.rparts[pi].state != .Closed {
+            let is_kept: bool = keep_item.len() > 0
+                && st.rparts[pi].item_id == keep_item
+                && st.rparts[pi].is_raw == keep_raw
+                && oar_opt_u64_eq(keep_idx, st.rparts[pi].summary_index)
+            if !is_kept {
+                st.rparts[pi].state = .Closed
+                out.push(StreamEvent.ReasoningEnd { id: st.rparts[pi].event_id.clone(), signature: .None })
+            }
+        }
+    }
+}
+
+priv fn oar_close_ritem(mut st: ResponsesStreamState, ri: u64, mut out: Vec<StreamEvent>) {
+    if st.ritems[ri].closed { return }
+    let iid: str = st.ritems[ri].item_id.clone()
+    let last_open: Option<u64> = .None
+    for pi in 0..st.rparts.len() {
+        if st.rparts[pi].item_id == iid && st.rparts[pi].opened && st.rparts[pi].state != .Closed {
+            last_open = .Some(pi)
+        }
+    }
+    for pi in 0..st.rparts.len() {
+        if st.rparts[pi].item_id == iid && st.rparts[pi].opened && st.rparts[pi].state != .Closed {
+            let sig: Option<str> = if oar_opt_u64_eq(last_open, pi) && !st.ritems[ri].sig_emitted {
+                oar_take_nonempty_sig(st.ritems[ri].encrypted_content)
+            } else {
+                .None
+            }
+            if sig.is_some() {
+                st.ritems[ri].sig_emitted = true
+            }
+            st.rparts[pi].state = .Closed
+            out.push(StreamEvent.ReasoningEnd { id: st.rparts[pi].event_id.clone(), signature: sig })
+        }
+    }
+    if !st.ritems[ri].sig_emitted {
+        let pending_sig: Option<str> = oar_take_nonempty_sig(st.ritems[ri].encrypted_content)
+        if pending_sig is .Some(sig) {
+            oar_close_text(mut st, mut out)
+            oar_close_open_rparts_except(mut st, "", false, .None, mut out)
+            let eid: str = if oar_rpart_zero_opened(st, iid) { "${iid}:sig" } else { "${iid}:0" }
+            out.push(StreamEvent.ReasoningStart { id: eid.clone() })
+            out.push(StreamEvent.ReasoningEnd { id: eid, signature: .Some(sig) })
+            st.ritems[ri].sig_emitted = true
+        }
+    }
+    st.ritems[ri].closed = true
+    if st.active_reasoning_item == iid {
+        st.active_reasoning_item = ""
+    }
+}
+
+priv fn oar_close_reasoning_all(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>) {
+    for ri in 0..st.ritems.len() {
+        if !st.ritems[ri].closed {
+            oar_close_ritem(mut st, ri, mut out)
+        }
+    }
+    oar_close_open_rparts_except(mut st, "", false, .None, mut out)
+}
+
+priv fn oar_open_rpart(mut st: ResponsesStreamState, pi: u64, mut out: Vec<StreamEvent>) {
+    if st.rparts[pi].opened && st.rparts[pi].state != .Closed { return }
+    let iid: str = st.rparts[pi].item_id.clone()
+    let is_raw: bool = st.rparts[pi].is_raw
+    let si: u64 = st.rparts[pi].summary_index
+    oar_close_text(mut st, mut out)
+    oar_close_open_rparts_except(mut st, iid, is_raw, .Some(si), mut out)
+    st.rparts[pi].opened = true
+    st.rparts[pi].state = .Active
+    out.push(StreamEvent.ReasoningStart { id: st.rparts[pi].event_id.clone() })
+}
+
+priv fn oar_sync_rpart(
+    mut st: ResponsesStreamState,
+    pi: u64,
+    snap: str,
+    mut out: Vec<StreamEvent>,
+) -> bool {
+    let acc: str = st.rparts[pi].acc.to_str() ?? ""
+    if snap == acc || (acc.len() > 0 && !snap.starts_with(acc)) { return false }
+    let iid: str = st.rparts[pi].item_id.clone()
+    let is_raw: bool = st.rparts[pi].is_raw
+    let sidx: u64 = st.rparts[pi].summary_index
+    let suppress: bool = if is_raw {
+        oar_ritem_has_summary(st, iid)
+    } else {
+        acc.len() == 0 && oar_raw_matches_summary(st, iid, sidx, snap)
+    }
+    let chunk: str = if acc.len() == 0 { snap.clone() } else { snap[acc.len()..snap.len()].clone() }
+    st.rparts[pi].acc.push_str(chunk)
+    if suppress { return false }
+    oar_open_rpart(mut st, pi, mut out)
+    out.push(StreamEvent.ReasoningDelta { id: st.rparts[pi].event_id.clone(), text: chunk, field: "reasoning_content" })
+    true
+}
+
+priv fn oar_sync_rpart_for_item(
+    mut st: ResponsesStreamState,
+    ri: u64,
+    item_id: str,
+    is_raw: bool,
+    idx: u64,
+    snap: str,
+    close_after: bool,
+    mut out: Vec<StreamEvent>,
+) {
+    if snap.len() == 0 { return }
+    let pi: u64 = oar_find_or_add_rpart(mut st, item_id, is_raw, idx)
+    let emitted: bool = oar_sync_rpart(mut st, pi, snap, mut out)
+    if close_after && emitted && st.ritems[ri].closed {
+        st.ritems[ri].closed = false
+        oar_close_ritem(mut st, ri, mut out)
+    }
+}
+
+priv fn oar_apply_ritem_list(
+    mut st: ResponsesStreamState,
+    ri: u64,
+    item_id: str,
+    is_raw: bool,
+    item: std.json.DocNode,
+    key: str,
+    mut out: Vec<StreamEvent>,
+) -> bool fails { Error } {
+    let .Some(lv) = item.get(key) else { return false }
+    if !lv.is_array() { return false }
+    let had_nonempty: bool = false
+    let it: std.json.DocElems = lv.elems()
+    let next_idx: u64 = 0u64
+    while it.next(lv) is .Some(entry) {
+        let idx: u64 = next_idx
+        next_idx += 1u64
+        if oar_opt_str_present(entry, "text")? is .Some(txt) {
+            if txt.len() > 0 {
+                had_nonempty = true
+                oar_sync_rpart_for_item(mut st, ri, item_id, is_raw, idx, txt, false, mut out)
+            }
+        }
+    }
+    had_nonempty
+}
+
+priv fn oar_reconcile_reasoning_item(
+    mut st: ResponsesStreamState,
+    item: std.json.DocNode,
+    item_id: str,
+    pending_oi: Option<u64>,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let existing_ri: Option<u64> = oar_find_ritem(st, item_id)
+    let next_sig: Option<str> = oar_check_ritem_sig(st, existing_ri, item)?
+    oar_register_opt_slot(mut st, pending_oi, "reasoning", item_id)
+    let ri: u64 = oar_ensure_ritem(mut st, item_id)
+    if next_sig is .Some(enc) {
+        st.ritems[ri].encrypted_content = .Some(enc)
+    }
+    if !oar_apply_ritem_list(mut st, ri, item_id, false, item, "summary", mut out)? {
+        let _ = oar_apply_ritem_list(mut st, ri, item_id, true, item, "content", mut out)?
+    }
+    st.ritems[ri].closed = false
+    oar_close_ritem(mut st, ri, mut out)
+}
+
+priv fn oar_find_tpart(st: ResponsesStreamState, item_id: str, content_index: u64, is_refusal: bool) -> Option<u64> {
+    for i in 0..st.tparts.len() {
+        if st.tparts[i].item_id == item_id
+            && st.tparts[i].content_index == content_index
+            && st.tparts[i].is_refusal == is_refusal
+        {
+            return .Some(i)
+        }
+    }
+    if item_id.len() > 0 {
+        for i in 0..st.tparts.len() {
+            if st.tparts[i].item_id.len() == 0
+                && st.tparts[i].content_index == content_index
+                && st.tparts[i].is_refusal == is_refusal
+            {
+                return .Some(i)
+            }
+        }
+    }
+    .None
+}
+
+priv fn oar_find_or_add_tpart(mut st: ResponsesStreamState, item_id: str, content_index: u64, is_refusal: bool) -> u64 {
+    if oar_find_tpart(st, item_id, content_index, is_refusal) is .Some(i) {
+        oar_adopt_tpart_item_id(mut st, i, item_id)
+        return i
+    }
+    st.tparts.push(OarTextPart {
+        item_id: item_id.clone(),
+        content_index,
+        is_refusal,
+        acc: std.bytes.Bytes.new(),
+    })
+    st.tparts.len() - 1
+}
+
+priv fn oar_emit_text_delta(mut st: ResponsesStreamState, text: str, mut out: Vec<StreamEvent>) {
+    if text.len() == 0 { return }
+    oar_close_open_rparts_except(mut st, "", false, .None, mut out)
+    let tid: str = "t_${st.text_seq}"
+    if !st.text_open {
+        st.text_open = true
+        out.push(StreamEvent.TextStart { id: tid.clone() })
+    }
+    out.push(StreamEvent.TextDelta { id: tid, text: text.clone() })
+}
+
+priv fn oar_sync_tpart(mut st: ResponsesStreamState, pi: u64, snap: str, mut out: Vec<StreamEvent>) {
+    let acc: str = st.tparts[pi].acc.to_str() ?? ""
+    if snap == acc || (acc.len() > 0 && !snap.starts_with(acc)) { return }
+    let chunk: str = if acc.len() == 0 { snap.clone() } else { snap[acc.len()..snap.len()].clone() }
+    st.tparts[pi].acc.push_str(chunk)
+    oar_emit_text_delta(mut st, chunk, mut out)
+}
+
+priv fn oar_sync_tpart_at(
+    mut st: ResponsesStreamState,
+    msg_id: str,
+    content_index: u64,
+    is_refusal: bool,
+    snap: str,
+    pending_oi: Option<u64>,
+    mut out: Vec<StreamEvent>,
+) {
+    let pi: u64 = oar_find_or_add_tpart(mut st, msg_id, content_index, is_refusal)
+    oar_register_nonempty_slot(mut st, pending_oi, "message", msg_id)
+    oar_sync_tpart(mut st, pi, snap, mut out)
+    if is_refusal && snap.len() > 0 {
+        st.refused = true
+    }
+}
+
+priv fn oar_reconcile_content_part(
+    mut st: ResponsesStreamState,
+    part: std.json.DocNode,
+    msg_id: str,
+    content_index: u64,
+    pending_oi: Option<u64>,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let .Some(tn) = part.get("type") else { return }
+    if tn.as_str_bytes() is .Some(ptype) {
+        if std.bytes.eq(ptype, "refusal") {
+            let rtext_opt: Option<str> = oar_opt_str_present(part, "refusal")?
+            if rtext_opt is .Some(rtext) {
+                oar_sync_tpart_at(mut st, msg_id, content_index, true, rtext, pending_oi, mut out)
+            }
+        } else if std.bytes.eq(ptype, "output_text") {
+            let otxt_opt: Option<str> = oar_opt_str_present(part, "text")?
+            if otxt_opt is .Some(otxt) {
+                oar_sync_tpart_at(mut st, msg_id, content_index, false, otxt, pending_oi, mut out)
+            }
+        }
+    }
+}
+
+priv fn oar_resolve_msg_id(st: ResponsesStreamState, raw_id: str, oi: Option<u64>) -> str {
+    let slot_id: str = oar_resolve_slot_id(st, "message", raw_id, oi)
+    if slot_id.len() > 0 { return slot_id }
+    if st.active_message_id.len() > 0 {
+        return st.active_message_id.clone()
+    }
+    ""
+}
+
+priv fn oar_snap_compat(acc: str, snap_opt: Option<str>) -> bool {
+    match snap_opt {
+        .Some(snap) => snap == acc || snap.starts_with(acc),
+        .None => false,
+    }
+}
+
+priv fn oar_collect_msg_tparts(st: ResponsesStreamState, msg_id: str) -> Vec<u64> {
+    let obs: Vec<u64> = []
+    for i in 0..st.tparts.len() {
+        if st.tparts[i].item_id == msg_id && st.tparts[i].acc.len() > 0 {
+            obs.push(i)
+        }
+    }
+    if obs.len() == 0 && msg_id.len() > 0 {
+        for i in 0..st.tparts.len() {
+            if st.tparts[i].item_id.len() == 0 && st.tparts[i].acc.len() > 0 {
+                obs.push(i)
+            }
+        }
+    }
+    let k: u64 = 1
+    while k < obs.len() {
+        let cur: u64 = obs[k]
+        let cur_ci: u64 = st.tparts[cur].content_index
+        let cur_ref: bool = st.tparts[cur].is_refusal
+        let j: u64 = k
+        while j > 0 {
+            let prev: u64 = obs[j - 1]
+            let prev_ci: u64 = st.tparts[prev].content_index
+            let prev_ref: bool = st.tparts[prev].is_refusal
+            let should_swap: bool = prev_ci > cur_ci || (prev_ci == cur_ci && prev_ref && !cur_ref)
+            if !should_swap { break }
+            obs[j] = prev
+            j -= 1
+        }
+        obs[j] = cur
+        k += 1
+    }
+    obs
+}
+
+priv fn oar_use_ordinal_tparts(
+    st: ResponsesStreamState,
+    obs: Vec<u64>,
+    entries: Vec<OarContentEntry>,
+    total_items: u64,
+) -> bool {
+    if obs.len() == 0 || obs.len() > entries.len() { return false }
+    let has_out_of_range: bool = false
+    let has_zero: bool = false
+    for k in 0..obs.len() {
+        let cidx: u64 = st.tparts[obs[k]].content_index
+        if cidx >= total_items { has_out_of_range = true }
+        if cidx == 0 { has_zero = true }
+    }
+    let ord_compat: bool = true
+    for k in 0..obs.len() {
+        let pi: u64 = obs[k]
+        if st.tparts[pi].is_refusal != entries[k].is_refusal {
+            return false
+        }
+        let acc: str = st.tparts[pi].acc.to_str() ?? ""
+        if !oar_snap_compat(acc, entries[k].snap) {
+            ord_compat = false
+        }
+    }
+    if has_out_of_range {
+        return obs.len() == entries.len() || ord_compat
+    }
+    if obs.len() < entries.len() && !has_zero && ord_compat {
+        for k in 0..obs.len() {
+            let pi: u64 = obs[k]
+            let cidx: u64 = st.tparts[pi].content_index
+            let is_ref: bool = st.tparts[pi].is_refusal
+            let acc: str = st.tparts[pi].acc.to_str() ?? ""
+            let found_compat = for ei in 0..entries.len() {
+                if entries[ei].ci == cidx
+                    && entries[ei].is_refusal == is_ref
+                    && oar_snap_compat(acc, entries[ei].snap)
+                {
+                    break true
+                }
+            } else {
+                false
+            }
+            if !found_compat { return true }
+        }
+    }
+    false
+}
+
+priv fn oar_adopt_tpart_item_id(mut st: ResponsesStreamState, pi: u64, item_id: str) {
+    if item_id.len() > 0 && st.tparts[pi].item_id.len() == 0 {
+        st.tparts[pi].item_id = item_id.clone()
+    }
+}
+
+priv fn ResponsesStreamState.collect_completed_message_entries(
+    item: std.json.DocNode,
+    mut entries: Vec<OarContentEntry>,
+) -> Option<u64> fails { Error } {
+    let is_completed_msg = match oar_opt_str_present(item, "status")? {
+        .None => true,
+        .Some(s) => s == "completed",
+    }
+    if !is_completed_msg { return .None }
+    let .Some(cv) = item.get("content") else { return .None }
+    if !cv.is_array() { return .None }
+    let it = cv.elems()
+    let next_ci = 0u64
+    while it.next(cv) is .Some(part) {
+        let ci = next_ci
+        next_ci += 1u64
+        let .Some(tn) = part.get("type") else { continue }
+        if tn.as_str_bytes() is .Some(ptype) {
+            if std.bytes.eq(ptype, "refusal") {
+                let rtext_opt = oar_opt_str_present(part, "refusal")?
+                entries.push(OarContentEntry { ci, is_refusal: true, snap: rtext_opt })
+            } else if std.bytes.eq(ptype, "output_text") {
+                let otxt_opt = oar_opt_str_present(part, "text")?
+                entries.push(OarContentEntry { ci, is_refusal: false, snap: otxt_opt })
+            }
+        }
+    }
+    .Some(cv.len())
+}
+
+priv fn oar_reconcile_message_content(
+    mut st: ResponsesStreamState,
+    item: std.json.DocNode,
+    msg_id: str,
+    pending_oi: Option<u64>,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let entries: Vec<OarContentEntry> = []
+    let .Some(content_len) = ResponsesStreamState.collect_completed_message_entries(item, mut entries)? else {
+        oar_register_opt_slot(mut st, pending_oi, "message", msg_id)
+        return
+    }
+    let obs: Vec<u64> = oar_collect_msg_tparts(st, msg_id)
+    let use_ordinal: bool = oar_use_ordinal_tparts(st, obs, entries, content_len)
+    for k in 0..entries.len() {
+        if entries[k].snap.is_none() { continue }
+        if use_ordinal {
+            if k < obs.len() { oar_adopt_tpart_item_id(mut st, obs[k], msg_id) }
+        } else if oar_find_tpart(st, msg_id, entries[k].ci, entries[k].is_refusal) is .Some(pi) {
+            oar_adopt_tpart_item_id(mut st, pi, msg_id)
+        }
+    }
+    oar_register_opt_slot(mut st, pending_oi, "message", msg_id)
+    let next_cidx: u64 = if use_ordinal {
+        st.tparts[obs[obs.len() - 1]].content_index.wrapping_add(1)
+    } else {
+        0
+    }
+    for k in 0..entries.len() {
+        let is_ref: bool = entries[k].is_refusal
+        if entries[k].snap.clone() is .Some(snap) {
+            if use_ordinal && k < obs.len() {
+                oar_sync_tpart(mut st, obs[k], snap, mut out)
+                if is_ref && snap.len() > 0 { st.refused = true }
+            } else {
+                let target_ci: u64 = if use_ordinal { next_cidx } else { entries[k].ci }
+                oar_sync_tpart_at(mut st, msg_id, target_ci, is_ref, snap, pending_oi, mut out)
+                if use_ordinal { next_cidx = next_cidx.wrapping_add(1) }
+            }
+        }
+    }
+}
+
+priv fn oar_maybe_start_call(mut st: ResponsesStreamState, ci: u64, mut out: Vec<StreamEvent>) {
+    if st.calls[ci].started || st.calls[ci].ended { return }
+    if !st.calls[ci].kind_known { return }
+    let cid: str = st.calls[ci].call_id.clone()
+    let cname: str = st.calls[ci].name.clone()
+    if cid.len() == 0 || cname.trim_view().len() == 0 { return }
+    for oi in 0..st.calls.len() {
+        if oi != ci && st.calls[oi].published_id == cid { return }
+    }
+    oar_close_text(mut st, mut out)
+    oar_close_reasoning_all(mut st, mut out)
+    st.calls[ci].published_id = cid.clone()
+    st.calls[ci].id_is_synthetic = false
+    st.calls[ci].started = true
+    out.push(StreamEvent.ToolInputStart { id: cid.clone(), name: cname.clone() })
+    let buf: str = st.calls[ci].args.to_str() ?? ""
+    if st.calls[ci].is_custom {
+        let cur_field: str = st.calls[ci].custom_field.clone()
+        let fname: str = oar_resolve_custom_field(st, cname, cur_field)
+        st.calls[ci].custom_field = fname.clone()
+        let open_frag: str = oar_freeform_stream_start(fname, buf)
+        out.push(StreamEvent.ToolInputDelta { id: cid, name: cname, text: open_frag })
+        st.calls[ci].custom_prefix_emitted = true
+    } else if buf.len() > 0 {
+        out.push(StreamEvent.ToolInputDelta { id: cid, name: cname, text: buf })
+    }
+}
+
+priv fn oar_seed_added_args(mut st: ResponsesStreamState, ci: u64, field: OarArgsField) {
+    if st.calls[ci].saw_delta || st.calls[ci].saw_snapshot { return }
+    if st.calls[ci].args_state != .Absent { return }
+    match field {
+        .Absent => (),
+        .Empty => {
+            st.calls[ci].args_state = .Empty
+        }
+        .Text { value } => {
+            st.calls[ci].args.push_str(value)
+            st.calls[ci].args_state = .Text
+        }
+    }
+}
+
+priv fn oar_append_delta_args(mut st: ResponsesStreamState, ci: u64, move field: OarArgsField, mut out: Vec<StreamEvent>) {
+    match move field {
+        .Absent => (),
+        .Empty => {
+            st.calls[ci].saw_delta = true
+            if st.calls[ci].args_state == .Absent {
+                st.calls[ci].args_state = .Fragmented
+            }
+        }
+        .Text { value } => {
+            st.calls[ci].saw_delta = true
+            st.calls[ci].args.push_str(value)
+            st.calls[ci].args_state = .Fragmented
+            if st.calls[ci].started {
+                let pid: str = st.calls[ci].published_id.clone()
+                let cname: str = st.calls[ci].name.clone()
+                if st.calls[ci].is_custom {
+                    if !st.calls[ci].custom_diverged {
+                        let esc: str = oar_freeform_escape(value)
+                        if esc.len() > 0 {
+                            out.push(StreamEvent.ToolInputDelta { id: pid, name: cname, text: esc })
+                        }
+                    }
+                } else {
+                    out.push(StreamEvent.ToolInputDelta { id: pid, name: cname, text: move value })
+                }
+            }
+        }
+    }
+}
+
+priv fn oar_sync_args(mut st: ResponsesStreamState, ci: u64, field: OarArgsField, mut out: Vec<StreamEvent>) {
+    match field {
+        .Absent => (),
+        .Empty => {
+            st.calls[ci].saw_snapshot = true
+            let acc: str = st.calls[ci].args.to_str() ?? ""
+            if acc.len() > 0 {
+                st.calls[ci].args.clear()
+                if st.calls[ci].is_custom && st.calls[ci].started && st.calls[ci].custom_prefix_emitted {
+                    st.calls[ci].custom_diverged = true
+                }
+            }
+            st.calls[ci].args_state = .Empty
+        }
+        .Text { value } => {
+            st.calls[ci].saw_snapshot = true
+            let acc: str = st.calls[ci].args.to_str() ?? ""
+            if value != acc {
+                let is_suffix: bool = acc.len() == 0 || (value.starts_with(acc) && value.len() > acc.len())
+                if st.calls[ci].started {
+                    if is_suffix {
+                        let suffix: str = if acc.len() == 0 {
+                            value.clone()
+                        } else {
+                            value[acc.len()..value.len()].clone()
+                        }
+                        let pid: str = st.calls[ci].published_id.clone()
+                        let cname: str = st.calls[ci].name.clone()
+                        if st.calls[ci].is_custom {
+                            if !st.calls[ci].custom_diverged {
+                                let esc: str = oar_freeform_escape(suffix)
+                                if esc.len() > 0 {
+                                    out.push(StreamEvent.ToolInputDelta { id: pid, name: cname, text: esc })
+                                }
+                            }
+                        } else {
+                            out.push(StreamEvent.ToolInputDelta { id: pid, name: cname, text: suffix })
+                        }
+                    } else if st.calls[ci].is_custom && st.calls[ci].custom_prefix_emitted {
+                        st.calls[ci].custom_diverged = true
+                    }
+                }
+                st.calls[ci].args.clear()
+                st.calls[ci].args.push_str(value)
+            }
+            st.calls[ci].args_state = .Text
+        }
+    }
+}
+
+priv fn oar_apply_status(cur: OarCallStatus, status_opt: Option<str>) -> OarCallStatus {
+    match status_opt {
+        .Some(s) => if s == "completed" { .Completed } else { .Incomplete },
+        .None => match cur {
+            .Pending => .ProvisionalCompleted,
+            .ProvisionalCompleted | .Completed | .Incomplete => cur,
+        },
+    }
+}
+
+priv fn oar_status_eligible(status: OarCallStatus) -> bool {
+    match status {
+        .Completed | .ProvisionalCompleted => true,
+        .Pending | .Incomplete => false,
+    }
+}
+
+priv fn oar_has_eligible_call(st: ResponsesStreamState) -> bool {
+    for ci in 0..st.calls.len() {
+        if st.calls[ci].done || oar_status_eligible(st.calls[ci].status) { return true }
+    }
+    false
+}
+
+priv fn oar_validate_eligible_call(slot: OarCallSlot) fails { Error } {
+    if slot.name.trim_view().len() == 0 {
+        fail ais_invalid_out("missing tool call name")
+    }
+    match slot.args_state {
+        .Absent => fail ais_invalid_out("missing tool call arguments"),
+        .Empty | .Text | .Fragmented => (),
+    }
+}
+
+priv fn oar_assign_final_ids(mut st: ResponsesStreamState) {
+    let used_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    let reserved_items: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    for ci in 0..st.calls.len() {
+        if st.calls[ci].call_id.len() > 0 {
+            let _ = used_ids.insert(st.calls[ci].call_id.clone())
+        }
+        if st.calls[ci].published_id.len() > 0 {
+            let _ = used_ids.insert(st.calls[ci].published_id.clone())
+        }
+        if st.calls[ci].item_id.len() > 0 {
+            let _ = reserved_items.insert(st.calls[ci].item_id.clone())
+        }
+        for ai in 0..st.calls[ci].item_aliases.len() {
+            if st.calls[ci].item_aliases[ai].len() > 0 {
+                let _ = reserved_items.insert(st.calls[ci].item_aliases[ai].clone())
+            }
+        }
+    }
+    for ci in 0..st.calls.len() {
+        if st.calls[ci].done || !oar_status_eligible(st.calls[ci].status) { continue }
+        if st.calls[ci].published_id.len() > 0 { continue }
+        if st.calls[ci].call_id.len() > 0 {
+            st.calls[ci].published_id = st.calls[ci].call_id.clone()
+            st.calls[ci].id_is_synthetic = false
+            continue
+        }
+        if st.calls[ci].item_id.len() > 0 && !used_ids.contains(st.calls[ci].item_id) {
+            st.calls[ci].published_id = st.calls[ci].item_id.clone()
+            st.calls[ci].id_is_synthetic = false
+            let _ = used_ids.insert(st.calls[ci].published_id.clone())
+            continue
+        }
+        let start_idx: u64 = st.calls[ci].output_index ?? ci
+        st.calls[ci].published_id = stream_alloc_fallback_id(mut used_ids, reserved_items, start_idx)
+        st.calls[ci].id_is_synthetic = true
+    }
+}
+
+priv fn oar_finalize_call(mut st: ResponsesStreamState, ci: u64, mut out: Vec<StreamEvent>) {
+    if st.calls[ci].done { return }
+    st.calls[ci].done = true
+    let cid: str = st.calls[ci].published_id.clone()
+    let cname: str = st.calls[ci].name.clone()
+    let args_s: str = st.calls[ci].args.to_str() ?? ""
+    if st.calls[ci].is_custom {
+        let cur_field: str = st.calls[ci].custom_field.clone()
+        let fname: str = oar_resolve_custom_field(st, cname, cur_field)
+        let raw_s: str = match st.calls[ci].args_state {
+            .Empty | .Absent => "",
+            .Text | .Fragmented => args_s,
+        }
+        let final_json: str = oar_encode_custom(fname, raw_s)
+        if !st.calls[ci].started {
+            st.calls[ci].started = true
+            st.calls[ci].custom_prefix_emitted = true
+            st.calls[ci].custom_closed = true
+            out.push(StreamEvent.ToolInputStart { id: cid.clone(), name: cname.clone() })
+            out.push(StreamEvent.ToolInputDelta { id: cid.clone(), name: cname.clone(), text: final_json.clone() })
+        } else if st.calls[ci].custom_prefix_emitted && !st.calls[ci].custom_diverged && !st.calls[ci].custom_closed {
+            st.calls[ci].custom_closed = true
+            out.push(StreamEvent.ToolInputDelta { id: cid.clone(), name: cname.clone(), text: "\"}" })
+        }
+        st.calls[ci].ended = true
+        out.push(StreamEvent.ToolInputEnd { id: cid.clone(), name: cname.clone(), arguments: .Some(final_json.clone()) })
+        out.push(StreamEvent.ToolCall { id: cid, name: cname, arguments_json: final_json, thought_signature: .None })
+        return
+    }
+    let is_blank: bool = match st.calls[ci].args_state {
+        .Empty | .Absent => true,
+        .Text | .Fragmented => ais_is_ascii_ws_only(st.calls[ci].args.view_of()),
+    }
+    if !st.calls[ci].started {
+        st.calls[ci].started = true
+        out.push(StreamEvent.ToolInputStart { id: cid.clone(), name: cname.clone() })
+        if args_s.len() > 0 {
+            out.push(StreamEvent.ToolInputDelta { id: cid.clone(), name: cname.clone(), text: args_s.clone() })
+        }
+    }
+    st.calls[ci].ended = true
+    if is_blank {
+        out.push(StreamEvent.ToolInputEnd { id: cid.clone(), name: cname.clone(), arguments: .Some("{}") })
+        out.push(StreamEvent.ToolCall { id: cid, name: cname, arguments_json: "{}", thought_signature: .None })
+    } else if ais_is_valid_json_bytes(st.calls[ci].args.view_of()) {
+        out.push(StreamEvent.ToolInputEnd { id: cid.clone(), name: cname.clone(), arguments: .Some(args_s.clone()) })
+        out.push(StreamEvent.ToolCall { id: cid, name: cname, arguments_json: args_s, thought_signature: .None })
+    } else {
+        out.push(StreamEvent.ToolInputEnd { id: cid.clone(), name: cname.clone(), arguments: .None })
+        out.push(StreamEvent.ToolInputError {
+            id: cid,
+            name: cname,
+            raw_input: args_s,
+            error: "invalid tool_call arguments JSON",
+        })
+    }
+}
+
+priv fn oar_opt_inc_reason(resp: std.json.DocNode) -> (bool, Option<str>) fails { Error } {
+    match resp.get("incomplete_details") {
+        .None => (false, .None),
+        .Some(det) => match det.kind() {
+            .Null => (false, .None),
+            .Object => (true, oar_opt_str_present(det, "reason")?),
+            .Bool | .Number | .Str | .Array => {
+                fail ais_invalid_out("invalid incomplete_details")
+            },
+        },
+    }
+}
+
+priv fn ResponsesStreamState.map_finish_reason(
+    st: ResponsesStreamState,
+    is_completed: bool,
+    inc_opt: Option<str>,
+    has_eligible: bool,
+) -> FinishReason {
+    if st.refused { return .ContentFilter }
+    match inc_opt {
+        .None => if is_completed {
+            if has_eligible { .ToolCalls } else { .Stop }
+        } else {
+            .Unknown
+        },
+        .Some(reason) => match reason {
+            "max_output_tokens" => .Length,
+            "content_filter" => .ContentFilter,
+            "reasoning_deadline_exceeded" => if has_eligible { .ToolCalls } else { .Stop },
+            _ => .Unknown,
+        },
+    }
+}
+
+priv fn ResponsesStreamState.output_has_refusal(out_opt: Option<std.json.DocNode>) -> bool {
+    let .Some(out_val) = out_opt else { return false }
+    let oit = out_val.elems()
+    while oit.next(out_val) is .Some(it) {
+        if !it.is_object() { continue }
+        let .Some(tn) = it.get("type") else { continue }
+        let .Some(itype) = tn.as_str_bytes() else { continue }
+        if !std.bytes.eq(itype, "message") { continue }
+        let entries: Vec<OarContentEntry> = []
+        // Malformed message fields fail in output order during reconciliation below.
+        let content_len: Option<u64> = try {
+            ResponsesStreamState.collect_completed_message_entries(it, mut entries)?
+        } catch {
+            Error { .. } => .None,
+        }
+        if content_len.is_none() { continue }
+        for entry in entries {
+            if entry.is_refusal && entry.snap is .Some(rs) && rs.len() > 0 {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn oar_apply_first_terminal(
+    mut st: ResponsesStreamState,
+    root: std.json.DocNode,
+    resp: std.json.DocNode,
+    is_completed: bool,
+    inc_opt: Option<str>,
+    out_opt: Option<std.json.DocNode>,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    stream_ensure_step(mut st.step_started, mut out)
+    oar_record_custom_tools(mut st, resp)
+    let uv_opt: Option<std.json.DocNode> = resp.get("usage")
+    if uv_opt is .Some(uv) {
+        oar_apply_usage(mut st, uv)
+    }
+    oar_apply_billing(mut st, uv_opt, root, .Some(resp))
+    let base_reason = st.map_finish_reason(is_completed, inc_opt, false)
+    let allow_tools = !st.refused
+        && ais_reason_allows_tools(.Some(base_reason))
+        && !ResponsesStreamState.output_has_refusal(out_opt)
+    let finalize_tools = is_completed && allow_tools
+    let seen_calls: Vec<u64> = []
+    if out_opt is .Some(out_val) {
+        let oit: std.json.DocElems = out_val.elems()
+        let next_oi: u64 = 0u64
+        while oit.next(out_val) is .Some(it) {
+            let oi: u64 = next_oi
+            next_oi += 1u64
+            if !it.is_object() { continue }
+            let .Some(tn) = it.get("type") else { continue }
+            let .Some(itype) = tn.as_str_bytes() else { continue }
+            if std.bytes.eq(itype, "function_call") || std.bytes.eq(itype, "custom_tool_call") {
+                let is_custom: bool = std.bytes.eq(itype, "custom_tool_call")
+                let item_id: str = oar_norm_id(oar_opt_str_checked(it, "id")?)
+                let call_id_raw: str = oar_norm_id(oar_opt_str_checked(it, "call_id")?)
+                let name: str = oar_opt_str_checked(it, "name")?
+                let field_opt: str = if is_custom { oar_opt_str_checked(it, "field")? } else { "" }
+                let status_opt: Option<str> = oar_opt_str_present(it, "status")?
+                let args_field: OarArgsField = oar_read_call_args(it, is_custom)?
+                if !finalize_tools || st.refused {
+                    if !is_completed
+                        && allow_tools
+                        && !st.refused
+                        && status_opt is .Some(s)
+                        && s != "completed"
+                    {
+                        let by_oi = oar_find_call_by_oi(st, oi)
+                        let matched: Option<u64> = try {
+                            let by_item = oar_find_call_by_item(st, item_id)?
+                            let by_call = oar_find_call_by_call_id(st, call_id_raw)?
+                            oar_merge_call_matches(by_oi, by_item, by_call)?
+                        } catch {
+                            Error { .. } => .None,
+                        }
+                        if matched is .Some(ci)
+                            && !st.calls[ci].done
+                            && st.calls[ci].status == .Completed
+                            && (call_id_raw.len() == 0
+                                || st.calls[ci].call_id.len() == 0
+                                || st.calls[ci].call_id == call_id_raw)
+                        {
+                            st.calls[ci].status = .Incomplete
+                        }
+                    }
+                    continue
+                }
+                let ci = oar_resolve_terminal_call(
+                    mut st, oi, item_id, call_id_raw, is_custom, name,
+                )?
+                if oar_u64_vec_contains(seen_calls, ci) {
+                    fail ais_invalid_out("duplicate tool call in terminal output")
+                }
+                seen_calls.push(ci)
+                oar_apply_call_meta(mut st, ci, is_custom, name, field_opt)?
+                if !st.calls[ci].done {
+                    let next_status = oar_apply_status(st.calls[ci].status, status_opt)
+                    st.calls[ci].status = next_status
+                    if oar_status_eligible(next_status) {
+                        oar_sync_args(mut st, ci, args_field, mut out)
+                    }
+                }
+            } else if std.bytes.eq(itype, "message") {
+                let raw_mid: str = oar_opt_str_checked(it, "id")?
+                let mid: str = oar_resolve_slot_id(st, "message", raw_mid, .Some(oi))
+                oar_reconcile_message_content(mut st, it, mid, .Some(oi), mut out)?
+            } else if std.bytes.eq(itype, "reasoning") {
+                let raw_rid: str = oar_opt_str_checked(it, "id")?
+                let resolved_rid: str = oar_resolve_slot_id(st, "reasoning", raw_rid, .Some(oi))
+                let rid: str = if resolved_rid.len() > 0 { resolved_rid } else { "rs_${oi}" }
+                if oar_find_ritem(st, rid).is_none() {
+                    // Matches open-responses.ts onOutputItemDone for an unseen reasoning item:
+                    // open and close without emitting synthetic ReasoningDelta events.
+                    let next_sig: Option<str> = oar_check_ritem_sig(st, .None, it)?
+                    oar_register_opt_slot(mut st, .Some(oi), "reasoning", rid)
+                    let ri: u64 = oar_ensure_ritem(mut st, rid)
+                    if next_sig is .Some(enc) {
+                        st.ritems[ri].encrypted_content = .Some(enc)
+                    }
+                    let sig: Option<str> = oar_take_nonempty_sig(st.ritems[ri].encrypted_content)
+                    if sig.is_some() { st.ritems[ri].sig_emitted = true }
+                    oar_close_text(mut st, mut out)
+                    oar_close_open_rparts_except(mut st, "", false, .None, mut out)
+                    let eid: str = "${rid}:0"
+                    out.push(StreamEvent.ReasoningStart { id: eid.clone() })
+                    out.push(StreamEvent.ReasoningEnd { id: eid, signature: sig })
+                    st.ritems[ri].closed = true
+                } else {
+                    oar_reconcile_reasoning_item(mut st, it, rid, .Some(oi), mut out)?
+                }
+            } else if is_completed && std.bytes.eq(itype, "compaction") {
+                oar_emit_compaction(mut st, it, .Some(oi), mut out)?
+            } else if is_completed {
+                let _ = oar_emit_hosted_tool(mut st, it, itype, .Some(oi), mut out)?
+            }
+        }
+    }
+    if !finalize_tools || st.refused {
+        for ci in 0..st.calls.len() {
+            if !st.calls[ci].done && st.calls[ci].status == .ProvisionalCompleted {
+                st.calls[ci].status = .Incomplete
+            }
+        }
+    }
+    let has_eligible: bool = oar_has_eligible_call(st)
+    let mapped = st.map_finish_reason(is_completed, inc_opt, has_eligible)
+    st.terminal_kind = if is_completed { .Completed } else { .Incomplete }
+    st.finish_reason = .Some(mapped)
+    st.raw_finish = if inc_opt is .Some(reason) && reason.len() > 0 {
+        reason.clone()
+    } else {
+        ""
+    }
+}
+
+priv fn oar_handle_first_terminal(
+    mut st: ResponsesStreamState,
+    root: std.json.DocNode,
+    resp: std.json.DocNode,
+    is_completed: bool,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let _ = oar_opt_str_checked(resp, "id")?
+    let (_, inc_opt) = oar_opt_inc_reason(resp)?
+    let out_opt: Option<std.json.DocNode> = match resp.get("output") {
+        .None => .None,
+        .Some(ov) => match ov.kind() {
+            .Null => .None,
+            .Array => if ov.len() > 0u64 { .Some(ov) } else { .None },
+            .Bool | .Number | .Str | .Object => fail ais_invalid_out("invalid terminal output field"),
+        },
+    }
+    oar_apply_first_terminal(mut st, root, resp, is_completed, inc_opt, out_opt, mut out)?
+}
+
+priv fn oar_register_nonempty_slot(mut st: ResponsesStreamState, oi: Option<u64>, kind: str, item_id: str) {
+    if item_id.len() > 0 { oar_register_opt_slot(mut st, oi, kind, item_id) }
+}
+
+priv fn oar_check_error_event(mut st: ResponsesStreamState, root: std.json.DocNode, trimmed: str, typ: [u8]) fails { Error } {
+    let err_field: Option<std.json.DocNode> = root.get("error")
+    let bad_err: bool = match err_field {
+        .None => false,
+        .Some(ev) => !ev.is_null(),
+    }
+    if !(std.bytes.eq(typ, "error") || std.bytes.eq(typ, "response.failed") || bad_err) {
+        return
+    }
+    if std.bytes.eq(typ, "response.failed") && st.terminal_kind == .Pending {
+        st.terminal_kind = .Failed
+    }
+    let top_msg: Option<str> = ais_doc_opt_str(root, "message")
+    let err_msg: Option<str> = match err_field {
+        .Some(ev) => ais_doc_opt_str(ev, "message"),
+        .None => .None,
+    }
+    let resp_msg: Option<str> = match root.get("response") {
+        .Some(rv) => match rv.get("error") {
+            .Some(rev) => ais_doc_opt_str(rev, "message"),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    let resp_fb: str = match resp_msg {
+        .Some(s) => if s.len() > 0u64 { s } else { "provider error" },
+        .None => "provider error",
+    }
+    let err_fb: str = match err_msg {
+        .Some(s) => if s.len() > 0u64 { s } else { resp_fb },
+        .None => resp_fb,
+    }
+    let emsg: str = match top_msg {
+        .Some(s) => if s.len() > 0u64 { s } else { err_fb },
+        .None => err_fb,
+    }
+    fail ais_classify_sse_error(root.to_value(), trimmed, emsg)
+}
+
+priv fn oar_handle_text_delta(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let delta: str = oar_opt_str_checked(root, "delta")?
+    if delta.len() > 0 {
+        let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+        let raw_mid: str = oar_opt_str_checked(root, "item_id")?
+        let mid: str = oar_resolve_msg_id(st, raw_mid, oi)
+        let cidx: u64 = ais_doc_opt_u64_strict(root, "content_index", "content_index")? ?? 0
+        let pi: u64 = oar_find_or_add_tpart(mut st, mid, cidx, false)
+        oar_register_nonempty_slot(mut st, oi, "message", mid)
+        st.tparts[pi].acc.push_str(delta)
+        oar_emit_text_delta(mut st, delta, mut out)
+    }
+}
+
+priv fn oar_handle_fn_args_delta(mut st: ResponsesStreamState, root: std.json.DocNode, is_custom: bool, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let item_id: str = oar_norm_id(oar_opt_str_checked(root, "item_id")?)
+    let call_id_raw: str = oar_norm_id(oar_opt_str_checked(root, "call_id")?)
+    let name: str = oar_opt_str_checked(root, "name")?
+    let field_opt: str = if is_custom { oar_opt_str_checked(root, "field")? } else { "" }
+    let delta_field: OarArgsField = oar_read_args_field_key(root, "delta")?
+    let ci: u64 = oar_resolve_streaming_call(mut st, oi, item_id, call_id_raw, is_custom, name)?
+    if st.calls[ci].ended { return }
+    if st.calls[ci].saw_args_done {
+        oar_apply_call_meta(mut st, ci, is_custom, name, "")?
+        return
+    }
+    oar_apply_call_meta(mut st, ci, is_custom, name, field_opt)?
+    oar_append_delta_args(mut st, ci, move delta_field, mut out)
+    oar_maybe_start_call(mut st, ci, mut out)
+}
+
+priv fn oar_handle_reasoning_delta(mut st: ResponsesStreamState, root: std.json.DocNode, typ: [u8], mut out: Vec<StreamEvent>) fails { Error } {
+    let delta: str = oar_opt_str_checked(root, "delta")?
+    if delta.len() > 0 {
+        let is_raw: bool = std.bytes.eq(typ, "response.reasoning_text.delta")
+        let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+        let raw_rid: str = oar_opt_str_checked(root, "item_id")?
+        let rid: str = oar_resolve_reasoning_id(st, raw_rid, oi)
+        let si: u64 = oar_reasoning_index(root, !std.bytes.eq(typ, "response.reasoning_summary_text.delta"))?
+        let existing_ri: Option<u64> = oar_find_ritem(st, rid)
+        let item_closed: bool = match existing_ri {
+            .Some(ri) => st.ritems[ri].closed,
+            .None => false,
+        }
+        let suppress: bool = is_raw && existing_ri.is_some() && oar_ritem_has_summary(st, rid)
+        let existing: Option<u64> = if existing_ri.is_some() { oar_find_rpart(st, rid, is_raw, si) } else { .None }
+        let part_closed: bool = match existing {
+            .Some(ep) => st.rparts[ep].state != .Active,
+            .None => false,
+        }
+        if item_closed || part_closed { return }
+        oar_register_nonempty_slot(mut st, oi, "reasoning", rid)
+        if existing_ri.is_none() {
+            let _ = oar_push_ritem(mut st, rid)
+        }
+        let pi: u64 = match existing {
+            .Some(ep) => ep,
+            .None => oar_push_rpart(mut st, rid, is_raw, si),
+        }
+        if !suppress {
+            oar_open_rpart(mut st, pi, mut out)
+            st.rparts[pi].acc.push_str(delta)
+            out.push(StreamEvent.ReasoningDelta { id: st.rparts[pi].event_id.clone(), text: delta, field: "reasoning_content" })
+        } else {
+            st.rparts[pi].acc.push_str(delta)
+        }
+        st.active_reasoning_item = rid
+    }
+}
+
+priv fn oar_handle_output_item_added(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let .Some(item) = ais_doc_opt_obj(root, "item", "item")? else { return }
+    let .Some(itype_node) = item.get("type") else { return }
+    let .Some(itype) = itype_node.as_str_bytes() else { return }
+    if std.bytes.eq(itype, "message") {
+        let raw_mid: str = oar_opt_str_checked(item, "id")?
+        let _ = oar_opt_str_present(item, "status")?
+        let mid: str = oar_resolve_slot_id(st, "message", raw_mid, oi)
+        if oi is .Some(idx) {
+            oar_register_output_slot(mut st, idx, "message", mid)
+        }
+        if mid.len() > 0 && st.active_message_id.len() > 0 && st.active_message_id != mid {
+            oar_close_text(mut st, mut out)
+        }
+        st.active_message_id = mid
+    } else if std.bytes.eq(itype, "reasoning") {
+        let raw_rid: str = oar_opt_str_checked(item, "id")?
+        let rid: str = oar_resolve_reasoning_id(st, raw_rid, oi)
+        let existing_ri: Option<u64> = oar_find_ritem(st, rid)
+        let sig_opt: Option<str> = oar_check_ritem_sig(st, existing_ri, item)?
+        let item_closed: bool = match existing_ri {
+            .Some(ri) => st.ritems[ri].closed,
+            .None => false,
+        }
+        oar_register_opt_slot(mut st, oi, "reasoning", rid)
+        if item_closed { return }
+        if st.active_reasoning_item.len() > 0 && st.active_reasoning_item != rid {
+            oar_close_open_rparts_except(mut st, rid, false, .None, mut out)
+        }
+        let ri: u64 = match existing_ri {
+            .Some(idx) => idx,
+            .None => oar_push_ritem(mut st, rid),
+        }
+        if sig_opt is .Some(e) {
+            st.ritems[ri].encrypted_content = .Some(e)
+        }
+        st.active_reasoning_item = rid
+    } else if std.bytes.eq(itype, "function_call") || std.bytes.eq(itype, "custom_tool_call") {
+        let is_custom: bool = std.bytes.eq(itype, "custom_tool_call")
+        let item_id: str = oar_norm_id(oar_opt_str_checked(item, "id")?)
+        let call_id_raw: str = oar_norm_id(oar_opt_str_checked(item, "call_id")?)
+        let name: str = oar_opt_str_checked(item, "name")?
+        let field_opt: str = if is_custom { oar_opt_str_checked(item, "field")? } else { "" }
+        let _ = oar_opt_str_present(item, "status")?
+        let args_field: OarArgsField = oar_read_call_args(item, is_custom)?
+        let ci: u64 = oar_resolve_streaming_call(mut st, oi, item_id, call_id_raw, is_custom, name)?
+        oar_apply_call_meta(mut st, ci, is_custom, name, field_opt)?
+        oar_seed_added_args(mut st, ci, args_field)
+        oar_maybe_start_call(mut st, ci, mut out)
+    } else if itype.len() > 0 {
+        if oi is .Some(idx) {
+            let oid: str = oar_opt_str_checked(item, "id")?
+            if itype_node.as_str() is .Some(itype_s) {
+                oar_register_output_slot(mut st, idx, itype_s, oid)
+            }
+        }
+    }
+}
+
+priv fn oar_handle_reasoning_part_added(mut st: ResponsesStreamState, root: std.json.DocNode, is_raw: bool, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let raw_rid: str = oar_opt_str_checked(root, "item_id")?
+    let rid: str = oar_resolve_reasoning_id(st, raw_rid, oi)
+    let si: u64 = oar_reasoning_index(root, is_raw)?
+    let existing_ri: Option<u64> = oar_find_ritem(st, rid)
+    if existing_ri is .Some(ri) && st.ritems[ri].closed {
+        oar_register_nonempty_slot(mut st, oi, "reasoning", rid)
+        return
+    }
+    let suppress: bool = is_raw && existing_ri.is_some() && oar_ritem_has_summary(st, rid)
+    let existing: Option<u64> = if existing_ri.is_some() { oar_find_rpart(st, rid, is_raw, si) } else { .None }
+    if existing is .Some(ep) && st.rparts[ep].state != .Active { return }
+    oar_register_nonempty_slot(mut st, oi, "reasoning", rid)
+    if existing_ri.is_none() {
+        let _ = oar_push_ritem(mut st, rid)
+    }
+    if !suppress {
+        oar_close_open_rparts_except(mut st, rid, is_raw, .Some(si), mut out)
+    }
+    if existing.is_none() {
+        let _ = oar_push_rpart(mut st, rid, is_raw, si)
+    }
+    st.active_reasoning_item = rid
+}
+
+priv fn oar_sync_rpart_done(
+    mut st: ResponsesStreamState,
+    oi: Option<u64>,
+    rid: str,
+    is_raw: bool,
+    si: u64,
+    text_opt: Option<str>,
+    mut out: Vec<StreamEvent>,
+) -> bool {
+    oar_register_nonempty_slot(mut st, oi, "reasoning", rid)
+    let ri = oar_ensure_ritem(mut st, rid)
+    let was_closed = st.ritems[ri].closed
+    if text_opt is .Some(text) {
+        oar_sync_rpart_for_item(mut st, ri, rid, is_raw, si, text, was_closed, mut out)
+    }
+    was_closed
+}
+
+priv fn oar_handle_reasoning_part_done(mut st: ResponsesStreamState, root: std.json.DocNode, is_raw: bool, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let raw_rid: str = oar_opt_str_checked(root, "item_id")?
+    let rid: str = oar_resolve_reasoning_id(st, raw_rid, oi)
+    let si: u64 = oar_reasoning_index(root, is_raw)?
+    let ptxt_opt: Option<str> = .None
+    if root.get("part") is .Some(pv) {
+        if pv.is_object() {
+            ptxt_opt = oar_opt_str_present(pv, "text")?
+        }
+    }
+    if oar_sync_rpart_done(mut st, oi, rid, is_raw, si, ptxt_opt, mut out) { return }
+    let pi: u64 = oar_find_or_add_rpart(mut st, rid, is_raw, si)
+    if st.rparts[pi].state == .Active {
+        st.rparts[pi].state = .CanConclude
+    }
+}
+
+priv fn oar_handle_reasoning_text_done(mut st: ResponsesStreamState, root: std.json.DocNode, typ: [u8], mut out: Vec<StreamEvent>) fails { Error } {
+    let is_raw: bool = std.bytes.eq(typ, "response.reasoning_text.done")
+    let text_opt: Option<str> = oar_opt_str_present(root, "text")?
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let raw_rid: str = oar_opt_str_checked(root, "item_id")?
+    let rid: str = oar_resolve_reasoning_id(st, raw_rid, oi)
+    let si: u64 = oar_reasoning_index(root, !std.bytes.eq(typ, "response.reasoning_summary_text.done"))?
+    let _ = oar_sync_rpart_done(mut st, oi, rid, is_raw, si, text_opt, mut out)
+}
+
+priv fn oar_handle_refusal_delta(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let raw_mid: str = oar_req_str(root, "item_id", "response.refusal.delta is malformed")?
+    let delta: str = oar_req_str(root, "delta", "response.refusal.delta is malformed")?
+    let cidx: u64 = ais_doc_opt_u64_strict(root, "content_index", "content_index")? ?? 0
+    let mid: str = oar_resolve_msg_id(st, raw_mid, oi)
+    if delta.len() > 0 {
+        let pi: u64 = oar_find_or_add_tpart(mut st, mid, cidx, true)
+        oar_register_nonempty_slot(mut st, oi, "message", mid)
+        st.refused = true
+        st.tparts[pi].acc.push_str(delta)
+        oar_emit_text_delta(mut st, delta, mut out)
+    } else {
+        oar_register_nonempty_slot(mut st, oi, "message", mid)
+    }
+}
+
+priv fn oar_handle_text_done(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let text_opt: Option<str> = oar_opt_str_present(root, "text")?
+    if text_opt is .Some(text) {
+        let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+        let raw_mid: str = oar_opt_str_checked(root, "item_id")?
+        let mid: str = oar_resolve_msg_id(st, raw_mid, oi)
+        let cidx: u64 = ais_doc_opt_u64_strict(root, "content_index", "content_index")? ?? 0
+        oar_sync_tpart_at(mut st, mid, cidx, false, text, oi, mut out)
+    }
+}
+
+priv fn oar_handle_refusal_done(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let raw_mid: str = oar_req_str(root, "item_id", "response.refusal.done is malformed")?
+    let rtext: str = oar_req_str(root, "refusal", "response.refusal.done is malformed")?
+    let cidx: u64 = ais_doc_opt_u64_strict(root, "content_index", "content_index")? ?? 0
+    let mid: str = oar_resolve_msg_id(st, raw_mid, oi)
+    oar_sync_tpart_at(mut st, mid, cidx, true, rtext, oi, mut out)
+}
+
+priv fn oar_handle_content_part_done(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let raw_mid: str = oar_opt_str_checked(root, "item_id")?
+    let mid: str = oar_resolve_msg_id(st, raw_mid, oi)
+    let cidx: u64 = ais_doc_opt_u64_strict(root, "content_index", "content_index")? ?? 0
+    let .Some(pv) = ais_doc_opt_obj(root, "part", "content part")? else { return }
+    oar_reconcile_content_part(mut st, pv, mid, cidx, oi, mut out)?
+}
+
+priv fn oar_handle_fn_args_done(mut st: ResponsesStreamState, root: std.json.DocNode, is_custom: bool, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let item_id: str = oar_norm_id(oar_opt_str_checked(root, "item_id")?)
+    let call_id_raw: str = oar_norm_id(oar_opt_str_checked(root, "call_id")?)
+    let name: str = oar_opt_str_checked(root, "name")?
+    let field_opt: str = if is_custom { oar_opt_str_checked(root, "field")? } else { "" }
+    let args_field: OarArgsField = oar_read_call_args(root, is_custom)?
+    let ci: u64 = oar_resolve_streaming_call(mut st, oi, item_id, call_id_raw, is_custom, name)?
+    if st.calls[ci].ended { return }
+    if st.calls[ci].saw_args_done && oar_status_eligible(st.calls[ci].status) {
+        oar_apply_call_meta(mut st, ci, is_custom, name, "")?
+        return
+    }
+    oar_apply_call_meta(mut st, ci, is_custom, name, field_opt)?
+    if args_field.is_present() {
+        oar_sync_args(mut st, ci, args_field, mut out)
+        st.calls[ci].saw_args_done = true
+    }
+}
+
+priv fn oar_handle_output_item_done(mut st: ResponsesStreamState, root: std.json.DocNode, mut out: Vec<StreamEvent>) fails { Error } {
+    let oi: Option<u64> = ais_doc_opt_u64_strict(root, "output_index", "output_index")?
+    let .Some(item) = ais_doc_opt_obj(root, "item", "item")? else { return }
+    let .Some(itype_node) = item.get("type") else { return }
+    let .Some(itype) = itype_node.as_str_bytes() else { return }
+    if std.bytes.eq(itype, "message") {
+        let raw_mid: str = oar_opt_str_checked(item, "id")?
+        let mid: str = oar_resolve_msg_id(st, raw_mid, oi)
+        oar_reconcile_message_content(mut st, item, mid, oi, mut out)?
+        if mid.len() > 0 && st.active_message_id == mid {
+            st.active_message_id = ""
+        }
+        oar_close_text(mut st, mut out)
+    } else if std.bytes.eq(itype, "reasoning") {
+        let raw_rid: str = oar_opt_str_checked(item, "id")?
+        let rid: str = oar_resolve_reasoning_id(st, raw_rid, oi)
+        oar_reconcile_reasoning_item(mut st, item, rid, oi, mut out)?
+    } else if std.bytes.eq(itype, "function_call") || std.bytes.eq(itype, "custom_tool_call") {
+        let is_custom: bool = std.bytes.eq(itype, "custom_tool_call")
+        let item_id: str = oar_norm_id(oar_opt_str_checked(item, "id")?)
+        let call_id_raw: str = oar_norm_id(oar_opt_str_checked(item, "call_id")?)
+        let name: str = oar_opt_str_checked(item, "name")?
+        let field_opt: str = if is_custom { oar_opt_str_checked(item, "field")? } else { "" }
+        let status_opt: Option<str> = oar_opt_str_present(item, "status")?
+        let args_field: OarArgsField = oar_read_call_args(item, is_custom)?
+        let ci: u64 = oar_resolve_streaming_call(mut st, oi, item_id, call_id_raw, is_custom, name)?
+        if !st.calls[ci].done {
+            oar_apply_call_meta(mut st, ci, is_custom, name, field_opt)?
+            oar_sync_args(mut st, ci, args_field, mut out)
+            let next_status: OarCallStatus = oar_apply_status(st.calls[ci].status, status_opt)
+            st.calls[ci].status = next_status
+            let has_args = st.calls[ci].saw_snapshot || st.calls[ci].args.len() > 0
+            if oar_status_eligible(next_status) && has_args {
+                st.calls[ci].saw_args_done = true
+                if !st.refused && st.calls[ci].call_id.len() > 0 && st.calls[ci].name.trim_view().len() > 0 {
+                    oar_maybe_start_call(mut st, ci, mut out)
+                    if st.calls[ci].started {
+                        oar_finalize_call(mut st, ci, mut out)
+                    }
+                }
+            }
+        }
+    } else if std.bytes.eq(itype, "compaction") {
+        oar_emit_compaction(mut st, item, oi, mut out)?
+    } else if itype.len() > 0 {
+        if !oar_emit_hosted_tool(mut st, item, itype, oi, mut out)? {
+            if oi is .Some(idx) {
+                let oid: str = oar_opt_str_checked(item, "id")?
+                if itype_node.as_str() is .Some(itype_s) {
+                    oar_register_output_slot(mut st, idx, itype_s, oid)
+                }
+            }
+        }
+    }
+}
+
+priv fn oar_str_vec_contains(xs: Vec<str>, target: str) -> bool {
+    for i in 0..xs.len() {
+        if xs[i] == target { return true }
+    }
+    false
+}
+
+priv fn oar_push_json_field(mut b: std.bytes.Bytes, mut first: bool, key: str, val: std.json.DocNode) {
+    if !first { b.push_byte(',') }
+    first = false
+    std.json.push_str(mut b, key)
+    b.push_byte(':')
+    b.push_str(val.encode())
+}
+
+priv fn oar_encode_without_id_type(item: std.json.DocNode) -> str {
+    let val = item.to_value()
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    if val is .Object { keys, values } {
+        let first: bool = true
+        for i in 0..keys.len() {
+            let k = keys.get(i)
+            if k == "id" || k == "type" { continue }
+            if !first { b.push_byte(',') }
+            first = false
+            std.json.push_str(mut b, k)
+            b.push_byte(':')
+            b.push_str(values.get(i).encode())
+        }
+    }
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+priv fn oar_encode_picked_fields(item: std.json.DocNode, keys: Vec<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_byte('{')
+    let first: bool = true
+    for i in 0..keys.len() {
+        if item.get(keys[i]) is .Some(v) {
+            oar_push_json_field(mut b, mut first, keys[i], v)
+        }
+    }
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+priv fn oar_encode_action_or_empty(item: std.json.DocNode) -> str {
+    match item.get("action") {
+        .Some(v) => if v.is_null() { "{}" } else { v.encode() },
+        .None => "{}",
+    }
+}
+
+priv fn oar_sniff_image_mime(b64: str) -> str {
+    if b64.starts_with("iVBOR") { "image/png" }
+    else if b64.starts_with("/9j/") { "image/jpeg" }
+    else if b64.starts_with("UklGR") { "image/webp" }
+    else if b64.starts_with("R0lGO") { "image/gif" }
+    else { "image/png" }
+}
+
+priv fn oar_hosted_tool_spec(st: ResponsesStreamState, item: std.json.DocNode, itype: [u8]) -> Option<(str, str)> {
+    if std.bytes.eq(itype, "web_search_call") {
+        return .Some(("web_search", oar_encode_action_or_empty(item)))
+    }
+    if std.bytes.eq(itype, "web_search_preview_call") {
+        return .Some(("web_search_preview", oar_encode_action_or_empty(item)))
+    }
+    if std.bytes.eq(itype, "x_search_call") {
+        return .Some(("x_search", oar_encode_action_or_empty(item)))
+    }
+    if std.bytes.eq(itype, "computer_call") {
+        return .Some(("computer_use", oar_encode_action_or_empty(item)))
+    }
+    if std.bytes.eq(itype, "file_search_call") {
+        let q = match item.get("queries") {
+            .Some(v) => if v.is_null() { "[]" } else { v.encode() },
+            .None => "[]",
+        }
+        return .Some(("file_search", "{\"queries\":${q}}"))
+    }
+    if std.bytes.eq(itype, "code_interpreter_call") {
+        let keys: Vec<str> = if st.omit_ci_container { ["code"] } else { ["code", "container_id"] }
+        return .Some(("code_interpreter", oar_encode_picked_fields(item, keys)))
+    }
+    if std.bytes.eq(itype, "web_extractor_call") {
+        return .Some(("web_extractor", oar_encode_picked_fields(item, ["urls", "goal"])))
+    }
+    if std.bytes.eq(itype, "mcp_call") {
+        return .Some(("mcp", oar_encode_picked_fields(item, ["server_label", "name", "arguments"])))
+    }
+    if std.bytes.eq(itype, "image_generation_call") {
+        return .Some(("image_generation", "{}"))
+    }
+    if std.bytes.eq(itype, "video_metadata_call") || std.bytes.eq(itype, "video_read_call") {
+        return .Some(("video_read", oar_encode_without_id_type(item)))
+    }
+    if std.bytes.eq(itype, "video_metadata_call_output") || std.bytes.eq(itype, "video_read_call_output") {
+        return .Some(("video_read", oar_encode_picked_fields(item, ["call_id"])))
+    }
+    if std.bytes.eq(itype, "reasoning_deadline") {
+        let has_reason = match item.get("reason") {
+            .Some(v) => !v.is_null(),
+            .None => false,
+        }
+        let keys: Vec<str> = if has_reason { ["deadline", "reason"] } else { ["deadline"] }
+        return .Some(("reasoning_deadline", oar_encode_picked_fields(item, keys)))
+    }
+    if std.bytes.eq(itype, "current_time_reminder") {
+        return .Some(("current_time_reminder", oar_encode_picked_fields(item, ["current_time"])))
+    }
+    if std.bytes.eq(itype, "clock_call") || std.bytes.eq(itype, "clock_call_output") {
+        return .Some(("clock", oar_encode_picked_fields(item, ["call_id"])))
+    }
+    .None
+}
+
+priv fn oar_hosted_tool_result(item: std.json.DocNode, itype: [u8]) -> (str, bool) fails { Error } {
+    if std.bytes.eq(itype, "image_generation_call") {
+        let res_opt = ais_doc_opt_str_strict(item, "result", "image_generation_call.result")?
+        if res_opt is .Some(res_b64) && res_b64.len() > 0 {
+            let fmt_opt = ais_doc_opt_str_strict(item, "output_format", "image_generation_call.output_format")?
+            let mime = match fmt_opt {
+                .Some(fmt) => if fmt.len() > 0 { "image/${fmt}" } else { oar_sniff_image_mime(res_b64) },
+                .None => oar_sniff_image_mime(res_b64),
+            }
+            let b = std.bytes.Bytes.with_capacity(res_b64.len() + 96u64)
+            b.push_str("{\"type\":\"content\",\"value\":[{\"type\":\"file\",\"uri\":")
+            std.json.push_str(mut b, "data:${mime};base64,${res_b64}")
+            b.push_str(",\"mime\":")
+            std.json.push_str(mut b, mime)
+            b.push_str("}]}")
+            return (b.to_str() ?? "{}", false)
+        }
+    }
+    if item.get("error") is .Some(ev) && !ev.is_null() {
+        return ("{\"type\":\"error\",\"value\":${ev.encode()}}", true)
+    }
+    ("{\"type\":\"json\",\"value\":${item.encode()}}", false)
+}
+
+priv fn oar_emit_hosted_tool(
+    mut st: ResponsesStreamState,
+    item: std.json.DocNode,
+    itype: [u8],
+    oi: Option<u64>,
+    mut out: Vec<StreamEvent>,
+) -> bool fails { Error } {
+    let .Some((name, input_json)) = oar_hosted_tool_spec(st, item, itype) else { return false }
+    let raw_id: str = oar_opt_str_checked(item, "id")?
+    let id: str = if raw_id.len() > 0 {
+        raw_id
+    } else {
+        match oi {
+            .Some(idx) => "item_${idx}",
+            .None => "",
+        }
+    }
+    if oi is .Some(idx) {
+        if item.get("type") is .Some(tn) {
+            if tn.as_str() is .Some(itype_s) {
+                oar_register_output_slot(mut st, idx, itype_s, id)
+            }
+        }
+    }
+    if id.len() > 0 && oar_str_vec_contains(st.completed_hosted, id) { return true }
+    let (result_json, is_error) = oar_hosted_tool_result(item, itype)?
+    if id.len() > 0 { st.completed_hosted.push(id.clone()) }
+    out.push(StreamEvent.ToolCall {
+        id: id.clone(),
+        name: name.clone(),
+        arguments_json: input_json,
+        thought_signature: .None,
+        provider_executed: true,
+    })
+    out.push(StreamEvent.ToolResult {
+        id,
+        name,
+        result_json,
+        is_error,
+        provider_executed: true,
+    })
+    true
+}
+
+priv fn oar_emit_compaction(
+    mut st: ResponsesStreamState,
+    item: std.json.DocNode,
+    oi: Option<u64>,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let .Some(enc) = ais_doc_opt_str_strict(item, "encrypted_content", "compaction.encrypted_content")? else {
+        fail ais_invalid_out("compaction output is missing encrypted_content")
+    }
+    let id: str = oar_opt_str_checked(item, "id")?
+    if oi is .Some(idx) {
+        oar_register_output_slot(mut st, idx, "compaction", id)
+    }
+    if id.len() > 0 && oar_str_vec_contains(st.completed_compactions, id) { return }
+    if id.len() > 0 { st.completed_compactions.push(id.clone()) }
+    out.push(StreamEvent.Compaction { id, encrypted: enc })
+}
+
+priv fn oar_handle_terminal_event(mut st: ResponsesStreamState, root: std.json.DocNode, is_comp: bool, mut out: Vec<StreamEvent>) fails { Error } {
+    let .Some(resp) = root.get("response") else {
+        fail ais_invalid_out("missing response object in terminal event")
+    }
+    if !resp.is_object() {
+        fail ais_invalid_out("invalid response object in terminal event")
+    }
+    oar_handle_first_terminal(mut st, root, resp, is_comp, mut out)?
+}
+
+priv fn oar_feed_nonterminal(mut st: ResponsesStreamState, root: std.json.DocNode, typ: [u8], mut out: Vec<StreamEvent>) fails { Error } {
+    if std.bytes.eq(typ, "response.output_text.delta") {
+        oar_handle_text_delta(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "response.function_call_arguments.delta") || std.bytes.eq(typ, "response.custom_tool_call_input.delta") {
+        oar_handle_fn_args_delta(mut st, root, std.bytes.eq(typ, "response.custom_tool_call_input.delta"), mut out)?
+    } else if std.bytes.eq(typ, "response.reasoning_summary_text.delta") || std.bytes.eq(typ, "response.reasoning_text.delta") || std.bytes.eq(typ, "response.reasoning.delta") {
+        oar_handle_reasoning_delta(mut st, root, typ, mut out)?
+    } else if std.bytes.eq(typ, "response.created") || std.bytes.eq(typ, "response.in_progress") {
+        if root.get("response") is .Some(resp) {
+            if resp.is_object() {
+                oar_record_custom_tools(mut st, resp)
+            }
+        }
+    } else if std.bytes.eq(typ, "response.output_item.added") {
+        oar_handle_output_item_added(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "response.reasoning_summary_part.added") || std.bytes.eq(typ, "response.reasoning_part.added") {
+        oar_handle_reasoning_part_added(mut st, root, std.bytes.eq(typ, "response.reasoning_part.added"), mut out)?
+    } else if std.bytes.eq(typ, "response.reasoning_summary_part.done") || std.bytes.eq(typ, "response.reasoning_part.done") {
+        oar_handle_reasoning_part_done(mut st, root, std.bytes.eq(typ, "response.reasoning_part.done"), mut out)?
+    } else if std.bytes.eq(typ, "response.reasoning_summary_text.done") || std.bytes.eq(typ, "response.reasoning_text.done") || std.bytes.eq(typ, "response.reasoning.done") {
+        oar_handle_reasoning_text_done(mut st, root, typ, mut out)?
+    } else if std.bytes.eq(typ, "response.refusal.delta") {
+        oar_handle_refusal_delta(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "response.output_text.done") {
+        oar_handle_text_done(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "response.refusal.done") {
+        oar_handle_refusal_done(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "response.content_part.done") {
+        oar_handle_content_part_done(mut st, root, mut out)?
+    } else if std.bytes.eq(typ, "response.function_call_arguments.done") || std.bytes.eq(typ, "response.custom_tool_call_input.done") {
+        oar_handle_fn_args_done(mut st, root, std.bytes.eq(typ, "response.custom_tool_call_input.done"), mut out)?
+    } else if std.bytes.eq(typ, "response.output_item.done") {
+        oar_handle_output_item_done(mut st, root, mut out)?
+    }
+}
+
+priv fn oar_feed_typed(mut st: ResponsesStreamState, root: std.json.DocNode, trimmed: str, typ: [u8], mut out: Vec<StreamEvent>) fails { Error } {
+    // Matches open-responses.ts TERMINAL_TYPES: stop at the first terminal event and ignore trailing frames.
+    if st.terminal_kind != .Pending { return }
+    oar_check_error_event(mut st, root, trimmed, typ)?
+    if std.bytes.eq(typ, "response.completed") || std.bytes.eq(typ, "response.incomplete") {
+        oar_handle_terminal_event(mut st, root, std.bytes.eq(typ, "response.completed"), mut out)?
+        return
+    }
+    if !st.step_started {
+        let staged_out: Vec<StreamEvent> = []
+        oar_feed_nonterminal(mut st, root, typ, mut staged_out)?
+        stream_ensure_step(mut st.step_started, mut out)
+        out.append_move(move staged_out)
+    } else {
+        oar_feed_nonterminal(mut st, root, typ, mut out)?
+    }
+}
+
+priv fn oar_feed_inner(mut st: ResponsesStreamState, trimmed: str, mut out: Vec<StreamEvent>) fails { Error } {
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    if trimmed == "[DONE]" {
+        st.sealed = true
+        return
+    }
+    if st.sealed || st.terminal_kind != .Pending {
+        return
+    }
+    let doc: std.json.Doc = try {
+        std.json.Doc.parse(trimmed)?
+    } catch {
+        std.json.Bad { .. } => fail ais_invalid_out("invalid SSE JSON")
+    }
+    let root: std.json.DocNode = doc.root()
+    if !root.is_object() {
+        fail ais_invalid_out("SSE event must be a JSON object")
+    }
+    match root.get("type") {
+        .None => oar_feed_typed(mut st, root, trimmed, "", mut out)?,
+        .Some(tv) => match tv.kind() {
+            .Null => oar_feed_typed(mut st, root, trimmed, "", mut out)?,
+            .Str => match tv.as_str_bytes() {
+                .Some(typ) => oar_feed_typed(mut st, root, trimmed, typ, mut out)?,
+                .None => oar_feed_typed(mut st, root, trimmed, "", mut out)?,
+            },
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid type type")
+            }
+        },
+    }
+}
+
+pub fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+    let trimmed: view str = data.trim_view()
+    if trimmed.len() == 0 { return }
+    if st.failed_error is .Some(prev) {
+        fail ais_copy_error(prev)
+    }
+    if st.finished {
+        fail ais_invalid_out("stream already finished")
+    }
+    let r: Result<(), Error> = try {
+        oar_feed_inner(mut st, trimmed, mut out)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    match r {
+        .Ok(()) => (),
+        .Err(err) => fail oar_latch_failure(mut st, err),
+    }
+}
+
+pub fn openai_responses_finish(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+    if st.finished { return }
+    let require_reason: bool = mode is .RequireReason
+    if require_reason {
+        if st.failed_error is .Some(prev) {
+            fail ais_copy_error(prev)
+        }
+        if st.finish_reason.is_none() {
+            fail Error { kind: .IncompleteStream, message: "missing finish_reason", retryable: true }
+        }
+    }
+    let saw_terminal: bool = match st.terminal_kind {
+        .Completed | .Incomplete => true,
+        .Pending | .Failed => false,
+    }
+    let can_finalize: bool = st.failed_error.is_none() && require_reason && saw_terminal && !st.refused && ais_reason_allows_tools(st.finish_reason)
+    if can_finalize {
+        for ci in 0..st.calls.len() {
+            if !st.calls[ci].done && oar_status_eligible(st.calls[ci].status) {
+                let vr: Result<(), Error> = try {
+                    oar_validate_eligible_call(st.calls[ci])?
+                    .Ok(())
+                } catch { e => .Err(e) }
+                match vr {
+                    .Ok(()) => (),
+                    .Err(err) => fail oar_latch_failure(mut st, err),
+                }
+            }
+        }
+    }
+    st.finished = true
+    oar_close_reasoning_all(mut st, mut out)
+    oar_close_text(mut st, mut out)
+    if can_finalize {
+        oar_assign_final_ids(mut st)
+        for ci in 0..st.calls.len() {
+            if !st.calls[ci].done && oar_status_eligible(st.calls[ci].status) {
+                oar_finalize_call(mut st, ci, mut out)
+            }
+        }
+    }
+    for ci in 0..st.calls.len() {
+        if st.calls[ci].started && !st.calls[ci].ended {
+            st.calls[ci].ended = true
+            out.push(StreamEvent.ToolInputEnd { id: st.calls[ci].published_id.clone(), name: st.calls[ci].name.clone(), arguments: .None })
+        }
+    }
+    let (reason, raw): (FinishReason, str) = if st.failed_error.is_some() {
+        let rraw: str = if st.raw_finish.len() > 0 { st.raw_finish.clone() } else { "error" }
+        (.Error, rraw)
+    } else {
+        let base_reason: FinishReason = st.finish_reason ?? .Stop
+        let has_call: bool = oar_has_eligible_call(st)
+        let mapped: FinishReason = match base_reason {
+            .ToolCalls => if can_finalize && !has_call {
+                if st.terminal_kind == .Completed || st.raw_finish == "reasoning_deadline_exceeded" { .Stop } else { .Unknown }
+            } else {
+                .ToolCalls
+            },
+            .Stop => if can_finalize && has_call && !st.refused { .ToolCalls } else { .Stop },
+            .Length | .ContentFilter | .Error | .Unknown => base_reason,
+        }
+        if st.finish_reason.is_some() {
+            st.finish_reason = .Some(mapped)
+        }
+        (mapped, st.raw_finish.clone())
+    }
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0, reason, raw_reason: raw.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: raw, usage: st.usage })
+}

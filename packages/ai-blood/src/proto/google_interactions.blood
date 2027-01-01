@@ -1,0 +1,1730 @@
+/// Google Interactions API streaming SSE wire codec (`namespace ai`, prefix `aigi_`).
+/// Pure Sans-I/O codec matching upstream `packages/ai/src/protocols/google-interactions.ts`,
+/// `packages/ai/src/providers/google.ts` (`POST /v1beta/interactions`, `x-goog-api-key`,
+/// streaming negotiated via JSON `"stream": true`), and
+/// `packages/ai/src/providers/google-vertex.ts` (`.../interactions?alt=sse`).
+/// Supports both the current `interaction.created`/`interaction.completed`/`step.*` events
+/// observed in upstream recordings and the `interaction.start`/`interaction.complete`/
+/// `content.*` event aliases through one state machine.
+namespace ai
+
+/// Default Google Interactions API base URL (Google AI Studio).
+pub const GOOGLE_INTERACTIONS_DEFAULT_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
+
+/// Default Google Interactions API endpoint URL without `?alt=sse`.
+pub const GOOGLE_INTERACTIONS_DEFAULT_ENDPOINT: str = "https://generativelanguage.googleapis.com/v1beta/interactions"
+
+@derive(Copy, Eq)
+priv enum AigiFrameStyle {
+    Step,
+    Content,
+}
+
+/// Pending continuation cursor returned after an `interaction.completed` frame with
+/// `status == "requires_continuation"`.
+@derive(Eq, Show)
+pub struct GoogleInteractionsContinuation {
+    pub interaction_id: str,
+    pub continuation_token: str,
+}
+
+@derive(Copy, Eq)
+priv enum AigiHopPhase {
+    Streaming,
+    PendingContinuation,
+    AwaitingNextHop,
+}
+
+priv struct AigiUsageState {
+    priv raw_output_tokens: u64 = 0u64,
+    priv hop_reasoning_tokens: u64 = 0u64,
+    priv has_continued: bool = false,
+    priv continued_raw_output_tokens: u64 = 0u64,
+    priv continued_reasoning_tokens: u64 = 0u64,
+    priv usage: Usage = Usage {},
+}
+
+/// Incremental decoder state for one Google Interactions SSE response stream.
+pub struct GoogleInteractionsState {
+    priv step_started: bool = false,
+    priv interaction_id: Option<str> = .None,
+    priv continuation_token: Option<str> = .None,
+    priv prev_continuation_token: Option<str> = .None,
+    priv hop_phase: AigiHopPhase = .Streaming,
+    priv content_since_token: bool = false,
+    priv blocks: Vec<StreamBlock> = [],
+    priv tools: Vec<StreamToolSlot> = [],
+    priv tool_id_owners: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>(),
+    priv emitted_tool_ids: std.BTreeSet<str> = std.BTreeSet.new<str>(),
+    priv has_tool_calls: bool = false,
+    priv usage_state: AigiUsageState = AigiUsageState {},
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv lifecycle: StreamLifecycle = .Open,
+}
+
+/// Allocates a fresh Google Interactions streaming decoder state.
+pub fn google_interactions_state_new() -> GoogleInteractionsState {
+    GoogleInteractionsState {}
+}
+
+/// Returns the pending continuation cursor after a `requires_continuation` completion yields a
+/// fresh `continuation_token` (distinct from the prior hop's emitted token), either provided
+/// directly on `interaction.completed` (which resets content invalidation) or inherited from an
+/// earlier `interaction.status_update` on the same hop when no intervening content-bearing
+/// `step.start`/`content.start` (tool call, non-empty content/summary/text, or signature),
+/// `step.delta`/`content.delta`, open-tool `step.stop`/`content.stop`, or subsequent non-empty
+/// `interaction_id` differing from the prior non-empty `interaction_id` invalidated it.
+/// `interaction_id` is `""` when no non-empty ID was observed on that hop.
+///
+/// Returns `.None` initially, after status updates alone, once a subsequent hop begins streaming
+/// (`interaction.created`/`start`, `interaction.status_update`, `step.*`, `content.*`, or a new
+/// `interaction.completed`), or once the stream reaches a terminal completion, latches a failure,
+/// or finishes via `google_interactions_finish_partial` (or a succeeding
+/// `google_interactions_finish`). Trailing blank/`[DONE]`/unknown frames and a non-latching
+/// `IncompleteStream` from strict `google_interactions_finish` preserve the cursor.
+pub fn GoogleInteractionsState.pending_continuation(
+    st: GoogleInteractionsState,
+) -> Option<GoogleInteractionsContinuation> {
+    if st.hop_phase != .PendingContinuation { return .None }
+    let .Some(tok) = st.continuation_token else { return .None }
+    .Some(GoogleInteractionsContinuation {
+        interaction_id: ais_opt_str_or_empty(st.interaction_id),
+        continuation_token: tok.clone(),
+    })
+}
+
+priv fn aigi_query_has_alt(query: str) -> bool {
+    let qlen: u64 = query.len()
+    let i: u64 = 0u64
+    while i + 3u64 <= qlen {
+        if (i == 0u64 || query.byte(i - 1u64) == '&')
+            && std.text.matches_at(query, i, "alt")
+            && (i + 3u64 == qlen || query.byte(i + 3u64) == '=' || query.byte(i + 3u64) == '&')
+        {
+            return true
+        }
+        i += 1u64
+    }
+    false
+}
+
+/// Resolves the Google Interactions endpoint URL for `base_url` (defaulting to
+/// `https://generativelanguage.googleapis.com/v1beta/interactions`), preserving any trailing
+/// `?query` or `#fragment`. Google AI Studio sends `POST /v1beta/interactions` with JSON
+/// `"stream": true` (`streaming = false`), while Vertex AI appends `alt=sse` (`streaming = true`).
+pub fn google_interactions_endpoint(base_url: str, streaming: bool) -> str {
+    let trimmed: str = base_url.trim()
+    let before_frag: str = ""
+    let frag: str = ""
+    if ais_find_from(trimmed, "#", 0u64) is .Some(hpos) {
+        if hpos > 0u64 { before_frag = trimmed[0u64..hpos].clone() }
+        frag = trimmed[hpos..trimmed.len()].clone()
+    } else {
+        before_frag = trimmed
+    }
+    let qpos_opt: Option<u64> = ais_find_from(before_frag, "?", 0u64)
+    let raw_path: str = ""
+    let query: str = ""
+    if qpos_opt is .Some(qpos) {
+        if qpos > 0u64 { raw_path = before_frag[0u64..qpos].clone() }
+        if qpos + 1u64 < before_frag.len() { query = before_frag[qpos + 1u64..before_frag.len()].clone() }
+    } else {
+        raw_path = before_frag
+    }
+    let cleaned: str = ais_trim_trailing_slashes(raw_path)
+    let path: str = if cleaned.len() == 0u64 {
+        GOOGLE_INTERACTIONS_DEFAULT_ENDPOINT
+    } else if url_path_ends_with(cleaned, "/interactions") {
+        cleaned
+    } else {
+        "${cleaned}/interactions"
+    }
+    let resolved: str = if !streaming {
+        if query.len() > 0u64 { "${path}?${query}" } else { path }
+    } else if query.len() == 0u64 {
+        "${path}?alt=sse"
+    } else if aigi_query_has_alt(query) {
+        "${path}?${query}"
+    } else if query.byte(query.len() - 1u64) == '&' {
+        "${path}?${query}alt=sse"
+    } else {
+        "${path}?${query}&alt=sse"
+    }
+    if frag.len() > 0u64 { "${resolved}${frag}" } else { resolved }
+}
+
+/// Builds Google Interactions HTTP headers (`Content-Type: application/json` and `x-goog-api-key`).
+/// Vertex AI OAuth callers pass an empty `api_key` and attach their own `Authorization: Bearer ...` header.
+pub fn google_interactions_http_headers(api_key: str) -> Vec<Header> {
+    let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
+    if api_key.len() > 0u64 {
+        hs.push(Header { name: "x-goog-api-key", value: api_key.clone() })
+    }
+    hs
+}
+
+/// Safety filter rule for a Google Interactions request.
+@derive(Eq, Show)
+pub struct GoogleInteractionsSafetySetting {
+    pub category: str,
+    pub threshold: str,
+}
+
+/// Protocol-specific options for `google_interactions_encode_request`.
+pub struct GoogleInteractionsOptions {
+    pub previous_interaction_id: str = "",
+    pub store: Option<bool> = .None,
+    pub thinking_level: str = "",
+    pub thinking_summaries: str = "",
+    pub service_tier: str = "",
+    pub safety_settings: Vec<GoogleInteractionsSafetySetting> = [],
+    pub system_updates: bool = false,
+    /// Canonical provider ID (set to `"google"` for the Gemini Developer API so
+    /// `CachePolicy.Disabled` emits `cache_control: {"mode":"off"}`; omitted for Vertex/gateways).
+    pub provider_id: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum InteractionStepKind {
+    UserInput,
+    ModelOutput,
+    FunctionResult,
+    Other,
+}
+
+@derive(Copy, Eq)
+priv enum InteractionContentKind {
+    UserInput,
+    ModelOutput,
+    SystemInput,
+}
+
+priv struct InteractionStep {
+    priv kind: InteractionStepKind,
+    priv json: str,
+}
+
+priv struct InteractionEncoder {
+    priv steps: Vec<InteractionStep> = [],
+    priv held_system: Vec<str> = [],
+    priv sys_instruction: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv seen_non_system: bool = false,
+    priv system_updates: bool = false,
+}
+
+priv fn GoogleInteractionsSafetySetting.encode_json(
+    setting: GoogleInteractionsSafetySetting,
+) -> str {
+    let raw_cat = if setting.category.starts_with("HARM_CATEGORY_") {
+        setting.category[14u64..setting.category.len()].clone()
+    } else {
+        setting.category.clone()
+    }
+    let obj = std.bytes.Bytes.with_capacity(64u64)
+    ais_push_kv_str(mut obj, "type", std.text.ascii_lower_str(raw_cat))
+    ais_push_kv_str(mut obj, "threshold", std.text.ascii_lower_str(setting.threshold))
+    ais_wrap_object(mut obj)
+}
+
+priv fn GoogleInteractionsOptions.resolve_thinking_level(
+    opts: GoogleInteractionsOptions,
+    reasoning: Option<RequestReasoning>,
+) -> str {
+    if opts.thinking_level.len() > 0u64 {
+        return opts.thinking_level.clone()
+    }
+    match reasoning {
+        .Some(r) => {
+            if !r.enabled {
+                ""
+            } else if r.level.len() > 0u64 {
+                r.level.clone()
+            } else {
+                r.effort.clone()
+            }
+        },
+        .None => "",
+    }
+}
+
+priv fn is_interaction_office_mime(base_mime: str) -> bool {
+    match base_mime {
+        "application/msword"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        | "application/vnd.openxmlformats-officedocument.wordprocessingml.template"
+        | "application/vnd.oasis.opendocument.text"
+        | "application/vnd.ms-powerpoint"
+        | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        | "application/vnd.oasis.opendocument.presentation"
+        | "application/vnd.ms-excel"
+        | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        | "application/vnd.oasis.opendocument.spreadsheet" => true,
+        _ => false,
+    }
+}
+
+priv fn interaction_media_kind(base_mime: str, display_mime: str) -> str fails { Error } {
+    if base_mime.starts_with("image/") { return "image" }
+    if base_mime.starts_with("audio/") { return "audio" }
+    if base_mime.starts_with("video/") { return "video" }
+    if base_mime == "application/pdf"
+        || base_mime == "text/csv"
+        || is_interaction_office_mime(base_mime)
+    {
+        return "document"
+    }
+    fail ais_invalid_req(
+        "Google Interactions does not support ${display_mime} document input",
+    )
+}
+
+priv fn encode_interaction_text_part(text: str) -> str {
+    let obj = std.bytes.Bytes.with_capacity(text.len() + 28u64)
+    ais_push_kv_str(mut obj, "type", "text")
+    ais_push_kv_str(mut obj, "text", text)
+    ais_wrap_object(mut obj)
+}
+
+priv fn encode_interaction_content_step(
+    kind: InteractionContentKind,
+    content_json: str,
+) -> InteractionStep {
+    let wire_type = match kind {
+        .UserInput => "user_input",
+        .ModelOutput => "model_output",
+        .SystemInput => "system_input",
+    }
+    let obj = std.bytes.Bytes.with_capacity(content_json.len() + 36u64)
+    ais_push_kv_str(mut obj, "type", wire_type)
+    ais_push_kv(mut obj, "content", content_json)
+    InteractionStep {
+        kind: match kind {
+            .UserInput => .UserInput,
+            .ModelOutput => .ModelOutput,
+            .SystemInput => .Other,
+        },
+        json: ais_wrap_object(mut obj),
+    }
+}
+
+priv fn encode_interaction_media(media: MediaPart) -> str fails { Error } {
+    match ais_media_inline(media) {
+        .Inline { media_type, data_base64, .. } => {
+            let base = ais_media_base_type(media_type)
+            let kind = interaction_media_kind(base, media_type)?
+            let obj = std.bytes.Bytes.with_capacity(data_base64.len() + 64u64)
+            ais_push_kv_str(mut obj, "type", kind)
+            ais_push_kv_str(mut obj, "data", data_base64)
+            ais_push_kv_str(mut obj, "mime_type", media_type)
+            return ais_wrap_object(mut obj)
+        },
+        .Invalid => {
+            fail ais_invalid_req(
+                "Google Interactions media has invalid inline data or media type",
+            )
+        },
+        .Absent => (),
+    }
+    let base = ais_media_base_type(media.media_type)
+    if base.len() == 0u64 {
+        fail ais_invalid_req("Google Interactions media requires a valid media type")
+    }
+    let kind = interaction_media_kind(base, media.media_type)?
+    let uri = if ais_is_http_url(media.file_uri)
+        || ais_is_gs_uri(media.file_uri)
+        || (media.file_uri.starts_with("files/") && ais_has_url_authority(media.file_uri, 6u64))
+    {
+        media.file_uri.clone()
+    } else if kind == "video" && (ais_is_http_url(media.url) || ais_is_gs_uri(media.url)) {
+        media.url.clone()
+    } else {
+        ""
+    }
+    if uri.len() == 0u64 {
+        fail ais_invalid_req(
+            "Google Interactions requires inline media data or a supported URI",
+        )
+    }
+    let obj = std.bytes.Bytes.with_capacity(uri.len() + 64u64)
+    ais_push_kv_str(mut obj, "type", kind)
+    ais_push_kv_str(mut obj, "uri", uri)
+    ais_push_kv_str(mut obj, "mime_type", media.media_type)
+    ais_wrap_object(mut obj)
+}
+
+priv fn encode_interaction_tool_result(
+    content: str,
+    is_error: bool,
+    parts: Vec<ToolResultPart>,
+) -> str fails { Error } {
+    if parts.len() == 0u64 {
+        if !is_error {
+            if canonical_json_object(content) is .Some(obj_json) {
+                return obj_json
+            }
+        }
+        return ais_json_str(content)
+    }
+    let arr = std.bytes.Bytes.with_capacity(128u64)
+    if content.len() > 0u64 {
+        ais_push_json_item(mut arr, encode_interaction_text_part(content))
+    }
+    for item in parts {
+        match item {
+            .Text { text } => ais_push_json_item(mut arr, encode_interaction_text_part(text)),
+            .Media { media } => ais_push_json_item(mut arr, encode_interaction_media(media)?),
+        }
+    }
+    ais_wrap_array(mut arr)
+}
+
+priv fn encode_interaction_tool_args(raw: str) -> str fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return "{}" }
+    let .Some(val) = ais_decode_json_opt(trimmed) else {
+        fail ais_invalid_req("Google Interactions tool call arguments must be valid JSON")
+    }
+    std.json.encode<std.json.Value>(val)
+}
+
+priv fn encode_interaction_tool_choice(choice: ToolChoice) -> str {
+    match choice {
+        .Auto => "\"auto\"",
+        .Disabled => "\"none\"",
+        .Required => "\"any\"",
+        .Named { name } => {
+            let names = std.bytes.Bytes.with_capacity(name.len() + 4u64)
+            ais_push_json_item(mut names, ais_json_str(name))
+            let allowed = std.bytes.Bytes.with_capacity(name.len() + 32u64)
+            ais_push_kv_str(mut allowed, "mode", "any")
+            ais_push_kv(mut allowed, "tools", ais_wrap_array(mut names))
+            let outer = std.bytes.Bytes.with_capacity(name.len() + 56u64)
+            ais_push_kv(mut outer, "allowed_tools", ais_wrap_object(mut allowed))
+            ais_wrap_object(mut outer)
+        },
+    }
+}
+
+priv fn InteractionEncoder.push_system_text(mut enc: InteractionEncoder, text: str) {
+    if text.len() == 0u64 { return }
+    if enc.sys_instruction.len() > 0u64 {
+        enc.sys_instruction.push_byte(10u8)
+    }
+    enc.sys_instruction.push_str(text)
+}
+
+priv fn InteractionEncoder.flush_content(
+    mut enc: InteractionEncoder,
+    kind: InteractionContentKind,
+    mut buf: std.bytes.Bytes,
+) {
+    if buf.len() == 0u64 { return }
+    let content_json = ais_wrap_array(mut buf)
+    buf.clear()
+    enc.steps.push(encode_interaction_content_step(kind, content_json))
+}
+
+/// Places merged mid-conversation `system_input` steps just before trailing `user_input` steps,
+/// inserting the placeholder `model_output` / `user_input` wrappers Google requires mid tool loop.
+priv fn InteractionEncoder.release_system(mut enc: InteractionEncoder) {
+    if enc.held_system.len() == 0u64 { return }
+    let arr = std.bytes.Bytes.with_capacity(128u64)
+    for text in enc.held_system {
+        ais_push_json_item(mut arr, encode_interaction_text_part(text))
+    }
+    enc.held_system.clear()
+    let update_step = encode_interaction_content_step(.SystemInput, ais_wrap_array(mut arr))
+    let trailing = Vec.new<InteractionStep>()
+    loop {
+        let len = enc.steps.len()
+        if len == 0u64 || enc.steps[len - 1u64].kind != .UserInput { break () }
+        let step = enc.steps.pop() ?? break ()
+        trailing.push(move step)
+    }
+    let after_fn_result = enc.steps.len() > 0u64
+        && enc.steps[enc.steps.len() - 1u64].kind == .FunctionResult
+    let at_end = trailing.len() == 0u64
+    if after_fn_result {
+        let ell = encode_interaction_text_part("…")
+        enc.steps.push(encode_interaction_content_step(.ModelOutput, "[${ell}]"))
+    }
+    enc.steps.push(move update_step)
+    if at_end {
+        let cont = encode_interaction_text_part("Continue.")
+        enc.steps.push(encode_interaction_content_step(.UserInput, "[${cont}]"))
+    }
+    loop {
+        let step = trailing.pop() ?? break ()
+        enc.steps.push(move step)
+    }
+}
+
+priv fn InteractionEncoder.push_message(
+    mut enc: InteractionEncoder,
+    msg: Message,
+) fails { Error } {
+    match msg.role {
+        .System => {
+            for part in msg.parts {
+                match part {
+                    .Text { text, .. } => {
+                        if !enc.seen_non_system {
+                            InteractionEncoder.push_system_text(mut enc, text)
+                        } else if enc.system_updates && text.len() > 0u64 {
+                            enc.held_system.push(text.clone())
+                        }
+                    },
+                    .Reasoning | .ToolCall | .ToolResult | .Media => {
+                        fail ais_invalid_req(
+                            "google-interactions system messages only support text",
+                        )
+                    },
+                }
+            }
+            if enc.seen_non_system && !enc.system_updates {
+                let wrapped = ais_wrap_system_update(msg.parts)
+                if wrapped.len() > 0u64 {
+                    let tp = encode_interaction_text_part(wrapped)
+                    enc.steps.push(encode_interaction_content_step(.UserInput, "[${tp}]"))
+                }
+            }
+        },
+        .User => {
+            enc.seen_non_system = true
+            let buf = std.bytes.Bytes.new()
+            for part in msg.parts {
+                match part {
+                    .Text { text, .. } => {
+                        ais_push_json_item(mut buf, encode_interaction_text_part(text))
+                    },
+                    .Media { media } => {
+                        ais_push_json_item(mut buf, encode_interaction_media(media)?)
+                    },
+                    .Reasoning | .ToolCall | .ToolResult => {
+                        fail ais_invalid_req(
+                            "google-interactions user messages only support text and media",
+                        )
+                    },
+                }
+            }
+            InteractionEncoder.flush_content(mut enc, .UserInput, mut buf)
+        },
+        .Assistant => {
+            enc.seen_non_system = true
+            if msg.parts.len() > 0u64 {
+                InteractionEncoder.release_system(mut enc)
+            }
+            let buf = std.bytes.Bytes.new()
+            let has_signed_step = false
+            for part in msg.parts {
+                match part {
+                    .Text { text, .. } => {
+                        ais_push_json_item(mut buf, encode_interaction_text_part(text))
+                    },
+                    .Media { media } => {
+                        ais_push_json_item(mut buf, encode_interaction_media(media)?)
+                    },
+                    .Reasoning { text, signature, protocol, .. } => {
+                        InteractionEncoder.flush_content(mut enc, .ModelOutput, mut buf)
+                        let sig = if protocol.len() == 0u64
+                            || protocol == "google-interactions"
+                        {
+                            ais_opt_str_or_empty(signature)
+                        } else {
+                            ""
+                        }
+                        let obj = std.bytes.Bytes.with_capacity(text.len() + sig.len() + 64u64)
+                        ais_push_kv_str(mut obj, "type", "thought")
+                        if sig.len() > 0u64 {
+                            ais_push_kv_str(mut obj, "signature", sig)
+                            has_signed_step = true
+                        }
+                        if text.len() > 0u64 {
+                            let tp = encode_interaction_text_part(text)
+                            ais_push_kv(mut obj, "summary", "[${tp}]")
+                        }
+                        enc.steps.push(InteractionStep {
+                            kind: .Other,
+                            json: ais_wrap_object(mut obj),
+                        })
+                    },
+                    .ToolCall { id, name, arguments_json, thought_signature } => {
+                        InteractionEncoder.flush_content(mut enc, .ModelOutput, mut buf)
+                        let raw_sig = ais_opt_str_or_empty(thought_signature)
+                        let sig = if raw_sig.len() > 0u64 {
+                            has_signed_step = true
+                            raw_sig
+                        } else if !has_signed_step {
+                            GGL_SKIP_THOUGHT_SIG
+                        } else {
+                            ""
+                        }
+                        let args_json = encode_interaction_tool_args(arguments_json)?
+                        let obj = std.bytes.Bytes.with_capacity(args_json.len() + 96u64)
+                        ais_push_kv_str(mut obj, "type", "function_call")
+                        ais_push_kv_str(mut obj, "id", id)
+                        ais_push_kv_str(mut obj, "name", name)
+                        ais_push_kv(mut obj, "arguments", args_json)
+                        if sig.len() > 0u64 {
+                            ais_push_kv_str(mut obj, "signature", sig)
+                        }
+                        enc.steps.push(InteractionStep {
+                            kind: .Other,
+                            json: ais_wrap_object(mut obj),
+                        })
+                    },
+                    .ToolResult => {
+                        fail ais_invalid_req(
+                            "google-interactions assistant messages do not support tool-result",
+                        )
+                    },
+                }
+            }
+            InteractionEncoder.flush_content(mut enc, .ModelOutput, mut buf)
+        },
+        .Tool => {
+            enc.seen_non_system = true
+            for part in msg.parts {
+                match part {
+                    .ToolResult { call_id, tool_name, content, is_error, parts } => {
+                        let result_json = encode_interaction_tool_result(
+                            content,
+                            is_error,
+                            parts,
+                        )?
+                        let obj = std.bytes.Bytes.with_capacity(result_json.len() + 96u64)
+                        ais_push_kv_str(mut obj, "type", "function_result")
+                        ais_push_kv_str(mut obj, "call_id", call_id)
+                        ais_push_kv_str(mut obj, "name", tool_name)
+                        ais_push_kv(mut obj, "result", result_json)
+                        if is_error {
+                            ais_push_kv(mut obj, "is_error", "true")
+                        }
+                        enc.steps.push(InteractionStep {
+                            kind: .FunctionResult,
+                            json: ais_wrap_object(mut obj),
+                        })
+                    },
+                    .Text | .Reasoning | .ToolCall | .Media => {
+                        fail ais_invalid_req(
+                            "google-interactions tool messages only support tool-result",
+                        )
+                    },
+                }
+            }
+        },
+    }
+}
+
+/// Encodes a canonical `Request` as a Google Interactions `POST /v1beta/interactions` JSON body.
+pub fn google_interactions_encode_request(
+    req: Request,
+    options: GoogleInteractionsOptions,
+) -> str fails { Error } {
+    if req.top_k.is_some()
+        || req.frequency_penalty_raw.is_some()
+        || req.presence_penalty_raw.is_some()
+    {
+        fail ais_invalid_req(
+            "Google Interactions does not support topK, frequencyPenalty, or presencePenalty",
+        )
+    }
+    let enc = InteractionEncoder {
+        seen_non_system: options.previous_interaction_id.len() > 0u64,
+        system_updates: options.system_updates,
+    }
+    InteractionEncoder.push_system_text(mut enc, req.system)
+    for msg in req.messages {
+        InteractionEncoder.push_message(mut enc, msg)?
+    }
+    InteractionEncoder.release_system(mut enc)
+
+    let input_b = std.bytes.Bytes.with_capacity(256u64)
+    for step in enc.steps {
+        ais_push_json_item(mut input_b, step.json)
+    }
+
+    let body = std.bytes.Bytes.with_capacity(512u64)
+    ais_push_kv_str(mut body, "model", req.model)
+    ais_push_kv(mut body, "input", ais_wrap_array(mut input_b))
+    ais_push_kv(mut body, "stream", "true")
+    let store = options.store ?? (req.store ?? false)
+    ais_push_kv(mut body, "store", if store { "true" } else { "false" })
+    if options.previous_interaction_id.len() > 0u64 {
+        ais_push_kv_str(mut body, "previous_interaction_id", options.previous_interaction_id)
+    }
+    let sys_text = enc.sys_instruction.to_str() ?? ""
+    if sys_text.len() > 0u64 {
+        ais_push_kv_str(mut body, "system_instruction", sys_text)
+    }
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cache_control.
+    if options.provider_id == "google" && (req.cache_policy is .Some(.Disabled)) {
+        ais_push_kv(mut body, "cache_control", "{\"mode\":\"off\"}")
+    }
+    let tier = if options.service_tier.len() > 0u64 {
+        options.service_tier.clone()
+    } else {
+        req.service_tier.clone()
+    }
+    if tier.len() > 0u64 {
+        ais_push_kv_str(mut body, "service_tier", tier)
+    }
+    if options.safety_settings.len() > 0u64 {
+        let safety_b = std.bytes.Bytes.with_capacity(128u64)
+        for setting in options.safety_settings {
+            ais_push_json_item(mut safety_b, setting.encode_json())
+        }
+        ais_push_kv(mut body, "safety_settings", ais_wrap_array(mut safety_b))
+    }
+    if req.tools.len() > 0u64 {
+        let tools_b = std.bytes.Bytes.with_capacity(256u64)
+        for tool in req.tools {
+            let params = ais_raw_json_object(tool.parameters_json)
+            let t_obj = std.bytes.Bytes.with_capacity(params.len() + 96u64)
+            ais_push_kv_str(mut t_obj, "type", "function")
+            ais_push_kv_str(mut t_obj, "name", tool.name)
+            ais_push_kv_str(mut t_obj, "description", tool.description)
+            ais_push_kv(mut t_obj, "parameters", params)
+            ais_push_json_item(mut tools_b, ais_wrap_object(mut t_obj))
+        }
+        ais_push_kv(mut body, "tools", ais_wrap_array(mut tools_b))
+    }
+
+    let gc = std.bytes.Bytes.with_capacity(128u64)
+    if req.max_tokens is .Some(max_tok) {
+        ais_push_kv_u64(mut gc, "max_output_tokens", max_tok)
+    }
+    let temp = ais_opt_raw_num(req.temperature_raw)
+    if temp.len() > 0u64 {
+        ais_push_kv(mut gc, "temperature", temp)
+    }
+    let top_p = ais_opt_raw_num(req.top_p_raw)
+    if top_p.len() > 0u64 {
+        ais_push_kv(mut gc, "top_p", top_p)
+    }
+    if req.seed is .Some(seed) {
+        ais_push_kv_u64(mut gc, "seed", seed)
+    }
+    if req.stop_sequences.len() > 0u64 {
+        let stops_b = std.bytes.Bytes.with_capacity(64u64)
+        for seq in req.stop_sequences {
+            ais_push_json_item(mut stops_b, ais_json_str(seq))
+        }
+        ais_push_kv(mut gc, "stop_sequences", ais_wrap_array(mut stops_b))
+    }
+    let thinking_level = options.resolve_thinking_level(req.reasoning)
+    if thinking_level.len() > 0u64 {
+        ais_push_kv_str(mut gc, "thinking_level", thinking_level)
+    }
+    if options.thinking_summaries.len() > 0u64 {
+        ais_push_kv_str(mut gc, "thinking_summaries", options.thinking_summaries)
+    }
+    if req.tool_choice is .Some(choice) {
+        ais_push_kv(mut gc, "tool_choice", encode_interaction_tool_choice(choice))
+    }
+    ais_push_kv(mut body, "generation_config", ais_wrap_object(mut gc))
+    ais_wrap_object(mut body)
+}
+
+priv fn aigi_latch_err(mut st: GoogleInteractionsState, err: Error) -> Error {
+    st.blocks.clear()
+    st.tools.clear()
+    st.tool_id_owners.clear()
+    st.emitted_tool_ids.clear()
+    st.hop_phase = .Streaming
+    st.lifecycle = .Failed { err: ais_copy_error(err) }
+    ais_copy_error(err)
+}
+
+priv fn aigi_opt_list(v: std.json.Value, key: str, label: str) -> Option<std.json.Value> fails { Error } {
+    match ai.internal.json_get(v, key) {
+        .None | .Some(.Null) => .None,
+        .Some(.List { items }) => .Some(.List { items }),
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("invalid ${label}")
+        }
+    }
+}
+
+priv fn aigi_normalize_code(code: str) -> str {
+    let trimmed: str = code.trim()
+    let out = std.bytes.Bytes.with_capacity(trimmed.len())
+    for i: u64 in 0u64..trimmed.len() {
+        let b: u8 = std.text.ascii_lower(trimmed.byte(i))
+        if b == '-' {
+            out.push_byte('_')
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn aigi_classify_failure(
+    code_opt: Option<str>,
+    message: str,
+    err_node: std.json.Value,
+    raw_body: str,
+) -> Error {
+    if code_opt is .Some(raw_code) {
+        let norm: str = aigi_normalize_code(raw_code)
+        match norm {
+            "malformed_function_call" | "malformed_tool_call"
+            | "unexpected_tool_call" | "malformed_response" => {
+                return Error { kind: .IncompleteStream, message: message.clone(), retryable: true }
+            }
+            "missing_thought_signature" | "too_many_tool_calls" | "no_image" => {
+                return Error { kind: .InvalidOutput, message: message.clone(), retryable: false }
+            }
+            _ => (),
+        }
+        if ais_is_google_filter_reason(raw_code) {
+            return Error { kind: .ContentFilter, message: message.clone(), retryable: false }
+        }
+    }
+    ais_classify_sse_error(err_node, raw_body, message)
+}
+
+priv fn aigi_handle_error_frame(root: std.json.Value, trimmed: str) fails { Error } {
+    let code_opt: Option<str> = .None
+    let err_msg: str = ""
+    if ai.internal.json_get(root, "error") is .Some(ev) {
+        match ev {
+            .Null => (),
+            .Str { value } => {
+                err_msg = value.trim()
+            }
+            .Object => {
+                code_opt = ais_opt_nonblank_str(ev, "code")
+                if code_opt.is_none() {
+                    code_opt = ais_opt_nonblank_str(ev, "error_type")
+                }
+                if ais_opt_nonblank_str(ev, "message") is .Some(m) {
+                    err_msg = m.trim()
+                }
+            }
+            .Bool | .Number | .List => (),
+        }
+    }
+    if err_msg.len() == 0u64 {
+        if ais_opt_nonblank_str(root, "message") is .Some(rm) {
+            err_msg = rm.trim()
+        }
+    }
+    let final_msg: str = if err_msg.len() > 0u64 {
+        err_msg
+    } else {
+        "Google Interactions stream error"
+    }
+    fail aigi_classify_failure(code_opt, final_msg, root, trimmed)
+}
+
+priv struct AigiInteractionErr {
+    code: Option<str>,
+    message: str,
+    coded_index: Option<u64>,
+}
+
+priv fn aigi_extract_interaction_error(
+    interaction: std.json.Value,
+    status: str,
+) -> AigiInteractionErr fails { Error } {
+    let first_code: Option<str> = .None
+    let first_coded_idx: Option<u64> = .None
+    let msgs = std.bytes.Bytes.new()
+    let errs_opt: Option<std.json.Value> = aigi_opt_list(interaction, "errors", "interaction.errors")?
+    if errs_opt is .Some(errs_v) {
+        match errs_v {
+            .List { items } => {
+                for i: u64 in 0u64..items.len() {
+                    let entry: std.json.Value = items.get(i)
+                    match entry {
+                        .Object => (),
+                        .Null | .Bool | .Number | .Str | .List => {
+                            fail ais_invalid_out("invalid interaction.errors entry")
+                        }
+                    }
+                    let msg_opt: Option<str> = ais_opt_str_strict(entry, "message", "interaction.errors.message")?
+                    if msg_opt is .Some(m) {
+                        let mt: str = m.trim()
+                        if mt.len() > 0u64 {
+                            if msgs.len() > 0u64 { msgs.push_byte('\n') }
+                            msgs.push_str(mt)
+                        }
+                    }
+                    let c_opt: Option<str> = ais_opt_str_strict(entry, "code", "interaction.errors.code")?
+                    if c_opt is .Some(c) {
+                        if first_code.is_none() && c.trim().len() > 0u64 {
+                            first_code = .Some(c)
+                            first_coded_idx = .Some(i)
+                        }
+                    }
+                }
+            }
+            .Null | .Bool | .Number | .Str | .Object => (),
+        }
+    }
+    let joined: str = msgs.to_str() ?? ""
+    let final_msg: str = if joined.len() > 0u64 {
+        joined
+    } else {
+        "Google Interactions ${status}"
+    }
+    AigiInteractionErr { code: first_code, message: final_msg, coded_index: first_coded_idx }
+}
+
+priv fn aigi_has_any_block(st: GoogleInteractionsState, idx: u64) -> bool {
+    for bi: u64 in 0u64..st.blocks.len() {
+        if st.blocks[bi].index == idx {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aigi_has_any_tool(st: GoogleInteractionsState, idx: u64) -> bool {
+    for ti: u64 in 0u64..st.tools.len() {
+        if st.tools[ti].index == idx {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aigi_ensure_index_free(st: GoogleInteractionsState, idx: u64, field_name: str) fails { Error } {
+    if stream_find_block(st.blocks, idx).is_some() || stream_find_open_tool(st.tools, idx).is_some() {
+        fail ais_invalid_out("duplicate active Interactions ${field_name} index ${idx}")
+    }
+}
+
+priv fn aigi_emit_tool_start_if_ready(
+    mut st: GoogleInteractionsState,
+    at: u64,
+    mut out: Vec<StreamEvent>,
+) {
+    if st.tools[at].phase != .Pending { return }
+    if st.tools[at].id.len() == 0u64 || st.tools[at].name.trim().len() == 0u64 { return }
+    st.tools[at].phase = .Started
+    let tid: str = st.tools[at].id.clone()
+    let tname: str = st.tools[at].name.clone()
+    let _ = st.emitted_tool_ids.insert(tid.clone())
+    if st.tools[at].args.len() > 0u64 {
+        let accumulated: str = st.tools[at].args.to_str() ?? ""
+        if accumulated.len() > 0u64 {
+            out.push(StreamEvent.ToolInputStart { id: tid.clone(), name: tname.clone() })
+            out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: accumulated })
+            return
+        }
+    }
+    out.push(StreamEvent.ToolInputStart { id: tid, name: tname })
+}
+
+priv fn aigi_stage_usage(cur: AigiUsageState, usage_opt: Option<std.json.Value>) -> AigiUsageState fails { Error } {
+    let .Some(u) = usage_opt else {
+        return AigiUsageState {
+            raw_output_tokens: cur.raw_output_tokens,
+            hop_reasoning_tokens: cur.hop_reasoning_tokens,
+            has_continued: cur.has_continued,
+            continued_raw_output_tokens: cur.continued_raw_output_tokens,
+            continued_reasoning_tokens: cur.continued_reasoning_tokens,
+            usage: cur.usage,
+        }
+    }
+    let inp_opt: Option<u64> = ais_opt_u64_strict(u, "total_input_tokens", "usage.total_input_tokens")?
+    let cached_opt: Option<u64> = ais_opt_u64_strict(u, "total_cached_tokens", "usage.total_cached_tokens")?
+    let out_opt: Option<u64> = ais_opt_u64_strict(u, "total_output_tokens", "usage.total_output_tokens")?
+    let reas_opt: Option<u64> = ais_opt_u64_strict(u, "total_thought_tokens", "usage.total_thought_tokens")?
+    let tot_opt: Option<u64> = ais_opt_u64_strict(u, "total_tokens", "usage.total_tokens")?
+
+    let inp: u64 = cur.usage.input_tokens
+    let cached: u64 = cur.usage.cache_read_tokens
+    let hop_raw_out: u64 = cur.raw_output_tokens
+    let hop_reas: u64 = cur.hop_reasoning_tokens
+    let outp: u64 = cur.usage.output_tokens
+    let tot: u64 = cur.usage.total_tokens
+    let has_io: bool = false
+
+    if !cur.has_continued {
+        if inp_opt is .Some(v) {
+            inp = v
+            has_io = true
+        }
+        if cached_opt is .Some(v) {
+            cached = v
+        }
+    }
+    if out_opt is .Some(v) {
+        hop_raw_out = v
+        has_io = true
+    }
+    if reas_opt is .Some(v) {
+        hop_reas = v
+        has_io = true
+    }
+    let sum_raw_out: u64 = ais_checked_add(cur.continued_raw_output_tokens, hop_raw_out, "usage token count")?
+    let sum_reas: u64 = ais_checked_add(cur.continued_reasoning_tokens, hop_reas, "usage token count")?
+    // `total_output_tokens` excludes thought tokens; `Usage.output_tokens` is inclusive.
+    if out_opt.is_some() || reas_opt.is_some() {
+        outp = ais_checked_add(sum_raw_out, sum_reas, "usage token count")?
+    }
+    if cur.has_continued {
+        tot = ais_checked_add(inp, outp, "usage token count")?
+    } else if tot_opt is .Some(v) {
+        tot = v
+    } else if has_io {
+        tot = ais_checked_add(inp, outp, "usage token count")?
+    }
+
+    let next_usage: Usage = cur.usage
+    next_usage.input_tokens = inp
+    next_usage.cache_read_tokens = cached
+    next_usage.output_tokens = outp
+    next_usage.reasoning_tokens = sum_reas
+    next_usage.total_tokens = tot
+    AigiUsageState {
+        raw_output_tokens: hop_raw_out,
+        hop_reasoning_tokens: hop_reas,
+        has_continued: cur.has_continued,
+        continued_raw_output_tokens: cur.continued_raw_output_tokens,
+        continued_reasoning_tokens: cur.continued_reasoning_tokens,
+        usage: next_usage,
+    }
+}
+
+priv fn aigi_stage_continuation(cur: AigiUsageState) -> AigiUsageState fails { Error } {
+    let next_raw_out: u64 = ais_checked_add(cur.continued_raw_output_tokens, cur.raw_output_tokens, "usage token count")?
+    let next_reas: u64 = ais_checked_add(cur.continued_reasoning_tokens, cur.hop_reasoning_tokens, "usage token count")?
+    let next_out: u64 = ais_checked_add(next_raw_out, next_reas, "usage token count")?
+    let next_tot: u64 = ais_checked_add(cur.usage.input_tokens, next_out, "usage token count")?
+    let next_usage: Usage = cur.usage
+    next_usage.output_tokens = next_out
+    next_usage.reasoning_tokens = next_reas
+    next_usage.total_tokens = next_tot
+    AigiUsageState {
+        raw_output_tokens: 0u64,
+        hop_reasoning_tokens: 0u64,
+        has_continued: true,
+        continued_raw_output_tokens: next_raw_out,
+        continued_reasoning_tokens: next_reas,
+        usage: next_usage,
+    }
+}
+
+
+priv fn aigi_collect_thought_summary(list_v: std.json.Value) -> str fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    match list_v {
+        .List { items } => {
+            for i: u64 in 0u64..items.len() {
+                let part: std.json.Value = items.get(i)
+                match part {
+                    .Object => (),
+                    .Null | .Bool | .Number | .Str | .List => {
+                        fail ais_invalid_out("invalid thought.summary part")
+                    }
+                }
+                let pt: str = ais_req_str(part, "type", "thought.summary.type")?
+                if pt != "text" {
+                    fail ais_invalid_out("invalid thought.summary part type: ${pt}")
+                }
+                let txt: str = ais_req_str(part, "text", "thought.summary.text")?
+                if txt.len() > 0u64 {
+                    buf.push_str(txt)
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => (),
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn aigi_collect_output_text(list_v: std.json.Value) -> str fails { Error } {
+    let buf = std.bytes.Bytes.new()
+    match list_v {
+        .List { items } => {
+            for i: u64 in 0u64..items.len() {
+                let part: std.json.Value = items.get(i)
+                match part {
+                    .Object => (),
+                    .Null | .Bool | .Number | .Str | .List => {
+                        fail ais_invalid_out("invalid model_output.content part")
+                    }
+                }
+                let pt: str = ais_req_str(part, "type", "model_output.content.type")?
+                if pt != "text" {
+                    fail ais_invalid_out("Unsupported Interactions output: ${pt}")
+                }
+                let txt_opt: Option<str> = ais_opt_str_strict(part, "text", "model_output.content.text")?
+                if txt_opt is .Some(txt) {
+                    if txt.len() > 0u64 {
+                        buf.push_str(txt)
+                    }
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => (),
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn aigi_opt_nonempty_str(move opt: Option<str>) -> Option<str> {
+    match opt {
+        .Some(s) => if s.len() > 0u64 { .Some(s) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn aigi_opt_args_init(
+    obj: std.json.Value,
+    allow_str: bool,
+) -> Option<str> fails { Error } {
+    match ai.internal.json_get(obj, "arguments") {
+        .None | .Some(.Null) => .None,
+        .Some(.Object { keys, values }) => {
+            let enc: str = std.json.encode<std.json.Value>(.Object { keys, values })
+            if enc == "{}" { .None } else { .Some(enc) }
+        }
+        .Some(.Str { value }) => {
+            if !allow_str {
+                fail ais_invalid_out("function_call.arguments must be an object")
+            }
+            if value.len() > 0u64 { .Some(value.clone()) } else { .None }
+        }
+        .Some(.Bool) | .Some(.Number) | .Some(.List) => {
+            fail ais_invalid_out("function_call.arguments must be an object")
+        }
+    }
+}
+
+priv fn aigi_json_list_nonempty(v: std.json.Value) -> bool {
+    match v {
+        .List { items } => items.len() > 0u64,
+        .Null | .Bool | .Number | .Str | .Object => false,
+    }
+}
+
+priv fn aigi_handle_start(
+    mut st: GoogleInteractionsState,
+    root: std.json.Value,
+    style: AigiFrameStyle,
+    mut out: Vec<StreamEvent>,
+) -> bool fails { Error } {
+    let idx: u64 = ais_req_u64(root, "index", "start index")?
+    let field_name: str = match style {
+        .Step => "step",
+        .Content => "content",
+    }
+    let item: std.json.Value = ais_req_obj(root, field_name, "${field_name}.start.${field_name}")?
+    let kind_str: str = ais_req_str(item, "type", "${field_name}.type")?
+    let sig_raw: Option<str> = ais_opt_str_strict(item, "signature", "${field_name}.signature")?
+    let sig_opt: Option<str> = aigi_opt_nonempty_str(sig_raw)
+    let is_content: bool = style == .Content
+    aigi_ensure_index_free(st, idx, field_name)?
+
+    if kind_str == "thought" {
+        let sum_opt: Option<std.json.Value> = aigi_opt_list(item, "summary", "thought.summary")?
+        let has_sum = false
+        let initial: str = if sum_opt is .Some(sum_v) {
+            has_sum = aigi_json_list_nonempty(sum_v)
+            aigi_collect_thought_summary(sum_v)?
+        } else if is_content {
+            let th_opt: Option<str> = ais_opt_str_strict(item, "thought", "thought.thought")?
+            let tx_opt: Option<str> = ais_opt_str_strict(item, "text", "thought.text")?
+            match th_opt {
+                .Some(s) => s,
+                .None => match tx_opt {
+                    .Some(s) => s,
+                    .None => "",
+                },
+            }
+        } else {
+            ""
+        }
+        let has_content = sig_opt.is_some() || has_sum || initial.len() > 0u64
+        stream_ensure_step(mut st.step_started, mut out)
+        let (_, bid): (u64, str) = stream_open_block(mut st.blocks, idx, .Reasoning, move sig_opt)
+        if initial.len() > 0u64 {
+            out.push(StreamEvent.ReasoningStart { id: bid.clone(), field: "reasoning_content" })
+            out.push(StreamEvent.ReasoningDelta { id: bid, text: initial, field: "reasoning_content" })
+        } else {
+            out.push(StreamEvent.ReasoningStart { id: bid, field: "reasoning_content" })
+        }
+        return has_content
+    }
+
+    if kind_str == "model_output" || (is_content && kind_str == "text") {
+        let parts_opt: Option<std.json.Value> = aigi_opt_list(item, "content", "model_output.content")?
+        let has_parts = false
+        let initial: str = if parts_opt is .Some(parts_v) {
+            has_parts = aigi_json_list_nonempty(parts_v)
+            aigi_collect_output_text(parts_v)?
+        } else if is_content {
+            let tx_opt: Option<str> = ais_opt_str_strict(item, "text", "content.text")?
+            tx_opt ?? ""
+        } else {
+            ""
+        }
+        let has_content = sig_opt.is_some() || has_parts || initial.len() > 0u64
+        stream_ensure_step(mut st.step_started, mut out)
+        let (_, bid): (u64, str) = stream_open_block(mut st.blocks, idx, .Text, move sig_opt)
+        if initial.len() > 0u64 {
+            out.push(StreamEvent.TextStart { id: bid.clone() })
+            out.push(StreamEvent.TextDelta { id: bid, text: initial })
+        } else {
+            out.push(StreamEvent.TextStart { id: bid })
+        }
+        return has_content
+    }
+
+    if kind_str == "function_call" {
+        let id_opt: Option<str> = ais_opt_str_strict(item, "id", "function_call.id")?
+        let name_opt: Option<str> = ais_opt_str_strict(item, "name", "function_call.name")?
+        let id_s: str = id_opt ?? ""
+        let name_s: str = name_opt ?? ""
+        if !is_content && name_s.trim().len() == 0u64 {
+            fail ais_invalid_out("Interactions function call lacks name")
+        }
+        let args_init: Option<str> = aigi_opt_args_init(item, is_content)?
+        let next_slot: u64 = st.tools.len()
+        stream_claim_tool_id_owner(mut st.tool_id_owners, id_s, next_slot, "Interactions function_call")?
+        stream_ensure_step(mut st.step_started, mut out)
+        let args_b = std.bytes.Bytes.new()
+        if args_init is .Some(aj) {
+            args_b.push_str(aj)
+        }
+        st.tools.push(StreamToolSlot {
+            index: idx,
+            id: id_s,
+            name: name_s,
+            args: args_b,
+            signature: sig_opt,
+        })
+        aigi_emit_tool_start_if_ready(mut st, next_slot, mut out)
+        return true
+    }
+
+    fail ais_invalid_out("Unsupported Interactions step: ${kind_str}")
+}
+
+priv fn aigi_apply_tool_identity(
+    mut st: GoogleInteractionsState,
+    idx: u64,
+    at: u64,
+    delta: std.json.Value,
+) fails { Error } {
+    let id_opt: Option<str> = ais_opt_str_strict(delta, "id", "delta.id")?
+    let name_opt: Option<str> = ais_opt_str_strict(delta, "name", "delta.name")?
+    let id_s: str = id_opt ?? ""
+    let name_s: str = name_opt ?? ""
+    if id_s.len() > 0u64 && st.tools[at].id.len() > 0u64 && st.tools[at].id != id_s {
+        fail ais_invalid_out("conflicting Interactions function_call id for index ${idx}")
+    }
+    if name_s.trim().len() > 0u64 && st.tools[at].name.trim().len() > 0u64 && st.tools[at].name != name_s {
+        fail ais_invalid_out("conflicting Interactions function_call name for index ${idx}")
+    }
+    stream_claim_tool_id_owner(mut st.tool_id_owners, id_s, at, "Interactions function_call")?
+    if id_s.len() > 0u64 && st.tools[at].id.len() == 0u64 {
+        st.tools[at].id = id_s
+    }
+    if name_s.trim().len() > 0u64 && st.tools[at].name.trim().len() == 0u64 {
+        st.tools[at].name = name_s
+    }
+}
+
+priv fn aigi_handle_content_tool_delta(
+    mut st: GoogleInteractionsState,
+    idx: u64,
+    delta: std.json.Value,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let .Some(at) = stream_find_open_tool(st.tools, idx) else {
+        fail ais_invalid_out("Unsupported Interactions delta: function_call")
+    }
+    let sig_raw: Option<str> = ais_opt_str_strict(delta, "signature", "delta.signature")?
+    let sig_opt: Option<str> = aigi_opt_nonempty_str(sig_raw)
+    aigi_apply_tool_identity(mut st, idx, at, delta)?
+    if sig_opt is .Some(sig_s) {
+        st.tools[at].signature = .Some(sig_s)
+    }
+    let chunk: str = ""
+    match ai.internal.json_get(delta, "arguments") {
+        .None | .Some(.Null) => (),
+        .Some(.Object { keys, values }) => {
+            let enc: str = std.json.encode<std.json.Value>(.Object { keys, values })
+            if st.tools[at].args.len() == 0u64 {
+                if enc != "{}" {
+                    st.tools[at].args.push_str(enc)
+                    chunk = enc
+                }
+            } else {
+                let prev: str = st.tools[at].args.to_str() ?? ""
+                if prev.len() == 0u64 {
+                    fail ais_invalid_out("Interactions function_call arguments are not valid UTF-8")
+                } else if enc == prev {
+                    ()
+                } else if enc.starts_with(prev) && enc.len() > prev.len() {
+                    let suf: str = enc[prev.len()..enc.len()].clone()
+                    st.tools[at].args.push_str(suf)
+                    chunk = suf
+                } else {
+                    fail ais_invalid_out("Interactions function_call arguments snapshot diverged")
+                }
+            }
+        }
+        .Some(.Str { value }) => {
+            if value.len() > 0u64 {
+                st.tools[at].args.push_str(value)
+                chunk = value.clone()
+            }
+        }
+        .Some(.Bool) | .Some(.Number) | .Some(.List) => {
+            fail ais_invalid_out("delta.arguments must be an object or string")
+        }
+    }
+    let was_started: bool = st.tools[at].phase == .Started
+    aigi_emit_tool_start_if_ready(mut st, at, mut out)
+    if was_started && chunk.len() > 0u64 {
+        out.push(StreamEvent.ToolInputDelta {
+            id: st.tools[at].id.clone(),
+            name: st.tools[at].name.clone(),
+            text: chunk,
+        })
+    }
+}
+
+priv fn aigi_handle_delta(
+    mut st: GoogleInteractionsState,
+    root: std.json.Value,
+    style: AigiFrameStyle,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let idx: u64 = ais_req_u64(root, "index", "delta index")?
+    let delta: std.json.Value = ais_req_obj(root, "delta", "delta")?
+    let dtype: str = ais_req_str(delta, "type", "delta.type")?
+    let block_opt: Option<u64> = stream_find_block(st.blocks, idx)
+    let tool_opt: Option<u64> = stream_find_open_tool(st.tools, idx)
+    if block_opt.is_none() && tool_opt.is_none() {
+        fail ais_invalid_out("Interactions delta without step.start")
+    }
+    let is_content: bool = style == .Content
+
+    if dtype == "thought_signature" {
+        let sig: str = ais_req_str(delta, "signature", "delta.signature")?
+        if sig.len() > 0u64 {
+            if block_opt is .Some(bi) {
+                st.blocks[bi].signature = .Some(sig)
+            } else if tool_opt is .Some(ti) {
+                st.tools[ti].signature = .Some(sig)
+            }
+        }
+        return
+    }
+
+    if dtype == "text" {
+        if block_opt is .Some(bi) {
+            if st.blocks[bi].kind == .Some(.Text) {
+                let txt: str = ais_req_str(delta, "text", "delta.text")?
+                if txt.len() > 0u64 {
+                    out.push(StreamEvent.TextDelta { id: st.blocks[bi].id.clone(), text: txt })
+                }
+                return
+            }
+        }
+        fail ais_invalid_out("Unsupported Interactions delta: text")
+    }
+
+    if dtype == "text_annotation_delta" {
+        if block_opt is .Some(bi) {
+            if st.blocks[bi].kind == .Some(.Text) {
+                return
+            }
+        }
+        fail ais_invalid_out("Unsupported Interactions delta: text_annotation_delta")
+    }
+
+    if dtype == "thought_summary" {
+        if block_opt is .Some(bi) {
+            if st.blocks[bi].kind == .Some(.Reasoning) {
+                let content: std.json.Value = ais_req_obj(delta, "content", "delta.content")?
+                let pt: str = ais_req_str(content, "type", "delta.content.type")?
+                if pt != "text" {
+                    fail ais_invalid_out("Unsupported Interactions delta content: ${pt}")
+                }
+                let txt: str = ais_req_str(content, "text", "delta.content.text")?
+                if txt.len() > 0u64 {
+                    out.push(StreamEvent.ReasoningDelta {
+                        id: st.blocks[bi].id.clone(),
+                        text: txt,
+                        field: "reasoning_content",
+                    })
+                }
+                return
+            }
+        }
+        fail ais_invalid_out("Unsupported Interactions delta: thought_summary")
+    }
+
+    if is_content && dtype == "thought" {
+        if block_opt is .Some(bi) {
+            if st.blocks[bi].kind == .Some(.Reasoning) {
+                let th_opt: Option<str> = ais_opt_str_strict(delta, "thought", "delta.thought")?
+                let tx_opt: Option<str> = ais_opt_str_strict(delta, "text", "delta.text")?
+                let txt_opt: Option<str> = match th_opt {
+                    .Some(s) => .Some(s),
+                    .None => tx_opt,
+                }
+                let .Some(txt) = txt_opt else {
+                    fail ais_invalid_out("missing or invalid delta.thought")
+                }
+                if txt.len() > 0u64 {
+                    out.push(StreamEvent.ReasoningDelta {
+                        id: st.blocks[bi].id.clone(),
+                        text: txt,
+                        field: "reasoning_content",
+                    })
+                }
+                return
+            }
+        }
+        fail ais_invalid_out("Unsupported Interactions delta: thought")
+    }
+
+    if dtype == "arguments_delta" {
+        if tool_opt is .Some(ti) {
+            let chunk: str = ais_req_str(delta, "arguments", "delta.arguments")?
+            aigi_apply_tool_identity(mut st, idx, ti, delta)?
+            if chunk.len() > 0u64 {
+                st.tools[ti].args.push_str(chunk)
+            }
+            let was_started: bool = st.tools[ti].phase == .Started
+            aigi_emit_tool_start_if_ready(mut st, ti, mut out)
+            if was_started && chunk.len() > 0u64 {
+                out.push(StreamEvent.ToolInputDelta {
+                    id: st.tools[ti].id.clone(),
+                    name: st.tools[ti].name.clone(),
+                    text: chunk,
+                })
+            }
+            return
+        }
+        fail ais_invalid_out("Unsupported Interactions delta: arguments_delta")
+    }
+
+    if is_content && dtype == "function_call" {
+        aigi_handle_content_tool_delta(mut st, idx, delta, mut out)?
+        return
+    }
+
+    fail ais_invalid_out("Unsupported Interactions delta: ${dtype}")
+}
+
+priv fn aigi_handle_stop(
+    mut st: GoogleInteractionsState,
+    idx: u64,
+    mut out: Vec<StreamEvent>,
+) -> bool fails { Error } {
+    if stream_find_block(st.blocks, idx) is .Some(bi) {
+        stream_close_block(mut st.blocks, bi, mut out)
+        return false
+    }
+    if stream_find_open_tool(st.tools, idx) is .Some(ti) {
+        stream_close_tool(mut st.tools, ti, mut out)
+        st.has_tool_calls = true
+        return true
+    }
+    if aigi_has_any_block(st, idx) || aigi_has_any_tool(st, idx) {
+        return false
+    }
+    fail ais_invalid_out("Interactions step.stop without step.start")
+}
+
+priv fn aigi_reset_hop(mut st: GoogleInteractionsState) {
+    let token = std.mem.replace(mut st.continuation_token, .None)
+    if st.hop_phase == .PendingContinuation {
+        st.prev_continuation_token = token
+    }
+    st.interaction_id = .None
+    st.content_since_token = false
+    st.hop_phase = .Streaming
+}
+
+priv fn aigi_enter_hop_frame(mut st: GoogleInteractionsState) {
+    if st.hop_phase != .Streaming {
+        aigi_reset_hop(mut st)
+    }
+}
+
+priv fn aigi_commit_continuation_fields(mut st: GoogleInteractionsState, id_opt: Option<str>, tok_opt: Option<str>) {
+    if id_opt is .Some(id_s) {
+        if id_s.len() > 0u64 {
+            let id_changed = match st.interaction_id {
+                .Some(prev_id) => prev_id.len() > 0u64 && prev_id != id_s,
+                .None => false,
+            }
+            if id_changed {
+                st.continuation_token = .None
+                st.content_since_token = false
+            }
+            st.interaction_id = .Some(id_s.clone())
+        }
+    }
+    if tok_opt is .Some(tok_s) {
+        if tok_s.len() > 0u64 {
+            let changed = match st.continuation_token {
+                .Some(prev) => prev != tok_s,
+                .None => true,
+            }
+            if changed {
+                st.continuation_token = .Some(tok_s.clone())
+                st.content_since_token = false
+            }
+        }
+    }
+}
+
+priv fn discard_unclosed_tools(mut st: GoogleInteractionsState) {
+    let has_open = for t in st.tools {
+        if !stream_tool_is_ended(t.phase) { break true }
+    } else {
+        false
+    }
+    if !has_open { return }
+    let kept_rev = Vec.new<StreamToolSlot>()
+    loop {
+        let slot = st.tools.pop() ?? break ()
+        if stream_tool_is_ended(slot.phase) {
+            kept_rev.push(move slot)
+        }
+    }
+    st.tool_id_owners.clear()
+    loop {
+        let slot = kept_rev.pop() ?? break ()
+        if slot.id.len() > 0u64 {
+            st.tool_id_owners.insert(slot.id.clone(), st.tools.len())
+        }
+        st.tools.push(move slot)
+    }
+}
+
+priv fn aigi_handle_completed(
+    mut st: GoogleInteractionsState,
+    root: std.json.Value,
+    trimmed: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let interaction: std.json.Value = ais_req_obj(root, "interaction", "interaction.completed.interaction")?
+    let id_opt: Option<str> = ais_opt_str_strict(interaction, "id", "interaction.id")?
+    let tok_opt: Option<str> = ais_opt_str_strict(interaction, "continuation_token", "interaction.continuation_token")?
+    let usage_opt: Option<std.json.Value> = ais_opt_obj(interaction, "usage", "interaction.usage")?
+    let status: str = ais_req_str(interaction, "status", "interaction.status")?
+    if status == "requires_continuation" {
+        let staged = aigi_stage_usage(st.usage_state, usage_opt)?
+        let next_u = aigi_stage_continuation(staged)?
+        aigi_enter_hop_frame(mut st)
+        aigi_commit_continuation_fields(mut st, id_opt, tok_opt)
+        if tok_opt is .Some(tok_s) {
+            if tok_s.len() > 0u64 {
+                st.content_since_token = false
+            }
+        }
+        st.usage_state = next_u
+        for bi: u64 in 0u64..st.blocks.len() {
+            stream_close_block(mut st.blocks, bi, mut out)
+        }
+        discard_unclosed_tools(mut st)
+        let has_fresh_token = !st.content_since_token && match st.continuation_token {
+            .Some(tok) => match st.prev_continuation_token {
+                .Some(prev) => prev != tok,
+                .None => true,
+            },
+            .None => false,
+        }
+        st.hop_phase = if has_fresh_token { .PendingContinuation } else { .AwaitingNextHop }
+        return
+    }
+    if status == "failed" || status == "cancelled" {
+        let next_u: AigiUsageState = aigi_stage_usage(st.usage_state, usage_opt)?
+        let info: AigiInteractionErr = aigi_extract_interaction_error(interaction, status)?
+        aigi_enter_hop_frame(mut st)
+        aigi_commit_continuation_fields(mut st, id_opt, tok_opt)
+        st.usage_state = next_u
+        st.raw_finish = status.clone()
+        st.finish_reason = .Some(.Error)
+        st.lifecycle = .Sealed
+        if info.coded_index is .Some(ci) {
+            if ai.internal.json_get(interaction, "errors") is .Some(errs_v) {
+                if ais_opt_at(errs_v, ci) is .Some(err_node) {
+                    fail aigi_classify_failure(info.code, info.message, err_node, trimmed)
+                }
+            }
+        }
+        fail aigi_classify_failure(info.code, info.message, interaction, trimmed)
+    }
+    let mapped_opt: Option<FinishReason> = match status {
+        "completed" => .Some(if st.has_tool_calls { .ToolCalls } else { .Stop }),
+        "requires_action" => .Some(.ToolCalls),
+        "incomplete" => .Some(.Length),
+        _ => .None,
+    }
+    let .Some(mapped) = mapped_opt else {
+        fail ais_invalid_out("Unexpected terminal Interactions status: ${status}")
+    }
+    let next_u: AigiUsageState = aigi_stage_usage(st.usage_state, usage_opt)?
+    aigi_enter_hop_frame(mut st)
+    aigi_commit_continuation_fields(mut st, id_opt, tok_opt)
+    st.usage_state = next_u
+    stream_ensure_step(mut st.step_started, mut out)
+    st.raw_finish = status
+    st.finish_reason = .Some(mapped)
+    st.lifecycle = .Sealed
+}
+
+priv fn aigi_feed_inner(
+    mut st: GoogleInteractionsState,
+    event_type: str,
+    data: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let frame = stream_decode_sse_frame(event_type, data, .EventType)?
+    let (root, trimmed, typ): (std.json.Value, str, str) = match move frame {
+        .Skip => return,
+        .Error { root, raw } => {
+            aigi_handle_error_frame(root, raw)?
+            return
+        }
+        .Event { root, raw, typ } => (root, raw, typ),
+    }
+    match typ {
+        "interaction.created" | "interaction.start" => {
+            let ix_opt: Option<std.json.Value> = ais_opt_obj(root, "interaction", "interaction.created.interaction")?
+            let next_id: Option<str> = match ix_opt {
+                .Some(ix) => ais_opt_str_strict(ix, "id", "interaction.id")?,
+                .None => .None,
+            }
+            aigi_reset_hop(mut st)
+            if next_id is .Some(id_s) {
+                if id_s.len() > 0u64 {
+                    st.interaction_id = .Some(id_s)
+                }
+            }
+            stream_ensure_step(mut st.step_started, mut out)
+        }
+        "interaction.status_update" => {
+            let id_opt: Option<str> = ais_opt_str_strict(root, "interaction_id", "interaction_id")?
+            let _ = ais_req_str(root, "status", "interaction.status_update.status")?
+            let tok_opt: Option<str> = ais_opt_str_strict(root, "continuation_token", "continuation_token")?
+            let usage_opt: Option<std.json.Value> = ais_opt_obj(root, "usage", "usage")?
+            let next_u: AigiUsageState = aigi_stage_usage(st.usage_state, usage_opt)?
+            aigi_enter_hop_frame(mut st)
+            aigi_commit_continuation_fields(mut st, id_opt, tok_opt)
+            st.usage_state = next_u
+        }
+        "step.start" => {
+            let has_content = aigi_handle_start(mut st, root, .Step, mut out)?
+            aigi_enter_hop_frame(mut st)
+            if has_content { st.content_since_token = true }
+        }
+        "content.start" => {
+            let has_content = aigi_handle_start(mut st, root, .Content, mut out)?
+            aigi_enter_hop_frame(mut st)
+            if has_content { st.content_since_token = true }
+        }
+        "step.delta" => {
+            aigi_handle_delta(mut st, root, .Step, mut out)?
+            aigi_enter_hop_frame(mut st)
+            st.content_since_token = true
+        }
+        "content.delta" => {
+            aigi_handle_delta(mut st, root, .Content, mut out)?
+            aigi_enter_hop_frame(mut st)
+            st.content_since_token = true
+        }
+        "step.stop" | "content.stop" => {
+            let idx: u64 = ais_req_u64(root, "index", "stop index")?
+            let closed_tool = aigi_handle_stop(mut st, idx, mut out)?
+            aigi_enter_hop_frame(mut st)
+            if closed_tool { st.content_since_token = true }
+        }
+        "interaction.completed" | "interaction.complete" => {
+            aigi_handle_completed(mut st, root, trimmed, mut out)?
+        }
+        // Ignore unknown future Interactions stream event types.
+        _ => (),
+    }
+}
+
+/// Feeds one complete Google Interactions SSE frame (`event_type` header and `data` payload).
+/// Seals the stream once a terminal `interaction.completed` (or `interaction.complete`) succeeds,
+/// ignoring all trailing frames including `event: done` / `[DONE]`, and latches any feed error
+/// so subsequent `feed` and `finish` calls replay it.
+pub fn google_interactions_feed_data(
+    mut st: GoogleInteractionsState,
+    event_type: str,
+    data: str,
+) -> Vec<StreamEvent> fails { Error } {
+    stream_check_latched(st.lifecycle)?
+    if stream_is_sealed(st.lifecycle) { return [] }
+    let out: Vec<StreamEvent> = []
+    let failed: Option<Error> = try {
+        aigi_feed_inner(mut st, event_type, data, mut out)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    if failed is .Some(err) {
+        fail aigi_latch_err(mut st, err)
+    }
+    out
+}
+
+priv fn aigi_finish_inner(
+    mut st: GoogleInteractionsState,
+    mode: FinishMode,
+) -> Vec<StreamEvent> fails { Error } {
+    stream_check_latched(st.lifecycle)?
+    if stream_is_finished(st.lifecycle) { return [] }
+    let is_strict: bool = mode == .RequireReason
+    if is_strict && st.finish_reason.is_none() {
+        fail Error { kind: .IncompleteStream, message: "missing terminal interaction status", retryable: true }
+    }
+    let allow_tools: bool = is_strict && ais_reason_allows_tools(st.finish_reason)
+    let used_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    if allow_tools {
+        if stream_validate_ended_tools(st.tools, mut used_ids, "Interactions function_call", "Interactions tool call") is .Some(err) {
+            fail aigi_latch_err(mut st, err)
+        }
+    }
+    st.hop_phase = .Streaming
+    st.lifecycle = .Finished
+    let out: Vec<StreamEvent> = []
+    for bi: u64 in 0u64..st.blocks.len() {
+        stream_close_block(mut st.blocks, bi, mut out)
+    }
+    if allow_tools {
+        stream_emit_ended_tools(st.tools, mut used_ids, st.emitted_tool_ids, mut out)
+    }
+    st.tools.clear()
+    st.tool_id_owners.clear()
+    st.emitted_tool_ids.clear()
+    let reason: FinishReason = st.finish_reason ?? .Stop
+    let usage: Usage = st.usage_state.usage
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0u32, reason, raw_reason: st.raw_finish.clone(), usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: st.raw_finish.clone(), usage })
+    out
+}
+
+/// Finalizes a completed Google Interactions stream, failing with `IncompleteStream` if no
+/// terminal `interaction.completed` arrived or replaying any latched feed error.
+pub fn google_interactions_finish(mut st: GoogleInteractionsState) -> Vec<StreamEvent> fails { Error } {
+    aigi_finish_inner(mut st, .RequireReason)?
+}
+
+/// Finalizes a partial/cancelled Google Interactions stream without requiring a terminal event.
+/// Closes open text/thought blocks, suppresses buffered `ToolCall` emission, and replays any
+/// latched feed error.
+pub fn google_interactions_finish_partial(mut st: GoogleInteractionsState) -> Vec<StreamEvent> fails { Error } {
+    aigi_finish_inner(mut st, .AllowPartial)?
+}

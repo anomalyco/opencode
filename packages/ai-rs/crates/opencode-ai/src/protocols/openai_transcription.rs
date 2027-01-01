@@ -38,6 +38,7 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
 
 /// Typed provider-native options for OpenAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiTranscriptionOptions {
     /// Chunking strategy.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,7 +60,59 @@ pub struct OpenAiTranscriptionOptions {
     pub temperature: Option<f64>,
 }
 
-impl OpenAiTranscriptionOptions {}
+impl OpenAiTranscriptionOptions {
+    /// Create a new `OpenAiTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set chunking strategy.
+    pub fn chunking_strategy(mut self, chunking_strategy: Value) -> Self {
+        self.chunking_strategy = Some(chunking_strategy);
+        self
+    }
+
+    /// Set include.
+    pub fn include(mut self, include: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.include = Some(include.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set keywords.
+    pub fn keywords(mut self, keywords: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.keywords = Some(keywords.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set known speaker names.
+    pub fn known_speaker_names(
+        mut self,
+        known_speaker_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.known_speaker_names = Some(known_speaker_names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set known speaker references.
+    pub fn known_speaker_references(
+        mut self,
+        known_speaker_references: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.known_speaker_references = Some(
+            known_speaker_references
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        );
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+}
 
 impl From<OpenAiTranscriptionOptions> for NativeMap {
     fn from(options: OpenAiTranscriptionOptions) -> Self {

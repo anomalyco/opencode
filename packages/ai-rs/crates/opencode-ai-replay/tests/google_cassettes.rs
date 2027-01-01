@@ -409,15 +409,13 @@ async fn replays_google_interactions_system_and_tool_updates() {
         .api_key("fixture")
         .model_with(
             "gemini-4-neon",
-            ModelDefinition::api("interactions").capabilities(Capabilities {
-                system_updates: Some(true),
-                tool_updates: Some(vec![
+            ModelDefinition::api("interactions").capabilities(
+                Capabilities::new().system_updates(true).tool_updates(vec![
                     ToolUpdateKind::Add,
                     ToolUpdateKind::Remove,
                     ToolUpdateKind::Replace,
                 ]),
-                ..Capabilities::default()
-            }),
+            ),
         )
         .unwrap();
     let system =
