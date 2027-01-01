@@ -1,4 +1,5 @@
 import { Generate } from "@opencode/schema/generate"
+import { Model } from "@opencode/schema/model"
 import { Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
@@ -28,6 +29,15 @@ const textContract = {
   error: errors,
 }
 
+// Preserves the prior `Schema.optional` encoding (which accepts `model: null`) on deprecated aliases.
+const legacyTextContract = {
+  ...textContract,
+  payload: Schema.Struct({
+    ...Generate.TextRequest.fields,
+    model: Model.Ref.pipe(Schema.optional),
+  }),
+}
+
 export const GenerateGroup = HttpApiGroup.make("server.generate")
   .add(
     HttpApiEndpoint.post("generate.text", "/api/generate/text", textContract).annotateMerge(
@@ -41,7 +51,7 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
   )
   // Kept for one minor after graduating to /api/generate/text; omitted from generated clients (aliased instead).
   .add(
-    HttpApiEndpoint.post("generate.textExperimental", "/api/experimental/generate/text", textContract).annotateMerge(
+    HttpApiEndpoint.post("generate.textExperimental", "/api/experimental/generate/text", legacyTextContract).annotateMerge(
       OpenApi.annotations({
         identifier: "experimental.generate.text",
         summary: "Generate text (deprecated path)",
@@ -52,7 +62,7 @@ export const GenerateGroup = HttpApiGroup.make("server.generate")
   )
   // Kept so clients built before the move to /generate/text keep working; omitted from generated clients.
   .add(
-    HttpApiEndpoint.post("generate.textLegacy", "/api/experimental/generate", textContract).annotateMerge(
+    HttpApiEndpoint.post("generate.textLegacy", "/api/experimental/generate", legacyTextContract).annotateMerge(
       OpenApi.annotations({
         identifier: "experimental.generate.textLegacy",
         summary: "Generate text (deprecated path)",

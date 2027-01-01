@@ -276,12 +276,39 @@ export const layer = Layer.effect(
       }).pipe(Effect.mapError((error) => providerError(resolved.ref, error)))
       const recorded = response.usage === undefined ? undefined : SessionUsage.record(response.usage, resolved.cost)
       const parsed =
-        output !== undefined && response.output !== undefined
-          ? Result.match(CodeModeAgents.check(output, response.output), {
-              onFailure: () => response.output,
-              onSuccess: (value) => value,
+        output === undefined
+          ? undefined
+          : yield* Effect.gen(function* () {
+              if (response.output === undefined) {
+                return yield* new ProviderRequestError({
+                  providerID: resolved.ref.providerID,
+                  reason: response.finish.reason === "content-filter" ? "content_filter" : "provider",
+                  message: "Model response did not return a value matching the requested schema.",
+                })
+              }
+              const checked = yield* Result.match(CodeModeAgents.check(output, response.output), {
+                onFailure: (issues) =>
+                  Effect.fail(
+                    new ProviderRequestError({
+                      providerID: resolved.ref.providerID,
+                      reason: "provider",
+                      message: `Model response did not match the requested schema:\n${issues}`,
+                    }),
+                  ),
+                onSuccess: Effect.succeed,
+              })
+              return yield* Result.match(Schema.decodeUnknownResult(Schema.Json)(checked), {
+                onFailure: () =>
+                  Effect.fail(
+                    new ProviderRequestError({
+                      providerID: resolved.ref.providerID,
+                      reason: "provider",
+                      message: "Model response output is not valid JSON.",
+                    }),
+                  ),
+                onSuccess: Effect.succeed,
+              })
             })
-          : response.output
       return {
         text: response.text,
         ...(parsed === undefined ? {} : { output: parsed }),

@@ -714,13 +714,14 @@ interface ReferenceEditor {
 }
 ```
 
-### Generate (experimental)
+### Generate
 
-Generate with a selected model without creating a session, invoking tools, or adding to session history. These APIs
-may change. `ctx.generate.text` still works but is deprecated in favor of `ctx.experimental.generate.text`.
+Generate with a selected model without creating a session, invoking tools, or adding to session history.
+`ctx.generate.text` is stable (`ctx.experimental.generate.text` is deprecated and will be removed in the next minor);
+the other methods under `ctx.experimental.generate` are still experimental and may change.
 
 ```ts
-const review = await ctx.experimental.generate.text({
+const review = await ctx.generate.text({
   model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
   prompt: "Review this proposed action.",
 })
@@ -1861,7 +1862,7 @@ await ctx.permission.hook("evaluate", async (event) => {
   if (event.action === "read") return
 
   const messages = await ctx.session.context({ sessionID: event.sessionID })
-  const review = await ctx.experimental.generate.text({
+  const review = await ctx.generate.text({
     model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
     prompt: buildSafetyPrompt({ messages, action: event.action, resources: event.resources }),
   })

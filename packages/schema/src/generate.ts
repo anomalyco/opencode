@@ -50,7 +50,7 @@ export const TextRequest = Schema.Struct({
 export interface TextResult extends Schema.Schema.Type<typeof TextResult> {}
 export const TextResult = Schema.Struct({
   text: Schema.String,
-  output: Schema.Unknown.pipe(optional),
+  output: Schema.Json.pipe(optional),
   finish: FinishReason.pipe(optional),
   cost: Money.USD.pipe(optional),
   tokens: TokenUsage.Info.pipe(optional),

@@ -88,6 +88,17 @@ it.live("uses base configuration without depending on process.cwd()", () =>
     expect(yield* request(handler, deprecatedPath)).toEqual({
       model: { providerID: "base", model: "default" },
     })
+
+    const nullModel = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/experimental/generate/text", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ prompt: "ping", model: null }),
+        }),
+      ),
+    )
+    expect(nullModel.status).toBe(200)
   }),
 )
 

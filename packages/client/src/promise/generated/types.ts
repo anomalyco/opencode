@@ -652,7 +652,7 @@ export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsage
 
 export type GenerateTextResult = {
   text: string
-  output: JsonValue
+  output?: JsonValue
   finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
   cost?: MoneyUSD
   tokens?: TokenUsageInfo
