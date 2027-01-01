@@ -158,6 +158,25 @@ impl Doc {
         self.sections.retain(|s| !s.members.is_empty());
     }
 
+    /// Replaces member `from` with `to` in place, keeping each member in at most one section.
+    pub fn rekey(&mut self, from: &str, to: &str) -> bool {
+        if from == to || self.section_of(from).is_none() {
+            return false;
+        }
+        if self.section_of(to).is_some() {
+            self.pull(&[from.to_owned()]);
+            return true;
+        }
+        for s in &mut self.sections {
+            if let Some(m) = s.members.iter_mut().find(|m| m.as_str() == from) {
+                m.clear();
+                m.push_str(to);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Keeps the sessions and the drafts still open; whether anything went.
     pub fn retain_open(&mut self, open: &[String]) -> bool {
         let drafts = self.sections.iter().flat_map(|s| &s.members).filter(|m| !lasting(m.as_str())).count();

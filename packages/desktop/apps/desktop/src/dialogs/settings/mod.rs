@@ -344,6 +344,7 @@ impl SettingsHost for App {
     fn set_model_visibility(&mut self, key: &str, visible: bool) {
         crate::model_prefs::ensure_loaded(self);
         self.composer_ext.pickers.prefs.set_visibility([key], visible);
+        crate::model_prefs::notify_changed(self);
     }
 
     fn mcp_row_trailing(&self, p: &Pal, dir: &str, server: &McpServer) -> El {
@@ -665,6 +666,7 @@ impl SettingsHost for App {
 }
 
 pub(super) fn before_settings_open_app(s: &mut App) {
+    crate::model_prefs::ensure_loaded(s);
     s.clear_header_launch();
     s.close_picker(false);
     s.close_switcher(false);

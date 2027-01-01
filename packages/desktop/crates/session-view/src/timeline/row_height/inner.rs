@@ -27,6 +27,7 @@ use crate::working::Working;
 /// Object-safe host boundary for non-generic row-height helpers in this module.
 pub(super) trait Host {
     fn timeline_frame(&self) -> Option<&'static str>;
+    fn is_primary_session(&self, session: &str) -> bool;
     fn transcript_source_id(&self) -> u64;
     fn timeline_detail(&self) -> Detail;
     fn wrap_code_blocks(&self) -> bool;
@@ -48,7 +49,6 @@ pub(super) trait Host {
     fn diagrams(&self) -> &Diagrams;
     fn code_wrap_row_info(&self, row_key: &str) -> (u64, bool);
     fn user_status_version(&self, id: &str) -> u64;
-    fn full_codemode(&self, session: &str) -> bool;
     fn flatten_code_mode(&self) -> bool;
     fn has_open_fallback(&self, session: &str, steps: &[Step<'_>]) -> bool;
     fn reply_index(&self, session: &str) -> Option<&ReplyIndex>;
@@ -60,6 +60,9 @@ pub(super) trait Host {
 impl<S: TimelineHost> Host for S {
     fn timeline_frame(&self) -> Option<&'static str> {
         <S as TimelineHost>::timeline_frame(self)
+    }
+    fn is_primary_session(&self, session: &str) -> bool {
+        crate::genui::is_primary_session(self, Some(session))
     }
     fn transcript_source_id(&self) -> u64 {
         <S as TimelineHost>::transcript_source_id(self)
@@ -124,9 +127,6 @@ impl<S: TimelineHost> Host for S {
     fn user_status_version(&self, id: &str) -> u64 {
         <S as TimelineHost>::user_status_version(self, id)
     }
-    fn full_codemode(&self, session: &str) -> bool {
-        <S as TimelineHost>::full_codemode(self, session)
-    }
     fn flatten_code_mode(&self) -> bool {
         <S as TimelineHost>::flatten_code_mode(self)
     }
@@ -179,7 +179,12 @@ fn col_bucket(r: [f32; 4]) -> u32 {
 
 /// 4 pt bucketed column width for wrap-sensitive `Calls::Files` height-shape checks.
 #[inline(never)]
-pub(super) fn files_col_bucket(s: &dyn Host) -> Option<u32> {
+pub(super) fn files_col_bucket(s: &dyn Host, session: &str) -> Option<u32> {
+    if !s.is_primary_session(session) {
+        return opencode_ui::virtual_key::with_prefixed_key("scroll-", session, |key| {
+            rune::memo::layout_with(key, col_bucket)
+        });
+    }
     rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)
         .or_else(|| rune::memo::layout_with("timeline", col_bucket))
         .or_else(|| {
@@ -204,17 +209,20 @@ fn col_width_from_bucket(bucket: Option<u32>, max_w: f32) -> Option<f32> {
 }
 
 #[inline(never)]
-pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str) -> LayoutInfo {
+pub(super) fn layout(s: &dyn Host, p: &Pal, scroll_key: &str, primary: bool) -> LayoutInfo {
     let (max_w, sides) = (crate::style::content_w(), crate::style::sides());
     // Both horizontal dividers publish the same fixed estimate width during a drag.
     // Keep the live rect available for release/cancel without tracking its changes.
-    let held = rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket);
+    let held = primary.then(|| rune::memo::layout_with(super::ESTIMATE_WIDTH_KEY, col_bucket)).flatten();
     if held.is_some() {
         let _ = super::keep_layout_rect("timeline");
     }
-    let bucket = held
-        .or_else(|| rune::memo::layout_with("timeline", col_bucket))
-        .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket));
+    let bucket = if primary {
+        held.or_else(|| rune::memo::layout_with("timeline", col_bucket))
+            .or_else(|| rune::memo::layout_with(s.timeline_frame().unwrap_or(scroll_key), col_bucket))
+    } else {
+        rune::memo::layout_with(scroll_key, col_bucket)
+    };
     let mut h = DefaultHasher::new();
     (
         s.transcript_source_id(),
@@ -419,14 +427,14 @@ pub(super) fn shape(
         else {
             return None;
         };
-        let (script_diffs, flatten_cm) = (s.full_codemode(&t.session), s.flatten_code_mode());
-        let eff_script = script_loc.filter(|_| script_diffs && !flatten_cm);
+        let flatten_cm = s.flatten_code_mode();
+        let eff_script = script_loc.filter(|_| !flatten_cm);
         let last_entry = group.last()?.entry;
         let hi_entry = eff_script.map_or(last_entry, |sl| sl.entry.max(last_entry));
         let slice = t
             .messages
             .get(*start..(*start + hi_entry as usize + 1).min(t.messages.len()))?;
-        let steps = group_hash::steps_from_locs(group, slice, script_diffs)?;
+        let steps = group_hash::steps_from_locs(group, slice)?;
         let expanded = s.expanded();
         if steps.iter().any(|st| {
             st.tool_ref()
@@ -439,7 +447,7 @@ pub(super) fn shape(
         let mut h = DefaultHasher::new();
         let mut script_step = None;
         if let Some(sl) = eff_script {
-            let st = sl.step(slice, script_diffs)?;
+            let st = sl.step(slice)?;
             let tp = st.tool_ref()?;
             if *tp.status != ToolStatus::Completed
                 || expanded.any_shutting_parts("tool:", tp.id, "")
@@ -465,7 +473,7 @@ pub(super) fn shape(
             session_dir,
         );
         let (layout_h, col_w) = if wraps {
-            (layout.hash, files_col_bucket(s))
+            (layout.hash, files_col_bucket(s, &t.session))
         } else {
             (layout.widthless, None)
         };
@@ -483,7 +491,6 @@ pub(super) fn shape(
                 *after_changes,
                 eff_script,
                 group.as_ref(),
-                script_diffs,
                 flatten_cm,
                 session_dir,
                 disc,
@@ -669,11 +676,7 @@ pub(super) fn estimate(
                     TurnRowKind::Group { group, .. } => group,
                     _ => return None,
                 };
-                let steps = group_hash::steps_from_locs(
-                    locs,
-                    t.messages.get(*start..)?,
-                    s.full_codemode(&t.session),
-                )?;
+                let steps = group_hash::steps_from_locs(locs, t.messages.get(*start..)?)?;
                 let height = s.app_height(&t.session, &steps);
                 return (height > 0.0)
                     .then_some(height + 28.0)
@@ -691,7 +694,7 @@ pub(super) fn estimate(
             let slice = t
                 .messages
                 .get(*start..(*start + last.entry as usize + 1).min(t.messages.len()))?;
-            let steps = group_hash::steps_from_locs(group, slice, s.full_codemode(&t.session))?;
+            let steps = group_hash::steps_from_locs(group, slice)?;
             s.estimate_files_row_lower_bound(&t.session, &steps)
                 .and_then(finalize_estimate)
         }

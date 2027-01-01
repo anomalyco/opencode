@@ -207,12 +207,12 @@ fn main() {
             "Get the weather.",
             json!({ "type": "object" }),
         ))
-        .cache(CachePolicy::Custom(CacheOptions {
-            tools: Some(false),
-            messages: Some(CacheMessagesPolicy::Tail(2)),
-            ttl: Some(std::time::Duration::from_secs(3600)),
-            ..Default::default()
-        }));
+        .cache(CachePolicy::Custom(
+            CacheOptions::new()
+                .tools(false)
+                .messages(CacheMessagesPolicy::Tail(2))
+                .ttl(std::time::Duration::from_secs(3600)),
+        ));
     println!(
         "{} ({} messages)",
         request.model.id(),
@@ -265,28 +265,27 @@ Per-phase timeouts default to `headers = 300s`, `chunk = 900s`, and unbounded `t
 // A model default: no more than 10 seconds to the response headers.
 let model = provider.model_with(
     "gpt-4.1-mini",
-    ModelDefinition::default().http(HttpOptions::default().timeout(TimeoutOptions {
-        headers: Some(Timeout::Duration(Duration::from_secs(10))),
-        ..Default::default()
-    })),
+    ModelDefinition::default().http(
+        HttpOptions::default().timeout(TimeoutOptions::new().headers(Duration::from_secs(10))),
+    ),
 )?;
 
 // A request's own limit: the whole call, or per phase. `Timeout::Disabled` turns a limit off.
-let quick =
-    client
-        .text(TextRequest::prompt(model.clone(), "Say one.").http(
-            HttpOptions::default().timeout(TimeoutOptions::total(Duration::from_secs(30))),
-        ))
-        .await?;
+let quick = client
+    .text(TextRequest::prompt(model.clone(), "Say one.").http(
+        HttpOptions::default().timeout(TimeoutOptions::new().total(Duration::from_secs(30))),
+    ))
+    .await?;
 let phased = client
     .text(
-        TextRequest::prompt(model, "Say two.").http(HttpOptions::default().timeout(
-            TimeoutOptions {
-                total: Some(Timeout::Duration(Duration::from_secs(60))),
-                headers: Some(Timeout::Duration(Duration::from_secs(15))),
-                chunk: Some(Timeout::Duration(Duration::from_secs(5))),
-            },
-        )),
+        TextRequest::prompt(model, "Say two.").http(
+            HttpOptions::default().timeout(
+                TimeoutOptions::new()
+                    .total(Duration::from_secs(60))
+                    .headers(Duration::from_secs(15))
+                    .chunk(Duration::from_secs(5)),
+            ),
+        ),
     )
     .await?;
 ```
@@ -457,7 +456,10 @@ let build_req = |messages: Vec<Message>| {
     TextRequest::messages(model.clone(), messages)
         .system(system)
         .tools([weather.clone()])
-        .reasoning(opencode_ai::ReasoningEffort::Low)
+        .native(
+            openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
 };
 
 let mut messages = vec![Message::user(
@@ -758,11 +760,11 @@ let first = client
         )
         .aspect("1:1")
         .resolution("1K")
-        .native(GoogleInteractionsImageOptions {
-            response_format: Some(json!({ "mime_type": "image/jpeg" })),
-            generation_config: Some(json!({ "thinking_level": "minimal" })),
-            ..Default::default()
-        }),
+        .native(
+            GoogleInteractionsImageOptions::new()
+                .response_format(json!({ "mime_type": "image/jpeg" }))
+                .generation_config(json!({ "thinking_level": "minimal" })),
+        ),
     )
     .poll(poll)
     .await?;
@@ -783,12 +785,12 @@ let edited = client
         ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
             .aspect("1:1")
             .resolution("1K")
-            .native(GoogleInteractionsImageOptions {
-                previous_interaction_id: Some(interaction_id),
-                response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                generation_config: Some(json!({ "thinking_level": "minimal" })),
-                ..Default::default()
-            }),
+            .native(
+                GoogleInteractionsImageOptions::new()
+                    .previous_interaction_id(interaction_id)
+                    .response_format(json!({ "mime_type": "image/jpeg" }))
+                    .generation_config(json!({ "thinking_level": "minimal" })),
+            ),
     )
     .poll(poll)
     .await?;
@@ -862,15 +864,10 @@ let bytes = client.media().bytes(&response.videos[0]).await?;
 
 <!-- example: media_speech#speech -->
 ```rust
-// The whole file.
+// The whole file, MP3 unless `format` says otherwise.
 let response = client
     .speech()
-    .generate(
-        SpeechRequest::new(model.clone(), "Hello from OpenCode.")
-            .voice("coral")
-            .format("mp3")
-            .instructions("Warm and unhurried."),
-    )
+    .generate(SpeechRequest::new(model.clone(), "Hello from OpenCode."))
     .await?;
 let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
 
@@ -878,11 +875,7 @@ let _audio = &response.audio; // a MediaAsset; save it with client.media().write
 let mut received = 0usize;
 let mut stream = client
     .speech()
-    .stream(
-        SpeechRequest::new(model, "Hello from OpenCode.")
-            .voice("coral")
-            .format("pcm"),
-    )
+    .stream(SpeechRequest::new(model, "Hello from OpenCode.").format("pcm"))
     .await?;
 while let Some(event) = stream.next().await {
     if let SpeechEvent::AudioDelta { chunk } = event? {
@@ -1109,7 +1102,7 @@ let answer = client.generate(next).await?.message.text();
 
 ## Prompt caching
 
-Prompt caching is enabled by default (`CachePolicy::Auto`). Opt out with `CachePolicy::None`, or configure per-target breakpoints and lifetimes with `CachePolicy::Custom(CacheOptions { ... })` (see `examples/providers_anthropic_cache.rs`):
+Prompt caching is enabled by default (`CachePolicy::Auto`). Opt out with `CachePolicy::None`, or configure per-target breakpoints and lifetimes with `CachePolicy::Custom(CacheOptions::new()...)` (see `examples/providers_anthropic_cache.rs`):
 
 <!-- example: providers_anthropic_cache#anthropic-cache -->
 ```rust
@@ -1311,11 +1304,11 @@ impl Transport for FakeTransport {
                 .collect();
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
-            Ok(HttpResponse {
-                status: 200,
+            Ok(HttpResponse::new(
+                200,
                 headers,
-                body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
-            })
+                Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
+            ))
         })
     }
 }

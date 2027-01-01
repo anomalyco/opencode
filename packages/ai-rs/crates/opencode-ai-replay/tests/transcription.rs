@@ -140,13 +140,13 @@ where
 fn json_response(status: u16, value: Value) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter([Ok(Bytes::from(
+        Box::pin(futures_util::stream::iter([Ok(Bytes::from(
             serde_json::to_vec(&value).unwrap(),
         ))])),
-    }
+    )
 }
 
 fn sse_response(frames: &[String]) -> HttpResponse {
@@ -158,11 +158,11 @@ fn sse_response(frames: &[String]) -> HttpResponse {
     }
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "text/event-stream".into());
-    HttpResponse {
-        status: 200,
+    HttpResponse::new(
+        200,
         headers,
-        body: Box::pin(futures_util::stream::iter([Ok(Bytes::from(raw))])),
-    }
+        Box::pin(futures_util::stream::iter([Ok(Bytes::from(raw))])),
+    )
 }
 
 fn panic_client() -> Client {
@@ -1116,10 +1116,8 @@ async fn deepgram_url_source_sends_json_body_and_repeats_array_query_params() {
             )
             .language("en")
             .native(
-                opencode_ai::providers::deepgram::DeepgramTranscriptionOptions {
-                    keyterm: Some(vec!["OpenCode".into(), "Effect".into()]),
-                    ..Default::default()
-                },
+                opencode_ai::providers::deepgram::DeepgramTranscriptionOptions::new()
+                    .keyterm(["OpenCode", "Effect"]),
             ),
         )
         .await
@@ -1468,11 +1466,9 @@ async fn rejects_elevenlabs_prompts_webhooks_multichannel_untimed_diarization_an
                     TranscriptionRequest::new(el.clone(), audio)
                         .diarize(true)
                         .native(
-                            opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
-                                timestamps_granularity: Some("none".into()),
-                                ..Default::default()
-                            },
-                        ),
+                        opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions::new()
+                            .timestamps_granularity("none"),
+                    ),
                 )
                 .await
                 .unwrap_err(),
@@ -1544,11 +1540,9 @@ async fn sends_elevenlabs_url_as_source_url_and_groups_diarized_speaker_turns() 
             .language("en")
             .speakers(NonZeroU32::new(2).unwrap())
             .native(
-                opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions {
-                    keyterms: Some(vec!["OpenCode".into(), "Scribe".into()]),
-                    tag_audio_events: Some(true),
-                    ..Default::default()
-                },
+                opencode_ai::providers::elevenlabs::ElevenLabsTranscriptionOptions::new()
+                    .keyterms(["OpenCode", "Scribe"])
+                    .tag_audio_events(true),
             )
             .http(HttpOptions::default().body(json!({ "diarize": false }))),
         )
@@ -1814,13 +1808,13 @@ async fn client_file_bytes_and_atomic_write_preserve_existing_file_on_download_f
             if req.url.ends_with("/ok.mp4") {
                 let mut headers = BTreeMap::new();
                 headers.insert("content-type".into(), "video/mp4".into());
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(&[
+                    Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(&[
                         7, 8, 9,
                     ]))])),
-                })
+                ))
             } else {
                 Ok(json_response(
                     404,
@@ -2005,10 +1999,8 @@ async fn transcription_headers_timeout_fires_with_fake_clock() {
         .base_url("https://deepgram.test")
         .transcription("nova-3");
 
-    let timeouts = opencode_ai::TimeoutOptions {
-        headers: Some(opencode_ai::Timeout::Duration(Duration::from_secs(2))),
-        ..opencode_ai::TimeoutOptions::default()
-    };
+    let timeouts = opencode_ai::TimeoutOptions::new()
+        .headers(opencode_ai::Timeout::Duration(Duration::from_secs(2)));
     let err = client
         .transcription()
         .generate(

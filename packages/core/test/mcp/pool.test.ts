@@ -189,6 +189,42 @@ describe("MCP pool", () => {
     }),
   )
 
+  it.live("reports a shared auth refusal while another Location is relisting tools on reconnect", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      const places = yield* world
+      const config = remote(server.url, { oauth: undefined })
+      const a = yield* places.open({ directory: DIRECTORIES[0], servers: { fixture: config } })
+      const b = yield* places.open({ directory: DIRECTORIES[1], servers: { fixture: config } })
+      for (const place of [a, b]) expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+
+      const entered = Deferred.makeUnsafe<void>()
+      const gate = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => gate.resolve()))
+      server.intercept(async (_, body) => {
+        if (body?.method === "tools/call") return new Response(null, { status: 401 })
+        if (body?.method !== "tools/list") return undefined
+        Deferred.doneUnsafe(entered, Exit.void)
+        await gate.promise
+        return undefined
+      })
+
+      const reconnecting = yield* b.run(b.mcp.connect("fixture")).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(entered)
+      const calling = yield* a.mcp
+        .callTool({ server: "fixture", name: "echo" })
+        .pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+
+      // The refusal must settle without the server ever answering the outstanding tools/list.
+      yield* until("needs_auth", a.status("fixture"), (status) => status?.status === "needs_auth")
+      yield* Fiber.join(calling)
+      gate.resolve()
+      yield* Fiber.join(reconnecting)
+      expect((yield* b.status("fixture"))?.status).toBe("needs_auth")
+      expect(server.seen.discovers).toBe(1)
+    }),
+  )
+
   it.live("connects each Location on its own when the server refuses the shared connection", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "modern" })

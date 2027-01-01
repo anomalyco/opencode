@@ -10,12 +10,27 @@ const MAX_GUI_TOTAL_BYTES = 16 * 1024 * 1024
 const TAR_BLOCK = 512
 const TAR_NAME_MAX = 100
 const TAR_PREFIX_MAX = 155
+const MAX_ETAG_CACHE = 256
+// Only cache stat fingerprints once every file is past coarse filesystem timestamp ticks (up to 2 s on FAT32,
+// 1 s on HFS+, ~4–16 ms on ext4/NTFS) so same-tick, same-size in-place edits never hit a stale ETag.
+const STABLE_AGE_MS = 2_000
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true })
 const utf8Encoder = new TextEncoder()
+const etagCache = new Map<string, { readonly fingerprint: string; readonly etag: string }>()
 
 type GuiTextFile = { readonly path: string; readonly content: string }
-type ResolvedGuiFile = { readonly rel: string; readonly path: string; readonly size: number }
+type ResolvedGuiFile = {
+  readonly rel: string
+  readonly path: string
+  readonly size: number
+  readonly dev: bigint
+  readonly ino: bigint
+  readonly mode: bigint
+  readonly mtimeNs: bigint
+  readonly ctimeNs: bigint
+}
 type PackedGuiBundle = { readonly tar: Uint8Array; readonly etag: string }
+type UnmodifiedGuiBundle = { readonly etag: string }
 
 function isSkippedSegment(segment: string): boolean {
   return segment.startsWith(".") || segment === "node_modules" || segment === "target"
@@ -57,7 +72,7 @@ function decodeUtf8(bytes: Uint8Array): string | undefined {
 async function walkGuiFiles(
   directory: string,
   filter?: (rel: string) => boolean,
-): Promise<{ readonly entries: ResolvedGuiFile[] } | { readonly error: string } | undefined> {
+): Promise<{ readonly root: string; readonly entries: ResolvedGuiFile[] } | { readonly error: string } | undefined> {
   const root = await realpath(directory).catch(() => undefined)
   if (!root) return undefined
   const visited = new Set<string>([root])
@@ -73,7 +88,7 @@ async function walkGuiFiles(
       const full = path.join(dir, entry.name)
       const resolved = entry.isSymbolicLink() ? await realpath(full).catch(() => undefined) : full
       if (!resolved || !FSUtil.contains(rootDir, resolved)) continue
-      const info = entry.isSymbolicLink() ? await stat(resolved).catch(() => undefined) : undefined
+      const info = entry.isSymbolicLink() ? await stat(resolved, { bigint: true }).catch(() => undefined) : undefined
       const isDir = info ? info.isDirectory() : entry.isDirectory()
       if (isDir) {
         const canonDir = entry.isSymbolicLink() ? resolved : await realpath(full).catch(() => undefined)
@@ -94,16 +109,33 @@ async function walkGuiFiles(
         state.error = `plugin folder exceeds ${MAX_GUI_FILES} file limit`
         return
       }
-      const fileInfo = info ?? (await stat(resolved).catch(() => undefined))
+      const fileInfo = info ?? (await stat(resolved, { bigint: true }).catch(() => undefined))
       if (!fileInfo || !fileInfo.isFile()) continue
-      entries.push({ rel, path: resolved, size: fileInfo.size })
+      entries.push({
+        rel,
+        path: resolved,
+        size: Number(fileInfo.size),
+        dev: fileInfo.dev,
+        ino: fileInfo.ino,
+        mode: fileInfo.mode,
+        mtimeNs: fileInfo.mtimeNs,
+        ctimeNs: fileInfo.ctimeNs,
+      })
     }
   }
 
   await walk(root, root, 0)
   if (state.error) return { error: state.error }
   entries.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0))
-  return { entries }
+  return { root, entries }
+}
+
+function fingerprintEntries(entries: readonly ResolvedGuiFile[]): string {
+  return Hash.sha256(
+    entries
+      .map((entry) => `${entry.rel.length}:${entry.rel}\0${entry.dev}:${entry.ino}:${entry.mode}:${entry.size}:${entry.mtimeNs}:${entry.ctimeNs}`)
+      .join("\n"),
+  )
 }
 
 function splitTarPath(rel: string): { readonly prefix: Uint8Array; readonly name: Uint8Array } | undefined {
@@ -165,17 +197,34 @@ function encodeUstar(
 /** Packs a plugin's `./gui-experimental` folder into a deterministic POSIX ustar tar archive. */
 export async function packGuiBundle(
   directory: string,
-): Promise<PackedGuiBundle | { readonly error: string } | undefined> {
+  isNotModified?: (etag: string) => boolean,
+): Promise<PackedGuiBundle | UnmodifiedGuiBundle | { readonly error: string } | undefined> {
+  const cutoffNs = BigInt(Date.now() - STABLE_AGE_MS) * 1_000_000n
   const walked = await walkGuiFiles(directory, isKeptGuiFile)
   if (!walked || "error" in walked) return walked
+  const stable = walked.entries.every((entry) => entry.mtimeNs <= cutoffNs && entry.ctimeNs <= cutoffNs)
+  const fingerprint = stable ? fingerprintEntries(walked.entries) : undefined
+  if (fingerprint && isNotModified) {
+    const cached = etagCache.get(walked.root)
+    if (cached && cached.fingerprint === fingerprint && isNotModified(cached.etag)) {
+      etagCache.delete(walked.root)
+      etagCache.set(walked.root, cached)
+      return { etag: cached.etag }
+    }
+  }
   const files: Array<{ readonly rel: string; readonly bytes: Uint8Array }> = []
   let totalBytes = 0
+  let complete = true
   for (const entry of walked.entries) {
     if (entry.size > MAX_GUI_FILE_BYTES) {
       return { error: `plugin file exceeds ${MAX_GUI_FILE_BYTES / (1024 * 1024)} MiB limit` }
     }
     const bytes = await readFile(entry.path).catch(() => undefined)
-    if (!bytes) continue
+    if (!bytes) {
+      complete = false
+      continue
+    }
+    if (bytes.byteLength !== entry.size) complete = false
     if (bytes.byteLength > MAX_GUI_FILE_BYTES) {
       return { error: `plugin file exceeds ${MAX_GUI_FILE_BYTES / (1024 * 1024)} MiB limit` }
     }
@@ -187,10 +236,16 @@ export async function packGuiBundle(
   }
   const encoded = encodeUstar(files)
   if ("error" in encoded) return encoded
-  return {
-    tar: encoded.tar,
-    etag: `"${Hash.sha256(Buffer.from(encoded.tar.buffer, encoded.tar.byteOffset, encoded.tar.byteLength))}"`,
+  const etag = `"${Hash.sha256(Buffer.from(encoded.tar.buffer, encoded.tar.byteOffset, encoded.tar.byteLength))}"`
+  etagCache.delete(walked.root)
+  if (fingerprint && complete) {
+    if (etagCache.size >= MAX_ETAG_CACHE) {
+      const oldest = etagCache.keys().next().value
+      if (oldest !== undefined) etagCache.delete(oldest)
+    }
+    etagCache.set(walked.root, { fingerprint, etag })
   }
+  return { tar: encoded.tar, etag }
 }
 
 export async function readGuiFiles(

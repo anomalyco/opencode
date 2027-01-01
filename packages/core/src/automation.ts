@@ -357,7 +357,7 @@ const layer = Layer.effect(
     const beat = yield* FiberHandle.make()
     // Automations a Run now is running in this process.
     const manual = new Set<ID>()
-    // Runs in progress in this process, counted because a timer slot can start before the previous command exits.
+    // Code and shell runs in progress in this process, counted because a timer slot can start before the previous command exits.
     const inflight = new Map<ID, number>()
     const running = <A, E, R>(id: ID, effect: Effect.Effect<A, E, R>) =>
       Effect.acquireUseRelease(
@@ -423,10 +423,6 @@ const layer = Layer.effect(
             .pipe(
               // Only consulted for an ask. Never borrow an ambient grant, even if a hook turned a config allow into an ask.
               Effect.provideService(Permission.Unattended, [{ action: "subagent", resource: "*", effect: "deny" }]),
-              Effect.catchTag(
-                "Permission.BlockedError",
-                (error) => new InvalidError({ reason: `Cannot start subagent ${id}: ${error.message}` }),
-              ),
             )
         }
         return { agent, model: resolved }
@@ -452,16 +448,22 @@ const layer = Layer.effect(
         }
       }).pipe(inDirectory(directory, workspaceID))
 
-    // An automation whose folder is gone stays manageable, so it can be inspected and deleted.
-    // Skip booting a local Location when its directory is missing so periodic polls do not churn.
-    // Remote workspace placements do not live on the host filesystem, and `locations.has` includes
-    // private instances, so stat local directories directly instead of consulting `has`.
+    // An automation whose folder is gone or unreadable stays manageable, so it can be inspected and deleted.
+    // Read cold local directories without booting a full Location or attaching watchers so polls do not churn.
+    // Remote workspace placements do not live on the host filesystem, so keep them on the booted Location path.
     const visible = (directory: string, workspaceID?: Location.Ref["workspaceID"]) =>
       Effect.gen(function* () {
         if (workspaceID === undefined && host.available && !(yield* fs.isDir(directory))) return true
-        return yield* settings(directory, workspaceID).pipe(
-          Effect.map((value) => value.enabled),
-          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(directory), workspaceID })
+        const enabled =
+          workspaceID === undefined && locations.configEntries
+            ? locations.configEntries(ref).pipe(Effect.map((entries) => Config.latest(entries, "automations") ?? true))
+            : settings(directory, workspaceID).pipe(Effect.map((value) => value.enabled))
+        return yield* enabled.pipe(
+          Effect.catchTags({
+            "FileSystem.DirectoryNotFoundError": () => Effect.succeed(true),
+            "FileSystem.DirectoryAccessDeniedError": () => Effect.succeed(true),
+          }),
         )
       })
 
@@ -606,7 +608,14 @@ const layer = Layer.effect(
         return yield* new InvalidError({ reason: "The session that created this automation no longer exists" })
       if (owner.projectID !== record.projectID)
         return yield* new InvalidError({ reason: "The session that created this automation moved to another project" })
-      const target = yield* subagent(owner, to.subagent, undefined, to.model)
+      const target = yield* subagent(owner, to.subagent, undefined, to.model).pipe(
+        Effect.catchTags({
+          "Permission.BlockedError": (error) =>
+            new InvalidError({ reason: `Cannot start subagent ${to.subagent}: ${error.message}` }),
+          "Permission.CorrectedError": (error) =>
+            new InvalidError({ reason: `Cannot start subagent ${to.subagent}: ${error.message}` }),
+        }),
+      )
       // The id is derived from the run too, so a retry adopts the child it already started instead of leaking one.
       // Like the subagent tool's children it inherits the parent's location and permissions, but it reports to no one.
       const child = yield* sessions
@@ -786,7 +795,12 @@ const layer = Layer.effect(
             })
             .pipe(
               // A pause or trigger edit must not interrupt an accepted handoff before its checkpoint.
-              Effect.andThen(complete({ ...result, note: { ...result.note, lastMessageID: messageID } }, done)),
+              Effect.andThen(
+                complete(
+                  { ...result, note: { ...result.note, lastMessageID: messageID, lastDeliverySessionID: target.id } },
+                  done,
+                ),
+              ),
               Effect.uninterruptible,
               // Check the handoff location before accepting a run, even when the code ran elsewhere.
               instances.provide(target),
@@ -820,7 +834,12 @@ const layer = Layer.effect(
                 return yield* settle(record, run, {
                   ended: yield* Clock.currentTimeMillis,
                   updated: now,
-                  note: { lastOutcome: "skipped" },
+                  note: {
+                    lastOutcome: "skipped",
+                    lastOutput: target.revert
+                      ? "Session is reverted; previous prompt is still pending"
+                      : "Previous prompt is still pending in the session inbox",
+                  },
                 })
               }
             }
@@ -955,7 +974,9 @@ const layer = Layer.effect(
       const run = record && AutomationLifecycle.claim(record, AutomationLifecycle.ScheduledRun.make({ now: from }))
       if (!record || !run) return
       const now = yield* Clock.currentTimeMillis
-      yield* running(record.id, runDue(record, run, now)).pipe(
+      const due = runDue(record, run, now)
+      // Prompt runs only enqueue, so `running` reflects code and shell runs only.
+      yield* (record.action.type === "prompt" ? due : running(record.id, due)).pipe(
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
           const error = Cause.squash(cause)
@@ -1474,7 +1495,7 @@ const layer = Layer.effect(
     const exclusive = <A, E, R>(effect: Effect.Effect<A, E | InvalidError, R>, id: ID) =>
       Effect.acquireUseRelease(
         Effect.suspend(() => {
-          if (manual.has(id) || FiberMap.hasUnsafe(runs, id))
+          if (manual.has(id) || FiberMap.hasUnsafe(runs, id) || inflight.has(id))
             return Effect.fail(new InvalidError({ reason: "The automation is already running" }))
           manual.add(id)
           return Effect.void
@@ -1651,6 +1672,15 @@ const layer = Layer.effect(
       }),
       update: Effect.fn("Automation.update")(function* (input, invocation) {
         const record = yield* findVisible(input.id)
+        if (
+          input.name === undefined &&
+          input.trigger === undefined &&
+          input.action === undefined &&
+          input.expires === undefined &&
+          input.timeout === undefined &&
+          input.state === undefined
+        )
+          return info(record)
         const owner = record.sessionID === undefined ? undefined : yield* existing(record.sessionID)
         const trigger = input.trigger ?? record.schedule.trigger
         const action = input.action ?? record.action
@@ -1676,32 +1706,70 @@ const layer = Layer.effect(
           invocation,
           record,
         )
-        const change = { ...prepared.definition, expires: input.expires, state: input.state }
-        // prepare may have waited on a permission ask while a run settled, so the edit applies to the automation as
-        // it is now.
-        yield* transition(record.id, (current) =>
-          AutomationLifecycle.expiresFirst(current, change, prepared.now)
-            ? Effect.fail(new InvalidError({ reason: "The automation expires before it first runs" }))
-            : Effect.succeed(AutomationLifecycle.edit(current, change, prepared.now)),
-        )
+        // prepare may have waited on a permission ask while a run settled or another edit landed, so merge only the
+        // supplied fields onto the current row and reject if an authorized field changed underneath it.
+        yield* transition(record.id, (current) => {
+          if (
+            !isDeepStrictEqual(current.schedule.trigger, record.schedule.trigger) ||
+            !isDeepStrictEqual(current.action, record.action)
+          )
+            return Effect.fail(
+              new InvalidError({ reason: "The automation's trigger or action changed concurrently; retry the update" }),
+            )
+          const timeout = input.timeout === undefined ? current.timeout : prepared.definition.timeout
+          if (timeout !== undefined && prepared.definition.action.type === "prompt")
+            return Effect.fail(
+              new InvalidError({
+                reason:
+                  "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+              }),
+            )
+          const expiresAt = input.expires === undefined ? current.expiresAt : prepared.definition.expiresAt
+          const change = {
+            ...(current.sessionID !== undefined && { sessionID: current.sessionID }),
+            name: input.name ?? current.name,
+            tz: input.trigger === undefined ? current.tz : prepared.definition.tz,
+            action: prepared.definition.action,
+            ...(timeout !== undefined && { timeout }),
+            ...(expiresAt !== undefined && { expiresAt }),
+            plan: prepared.definition.plan,
+            expires: input.expires,
+            state: input.state,
+          }
+          if (AutomationLifecycle.expiresFirst(current, change, prepared.now))
+            return Effect.fail(new InvalidError({ reason: "The automation expires before it first runs" }))
+          return Effect.succeed(AutomationLifecycle.edit(current, change, prepared.now))
+        })
         // The new row is written before the old watch closes, so the loop reopens it on the new trigger. An open watch
         // on the same trigger only moves its expiry.
-        if (!isDeepStrictEqual(record.schedule.trigger, change.plan.trigger)) yield* FiberMap.remove(watches, record.id)
+        if (!isDeepStrictEqual(record.schedule.trigger, prepared.definition.plan.trigger))
+          yield* FiberMap.remove(watches, record.id)
         const deadline = deadlines.get(record.id)
-        if (deadline && input.expires !== undefined) yield* SubscriptionRef.set(deadline, change.expiresAt ?? null)
+        if (deadline && input.expires !== undefined)
+          yield* SubscriptionRef.set(deadline, prepared.definition.expiresAt ?? null)
         yield* doorbell.open
         return info(yield* find(record.id))
       }),
       list: Effect.fn("Automation.list")(function* (input) {
+        const checked = new Map<string, boolean>()
+        const checkVisible = (dir: string, workspaceID?: Location.Ref["workspaceID"]) => {
+          const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(dir), workspaceID })
+          const key = LocationServiceMap.key(ref)
+          const cached = checked.get(key)
+          if (cached !== undefined) return Effect.succeed(cached)
+          return visible(ref.directory, ref.workspaceID).pipe(
+            Effect.tap((value) => Effect.sync(() => void checked.set(key, value))),
+          )
+        }
         if (input?.sessionID !== undefined) {
           const session = yield* sessions.get(input.sessionID)
-          if (!(yield* visible(session.location.directory, session.location.workspaceID)))
+          if (!(yield* checkVisible(session.location.directory, session.location.workspaceID)))
             return yield* new DisabledError()
         }
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
-        if (directory !== undefined && !(yield* visible(directory))) return yield* new DisabledError()
+        if (directory !== undefined && !(yield* checkVisible(directory))) return yield* new DisabledError()
         // Reading ownership must not record a Project for a folder that was only asked about.
         const owner =
           directory === undefined
@@ -1726,12 +1794,8 @@ const layer = Layer.effect(
         const matching = rows.filter(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
         )
-        const shown = new Set(
-          yield* Effect.filter(new Set(matching.map((row) => row.directory)), (item) => visible(item)),
-        )
-        return (yield* readable(matching.filter((row) => shown.has(row.directory)))).map((record) =>
-          info(record, active.has(record.id)),
-        )
+        const shown = yield* Effect.filter(matching, (row) => checkVisible(row.directory))
+        return (yield* readable(shown)).map((record) => info(record, active.has(record.id)))
       }),
       get: Effect.fn("Automation.get")(function* (id, options) {
         const isRunning = inflight.has(id)
@@ -1760,6 +1824,13 @@ const layer = Layer.effect(
         const run = AutomationLifecycle.claim(record, AutomationLifecycle.ManualRun.make({}))
         // An event watch's action expects the event that triggered it.
         if (!run) return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
+        if (!host.available || (yield* fs.isDir(record.directory))) {
+          const enabled = yield* settings(record.directory).pipe(
+            Effect.map((value) => value.enabled),
+            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+          )
+          if (!enabled) return yield* new DisabledError()
+        }
         const now = yield* Clock.currentTimeMillis
         yield* runAction(record, run, now).pipe(
           Effect.catchCause((cause) => {

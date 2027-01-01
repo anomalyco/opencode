@@ -1,0 +1,1153 @@
+/// Pure sans-IO wire-v4 (`mux-v1`) session state machine (`caps: []`, zero I/O, zero unsafe).
+///
+/// Tracks negotiated `MuxSettings`, control channel (`ch 1`) fragmentation/reassembly with
+/// automatic `WINDOW_UPDATE` refill, dynamic `bulk-read` / `bulk-write` channels (`ch >= 2`,
+/// odd = home-initiated, even = worker-initiated) with per-channel send/recv credits and a
+/// global bulk credit pool, bounded `RESET` tombstones (512 entries), and `GOAWAY` draining.
+namespace worker_proto
+
+pub const MUX_MAX_CONCURRENT_CHANNELS: u64 = 256u64
+pub const MUX_RESET_TOMBSTONE_CAP: u64 = 512u64
+pub const MUX_MIN_CHANNEL_WINDOW: u32 = 64u32 * 1024u32
+pub const MUX_RELAYED_BULK_CREDIT: u32 = 256u32 * 1024u32
+pub const MUX_RELAYED_PER_CHANNEL_BULK_CREDIT: u32 = 128u32 * 1024u32
+
+@derive(std.Eq, std.Show, Copy)
+pub enum MuxRole {
+    Worker,
+    Home,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum MuxLinkKind {
+    DirectWs,
+    DirectP2p,
+    RelayedWs,
+    RelayedP2p,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct BulkDataFlags {
+    pub fin: bool,
+    pub msg_end: bool,
+}
+
+pub const BULK_FLAGS_DATA: BulkDataFlags = BulkDataFlags { fin: false, msg_end: false }
+pub const BULK_FLAGS_FIN: BulkDataFlags = BulkDataFlags { fin: true, msg_end: false }
+pub const BULK_FLAGS_OUTCOME: BulkDataFlags = BulkDataFlags { fin: true, msg_end: true }
+
+@derive(std.Eq, std.Show, Copy)
+pub struct MuxConfig {
+    pub role: MuxRole,
+    pub over_p2p: bool,
+    pub relayed: bool,
+    pub control_window: u32,
+    pub bulk_budget: u32,
+    pub per_channel_bulk_window: u32,
+}
+
+priv fn config_for_role(role: MuxRole, link: MuxLinkKind) -> MuxConfig {
+    let over_p2p = match link {
+        .DirectP2p | .RelayedP2p => true,
+        .DirectWs | .RelayedWs => false,
+    }
+    let relayed = match link {
+        .RelayedWs | .RelayedP2p => true,
+        .DirectWs | .DirectP2p => false,
+    }
+    MuxConfig {
+        role,
+        over_p2p,
+        relayed,
+        control_window: MUX_DEFAULT_CONTROL_CREDIT,
+        bulk_budget: if relayed { MUX_RELAYED_BULK_CREDIT } else { MUX_DEFAULT_BULK_CREDIT },
+        per_channel_bulk_window: if relayed { MUX_RELAYED_PER_CHANNEL_BULK_CREDIT } else { MUX_PER_CHANNEL_BULK_CREDIT },
+    }
+}
+
+pub fn MuxConfig.default_worker(link: MuxLinkKind) -> MuxConfig {
+    config_for_role(MuxRole.Worker, link)
+}
+
+pub fn MuxConfig.default_home(link: MuxLinkKind) -> MuxConfig {
+    config_for_role(MuxRole.Home, link)
+}
+
+@derive(std.Eq, std.Show)
+pub enum MuxEvent {
+    PeerSettings {
+        settings: MuxSettings,
+    },
+    ControlMessage {
+        data: Vec<u8>,
+    },
+    OpenBulkRead {
+        channel_id: u32,
+        path: str,
+        range: Option<BulkRange>,
+        initial_credit: u32,
+    },
+    OpenBulkWrite {
+        channel_id: u32,
+        path: str,
+        mode: BulkWriteMode,
+        initial_credit: u32,
+    },
+    OpenAck {
+        channel_id: u32,
+        ack: OpenAckPayload,
+    },
+    BulkData {
+        channel_id: u32,
+        data: Vec<u8>,
+        fin: bool,
+        msg_end: bool,
+    },
+    ChannelReset {
+        channel_id: u32,
+        code: ResetCode,
+        reason: Option<str>,
+    },
+    GoAway {
+        last_channel_id: u32,
+        code: ResetCode,
+        reason: Option<str>,
+    },
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum DynamicChannelKind {
+    BulkRead,
+    BulkWrite,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum DynamicChannelPhase {
+    PendingLocalAck,
+    AwaitingRemoteAck,
+    Open,
+}
+
+priv struct OutboundChunk {
+    data: Vec<u8>,
+    offset: u64,
+    fin: bool,
+    msg_end: bool,
+}
+
+priv struct DynamicChannel {
+    id: u32,
+    kind: DynamicChannelKind,
+    phase: DynamicChannelPhase,
+    local_initiated: bool,
+    send_credit: u32,
+    recv_window: u32,
+    recv_credit: u32,
+    recv_consumed: u32,
+    reserved_budget: u32,
+    local_fin_queued: bool,
+    local_fin_sent: bool,
+    remote_fin: bool,
+    outbound: Vec<OutboundChunk>,
+}
+
+pub struct MuxSession {
+    pub role: MuxRole,
+    pub over_p2p: bool,
+    pub relayed: bool,
+    pub transport_max_payload: u64,
+    pub local_control_window: u32,
+    pub local_bulk_budget_total: u32,
+    pub bulk_budget_available: u32,
+    pub per_channel_bulk_window: u32,
+    pub peer_settings_received: bool,
+    pub peer_settings: Option<MuxSettings>,
+    pub peer_max_bulk_payload: u64,
+    pub ch1_send_credit: u32,
+    pub ch1_recv_credit: u32,
+    pub ch1_consumed: u32,
+    pub next_channel_id: u32,
+    pub last_remote_channel_id: u32,
+    pub local_goaway: bool,
+    pub peer_goaway: Option<u32>,
+    ch1_pending_in: std.bytes.Bytes,
+    ch1_outbound: Vec<OutboundChunk>,
+    channels: Vec<DynamicChannel>,
+    dynamic_order: Vec<u32>,
+    dynamic_cursor: u64,
+    tombstones: Vec<u32>,
+    tier0: Vec<MuxFrame>,
+}
+
+/// Truncate a UTF-8 reason string to at most `MUX_MAX_REASON_BYTES` (512 bytes) on a valid char boundary.
+pub fn mux_truncate_reason(reason: str) -> str {
+    if reason.len() <= MUX_MAX_REASON_BYTES {
+        return reason.clone()
+    }
+    let end = reason.floor_char_boundary(MUX_MAX_REASON_BYTES)
+    reason[0u64..end].clone()
+}
+
+priv fn sanitize_reason(reason: Option<str>) -> Option<str> {
+    let .Some(r) = reason else { return .None }
+    let t = mux_truncate_reason(r)
+    if t.is_empty() { .None } else { .Some(t) }
+}
+
+/// Encode a `bulk-write` final JSON outcome (`DATA(MSG_END | FIN)` payload).
+pub fn encode_bulk_write_outcome(ok: bool, err: Option<FsError>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(96)
+    if ok {
+        out.push_str("{\"ok\":true}")
+    } else {
+        out.push_str("{\"ok\":false,\"error\":")
+        if err is .Some(fe) {
+            push_fs_error_json(mut out, fe)
+        } else {
+            let fallback = FsError { kind: FsErrorKind.Failed, message: "bulk write failed", actual: .None }
+            push_fs_error_json(mut out, fallback)
+        }
+        out.push_byte(125u8)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// Decode a `bulk-write` final JSON outcome, enforcing `ok=true` forbids `error` and `ok=false` requires `error`.
+pub fn decode_bulk_write_outcome(bytes: [u8]) -> (bool, Option<FsError>) fails { MuxError } {
+    let doc = parse_json_doc(bytes)?
+    let ok = jv_bool(doc, "ok")?
+    if ok {
+        if doc.get_view("error") is .Some(_) {
+            fail MuxError.BadFrame
+        }
+        return (true, .None)
+    }
+    let .Some(ev) = doc.get_view("error") else { fail MuxError.BadFrame }
+    let fe = parse_fs_error_jv(ev)?
+    (false, .Some(fe))
+}
+
+priv fn min_u64(a: u64, b: u64) -> u64 {
+    if a < b { a } else { b }
+}
+
+priv fn min_u32(a: u32, b: u32) -> u32 {
+    if a < b { a } else { b }
+}
+
+priv fn clamp_bulk_payload(requested: u64, transport_cap: u64) -> u64 {
+    let lo = if requested < 1024u64 { 1024u64 } else { requested }
+    min_u64(lo, transport_cap)
+}
+
+priv fn slice_vec_u8(src: Vec<u8>, start: u64, len: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(len)
+    for i: u64 in 0u64..len {
+        out.push(src[start + i])
+    }
+    out
+}
+
+priv fn build_local_settings(control_window: u32, relayed: bool, transport_max_payload: u64) -> MuxSettings {
+    let max_bulk: u32 = if relayed {
+        min_u64(MUX_RELAYED_BULK_PAYLOAD.to_u64(), transport_max_payload).to_u32()
+    } else {
+        transport_max_payload.to_u32()
+    }
+    let chs = Vec.new<str>()
+    chs.push("bulk-read")
+    chs.push("bulk-write")
+    MuxSettings {
+        version: 1u32,
+        control_credit: control_window,
+        max_bulk_payload: .Some(max_bulk),
+        channels: chs,
+    }
+}
+
+/// Create a new `MuxSession` and enqueue the local initial `SETTINGS` frame at Tier 0.
+pub fn MuxSession.new(cfg: MuxConfig) -> MuxSession {
+    let transport_cap = if cfg.over_p2p { MUX_MAX_PAYLOAD_P2P } else { MUX_MAX_PAYLOAD }
+    let ctrl_win = if cfg.control_window < MUX_INITIAL_CONTROL_CREDIT {
+        MUX_INITIAL_CONTROL_CREDIT
+    } else {
+        cfg.control_window
+    }
+    let initial_peer_bulk = if cfg.relayed {
+        min_u64(MUX_RELAYED_BULK_PAYLOAD.to_u64(), transport_cap)
+    } else {
+        transport_cap
+    }
+    let next_id: u32 = match cfg.role {
+        .Worker => 2u32,
+        .Home => 3u32,
+    }
+    let tier0 = Vec.new<MuxFrame>()
+    tier0.push(MuxFrame.Settings {
+        settings: build_local_settings(ctrl_win, cfg.relayed, transport_cap),
+    })
+    MuxSession {
+        role: cfg.role,
+        over_p2p: cfg.over_p2p,
+        relayed: cfg.relayed,
+        transport_max_payload: transport_cap,
+        local_control_window: ctrl_win,
+        local_bulk_budget_total: cfg.bulk_budget,
+        bulk_budget_available: cfg.bulk_budget,
+        per_channel_bulk_window: cfg.per_channel_bulk_window,
+        peer_settings_received: false,
+        peer_settings: .None,
+        peer_max_bulk_payload: initial_peer_bulk,
+        ch1_send_credit: MUX_INITIAL_CONTROL_CREDIT,
+        ch1_recv_credit: ctrl_win,
+        ch1_consumed: 0u32,
+        next_channel_id: next_id,
+        last_remote_channel_id: 0u32,
+        local_goaway: false,
+        peer_goaway: .None,
+        ch1_pending_in: std.bytes.Bytes.new(),
+        ch1_outbound: Vec.new<OutboundChunk>(),
+        channels: Vec.new<DynamicChannel>(),
+        dynamic_order: Vec.new<u32>(),
+        dynamic_cursor: 0u64,
+        tombstones: Vec.new<u32>(),
+        tier0,
+    }
+}
+
+pub fn MuxSession.local_settings(s: MuxSession) -> MuxSettings {
+    build_local_settings(s.local_control_window, s.relayed, s.transport_max_payload)
+}
+
+pub fn MuxSession.effective_max_bulk_payload(s: MuxSession) -> u64 {
+    min_u64(s.peer_max_bulk_payload, s.transport_max_payload)
+}
+
+pub fn MuxSession.active_channel_count(s: MuxSession) -> u64 {
+    s.channels.len()
+}
+
+pub fn MuxSession.tombstone_count(s: MuxSession) -> u64 {
+    s.tombstones.len()
+}
+
+pub fn MuxSession.is_tombstoned(s: MuxSession, channel_id: u32) -> bool {
+    for i: u64 in 0u64..s.tombstones.len() {
+        if s.tombstones[i] == channel_id {
+            return true
+        }
+    }
+    false
+}
+
+priv fn MuxSession.record_tombstone(mut s: MuxSession, channel_id: u32) {
+    if s.is_tombstoned(channel_id) {
+        return ()
+    }
+    s.tombstones.push(channel_id)
+    if s.tombstones.len() > MUX_RESET_TOMBSTONE_CAP {
+        let _ = try { std.Vec.remove(mut s.tombstones, 0u64)? } catch { std.NotFound => 0u32 }
+    }
+}
+
+priv fn MuxSession.is_local_channel_id(s: MuxSession, channel_id: u32) -> bool {
+    if channel_id < 2u32 { return false }
+    let is_odd = (channel_id % 2u32) == 1u32
+    match s.role {
+        .Home => is_odd,
+        .Worker => !is_odd,
+    }
+}
+
+priv fn MuxSession.find_channel_idx(s: MuxSession, channel_id: u32) -> Option<u64> {
+    for i: u64 in 0u64..s.channels.len() {
+        if s.channels[i].id == channel_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn MuxSession.remove_from_order(mut s: MuxSession, channel_id: u32) {
+    let i: u64 = 0u64
+    while i < s.dynamic_order.len() {
+        if s.dynamic_order[i] == channel_id {
+            let _ = try { std.Vec.remove(mut s.dynamic_order, i)? } catch { std.NotFound => 0u32 }
+            if i < s.dynamic_cursor && s.dynamic_cursor > 0u64 {
+                s.dynamic_cursor -= 1u64
+            }
+        } else {
+            i += 1u64
+        }
+    }
+    if s.dynamic_order.is_empty() {
+        s.dynamic_cursor = 0u64
+    } else if s.dynamic_cursor >= s.dynamic_order.len() {
+        s.dynamic_cursor = 0u64
+    }
+}
+
+priv fn MuxSession.remove_channel_and_return_budget(mut s: MuxSession, channel_id: u32) -> bool {
+    let .Some(idx) = s.find_channel_idx(channel_id) else { return false }
+    let budget = s.channels[idx].reserved_budget
+    s.channels[idx].reserved_budget = 0u32
+    s.bulk_budget_available += budget
+    let _ = try {
+        let _ = std.Vec.remove(mut s.channels, idx)?
+        true
+    } catch {
+        std.NotFound => false
+    }
+    s.remove_from_order(channel_id)
+    true
+}
+
+priv fn MuxSession.release_channel_budget(mut s: MuxSession, idx: u64) {
+    let b = s.channels[idx].reserved_budget
+    if b > 0u32 {
+        s.channels[idx].reserved_budget = 0u32
+        s.bulk_budget_available += b
+    }
+}
+
+priv fn MuxSession.maybe_refill_control(mut s: MuxSession) {
+    if s.ch1_consumed == 0u32 {
+        return ()
+    }
+    let half = s.local_control_window / 2u32
+    let low = s.ch1_recv_credit.to_u64() < s.transport_max_payload
+    if s.ch1_consumed < half && !low {
+        return ()
+    }
+    let inc = s.ch1_consumed
+    s.ch1_consumed = 0u32
+    // Refill recv_credit BEFORE emitting WINDOW_UPDATE so peer cannot outrun our check.
+    s.ch1_recv_credit += inc
+    s.tier0.push(MuxFrame.WindowUpdate {
+        channel_id: MUX_CONTROL_CHANNEL,
+        increment: inc,
+    })
+}
+
+pub fn MuxSession.channel_send_credit(s: MuxSession, channel_id: u32) -> Option<u32> {
+    if channel_id == MUX_CONTROL_CHANNEL {
+        return .Some(s.ch1_send_credit)
+    }
+    let .Some(idx) = s.find_channel_idx(channel_id) else { return .None }
+    .Some(s.channels[idx].send_credit)
+}
+
+pub fn MuxSession.channel_recv_credit(s: MuxSession, channel_id: u32) -> Option<u32> {
+    if channel_id == MUX_CONTROL_CHANNEL {
+        return .Some(s.ch1_recv_credit)
+    }
+    let .Some(idx) = s.find_channel_idx(channel_id) else { return .None }
+    .Some(s.channels[idx].recv_credit)
+}
+
+/// Queue an outbound control JSON message on channel 1 (fragmented with `MSG_END` on final chunk).
+pub fn MuxSession.send_control(mut s: MuxSession, msg: Vec<u8>) fails { MuxError } {
+    if msg.len() > MUX_MAX_CONTROL_MESSAGE {
+        fail MuxError.TooLong
+    }
+    s.ch1_outbound.push(OutboundChunk {
+        data: msg.clone(),
+        offset: 0u64,
+        fin: false,
+        msg_end: true,
+    })
+}
+
+priv fn MuxSession.reserve_bulk_window(mut s: MuxSession, requested_window: u32) -> u32 fails { MuxError } {
+    let want = if requested_window == 0u32 {
+        s.per_channel_bulk_window
+    } else {
+        min_u32(requested_window, s.per_channel_bulk_window)
+    }
+    if want == 0u32 {
+        return 0u32
+    }
+    if s.bulk_budget_available == 0u32 {
+        fail MuxError.FlowControl
+    }
+    let granted = min_u32(want, s.bulk_budget_available)
+    s.bulk_budget_available -= granted
+    granted
+}
+
+/// Initiate an outbound `bulk-read` dynamic channel (odd ID for Home, even ID for Worker).
+pub fn MuxSession.open_bulk_read(
+    mut s: MuxSession,
+    path: str,
+    range: Option<BulkRange>,
+    requested_window: u32,
+) -> u32 fails { MuxError } {
+    if s.local_goaway || s.peer_goaway is .Some(_) {
+        fail MuxError.GoingAway
+    }
+    if s.channels.len() >= MUX_MAX_CONCURRENT_CHANNELS {
+        fail MuxError.FlowControl
+    }
+    if s.next_channel_id > std.u32.MAX - 2u32 {
+        fail MuxError.FlowControl
+    }
+    let granted = s.reserve_bulk_window(requested_window)?
+    let id = s.next_channel_id
+    s.next_channel_id += 2u32
+    s.channels.push(DynamicChannel {
+        id,
+        kind: DynamicChannelKind.BulkRead,
+        phase: DynamicChannelPhase.AwaitingRemoteAck,
+        local_initiated: true,
+        send_credit: 0u32,
+        recv_window: granted,
+        recv_credit: granted,
+        recv_consumed: 0u32,
+        reserved_budget: granted,
+        local_fin_queued: true,
+        local_fin_sent: true,
+        remote_fin: false,
+        outbound: Vec.new<OutboundChunk>(),
+    })
+    s.tier0.push(MuxFrame.Open {
+        channel_id: id,
+        open: OpenPayload.BulkRead {
+            path: path.clone(),
+            range,
+            initial_credit: granted,
+        },
+    })
+    id
+}
+
+/// Initiate an outbound `bulk-write` dynamic channel (odd ID for Home, even ID for Worker).
+pub fn MuxSession.open_bulk_write(
+    mut s: MuxSession,
+    path: str,
+    mode: BulkWriteMode,
+    outcome_credit: u32,
+) -> u32 fails { MuxError } {
+    if s.local_goaway || s.peer_goaway is .Some(_) {
+        fail MuxError.GoingAway
+    }
+    if s.channels.len() >= MUX_MAX_CONCURRENT_CHANNELS {
+        fail MuxError.FlowControl
+    }
+    if s.next_channel_id > std.u32.MAX - 2u32 {
+        fail MuxError.FlowControl
+    }
+    let granted = if outcome_credit == 0u32 {
+        0u32
+    } else {
+        s.reserve_bulk_window(outcome_credit)?
+    }
+    let id = s.next_channel_id
+    s.next_channel_id += 2u32
+    s.channels.push(DynamicChannel {
+        id,
+        kind: DynamicChannelKind.BulkWrite,
+        phase: DynamicChannelPhase.AwaitingRemoteAck,
+        local_initiated: true,
+        send_credit: 0u32,
+        recv_window: granted,
+        recv_credit: granted,
+        recv_consumed: 0u32,
+        reserved_budget: granted,
+        local_fin_queued: false,
+        local_fin_sent: false,
+        remote_fin: false,
+        outbound: Vec.new<OutboundChunk>(),
+    })
+    s.tier0.push(MuxFrame.Open {
+        channel_id: id,
+        open: OpenPayload.BulkWrite {
+            path: path.clone(),
+            mode,
+            initial_credit: granted,
+        },
+    })
+    id
+}
+
+/// Accept a remote-initiated `bulk-read` channel and enqueue `OPEN_ACK(ok=true)`.
+pub fn MuxSession.accept_bulk_read(mut s: MuxSession, channel_id: u32, info: Option<FileInfo>) fails { MuxError } {
+    if s.is_tombstoned(channel_id) {
+        return ()
+    }
+    let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+    if s.channels[idx].phase != DynamicChannelPhase.PendingLocalAck || s.channels[idx].kind != DynamicChannelKind.BulkRead {
+        fail MuxError.BadFrame
+    }
+    s.channels[idx].phase = DynamicChannelPhase.Open
+    s.dynamic_order.push(channel_id)
+    s.tier0.push(MuxFrame.OpenAck {
+        channel_id,
+        ack: OpenAckPayload.Ok {
+            initial_credit: 0u32,
+            info,
+        },
+    })
+}
+
+/// Accept a remote-initiated `bulk-write` channel, reserve receive credit from the global bulk pool,
+/// enqueue `OPEN_ACK(ok=true)`, and return the granted receive window.
+pub fn MuxSession.accept_bulk_write(mut s: MuxSession, channel_id: u32, requested_window: u32) -> u32 fails { MuxError } {
+    if s.is_tombstoned(channel_id) {
+        return 0u32
+    }
+    let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+    if s.channels[idx].phase != DynamicChannelPhase.PendingLocalAck || s.channels[idx].kind != DynamicChannelKind.BulkWrite {
+        fail MuxError.BadFrame
+    }
+    let granted = s.reserve_bulk_window(requested_window)?
+    s.channels[idx].phase = DynamicChannelPhase.Open
+    s.channels[idx].recv_window = granted
+    s.channels[idx].recv_credit = granted
+    s.channels[idx].recv_consumed = 0u32
+    s.channels[idx].reserved_budget = granted
+    s.dynamic_order.push(channel_id)
+    s.tier0.push(MuxFrame.OpenAck {
+        channel_id,
+        ack: OpenAckPayload.Ok {
+            initial_credit: granted,
+            info: .None,
+        },
+    })
+    granted
+}
+
+/// Reject a pending remote-initiated `OPEN` with `OPEN_ACK(ok=false)` and tombstone the channel ID.
+pub fn MuxSession.reject_open(
+    mut s: MuxSession,
+    channel_id: u32,
+    code: ResetCode,
+    message: str,
+    fs_error: Option<FsError>,
+) fails { MuxError } {
+    if s.is_tombstoned(channel_id) {
+        return ()
+    }
+    let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+    if s.channels[idx].phase != DynamicChannelPhase.PendingLocalAck {
+        fail MuxError.BadFrame
+    }
+    let _ = s.remove_channel_and_return_budget(channel_id)
+    s.record_tombstone(channel_id)
+    s.tier0.push(MuxFrame.OpenAck {
+        channel_id,
+        ack: OpenAckPayload.Err {
+            code: code.to_u8(),
+            message: message.clone(),
+            fs_error: fs_error.clone(),
+        },
+    })
+}
+
+/// Queue outbound `DATA` (and optional `FIN`/`MSG_END`) on an open dynamic channel.
+pub fn MuxSession.send_bulk_data(
+    mut s: MuxSession,
+    channel_id: u32,
+    data: Vec<u8>,
+    flags: BulkDataFlags,
+) fails { MuxError } {
+    let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+    if s.channels[idx].phase != DynamicChannelPhase.Open || s.channels[idx].local_fin_queued {
+        fail MuxError.BadFrame
+    }
+    if flags.fin {
+        s.channels[idx].local_fin_queued = true
+    }
+    s.channels[idx].outbound.push(OutboundChunk {
+        data: data.clone(),
+        offset: 0u64,
+        fin: flags.fin,
+        msg_end: flags.msg_end,
+    })
+}
+
+/// Account for `bytes` consumed by the host on an inbound dynamic channel, automatically emitting
+/// a `WINDOW_UPDATE` once consumed bytes cross half the channel's receive window (or credit drops
+/// below one max frame).
+pub fn MuxSession.consume_bulk(mut s: MuxSession, channel_id: u32, bytes: u32) fails { MuxError } {
+    if bytes == 0u32 {
+        return ()
+    }
+    let .Some(idx) = s.find_channel_idx(channel_id) else { return () }
+    if s.channels[idx].remote_fin || s.channels[idx].recv_window == 0u32 {
+        return ()
+    }
+    let accounted = s.channels[idx].recv_credit.to_u64() + s.channels[idx].recv_consumed.to_u64() + bytes.to_u64()
+    if accounted > s.channels[idx].recv_window.to_u64() {
+        fail MuxError.FlowControl
+    }
+    s.channels[idx].recv_consumed += bytes
+    let half = s.channels[idx].recv_window / 2u32
+    let threshold = if half == 0u32 { 1u32 } else { half }
+    let low = s.channels[idx].recv_credit.to_u64() < s.transport_max_payload
+    if s.channels[idx].recv_consumed >= threshold || low {
+        let inc = s.channels[idx].recv_consumed
+        s.channels[idx].recv_consumed = 0u32
+        s.channels[idx].recv_credit += inc
+        s.tier0.push(MuxFrame.WindowUpdate {
+            channel_id,
+            increment: inc,
+        })
+    }
+}
+
+/// Reset a dynamic channel locally, return its bulk budget, record a tombstone, and enqueue `RESET`.
+pub fn MuxSession.reset_channel(
+    mut s: MuxSession,
+    channel_id: u32,
+    code: ResetCode,
+    reason: Option<str>,
+) fails { MuxError } {
+    if channel_id < 2u32 {
+        fail MuxError.BadFrame
+    }
+    if s.is_tombstoned(channel_id) {
+        return ()
+    }
+    let _ = s.remove_channel_and_return_budget(channel_id)
+    s.record_tombstone(channel_id)
+    s.tier0.push(MuxFrame.Reset {
+        channel_id,
+        code,
+        reason: sanitize_reason(reason),
+    })
+}
+
+/// Initiate graceful drain by emitting `GOAWAY` and rejecting any subsequent incoming or local `OPEN`s.
+pub fn MuxSession.send_goaway(mut s: MuxSession, code: ResetCode, reason: Option<str>) {
+    s.local_goaway = true
+    s.tier0.push(MuxFrame.GoAway {
+        last_channel_id: s.last_remote_channel_id,
+        code,
+        reason: sanitize_reason(reason),
+    })
+}
+
+/// Process one decoded inbound `MuxFrame`, updating credits/channel state and returning emitted host events.
+pub fn MuxSession.on_frame(mut s: MuxSession, frame: MuxFrame) -> Vec<MuxEvent> fails { MuxError } {
+    let events = Vec.new<MuxEvent>()
+    match frame {
+        .Settings { settings } => {
+            if settings.version != 1u32 || settings.control_credit < MUX_INITIAL_CONTROL_CREDIT {
+                fail MuxError.BadFrame
+            }
+            if settings.max_bulk_payload is .Some(m) {
+                if m < 1024u32 || m.to_u64() > MUX_MAX_PAYLOAD {
+                    fail MuxError.BadFrame
+                }
+                s.peer_max_bulk_payload = clamp_bulk_payload(m.to_u64(), s.transport_max_payload)
+            } else {
+                s.peer_max_bulk_payload = s.transport_max_payload
+            }
+            if !s.peer_settings_received {
+                s.peer_settings_received = true
+                let delta = settings.control_credit - MUX_INITIAL_CONTROL_CREDIT
+                let sum = s.ch1_send_credit.to_u64() + delta.to_u64()
+                if sum > std.u32.MAX.to_u64() {
+                    fail MuxError.FlowControl
+                }
+                s.ch1_send_credit = sum.to_u32()
+            }
+            let copy_chs = Vec.with_capacity<str>(settings.channels.len())
+            for i: u64 in 0u64..settings.channels.len() { copy_chs.push(settings.channels[i].clone()) }
+            let stored = MuxSettings {
+                version: settings.version,
+                control_credit: settings.control_credit,
+                max_bulk_payload: settings.max_bulk_payload,
+                channels: copy_chs,
+            }
+            s.peer_settings = .Some(stored)
+            events.push(MuxEvent.PeerSettings { settings: settings.clone() })
+        }
+        .Open { channel_id, open } => {
+            if channel_id < 2u32 || s.is_local_channel_id(channel_id) || channel_id <= s.last_remote_channel_id {
+                fail MuxError.BadFrame
+            }
+            s.last_remote_channel_id = channel_id
+            if s.local_goaway {
+                s.record_tombstone(channel_id)
+                s.tier0.push(MuxFrame.OpenAck {
+                    channel_id,
+                    ack: OpenAckPayload.Err {
+                        code: ResetCode.Superseded.to_u8(),
+                        message: "Link draining",
+                        fs_error: .None,
+                    },
+                })
+                return events
+            }
+            if s.channels.len() >= MUX_MAX_CONCURRENT_CHANNELS {
+                s.record_tombstone(channel_id)
+                s.tier0.push(MuxFrame.OpenAck {
+                    channel_id,
+                    ack: OpenAckPayload.Err {
+                        code: ResetCode.FlowControl.to_u8(),
+                        message: "Too many concurrent channels",
+                        fs_error: .None,
+                    },
+                })
+                return events
+            }
+            match open {
+                .BulkRead { path, range, initial_credit } => {
+                    s.channels.push(DynamicChannel {
+                        id: channel_id,
+                        kind: DynamicChannelKind.BulkRead,
+                        phase: DynamicChannelPhase.PendingLocalAck,
+                        local_initiated: false,
+                        send_credit: initial_credit,
+                        recv_window: 0u32,
+                        recv_credit: 0u32,
+                        recv_consumed: 0u32,
+                        reserved_budget: 0u32,
+                        local_fin_queued: false,
+                        local_fin_sent: false,
+                        remote_fin: true,
+                        outbound: Vec.new<OutboundChunk>(),
+                    })
+                    events.push(MuxEvent.OpenBulkRead {
+                        channel_id,
+                        path: path.clone(),
+                        range,
+                        initial_credit,
+                    })
+                }
+                .BulkWrite { path, mode, initial_credit } => {
+                    s.channels.push(DynamicChannel {
+                        id: channel_id,
+                        kind: DynamicChannelKind.BulkWrite,
+                        phase: DynamicChannelPhase.PendingLocalAck,
+                        local_initiated: false,
+                        send_credit: initial_credit,
+                        recv_window: 0u32,
+                        recv_credit: 0u32,
+                        recv_consumed: 0u32,
+                        reserved_budget: 0u32,
+                        local_fin_queued: false,
+                        local_fin_sent: false,
+                        remote_fin: false,
+                        outbound: Vec.new<OutboundChunk>(),
+                    })
+                    events.push(MuxEvent.OpenBulkWrite {
+                        channel_id,
+                        path: path.clone(),
+                        mode,
+                        initial_credit,
+                    })
+                }
+            }
+        }
+        .OpenAck { channel_id, ack } => {
+            if channel_id < 2u32 {
+                fail MuxError.BadFrame
+            }
+            if s.is_tombstoned(channel_id) {
+                return events
+            }
+            let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+            if !s.channels[idx].local_initiated || s.channels[idx].phase != DynamicChannelPhase.AwaitingRemoteAck {
+                fail MuxError.BadFrame
+            }
+            match ack {
+                .Ok { initial_credit, info } => {
+                    s.channels[idx].phase = DynamicChannelPhase.Open
+                    s.channels[idx].send_credit = initial_credit
+                    s.dynamic_order.push(channel_id)
+                    events.push(MuxEvent.OpenAck {
+                        channel_id,
+                        ack: OpenAckPayload.Ok { initial_credit, info },
+                    })
+                }
+                .Err { code, message, fs_error } => {
+                    let _ = s.remove_channel_and_return_budget(channel_id)
+                    s.record_tombstone(channel_id)
+                    events.push(MuxEvent.OpenAck {
+                        channel_id,
+                        ack: OpenAckPayload.Err { code, message: message.clone(), fs_error: fs_error.clone() },
+                    })
+                }
+            }
+        }
+        .Data { channel_id, fin, msg_end, payload } => {
+            if channel_id == 0u32 {
+                fail MuxError.BadFrame
+            }
+            if channel_id == MUX_CONTROL_CHANNEL {
+                if fin {
+                    fail MuxError.BadFrame
+                }
+                let n = payload.len()
+                if n > s.ch1_recv_credit.to_u64() {
+                    fail MuxError.FlowControl
+                }
+                if s.ch1_pending_in.len() + n > MUX_MAX_CONTROL_MESSAGE {
+                    fail MuxError.TooLong
+                }
+                s.ch1_recv_credit -= n.to_u32()
+                s.ch1_consumed += n.to_u32()
+                if !msg_end {
+                    if n > 0u64 {
+                        s.ch1_pending_in.push_bytes(payload.view_of())
+                    }
+                    s.maybe_refill_control()
+                    return events
+                }
+                let complete = if s.ch1_pending_in.is_empty() {
+                    payload.clone()
+                } else {
+                    if n > 0u64 {
+                        s.ch1_pending_in.push_bytes(payload.view_of())
+                    }
+                    let taken = std.mem.replace(mut s.ch1_pending_in, std.bytes.Bytes.new())
+                    std.bytes.Bytes.into_vec(move taken)
+                }
+                events.push(MuxEvent.ControlMessage { data: complete })
+                s.maybe_refill_control()
+                return events
+            }
+            if s.is_tombstoned(channel_id) {
+                return events
+            }
+            let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+            if s.channels[idx].remote_fin {
+                fail MuxError.BadFrame
+            }
+            let n = payload.len()
+            if n > s.channels[idx].recv_credit.to_u64() {
+                fail MuxError.FlowControl
+            }
+            s.channels[idx].recv_credit -= n.to_u32()
+            if fin {
+                s.channels[idx].remote_fin = true
+                s.release_channel_budget(idx)
+                if s.channels[idx].local_fin_sent {
+                    let _ = s.remove_channel_and_return_budget(channel_id)
+                    s.record_tombstone(channel_id)
+                }
+            }
+            events.push(MuxEvent.BulkData {
+                channel_id,
+                data: payload.clone(),
+                fin,
+                msg_end,
+            })
+        }
+        .WindowUpdate { channel_id, increment } => {
+            if channel_id == 0u32 || increment == 0u32 {
+                fail MuxError.BadFrame
+            }
+            if channel_id == MUX_CONTROL_CHANNEL {
+                let sum = s.ch1_send_credit.to_u64() + increment.to_u64()
+                if sum > std.u32.MAX.to_u64() {
+                    fail MuxError.FlowControl
+                }
+                s.ch1_send_credit = sum.to_u32()
+                return events
+            }
+            if s.is_tombstoned(channel_id) {
+                return events
+            }
+            let .Some(idx) = s.find_channel_idx(channel_id) else { fail MuxError.BadFrame }
+            let sum = s.channels[idx].send_credit.to_u64() + increment.to_u64()
+            if sum > std.u32.MAX.to_u64() {
+                fail MuxError.FlowControl
+            }
+            s.channels[idx].send_credit = sum.to_u32()
+        }
+        .Reset { channel_id, code, reason } => {
+            if channel_id < 2u32 {
+                fail MuxError.BadFrame
+            }
+            if s.is_tombstoned(channel_id) {
+                return events
+            }
+            if !s.remove_channel_and_return_budget(channel_id) {
+                fail MuxError.BadFrame
+            }
+            s.record_tombstone(channel_id)
+            events.push(MuxEvent.ChannelReset { channel_id, code, reason: reason.clone() })
+        }
+        .GoAway { last_channel_id, code, reason } => {
+            s.peer_goaway = .Some(last_channel_id)
+            let to_abort = Vec.new<u32>()
+            for i: u64 in 0u64..s.channels.len() {
+                if s.channels[i].local_initiated && s.channels[i].id > last_channel_id {
+                    to_abort.push(s.channels[i].id)
+                }
+            }
+            for i: u64 in 0u64..to_abort.len() {
+                let cid = to_abort[i]
+                let _ = s.remove_channel_and_return_budget(cid)
+                s.record_tombstone(cid)
+                let r_copy: Option<str> = if reason is .Some(rs) { .Some(rs.clone()) } else { .None }
+                events.push(MuxEvent.ChannelReset { channel_id: cid, code, reason: r_copy })
+            }
+            events.push(MuxEvent.GoAway { last_channel_id, code, reason: reason.clone() })
+        }
+    }
+    events
+}
+
+/// Decode one decrypted Noise plaintext `mux-v1` frame and process it through `on_frame`.
+pub fn MuxSession.on_plaintext(mut s: MuxSession, plain: [u8]) -> Vec<MuxEvent> fails { MuxError } {
+    let frame = mux_decode(plain)?
+    s.on_frame(frame)?
+}
+
+priv fn MuxSession.take_dynamic_frame(mut s: MuxSession, cid: u32, pos: u64, max_bulk: u64) -> Option<MuxFrame> {
+    let .Some(idx) = s.find_channel_idx(cid) else { return .None }
+    if s.channels[idx].outbound.is_empty() {
+        return .None
+    }
+    let rem = s.channels[idx].outbound[0].data.len() - s.channels[idx].outbound[0].offset
+    if rem == 0u64 {
+        let send_fin = s.channels[idx].outbound[0].fin
+        let send_msg_end = s.channels[idx].outbound[0].msg_end
+        let _ = try {
+            let _ = std.Vec.remove(mut s.channels[idx].outbound, 0u64)?
+            true
+        } catch {
+            std.NotFound => false
+        }
+        if send_fin {
+            s.channels[idx].local_fin_sent = true
+            if s.channels[idx].remote_fin {
+                let _ = s.remove_channel_and_return_budget(cid)
+                s.record_tombstone(cid)
+            } else if !s.dynamic_order.is_empty() {
+                s.dynamic_cursor = (pos + 1u64) % s.dynamic_order.len()
+            }
+        } else if !s.dynamic_order.is_empty() {
+            s.dynamic_cursor = (pos + 1u64) % s.dynamic_order.len()
+        }
+        return .Some(MuxFrame.Data {
+            channel_id: cid,
+            fin: send_fin,
+            msg_end: send_msg_end,
+            payload: Vec.new<u8>(),
+        })
+    }
+    if s.channels[idx].send_credit == 0u32 {
+        return .None
+    }
+    let cap = min_u64(min_u64(rem, max_bulk), s.channels[idx].send_credit.to_u64())
+    let off = s.channels[idx].outbound[0].offset
+    let payload = slice_vec_u8(s.channels[idx].outbound[0].data, off, cap)
+    s.channels[idx].outbound[0].offset += cap
+    s.channels[idx].send_credit -= cap.to_u32()
+    let piece_done = s.channels[idx].outbound[0].offset >= s.channels[idx].outbound[0].data.len()
+    let send_fin = piece_done && s.channels[idx].outbound[0].fin
+    let send_msg_end = piece_done && s.channels[idx].outbound[0].msg_end
+    if piece_done {
+        let _ = try {
+            let _ = std.Vec.remove(mut s.channels[idx].outbound, 0u64)?
+            true
+        } catch {
+            std.NotFound => false
+        }
+    }
+    if send_fin {
+        s.channels[idx].local_fin_sent = true
+        if s.channels[idx].remote_fin {
+            let _ = s.remove_channel_and_return_budget(cid)
+            s.record_tombstone(cid)
+        } else if !s.dynamic_order.is_empty() {
+            s.dynamic_cursor = (pos + 1u64) % s.dynamic_order.len()
+        }
+    } else if !s.dynamic_order.is_empty() {
+        s.dynamic_cursor = (pos + 1u64) % s.dynamic_order.len()
+    }
+    .Some(MuxFrame.Data {
+        channel_id: cid,
+        fin: send_fin,
+        msg_end: send_msg_end,
+        payload,
+    })
+}
+
+/// Poll the next outbound `MuxFrame` in priority order: Tier 0 -> Channel 1 control -> dynamic bulk RR.
+pub fn MuxSession.poll_out_frame(mut s: MuxSession) -> Option<MuxFrame> {
+    if !s.tier0.is_empty() {
+        let popped: Option<MuxFrame> = try {
+            Option.Some(std.Vec.remove(mut s.tier0, 0u64)?)
+        } catch {
+            std.NotFound => Option.None
+        }
+        if popped is .Some(f) {
+            return .Some(f)
+        }
+    }
+
+    // Tier 1: Control channel (`ch 1`)
+    if !s.ch1_outbound.is_empty() {
+        let rem = s.ch1_outbound[0].data.len() - s.ch1_outbound[0].offset
+        if rem == 0u64 {
+            let _ = try {
+                let _ = std.Vec.remove(mut s.ch1_outbound, 0u64)?
+                true
+            } catch {
+                std.NotFound => false
+            }
+            return .Some(MuxFrame.Data {
+                channel_id: MUX_CONTROL_CHANNEL,
+                fin: false,
+                msg_end: true,
+                payload: Vec.new<u8>(),
+            })
+        }
+        if s.ch1_send_credit > 0u32 {
+            let cap = min_u64(min_u64(rem, s.transport_max_payload), s.ch1_send_credit.to_u64())
+            let off = s.ch1_outbound[0].offset
+            let payload = slice_vec_u8(s.ch1_outbound[0].data, off, cap)
+            s.ch1_outbound[0].offset += cap
+            s.ch1_send_credit -= cap.to_u32()
+            let done = s.ch1_outbound[0].offset >= s.ch1_outbound[0].data.len()
+            if done {
+                let _ = try {
+                    let _ = std.Vec.remove(mut s.ch1_outbound, 0u64)?
+                    true
+                } catch {
+                    std.NotFound => false
+                }
+            }
+            return .Some(MuxFrame.Data {
+                channel_id: MUX_CONTROL_CHANNEL,
+                fin: false,
+                msg_end: done,
+                payload,
+            })
+        }
+    }
+
+    // Tier 2/3: Round-robin across open dynamic bulk channels using cursor
+    let count = s.dynamic_order.len()
+    let max_bulk = s.effective_max_bulk_payload()
+    for step: u64 in 0u64..count {
+        let pos = (s.dynamic_cursor + step) % count
+        let cid = s.dynamic_order[pos]
+        if s.take_dynamic_frame(cid, pos, max_bulk) is .Some(frame) {
+            return .Some(frame)
+        }
+    }
+    .None
+}
+
+/// Drain all currently ready outbound frames.
+pub fn MuxSession.drain_out_frames(mut s: MuxSession) -> Vec<MuxFrame> {
+    let out = Vec.new<MuxFrame>()
+    while true {
+        let .Some(f) = s.poll_out_frame() else { break }
+        out.push(f)
+    }
+    out
+}
+
+/// Poll and encode the next outbound `mux-v1` frame into Noise plaintext bytes.
+pub fn MuxSession.poll_out_plaintext(mut s: MuxSession) -> Option<Vec<u8>> fails { MuxError } {
+    let .Some(f) = s.poll_out_frame() else { return .None }
+    .Some(mux_encode(f)?)
+}

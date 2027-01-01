@@ -2,7 +2,7 @@
 // `GET /api/experimental/session/stats` (never the user's service, whose stats endpoint crashes it), after one
 // session with two turns ran on it. The range and the activity calendar end today, so the server and both clients
 // run on a clock that starts at a fixed noon (UTC), and the captures stay the same from day to day.
-import { HOME_PLACEHOLDER } from "../../lib/app"
+import { HOME_PLACEHOLDER_CONNECTED } from "../../lib/app"
 import { defineSim, started } from "../../sim/scenario"
 
 export default defineSim({
@@ -17,7 +17,7 @@ export default defineSim({
     {
       checkpoint: "home",
       until: "Simulated Model",
-      masks: [HOME_PLACEHOLDER],
+      masks: [HOME_PLACEHOLDER_CONNECTED],
     },
     { type: "/stats" },
     { until: "/stats" },

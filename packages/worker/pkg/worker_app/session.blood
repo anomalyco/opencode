@@ -1,0 +1,153 @@
+/// Worker RPC session dispatcher shared by `blood-p2p`, WebSocket, and `stdio` modes.
+namespace worker_app
+
+pub const DEFAULT_RELAY_URL: str = "wss://p2p.anoma.ly/ws"
+
+pub fn platform_os() -> str {
+    match std.os.target() {
+        .MacOs => "darwin",
+        .Windows => "win32",
+        .Linux => "linux",
+        _ => "linux",
+    }
+}
+
+pub fn platform_arch() -> str {
+    match std.os.host_cpu() {
+        .Aarch64 => "arm64",
+        .X86_64 => "x64",
+    }
+}
+
+pub fn platform_name() -> str {
+    "${platform_os()}/${platform_arch()}"
+}
+
+pub fn platform_home() -> str needs { std.sys.Env } {
+    std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "/")
+}
+
+/// Escapes `s` as a JSON string literal including surrounding quotes.
+pub fn json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 { out.push_byte(32u8) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Resolves the machine's hostname (Linux `/proc/sys/kernel/hostname`, `hostname` command,
+/// or `HOSTNAME`/`COMPUTERNAME` env fallback).
+pub fn system_hostname() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let proc_h: Option<str> = try {
+            let txt = std.sys.Fs.read_text("/proc/sys/kernel/hostname")?
+            let t = txt.trim()
+            if t.is_empty() { .None } else { .Some(t) }
+        } catch {
+            std.sys.IoError { .. } => .None
+            std.Malformed { .. } => .None
+        }
+        if proc_h is .Some(h) { return h }
+    }
+    let cmd_h: Option<str> = try {
+        let out = std.sys.Process.run(std.sys.command("hostname"))?
+        let t = out.stdout.trim()
+        if t.is_empty() { .None } else { .Some(t) }
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+    if cmd_h is .Some(h) { return h }
+    let host = std.sys.Env.var("HOSTNAME") ?? (std.sys.Env.var("COMPUTERNAME") ?? "worker")
+    if host.is_empty() { "worker" } else { host }
+}
+
+pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if override_name is .Some(n) {
+        if !n.is_empty() { return n.clone() }
+    }
+    system_hostname()
+}
+
+/// Formats the public-only JSON payload for `opencode-worker pubkey --json`.
+/// Takes ONLY the 32-byte public key — never accepts or exposes secret seed bytes.
+pub fn format_pubkey_json(pub_key: [u8; 32], hostname: str, platform: str, version: str) -> str {
+    let hex = std.enc.hex_32(pub_key)
+    let b64 = std.enc.base64_str(pub_key, std.enc.Base64.UrlNoPad)
+    "{\"pubkey\":${json_quote(hex)},\"pubkey_b64url\":${json_quote(b64)},\"hostname\":${json_quote(hostname)},\"platform\":${json_quote(platform)},\"version\":${json_quote(version)}}\n"
+}
+
+pub fn build_hello(
+    pm: worker_engine.ProcessManager,
+    instance: str,
+    protocol: u32,
+) -> worker_proto.FromWorker needs { std.sys.Env } {
+    let caps = Vec.new<str>()
+    caps.push("blood-p2p")
+    caps.push("output-file")
+    worker_proto.FromWorker.Hello {
+        hello: worker_proto.Hello {
+            protocol,
+            os: platform_os(),
+            arch: platform_arch(),
+            home: platform_home(),
+            shell: .None,
+            instance: instance.clone(),
+            processes: pm.snapshot(),
+            links: [],
+            version: .Some(worker_proto.WORKER_VERSION),
+            capabilities: caps,
+        }
+    }
+}
+
+pub fn dispatch_to_worker(
+    mut pm: worker_engine.ProcessManager,
+    msg: worker_proto.ToWorker,
+    max_message: u64,
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let out = Vec.new<worker_proto.FromWorker>()
+    match msg {
+        .Start { id, argv, cwd, env, stdin, output_file } => {
+            out.push(pm.start(id, argv, cwd, env, stdin, output_file))
+        }
+        .Stdin { id, req, data } => {
+            out.push(pm.write_stdin(id, req, data))
+        }
+        .Attach { id, from } => {
+            let replayed = pm.attach(id, from)
+            for i: u64 in 0u64..replayed.len() { out.push(replayed[i].clone()) }
+        }
+        .Kill { id, signal } => {
+            if pm.kill(id, signal) is .Some(ev) { out.push(ev) }
+        }
+        .Release { id } => {
+            pm.release(id)
+        }
+        .Fs { req, call } => {
+            out.push(worker_engine.execute_fs_reply(req, call, max_message))
+        }
+        .PeerAccept { req, .. }
+        | .PeerConnect { req, .. }
+        | .PeerClose { req, .. }
+        | .PeerReceive { req, .. }
+        | .PeerSend { req, .. }
+        | .PeerAllow { req, .. }
+        | .PeerForward { req, .. }
+        | .PeerRevoke { req, .. } => {
+            out.push(worker_proto.FromWorker.Peer { req, ok: false, message: .Some("peer channels not yet enabled") })
+        }
+        .Update { .. } | .HelloRefused { .. } => (),
+    }
+    out
+}

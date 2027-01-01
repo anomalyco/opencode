@@ -180,6 +180,10 @@ impl PanelsHost for App {
         self.settings.full_panel()
     }
 
+    fn toggle_panel_layout(&mut self, from_toggle: bool, tx: &mut Tx) -> bool {
+        crate::shell::focus_mode::toggle_last_layout(self, from_toggle, tx)
+    }
+
     fn panel_header_window_drag(&self) -> bool {
         crate::view::chrome().sidebar_header()
     }
@@ -288,10 +292,6 @@ impl PanelsHost for App {
     }
 
     fn on_side_tab_selected(&mut self, key: &str) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(tid) = key.strip_prefix("browser:").and_then(|s| s.parse::<u64>().ok()) {
-            crate::surfaces::browser::rpc::on_user_selected_tab(self, tid);
-        }
         if !key.starts_with("file:") {
             crate::files::split::cancel_file_opens(self, None);
             if let Some(m) = crate::files::split::ready_module(self) { let _ = (m.blur_files_filter)(self); }
@@ -343,6 +343,7 @@ impl PanelsHost for App {
     }
 
     fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
+        crate::shell::focus_mode::dismiss_tray(self, tx);
         if !self.side_open() { crate::shell::focus_mode::on_side_closed(self, tx); crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
         if !self.side_open() && !self.bottom_open() { crate::terminal::split::cancel_pending_opens(self, "Terminal panel hidden"); }
         self.sync_visible_browser_tabs();
@@ -756,7 +757,7 @@ impl Feature<App> for PanelsFeature {
                 "side",
                 opencode_i18n::key!("rune.panel.toggle"),
                 crate::commands::order::SIDE,
-                |s, tx| s.toggle_side_region(tx),
+                |s, tx| { if !crate::shell::focus_mode::toggle_last_layout(s, false, tx) { s.toggle_side_region(tx); } },
             )
             .bind_id(Bind::SideToggle.id())
             .when(|s| s.in_root_session() && !s.narrow()),

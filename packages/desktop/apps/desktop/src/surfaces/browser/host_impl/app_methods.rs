@@ -1,5 +1,5 @@
 //! Thin inherent `App` forwarding wrappers preserving existing `apps/desktop` call sites while
-//! the browser surface logic lives in free functions over `BrowserSurfaceHost` / `BrowserRpcHost`.
+//! the browser surface logic lives in free functions over `BrowserSurfaceHost`.
 
 use browser_pane::{ContextKind, PickedElement, PreviewSpec, TabDriver};
 use browser_policy::AppSchemeSource;

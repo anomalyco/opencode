@@ -1,0 +1,82 @@
+/* The site's underline tabs: quiet mono labels on a 1px track, the current one in strong ink with a
+   2px bar lying on the track, as wide as its label, with no animation. Hovering or pressing one shows
+   a 1px line in the stronger border colour. The legal documents' Document | History tabs and the docs'
+   section tabs share it; each page draws its own track and row (routes/legal/legal.css,
+   docs-lockup.css). */
+:is(
+  [data-page="legal-document"] [data-slot="view-tabs"] button,
+  [data-site][data-layout="docs"] [data-component="docs-sections"] [data-slot="links"] a
+) {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  background: none;
+  border-radius: 0;
+  font-family: var(--font-mono);
+  font-size: var(--mono-size);
+  white-space: nowrap;
+  color: var(--text-weak);
+  -webkit-text-stroke: 0;
+  cursor: pointer;
+  transition: color 150ms ease;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset-inline: 6px;
+    bottom: 0;
+    height: 2px;
+    background: var(--text-strong);
+    opacity: 0;
+    transform: none;
+    transition: none;
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    &:hover {
+      color: var(--text-strong);
+
+      &::after {
+        height: 1px;
+        background: var(--border-strong);
+        opacity: 1;
+      }
+    }
+  }
+
+  &:active {
+    color: var(--text-strong);
+
+    &::after {
+      height: 1px;
+      background: var(--border-strong);
+      opacity: 1;
+    }
+  }
+
+  &:is([aria-selected="true"], [aria-current="page"]) {
+    color: var(--text-strong);
+    -webkit-text-stroke: 0;
+
+    &::after {
+      height: 2px;
+      background: var(--text-strong);
+      opacity: 1;
+    }
+  }
+
+  /* The focus ring frames the label above the line, inside the row's clipped overflow. */
+  &:focus-visible {
+    outline: none;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 8px 0 6px;
+      outline: 2px solid var(--link);
+      outline-offset: -2px;
+    }
+  }
+}

@@ -90,44 +90,23 @@ impl ScriptedModel {
 }
 
 fn finish_ev(reason: FinishReason, usage: Option<Usage>) -> StreamEvent {
-    StreamEvent::Finish(FinishEvent {
-        finish: FinishDetails::new(reason),
-        usage,
-        message: None,
-        native: None,
-    })
+    let mut ev = FinishEvent::new(FinishDetails::new(reason));
+    ev.usage = usage;
+    StreamEvent::Finish(ev)
 }
 
 fn text_events(id: &str, text: &str, usage: Option<Usage>) -> Vec<StreamEvent> {
     vec![
-        StreamEvent::TextStart(TextStartEvent {
-            id: id.into(),
-            native: None,
-        }),
-        StreamEvent::TextDelta(TextDeltaEvent {
-            id: id.into(),
-            text: text.into(),
-            native: None,
-        }),
-        StreamEvent::TextEnd(TextEndEvent {
-            id: id.into(),
-            text: None,
-            native: None,
-        }),
+        StreamEvent::TextStart(TextStartEvent::new(id)),
+        StreamEvent::TextDelta(TextDeltaEvent::new(id, text)),
+        StreamEvent::TextEnd(TextEndEvent::new(id)),
         finish_ev(FinishReason::Stop, usage),
     ]
 }
 
 fn tool_call_events(id: &str, name: &str, input: Value) -> Vec<StreamEvent> {
     vec![
-        StreamEvent::ToolCall(ToolCallEvent {
-            id: id.into(),
-            name: name.into(),
-            namespace: None,
-            input,
-            provider_executed: None,
-            native: None,
-        }),
+        StreamEvent::ToolCall(ToolCallEvent::new(id, name, input)),
         finish_ev(FinishReason::ToolCalls, None),
     ]
 }
@@ -182,11 +161,11 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
     .api_key("fixture")
     .model_with(
         "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
-            max_tokens_field: Some(MaxTokensField::MaxTokens),
-            require_reasoning: Some(true),
-            ..Compatibility::default()
-        }),
+        opencode_ai::provider::ModelDefinition::default().compatibility(
+            Compatibility::new()
+                .max_tokens_field(MaxTokensField::MaxTokens)
+                .require_reasoning(true),
+        ),
     )
     .unwrap();
 
@@ -320,13 +299,8 @@ async fn replays_groq_parallel_tool_calls_with_native_passthrough() {
             .api_key("fixture")
             .model_with(
                 "qwen/qwen3.6-27b",
-                opencode_ai::provider::ModelDefinition::default().capabilities(Capabilities {
-                    tools: Some(ToolCapabilities {
-                        strict: Some(false),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
+                opencode_ai::provider::ModelDefinition::default()
+                    .capabilities(Capabilities::new().tools(ToolCapabilities::new().strict(false))),
             )
             .unwrap();
 
@@ -425,28 +399,14 @@ async fn replays_togetherai_streams_tool_call_with_typed_tool() {
 async fn loop_runs_tool_calls_and_sends_full_assistant_turn_back() {
     let script = ScriptedModel::new();
     script.push(vec![
-        StreamEvent::TextStart(TextStartEvent {
-            id: "text-1".into(),
-            native: None,
-        }),
-        StreamEvent::TextDelta(TextDeltaEvent {
-            id: "text-1".into(),
-            text: "Reading.".into(),
-            native: None,
-        }),
-        StreamEvent::TextEnd(TextEndEvent {
-            id: "text-1".into(),
-            text: None,
-            native: None,
-        }),
-        StreamEvent::ToolCall(ToolCallEvent {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            namespace: None,
-            input: json!({ "path": "a.txt" }),
-            provider_executed: None,
-            native: None,
-        }),
+        StreamEvent::TextStart(TextStartEvent::new("text-1")),
+        StreamEvent::TextDelta(TextDeltaEvent::new("text-1", "Reading.")),
+        StreamEvent::TextEnd(TextEndEvent::new("text-1")),
+        StreamEvent::ToolCall(ToolCallEvent::new(
+            "call-1",
+            "read_file",
+            json!({ "path": "a.txt" }),
+        )),
         finish_ev(FinishReason::ToolCalls, None),
     ]);
     script.push(text_events("text-2", "The file says hello.", None));
@@ -509,36 +469,32 @@ async fn loop_runs_tool_calls_and_sends_full_assistant_turn_back() {
 async fn loop_ends_with_one_finish_summing_usage_across_steps() {
     let script = ScriptedModel::new();
     script.push(vec![
-        StreamEvent::ToolCall(ToolCallEvent {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            namespace: None,
-            input: json!({ "path": "a.txt" }),
-            provider_executed: None,
-            native: None,
-        }),
+        StreamEvent::ToolCall(ToolCallEvent::new(
+            "call-1",
+            "read_file",
+            json!({ "path": "a.txt" }),
+        )),
         finish_ev(
             FinishReason::ToolCalls,
-            Some(Usage {
-                input_tokens: Some(10),
-                output_tokens: Some(4),
-                context_tokens: Some(10),
-                cost: Some(UsageCost {
-                    usd: 0.5,
-                    source: UsageCostSource::Provider,
-                }),
-                ..Default::default()
+            Some({
+                let mut v = Usage::default();
+                v.input_tokens = Some(10);
+                v.output_tokens = Some(4);
+                v.context_tokens = Some(10);
+                v.cost = Some(UsageCost::new(0.5, UsageCostSource::Provider));
+                v
             }),
         ),
     ]);
     script.push(text_events(
         "text-1",
         "Done.",
-        Some(Usage {
-            input_tokens: Some(20),
-            output_tokens: Some(6),
-            context_tokens: Some(20),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(20);
+            v.output_tokens = Some(6);
+            v.context_tokens = Some(20);
+            v
         }),
     ));
 
@@ -571,10 +527,7 @@ async fn loop_ends_with_one_finish_summing_usage_across_steps() {
     assert_eq!(usage.context_tokens, Some(20));
     assert_eq!(
         usage.cost,
-        Some(UsageCost {
-            usd: 0.5,
-            source: UsageCostSource::Provider
-        })
+        Some(UsageCost::new(0.5, UsageCostSource::Provider))
     );
 }
 
@@ -723,12 +676,11 @@ async fn loop_stops_when_until_returns_true_without_running_tools() {
 async fn loop_sends_unparseable_tool_input_back_as_error_and_continues() {
     let script = ScriptedModel::new();
     script.push(vec![
-        StreamEvent::ToolInputError(ToolInputErrorEvent {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            namespace: None,
-            raw: "{\"path\": \"a.txt\"".into(),
-        }),
+        StreamEvent::ToolInputError(ToolInputErrorEvent::new(
+            "call-1",
+            "read_file",
+            "{\"path\": \"a.txt\"",
+        )),
         finish_ev(FinishReason::ToolCalls, None),
     ]);
     script.push(tool_call_events(
@@ -771,20 +723,16 @@ async fn loop_sends_unparseable_tool_input_back_as_error_and_continues() {
 async fn loop_stops_at_length_without_running_tool_calls() {
     let script = ScriptedModel::new();
     script.push(vec![
-        StreamEvent::ToolCall(ToolCallEvent {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            namespace: None,
-            input: json!({ "path": "a.txt" }),
-            provider_executed: None,
-            native: None,
-        }),
-        StreamEvent::ToolInputError(ToolInputErrorEvent {
-            id: "call-2".into(),
-            name: "read_file".into(),
-            namespace: None,
-            raw: "{\"path\": \"b".into(),
-        }),
+        StreamEvent::ToolCall(ToolCallEvent::new(
+            "call-1",
+            "read_file",
+            json!({ "path": "a.txt" }),
+        )),
+        StreamEvent::ToolInputError(ToolInputErrorEvent::new(
+            "call-2",
+            "read_file",
+            "{\"path\": \"b",
+        )),
         finish_ev(FinishReason::Length, None),
     ]);
 
@@ -817,14 +765,11 @@ async fn loop_stops_at_content_filter_and_unknown_without_running_tool_calls() {
     for reason in [FinishReason::ContentFilter, FinishReason::Unknown] {
         let script = ScriptedModel::new();
         script.push(vec![
-            StreamEvent::ToolCall(ToolCallEvent {
-                id: "call-1".into(),
-                name: "read_file".into(),
-                namespace: None,
-                input: json!({ "path": "a.txt" }),
-                provider_executed: None,
-                native: None,
-            }),
+            StreamEvent::ToolCall(ToolCallEvent::new(
+                "call-1",
+                "read_file",
+                json!({ "path": "a.txt" }),
+            )),
             finish_ev(reason, None),
         ]);
 
@@ -896,15 +841,12 @@ async fn loop_forces_caller_tool_choice_on_first_step_only() {
 async fn loop_fails_without_running_tools_when_step_stream_fails() {
     let script = ScriptedModel::new();
     script.push_raw(vec![
-        Ok(StreamEvent::StepStart(StepStartEvent { index: 0 })),
-        Ok(StreamEvent::ToolCall(ToolCallEvent {
-            id: "call-1".into(),
-            name: "read_file".into(),
-            namespace: None,
-            input: json!({ "path": "a.txt" }),
-            provider_executed: None,
-            native: None,
-        })),
+        Ok(StreamEvent::StepStart(StepStartEvent::new(0))),
+        Ok(StreamEvent::ToolCall(ToolCallEvent::new(
+            "call-1",
+            "read_file",
+            json!({ "path": "a.txt" }),
+        ))),
         Err(AiError::new(
             AiErrorReason::Provider {
                 problem: ProviderProblem::Internal,
@@ -971,9 +913,10 @@ async fn loop_preserves_tool_order_and_rejects_duplicates() {
 #[tokio::test]
 async fn collect_folds_single_stream_and_rejects_missing_finish() {
     let script = ScriptedModel::new();
-    let usage = Some(Usage {
-        input_tokens: Some(7),
-        ..Default::default()
+    let usage = Some({
+        let mut v = Usage::default();
+        v.input_tokens = Some(7);
+        v
     });
     script.push(text_events("text-1", "Hello.", usage.clone()));
 
@@ -1007,7 +950,7 @@ async fn collect_folds_single_stream_and_rejects_missing_finish() {
 
     // Stream without finish fails with ProviderProblem::IncompleteStream.
     let no_finish = EventStream::new(futures_util::stream::iter(vec![Ok(
-        StreamEvent::StepStart(StepStartEvent { index: 0 }),
+        StreamEvent::StepStart(StepStartEvent::new(0)),
     )]));
     let err = no_finish.collect_loop().await.unwrap_err();
     assert!(matches!(
@@ -1032,17 +975,13 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
             .api_key("test")
             .model_with(
                 "gpt-5.4",
-                opencode_ai::provider::ModelDefinition::default().capabilities(Capabilities {
-                    tools: Some(ToolCapabilities {
-                        freeform: Some(vec![
-                            FreeformFormat::Text,
-                            FreeformFormat::Lark,
-                            FreeformFormat::Regex,
-                        ]),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                }),
+                opencode_ai::provider::ModelDefinition::default().capabilities(
+                    Capabilities::new().tools(ToolCapabilities::new().freeform(vec![
+                        FreeformFormat::Text,
+                        FreeformFormat::Lark,
+                        FreeformFormat::Regex,
+                    ])),
+                ),
             )
             .unwrap();
 
@@ -1092,11 +1031,11 @@ async fn openai_chat_encodes_and_streams_freeform_custom_tools() {
                     + "data: [DONE]\n\n";
                 let mut headers = BTreeMap::new();
                 headers.insert("content-type".into(), "text/event-stream".into());
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
-                })
+                    Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
+                ))
             })
         }
     }
@@ -1126,11 +1065,10 @@ fn inline_tool_updates_fold_into_top_level_tools_on_openai_chat() {
                 chat,
                 vec![
                     Message::user("One."),
-                    Message::System(SystemMessage {
-                        content: vec![SystemPart::new("Note.")],
-                        effort: None,
-                        tools: Some(ToolChanges::new().add([write_def])),
-                    }),
+                    Message::System(
+                        SystemMessage::new(vec![SystemPart::new("Note.")])
+                            .tools(ToolChanges::new().add([write_def])),
+                    ),
                 ],
             )
             .tools([read_def]),
@@ -1176,10 +1114,8 @@ fn tool_schema_projection_selects_sanitizer_by_model_and_compatibility() {
             .api_key("test")
             .model_with(
                 "my-endpoint",
-                opencode_ai::provider::ModelDefinition::default().compatibility(Compatibility {
-                    sanitizer: Some(ToolSchemaSanitizer::Moonshot),
-                    ..Default::default()
-                }),
+                opencode_ai::provider::ModelDefinition::default()
+                    .compatibility(Compatibility::new().sanitizer(ToolSchemaSanitizer::Moonshot)),
             )
             .unwrap();
     let k_body = client

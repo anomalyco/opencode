@@ -1,0 +1,232 @@
+/// Unit tests for `main.blood`.
+namespace ai_bench
+
+priv fn aib_is_run(r: CliArgs, want: u64) -> bool {
+    match r {
+        .Run { iters } => iters == want,
+        .Help | .Err => false,
+    }
+}
+
+priv fn aib_is_help(r: CliArgs) -> bool {
+    match r {
+        .Help => true,
+        .Run | .Err => false,
+    }
+}
+
+priv fn aib_is_err(r: CliArgs, want: str) -> bool {
+    match r {
+        .Err { message } => message == want,
+        .Run | .Help => false,
+    }
+}
+
+priv layer AibTestEnv: std.sys.Env {
+    fn var(_name: str) -> Option<str> { .None }
+    fn var_bytes(_name: str) -> Option<std.bytes.Bytes> { .None }
+    fn vars_bytes() -> Vec<std.sys.EnvEntryBytes> { [] }
+    fn arg(i: u64) -> Option<str> {
+        if i == 0u64 { .Some("--iters") } else if i == 1u64 { .Some("5") } else { .None }
+    }
+    fn arg_bytes(_i: u64) -> Option<std.bytes.Bytes> { .None }
+    fn hostname() -> str fails { std.sys.IoError } { "bench-test" }
+}
+
+test "aib_hash_usage hashes cost_usd only when has_cost is true and normalizes negative zero" {
+    let neg_zero: f64 = std.f64.from_bits(std.f64.SIGN)
+    let no_cost_a: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: false, cost_usd: 0.0 })
+    let no_cost_b: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: false, cost_usd: 1.25 })
+    let no_cost_c: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: false, cost_usd: neg_zero })
+    assert no_cost_a == no_cost_b && no_cost_a == no_cost_c
+
+    let cost_pz: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: 0.0 })
+    let cost_nz: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: neg_zero })
+    let cost_q: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: 0.25 })
+    let cost_h: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: 0.5 })
+    assert cost_pz == cost_nz
+    assert cost_pz != no_cost_a
+    assert cost_q != cost_pz && cost_q != cost_h
+
+    let nan_a: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: std.f64.from_bits(0x7ff8_0000_0000_0000u64) })
+    let nan_b: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: std.f64.from_bits(0x7ff8_0000_0000_0001u64) })
+    let nan_c: u64 = aib_hash_usage(std.hash.FNV_BASIS, ai.Usage { input_tokens: 10u64, has_cost: true, cost_usd: std.f64.from_bits(0xfff8_0000_0000_0000u64) })
+    assert nan_a == nan_b && nan_a == nan_c && nan_a != cost_pz
+}
+
+test "aib_parse_args handles defaults, smoke, split and joined iters, help, zero, and overflow" {
+    assert aib_is_run(aib_parse_args([]), AIB_DEFAULT_ITERS)
+    assert aib_is_run(aib_parse_args(["--smoke"]), AIB_SMOKE_ITERS)
+    assert aib_is_run(aib_parse_args(["--iters", "42"]), 42u64)
+    assert aib_is_run(aib_parse_args(["--iters=7"]), 7u64)
+    assert aib_is_run(aib_parse_args(["--iters", "18446744073709551615"]), std.u64.MAX)
+    assert aib_is_run(aib_parse_args(["--iters=18446744073709551615"]), std.u64.MAX)
+    assert aib_is_err(aib_parse_args(["--smoke", "--iters=9"]), "cannot combine --smoke and --iters")
+    assert aib_is_err(aib_parse_args(["--iters=9", "--smoke"]), "cannot combine --smoke and --iters")
+    assert aib_is_err(aib_parse_args(["--smoke", "--iters", "9"]), "cannot combine --smoke and --iters")
+    assert aib_is_err(aib_parse_args(["--iters", "9", "--smoke"]), "cannot combine --smoke and --iters")
+    assert aib_is_run(aib_parse_args(["--iters", "4", "--iters=9"]), 9u64)
+    assert aib_is_run(aib_parse_args(["--iters=4", "--iters", "9"]), 9u64)
+    assert aib_is_help(aib_parse_args(["-h"]))
+    assert aib_is_help(aib_parse_args(["--help"]))
+    assert aib_is_err(aib_parse_args(["--iters", "0"]), "--iters must be positive")
+    assert aib_is_err(aib_parse_args(["--iters=0"]), "--iters must be positive")
+    assert aib_is_err(aib_parse_args(["--iters", "18446744073709551616"]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--iters=18446744073709551616"]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--iters"]), "missing value for --iters")
+    assert aib_is_err(aib_parse_args(["--iters", ""]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--iters", "abc"]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--iters="]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--iters=abc"]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--iters=+5"]), "invalid --iters value")
+    assert aib_is_err(aib_parse_args(["--unknown"]), "unknown argument: --unknown")
+
+    provide { AibTestEnv } {
+        let env_args: Vec<str> = std.os.args()
+        assert env_args.len() == 2u64 && env_args[0u64] == "--iters" && env_args[1u64] == "5"
+        assert aib_is_run(aib_parse_args(env_args), 5u64)
+    }
+}
+
+priv fn aib_outcome_is_err(o: BenchOutcome, want: str) -> bool {
+    match o {
+        .Ok => false,
+        .Err { message } => message == want,
+    }
+}
+
+priv fn aib_outcome_err_starts_with(o: BenchOutcome, prefix: str) -> bool {
+    match o {
+        .Ok => false,
+        .Err { message } => message.starts_with(prefix),
+    }
+}
+
+test "aib_run_workload reports decode and verification errors" {
+    provide { std.sys.Clock.Fixed } {
+        assert aib_outcome_err_starts_with(aib_run_workload("ovf", .OpenAiChat, aib_oac_chunks(), std.u64.MAX), "ovf: input_bytes overflow")
+        assert aib_outcome_err_starts_with(aib_run_workload("bad", .OpenAiChat, ["{not-json"], 1u64), "bad: decode failed: ")
+        assert aib_outcome_err_starts_with(aib_run_workload("empty", .OpenAiChat, [], 1u64), "empty: decode failed: ")
+        assert aib_outcome_is_err(
+            aib_run_workload("no_r", .OpenAiChat, ["{\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}"], 1u64),
+            "no_r: missing ReasoningDelta",
+        )
+        assert aib_outcome_is_err(
+            aib_run_workload("no_t", .OpenAiChat, ["{\"choices\":[{\"delta\":{\"reasoning_content\":\"r\"},\"finish_reason\":\"stop\"}]}"], 1u64),
+            "no_t: missing TextDelta",
+        )
+        assert aib_outcome_is_err(
+            aib_run_workload("no_c", .OpenAiChat, ["{\"choices\":[{\"delta\":{\"reasoning_content\":\"r\",\"content\":\"t\"},\"finish_reason\":\"stop\"}]}"], 1u64),
+            "no_c: missing ToolCall",
+        )
+        assert aib_outcome_is_err(
+            aib_run_workload("bad_c", .OpenAiChat, ["{\"choices\":[{\"delta\":{\"reasoning_content\":\"r\",\"content\":\"t\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{\"}}]},\"finish_reason\":\"tool_calls\"}]}"], 1u64),
+            "bad_c: unexpected ToolInputError",
+        )
+    }
+}
+
+test "aib_push_result formats zero-padded hex checksum, milliseconds, and trailing comma" {
+    let buf = std.bytes.Bytes.new()
+    aib_push_result(mut buf, "demo", BenchResult { events_count: 14u64, checksum: 427u64, input_bytes: 512u64, elapsed_ns: 12005000u64 }, true)
+    assert (buf.to_str() ?? "") == "\"demo\":{\"events_count\":14,\"checksum_fnv1a64\":\"00000000000001ab\",\"input_bytes\":512,\"elapsed_ns\":12005000,\"elapsed_ms\":12.005},"
+
+    let tail = std.bytes.Bytes.new()
+    aib_push_result(mut tail, "tail", BenchResult { events_count: 0u64, checksum: std.u64.MAX, input_bytes: 0u64, elapsed_ns: 3045999u64 }, false)
+    assert (tail.to_str() ?? "") == "\"tail\":{\"events_count\":0,\"checksum_fnv1a64\":\"ffffffffffffffff\",\"input_bytes\":0,\"elapsed_ns\":3045999,\"elapsed_ms\":3.045}"
+
+    let esc = std.bytes.Bytes.new()
+    aib_push_result(mut esc, "a\"b\\c\nd", BenchResult { events_count: 1u64, checksum: 0u64, input_bytes: 2u64, elapsed_ns: 0u64 }, false)
+    assert (esc.to_str() ?? "") == "\"a\\\"b\\\\c\\nd\":{\"events_count\":1,\"checksum_fnv1a64\":\"0000000000000000\",\"input_bytes\":2,\"elapsed_ns\":0,\"elapsed_ms\":0.000}"
+
+    let workloads: Vec<BenchWorkload> = aib_workloads()
+    assert workloads.len() == 4u64
+    assert workloads[0u64].name == "openai_chat_payload_decode"
+    assert workloads[1u64].name == "openai_responses_payload_decode"
+    assert workloads[2u64].name == "anthropic_payload_decode"
+    assert workloads[3u64].name == "google_payload_decode"
+}
+
+test "aib_hash_event distinguishes all 14 variants and is sensitive to fields" {
+    let b: u64 = std.hash.FNV_BASIS
+    let u = ai.Usage { input_tokens: 1u64, output_tokens: 2u64, total_tokens: 3u64 }
+    let evs: Vec<ai.StreamEvent> = [
+        .StepStart { index: 0u32 },
+        .ReasoningStart { id: "a", field: "f" },
+        .ReasoningDelta { id: "a", text: "t", field: "f" },
+        .ReasoningEnd { id: "a", signature: .Some("s") },
+        .TextStart { id: "a" },
+        .TextDelta { id: "a", text: "t" },
+        .TextEnd { id: "a", thought_signature: .Some("s") },
+        .ToolInputStart { id: "a", name: "n" },
+        .ToolInputDelta { id: "a", name: "n", text: "t" },
+        .ToolInputEnd { id: "a", name: "n", arguments: .Some("{}") },
+        .ToolInputError { id: "a", name: "n", raw_input: "{", error: "e" },
+        .ToolCall { id: "a", name: "n", arguments_json: "{}", thought_signature: .Some("s") },
+        .StepFinish { index: 0u32, reason: .Stop, raw_reason: "stop", usage: u },
+        .Finish { reason: .Stop, raw_reason: "stop", usage: u },
+    ]
+    let hashes: Vec<u64> = []
+    for i in 0u64..evs.len() {
+        let h: u64 = aib_hash_event(b, evs[i])
+        for j in 0u64..i { assert hashes[j] != h }
+        hashes.push(h)
+    }
+    assert aib_hash_event(b, .TextDelta { id: "ab", text: "c" }) != aib_hash_event(b, .TextDelta { id: "a", text: "bc" })
+    assert aib_hash_event(b, .ReasoningEnd { id: "a", signature: .None }) != aib_hash_event(b, .ReasoningEnd { id: "a", signature: .Some("") })
+    assert aib_hash_event(b, .Finish { reason: .Stop, raw_reason: "x", usage: u }) != aib_hash_event(b, .Finish { reason: .Length, raw_reason: "x", usage: u })
+    assert aib_hash_event(b, .StepStart { index: 0u32 }) != aib_hash_event(b, .StepStart { index: 1u32 })
+}
+
+test "aib_run returns expected exit codes for help, invalid flags, success, and stdout errors" {
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        assert aib_run(["--help"]) == 0u8
+        assert aib_run(["-h"]) == 0u8
+        assert aib_run(["--unknown"]) == 2u8
+        assert aib_run(["--iters", "0"]) == 2u8
+        assert aib_run(["--iters"]) == 2u8
+        assert aib_run(["--smoke", "--iters", "1"]) == 2u8
+        assert aib_run(["--iters", "1", "--smoke"]) == 2u8
+        assert aib_run(["--iters", "1"]) == 0u8
+        assert aib_run(["--iters", "18446744073709551615"]) == 1u8
+        let oac_bytes: u64 = workload_input_bytes(aib_oac_chunks(), 1u64) ?? 1u64
+        let fits_oac_only: u64 = std.u64.MAX / oac_bytes
+        assert workload_input_bytes(aib_oar_chunks(), fits_oac_only).is_none()
+        assert aib_run(["--iters", "${fits_oac_only}"]) == 1u8
+    }
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        assert aib_run(["--iters", "1"]) == 0u8
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+        let doc: std.json.Value = std.json.decode<std.json.Value>(std.sys.Stdio.Capture.stdout_text()?.trim())?
+        let got_iters: Option<u64> = match doc.get_view("iters") { .Some(v) => v.as_u64(), .None => .None }
+        assert got_iters == .Some(1u64)
+        let workloads: Vec<BenchWorkload> = aib_workloads()
+        let want_events: Vec<u64> = [21u64, 21u64, 21u64, 16u64]
+        let want_bytes: Vec<u64> = [3307u64, 4686u64, 2221u64, 1482u64]
+        let want_sums: Vec<str> = [
+            "b0995015da995c10",
+            "c036823035a58e04",
+            "e9db2cc4a84a9665",
+            "3d3f5ddf0357817d",
+        ]
+        for i in 0u64..workloads.len() {
+            let ok: bool = match doc.get_view(workloads[i].name) {
+                .Some(entry) => {
+                    let ev_ok: bool = match entry.get_view("events_count") { .Some(v) => v.as_u64() == .Some(want_events[i]), .None => false }
+                    let bytes_ok: bool = match entry.get_view("input_bytes") { .Some(v) => v.as_u64() == .Some(want_bytes[i]), .None => false }
+                    let sum_ok: bool = match entry.get_view("checksum_fnv1a64") { .Some(v) => (v.as_str() ?? "") == want_sums[i], .None => false }
+                    let ns_ok: bool = match entry.get_view("elapsed_ns") { .Some(v) => v.as_u64().is_some(), .None => false }
+                    let ms_ok: bool = match entry.get_view("elapsed_ms") { .Some(v) => v.as_f64().is_some(), .None => false }
+                    ev_ok && bytes_ok && sum_ok && ns_ok && ms_ok
+                },
+                .None => false,
+            }
+            assert ok
+        }
+    }
+    provide { std.sys.Clock.Fixed, std.sys.Stdio.BrokenPipe } {
+        assert aib_run(["--help"]) == 1u8
+        assert aib_run(["--iters", "1"]) == 1u8
+        assert aib_run(["--unknown"]) == 2u8
+    }
+}

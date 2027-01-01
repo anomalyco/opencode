@@ -52,7 +52,6 @@ pub(super) fn project_inner(
     let fork_at = inp.fork_at();
     let messages = &t.messages[..shown];
     let detail = &inp.detail;
-    let script_diffs = inp.full_codemode();
     let flatten_cm = inp.flatten_code_mode();
     let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
@@ -81,7 +80,7 @@ pub(super) fn project_inner(
         .peekable();
     while let Some((mi, m)) = at.next() {
         if fork_at == Some(mi) {
-            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs, !open.reply_emitted);
+            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, flatten_cm, turn_diffs, !open.reply_emitted);
             seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
             out.push(RowSpec { key: super::super::fork_origin::ROW_KEY.to_owned(), content: RowContent::ForkOrigin(Run::default()), streaming: false });
             open = Open {
@@ -106,7 +105,6 @@ pub(super) fn project_inner(
                         mi,
                         false,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         false,
@@ -120,7 +118,6 @@ pub(super) fn project_inner(
                         mi,
                         range.end,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         run.as_mut().filter(|_| turn_diffs).map(|r| &mut r.1),
@@ -165,7 +162,6 @@ pub(super) fn project_inner(
                         mi + 1,
                         false,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         !open.reply_emitted,
@@ -194,7 +190,6 @@ pub(super) fn project_inner(
                         mi,
                         false,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         !open.reply_emitted,
@@ -245,7 +240,6 @@ pub(super) fn project_inner(
                             mi,
                             false,
                             detail,
-                            script_diffs,
                             flatten_cm,
                             turn_diffs,
                             !open.reply_emitted,
@@ -314,7 +308,6 @@ pub(super) fn project_inner(
                     end,
                     false,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
                     !open.reply_emitted,
@@ -354,7 +347,6 @@ pub(super) fn project_inner(
                     mi,
                     false,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
                     !open.reply_emitted,
@@ -384,7 +376,6 @@ pub(super) fn project_inner(
                     mi,
                     false,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
                     !open.reply_emitted,
@@ -425,7 +416,6 @@ pub(super) fn project_inner(
             end,
             false,
             detail,
-            script_diffs,
             flatten_cm,
             turn_diffs,
             !open.reply_emitted,
@@ -443,7 +433,6 @@ pub(super) fn project_inner(
         shown,
         trailing_live,
         detail,
-        script_diffs,
         flatten_cm,
         turn_diffs,
         !open.reply_emitted,

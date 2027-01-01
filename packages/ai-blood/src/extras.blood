@@ -1,0 +1,653 @@
+/// Pure Sans-I/O codecs for auxiliary AI endpoints (`namespace ai`, prefix `aix_`).
+/// Depends only on `std`, `src/schema.blood`, `src/http_error.blood`, and `src/transport.blood`
+/// (`caps: []`).
+///
+/// Protocol notes aligned with upstream `@opencode/ai` codecs and recordings:
+/// - **Structured Extraction** (`CloudflareWorkersAi` / Clairic): `POST .../ai/run/<model>` with
+///   `{ model, state, fields: { <name>: { type, instructions?, ... } } }`. Decodes both Cloudflare
+///   `{ result: { model, answers, usage? }, success: true, errors?, messages? }` envelopes and
+///   bare `{ model, answers, usage? }` objects, rejecting `success: false` and non-2xx responses.
+/// - **OpenAI Responses Compaction**: `POST <base>/responses/compact` with `{ model, input,
+///   instructions?, previous_response_id? }` (never `stream` or `store`). Verifies
+///   `object == "response.compaction"`, extracts every `output` item with `raw_json`, and parses
+///   Responses `usage` plus billed cost when present.
+/// - **Non-streaming OpenAI Chat Completion**: `POST <base>/chat/completions` (`stream: false`).
+///   Decodes `chat.completion` JSON, maps `finish_reason` via the same wire-reason mapping as
+///   `src/proto_openai_chat.blood`, and extracts string `content`, `refusal`, scalar reasoning
+///   (`reasoning_content` / `reasoning` / `reasoning_text`), `tool_calls`, and `usage` (including
+///   reported billed cost and reasoning-beside-completion normalization).
+namespace ai
+
+// ---------------------------------------------------------------------------
+// 1. Public types: Structured Extraction (Cloudflare Workers AI / Clairic)
+// ---------------------------------------------------------------------------
+
+/// Specification for one field in a structured extraction request. When `raw_schema_json` is a
+/// JSON object, its keys are preserved verbatim and take precedence over overlapping struct fields.
+@derive(Eq, Show)
+pub struct ExtractionFieldSpec {
+    pub name: str,
+    pub kind: str = "",
+    pub description: str = "",
+    pub enum_values: Vec<str> = [],
+    pub nullable: bool = false,
+    pub raw_schema_json: str = "",
+}
+
+/// Request payload for `build_extraction_request_body`. Non-empty `raw_fields_json` overrides `fields`.
+@derive(Eq, Show)
+pub struct ExtractionRequest {
+    pub model: str,
+    pub state: str,
+    pub fields: Vec<ExtractionFieldSpec> = [],
+    pub raw_fields_json: str = "",
+}
+
+/// One decoded answer entry from a structured extraction response.
+@derive(Eq, Show)
+pub struct ExtractionAnswer {
+    pub name: str,
+    pub kind: str,
+    pub value_json: str,
+    pub guess_json: str,
+    pub confidence: Option<f64>,
+    pub p_null: Option<f64>,
+    pub span_start: Option<u64>,
+    pub span_end: Option<u64>,
+    pub is_null: bool,
+}
+
+/// Decoded structured extraction response from `decode_extraction_response`.
+@derive(Eq, Show)
+pub struct ExtractionResponse {
+    pub model: str,
+    pub answers: Vec<ExtractionAnswer>,
+    pub usage_json: str,
+    pub raw_json: str,
+}
+
+// ---------------------------------------------------------------------------
+// 2. Public types: OpenAI Responses Compaction (`/v1/responses/compact`)
+// ---------------------------------------------------------------------------
+
+/// Request payload for `build_compact_request_body`; non-array `input_json` normalizes to `[]`.
+@derive(Eq, Show)
+pub struct CompactRequest {
+    pub model: str,
+    pub input_json: str,
+    pub instructions: str = "",
+    pub previous_response_id: str = "",
+}
+
+/// One item in a `response.compaction` `output` array, retaining its compact `raw_json`.
+@derive(Eq, Show)
+pub struct CompactOutputItem {
+    pub id: str,
+    pub item_type: str,
+    pub role: str,
+    pub status: str,
+    pub encrypted_content: str,
+    pub raw_json: str,
+}
+
+/// Decoded response from `decode_compact_response`.
+@derive(Eq, Show)
+pub struct CompactResponse {
+    pub id: str,
+    pub object_kind: str,
+    pub created_at: Option<u64>,
+    pub output: Vec<CompactOutputItem>,
+    pub usage: Usage,
+    pub raw_json: str,
+}
+
+// ---------------------------------------------------------------------------
+// 3. Public types: Non-streaming OpenAI Chat Completion (`/v1/chat/completions`)
+// ---------------------------------------------------------------------------
+
+/// One tool call inside a non-streaming chat completion assistant message.
+@derive(Eq, Show)
+pub struct ChatCompletionToolCall {
+    pub id: str,
+    pub name: str,
+    pub arguments: str,
+}
+
+/// One choice inside a non-streaming `chat.completion` response.
+@derive(Eq, Show)
+pub struct ChatCompletionChoice {
+    pub index: u64,
+    pub role: str,
+    pub content: str,
+    pub refusal: str,
+    pub reasoning: str,
+    pub finish_reason: str,
+    pub raw_finish: str,
+    pub tool_calls: Vec<ChatCompletionToolCall>,
+}
+
+/// Decoded non-streaming `chat.completion` response from `decode_chat_completion_response`.
+@derive(Eq, Show)
+pub struct ChatCompletionResponse {
+    pub id: str,
+    pub model: str,
+    pub created: Option<u64>,
+    pub system_fingerprint: str,
+    pub choices: Vec<ChatCompletionChoice>,
+    pub usage: Usage,
+    pub raw_json: str,
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers: errors, JSON building/reading, and usage/billing
+// ---------------------------------------------------------------------------
+
+priv fn aix_encode_str_array(items: Vec<str>) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i: u64 in 0u64..items.len() { ais_push_json_item(mut b, ais_json_str(items[i])) }
+    ais_wrap_array(mut b)
+}
+
+priv fn aix_is_finite_json_number(v: std.json.Value) -> bool {
+    match v {
+        .Number { value } => {
+            let r: bool = try { std.f64.is_finite(std.num.parse_f64(value.text)?) } catch {
+                Malformed { .. } => false,
+            }
+            r
+        }
+        .Null | .Bool | .Str | .List | .Object => false,
+    }
+}
+
+priv fn aix_decode_json_obj(body: str, label: str) -> std.json.Value fails { Error } {
+    let trimmed: str = body.trim()
+    if trimmed.len() == 0u64 { fail ais_invalid_out("empty ${label} response body") }
+    ais_decode_json_obj(trimmed, "${label} response")?
+}
+
+priv fn aix_parse_u64_val(v: std.json.Value, label: str) -> u64 fails { Error } {
+    match ais_val_u64_strict(v, label)? {
+        .Some(n) => n,
+        .None => fail ais_invalid_out("invalid ${label}"),
+    }
+}
+
+priv fn aix_buf_has_dup_before(xs: buf<str>, idx: u64) -> bool {
+    let target: str = xs.get(idx)
+    for i: u64 in 0u64..idx {
+        if xs.get(i) == target { return true }
+    }
+    false
+}
+
+
+priv fn aix_with_reported_cost(u: std.json.Value, frame_cost: Option<f64>, usage: Usage) -> Usage {
+    let from_u: Option<f64> = ais_opt_cost_f64(u, "cost")
+    let cost_opt: Option<f64> = if from_u.is_some() { from_u } else { frame_cost }
+    match cost_opt {
+        .Some(c) => Usage {
+            input_tokens: usage.input_tokens,
+            output_tokens: usage.output_tokens,
+            reasoning_tokens: usage.reasoning_tokens,
+            cache_read_tokens: usage.cache_read_tokens,
+            cache_write_tokens: usage.cache_write_tokens,
+            total_tokens: usage.total_tokens,
+            cost_usd: c,
+            has_cost: true,
+        },
+        .None => usage,
+    }
+}
+
+priv fn aix_usage_only_cost(cost_opt: Option<f64>) -> Usage {
+    match cost_opt {
+        .Some(c) => Usage { cost_usd: c, has_cost: true },
+        .None => Usage {},
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Structured Extraction encoder / decoder
+// ---------------------------------------------------------------------------
+
+priv fn aix_field_seen_before(fields: Vec<ExtractionFieldSpec>, idx: u64) -> bool {
+    for i: u64 in 0u64..idx {
+        if fields[i].name == fields[idx].name { return true }
+    }
+    false
+}
+
+priv fn aix_push_object_entries(mut b: std.bytes.Bytes, obj: std.json.Value) {
+    match obj {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i: u64 in 0u64..n {
+                if !aix_buf_has_dup_before(keys, i) {
+                    ais_push_kv(mut b, keys.get(i), std.json.encode<std.json.Value>(values.get(i)))
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => (),
+    }
+}
+
+priv fn aix_encode_extraction_field_with_raw(f: ExtractionFieldSpec, rv: std.json.Value) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    if ai.internal.json_get(rv, "type").is_none() && f.kind.len() > 0u64 { ais_push_kv_str(mut b, "type", f.kind) }
+    let has_instr: bool = ai.internal.json_get(rv, "instructions").is_some() || ai.internal.json_get(rv, "description").is_some()
+    if !has_instr && f.description.len() > 0u64 { ais_push_kv_str(mut b, "instructions", f.description) }
+    if ai.internal.json_get(rv, "enum").is_none() && f.enum_values.len() > 0u64 { ais_push_kv(mut b, "enum", aix_encode_str_array(f.enum_values)) }
+    if ai.internal.json_get(rv, "nullable").is_none() && f.nullable { ais_push_kv(mut b, "nullable", "true") }
+    aix_push_object_entries(mut b, rv)
+    ais_wrap_object(mut b)
+}
+
+priv fn aix_encode_extraction_field(f: ExtractionFieldSpec) -> str {
+    match ais_decode_json_opt(f.raw_schema_json) {
+        .Some(.Object { keys, values }) => {
+            let rv: std.json.Value = .Object { keys, values }
+            aix_encode_extraction_field_with_raw(f, rv)
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            if f.kind.len() > 0u64 { ais_push_kv_str(mut b, "type", f.kind) }
+            if f.description.len() > 0u64 { ais_push_kv_str(mut b, "instructions", f.description) }
+            if f.enum_values.len() > 0u64 { ais_push_kv(mut b, "enum", aix_encode_str_array(f.enum_values)) }
+            if f.nullable { ais_push_kv(mut b, "nullable", "true") }
+            ais_wrap_object(mut b)
+        }
+    }
+}
+
+/// Encodes a Clairic / Cloudflare Workers AI structured extraction request body as compact JSON.
+/// Maps `description` to `instructions`, omits empty optional fields, and uses `raw_fields_json`
+/// when non-empty.
+pub fn build_extraction_request_body(req: ExtractionRequest) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    ais_push_kv_str(mut b, "model", req.model)
+    ais_push_kv_str(mut b, "state", req.state)
+    let fields_json: str = if req.raw_fields_json.trim().len() > 0u64 {
+        ais_raw_json_object(req.raw_fields_json)
+    } else {
+        let fb: std.bytes.Bytes = std.bytes.Bytes.new()
+        for i: u64 in 0u64..req.fields.len() {
+            if req.fields[i].name.len() > 0u64 && !aix_field_seen_before(req.fields, i) {
+                ais_push_kv(mut fb, req.fields[i].name, aix_encode_extraction_field(req.fields[i]))
+            }
+        }
+        ais_wrap_object(mut fb)
+    }
+    ais_push_kv(mut b, "fields", fields_json)
+    ais_wrap_object(mut b)
+}
+
+priv fn aix_check_cf_success(root: std.json.Value) fails { Error } {
+    match ai.internal.json_get(root, "success") {
+        .None | .Some(.Null) => (),
+        .Some(.Bool { value }) => {
+            if !value {
+                let msg: str = "extraction request failed"
+                if ai.internal.json_get(root, "errors") is .Some(errs) {
+                    if ais_opt_at(errs, 0u64) is .Some(first) {
+                        if ai.internal.json_str(first, "message") is .Some(m) {
+                            if m.len() > 0u64 { msg = m }
+                        }
+                    }
+                }
+                fail ais_invalid_out(msg)
+            }
+        }
+        .Some(.Number) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
+            fail ais_invalid_out("extraction success must be a boolean")
+        }
+    }
+}
+
+priv fn aix_opt_span(ans_v: std.json.Value) -> (Option<u64>, Option<u64>) fails { Error } {
+    match ai.internal.json_get(ans_v, "span") {
+        .None | .Some(.Null) => (.None, .None),
+        .Some(.List { items }) => {
+            if items.len() != 2u64 { fail ais_invalid_out("answer.span must be a 2-element array") }
+            (.Some(aix_parse_u64_val(items.get(0u64), "answer.span[0]")?), .Some(aix_parse_u64_val(items.get(1u64), "answer.span[1]")?))
+        }
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("answer.span must be a 2-element array")
+        }
+    }
+}
+
+priv fn aix_decode_extraction_answer(name: str, ans_v: std.json.Value) -> ExtractionAnswer fails { Error } {
+    if !ais_is_object(ans_v) { fail ais_invalid_out("extraction answer must be a JSON object") }
+    let kind: str = ais_opt_str_strict(ans_v, "type", "answer.type")? ?? ""
+    let value_json: str = "null"
+    let is_null: bool = true
+    match ai.internal.json_get(ans_v, "value") {
+        .None => fail ais_invalid_out("extraction answer \"${name}\" missing value"),
+        .Some(.Null) => (),
+        .Some(vv) => {
+            if std.text.ascii_lower_str(kind.trim()) == "number" && !aix_is_finite_json_number(vv) {
+                fail ais_invalid_out("extraction answer \"${name}\" value must be a number")
+            }
+            value_json = std.json.encode<std.json.Value>(vv)
+            is_null = false
+        }
+    }
+    let guess_json: str = match ai.internal.json_get(ans_v, "guess") {
+        .None | .Some(.Null) => "",
+        .Some(gv) => std.json.encode<std.json.Value>(gv),
+    }
+    let confidence: Option<f64> = ais_opt_f64_strict(ans_v, "confidence", "answer.confidence")?
+    let p_null: Option<f64> = ais_opt_f64_strict(ans_v, "p_null", "answer.p_null")?
+    let (span_start, span_end): (Option<u64>, Option<u64>) = aix_opt_span(ans_v)?
+    ExtractionAnswer { name: name.clone(), kind, value_json, guess_json, confidence, p_null, span_start, span_end, is_null }
+}
+
+priv fn aix_decode_extraction_answers(payload: std.json.Value) -> Vec<ExtractionAnswer> fails { Error } {
+    let .Some(ans_v) = ai.internal.json_get(payload, "answers") else { fail ais_invalid_out("extraction response missing answers") }
+    match ans_v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            let out: Vec<ExtractionAnswer> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n {
+                if aix_buf_has_dup_before(keys, i) { fail ais_invalid_out("extraction response contains duplicate answer key") }
+                out.push(aix_decode_extraction_answer(keys.get(i), values.get(i))?)
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .List => fail ais_invalid_out("extraction answers must be a JSON object"),
+    }
+}
+
+/// Decodes a structured extraction response from Cloudflare Workers AI (`{ result, success }`) or
+/// a bare Clairic payload (`{ model, answers }`), rejecting non-2xx, `success: false`, and bad JSON.
+pub fn decode_extraction_response(status: u16, body: str) -> ExtractionResponse fails { Error } {
+    if status < 200u16 || status >= 300u16 { fail classify_http_error(status, body, .None, .None) }
+    let root: std.json.Value = aix_decode_json_obj(body, "extraction")?
+    aix_check_cf_success(root)?
+    let payload: std.json.Value = match ai.internal.json_get(root, "result") {
+        .None => root,
+        .Some(.Object { keys, values }) => .Object { keys, values },
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
+            fail ais_invalid_out("extraction result must be a JSON object")
+        }
+    }
+    let model: str = ais_opt_str_strict(payload, "model", "extraction model")? ?? ""
+    let usage_json: str = match ais_opt_obj(payload, "usage", "extraction usage")? {
+        .Some(uv) => std.json.encode<std.json.Value>(uv),
+        .None => "",
+    }
+    let answers: Vec<ExtractionAnswer> = aix_decode_extraction_answers(payload)?
+    ExtractionResponse { model, answers, usage_json, raw_json: body.clone() }
+}
+
+priv fn aix_find_answer_idx(answers: Vec<ExtractionAnswer>, name: str) -> Option<u64> {
+    let n: u64 = answers.len()
+    for i: u64 in 0u64..n {
+        if answers[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn aix_requested_field_kind(f: ExtractionFieldSpec) -> str {
+    match ais_decode_json_opt(f.raw_schema_json) {
+        .Some(rv) => match ai.internal.json_str(rv, "type") {
+            .Some(t) => t,
+            .None => f.kind.clone(),
+        },
+        .None => f.kind.clone(),
+    }
+}
+
+priv fn aix_check_requested_field(name: str, expected_kind: str, resp: ExtractionResponse) fails { Error } {
+    if name.len() == 0u64 { return }
+    let .Some(idx) = aix_find_answer_idx(resp.answers, name) else {
+        fail ais_invalid_out("extraction response missing answer for \"${name}\"")
+    }
+    if std.text.ascii_lower_str(expected_kind.trim()) == "number" && !resp.answers[idx].is_null {
+        let valid: bool = match ais_decode_json_opt(resp.answers[idx].value_json) {
+            .Some(v) => aix_is_finite_json_number(v),
+            .None => false,
+        }
+        if !valid {
+            fail ais_invalid_out("extraction answer \"${name}\" value must be a number")
+        }
+    }
+}
+
+priv fn aix_validate_extraction_inner(req: ExtractionRequest, resp: ExtractionResponse) fails { Error } {
+    if req.raw_fields_json.trim().len() > 0u64 {
+        match ais_decode_json_opt(req.raw_fields_json) {
+            .Some(.Object { keys, values }) => {
+                let n: u64 = std.num.min<u64>(keys.len(), values.len())
+                for i: u64 in 0u64..n {
+                    if !aix_buf_has_dup_before(keys, i) {
+                        let kind: str = ai.internal.json_str(values.get(i), "type") ?? ""
+                        aix_check_requested_field(keys.get(i), kind, resp)?
+                    }
+                }
+            }
+            .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => {
+                fail Error { kind: .InvalidRequest, message: "extraction raw_fields_json must be a JSON object" }
+            }
+        }
+        return
+    }
+    let n: u64 = req.fields.len()
+    for i: u64 in 0u64..n {
+        if !aix_field_seen_before(req.fields, i) {
+            aix_check_requested_field(req.fields[i].name, aix_requested_field_kind(req.fields[i]), resp)?
+        }
+    }
+}
+
+/// Verifies that every field requested in `req` (honoring `raw_fields_json` over `fields`)
+/// is present in `resp.answers`, and that non-null `number` answers hold finite JSON numbers.
+pub fn validate_extraction_response(req: ExtractionRequest, resp: ExtractionResponse) -> Result<(), Error> {
+    let r: Result<(), Error> = try {
+        aix_validate_extraction_inner(req, resp)?
+        .Ok(())
+    } catch { e => .Err(e) }
+    r
+}
+
+// ---------------------------------------------------------------------------
+// 2. OpenAI Responses Compaction encoder / decoder
+// ---------------------------------------------------------------------------
+
+/// Encodes an OpenAI `/v1/responses/compact` request body as compact JSON.
+/// Omits empty `instructions` and `previous_response_id`, and never emits `stream` or `store`.
+pub fn build_compact_request_body(req: CompactRequest) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    ais_push_kv_str(mut b, "model", req.model)
+    let input_raw: str = match ais_decode_json_opt(req.input_json) {
+        .Some(.List { items }) => std.json.encode<std.json.Value>(.List { items }),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => "[]",
+    }
+    ais_push_kv(mut b, "input", input_raw)
+    if req.instructions.len() > 0u64 { ais_push_kv_str(mut b, "instructions", req.instructions) }
+    if req.previous_response_id.len() > 0u64 { ais_push_kv_str(mut b, "previous_response_id", req.previous_response_id) }
+    ais_wrap_object(mut b)
+}
+
+priv fn aix_decode_compact_item(item: std.json.Value) -> CompactOutputItem fails { Error } {
+    if !ais_is_object(item) { fail ais_invalid_out("compaction output item must be a JSON object") }
+    let item_type: str = ais_req_str(item, "type", "compaction output item.type")?
+    let id: str = ais_opt_str_strict(item, "id", "compaction output item.id")? ?? ""
+    let role: str = ais_opt_str_strict(item, "role", "compaction output item.role")? ?? ""
+    let status_s: str = ais_opt_str_strict(item, "status", "compaction output item.status")? ?? ""
+    let encrypted_content: str = ais_opt_str_strict(item, "encrypted_content", "compaction output item.encrypted_content")? ?? ""
+    let raw_json: str = std.json.encode<std.json.Value>(item)
+    CompactOutputItem { id, item_type, role, status: status_s, encrypted_content, raw_json }
+}
+
+priv fn aix_has_compaction_checkpoint(output: Vec<CompactOutputItem>) -> bool {
+    let n: u64 = output.len()
+    for i: u64 in 0u64..n {
+        if output[i].item_type == "compaction" && output[i].encrypted_content.trim().len() > 0u64 {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aix_decode_compact_output(root: std.json.Value) -> Vec<CompactOutputItem> fails { Error } {
+    let .Some(out_v) = ai.internal.json_get(root, "output") else { fail ais_invalid_out("compaction response missing output") }
+    match out_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let out: Vec<CompactOutputItem> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n { out.push(aix_decode_compact_item(items.get(i))?) }
+            if !aix_has_compaction_checkpoint(out) {
+                fail ais_invalid_out("compaction response must contain a compaction item with non-empty encrypted_content")
+            }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => fail ais_invalid_out("compaction output must be a JSON array"),
+    }
+}
+
+priv fn aix_parse_responses_usage_obj(u: std.json.Value, frame_cost: Option<f64>) -> Usage {
+    let usage: Usage = Usage {}
+    let inp_opt: Option<u64> = ai.internal.json_u64(u, "input_tokens")
+    let outp_opt: Option<u64> = ai.internal.json_u64(u, "output_tokens")
+    if inp_opt is .Some(v) { usage.input_tokens = v }
+    if outp_opt is .Some(v) { usage.output_tokens = v }
+    if json_nested_u64(u, "input_tokens_details", "cached_tokens") is .Some(v) { usage.cache_read_tokens = v }
+    if json_nested_u64(u, "input_tokens_details", "cache_write_tokens") is .Some(v) { usage.cache_write_tokens = v }
+    if json_nested_u64(u, "output_tokens_details", "reasoning_tokens") is .Some(v) { usage.reasoning_tokens = v }
+    match ai.internal.json_u64(u, "total_tokens") {
+        .Some(tv) => usage.total_tokens = tv,
+        .None => {
+            if inp_opt.is_some() || outp_opt.is_some() {
+                usage.total_tokens = std.u64.saturating_add(usage.input_tokens, usage.output_tokens)
+            }
+        },
+    }
+    aix_with_reported_cost(u, frame_cost, usage)
+}
+
+/// Decodes an OpenAI `/v1/responses/compact` JSON response, verifying `object == "response.compaction"`,
+/// preserving each `output` item's `raw_json`, and parsing Responses `usage`.
+pub fn decode_compact_response(status: u16, body: str) -> CompactResponse fails { Error } {
+    if status < 200u16 || status >= 300u16 { fail classify_http_error_for(.OpenAiResponses, status, body) }
+    let root: std.json.Value = aix_decode_json_obj(body, "compaction")?
+    let object_kind: str = ais_req_str(root, "object", "compaction.object")?
+    if object_kind != "response.compaction" { fail ais_invalid_out("unexpected compaction object: ${object_kind}") }
+    let id: str = ais_opt_str_strict(root, "id", "compaction.id")? ?? ""
+    let created_at: Option<u64> = ais_opt_u64_strict(root, "created_at", "compaction.created_at")?
+    let output: Vec<CompactOutputItem> = aix_decode_compact_output(root)?
+    let frame_cost: Option<f64> = ais_opt_copilot_cost(root)
+    let usage: Usage = match ais_opt_obj(root, "usage", "compaction usage")? {
+        .Some(u) => aix_parse_responses_usage_obj(u, frame_cost),
+        .None => aix_usage_only_cost(frame_cost),
+    }
+    CompactResponse { id, object_kind, created_at, output, usage, raw_json: body.clone() }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Non-streaming OpenAI Chat Completion decoder
+// ---------------------------------------------------------------------------
+
+priv fn aix_decode_chat_tool_call(tc: std.json.Value) -> ChatCompletionToolCall fails { Error } {
+    if !ais_is_object(tc) { fail ais_invalid_out("tool_call entry must be an object") }
+    let id: str = ais_opt_str_strict(tc, "id", "tool_call.id")? ?? ""
+    let .Some(fn_v) = ais_opt_obj(tc, "function", "tool_call.function")? else {
+        fail ais_invalid_out("tool_call missing function object")
+    }
+    let name: str = ais_opt_str_strict(fn_v, "name", "tool_call.function.name")? ?? ""
+    if name.trim().len() == 0u64 { fail ais_invalid_out("tool_call missing function name") }
+    let arguments: str = ais_opt_str_strict(fn_v, "arguments", "tool_call.function.arguments")? ?? ""
+    ChatCompletionToolCall { id, name, arguments }
+}
+
+priv fn aix_decode_chat_tool_calls(msg: std.json.Value) -> Vec<ChatCompletionToolCall> fails { Error } {
+    match ai.internal.json_get(msg, "tool_calls") {
+        .None | .Some(.Null) => [],
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            let out: Vec<ChatCompletionToolCall> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n { out.push(aix_decode_chat_tool_call(items.get(i))?) }
+            out
+        }
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("message.tool_calls must be a JSON array")
+        }
+    }
+}
+
+priv fn aix_decode_chat_choice(ch: std.json.Value, pos: u64) -> ChatCompletionChoice fails { Error } {
+    if !ais_is_object(ch) { fail ais_invalid_out("chat completion choice must be a JSON object") }
+    let index: u64 = ais_opt_u64_strict(ch, "index", "choice.index")? ?? pos
+    let .Some(msg) = ais_opt_obj(ch, "message", "choice.message")? else {
+        fail ais_invalid_out("chat completion choice missing message")
+    }
+    let role: str = ais_opt_str_strict(msg, "role", "message.role")? ?? ""
+    let content: str = ais_opt_str_strict(msg, "content", "message.content")? ?? ""
+    let refusal: str = ais_opt_str_strict(msg, "refusal", "message.refusal")? ?? ""
+    let r_content: str = ais_opt_str_strict(msg, "reasoning_content", "message.reasoning_content")? ?? ""
+    let r_plain: str = ais_opt_str_strict(msg, "reasoning", "message.reasoning")? ?? ""
+    let r_text: str = ais_opt_str_strict(msg, "reasoning_text", "message.reasoning_text")? ?? ""
+    let reasoning: str = if r_content.len() > 0u64 { r_content } else if r_plain.len() > 0u64 { r_plain } else { r_text }
+    let tool_calls: Vec<ChatCompletionToolCall> = aix_decode_chat_tool_calls(msg)?
+    let raw_finish: str = match ai.internal.json_get(ch, "finish_reason") {
+        .None | .Some(.Null) => "",
+        .Some(.Str { value }) => value.trim(),
+        .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => {
+            fail ais_invalid_out("invalid finish_reason type")
+        }
+    }
+    let finish_reason: str = if raw_finish.len() == 0u64 {
+        if refusal.len() > 0u64 { FinishReason.wire(.ContentFilter) } else { "" }
+    } else {
+        oac_reject_fatal_finish(raw_finish)?
+        let base: FinishReason = oac_map_finish_reason(raw_finish, refusal.len() > 0u64)
+        let mapped: FinishReason = if tool_calls.len() > 0u64 && base == .Stop {
+            .ToolCalls
+        } else {
+            base
+        }
+        FinishReason.wire(mapped)
+    }
+    ChatCompletionChoice { index, role, content, refusal, reasoning, finish_reason, raw_finish, tool_calls }
+}
+
+priv fn aix_decode_chat_choices(root: std.json.Value) -> Vec<ChatCompletionChoice> fails { Error } {
+    let .Some(ch_v) = ai.internal.json_get(root, "choices") else { fail ais_invalid_out("chat completion response missing choices") }
+    match ch_v {
+        .List { items } => {
+            let n: u64 = items.len()
+            let out: Vec<ChatCompletionChoice> = Vec.with_capacity(n)
+            for i: u64 in 0u64..n { out.push(aix_decode_chat_choice(items.get(i), i)?) }
+            out
+        }
+        .Null | .Bool | .Number | .Str | .Object => fail ais_invalid_out("chat completion choices must be a JSON array"),
+    }
+}
+
+/// Decodes a non-streaming OpenAI-compatible `/v1/chat/completions` (`chat.completion`) response.
+/// Rejects non-2xx statuses, in-band `error` payloads, non-`chat.completion` `object` values when
+/// present, fatal wire finish reasons (`error`, `network_error`, `function_call`), and invalid JSON.
+pub fn decode_chat_completion_response(status: u16, body: str) -> ChatCompletionResponse fails { Error } {
+    if status < 200u16 || status >= 300u16 { fail classify_http_error_for(.OpenAiChat, status, body) }
+    let trimmed: view str = body.trim_view()
+    if trimmed.len() == 0u64 { fail ais_invalid_out("empty chat completion response body") }
+    let doc: std.json.Doc = try { std.json.Doc.parse(trimmed)? } catch {
+        std.json.Bad { .. } => fail ais_invalid_out("invalid chat completion response JSON"),
+    }
+    if !doc.root().is_object() { fail ais_invalid_out("chat completion response must be a JSON object") }
+    let root: std.json.Value = doc.to_value()
+    if ais_has_error_field(root) {
+        fail classify_http_error_for(.OpenAiChat, 0u16, body)
+    }
+    if ais_opt_str_strict(root, "object", "chat completion.object")? is .Some(obj) {
+        if obj != "chat.completion" { fail ais_invalid_out("unexpected chat completion object: ${obj}") }
+    }
+    let id: str = ais_opt_str_strict(root, "id", "chat completion.id")? ?? ""
+    let model: str = ais_opt_str_strict(root, "model", "chat completion.model")? ?? ""
+    let created: Option<u64> = ais_opt_u64_strict(root, "created", "chat completion.created")?
+    let system_fingerprint: str = ais_opt_str_strict(root, "system_fingerprint", "chat completion.system_fingerprint")? ?? ""
+    let choices: Vec<ChatCompletionChoice> = aix_decode_chat_choices(root)?
+    let usage: Usage = oac_decode_chat_usage(doc.root())?
+    ChatCompletionResponse { id, model, created, system_fingerprint, choices, usage, raw_json: body.clone() }
+}

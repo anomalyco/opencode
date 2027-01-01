@@ -37,6 +37,7 @@ const MISSING_ADC_MESSAGE: &str = "Could not load the default credentials. Set G
 
 /// Parsed Google Application Default Credentials file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AdcCredentials {
     /// Authorized user variant.
     AuthorizedUser {

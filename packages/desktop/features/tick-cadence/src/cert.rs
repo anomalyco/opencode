@@ -211,7 +211,7 @@ pub struct CadenceCertKey {
     pub active_renderer: rune::RendererKind,
     pub render_tier: Option<rune::RenderTier>,
     pub servers: (u64, u64, u64, u64, u64),
-    pub aux_epochs: [u64; 10],
+    pub aux_epochs: [u64; 8],
     pub flags: u32,
 }
 

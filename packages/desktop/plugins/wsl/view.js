@@ -326,8 +326,9 @@ function setupCard(env, v, state, err, isInstallable, busy) {
         description = env.I18n.T("onboarding.wslUnavailable.description");
     }
     const message = [
-        // dialog.tsx fills it #DBDBDB in either theme.
-        ui.icon("warning", { size: 24, color: ui.hex("#DBDBDB") }),
+        // Use icon-weak instead of dialog.tsx's hardcoded #DBDBDB (1.33:1 on light #fafafa),
+        // matching other plugin empty/status cards.
+        ui.icon("warning", { size: 24, color: "icon-weak" }),
         ui.text(title, {
             size: 15,
             weight: "medium",

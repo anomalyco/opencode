@@ -190,9 +190,9 @@ fn response_from_snapshot(
         _ => vec![Ok(raw_bytes)],
     };
 
-    Ok(HttpResponse {
-        status: snapshot.status,
-        headers: snapshot.headers,
-        body: Box::pin(futures_util::stream::iter(chunks)),
-    })
+    Ok(HttpResponse::new(
+        snapshot.status,
+        snapshot.headers,
+        Box::pin(futures_util::stream::iter(chunks)),
+    ))
 }

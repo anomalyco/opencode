@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, GuiPluginRow, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
+    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, DEVICE_PAIR_OVERLAY_ID, GuiPluginRow, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
     close_settings, execute_request, open_settings_at, open_settings_on_server_tx, page, pages,
     search, settings_key, toggle_settings,
 };
@@ -40,6 +40,7 @@ pub(crate) static SETTINGS_SPLIT: Slot<SettingsSplit> = Slot::new_untracked_mut(
 #[derive(Clone, Copy)]
 pub(crate) enum SettingsOverlay {
     AboutNotices,
+    DevicePair,
     WorktreeDelete,
     GoUsage,
     ThemePicker,
@@ -53,6 +54,7 @@ pub(crate) enum SettingsInvalidation<'a> {
     SkillUpdated(Option<&'a str>),
     ConfigUpdated(Option<&'a str>),
     PluginUpdated(Option<&'a str>),
+    DevicesUpdated,
 }
 
 enum PendingSettingsAction {
@@ -82,6 +84,7 @@ pub(crate) struct SettingsModule {
     pub(crate) poll_worktrees: fn(&mut App, &mut Tx) -> bool,
     pub(crate) poll_project: fn(&mut App, &mut Tx) -> bool,
     pub(crate) poll_about: fn(&mut App, f64, &mut Tx) -> bool,
+    pub(crate) poll_devices: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) poll_theme_picker: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) poll_projects: fn(&mut App) -> bool,
     pub(crate) settings_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
@@ -176,6 +179,7 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         poll_worktrees: |s, tx| pages::worktrees::poll(s, tx),
         poll_project: |s, tx| pages::project::poll(s, tx),
         poll_about: |s, now, tx| pages::about::poll(s, now, tx),
+        poll_devices: |s, now, tx| pages::devices::poll(s, now, tx),
         poll_theme_picker: |s, now, tx| pages::theme_picker::poll(s, now, tx),
         poll_projects: |s| pages::projects::poll(s),
         settings_key: |s, ev, tx| settings_key(s, ev, tx),
@@ -218,6 +222,7 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
 fn render_overlay_impl(s: &App, p: &Pal, cx: &mut Cx<App>, which: SettingsOverlay) -> Vec<El> {
     match which {
         SettingsOverlay::AboutNotices => pages::about::notices_dialog(s, p, cx),
+        SettingsOverlay::DevicePair => pages::devices::dialog(s, p, cx),
         SettingsOverlay::WorktreeDelete => pages::worktrees::dialog(s, p, cx),
         SettingsOverlay::ProviderRemoval if s.settings_open() => pages::providers::confirmation(s, p, cx),
         SettingsOverlay::ProviderRemoval | SettingsOverlay::GoUsage | SettingsOverlay::ThemePicker => Vec::new(),
@@ -230,6 +235,13 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SettingsOverlay) {
             tx.instant();
             pages::about::close_notices(s);
             if let Some(focus) = s.kernel.overlays.take_dismissed_focus(ABOUT_NOTICES_OVERLAY_ID) {
+                tx.return_focus(focus, tx.focus_visible());
+            }
+        }
+        SettingsOverlay::DevicePair => {
+            let server = s.kernel.slots.get(&SETTINGS_PAGES).server.key.clone();
+            pages::devices::dispatch(s, pages::devices::machine::Event::CancelPair { server }, tx);
+            if let Some(focus) = s.kernel.overlays.take_dismissed_focus(DEVICE_PAIR_OVERLAY_ID) {
                 tx.return_focus(focus, tx.focus_visible());
             }
         }
@@ -257,7 +269,7 @@ fn key_overlay_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx, which: SettingsOver
     match which {
         SettingsOverlay::GoUsage => pages::go_usage::key(s, ev, tx),
         SettingsOverlay::ThemePicker => pages::theme_picker::key(s, ev, tx),
-        SettingsOverlay::AboutNotices | SettingsOverlay::WorktreeDelete | SettingsOverlay::ProviderRemoval => false,
+        SettingsOverlay::AboutNotices | SettingsOverlay::DevicePair | SettingsOverlay::WorktreeDelete | SettingsOverlay::ProviderRemoval => false,
     }
 }
 
@@ -276,6 +288,9 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
         SettingsInvalidation::PluginUpdated(loc) => {
             pages::extensions::on_plugin_updated(s);
             pages::project_extensions::on_updated(s, loc);
+        }
+        SettingsInvalidation::DevicesUpdated => {
+            pages::devices::on_event(s);
         }
     }
 }
