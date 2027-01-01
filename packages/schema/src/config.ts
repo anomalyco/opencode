@@ -18,6 +18,7 @@ import { ConfigPlugin } from "./config/plugin.js"
 import { ConfigPolicy } from "./config/policy.js"
 import { ConfigProvider } from "./config/provider.js"
 import { ConfigReference } from "./config/reference.js"
+import { ConfigTelemetry } from "./config/telemetry.js"
 import { ConfigWebSearch } from "./config/websearch.js"
 import { ConfigToolOutput } from "./config/tool-output.js"
 import { ConfigWatcher } from "./config/watcher.js"
@@ -116,6 +117,10 @@ export class Info extends Schema.Class<Info>("Config.Info")({
   }),
   warming: ConfigWarming.Warming.pipe(optional).annotate({
     description: "Keep recently active sessions warm with transient model requests (default: false)",
+  }),
+  telemetry: ConfigTelemetry.Info.pipe(optional).annotate({
+    description:
+      "OTLP export settings. Read only from managed preferences and the system config file, where they override OTEL_* environment variables.",
   }),
   providers: Schema.Record(Schema.String, ConfigProvider.Info).pipe(optional),
   identities: Schema.Record(Schema.String, ConfigIdentity.Info).pipe(optional).annotate({
