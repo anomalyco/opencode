@@ -32,7 +32,7 @@ export async function main(fetch?: typeof globalThis.fetch) {
 export async function docsExample() {
   // #region docs
   const stream = ai.stream({
-    model: openai().model("gpt-4.1-mini"),
+    model: openai().model("gpt-6-luna"),
     prompt: "Count from 1 to 5.",
   })
 
