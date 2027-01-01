@@ -17,7 +17,8 @@ mod fetch;
 mod reload;
 
 use browser_pane::policy::preview::{
-    artifact_address, artifact_link, encode_rel_path, is_artifact_scheme, is_preview_scheme,
+    artifact_address, artifact_link, encode_rel_path, is_artifact_scheme, is_hidden_or_secret_path,
+    is_preview_scheme,
     is_workspace_scheme, local_display_url, parse_prefixed_path, preview_allowed,
     preview_path_valid, relative_to_root, root_is_windows, workspace_prefix,
 };
@@ -216,7 +217,9 @@ pub fn resolve_preview_target_for(
             let Some((root, rel)) = roots.iter().find_map(|r| relative_to_root(&target, r).map(|rel| (r.clone(), rel))) else {
                 return PreviewTarget::Refused(workspace_refusal);
             };
-            if !preview_allowed(&root, &rel, &rel, allow_hidden_entry) {
+            if (agent && is_hidden_or_secret_path(&rel, cfg!(windows)))
+                || !preview_allowed(&root, &rel, &rel, allow_hidden_entry)
+            {
                 return PreviewTarget::Refused("browser.address.workspace");
             }
             let display_url = local_display_url(&root, &rel, suffix);
@@ -232,7 +235,7 @@ pub fn resolve_preview_target_for(
             && session_server_is_local_for(app, owner, sid)
             && let Some(target) = browser_pane::policy::local_file_path(trimmed)
             && let Some((display_url, spec)) =
-                resolve_local_file_target(&target, suffix, app.use_mock_browser())
+                resolve_local_file_target(&target, suffix, app.use_mock_browser(), false)
         {
             return PreviewTarget::Preview { display_url, spec };
         }
@@ -287,6 +290,7 @@ pub fn resolve_workspace_file_target_with_suffix(
             return PreviewTarget::Refused("browser.address.web");
         };
         if !preview_path_valid(rel, cfg!(windows))
+            || (agent && is_hidden_or_secret_path(rel, cfg!(windows)))
             || !preview_allowed(&root, rel, rel, allow_hidden_entry)
         {
             return PreviewTarget::Refused("browser.address.workspace");
@@ -313,6 +317,7 @@ fn resolve_remote_workspace_target(
     let is_win = root_is_windows(&dir);
     if dir.is_empty()
         || !preview_path_valid(rel, is_win)
+        || (!allow_hidden_entry && is_hidden_or_secret_path(rel, is_win))
         || !preview_allowed(&dir, rel, rel, allow_hidden_entry)
     {
         return PreviewTarget::Refused("browser.address.workspace");
@@ -333,7 +338,12 @@ fn resolve_remote_workspace_target(
 /// Resolves a user-opened absolute local file path into an isolated `PreviewSpec::Local` anchored
 /// at its verified parent directory (refusing UNC, device, and non-local/autofs paths before disk
 /// access). Never called for agent-driven navigations or remote sessions.
-fn resolve_local_file_target(target: &str, suffix: &str, mock: bool) -> Option<(String, PreviewSpec)> {
+fn resolve_local_file_target(
+    target: &str,
+    suffix: &str,
+    mock: bool,
+    require_existing_leaf: bool,
+) -> Option<(String, PreviewSpec)> {
     let parent = opencode_kit::path::parent(target);
     let document = opencode_kit::path::basename(target);
     if parent.is_empty()
@@ -346,7 +356,12 @@ fn resolve_local_file_target(target: &str, suffix: &str, mock: bool) -> Option<(
     let root = if mock {
         parent.to_owned()
     } else {
-        browser_pane::policy::resolve_local_root(parent).ok()?.path
+        let root = browser_pane::policy::resolve_local_root(parent).ok()?.path;
+        // Also verify the leaf itself is not a symlink/reparse point or non-local mount, since the
+        // engine opens `PreviewSpec::Local` entries with `O_NOFOLLOW` / no-reparse handles.
+        let candidate = format!("{}/{document}", root.trim_end_matches(['/', '\\']));
+        browser_pane::policy::verify_within_root(&candidate, &root, require_existing_leaf)?;
+        root
     };
     if !preview_allowed(&root, document, document, true) {
         return None;
@@ -358,18 +373,20 @@ fn resolve_local_file_target(target: &str, suffix: &str, mock: bool) -> Option<(
 /// Resolves an absolute HTML path outside the session's folder for a user-initiated preview
 /// (inline in the Files viewer or in a browser-pane tab).
 ///
-/// Local sessions anchor an isolated `PreviewSpec::Local` at the file's verified parent folder so
-/// sibling CSS/JS/assets load cleanly; remote sessions fetch the single document through the
-/// owning server's `GET /api/fs/read` and never touch local disk.
+/// Local sessions prefer an isolated `PreviewSpec::Local` anchored at the file's verified parent
+/// folder so sibling CSS/JS/assets load cleanly. When a local file cannot be opened directly as a
+/// verified non-symlink local file (for example a symlinked HTML leaf or a network mount), and for
+/// all remote sessions, this falls back to a single-document `GET /api/fs/read` preview through the
+/// owning server (never touching local disk for remote sessions, and still refusing UNC/device paths).
 pub fn resolve_outside_html_target(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> PreviewTarget {
     if !browser_pane::policy::preview::is_html_path(path) || !opencode_kit::path::is_absolute(path) {
         return PreviewTarget::Refused("browser.address.workspace");
     }
-    if session_server_is_local_for(app, None, Some(sid)) {
-        return match resolve_local_file_target(path, "", app.use_mock_browser()) {
-            Some((display_url, spec)) => PreviewTarget::Preview { display_url, spec },
-            None => PreviewTarget::Refused("browser.address.workspace"),
-        };
+    if session_server_is_local_for(app, None, Some(sid))
+        && let Some((display_url, spec)) =
+            resolve_local_file_target(path, "", app.use_mock_browser(), true)
+    {
+        return PreviewTarget::Preview { display_url, spec };
     }
     let root = opencode_kit::path::parent(path);
     let document = opencode_kit::path::basename(path);

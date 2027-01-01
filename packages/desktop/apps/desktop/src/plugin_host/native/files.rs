@@ -133,12 +133,12 @@ pub(crate) fn open_file_spec(
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
         let tool_sid = scope.target;
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
-        // hidden/secret HTML filenames are refused synchronously and allowed HTML previews are
+        // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
         // marked `agent_driven`.
         #[cfg(not(target_arch = "wasm32"))]
         let agent_page = is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path);
         #[cfg(not(target_arch = "wasm32"))]
-        if agent_page && browser_policy::preview::is_hidden_or_secret_name(&path, browser_policy::preview::root_is_windows(&dir)) {
+        if agent_page && browser_policy::preview::is_hidden_or_secret_path(&path, browser_policy::preview::root_is_windows(&dir)) {
             return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
         }
         #[cfg(not(target_arch = "wasm32"))]

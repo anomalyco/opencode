@@ -357,10 +357,20 @@ pub fn preview_allowed(root: &str, document: &str, path: &str, entry: bool) -> b
     !file[folder.len()..].iter().any(|part| is_hidden_or_secret_segment(part, win_rules))
 }
 
+/// Whether any segment of workspace-relative `path` is hidden (leading `.`) or matches a
+/// sensitive/secret filename (`id_rsa`, `credentials`, `secrets.*`, `*.pem`, `*.key`, `*.pfx`,
+/// `*.p12`, or Windows DOS device names when `windows_rules` is true). Used to gate agent-driven
+/// preview opens and reloads until they consult the server's `read` permission model directly.
+pub fn is_hidden_or_secret_path(path: &str, windows_rules: bool) -> bool {
+    let norm = path.replace('\\', "/");
+    let rel = norm.trim_start_matches('/');
+    rel.split('/').any(|part| !part.is_empty() && is_hidden_or_secret_segment(part, windows_rules))
+}
+
 /// Whether the final filename of `path` is hidden (leading `.`) or matches a sensitive/secret
 /// filename (`id_rsa`, `credentials`, `secrets.*`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, or
-/// Windows DOS device names when `windows_rules` is true). Ancestor dot-directories are ignored
-/// so files under `~/.local/...` or `.opencode/...` are not treated as hidden entries.
+/// Windows DOS device names when `windows_rules` is true). Matches [`preview_allowed`]'s
+/// one-shot `entry` requirement for user-opened files inside dot-directories such as `~/.local/`.
 pub fn is_hidden_or_secret_name(path: &str, windows_rules: bool) -> bool {
     let base = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
     !base.is_empty() && is_hidden_or_secret_segment(base, windows_rules)

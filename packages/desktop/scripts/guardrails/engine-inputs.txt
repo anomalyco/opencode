@@ -145,5 +145,5 @@ b9bdd3801b6fc41b8770202c36dc1907a3fe887f crates/browser-policy/src/local_fs/wind
 e5ae6a48a132753437150deffd6b59aba04b5076 crates/browser-policy/src/local_path.rs
 d1551acc96d0847d5377416f5aae021f12970abd crates/browser-policy/src/network.rs
 4c61a651fc8347ba785ed76afaa33c12a83e0981 crates/browser-policy/src/osc8_display.rs
-2c70e927b4a92a77547e07e1ee96d24d329c9965 crates/browser-policy/src/preview.rs
+3e91f4a582988c4aa13a3ee0bbb3b12ff855a0d2 crates/browser-policy/src/preview.rs
 26d38b1703407ea6859c2e22dcef2c96ce429447 crates/browser-policy/src/workspace_root.rs

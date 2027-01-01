@@ -2,7 +2,8 @@
 
 use browser_pane::PreviewSpec;
 use browser_pane::policy::preview::{
-    encode_rel_path, is_artifact_scheme, is_hidden_or_secret_name, is_preview_scheme,
+    encode_rel_path, is_artifact_scheme, is_hidden_or_secret_name, is_hidden_or_secret_path,
+    is_preview_scheme,
     is_workspace_scheme, local_display_url, parse_prefixed_path, preview_allowed,
     relative_to_root, root_is_windows,
 };
@@ -42,10 +43,10 @@ pub fn plan_preview_reload(
         return PreviewReload::InPlace;
     };
     let effective_agent = agent_driven || t.prompts.agent_driven;
-    let stored_hidden = preview_spec_is_hidden(stored);
-    if stored_hidden && effective_agent {
+    if effective_agent && preview_spec_is_hidden_path(stored) {
         return PreviewReload::Refuse;
     }
+    let stored_hidden = preview_spec_needs_entry(stored);
     let hibernated = t.residency().is_hibernated();
     let has_engine = t.has_engine_tab();
     let live_confirmed = !hibernated && has_engine && t.engine_confirmed();
@@ -140,10 +141,18 @@ fn reopen_stored_if(spec: &PreviewSpec, should_reopen: bool) -> PreviewReload {
     if should_reopen { reopen_spec(spec.clone()) } else { PreviewReload::InPlace }
 }
 
-fn preview_spec_is_hidden(spec: &PreviewSpec) -> bool {
+fn preview_spec_needs_entry(spec: &PreviewSpec) -> bool {
     match spec {
         PreviewSpec::Local { document, .. } => is_hidden_or_secret_name(document, cfg!(windows)),
         PreviewSpec::Remote { root, document, .. } => is_hidden_or_secret_name(document, root_is_windows(root)),
+        PreviewSpec::Artifact { .. } => false,
+    }
+}
+
+fn preview_spec_is_hidden_path(spec: &PreviewSpec) -> bool {
+    match spec {
+        PreviewSpec::Local { document, .. } => is_hidden_or_secret_path(document, cfg!(windows)),
+        PreviewSpec::Remote { root, document, .. } => is_hidden_or_secret_path(document, root_is_windows(root)),
         PreviewSpec::Artifact { .. } => false,
     }
 }
@@ -173,19 +182,19 @@ fn matches_preview_scheme(spec: &PreviewSpec, trimmed_url: &str) -> bool {
 }
 
 fn target_is_hidden(target: Option<&PreviewTarget>) -> bool {
-    matches!(target, Some(PreviewTarget::Preview { spec, .. }) if preview_spec_is_hidden(spec))
+    matches!(target, Some(PreviewTarget::Preview { spec, .. }) if preview_spec_is_hidden_path(spec))
 }
 
 fn url_is_hidden_under_spec(spec: &PreviewSpec, trimmed_url: &str) -> bool {
     match spec {
         PreviewSpec::Local { root, .. } => browser_pane::policy::local_file_path(trimmed_url)
             .and_then(|target| relative_to_root(&target, root))
-            .is_some_and(|rel| is_hidden_or_secret_name(&rel, cfg!(windows))),
+            .is_some_and(|rel| is_hidden_or_secret_path(&rel, cfg!(windows))),
         PreviewSpec::Remote { root, session_prefix, .. } => {
             let prefix = session_prefix.to_ascii_lowercase();
             let is_win = root_is_windows(root);
             parse_prefixed_path(trimmed_url, &prefix, is_win)
-                .is_some_and(|rel| is_hidden_or_secret_name(&rel, is_win))
+                .is_some_and(|rel| is_hidden_or_secret_path(&rel, is_win))
         }
         PreviewSpec::Artifact { .. } => false,
     }
