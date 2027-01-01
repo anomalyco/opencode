@@ -70,6 +70,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **Protocol media encoders:** strip `; ...` MIME parameters (such as `charset=utf-8`) before matching and encoding media types in Anthropic Messages, Bedrock Converse, Google Interactions, Mistral Chat, and OpenAI Chat.
 - **Compaction request headers:** `ApiOverrides::request_headers` and protocol `fixed_headers` now also run on `compact` and `compact_checkpoint` requests (matching `generate` and `stream`).
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.
 - **Bedrock Converse:** send `reasoningConfig` only for `amazon.nova` models, send `reasoning: { effort }` for `amazon.ergo` alongside non-`gpt-oss` `openai.` and `xai.` models, and default all other non-Anthropic models to flat `reasoning_effort`.

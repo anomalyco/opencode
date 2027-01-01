@@ -1837,7 +1837,7 @@ fn lower_media(
     request: &TextRequest,
     breakpoints: Option<&mut Breakpoints>,
 ) -> Result<Value> {
-    let mime = part.media.media_type.to_ascii_lowercase();
+    let mime = crate::schema::media::mime_essence(&part.media.media_type);
     let cache_ctrl = breakpoints.and_then(|bp| bp.take(part.cache.as_ref()));
 
     if mime.starts_with("video/") {

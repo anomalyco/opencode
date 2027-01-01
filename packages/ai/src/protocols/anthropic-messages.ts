@@ -26,6 +26,7 @@ import {
   type ToolChanges,
   type ToolResultPart,
 } from "../schema/index.js"
+import { mimeEssence } from "../utils/media-type.js"
 import { JsonObject, knownString, optionalNull, ProviderShared, withUntypedFrames } from "./shared.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { effortUpdate, resolveEffortUpdates } from "../effort-updates.js"
@@ -585,7 +586,7 @@ const lowerMedia = Effect.fnUntraced(function* (
   request: TextRequest,
   breakpoints?: Cache.Breakpoints,
 ) {
-  const mime = part.media.mediaType.toLowerCase()
+  const mime = mimeEssence(part.media.mediaType)
   const cacheControlValue = breakpoints ? cacheControl(breakpoints, part.cache) : undefined
   if (mime.startsWith("video/")) {
     const inline = part.media.inline()
@@ -648,11 +649,10 @@ const lowerMedia = Effect.fnUntraced(function* (
       data: Buffer.from(media.base64, "base64").toString("utf8"),
     })
 
-  if (media.mediaType === "application/pdf")
-    return document({ type: "base64", media_type: "application/pdf", data: media.base64 })
-  if (!media.mediaType.startsWith("image/"))
+  if (mime === "application/pdf") return document({ type: "base64", media_type: "application/pdf", data: media.base64 })
+  if (!mime.startsWith("image/"))
     return yield* invalid(`Anthropic Messages does not support media type ${part.media.mediaType}`)
-  return image({ type: "base64", media_type: media.mediaType, data: media.base64 })
+  return image({ type: "base64", media_type: mime, data: media.base64 })
 })
 
 // Tool results may carry structured text, images, and documents. Keep media as provider-native

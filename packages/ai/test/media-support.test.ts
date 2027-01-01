@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Stream } from "effect"
-import { Api, Media } from "../src/effect.js"
+import { Effect, Stream } from "effect"
+import { ai, Api, Media, MediaPart, Message } from "../src/effect.js"
+import { compileRequest } from "../src/route/client.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { BedrockConverse } from "../src/protocols/bedrock-converse.js"
 import { CohereChat } from "../src/protocols/cohere-chat.js"
@@ -167,5 +168,30 @@ describe("Media.supports", () => {
     expect(Media.supports(grok, "image/webp")).toBe(true)
     expect(Media.supports(grok, "image/gif")).toBe(false)
     expect(Media.supports(grok, "audio/wav")).toBe(false)
+  })
+
+  test("encoders accept parameterized MIME types that pass Media.supports", async () => {
+    const cases = [
+      [AnthropicMessages.api, "text/plain; charset=utf-8"],
+      [AnthropicMessages.api, "application/pdf; version=1.7"],
+      [BedrockConverse.api, "text/plain; charset=utf-8"],
+      [BedrockConverse.api, "text/csv; charset=utf-8"],
+      [BedrockConverse.api, "application/pdf; version=1.7"],
+      [GoogleInteractions.api, "text/csv; charset=utf-8"],
+      [GoogleInteractions.api, "application/pdf; version=1.7"],
+      [OpenAIChat.api, "application/pdf; version=1.7"],
+      [MistralChat.api, "application/pdf; version=1.7"],
+    ] as const
+    for (const [api, mime] of cases) {
+      const compiled = await Effect.runPromise(
+        compileRequest(
+          ai.request({
+            model: on(api.with({ baseURL: "https://example.test" })),
+            messages: [Message.user([MediaPart.make(Media.base64("aGk=", mime), { filename: "f" })])],
+          }),
+        ),
+      )
+      expect(compiled, mime).toBeDefined()
+    }
   })
 })

@@ -56,7 +56,7 @@ fn collapse(parts: Vec<Value>) -> Value {
 }
 
 fn media(asset: &MediaAsset) -> Result<Value> {
-    let mime = asset.media_type.to_ascii_lowercase();
+    let mime = crate::schema::media::mime_essence(&asset.media_type);
     if mime.starts_with("audio/") {
         let data = asset.inline_base64().ok_or_else(|| {
             AiError::invalid_request(
