@@ -88,7 +88,18 @@ export const localFiles: Files = {
     }),
   mkdir: (value) => attempt(value, () => mkdir(value)),
   append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
-  realpath: (value) => attempt(value, () => fs.realpath(value), true),
+  realpath: (value) =>
+    attempt(
+      value,
+      () =>
+        fs.realpath(value).catch((cause: unknown) => {
+          // WinFsp volumes are readable but cannot report a final path.
+          const code = errorCode(cause)
+          if (process.platform === "win32" && (code === "EUNKNOWN" || code === "UNKNOWN")) return path.resolve(value)
+          throw cause
+        }),
+      true,
+    ),
   stream: (value, options) =>
     options?.bytesToRead !== undefined && options.bytesToRead <= 0
       ? Stream.empty

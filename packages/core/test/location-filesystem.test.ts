@@ -1,6 +1,6 @@
 import fs from "fs/promises"
 import path from "path"
-import { describe, expect } from "bun:test"
+import { describe, expect, spyOn } from "bun:test"
 import { Cause, Effect, Exit, Layer, Option, PlatformError, Stream } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -11,6 +11,7 @@ import { AbsolutePath, RelativePath } from "@opencode/core/schema"
 import { Workspace } from "@opencode/core/workspace"
 import { location } from "./fixture/location"
 import { tmpdirScoped } from "./fixture/tmpdir"
+import { unknown, unresolvableVolume } from "./fixture/unresolvable-volume"
 import { it } from "./lib/effect"
 
 const provide = (directory: string, workspaceID?: Workspace.ID) =>
@@ -179,6 +180,37 @@ describe("FileSystem", () => {
       ),
     )
   }
+
+  it.live("opens and reads a Windows volume that cannot report a final path", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "text.txt"), "hello"))
+        const result = yield* Effect.gen(function* () {
+          const service = yield* FileSystem.Service
+          yield* Effect.acquireRelease(
+            Effect.sync(() => spyOn(fs, "realpath").mockRejectedValue(unknown)),
+            (spy) => Effect.sync(() => spy.mockRestore()),
+          )
+          const file = yield* service.read({ path: RelativePath.make("text.txt") })
+          return new TextDecoder().decode(yield* Stream.mkUint8Array(file.stream()))
+        }).pipe(
+          Effect.provide(
+            LayerNode.compile(FileSystem.node, {
+              replacements: [
+                Location.node.replace(
+                  Layer.succeed(Location.Service, location({ directory: AbsolutePath.make(directory) })),
+                ),
+                FSUtil.node.replace(unresolvableVolume),
+              ],
+            }),
+          ),
+          Effect.exit,
+        )
+        if (process.platform === "win32") return expect(result).toEqual(Exit.succeed("hello"))
+        expect(Exit.isFailure(result)).toBe(true)
+      }),
+    ),
+  )
 
   it.live("lists parents and siblings with paths relative to the current location", () =>
     withTmp((directory) =>

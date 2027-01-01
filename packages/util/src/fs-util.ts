@@ -54,7 +54,15 @@ export namespace FSUtil {
   export const layer = Layer.effect(
     Service,
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
+      const filesystem = yield* FileSystem.FileSystem
+      // WinFsp volumes are readable but cannot report a final path, so realPath always fails on them.
+      const fs = {
+        ...filesystem,
+        realPath: (input: string) =>
+          filesystem
+            .realPath(input)
+            .pipe(Effect.catchIf(isUnresolvableVolume, () => Effect.succeed(path.resolve(windowsPath(input))))),
+      }
 
       const existsSafe = Effect.fn("FileSystem.existsSafe")(function* (path: string) {
         return yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false))
@@ -87,10 +95,7 @@ export namespace FSUtil {
             process.platform === "win32" && real.toLowerCase() === resolved.toLowerCase() ? resolved : real,
           ),
           Effect.catchIf(
-            (error) =>
-              error.reason._tag === "NotFound" ||
-              isAccessDenied(error) ||
-              (process.platform === "win32" && isUnknownError(error, "EUNKNOWN")),
+            (error) => error.reason._tag === "NotFound" || isAccessDenied(error),
             () => Effect.succeed(resolved),
           ),
           Effect.orDie,
@@ -221,6 +226,10 @@ export namespace FSUtil {
     return error.reason._tag === "PermissionDenied" || isUnknownError(error, "EPERM")
   }
 
+  function isUnresolvableVolume(error: PlatformError) {
+    return process.platform === "win32" && (isUnknownError(error, "EUNKNOWN") || isUnknownError(error, "UNKNOWN"))
+  }
+
   function isUnknownError(error: PlatformError, code: string) {
     const cause = error.reason.cause
     return (
@@ -249,6 +258,7 @@ export namespace FSUtil {
       return normalizePath(realpathSync(resolved))
     } catch (e: any) {
       if (["ENOENT", "ENOTDIR", "EPERM", "EACCES"].includes(e?.code)) return normalizePath(resolved)
+      if (process.platform === "win32" && ["EUNKNOWN", "UNKNOWN"].includes(e?.code)) return resolved
       throw e
     }
   }
