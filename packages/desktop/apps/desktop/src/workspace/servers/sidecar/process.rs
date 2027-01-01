@@ -166,10 +166,8 @@ pub(super) fn terminate_graceful(pid: u32) -> bool {
     #[cfg(unix)]
     {
         // SAFETY: sends SIGTERM to the registered service PID (`pid > 0`).
-        unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGTERM);
-        }
-        true
+        let rc = unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+        rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
     }
     #[cfg(windows)]
     {

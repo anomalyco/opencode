@@ -8,6 +8,8 @@ export type EnsureTiming = {
   readonly promiseTimeout: number
   readonly stopPollInterval: number
   readonly stopPollAttempts: number
+  readonly unresponsiveAttempts: number
+  readonly handoffTimeout: number
 }
 
 const timings = new WeakMap<object, EnsureTiming>()
@@ -25,6 +27,11 @@ export const defaultEnsureTiming: EnsureTiming = {
   stopPollInterval,
   // Give a stopping service its whole shutdown deadline before SIGKILL cuts its teardown short.
   stopPollAttempts: Math.ceil((shutdownDeadline + shutdownLogFlush) / stopPollInterval),
+  // A stalled service can miss probes while it boots a Location for 11-15 s. Refused connections
+  // fail immediately, so this grace window only delays replacing a live but unresponsive owner.
+  unresponsiveAttempts: 9,
+  // Bound the last-chance terminal handoff before a stalled owner is replaced.
+  handoffTimeout: 3_000,
 }
 
 export function ensureTiming(options: object) {
