@@ -15,16 +15,23 @@ export interface App {
 }
 
 function parseHeaders(value?: string) {
-  return value
-    ? value.split(",").reduce(
-        (acc, entry) => {
-          const [key, ...value] = entry.split("=")
-          acc[key] = value.join("=")
-          return acc
-        },
-        {} as Record<string, string>,
-      )
-    : undefined
+  if (!value) return undefined
+  return Object.fromEntries(
+    value.split(",").flatMap((entry): [string, string][] => {
+      const index = entry.indexOf("=")
+      if (index < 0) return []
+      const rawKey = entry.slice(0, index).trim()
+      if (!rawKey) return []
+      try {
+        const key = decodeURIComponent(rawKey)
+        const val = decodeURIComponent(entry.slice(index + 1).trim())
+        if (/[\r\n]/.test(key) || /[\r\n]/.test(val)) return []
+        return [[key, val]]
+      } catch {
+        return []
+      }
+    }),
+  )
 }
 
 function resourceAttributes() {
@@ -62,24 +69,26 @@ export function resource(app: App = { client: "opencode", version: "unknown", ch
 }
 
 export function loggers(options: Options | undefined, app: App) {
-  if (!options?.endpoint) return []
+  const endpoint = options?.endpoint?.replace(/\/+$/, "")
+  if (!endpoint) return []
   return [
     OtlpLogger.make({
-      url: `${options.endpoint}/v1/logs`,
+      url: `${endpoint}/v1/logs`,
       resource: resource(app),
-      headers: parseHeaders(options.headers),
+      headers: parseHeaders(options?.headers),
     }),
   ]
 }
 
 export function tracingLayer(options: Options | undefined, app: App) {
-  if (!options?.endpoint) return Layer.empty
+  const endpoint = options?.endpoint?.replace(/\/+$/, "")
+  if (!endpoint) return Layer.empty
   return Layer.effect(
     Tracer.Tracer,
     OtlpTracer.make({
-      url: `${options.endpoint}/v1/traces`,
+      url: `${endpoint}/v1/traces`,
       resource: resource(app),
-      headers: parseHeaders(options.headers),
+      headers: parseHeaders(options?.headers),
     }),
   ).pipe(
     Layer.provide(OtlpSerialization.layerJson),

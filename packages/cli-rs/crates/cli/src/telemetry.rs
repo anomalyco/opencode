@@ -153,6 +153,9 @@ impl Logger {
         let file = path.as_ref().and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
         let otlp = options
             .endpoint
+            .as_deref()
+            .map(|endpoint| endpoint.trim_end_matches('/'))
+            .filter(|endpoint| !endpoint.is_empty())
             .and_then(|endpoint| opencode_api::js::parse_url(&format!("{endpoint}/v1/logs")).ok())
             .map(|url| {
                 Otlp { url, headers: parse_headers(options.headers.as_deref()), resource: options.resource }.start()
@@ -344,14 +347,23 @@ fn line_start(file: &mut File, from: u64) -> io::Result<u64> {
     }
 }
 
-/// Split each OTLP header at its first `=` so values can contain equals signs.
+/// Parse W3C Baggage-style OTLP headers, splitting at the first `=` and percent-decoding keys and values.
 pub fn parse_headers(value: Option<&str>) -> Vec<(String, String)> {
     value
         .into_iter()
         .flat_map(|value| value.split(','))
-        .map(|entry| match entry.split_once('=') {
-            Some((key, value)) => (key.to_owned(), value.to_owned()),
-            None => (entry.to_owned(), String::new()),
+        .filter_map(|entry| {
+            let (key, value) = entry.split_once('=')?;
+            let key = key.trim();
+            if key.is_empty() {
+                return None;
+            }
+            let key = decode_component(key)?;
+            let value = decode_component(value.trim())?;
+            if key.contains(['\r', '\n']) || value.contains(['\r', '\n']) {
+                return None;
+            }
+            Some((key, value))
         })
         .collect()
 }
@@ -694,14 +706,18 @@ mod tests {
     }
 
     #[test]
-    fn headers_split_on_the_first_equals_sign() {
+    fn headers_decode_and_skip_malformed_entries() {
         assert_eq!(parse_headers(None), []);
         assert_eq!(
-            parse_headers(Some("authorization=Basic a==,x-team=core,flag")),
+            parse_headers(Some(
+                "authorization=Basic a==, Authorization=Bearer%20test-token, x-label=one%2Ctwo, x-b64 = abc%3D%3D , x-key%2denc=ok, flag, =empty,  =blank, x-bad=%ZZ, x-crlf=a%0d%0ab, x-lf%0a=b, "
+            )),
             [
                 ("authorization".to_owned(), "Basic a==".to_owned()),
-                ("x-team".to_owned(), "core".to_owned()),
-                ("flag".to_owned(), String::new()),
+                ("Authorization".to_owned(), "Bearer test-token".to_owned()),
+                ("x-label".to_owned(), "one,two".to_owned()),
+                ("x-b64".to_owned(), "abc==".to_owned()),
+                ("x-key-enc".to_owned(), "ok".to_owned()),
             ]
         );
     }
@@ -817,8 +833,8 @@ mod tests {
             dir: None,
             channel: "local".into(),
             print: false,
-            endpoint: Some(format!("http://127.0.0.1:{port}")),
-            headers: Some("x-team=core".into()),
+            endpoint: Some(format!("http://127.0.0.1:{port}/")),
+            headers: Some("x-team=core, Authorization=Bearer%20test-token".into()),
             resource: resource("opencode-native", "local", "local", "r", |_| None),
         });
         logger.log(&Record::builder().level(Level::Info).target("opencode_cli").args(format_args!("exported")).build());
@@ -826,6 +842,7 @@ mod tests {
         let (head, body) = server.join().unwrap();
         assert_eq!(head[0], "POST /v1/logs HTTP/1.1");
         assert!(head.contains(&"x-team: core".to_owned()), "{head:?}");
+        assert!(head.contains(&"authorization: Bearer test-token".to_owned()), "{head:?}");
         let body: Value = serde_json::from_str(&body).unwrap();
         let records = &body["resourceLogs"][0]["scopeLogs"][0]["logRecords"];
         assert_eq!(records[0]["body"]["stringValue"], "exported");
