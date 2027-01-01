@@ -107,11 +107,11 @@ fn static_bytes_client(bytes: Vec<u8>, chunk_size: Option<usize>) -> Client {
                 "application/vnd.amazon.eventstream".into(),
             );
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(chunks)),
-                })
+                    Box::pin(futures_util::stream::iter(chunks)),
+                ))
             })
         }
     }
@@ -137,11 +137,11 @@ fn capture_client(response_bytes: Vec<u8>) -> (Client, Arc<std::sync::Mutex<Vec<
                 "application/vnd.amazon.eventstream".into(),
             );
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
-                })
+                    Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(body))])),
+                ))
             })
         }
     }
@@ -1153,10 +1153,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
     let arn_enabled = test_model_with(
         arn,
-        ModelDefinition::default().capabilities(Capabilities {
-            reasoning_block_binding: Some(true),
-            ..Capabilities::default()
-        }),
+        ModelDefinition::default().capabilities(Capabilities::new().reasoning_block_binding(true)),
     );
     assert_eq!(
         client
@@ -1170,10 +1167,7 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
     );
     let claude_disabled = test_model_with(
         "global.anthropic.claude-fable-5-1",
-        ModelDefinition::default().capabilities(Capabilities {
-            reasoning_block_binding: Some(false),
-            ..Capabilities::default()
-        }),
+        ModelDefinition::default().capabilities(Capabilities::new().reasoning_block_binding(false)),
     );
     assert!(
         client
@@ -1279,10 +1273,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                 &TextRequest::prompt(test_model(id), "Question")
                     .system("System")
                     .tools([weather_tool()])
-                    .cache(CachePolicy::Custom(CacheOptions {
-                        ttl: Some(std::time::Duration::from_secs(3600)),
-                        ..CacheOptions::default()
-                    })),
+                    .cache(CachePolicy::Custom(
+                        CacheOptions::new().ttl(std::time::Duration::from_secs(3600)),
+                    )),
             )
             .unwrap()
             .body;
@@ -1300,10 +1293,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
                 "Question",
             )
             .system("System")
-            .cache(CachePolicy::Custom(CacheOptions {
-                ttl: Some(std::time::Duration::from_secs(3600)),
-                ..CacheOptions::default()
-            })),
+            .cache(CachePolicy::Custom(
+                CacheOptions::new().ttl(std::time::Duration::from_secs(3600)),
+            )),
         )
         .unwrap()
         .body;
@@ -1320,10 +1312,9 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
             )
             .system_parts([SystemPart::new("Agent"), SystemPart::new("Project")])
             .tools([weather_tool()])
-            .cache(CachePolicy::Custom(CacheOptions {
-                ttl: Some(std::time::Duration::from_secs(3600)),
-                ..CacheOptions::default()
-            })),
+            .cache(CachePolicy::Custom(
+                CacheOptions::new().ttl(std::time::Duration::from_secs(3600)),
+            )),
         )
         .unwrap()
         .body;
@@ -1338,17 +1329,16 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
     let arn_anthropic = test_model_with(
         arn,
-        ModelDefinition::default().capabilities(Capabilities {
-            explicit_cache: Some(ExplicitCacheCapability::Configured {
+        ModelDefinition::default().capabilities(Capabilities::new().explicit_cache(
+            ExplicitCacheCapability::Configured {
                 max_breakpoints: None,
                 targets: Some(vec![
                     CacheTarget::Tools,
                     CacheTarget::System,
                     CacheTarget::Messages,
                 ]),
-            }),
-            ..Capabilities::default()
-        }),
+            },
+        )),
     );
     assert!(
         serde_json::to_string(
@@ -1362,13 +1352,12 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
     );
     let arn_qwen = test_model_with(
         arn,
-        ModelDefinition::default().capabilities(Capabilities {
-            explicit_cache: Some(ExplicitCacheCapability::Configured {
+        ModelDefinition::default().capabilities(Capabilities::new().explicit_cache(
+            ExplicitCacheCapability::Configured {
                 max_breakpoints: None,
                 targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
-            }),
-            ..Capabilities::default()
-        }),
+            },
+        )),
     );
     assert!(
         !serde_json::to_string(
@@ -1782,12 +1771,9 @@ fn drops_unsigned_and_foreign_reasoning_and_inserts_missing_tool_result() {
         vec![
             Message::user("Think"),
             Message::assistant(AssistantMessage::new(vec![
-                AssistantContentPart::Reasoning(ReasoningPart {
-                    text: "Partial".into(),
-                    encrypted: None,
-                    cache: Some(CacheHint::ephemeral()),
-                    native: None,
-                }),
+                AssistantContentPart::Reasoning(
+                    ReasoningPart::new("Partial").cache(CacheHint::ephemeral()),
+                ),
             ])),
             Message::user("Continue"),
         ],
@@ -1829,30 +1815,10 @@ fn drops_unsigned_and_foreign_reasoning_and_inserts_missing_tool_result() {
     let req2 = TextRequest::messages(
         model,
         vec![Message::assistant(AssistantMessage::new(vec![
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: "Foreign".into(),
-                encrypted: None,
-                cache: None,
-                native: Some(foreign),
-            }),
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: "Signed".into(),
-                encrypted: None,
-                cache: None,
-                native: Some(signed),
-            }),
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: String::new(),
-                encrypted: Some("sig_2".into()),
-                cache: None,
-                native: None,
-            }),
-            AssistantContentPart::Reasoning(ReasoningPart {
-                text: String::new(),
-                encrypted: None,
-                cache: None,
-                native: Some(redacted),
-            }),
+            AssistantContentPart::Reasoning(ReasoningPart::new("Foreign").native(foreign)),
+            AssistantContentPart::Reasoning(ReasoningPart::new("Signed").native(signed)),
+            AssistantContentPart::Reasoning(ReasoningPart::new("").encrypted("sig_2")),
+            AssistantContentPart::Reasoning(ReasoningPart::new("").native(redacted)),
             AssistantContentPart::Text(TextPart::new("Checking")),
             AssistantContentPart::ToolCall(ToolCallPart::new("call_1", "lookup", json!({}))),
         ]))],
@@ -2450,11 +2416,11 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
             Box::pin(async move {
                 let pending_stream =
                     futures_util::stream::pending::<Result<Bytes, TransportError>>();
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(pending_stream),
-                })
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::new(),
+                    Box::pin(pending_stream),
+                ))
             })
         }
     }
@@ -2464,10 +2430,8 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
         .build()
         .unwrap();
     let req = TextRequest::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
-        HttpOptions::default().timeout(TimeoutOptions {
-            chunk: Some(Timeout::Duration(Duration::from_millis(1))),
-            ..TimeoutOptions::default()
-        }),
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().chunk(Timeout::Duration(Duration::from_millis(1)))),
     );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(

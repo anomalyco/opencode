@@ -33,6 +33,7 @@ use crate::transport::{
 /// without altering `Api`, `Provider`, or `Model`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ApiKind {
     /// Language API modality.
     Language,
@@ -54,6 +55,7 @@ pub enum ApiKind {
 
 /// A compiled outbound language request before transport execution.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompiledRequest {
     /// Selected API name override.
     pub api: String,
@@ -181,6 +183,16 @@ pub(crate) trait CompactionProtocol: Send + Sync {
 /// Pure wire protocol implemented by every built-in language API (`openai_chat`, `openai_responses`,
 /// `anthropic_messages`, `gemini`, `bedrock_converse`, etc.).
 pub(crate) trait LanguageProtocol: Send + Sync + 'static {
+    /// Optional underlying protocol that unoverridden header, sanitizer, and capability methods
+    /// delegate to (matching `@opencode/ai`'s `Protocol.extend`).
+    ///
+    /// Path methods, `websocket_support`, `compaction`, and `execute_stream` stay on `self` so
+    /// wrapper overrides of `path`/`path_for`/`decode_stream` are never bypassed and optional
+    /// transports remain opt-in.
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        None
+    }
+
     /// Stable protocol identifier (e.g. `"openai-chat"`, `"openai-responses"`, `"anthropic-messages"`).
     fn id(&self) -> &'static str;
 
@@ -202,53 +214,59 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
 
     /// Fixed headers every host on this protocol requires (e.g. `anthropic-version`).
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        &[]
+        self.base().map_or(&[], LanguageProtocol::fixed_headers)
     }
 
     /// Dynamic headers computed after body encoding (e.g. `anthropic-beta` merging or Vertex service tier).
     fn extra_headers(
         &self,
-        _request: &TextRequest,
-        _body: &Map<String, Value>,
-        _existing_headers: &BTreeMap<String, String>,
+        request: &TextRequest,
+        body: &Map<String, Value>,
+        existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
-        BTreeMap::new()
+        self.base().map_or_else(BTreeMap::new, |b| {
+            b.extra_headers(request, body, existing_headers)
+        })
     }
 
     /// Default tool JSON Schema sanitizer for every model on this protocol unless overridden.
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
-        None
+        self.base().and_then(LanguageProtocol::sanitizer)
     }
 
     /// Whether this protocol lowers mid-conversation `Message::effort(...)` markers natively.
-    fn supports_effort_updates(&self, _request: &TextRequest) -> bool {
-        false
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
+        self.base()
+            .is_some_and(|b| b.supports_effort_updates(request))
     }
 
     /// Whether this protocol lowers async tools (`async: true` and `running: true` results).
     fn supports_async_tools(&self) -> bool {
-        false
+        self.base()
+            .is_some_and(LanguageProtocol::supports_async_tools)
     }
 
     /// Whether this protocol sends tool namespaces natively; otherwise requests are flattened
     /// before [`Self::encode_request`].
     fn supports_namespaces(&self) -> bool {
-        false
+        self.base()
+            .is_some_and(LanguageProtocol::supports_namespaces)
     }
 
     /// Mid-conversation tool update kinds this protocol can emit in place.
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        &[]
+        self.base().map_or(&[], LanguageProtocol::tool_update_kinds)
     }
 
     /// Whether a tool-update marker at `index` in `request.messages` can be emitted in place.
-    fn tool_update_placeable(&self, _request: &TextRequest, _index: usize) -> bool {
-        true
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
+        self.base()
+            .is_none_or(|b| b.tool_update_placeable(request, index))
     }
 
     /// Whether a specific tool entry can be added or removed in place.
-    fn tool_update_declarable(&self, _tool: &ToolEntry) -> bool {
-        true
+    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
+        self.base().is_none_or(|b| b.tool_update_declarable(tool))
     }
 
     /// Optional WebSocket channel support (e.g. OpenAI Responses WebSocket mode).
@@ -299,11 +317,7 @@ pub(crate) fn guard_http_stream(
     http_ctx: crate::error::HttpContext,
 ) -> EventStream {
     use futures_util::StreamExt;
-    let route = format!(
-        "{}/{}",
-        request.model.provider(),
-        request.model.api().name()
-    );
+    let route = request.model.route_label();
     let guarded = crate::client::require_terminal_event(stream, route);
     EventStream::new(guarded.map(move |item| {
         item.map_err(|err| {

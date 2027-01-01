@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 /// Normalized reason why a model call stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum FinishReason {
     /// Stop variant.
     Stop,
@@ -21,6 +22,7 @@ pub enum FinishReason {
 /// Why a model call stopped: normalized `reason`, optional human-readable `detail`,
 /// and the provider's untouched `raw` finish reason.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FinishDetails {
     /// Normalized reason code.
     pub reason: FinishReason,
@@ -57,7 +59,15 @@ impl FinishDetails {
 
 /// What arrived before a call failed, attached to [`crate::AiError::partial`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PartialResponse {
     /// Text content.
     pub text: String,
+}
+
+impl PartialResponse {
+    /// Create a new `PartialResponse`.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into() }
+    }
 }

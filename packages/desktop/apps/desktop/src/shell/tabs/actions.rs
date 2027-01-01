@@ -29,16 +29,16 @@ impl App {
         let mut by_id = FxHashMap::with_capacity_and_hasher(sessions.len(), Default::default());
         for s in sessions { by_id.insert(s.id.as_str(), s); }
         let stale = tabs.iter().filter(|t| t.kind == TabKind::Session && t.server == *here).any(|t| {
-            by_id.get(t.id.as_str()).is_some_and(|&s| &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str())
+            by_id.get(t.id.as_str()).is_some_and(|&s| &*s.title != t.title.as_str() || s.directory.as_str() != t.directory.as_str() || s.is_archived() != t.archived)
         });
         if !stale { return false; }
         let here = here.clone();
         for t in self.tabs.iter_mut().filter(|t| t.kind == TabKind::Session && t.server == here) {
             if let Some(&s) = by_id.get(t.id.as_str()) {
-                let title: &str = &s.title;
-                let dir = s.directory.as_str();
+                let (title, dir): (&str, &str) = (&s.title, s.directory.as_str());
                 if t.title.as_str() != title { title.clone_into(&mut t.title); }
                 if t.directory.as_str() != dir { dir.clone_into(&mut t.directory); }
+                t.archived = s.is_archived();
             }
         }
         true

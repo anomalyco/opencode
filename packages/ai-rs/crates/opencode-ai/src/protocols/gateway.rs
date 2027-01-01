@@ -4,7 +4,6 @@
 //! `provider_metadata.gateway` from streamed wire frames onto the terminal [`StreamEvent::Finish`].
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -12,11 +11,8 @@ use serde_json::{Map, Value};
 use crate::api::LanguageProtocol;
 use crate::error::Result;
 use crate::schema::events::{EventStream, StreamEvent};
-use crate::schema::options::{
-    NativeMetadata, ToolSchemaSanitizer, ToolUpdateKind, deep_merge_json,
-};
+use crate::schema::options::{NativeMetadata, deep_merge_json};
 use crate::schema::request::TextRequest;
-use crate::schema::tools::ToolEntry;
 use crate::transport::ExecutedResponse;
 
 /// Output of a gateway protocol's `prepare` hook.
@@ -51,6 +47,10 @@ impl GatewayProtocol {
 }
 
 impl LanguageProtocol for GatewayProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(self.inner.as_ref())
+    }
+
     fn id(&self) -> &'static str {
         self.id
     }
@@ -65,47 +65,6 @@ impl LanguageProtocol for GatewayProtocol {
 
     fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         self.inner.request_path(request, body)
-    }
-
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        self.inner.fixed_headers()
-    }
-
-    fn extra_headers(
-        &self,
-        request: &TextRequest,
-        body: &Map<String, Value>,
-        existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        self.inner.extra_headers(request, body, existing_headers)
-    }
-
-    fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
-        self.inner.sanitizer()
-    }
-
-    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
-        self.inner.supports_effort_updates(request)
-    }
-
-    fn supports_async_tools(&self) -> bool {
-        self.inner.supports_async_tools()
-    }
-
-    fn supports_namespaces(&self) -> bool {
-        self.inner.supports_namespaces()
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        self.inner.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
-        self.inner.tool_update_placeable(request, index)
-    }
-
-    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
-        self.inner.tool_update_declarable(tool)
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {

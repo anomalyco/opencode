@@ -3,10 +3,9 @@
 //! Port of `packages/ai/src/protocols/mistral-chat.ts` and
 //! `packages/ai/src/protocols/utils/mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, LanguageProtocol};
@@ -17,18 +16,20 @@ use crate::protocols::shared::{
     can_finalize_tools, flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens,
     sum_tokens, tool_call_from_json_text, wrapped_system_update,
 };
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage, Message, ToolCallPart};
+use crate::schema::native_options::{MistralOptions, deserialize_options};
 use crate::schema::options::NativeMetadata;
 use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolChoice;
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "mistral-chat";
 pub const DEFAULT_BASE_URL: &str = "https://api.mistral.ai/v1";
@@ -52,7 +53,16 @@ impl LanguageProtocol for MistralChatProtocol {
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
-        let options = parse_options(&request.native_raw)?;
+        let options: MistralOptions = deserialize_options(&request.native_raw, "Mistral")?;
+        if options
+            .prompt_mode
+            .as_deref()
+            .is_some_and(|s| s != "reasoning")
+        {
+            return Err(AiError::invalid_request(
+                "Mistral `promptMode` must be \"reasoning\"",
+            ));
+        }
         if options.reasoning_effort.is_some() && options.prompt_mode.is_some() {
             return Err(AiError::invalid_request(
                 "Mistral Chat reasoningEffort and promptMode provider options are mutually exclusive",
@@ -150,7 +160,10 @@ impl LanguageProtocol for MistralChatProtocol {
             body.insert("parallel_tool_calls".into(), Value::Bool(p));
         }
         if let Some(effort) = options.reasoning_effort {
-            body.insert("reasoning_effort".into(), Value::String(effort));
+            body.insert(
+                "reasoning_effort".into(),
+                Value::String(effort.as_str().to_owned()),
+            );
         }
         if let Some(mode) = options.prompt_mode {
             body.insert("prompt_mode".into(), Value::String(mode));
@@ -160,185 +173,42 @@ impl LanguageProtocol for MistralChatProtocol {
     }
 
     fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
-        let state = MistralParserState::default();
-        let sse = SseStream::new(
+        drive_json_sse(
             response.body,
             SseOptions {
                 include_done: true,
                 allowed_events: None,
             },
-        );
-
-        let stream = futures_util::stream::unfold(
-            (
-                sse,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                false,
-                include_raw,
-            ),
-            |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
-                    }
-                    if finished {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            if frame.data == "[DONE]" {
-                                sse.drain_in_background();
-                                finished = true;
-                                match state.finalize() {
-                                    Ok(events) => pending.extend(events),
-                                    Err(err) => {
-                                        return Some((
-                                            Err(err),
-                                            (sse, state, pending, finished, include_raw),
-                                        ));
-                                    }
-                                }
-                                continue;
-                            }
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!(
-                                                "Invalid JSON in Mistral Chat SSE chunk: {err}"
-                                            ),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            };
-                            match state.step(&raw_json, &frame.data) {
-                                Ok(events) => {
-                                    if include_raw {
-                                        pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json,
-                                        }));
-                                    }
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            finished = true;
-                            return Some((Err(err), (sse, state, pending, finished, include_raw)));
-                        }
-                        None => {
-                            finished = true;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        );
-
-        EventStream::new(stream)
+            MistralParserState::default(),
+            request.include_raw,
+        )
     }
 }
+
+impl JsonStreamMachine for MistralParserState {
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in Mistral Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        self.finalize()
+    }
+}
+
+pub(crate) use crate::protocols::shared::hash_mistral_tool_id;
+use crate::protocols::shared::{MistralIdNormalizer, is_valid_mistral_tool_id};
 
 // =============================================================================
-// Mistral Tool Call ID Normalization (exact port of utils/mistral-tool-id.ts)
+// Request Lowering
 // =============================================================================
-
-pub fn is_valid_mistral_tool_id(id: &str) -> bool {
-    crate::protocols::shared::is_valid_mistral_tool_id(id)
-}
-
-pub fn hash_mistral_tool_id(value: &str) -> String {
-    crate::protocols::shared::hash_mistral_tool_id(value)
-}
-
-use crate::protocols::shared::MistralIdNormalizer;
-
-// =============================================================================
-// Options & Request Lowering
-// =============================================================================
-
-#[derive(Default)]
-struct MistralOptions {
-    safe_prompt: Option<bool>,
-    document_image_limit: Option<u64>,
-    document_page_limit: Option<u64>,
-    parallel_tool_calls: Option<bool>,
-    reasoning_effort: Option<String>,
-    prompt_mode: Option<String>,
-    prompt_cache_key: Option<String>,
-}
-
-fn parse_options(native: &Map<String, Value>) -> Result<MistralOptions> {
-    let mut opts = MistralOptions::default();
-    if let Some(v) = native.get("safePrompt") {
-        opts.safe_prompt =
-            Some(v.as_bool().ok_or_else(|| {
-                AiError::invalid_request("Mistral `safePrompt` must be a boolean")
-            })?);
-    }
-    if let Some(v) = native.get("documentImageLimit") {
-        opts.document_image_limit = Some(v.as_u64().ok_or_else(|| {
-            AiError::invalid_request("Mistral `documentImageLimit` must be a non-negative integer")
-        })?);
-    }
-    if let Some(v) = native.get("documentPageLimit") {
-        opts.document_page_limit = Some(v.as_u64().ok_or_else(|| {
-            AiError::invalid_request("Mistral `documentPageLimit` must be a non-negative integer")
-        })?);
-    }
-    if let Some(v) = native.get("parallelToolCalls") {
-        opts.parallel_tool_calls = Some(v.as_bool().ok_or_else(|| {
-            AiError::invalid_request("Mistral `parallelToolCalls` must be a boolean")
-        })?);
-    }
-    if let Some(v) = native.get("reasoningEffort") {
-        opts.reasoning_effort = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Mistral `reasoningEffort` must be a string")
-                })?
-                .to_owned(),
-        );
-    }
-    if let Some(v) = native.get("promptMode") {
-        let s = v.as_str().filter(|s| *s == "reasoning").ok_or_else(|| {
-            AiError::invalid_request("Mistral `promptMode` must be \"reasoning\"")
-        })?;
-        opts.prompt_mode = Some(s.to_owned());
-    }
-    if let Some(v) = native.get("promptCacheKey") {
-        opts.prompt_cache_key = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Mistral `promptCacheKey` must be a string")
-                })?
-                .to_owned(),
-        );
-    }
-    Ok(opts)
-}
 
 fn is_mistral_thinking_content(val: &Value) -> bool {
     let Some(obj) = val.as_object() else {

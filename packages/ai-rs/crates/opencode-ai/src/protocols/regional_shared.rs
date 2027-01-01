@@ -35,18 +35,6 @@ pub fn parse_opt_i64(map: &Map<String, Value>, key: &str) -> Result<Option<i64>>
     }
 }
 
-pub fn parse_opt_f64(map: &Map<String, Value>, key: &str) -> Result<Option<f64>> {
-    match map.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Number(n)) => n.as_f64().map(Some).ok_or_else(|| {
-            AiError::invalid_request(format!("Invalid option `{key}`: expected number, got {n}"))
-        }),
-        Some(other) => Err(AiError::invalid_request(format!(
-            "Invalid option `{key}`: expected number, got {other}"
-        ))),
-    }
-}
-
 pub fn parse_opt_str<'a>(map: &'a Map<String, Value>, key: &str) -> Result<Option<&'a str>> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),

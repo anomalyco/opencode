@@ -43,6 +43,7 @@ const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Typed native options for Meta Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MetaVideoOptions {
     /// Clip to continue from its last frame: `{ "video_url" }`, `{ "file_id" }` or, for a finished
     /// Muse Video job, `{ "video_id" }`.
@@ -54,6 +55,31 @@ pub struct MetaVideoOptions {
     /// Moderation level (`low` or `auto`) on models enabled for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub moderation: Option<String>,
+}
+
+impl MetaVideoOptions {
+    /// Create a new `MetaVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set previous video.
+    pub fn previous_video(mut self, previous_video: Value) -> Self {
+        self.previous_video = Some(previous_video);
+        self
+    }
+
+    /// Set safety identifier.
+    pub fn safety_identifier(mut self, safety_identifier: impl Into<String>) -> Self {
+        self.safety_identifier = Some(safety_identifier.into());
+        self
+    }
+
+    /// Set moderation.
+    pub fn moderation(mut self, moderation: impl Into<String>) -> Self {
+        self.moderation = Some(moderation.into());
+        self
+    }
 }
 
 impl From<MetaVideoOptions> for NativeMap {

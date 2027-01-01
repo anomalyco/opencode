@@ -38,13 +38,13 @@ async fn client_dispose_is_idempotent_rejects_future_calls_and_closes_owned_pool
                 "data: [DONE]\n\n"
             );
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::from([("content-type".into(), "text/event-stream".into())]),
-                    body: Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::from([("content-type".into(), "text/event-stream".into())]),
+                    Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
                         sse.as_bytes(),
                     ))])),
-                })
+                ))
             })
         }
     }

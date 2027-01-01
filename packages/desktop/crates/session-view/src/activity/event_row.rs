@@ -158,7 +158,8 @@ where
     if buckets.is_empty() {
         return col();
     }
-    let animate = s.smooth_timeline() && !s.reduced_motion();
+    let live = events.iter().any(|e| shell_live_activity(s, session, e).live());
+    let animate = live && s.smooth_timeline() && !s.reduced_motion();
     let (trigger, items, label) = build_grouped_words(p, session, key, events, &buckets, failed, animate);
     let trigger = if items.is_empty() {
         trigger.role("group").label(label)
@@ -739,11 +740,12 @@ fn open_subagent_press<S: TimelineHost>(parent: &str, child: String, title: Stri
 fn subagent_classic<S: TimelineHost>(
     s: &S, p: &Pal, session: &str, e: &Event, call: Option<(&str, &opencode_kit::model::ToolStatus)>,
 ) -> El {
-    let animate = s.smooth_timeline() && !s.reduced_motion();
     let resolved = s.resolve_subagent(session, e.subagent_target()).map(str::to_owned);
     let run = if e.error.is_none() && e.verb != Verb::Stopped {
         call.map(|(id, st)| s.subagent_run(session, id, resolved.as_deref(), st))
     } else { None };
+    let live = run.as_ref().is_some_and(|r| r.state == crate::subagent_card::State::Running);
+    let animate = live && s.smooth_timeline() && !s.reduced_motion();
     let child = resolved.filter(|_| s.can_open_subagent());
     let (mut line, press) = subagent_classic_inner(p, e, animate, run, child);
     if let Some((child, title)) = press {

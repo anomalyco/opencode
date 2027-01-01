@@ -30,6 +30,7 @@ pub const UPLOAD_PATH: &str = "/v2/upload";
 
 /// Typed provider-native options for AssemblyAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AssemblyAiTranscriptionOptions {
     /// Keyterms prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,7 +61,72 @@ pub struct AssemblyAiTranscriptionOptions {
     pub speech_models: Option<Vec<String>>,
 }
 
-impl AssemblyAiTranscriptionOptions {}
+impl AssemblyAiTranscriptionOptions {
+    /// Create a new `AssemblyAiTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set keyterms prompt.
+    pub fn keyterms_prompt(
+        mut self,
+        keyterms_prompt: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.keyterms_prompt = Some(keyterms_prompt.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set punctuate.
+    pub fn punctuate(mut self, punctuate: bool) -> Self {
+        self.punctuate = Some(punctuate);
+        self
+    }
+
+    /// Set format text.
+    pub fn format_text(mut self, format_text: bool) -> Self {
+        self.format_text = Some(format_text);
+        self
+    }
+
+    /// Set disfluencies.
+    pub fn disfluencies(mut self, disfluencies: bool) -> Self {
+        self.disfluencies = Some(disfluencies);
+        self
+    }
+
+    /// Set filter profanity.
+    pub fn filter_profanity(mut self, filter_profanity: bool) -> Self {
+        self.filter_profanity = Some(filter_profanity);
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Set speaker options.
+    pub fn speaker_options(mut self, speaker_options: Value) -> Self {
+        self.speaker_options = Some(speaker_options);
+        self
+    }
+
+    /// Set language detection options.
+    pub fn language_detection_options(mut self, language_detection_options: Value) -> Self {
+        self.language_detection_options = Some(language_detection_options);
+        self
+    }
+
+    /// Set speech models.
+    pub fn speech_models(
+        mut self,
+        speech_models: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.speech_models = Some(speech_models.into_iter().map(Into::into).collect());
+        self
+    }
+}
 
 impl From<AssemblyAiTranscriptionOptions> for NativeMap {
     fn from(options: AssemblyAiTranscriptionOptions) -> Self {

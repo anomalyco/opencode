@@ -14,13 +14,12 @@ use crate::api::{ApiImpl, ApiKind};
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::generation::{
-    AwaitOptions, GenerationJob, GenerationRoute, GenerationStatus, JobOptions, ProgressEvent,
-    StartedGeneration, result_events, wait,
+    AwaitOptions, GenerationJob, GenerationStatus, JobOptions, ProgressEvent, StartedGeneration,
+    result_events, wait,
 };
 use crate::media::protocol::{
-    DecodeContext, MediaMode, MediaProtocolKind, ResolvedExchange, VideoRouteProtocol,
-    call_followup, call_get_with_retry, is_valid_aspect_ratio, make_poll_context,
-    merge_native_defaults, not_queued_error, resolve_exchange, submit_media_body,
+    MediaProtocolKind, VideoRouteProtocol, is_valid_aspect_ratio, merge_native_defaults,
+    not_queued_error, queued_cancel, queued_result, queued_status, start_queued,
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
@@ -148,6 +147,7 @@ impl VideoRequest {
 
 /// Completed video generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoResponse {
     /// Generated video assets.
     pub videos: Vec<MediaAsset>,
@@ -161,6 +161,7 @@ pub struct VideoResponse {
 
 /// Terminal metadata carried by [`VideoEvent::Finish`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoFinishEvent {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -168,6 +169,48 @@ pub struct VideoFinishEvent {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl VideoResponse {
+    /// Create a new `VideoResponse`.
+    pub fn new(videos: impl IntoIterator<Item = MediaAsset>) -> Self {
+        Self {
+            videos: videos.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl VideoFinishEvent {
+    /// Create a new `VideoFinishEvent`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral video stream event.
@@ -424,10 +467,7 @@ impl<'a> VideoClient<'a> {
         id: &str,
         job_options: JobOptions,
     ) -> Result<GenerationStatus> {
-        self.client.ensure_not_disposed()?;
-        let run_options = job_options.run.clone();
-        let route = self.attach(model, id, "status", job_options, run_options)?;
-        route.status().await
+        queued_status(self.client, video_protocol(model), model, id, job_options).await
     }
 
     /// Read the finished result for a job ID.
@@ -446,10 +486,7 @@ impl<'a> VideoClient<'a> {
         id: &str,
         job_options: JobOptions,
     ) -> Result<VideoResponse> {
-        self.client.ensure_not_disposed()?;
-        let run_options = job_options.run.clone();
-        let route = self.attach(model, id, "result", job_options, run_options)?;
-        route.result().await
+        queued_result(self.client, video_protocol(model), model, id, job_options).await
     }
 
     /// Ask the provider to stop a job; fails with `Unsupported` when the provider has no cancel call.
@@ -463,24 +500,7 @@ impl<'a> VideoClient<'a> {
     }
 
     async fn run_cancel(&self, model: &Model, id: &str, job_options: JobOptions) -> Result<()> {
-        self.client.ensure_not_disposed()?;
-        let run_options = job_options.run.clone();
-        let route = self.attach(model, id, "cancel", job_options, run_options)?;
-        match route.cancel() {
-            Some(fut) => fut.await,
-            None => Err(AiError::new(
-                AiErrorReason::Unsupported {
-                    operation: "video.cancel".into(),
-                    provider: Some(model.provider().to_owned()),
-                    route: Some(model.api().name().to_owned()),
-                },
-                format!(
-                    "{}/{} has no way to cancel a video generation",
-                    model.provider(),
-                    model.api().name()
-                ),
-            )),
-        }
+        queued_cancel(self.client, video_protocol(model), model, id, job_options).await
     }
 
     async fn start_inner(
@@ -495,153 +515,20 @@ impl<'a> VideoClient<'a> {
         }
         request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
         request.http = request.model.http().merge(&request.http);
-        let exchange = Arc::new(resolve_exchange(
-            &request.model,
-            protocol.base_url_for(&request.model),
-            Some(&request.http),
-            request.api_key.clone(),
-            run_options,
-        )?);
-        let body = protocol.encode_start(&request)?;
-        let path = protocol.start_path(&request);
         let model = request.model.clone();
-        let started = crate::retry::retry_future(
-            self.client.retry_for(run_options),
-            crate::retry::RetryKind::Unexecuted,
-            self.client.clock().as_ref(),
-            || async {
-                let response =
-                    submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
-                protocol
-                    .decode_start(
-                        response,
-                        DecodeContext {
-                            request: request.clone(),
-                            body: body.clone(),
-                            mode: MediaMode::Generate,
-                            clock: self.client.clock().clone(),
-                        },
-                    )
-                    .await
-            },
-        )
-        .await?;
-        let route = build_video_generation_route(
-            self.client.clone(),
-            model,
-            protocol.clone(),
-            started.token.clone(),
-            exchange,
-        );
-        Ok(StartedGeneration {
-            id: started.token,
-            status: started.status,
-            route,
-        })
-    }
-
-    fn attach(
-        &self,
-        model: &Model,
-        id: &str,
-        operation: &str,
-        job_options: JobOptions,
-        run_options: RunOptions,
-    ) -> Result<GenerationRoute<VideoResponse>> {
-        let protocol = video_protocol(model)?;
-        if protocol.kind() != MediaProtocolKind::Queued {
-            return Err(not_queued_error("video", model, operation));
-        }
-        let exchange = Arc::new(resolve_exchange(
-            model,
-            protocol.base_url_for(model),
-            None,
-            job_options.api_key,
-            &run_options,
-        )?);
-        Ok(build_video_generation_route(
-            self.client.clone(),
-            model.clone(),
+        let http = request.http.clone();
+        let api_key = request.api_key.clone();
+        start_queued(
+            self.client,
             protocol,
-            id.to_owned(),
-            exchange,
-        ))
+            request,
+            &model,
+            &http,
+            api_key,
+            run_options,
+        )
+        .await
     }
-}
-
-fn build_video_generation_route(
-    client: Client,
-    model: Model,
-    protocol: Arc<dyn VideoRouteProtocol>,
-    token: String,
-    exchange: Arc<ResolvedExchange>,
-) -> GenerationRoute<VideoResponse> {
-    let status_client = client.clone();
-    let status_model = model.clone();
-    let status_protocol = protocol.clone();
-    let status_token = token.clone();
-    let status_exchange = exchange.clone();
-
-    let result_client = client.clone();
-    let result_model = model.clone();
-    let result_protocol = protocol.clone();
-    let result_token = token.clone();
-    let result_exchange = exchange.clone();
-
-    let cancel_fn = protocol.cancel_request(&token).map(|(method, path)| {
-        let cancel_client = client.clone();
-        let cancel_model = model.clone();
-        let cancel_exchange = exchange.clone();
-        Arc::new(
-            move || -> crate::transport::BoxFuture<'static, Result<()>> {
-                let cancel_client = cancel_client.clone();
-                let cancel_model = cancel_model.clone();
-                let cancel_exchange = cancel_exchange.clone();
-                let path = path.clone();
-                Box::pin(async move {
-                    let _ = call_followup(
-                        &cancel_client,
-                        &cancel_model,
-                        &cancel_exchange,
-                        method,
-                        &path,
-                    )
-                    .await?;
-                    Ok(())
-                })
-            },
-        ) as Arc<dyn Fn() -> crate::transport::BoxFuture<'static, Result<()>> + Send + Sync>
-    });
-
-    GenerationRoute::new(
-        move || {
-            let client = status_client.clone();
-            let model = status_model.clone();
-            let protocol = status_protocol.clone();
-            let token = status_token.clone();
-            let exchange = status_exchange.clone();
-            Box::pin(async move {
-                let path = protocol.status_path(&token);
-                let resp = call_get_with_retry(&client, &model, &exchange, &path).await?;
-                let ctx = make_poll_context(token, &model, &exchange, client.clock().clone());
-                protocol.decode_status(resp, ctx).await
-            })
-        },
-        move || {
-            let client = result_client.clone();
-            let model = result_model.clone();
-            let protocol = result_protocol.clone();
-            let token = result_token.clone();
-            let exchange = result_exchange.clone();
-            Box::pin(async move {
-                let path = protocol.result_path(&token);
-                let resp = call_get_with_retry(&client, &model, &exchange, &path).await?;
-                let ctx = make_poll_context(token, &model, &exchange, client.clock().clone());
-                protocol.decode_result(resp, ctx).await
-            })
-        },
-        cancel_fn,
-    )
 }
 
 fn video_protocol(model: &Model) -> Result<Arc<dyn VideoRouteProtocol>> {

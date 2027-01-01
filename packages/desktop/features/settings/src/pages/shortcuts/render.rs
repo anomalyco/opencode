@@ -7,7 +7,7 @@ use opencode_ui::keycap::{self, Size as KeycapSize, Tone as KeycapTone};
 use opencode_ui::keymap::{Section, overrides, sequence};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Chord, El, TextEdit, TextStyle, Tx, col, icon, row, text};
+use rune::{Chord, El, TextEdit, TextStyle, Tx, col, icon, row, rule, text};
 use rune_theme_opencode::icons as ic;
 
 use super::cache::{CachedEntries, Entry};
@@ -136,13 +136,16 @@ impl SectionRows<'_> {
 
 #[inline(never)]
 fn section_card_frame(p: &Pal, title: &str, row_els: Vec<El>) -> El {
-    let card = with_prefixed_key("settings-shortcuts-", title, |k| col().key(k))
-        .w_full()
-        .padding(20.0)
-        .radius(6.0)
-        .fill(p.layer1)
-        .box_shadow(Pal::ring_in(p.border_muted))
-        .children(row_els);
+    let n = row_els.len();
+    let card = row_els.into_iter().enumerate().fold(
+        with_prefixed_key("settings-shortcuts-", title, |k| col().key(k))
+            .w_full()
+            .px(20.0)
+            .radius(6.0)
+            .fill(p.layer1)
+            .box_shadow(Pal::ring_in(p.border_muted)),
+        |c, (i, r)| c.child(r).children((i + 1 < n).then(|| rule(0.5, p.border))),
+    );
     // Omit outer `.key(...)`: `rune::memo` keys this section with `settings-shortcuts-section-{title}`.
     col()
         .w_full()
@@ -167,7 +170,8 @@ fn build_section_card<H: ShortcutsHost>(
                     p,
                     capture,
                     revealed_in_section,
-                    i + 1 < n,
+                    i == 0,
+                    i + 1 == n,
                     e,
                 ));
             }
@@ -178,7 +182,8 @@ fn build_section_card<H: ShortcutsHost>(
                     p,
                     capture,
                     revealed_in_section,
-                    i + 1 < n,
+                    i == 0,
+                    i + 1 == n,
                     e,
                 ));
             }

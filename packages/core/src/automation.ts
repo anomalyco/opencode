@@ -826,7 +826,12 @@ const layer = Layer.effect(
                 return yield* settle(record, run, {
                   ended: yield* Clock.currentTimeMillis,
                   updated: now,
-                  note: { lastOutcome: "skipped" },
+                  note: {
+                    lastOutcome: "skipped",
+                    lastOutput: target.revert
+                      ? "Session is reverted; previous prompt is still pending"
+                      : "Previous prompt is still pending in the session inbox",
+                  },
                 })
               }
             }

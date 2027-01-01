@@ -28,9 +28,17 @@ use crate::tool::{DispatchResult, PendingCall, Tool, ToolRuntime};
 use crate::transport::HttpMiddleware;
 
 /// State passed to [`LoopOptions::until`] after each step that produced tool calls.
+#[non_exhaustive]
 pub struct LoopState<'a> {
     /// Completed step responses in execution order.
     pub steps: &'a [TextResponse],
+}
+
+impl<'a> LoopState<'a> {
+    /// Create a new `LoopState` from completed step responses.
+    pub fn new(steps: &'a [TextResponse]) -> Self {
+        Self { steps }
+    }
 }
 
 type UntilPredicate = Arc<dyn Fn(&LoopState<'_>) -> bool + Send + Sync>;
@@ -99,6 +107,7 @@ impl LoopOptions {
 /// Folded result of [`crate::EventStream::collect_loop`] / [`crate::client::LoopCall::collect`]: every step
 /// of a `stream` or `agent_loop` folded into one plain value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct LoopResponse {
     /// The final step's assistant message (same one the terminal `finish` carries).
     pub message: AssistantMessage,
@@ -111,6 +120,30 @@ pub struct LoopResponse {
     pub usage: Option<Usage>,
     /// Finish reason and provider-reported stop details.
     pub finish: FinishDetails,
+}
+
+impl LoopResponse {
+    /// Create a new `LoopResponse`.
+    pub fn new(
+        message: AssistantMessage,
+        steps: Vec<TextResponse>,
+        messages: Vec<Message>,
+        finish: FinishDetails,
+    ) -> Self {
+        Self {
+            message,
+            steps,
+            messages,
+            usage: None,
+            finish,
+        }
+    }
+
+    /// Attach usage reported for the loop.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
 }
 
 /// Client tool calls to answer after a step.

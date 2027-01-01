@@ -164,6 +164,7 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::restore::copies::meta::set_archived_if_cached(self, &here, id, false);
+        self.note_tab_titles();
         self.invalidate_home_project_sessions(&here);
     }
 }

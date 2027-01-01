@@ -1,0 +1,493 @@
+/// Dual-stack non-blocking UDP socket, RFC 5389 STUN Binding probe, and ICE candidate gathering.
+namespace worker_app
+
+/// Default Anomaly STUN server for `srflx` reflexive address discovery.
+pub const DEFAULT_STUN_ADDR: str = "p2p.anoma.ly:3478"
+/// Maximum UDP datagram payload size read in a single `recv_from`.
+pub const WORKER_MAX_UDP_BYTES: u64 = 65535u64
+/// Upper bound on datagrams drained per reactor tick so timers/signaling cannot starve.
+pub const WORKER_MAX_UDP_DRAIN: u64 = 256u64
+priv const WORKER_STUN_POLL_TOKEN: u64 = 9001u64
+priv const WORKER_STUN_RETRANSMIT_NS: u64 = 150000000u64
+
+/// Single-owner dual-stack non-blocking UDP socket (IPv4 + optional IPv6 with `IPV6_V6ONLY`).
+pub linear struct WorkerUdp {
+    pub v4_fd: std.os.Fd,
+    pub v4_local: p2p_core.SocketAddr,
+    pub v6_fd: Option<std.os.Fd>,
+    pub v6_local: Option<p2p_core.SocketAddr>,
+}
+
+priv fn to_sys_addr(addr: p2p_core.SocketAddr) -> std.sys.SocketAddr {
+    match addr.ip {
+        .V4 { octets } => std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_octets(octets), addr.port),
+        .V6 { octets } => std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets(octets), addr.port),
+    }
+}
+
+priv fn from_sys_addr(addr: std.sys.SocketAddr) -> p2p_core.SocketAddr {
+    match addr {
+        .V4 { ip, port } => p2p_core.SocketAddr { ip: p2p_core.IpAddr.from_v4_u32(ip.bits()), port },
+        .V6 { ip, port, .. } => p2p_core.SocketAddr { ip: p2p_core.IpAddr.V6 { octets: ip.octets() }, port },
+    }
+}
+
+priv fn is_udp_connreset(err: std.sys.IoError) -> bool {
+    if std.os.target() is .Windows {
+        if err.kind is .Other { code } && code == std.os.ECONNRESET { return true }
+    }
+    false
+}
+
+/// Picks the best non-unspecified local IPv4 address for ICE candidate base matching.
+priv fn pick_primary_v4_ip() -> p2p_core.IpAddr needs { std.sys.Net } {
+    let addrs = std.sys.Net.local_addrs() catch {
+        std.sys.IoError { .. } => Vec.new<std.sys.Ipv4Addr>()
+    }
+    let fallback: Option<p2p_core.IpAddr> = .None
+    for a in addrs {
+        let ip = p2p_core.IpAddr.from_v4_u32(a.bits())
+        if ip.is_unspecified() || ip.is_multicast() { continue }
+        if !ip.is_loopback() && !ip.is_link_local() {
+            return ip
+        }
+        if fallback is .None && !ip.is_loopback() {
+            fallback = .Some(ip)
+        }
+    }
+    if fallback is .Some(ip) { return ip }
+    p2p_core.IpAddr.V4 { octets: [127u8, 0u8, 0u8, 1u8] }
+}
+
+priv fn bind_raw_v4(addr: p2p_core.SocketAddr) -> (std.os.Fd, u16) needs { std.sys.Net } fails { std.sys.IoError } {
+    let sys_addr = to_sys_addr(addr)
+    let fd = std.sys.Net.socket(.V4, .Datagram)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.bind(fd, sys_addr)?
+    std.sys.Net.set_nonblocking(fd, true)?
+    let port = std.sys.Net.local_port(fd)?
+    (move fd, port)
+}
+
+priv fn try_bind_raw_v6() -> Option<(std.os.Fd, u16)> needs { std.sys.Net } {
+    let any_v6 = std.sys.SocketAddr.v6(std.sys.Ipv6Addr.from_octets([0u8; 16]), 0u16)
+    let fd_res: Result<std.os.Fd, std.sys.IoError> = try {
+        let fd = std.sys.Net.socket(.V6, .Datagram)?
+        errdefer std.sys.Net.close_quiet(move fd)
+        std.sys.Net.set_v6_only(fd, true)?
+        std.sys.Net.bind(fd, any_v6)?
+        std.sys.Net.set_nonblocking(fd, true)?
+        .Ok(move fd)
+    } catch {
+        e => .Err(e)
+    }
+    match move fd_res {
+        .Err(_) => Option.None,
+        .Ok(fd) => {
+            let port_res: Result<u16, std.sys.IoError> = try {
+                .Ok(std.sys.Net.local_port(fd)?)
+            } catch {
+                e => .Err(e)
+            }
+            match port_res {
+                .Ok(port) => Option.Some((move fd, port)),
+                .Err(_) => {
+                    std.sys.Net.close_quiet(move fd)
+                    Option.None
+                }
+            }
+        }
+    }
+}
+
+/// Binds an ephemeral dual-stack UDP socket pair (`0.0.0.0:0` + best-effort `[::]:0` with `IPV6_V6ONLY`).
+pub fn WorkerUdp.bind_dual_stack() -> WorkerUdp needs { std.sys.Net } fails { std.sys.IoError } {
+    let any_v4 = p2p_core.SocketAddr { ip: p2p_core.IpAddr.from_v4_u32(0u32), port: 0u16 }
+    let base = WorkerUdp.bind_v4(any_v4)?
+    let WorkerUdp { v4_fd, v4_local, v6_fd: old_v6, .. } = move base
+    match move old_v6 {
+        .Some(f) => std.sys.Net.close_quiet(move f),
+        .None => (),
+    }
+    let v6_opt = try_bind_raw_v6()
+    match move v6_opt {
+        .Some((v6_fd, v6_port)) => {
+            let v6_local = p2p_core.SocketAddr { ip: p2p_core.IpAddr.V6 { octets: [0u8; 16] }, port: v6_port }
+            WorkerUdp {
+                v4_fd: move v4_fd,
+                v4_local,
+                v6_fd: Option.Some(move v6_fd),
+                v6_local: Option.Some(v6_local),
+            }
+        }
+        .None => WorkerUdp {
+            v4_fd: move v4_fd,
+            v4_local,
+            v6_fd: Option.None,
+            v6_local: Option.None,
+        },
+    }
+}
+
+/// Binds a concrete IPv4-only UDP socket (useful for loopback tests and explicit binds).
+pub fn WorkerUdp.bind_v4(addr: p2p_core.SocketAddr) -> WorkerUdp needs { std.sys.Net } fails { std.sys.IoError } {
+    let (v4_fd, v4_port) = bind_raw_v4(addr)?
+    let resolved_ip = if addr.ip.is_unspecified() { pick_primary_v4_ip() } else { addr.ip }
+    WorkerUdp {
+        v4_fd: move v4_fd,
+        v4_local: p2p_core.SocketAddr { ip: resolved_ip, port: v4_port },
+        v6_fd: Option.None,
+        v6_local: Option.None,
+    }
+}
+
+/// Consumes and closes all OS descriptors owned by `u`.
+pub fn WorkerUdp.close(move u: WorkerUdp) needs { std.sys.Net } {
+    let WorkerUdp { v4_fd, v6_fd, .. } = move u
+    std.sys.Net.close_quiet(move v4_fd)
+    match move v6_fd {
+        .Some(fd) => std.sys.Net.close_quiet(move fd),
+        .None => (),
+    }
+}
+
+/// Consumes an optional `WorkerUdp`, closing its descriptors when present.
+pub fn close_worker_udp_opt(move u_opt: Option<WorkerUdp>) needs { std.sys.Net } {
+    match move u_opt {
+        .Some(u) => WorkerUdp.close(move u),
+        .None => (),
+    }
+}
+
+priv fn send_on_fd(fd: std.os.Fd, to: p2p_core.SocketAddr, bytes: [u8]) -> p2p_core.SendResult needs { std.sys.Net } {
+    try {
+        let _ = std.sys.Net.send_to(fd, to_sys_addr(to), bytes)?
+        .Sent
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .WouldBlock { .WouldBlock } else { .Closed }
+    }
+}
+
+/// Sends one UDP datagram on the matching address family socket (`v4_fd` or `v6_fd`).
+pub fn WorkerUdp.send_to(u: WorkerUdp, to: p2p_core.SocketAddr, bytes: [u8]) -> p2p_core.SendResult needs { std.sys.Net } {
+    if to.ip.is_v6() {
+        if u.v6_fd is .Some(fd) {
+            return send_on_fd(fd, to, bytes)
+        }
+        return .Closed
+    }
+    send_on_fd(u.v4_fd, to, bytes)
+}
+
+priv fn recv_on_fd(fd: std.os.Fd, mut buf: std.bytes.Bytes) -> Option<(p2p_core.SocketAddr, u64)> needs { std.sys.Net } fails { std.sys.IoError } {
+    for _ in 0u64..WORKER_MAX_UDP_DRAIN {
+        buf.clear()
+        let info = std.sys.Net.recv_from(fd, mut buf, WORKER_MAX_UDP_BYTES) catch {
+            e => {
+                if is_udp_connreset(e) { continue }
+                if e.kind == .WouldBlock { return .None }
+                fail e
+            }
+        }
+        return .Some((from_sys_addr(info.addr), info.len))
+    }
+    .None
+}
+
+/// Receives one IPv4 UDP datagram without blocking; returns `.None` on `WouldBlock`.
+pub fn WorkerUdp.recv_v4(u: WorkerUdp, mut buf: std.bytes.Bytes) -> Option<(p2p_core.SocketAddr, u64)> needs { std.sys.Net } fails { std.sys.IoError } {
+    recv_on_fd(u.v4_fd, mut buf)?
+}
+
+/// Receives one IPv6 UDP datagram without blocking; returns `.None` if no IPv6 socket or `WouldBlock`.
+pub fn WorkerUdp.recv_v6(u: WorkerUdp, mut buf: std.bytes.Bytes) -> Option<(p2p_core.SocketAddr, u64)> needs { std.sys.Net } fails { std.sys.IoError } {
+    if u.v6_fd is .Some(fd) {
+        return recv_on_fd(fd, mut buf)?
+    }
+    .None
+}
+
+priv fn parse_port_str(s: str) -> Option<u16> {
+    if s.is_empty() || s.starts_with("+") { return .None }
+    if s.len() > 1u64 && s.starts_with("0") { return .None }
+    let n = std.text.parse_u64(s) catch {
+        std.Malformed { .. } | std.Overflow => return .None
+    }
+    if n > 65535u64 { .None } else { .Some(n.to_u16()) }
+}
+
+/// Parses `a.b.c.d:port` or bracketed `[ipv6]:port`.
+pub fn parse_sockaddr(s: str) -> Option<p2p_core.SocketAddr> {
+    if s.is_empty() { return .None }
+    if s.starts_with("[") {
+        let close = s.find("]") catch { std.NotFound => return .None }
+        if close + 2u64 >= s.len() || s.byte(close + 1u64) != 58u8 { return .None }
+        let .Some(ip) = p2p_ice.mi_parse_ip(s[1..close]) else { return .None }
+        if !ip.is_v6() { return .None }
+        let .Some(port) = parse_port_str(s[close + 2u64..]) else { return .None }
+        return .Some(p2p_core.SocketAddr { ip, port })
+    }
+    let colon = s.find(":") catch { std.NotFound => return .None }
+    if colon == 0u64 || colon + 1u64 >= s.len() { return .None }
+    let port_part = s[colon + 1u64..]
+    if port_part.contains(":") { return .None }
+    let .Some(ip) = p2p_ice.mi_parse_ip(s[0..colon]) else { return .None }
+    if !ip.is_v4() { return .None }
+    let .Some(port) = parse_port_str(port_part) else { return .None }
+    .Some(p2p_core.SocketAddr { ip, port })
+}
+
+/// Formats a `SocketAddr` as `a.b.c.d:port` or `[ipv6]:port`.
+pub fn format_sockaddr(addr: p2p_core.SocketAddr) -> str {
+    let host = p2p_ice.mi_format_ip(addr.ip)
+    if addr.ip.is_v6() { "[${host}]:${addr.port}" } else { "${host}:${addr.port}" }
+}
+
+/// Parses `host:port`, `[ipv6]:port`, or bare `host` (applying `default_port`).
+pub fn parse_host_port(spec: str, default_port: u16) -> Option<(str, u16)> {
+    let t = spec.trim()
+    if t.is_empty() { return .None }
+    if t.starts_with("[") {
+        let close = t.find("]") catch { std.NotFound => return .None }
+        let host = t[1..close].clone()
+        if host.is_empty() { return .None }
+        if close + 1u64 == t.len() {
+            return .Some((host, default_port))
+        }
+        if close + 2u64 >= t.len() || t.byte(close + 1u64) != 58u8 { return .None }
+        let .Some(port) = parse_port_str(t[close + 2u64..]) else { return .None }
+        if port == 0u16 { return .None }
+        return .Some((host, port))
+    }
+    let colon_opt: Option<u64> = try {
+        .Some(t.find(":")?)
+    } catch {
+        std.NotFound => .None
+    }
+    if colon_opt is .Some(colon) {
+        let host = t[0..colon].clone()
+        let port_part = t[colon + 1u64..]
+        if host.is_empty() || port_part.contains(":") { return .None }
+        let .Some(port) = parse_port_str(port_part) else { return .None }
+        if port == 0u16 { return .None }
+        return .Some((host, port))
+    }
+    .Some((t.clone(), default_port))
+}
+
+/// Resolves a STUN server spec (`host:port` or IP literal) to concrete `SocketAddr` targets.
+pub fn resolve_stun_addrs(spec: str) -> Vec<p2p_core.SocketAddr> needs { std.sys.Dns } {
+    let out = Vec.new<p2p_core.SocketAddr>()
+    if parse_sockaddr(spec) is .Some(sa) {
+        if sa.port != 0u16 { out.push(sa) }
+        return out
+    }
+    let .Some((host, port)) = parse_host_port(spec, 3478u16) else { return out }
+    let ips = std.sys.Dns.resolve(host) catch {
+        std.sys.DnsError.InvalidHost { .. }
+        | std.sys.DnsError.NotFound { .. }
+        | std.sys.DnsError.TemporaryFailure { .. }
+        | std.sys.DnsError.ServerFailure { .. }
+        | std.sys.DnsError.OutOfMemory { .. }
+        | std.sys.DnsError.Platform { .. } => return out
+    }
+    for s in ips {
+        if p2p_ice.mi_parse_ip(s) is .Some(ip) {
+            out.push(p2p_core.SocketAddr { ip, port })
+        }
+    }
+    out
+}
+
+/// Encodes an RFC 5389 STUN Binding Request with the given 12-byte transaction ID.
+pub fn stun_encode_binding_req(tx_id: [u8; 12]) -> Vec<u8> {
+    p2p_stun.ms_encode(p2p_stun.ms_make_binding_req(tx_id))
+}
+
+/// Decodes an RFC 5389 STUN Binding Success response matching `expected_tx_id`,
+/// returning its `XOR-MAPPED-ADDRESS` (or fallback `MAPPED-ADDRESS`).
+pub fn stun_decode_binding_resp(raw: [u8], expected_tx_id: [u8; 12]) -> Option<p2p_core.SocketAddr> {
+    let msg = p2p_stun.ms_decode(raw) catch {
+        p2p_core.P2pErr.InvalidFormat
+        | p2p_core.P2pErr.Truncated
+        | p2p_core.P2pErr.TooLarge
+        | p2p_core.P2pErr.BadAuth
+        | p2p_core.P2pErr.BadChecksum
+        | p2p_core.P2pErr.BadState
+        | p2p_core.P2pErr.Replay
+        | p2p_core.P2pErr.Expired
+        | p2p_core.P2pErr.Unsupported
+        | p2p_core.P2pErr.Full
+        | p2p_core.P2pErr.Closed
+        | p2p_core.P2pErr.NotFound
+        | p2p_core.P2pErr.Crypto
+        | p2p_core.P2pErr.RateLimited
+        | p2p_core.P2pErr.Forbidden
+        | p2p_core.P2pErr.RoleConflict
+        | p2p_core.P2pErr.UnknownAttr => return .None
+    }
+    if msg.class != .Success || msg.method != .Binding { return .None }
+    if msg.tx_id != expected_tx_id { return .None }
+    if p2p_stun.ms_find_xor_mapped(msg) is .Some(mapped) {
+        return .Some(mapped)
+    }
+    for attr in msg.attrs {
+        if attr is p2p_stun.StunAttr.MappedAddr { addr } {
+            return .Some(addr)
+        }
+    }
+    .None
+}
+
+/// Sends up to 4 RFC 5389 STUN Binding Requests from `u` to `stun_addr` and returns
+/// `(mapped_addr, rtt_ms)` on the first matching Binding Success response.
+pub fn stun_probe(
+    u: WorkerUdp,
+    stun_addr: p2p_core.SocketAddr,
+    timeout_ms: u64,
+) -> Option<(p2p_core.SocketAddr, u64)> needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll } {
+    let is_v6 = stun_addr.ip.is_v6()
+    let raw_fd: i32 = if is_v6 {
+        let .Some(fd6) = u.v6_fd else { return .None }
+        fd6.borrow().raw_fd()
+    } else {
+        u.v4_fd.borrow().raw_fd()
+    }
+
+    let raw_tx = std.sys.Random.bytes(12u64) catch { std.os.Errno { .. } => return .None }
+    if raw_tx.len() < 12u64 { return .None }
+    let tx_id: [u8; 12] = [0u8; 12]
+    for i: u64 in 0u64..12u64 { tx_id[i] = raw_tx[i] }
+    let req = stun_encode_binding_req(tx_id)
+
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { .. } => return .None }
+    defer {
+        let _ = try {
+            std.sys.Poll.close(mut poller)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    let tok = std.sys.Token { raw: WORKER_STUN_POLL_TOKEN }
+    try {
+        std.sys.Poll.register(mut poller, raw_fd, tok, std.sys.Interest.of(.Readable))?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+
+    let start = std.sys.Clock.now()
+    let end = p2p_core.mc_sat_add(start, timeout_ms.saturating_mul(1000000u64))
+    let next_send = start
+    let sent_at = start
+    let attempts: u64 = 0u64
+    let rx = std.bytes.Bytes.with_capacity(2048u64)
+    let pevs = Vec.new<std.sys.PollEvent>()
+
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= end { return .None }
+        if attempts < 4u64 && now >= next_send {
+            let _ = u.send_to(stun_addr, req.view_of())
+            sent_at = now
+            attempts += 1u64
+            next_send = p2p_core.mc_sat_add(now, WORKER_STUN_RETRANSMIT_NS)
+        }
+        let step_end = if attempts < 4u64 && next_send < end { next_send } else { end }
+        let wait_ns = p2p_core.mc_sat_sub(step_end, now)
+        let _ = std.sys.Poll.wait(mut poller, mut pevs, .Some(wait_ns)) catch {
+            std.sys.IoError { kind, .. } => {
+                if kind == .WouldBlock || kind == .TimedOut { 0u64 } else { return .None }
+            }
+        }
+        while true {
+            let got_res: Result<Option<(p2p_core.SocketAddr, u64)>, std.sys.IoError> = try {
+                if is_v6 {
+                    .Ok(u.recv_v6(mut rx)?)
+                } else {
+                    .Ok(u.recv_v4(mut rx)?)
+                }
+            } catch {
+                e => .Err(e)
+            }
+            let .Ok(.Some((_, n))) = got_res else { break }
+            if stun_decode_binding_resp(rx.view_range(0u64, n), tx_id) is .Some(mapped) {
+                let rtt = p2p_core.mc_sat_sub(std.sys.Clock.now(), sent_at) / 1000000u64
+                return .Some((mapped, rtt))
+            }
+        }
+    }
+    .None
+}
+
+/// Gathers local host + STUN `srflx` ICE candidates for `u` (updating `u.v6_local` if IPv6 STUN succeeds).
+pub fn gather_local_candidates(
+    mut u: WorkerUdp,
+    stun_spec: Option<str>,
+    timeout_ms: u64,
+) -> Vec<p2p_ice.Candidate> needs { std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.Dns } {
+    let out = Vec.new<p2p_ice.Candidate>()
+    if !u.v4_local.ip.is_unspecified() && u.v4_local.port != 0u16 {
+        out.push(p2p_ice.Candidate {
+            foundation: "1",
+            component: 1u16,
+            priority: p2p_ice.mi_candidate_priority(.Host, 1u16, u.v4_local.ip),
+            addr: u.v4_local,
+            kind: .Host,
+            related: .None,
+            generation: 0u32,
+        })
+    }
+    if stun_spec is .Some(spec) && !spec.is_empty() {
+        let targets = resolve_stun_addrs(spec)
+        let probed_v4 = false
+        let probed_v6 = false
+        for target in targets {
+            if target.ip.is_v4() && !probed_v4 {
+                probed_v4 = true
+                if stun_probe(u, target, timeout_ms) is .Some((mapped, _)) {
+                    if mapped != u.v4_local && !mapped.ip.is_unspecified() && mapped.port != 0u16 {
+                        out.push(p2p_ice.Candidate {
+                            foundation: "2",
+                            component: 1u16,
+                            priority: p2p_ice.mi_candidate_priority(.Srflx, 1u16, mapped.ip),
+                            addr: mapped,
+                            kind: .Srflx,
+                            related: .Some(u.v4_local),
+                            generation: 0u32,
+                        })
+                    }
+                }
+            } else if target.ip.is_v6() && !probed_v6 && u.v6_fd is .Some(_) {
+                probed_v6 = true
+                if stun_probe(u, target, timeout_ms) is .Some((mapped6, _)) {
+                    if !mapped6.ip.is_unspecified() && mapped6.port != 0u16 {
+                        u.v6_local = .Some(mapped6)
+                        out.push(p2p_ice.Candidate {
+                            foundation: "3",
+                            component: 1u16,
+                            priority: p2p_ice.mi_candidate_priority(.Srflx, 1u16, mapped6.ip),
+                            addr: mapped6,
+                            kind: .Srflx,
+                            related: .None,
+                            generation: 0u32,
+                        })
+                    }
+                }
+            }
+            if probed_v4 && (probed_v6 || u.v6_fd is .None) { break }
+        }
+    }
+    out
+}
+
+/// Registers gathered local candidates into `conn` via `p2p_conn.mn_add_local_candidate`.
+pub fn register_local_candidates(
+    mut conn: p2p_conn.P2pConn,
+    cands: [p2p_ice.Candidate],
+    now_ns: u64,
+) {
+    for c in cands {
+        p2p_conn.mn_add_local_candidate(mut conn, c, now_ns)
+    }
+}
