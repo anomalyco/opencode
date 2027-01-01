@@ -357,31 +357,24 @@ impl App {
         let local = matches!(&*self.source, Source::Live { server, .. } if server.is_local());
         // Reference comments carry `@configAlias/rel` keys: their attached context reads the file
         // from that reference root's path, not the session directory.
-        let read_targets: Vec<Option<(String, String)>> = quotes
-            .iter()
-            .filter_map(|c| c.file())
-            .map(|f| crate::line_comments::annotation_read_target(self, &directory, &f.path))
-            .collect();
-        let commented = quotes
-            .iter()
-            .filter_map(|c| c.file())
-            .zip(read_targets)
-            .filter_map(|(f, target)| {
-                if f.touches_deletions() {
-                    return None;
-                }
-                let (read_dir, read_path) = target?;
-                match f.lines {
-                    Some((a, b)) => Some(crate::mentions::context_input(&read_dir, &read_path, a, b)),
-                    None => {
-                        #[cfg(not(target_arch = "wasm32"))]
-                        if local && !std::path::Path::new(&opencode_kit::path::absolute(&read_dir, &read_path)).is_file() {
-                            return None;
-                        }
-                        Some(crate::mentions::whole_file_input(&read_dir, &read_path))
+        let read_targets: Vec<_> =
+            quotes.iter().filter_map(|c| c.file()).map(|f| crate::line_comments::annotation_read_target(self, &directory, &f.path)).collect();
+        let commented = quotes.iter().filter_map(|c| c.file()).zip(read_targets).filter_map(|(f, target)| {
+            if f.touches_deletions() {
+                return None;
+            }
+            let (read_dir, read_path) = target?;
+            match f.lines {
+                Some((a, b)) => Some(crate::mentions::context_input(&read_dir, &read_path, a, b)),
+                None => {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if local && !std::path::Path::new(&opencode_kit::path::absolute(&read_dir, &read_path)).is_file() {
+                        return None;
                     }
+                    Some(crate::mentions::whole_file_input(&read_dir, &read_path))
                 }
-            });
+            }
+        });
         let saved_context = if command.is_none() { self.composer_ext.attach.context.clone() } else { Vec::new() };
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
         let mut text = match &command {
