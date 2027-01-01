@@ -3,9 +3,9 @@ title: "AI overview"
 description: "Call text, image, speech, and video models from 38 providers in TypeScript, Rust, or Blood."
 ---
 
-OpenCode's AI SDK calls text, image, speech, and video models from 38 providers
-through one shared wire contract. Pick a language below to switch every example
-on this page. For Effect programs, see the [Effect guide](/build/ai/effect).
+OpenCode's AI SDK calls text, image, speech, and video models from 38 providers.
+Pick a language to switch every example on this page. For Effect programs, see
+the [Effect guide](/build/ai/effect).
 
 <LangTabs id="ai-lang" label="SDK language" syncKey="ai-lang" param="lang">
 <div slot="typescript">
@@ -30,27 +30,26 @@ cargo add opencode-ai
 
 Default Cargo features enable `rustls-ring`, `openai`, `anthropic`, `google`,
 `openai-compatible`, and `catalog`. Enable `all-providers`, `all-media`, or
-`full` for the rest. Growing public types are marked `#[non_exhaustive]`, so
-build them with constructors and bare setters (such as
-`TimeoutOptions::new().total(...)`) and include a wildcard arm when matching.
+`full` for the rest. Most public structs and enums are `#[non_exhaustive]`.
+Build them with constructors and setters (such as
+`TimeoutOptions::new().total(...)`), and add a wildcard arm when matching.
 
 </div>
 <div slot="blood">
 
-`packages/ai-blood` is the pure Sans-I/O Blood port of `@opencode/ai`, pinned to
-Blood `v0.0.26` in `packages/ai-blood/scripts/pins.env`. It lives in the
-OpenCode repository and shares its provider catalogs and recorded cassettes
-directly with `@opencode/ai`.
+The `ai` package (`packages/ai-blood`) is a Sans-I/O Blood port of
+`@opencode/ai`. It shares provider catalogs and recorded cassettes with the
+TypeScript package and targets Blood 0.0.26.
 
-- **`ai` (root package)** has zero dependencies (`deps: []`) and declares no
-  capabilities. It encodes requests, decodes streaming SSE, AWS event-stream,
-  and WebSocket frames, classifies errors, and signs AWS SigV4 requests. Your
-  code performs the I/O.
-- **`ai_http` (`http_adapter/`)** is an optional streaming SSE adapter over
-  upstream `pkg/http` and `http.Tls`, with retries, cancellation, and bounded
-  gzip decoding.
+- **`ai` (root package)** has no dependencies and declares no capabilities. It
+  encodes requests, decodes streaming SSE, AWS event-stream, and WebSocket
+  frames, classifies errors, and signs AWS SigV4 requests. Your code performs
+  the I/O.
+- **`ai_http` (`http_adapter/`)** is an optional HTTP adapter built on
+  `pkg/http` and `http.Tls`. It streams SSE responses and handles retries,
+  cancellation, and bounded gzip decoding.
 
-Install the pinned Blood toolchain (`0.0.26`).
+Install Blood 0.0.26.
 
 ```sh
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
@@ -75,9 +74,6 @@ Package {
 }
 ```
 
-When working inside a clone of `anomalyco/opencode`, stage the upstream `pkg/*`
-trees for `ai_http` and `ai_replay` with `BLOOD_REPO=/path/to/blood ./scripts/bootstrap.sh`
-from `packages/ai-blood`.
 
 </div>
 </LangTabs>
@@ -127,10 +123,10 @@ println!("{answer}");
 </div>
 <div slot="blood">
 
-With `ai_http`, `run_step` sends one streaming SSE request, decodes events with
-`ai.CodecState.for_config`, and returns `Result<ai.StepOutcome, ai.Error>`. Provide
-`http.Tls`, `std.sys.Net`, `std.sys.Poll`, `std.sys.Clock`, `http.HostLookup`,
-and `std.tasks.Tasks` at the call site.
+`ai_http.run_step` sends one streaming request and returns
+`Result<ai.StepOutcome, ai.Error>`. The caller provides `http.Tls`,
+`std.sys.Net`, `std.sys.Poll`, `std.sys.Clock`, `http.HostLookup`, and
+`std.tasks.Tasks`.
 
 ```blood
 let config = ai.provider_openai_responses(api_key)
@@ -198,10 +194,10 @@ while let Some(event) = stream.next().await {
 </div>
 <div slot="blood">
 
-Use `ProviderConfig.build_post` (which calls `ai.try_encode_request` and returns
-`HttpPost fails { Error }`) to build the request, then send it with your own
-HTTP client or `ai_http.post_sse`. Allocate one `ai.CodecState.for_config` per
-response so provider-specific decoders such as Mistral Chat are selected.
+`config.build_post(req)` encodes the request as an `ai.HttpPost`. Send it with
+your own HTTP client or `ai_http.post_sse`, then feed each SSE `data` payload to
+a fresh `ai.CodecState.for_config(config)`, one per response. `for_config` picks
+the provider's decoder (such as Mistral Chat).
 
 ```blood
 fn decode_sse(
@@ -210,7 +206,7 @@ fn decode_sse(
     frames: Vec<str>,
 ) -> Vec<ai.StreamEvent> fails { ai.Error } {
     let post = config.build_post(req)?
-    // Send `post` with your HTTP client or `ai_http.post_sse`, then feed each SSE `data` payload.
+    // Send post, then feed each SSE data payload.
     let codec = ai.CodecState.for_config(config)
     let events: Vec<ai.StreamEvent> = []
     for data in frames {
@@ -303,7 +299,7 @@ println!("{}", result.message.text());
 </div>
 <div slot="blood">
 
-Tool execution stays in your own loop so tools can require any capabilities.
+You run tools in your own loop, so they can use any capability.
 Inspect `outcome.pending` after `ai_http.run_step` (or `ai.fold_step_events`),
 run each call, and build the follow-up request with `ai.next_request`.
 
@@ -444,9 +440,9 @@ let video = client.media().materialize(&response.videos[0]).await?;
 
 `ai.build_video_submit_request` and `ai.decode_video_response` handle job
 submission and snapshots for xAI, Meta, MiniMax, OpenRouter, Google
-Interactions, and Seedance (Alibaba video synthesis is not ported yet). Pair
-them with `ai.build_video_poll_request` and `ai.next_video_poll_action` in your
-polling loop.
+Interactions, and Seedance. Alibaba video isn't supported yet. Pair them with
+`ai.build_video_poll_request` and `ai.next_video_poll_action` in your polling
+loop.
 
 ```blood
 let submit = ai.build_video_submit_request(.Xai, ai.VideoRequest {
@@ -483,7 +479,7 @@ await ai.media.write(audio, "hello.mp3")
 <div slot="rust">
 
 Enable the `speech` feature and the provider feature (such as `deepgram`).
-`client.speech()` supports both full-clip generation and streaming chunks.
+`client.speech()` generates a whole clip or streams it in chunks.
 
 ```rust example="media_speech.rs#speech"
 // The whole file, MP3 unless `format` says otherwise.
@@ -547,8 +543,7 @@ console.log(text)
 </div>
 <div slot="rust">
 
-Enable the `transcription` feature. `client.media().file` loads the audio
-asynchronously, and `client.transcription()` returns or streams the transcript.
+Enable the `transcription` feature. `client.media().file` loads the audio, and `client.transcription()` returns or streams the transcript.
 
 ```rust example="media_transcription.rs#transcription"
 let model = provider.transcription("gpt-4o-mini-transcribe");
@@ -575,7 +570,7 @@ while let Some(event) = stream.next().await {
 </div>
 <div slot="blood">
 
-Upload the audio request with your HTTP client, then decode the JSON or SSE
+Send the audio with your HTTP client, then decode the JSON or SSE
 response with `ai.decode_transcription`.
 
 ```blood
@@ -744,16 +739,17 @@ let response = ai.decode_decision_response(.OpenAi, req_body, resp_body)?
 <div slot="typescript">
 
 - **Reasoning.** Pass `reasoning` (`"none"`, `"minimal"`, `"low"`, `"medium"`,
-  `"high"`, `"xhigh"`, `"max"`, or a provider string) on a text request. It
-  lowers to the provider's native field, enables visible reasoning summaries on
-  Anthropic Messages, Bedrock Converse Claude, Google Interactions, and
-  Responses APIs, and requests `reasoning.encrypted_content` on Responses APIs.
-- **Retries.** Transient failures retry up to 2 times by default (`maxRetries`
-  is `2`, with exponential backoff capped at 60 seconds per wait). Pass
-  `retry: { maxRetries, maxDelay }` to tune it or `retry: false` to disable it.
+  `"high"`, `"xhigh"`, `"max"`, or a provider string) on a text request. It maps
+  to each provider's native field. On Anthropic Messages, Bedrock Converse
+  Claude, Google Interactions, and Responses APIs it also turns on visible
+  reasoning summaries. On Responses APIs it requests
+  `reasoning.encrypted_content`.
+- **Retries.** Transient failures retry twice by default, with exponential
+  backoff capped at 60 seconds per wait. Pass `retry: { maxRetries, maxDelay }`
+  to change this, or `retry: false` to turn it off.
 - **Providers and auth.** All 38 providers read API keys from their standard
-  environment variables. `amazonBedrock` and `googleVertex` use the full AWS and
-  Google credential chains alongside API keys and Bearer tokens.
+  environment variables. `amazonBedrock` and `googleVertex` also accept the AWS
+  and Google credential chains alongside API keys and Bearer tokens.
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
 for every provider, error handling, and the full API.
@@ -761,20 +757,19 @@ for every provider, error handling, and the full API.
 </div>
 <div slot="rust">
 
-- **Reasoning.** Call `TextRequest::reasoning(ReasoningEffort::...)` for the
-  same portable lowering, including visible reasoning summaries and
+- **Reasoning.** `TextRequest::reasoning(ReasoningEffort::...)` maps to each
+  provider's native field, including visible reasoning summaries and
   `reasoning.encrypted_content` on Responses APIs.
-- **Retries.** Transient failures retry up to 2 times by default (`max_retries`
-  is `2`, capped at 60 seconds per wait). Tune with
-  `.retry(RetryOptions::new().max_retries(...))` or disable with `.no_retry()`
-  on `ClientBuilder` or any call builder.
+- **Retries.** Transient failures retry twice by default, with each wait capped
+  at 60 seconds. Use `.retry(RetryOptions::new().max_retries(...))` to change
+  this or `.no_retry()` to turn it off, on `ClientBuilder` or any call builder.
 - **Providers and auth.** All 38 providers expose `from_env()` and typed
   setters. `GoogleVertex` supports Express Mode API keys, access tokens, and
   Google ADC (credential files, OAuth2 refresh, service accounts, and GCE
   metadata). `AmazonBedrock` supports Bearer tokens, static credentials, and a
-  built-in SigV4 default chain over `AWS_*` env vars and static profiles in
-  `~/.aws/credentials` and `~/.aws/config`. For SSO, STS assume-role,
-  `credential_process`, web identity, or ECS/IMDS, pass
+  built-in SigV4 default chain over `AWS_*` environment variables and static
+  profiles in `~/.aws/credentials` and `~/.aws/config`. For SSO, STS
+  assume-role, `credential_process`, web identity, or ECS/IMDS, pass
   `AwsCredentialSource::provider(...)`.
 
 See [docs.rs](https://docs.rs/opencode-ai) for every provider, error handling,
@@ -784,30 +779,32 @@ and the full API.
 <div slot="blood">
 
 - **Reasoning.** Set `Request.reasoning_effort` (such as `"low"`, `"medium"`, or
-  `"high"`). `ai.try_encode_request` lowers it to the target protocol, including
-  `summary: "auto"` and `reasoning.encrypted_content` on Responses APIs, while
-  explicit `Request.reasoning` values take precedence.
-- **Retries and errors.** `ai_http.AdapterConfig.default()` retries transient
-  failures up to 2 times (`max_retries: 2`, `max_delay` 60 seconds; set
-  `max_retries: 0` to disable) and defaults to HTTPS and global IP addresses
-  only (`allow_http: false`, `allow_private_ips: false`). When driving HTTP
-  yourself, pass the current epoch time in milliseconds to
-  `ai.classify_http_response_at` so `Retry-After` dates stay pure.
+  `"high"`). `ai.try_encode_request` maps it to the provider's native field,
+  including `summary: "auto"` and `reasoning.encrypted_content` on Responses
+  APIs. An explicit `Request.reasoning` overrides it.
+- **Retries.** `ai_http.AdapterConfig.default()` retries transient failures
+  twice (`max_retries: 2`, `max_delay` 60 seconds). Set `max_retries: 0` to
+  turn retries off.
+- **Network.** `ai_http.AdapterConfig.default()` allows only HTTPS and global IP
+  addresses (`allow_http: false`, `allow_private_ips: false`).
+- **Errors.** When driving HTTP yourself, pass the current epoch time in
+  milliseconds to `ai.classify_http_response_at` so it can parse `Retry-After`
+  dates without reading a clock.
 
-```blood
-let err = ai.classify_http_response_at(config.protocol, status, headers, body, now_ms)
-```
+  ```blood
+  let err = ai.classify_http_response_at(config.protocol, status, headers, body, now_ms)
+  ```
 
 - **Providers and auth.** Because `ai` holds no capabilities, it never reads
-  environment variables or discovers IAM or ADC credentials. Static providers
-  use `ai.provider_preset` (23 language providers), `ai.media_provider_preset`
-  (7 media providers), `ai.provider_openai_compatible`, and
-  `ai.provider_anthropic_compatible`. Cloud builders in `cloud_providers.blood`
-  cover Azure, Alibaba, Cloudflare AI Gateway, Cloudflare Workers AI, Amazon
-  Bedrock, and Google Vertex AI.
+  environment variables or discovers IAM or ADC credentials. Build static
+  providers with `ai.provider_preset` (23 language providers),
+  `ai.media_provider_preset` (7 media providers),
+  `ai.provider_openai_compatible`, and `ai.provider_anthropic_compatible`. Cloud
+  builders in `cloud_providers.blood` cover Azure, Alibaba, Cloudflare AI
+  Gateway, Cloudflare Workers AI, Amazon Bedrock, and Google Vertex AI.
 - **Bedrock and Vertex.** `ai.BedrockAuth` accepts `Bearer`, `Keyless`, or
-  `SigV4` with caller-supplied `ai.AwsCredentials` and a Unix timestamp
-  (standalone signing lives in `ai.sigv4_sign`). `ai.VertexAuth` accepts
+  `SigV4` with caller-supplied `ai.AwsCredentials` and a Unix timestamp.
+  `ai.sigv4_sign` signs requests on its own. `ai.VertexAuth` accepts
   `AccessToken`, `ApiKey` (Express Mode), or `Keyless`.
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
