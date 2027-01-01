@@ -1385,17 +1385,17 @@ const layer = Layer.effect(
       )
       const trees = types.text.split("\n").flatMap((line) => (line.startsWith("tree ") ? [line.slice(5)] : []))
       if (!trees.length) return new Map<string, string>()
-      // Compared with the empty tree, every entry of a tree is listed as added.
-      const entries = yield* repositoryOperation(
+      // rev-list prints each object once, however many trees share it. Missing objects belong to the source repository.
+      const objects = yield* repositoryOperation(
         "pack",
         repository,
-        ["diff-tree", "--stdin", "--no-abbrev", "--no-renames"],
-        { stdin: trees.map((tree) => `${emptyTree(tree)} ${tree}\n`).join("") },
+        ["rev-list", "--objects", "--missing=allow-any", "--stdin"],
+        { stdin: trees.join("\n") + "\n", maxOutputBytes: 64 * 1024 * 1024 },
       )
       return new Map(
-        entries.text.split("\n").flatMap((line): [string, string][] => {
-          const entry = /^:\d+ \d+ \w+ (\w+) A\t(.+)$/.exec(line)
-          return entry ? [[entry[1]!, entry[2]!]] : []
+        objects.text.split("\n").flatMap((line): [string, string][] => {
+          const space = line.indexOf(" ")
+          return space > 0 ? [[line.slice(0, space), line.slice(space + 1)]] : []
         }),
       )
     })
@@ -1679,13 +1679,6 @@ function canBatchRestore(files: readonly string[]) {
     const parts = file.toLowerCase().split("/")
     return parts.slice(1).every((_, index) => !folded.has(parts.slice(0, index + 1).join("/")))
   })
-}
-
-/** The empty tree in the object format of `oid`. Git knows it without it being stored. */
-function emptyTree(oid: string) {
-  return oid.length === 64
-    ? "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
-    : "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 }
 
 /**
