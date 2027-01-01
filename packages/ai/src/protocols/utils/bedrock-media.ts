@@ -2,6 +2,7 @@ import { Effect } from "effect"
 import { Base64 } from "effect/encoding"
 import type { Media } from "../../media.js"
 import type { MediaPart } from "../../schema/index.js"
+import { mimeEssence } from "../../utils/media-type.js"
 import { ProviderShared } from "../shared.js"
 
 // Bedrock Converse accepts image `format` as the file extension and
@@ -165,7 +166,7 @@ const mediaSource = Effect.fnUntraced(function* (part: MediaPart) {
 // get an image-specific error so the caller knows it's a format-support issue,
 // not a kind-detection issue.
 export const lower = Effect.fnUntraced(function* (part: MediaPart, documentNames: Set<string>) {
-  const mime = part.media.mediaType.toLowerCase()
+  const mime = mimeEssence(part.media.mediaType)
   const imageFormat = IMAGE_FORMATS.get(mime)
   if (imageFormat) {
     return [{ image: { format: imageFormat, source: { bytes: yield* mediaBase64(part) } } } satisfies ImageBlock]
@@ -174,7 +175,7 @@ export const lower = Effect.fnUntraced(function* (part: MediaPart, documentNames
     return yield* ProviderShared.invalidRequest(
       `Bedrock Converse does not support image media type ${part.media.mediaType}`,
     )
-  const audioFormat = AUDIO_FORMATS.get(mime.split(";", 1)[0].trim())
+  const audioFormat = AUDIO_FORMATS.get(mime)
   if (audioFormat) return [{ audio: { format: audioFormat, source: yield* mediaSource(part) } } satisfies AudioBlock]
   const videoFormat = VIDEO_FORMATS.get(mime)
   if (videoFormat) return [{ video: { format: videoFormat, source: yield* mediaSource(part) } } satisfies VideoBlock]

@@ -569,7 +569,7 @@ fn image_format(mime: &str) -> Option<&'static str> {
 }
 
 fn audio_format(mime: &str) -> Option<&'static str> {
-    match mime.split(';').next()?.trim() {
+    match mime {
         // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
         "audio/mpeg" | "audio/mp3" => Some("mp3"),
         "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
@@ -678,7 +678,7 @@ fn lower_media_blocks(
     part: &MediaPart,
     document_names: &mut HashSet<String>,
 ) -> Result<Vec<Value>> {
-    let mime = part.media.media_type.to_ascii_lowercase();
+    let mime = crate::schema::media::mime_essence(&part.media.media_type);
     if let Some(fmt) = image_format(&mime) {
         let b64 = inline_validated_base64(&part.media)?;
         return Ok(vec![json!({

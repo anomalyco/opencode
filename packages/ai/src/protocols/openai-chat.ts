@@ -22,6 +22,7 @@ import {
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
+import { mimeEssence } from "../utils/media-type.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { explicitCache, placesMarkers, requestTTL } from "../cache-policy.js"
 import * as Cache from "./utils/cache.js"
@@ -481,7 +482,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, options: Loweri
     return { type: "input_audio" as const, input_audio: { data, format: audioFormat(media.mediaType) } }
   }
   // Chat Completions accepts PDFs, and no other documents, as inline `file` parts; file URLs are not supported.
-  if (part.media.mediaType.toLowerCase() === "application/pdf")
+  if (mimeEssence(part.media.mediaType) === "application/pdf")
     return {
       type: "file" as const,
       file: {
@@ -499,7 +500,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, options: Loweri
 
 // Chat uses format names, not MIME types. Compatible hosts accept additional formats beyond WAV and MP3.
 const audioFormat = (mime: string) => {
-  const subtype = mime.slice("audio/".length).split(";", 1)[0].trim().replace(/^x-/, "")
+  const subtype = mimeEssence(mime).slice("audio/".length).replace(/^x-/, "")
   if (subtype === "mpeg") return "mp3"
   if (subtype === "wave" || subtype === "vnd.wave") return "wav"
   return subtype

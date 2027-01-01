@@ -17,6 +17,7 @@ import {
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
 import { classifyProviderFailure } from "../provider-error.js"
+import { mimeEssence } from "../utils/media-type.js"
 import { JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { MistralToolID } from "./utils/mistral-tool-id.js"
@@ -210,7 +211,7 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart) {
       type: "input_audio" as const,
       input_audio: (yield* ProviderShared.requireInlineMedia("Mistral Chat", part.media)).base64,
     }
-  const mime = part.media.mediaType.toLowerCase()
+  const mime = mimeEssence(part.media.mediaType)
   const url =
     ProviderShared.mediaUrl(part.media) ??
     (yield* ProviderShared.requireInlineMedia("Mistral Chat", part.media)).dataUrl

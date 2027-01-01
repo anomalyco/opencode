@@ -145,7 +145,7 @@ impl MediaSupport {
     };
 }
 
-fn mime_essence(value: &str) -> String {
+pub(crate) fn mime_essence(value: &str) -> String {
     value
         .split(';')
         .next()
@@ -1345,6 +1345,50 @@ mod tests {
         for &(input, mime, want) in cases {
             let model = with_input(Some(input));
             assert_eq!(supports(&model, mime), want, "{input:?} <- {mime}");
+        }
+    }
+
+    #[cfg(feature = "all-providers")]
+    #[test]
+    fn encoders_accept_parameterized_mime_types() {
+        use crate::client::Client;
+        use crate::provider::Provider;
+        use crate::schema::messages::{MediaPart, Message, UserContentPart, UserMessage};
+        use crate::schema::request::TextRequest;
+
+        let client = Client::default();
+        let cases = [
+            (crate::apis::messages(), "text/plain; charset=utf-8"),
+            (crate::apis::messages(), "application/pdf; version=1.7"),
+            (crate::apis::converse(), "text/plain; charset=utf-8"),
+            (crate::apis::converse(), "text/csv; charset=utf-8"),
+            (crate::apis::converse(), "application/pdf; version=1.7"),
+            (crate::apis::interactions(), "text/csv; charset=utf-8"),
+            (crate::apis::interactions(), "application/pdf; version=1.7"),
+            (
+                crate::apis::chat_completions(),
+                "application/pdf; version=1.7",
+            ),
+            (crate::apis::mistral_chat(), "application/pdf; version=1.7"),
+        ];
+        for (api, mime) in cases {
+            let model = Provider::builder("p")
+                .base_url("https://example.test")
+                .api(api)
+                .build()
+                .unwrap()
+                .try_model("m")
+                .unwrap();
+            let req = TextRequest::messages(
+                model,
+                vec![Message::User(UserMessage::new(vec![
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_base64("aGk=", mime))),
+                ]))],
+            );
+            assert!(
+                client.compile_request(&req).is_ok(),
+                "failed to encode {mime}"
+            );
         }
     }
 }
