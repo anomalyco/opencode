@@ -24212,12 +24212,6 @@
           "$ref": "#/components/schemas/Form.Value"
         }
       },
-      "Form.Answer_1": {
-        "type": "object",
-        "additionalProperties": {
-          "$ref": "#/components/schemas/Form.Value_1"
-        }
-      },
       "Form.BooleanField": {
         "type": "object",
         "properties": {
@@ -24240,41 +24234,6 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Form.When"
-            }
-          },
-          "type": {
-            "type": "string",
-            "enum": ["boolean"]
-          },
-          "default": {
-            "type": "boolean"
-          }
-        },
-        "required": ["key", "type"],
-        "additionalProperties": false
-      },
-      "Form.BooleanField_1": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "required": {
-            "type": "boolean"
-          },
-          "hidden": {
-            "type": "boolean"
-          },
-          "when": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.When_1"
             }
           },
           "type": {
@@ -24384,28 +24343,6 @@
           }
         ]
       },
-      "Form.Field_1": {
-        "anyOf": [
-          {
-            "$ref": "#/components/schemas/Form.StringField_1"
-          },
-          {
-            "$ref": "#/components/schemas/Form.NumberField_1"
-          },
-          {
-            "$ref": "#/components/schemas/Form.IntegerField_1"
-          },
-          {
-            "$ref": "#/components/schemas/Form.BooleanField_1"
-          },
-          {
-            "$ref": "#/components/schemas/Form.MultiselectField_1"
-          },
-          {
-            "$ref": "#/components/schemas/Form.ExternalField"
-          }
-        ]
-      },
       "Form.Fields": {
         "type": "array",
         "prefixItems": [
@@ -24416,18 +24353,6 @@
         "minItems": 1,
         "items": {
           "$ref": "#/components/schemas/Form.Field"
-        }
-      },
-      "Form.Fields_1": {
-        "type": "array",
-        "prefixItems": [
-          {
-            "$ref": "#/components/schemas/Form.Field_1"
-          }
-        ],
-        "minItems": 1,
-        "items": {
-          "$ref": "#/components/schemas/Form.Field_1"
         }
       },
       "Form.ID": {
@@ -24451,28 +24376,6 @@
           },
           "fields": {
             "$ref": "#/components/schemas/Form.Fields"
-          }
-        },
-        "required": ["id", "sessionID", "title", "fields"],
-        "additionalProperties": false
-      },
-      "Form.Info_1": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/Form.ID"
-          },
-          "sessionID": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "metadata": {
-            "$ref": "#/components/schemas/Form.Metadata"
-          },
-          "fields": {
-            "$ref": "#/components/schemas/Form.Fields_1"
           }
         },
         "required": ["id", "sessionID", "title", "fields"],
@@ -24543,71 +24446,6 @@
         "required": ["key", "type"],
         "additionalProperties": false
       },
-      "Form.IntegerField_1": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "required": {
-            "type": "boolean"
-          },
-          "hidden": {
-            "type": "boolean"
-          },
-          "when": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.When_1"
-            }
-          },
-          "type": {
-            "type": "string",
-            "enum": ["integer"]
-          },
-          "minimum": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
-              }
-            ]
-          },
-          "maximum": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
-              }
-            ]
-          },
-          "default": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
-              }
-            ]
-          }
-        },
-        "required": ["key", "type"],
-        "additionalProperties": false
-      },
       "Form.Metadata": {
         "type": "object"
       },
@@ -24633,63 +24471,6 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Form.When"
-            }
-          },
-          "type": {
-            "type": "string",
-            "enum": ["multiselect"]
-          },
-          "options": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.Option"
-            }
-          },
-          "minItems": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "maxItems": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "custom": {
-            "type": "boolean"
-          },
-          "default": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": ["key", "type", "options"],
-        "additionalProperties": false
-      },
-      "Form.MultiselectField_1": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "required": {
-            "type": "boolean"
-          },
-          "hidden": {
-            "type": "boolean"
-          },
-          "when": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.When_1"
             }
           },
           "type": {
@@ -24783,71 +24564,6 @@
               {
                 "type": "string",
                 "enum": ["Infinity", "-Infinity", "NaN"]
-              }
-            ]
-          }
-        },
-        "required": ["key", "type"],
-        "additionalProperties": false
-      },
-      "Form.NumberField_1": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "required": {
-            "type": "boolean"
-          },
-          "hidden": {
-            "type": "boolean"
-          },
-          "when": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.When_1"
-            }
-          },
-          "type": {
-            "type": "string",
-            "enum": ["number"]
-          },
-          "minimum": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
-              }
-            ]
-          },
-          "maximum": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
-              }
-            ]
-          },
-          "default": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
               }
             ]
           }
@@ -24988,70 +24704,6 @@
         "required": ["key", "type"],
         "additionalProperties": false
       },
-      "Form.StringField_1": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "required": {
-            "type": "boolean"
-          },
-          "hidden": {
-            "type": "boolean"
-          },
-          "when": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.When_1"
-            }
-          },
-          "type": {
-            "type": "string",
-            "enum": ["string"]
-          },
-          "format": {
-            "type": "string",
-            "enum": ["email", "uri", "date", "date-time"]
-          },
-          "minLength": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "maxLength": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "pattern": {
-            "type": "string"
-          },
-          "placeholder": {
-            "type": "string"
-          },
-          "default": {
-            "type": "string"
-          },
-          "options": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Form.Option"
-            }
-          },
-          "custom": {
-            "type": "boolean"
-          }
-        },
-        "required": ["key", "type"],
-        "additionalProperties": false
-      },
       "Form.Value": {
         "anyOf": [
           {
@@ -25063,29 +24715,6 @@
           {
             "type": "string",
             "enum": ["Infinity", "-Infinity", "NaN"]
-          },
-          {
-            "type": "boolean"
-          },
-          {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "Form.Value_1": {
-        "anyOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "number"
-          },
-          {
-            "type": "string",
-            "enum": ["NaN", "Infinity", "-Infinity"]
           },
           {
             "type": "boolean"
@@ -25119,37 +24748,6 @@
               {
                 "type": "string",
                 "enum": ["Infinity", "-Infinity", "NaN"]
-              },
-              {
-                "type": "boolean"
-              }
-            ]
-          }
-        },
-        "required": ["key", "op", "value"],
-        "additionalProperties": false
-      },
-      "Form.When_1": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "op": {
-            "type": "string",
-            "enum": ["eq", "neq"]
-          },
-          "value": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["NaN", "Infinity", "-Infinity"]
               },
               {
                 "type": "boolean"
@@ -34679,7 +34277,7 @@
             "type": "object",
             "properties": {
               "form": {
-                "$ref": "#/components/schemas/Form.Info_1"
+                "$ref": "#/components/schemas/Form.Info"
               }
             },
             "required": ["form"],
@@ -34718,7 +34316,7 @@
                 "type": "string"
               },
               "answer": {
-                "$ref": "#/components/schemas/Form.Answer_1"
+                "$ref": "#/components/schemas/Form.Answer"
               }
             },
             "required": ["id", "sessionID", "answer"],

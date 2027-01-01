@@ -10069,8 +10069,8 @@ pub struct TuiToastShowData {
     pub title: Option<String>,
     pub message: String,
     pub variant: TuiToastShowDataVariant,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration: Option<i64>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub duration: Option<Option<i64>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -10191,8 +10191,8 @@ pub struct ExperimentalMcpEventData {
     pub data: serde_json::Value,
     #[serde(default)]
     pub cursor: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub truncated: Option<bool>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<Option<bool>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -10281,8 +10281,8 @@ pub struct V2EventRpc {
     pub id: EventID,
     #[serde(serialize_with = "crate::ser::number")]
     pub created: f64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<IndexMap<String, serde_json::Value>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Option<IndexMap<String, serde_json::Value>>>,
     pub r#type: String,
     pub location: LocationPublicRef,
     pub data: IndexMap<String, serde_json::Value>,
@@ -10290,17 +10290,17 @@ pub struct V2EventRpc {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct V2EventServerConnectedData {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stream: Option<String>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub stream: Option<Option<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct V2EventServerConnected {
     pub id: EventID,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<IndexMap<String, serde_json::Value>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub location: Option<LocationPublicRef>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Option<IndexMap<String, serde_json::Value>>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub location: Option<Option<LocationPublicRef>>,
     pub r#type: tag::ServerConnected,
     pub data: V2EventServerConnectedData,
 }
@@ -10890,122 +10890,6 @@ impl V2Event {
             Self::ExperimentalSpaceDeleted(value) => Some(value.created),
             Self::Rpc(value) => Some(value.created),
             Self::ServerConnected(_) | Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `metadata` field, of the members that have it.
-    pub fn metadata(&self) -> Option<&IndexMap<String, serde_json::Value>> {
-        match self {
-            Self::LocationShutdown(value) => value.metadata.as_ref(),
-            Self::ModelsDevRefreshed(value) => value.metadata.as_ref(),
-            Self::CredentialUpdated(value) => value.metadata.as_ref(),
-            Self::CredentialSwitched(value) => value.metadata.as_ref(),
-            Self::IntegrationUpdated(value) => value.metadata.as_ref(),
-            Self::ProviderUpdated(value) => value.metadata.as_ref(),
-            Self::ModelUpdated(value) => value.metadata.as_ref(),
-            Self::AgentUpdated(value) => value.metadata.as_ref(),
-            Self::SessionCreated(value) => value.metadata.as_ref(),
-            Self::SessionAgentSelected(value) => value.metadata.as_ref(),
-            Self::SessionModelSelected(value) => value.metadata.as_ref(),
-            Self::SessionMoved(value) => value.metadata.as_ref(),
-            Self::SessionRenamed(value) => value.metadata.as_ref(),
-            Self::SessionMetadataUpdated(value) => value.metadata.as_ref(),
-            Self::SessionPermissions(value) => value.metadata.as_ref(),
-            Self::SessionViewed(value) => value.metadata.as_ref(),
-            Self::SessionArchived(value) => value.metadata.as_ref(),
-            Self::SessionUnarchived(value) => value.metadata.as_ref(),
-            Self::SessionUsageUpdated(value) => value.metadata.as_ref(),
-            Self::SessionDeleted(value) => value.metadata.as_ref(),
-            Self::SessionForked(value) => value.metadata.as_ref(),
-            Self::SessionInboxDelivered(value) => value.metadata.as_ref(),
-            Self::SessionInboxEnqueued(value) => value.metadata.as_ref(),
-            Self::SessionInboxCancelled(value) => value.metadata.as_ref(),
-            Self::SessionInboxDeliveryChanged(value) => value.metadata.as_ref(),
-            Self::SessionExecutionStarted(value) => value.metadata.as_ref(),
-            Self::SessionExecutionSucceeded(value) => value.metadata.as_ref(),
-            Self::SessionExecutionFailed(value) => value.metadata.as_ref(),
-            Self::SessionExecutionInterrupted(value) => value.metadata.as_ref(),
-            Self::SessionInstructionsUpdated(value) => value.metadata.as_ref(),
-            Self::SessionSynthetic(value) => value.metadata.as_ref(),
-            Self::SessionSkillActivated(value) => value.metadata.as_ref(),
-            Self::SessionShellStarted(value) => value.metadata.as_ref(),
-            Self::SessionShellEnded(value) => value.metadata.as_ref(),
-            Self::SessionStepStarted(value) => value.metadata.as_ref(),
-            Self::SessionStepFirstToken(value) => value.metadata.as_ref(),
-            Self::SessionStepStreamed(value) => value.metadata.as_ref(),
-            Self::SessionStepEnded(value) => value.metadata.as_ref(),
-            Self::SessionStepFailed(value) => value.metadata.as_ref(),
-            Self::SessionTextStarted(value) => value.metadata.as_ref(),
-            Self::SessionTextDelta(value) => value.metadata.as_ref(),
-            Self::SessionTextEnded(value) => value.metadata.as_ref(),
-            Self::SessionReasoningStarted(value) => value.metadata.as_ref(),
-            Self::SessionReasoningDelta(value) => value.metadata.as_ref(),
-            Self::SessionReasoningEnded(value) => value.metadata.as_ref(),
-            Self::SessionToolInputStarted(value) => value.metadata.as_ref(),
-            Self::SessionToolInputDelta(value) => value.metadata.as_ref(),
-            Self::SessionToolInputEnded(value) => value.metadata.as_ref(),
-            Self::SessionToolCalled(value) => value.metadata.as_ref(),
-            Self::SessionToolDurable(value) => value.metadata.as_ref(),
-            Self::SessionToolProgress(value) => value.metadata.as_ref(),
-            Self::SessionToolSuccess(value) => value.metadata.as_ref(),
-            Self::SessionToolFailed(value) => value.metadata.as_ref(),
-            Self::SessionRetryScheduled(value) => value.metadata.as_ref(),
-            Self::SessionCompactionStarted(value) => value.metadata.as_ref(),
-            Self::SessionCompactionDelta(value) => value.metadata.as_ref(),
-            Self::SessionCompactionEnded(value) => value.metadata.as_ref(),
-            Self::SessionCompactionFailed(value) => value.metadata.as_ref(),
-            Self::SessionRevertStaged(value) => value.metadata.as_ref(),
-            Self::SessionRevertCleared(value) => value.metadata.as_ref(),
-            Self::SessionRevertCommitted(value) => value.metadata.as_ref(),
-            Self::FilesystemChanged(value) => value.metadata.as_ref(),
-            Self::ReferenceUpdated(value) => value.metadata.as_ref(),
-            Self::PermissionAsked(value) => value.metadata.as_ref(),
-            Self::PermissionReplied(value) => value.metadata.as_ref(),
-            Self::PluginUpdated(value) => value.metadata.as_ref(),
-            Self::ProjectUpdated(value) => value.metadata.as_ref(),
-            Self::WorktreeUpdated(value) => value.metadata.as_ref(),
-            Self::WorktreeResolved(value) => value.metadata.as_ref(),
-            Self::CommandUpdated(value) => value.metadata.as_ref(),
-            Self::ConfigUpdated(value) => value.metadata.as_ref(),
-            Self::SkillUpdated(value) => value.metadata.as_ref(),
-            Self::PtyCreated(value) => value.metadata.as_ref(),
-            Self::PtyUpdated(value) => value.metadata.as_ref(),
-            Self::PtyExited(value) => value.metadata.as_ref(),
-            Self::PtyDeleted(value) => value.metadata.as_ref(),
-            Self::PersistentPtyAdded(value) => value.metadata.as_ref(),
-            Self::PersistentPtyRemoved(value) => value.metadata.as_ref(),
-            Self::PersistentPtyUpdated(value) => value.metadata.as_ref(),
-            Self::ShellCreated(value) => value.metadata.as_ref(),
-            Self::ShellExited(value) => value.metadata.as_ref(),
-            Self::ShellDeleted(value) => value.metadata.as_ref(),
-            Self::ExperimentalJobUpdated(value) => value.metadata.as_ref(),
-            Self::FormCreated(value) => value.metadata.as_ref(),
-            Self::FormReplied(value) => value.metadata.as_ref(),
-            Self::FormCancelled(value) => value.metadata.as_ref(),
-            Self::WebsearchUpdated(value) => value.metadata.as_ref(),
-            Self::ExperimentalPushUpdated(value) => value.metadata.as_ref(),
-            Self::ArtifactUpdated(value) => value.metadata.as_ref(),
-            Self::SessionAssetAdded(value) => value.metadata.as_ref(),
-            Self::SessionAssetUpdated(value) => value.metadata.as_ref(),
-            Self::SessionAssetRemoved(value) => value.metadata.as_ref(),
-            Self::SessionStatus(value) => value.metadata.as_ref(),
-            Self::SessionIdle(value) => value.metadata.as_ref(),
-            Self::TuiPromptAppend(value) => value.metadata.as_ref(),
-            Self::TuiCommandExecute(value) => value.metadata.as_ref(),
-            Self::TuiToastShow(value) => value.metadata.as_ref(),
-            Self::TuiSessionSelect(value) => value.metadata.as_ref(),
-            Self::InstallationUpdated(value) => value.metadata.as_ref(),
-            Self::InstallationUpdateAvailable(value) => value.metadata.as_ref(),
-            Self::VcsBranchUpdated(value) => value.metadata.as_ref(),
-            Self::McpStatusChanged(value) => value.metadata.as_ref(),
-            Self::McpResourcesChanged(value) => value.metadata.as_ref(),
-            Self::ExperimentalMcpEvent(value) => value.metadata.as_ref(),
-            Self::ExperimentalSpaceResync(value) => value.metadata.as_ref(),
-            Self::ExperimentalSpaceUpdated(value) => value.metadata.as_ref(),
-            Self::ExperimentalSpaceDeleted(value) => value.metadata.as_ref(),
-            Self::Rpc(value) => value.metadata.as_ref(),
-            Self::ServerConnected(value) => value.metadata.as_ref(),
-            Self::Unknown(_) => None,
         }
     }
 

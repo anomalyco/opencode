@@ -247,6 +247,7 @@ function spawnerLayer(input: {
         makeHandle({
           pid: ProcessId(1),
           exitCode: input.exitCode ?? Effect.succeed(ExitCode(0)),
+          exitStatus: (input.exitCode ?? Effect.succeed(ExitCode(0))).pipe(Effect.map((code) => ({ _tag: "Exited" as const, code }))),
           isRunning: Effect.succeed(false),
           kill: (options) => (input.kill ? Effect.asVoid(input.kill(options?.killSignal ?? "SIGTERM")) : Effect.void),
           stdin: Sink.drain,

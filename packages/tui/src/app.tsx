@@ -1412,7 +1412,7 @@ function App() {
       title: evt.data.title,
       message: evt.data.message,
       variant: evt.data.variant,
-      duration: evt.data.duration,
+      duration: evt.data.duration ?? undefined,
     })
   })
 

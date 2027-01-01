@@ -88,7 +88,10 @@ const rpcFromEffect = Effect.fn("Plugin.Rpc.fromEffect")(function* (host: HostRp
     const subscribe = (
       name: string,
       options?: Pick<RpcCallOptions, "signal">,
-    ): AsyncIterable<RpcEventPayload<Rpc.PortableDefinition>> => streams(local.events.subscribe(name), options)
+    ): AsyncIterable<RpcEventPayload<Rpc.PortableDefinition>> =>
+      // SAFETY: In-process RPC event metadata is typed as Record<string, unknown>, while the SSE-derived Promise type uses JsonValue.
+      // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
+      streams(local.events.subscribe(name), options) as AsyncIterable<RpcEventPayload<Rpc.PortableDefinition>>
     return Object.assign(
       Object.fromEntries(
         Object.keys(definition.methods).map((name) => [

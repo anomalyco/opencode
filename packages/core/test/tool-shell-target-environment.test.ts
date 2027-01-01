@@ -82,6 +82,7 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
           return makeHandle({
             pid: ProcessId(1),
             exitCode: Effect.succeed(ExitCode(0)),
+            exitStatus: Effect.succeed({ _tag: "Exited", code: ExitCode(0) }),
             isRunning: Effect.succeed(false),
             kill: () => Effect.void,
             stdin: Sink.drain,

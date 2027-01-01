@@ -164,7 +164,7 @@ export async function runNonInteractivePrompt(input: Input) {
         if (await ownsForm(event.data.form, event.location)) await cancelForm(event.data.form)
         continue
       }
-      if (!("sessionID" in event.data)) continue
+      if (!("sessionID" in event.data) || typeof event.data.sessionID !== "string") continue
       const sessionID = event.data.sessionID
       const terminal = terminalOutcome(event)
       if (state.jobSessions.has(sessionID)) {

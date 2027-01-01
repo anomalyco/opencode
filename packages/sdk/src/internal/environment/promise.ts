@@ -8,7 +8,7 @@ import { Environment } from "@opencode/schema/environment"
 import { Workspace } from "@opencode/schema/workspace"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Duration, Effect, Exit, PlatformError, Redacted, Scope, Sink, Stream } from "effect"
-import { ChildProcessSpawner } from "effect/process"
+import { type ChildProcess, ChildProcessSpawner } from "effect/process"
 import type {
   DialWebSocketInput,
   Driver,
@@ -239,7 +239,10 @@ export const makeDriver = (impl: MakeDriverInput): Driver => {
       if (opts.cwd === undefined) return yield* unsupported("a command without a working directory is")
 
       const rawStdin =
-        opts.stdin === undefined || typeof opts.stdin === "string" || Stream.isStream(opts.stdin)
+        opts.stdin === undefined ||
+        typeof opts.stdin === "string" ||
+        typeof opts.stdin === "number" ||
+        Stream.isStream(opts.stdin)
           ? (opts.stdin ?? "ignore")
           : opts.stdin.stream
       if (rawStdin !== "ignore" && !Stream.isStream(rawStdin)) {
@@ -378,6 +381,16 @@ export const makeDriver = (impl: MakeDriverInput): Driver => {
                   ),
                 )
               : Effect.succeed(ChildProcessSpawner.ExitCode(result.code)),
+          ),
+        ),
+        exitStatus: Effect.tryPromise({
+          try: () => exitPromise,
+          catch: (cause) => toPlatformError("exitStatus", cause),
+        }).pipe(
+          Effect.map((result): ChildProcessSpawner.ExitStatus =>
+            result.code === null
+              ? { _tag: "Signaled", signal: (result.signal ?? "SIGTERM") as ChildProcess.Signal }
+              : { _tag: "Exited", code: ChildProcessSpawner.ExitCode(result.code) },
           ),
         ),
         isRunning: Effect.sync(() => !settled),

@@ -56,6 +56,7 @@ it.live("eviction makes progress past an already-removed shell", () =>
                     Effect.andThen(Deferred.await(exited)),
                   ),
                 ),
+                exitStatus: Deferred.await(exited).pipe(Effect.map((code) => ({ _tag: "Exited" as const, code }))),
                 isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
                 kill: () => Deferred.succeed(exited, ExitCode(0)).pipe(Effect.asVoid),
                 stdin: Sink.drain,

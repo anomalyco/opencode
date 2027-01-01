@@ -201,7 +201,7 @@ fn handle(tui: &Tui, event: &Handled) {
             let data = &event.data;
             let mut toast = ToastOptions::new(variant(data.variant.as_str()), data.message.clone());
             toast.title = data.title.clone();
-            toast.duration = data.duration.map(|duration| Duration::from_millis(duration.max(0) as u64));
+            toast.duration = data.duration.flatten().map(|duration| Duration::from_millis(duration.max(0) as u64));
             tui.toasts.show(toast);
         }
         Handled::TuiPromptAppend(event) if here(tui, event.location.as_ref()) => {

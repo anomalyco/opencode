@@ -741,7 +741,10 @@ export const make = (id: Environment.ID): Interface => {
       const options = command.options
       const killSignal = options.killSignal ?? "SIGTERM"
       const input =
-        options.stdin === undefined || typeof options.stdin === "string" || Stream.isStream(options.stdin)
+        options.stdin === undefined ||
+        typeof options.stdin === "string" ||
+        typeof options.stdin === "number" ||
+        Stream.isStream(options.stdin)
           ? { stream: options.stdin ?? "ignore", endOnDone: true }
           : options.stdin
       const piped = input.stream === "pipe" || Stream.isStream(input.stream)
@@ -862,6 +865,14 @@ export const make = (id: Environment.ID): Interface => {
               : Effect.succeed(ChildProcessSpawner.ExitCode(exit.code)),
           ),
           Effect.mapError(platform("exitCode")),
+        ),
+        exitStatus: Deferred.await(process.exited).pipe(
+          Effect.map((exit): ChildProcessSpawner.ExitStatus =>
+            exit.code === null
+              ? { _tag: "Signaled", signal: exit.signal as ChildProcess.Signal }
+              : { _tag: "Exited", code: ChildProcessSpawner.ExitCode(exit.code) },
+          ),
+          Effect.mapError(platform("exitStatus")),
         ),
         isRunning: Effect.map(Deferred.isDone(process.exited), (done) => !done),
         kill: stop,

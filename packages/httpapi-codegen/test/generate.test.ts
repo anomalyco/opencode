@@ -1763,7 +1763,7 @@ describe("HttpApiCodegen.generate", () => {
     expect(output.operations[0]?.success).toBe("stream")
   })
 
-  test("emits opaque Promise SSE fields as any", () => {
+  test("emits opaque Promise SSE fields as JsonValue", () => {
     const output = emitPromise(
       compileContract(
         api(
@@ -1780,7 +1780,7 @@ describe("HttpApiCodegen.generate", () => {
     )
     const types = output.files.find((file) => file.path === "types.ts")?.content
 
-    expect(types).toContain('readonly "metadata": { readonly [x: string]: any }')
+    expect(types).toContain('readonly "metadata": { readonly [x: string]: JsonValue }')
     expect(types).toContain('readonly "label": "unknown"')
   })
 
