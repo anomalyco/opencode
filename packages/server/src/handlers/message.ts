@@ -4,12 +4,13 @@ import { Effect, Option, Schema } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder } from "effect/http-api"
 import { Api } from "../api"
-import { wantsMediaRefs } from "../media-uri"
+import { MEDIA_VARY_HEADERS, wantsMediaRefs } from "../media-uri"
 import { InvalidCursorError } from "@opencode/protocol/errors"
 import { SessionMediaMessagesResponse } from "@opencode/protocol/groups/message"
 import { failedMessageDecode, missingSession } from "./session-error"
 
 const DefaultMessagesLimit = 50
+const respondMessages = HttpServerResponse.schemaJson(SessionMediaMessagesResponse)
 
 const Cursor = Schema.Struct({
   id: SessionMessage.ID,
@@ -60,22 +61,13 @@ export const MessageHandler = HttpApiBuilder.group(Api, "server.message", (handl
             },
           }
         }
-        if (wantsMediaRefs(ctx.request)) {
-          const messages = yield* session
-            .messagesWithRefs(input)
-            .pipe(
-              Effect.catchTag("Session.NotFoundError", missingSession),
-              Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
-            )
-          return yield* HttpServerResponse.schemaJson(SessionMediaMessagesResponse)(page(messages)).pipe(Effect.orDie)
-        }
-        const messages = yield* session
-          .messages(input)
-          .pipe(
-            Effect.catchTag("Session.NotFoundError", missingSession),
-            Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
-          )
-        return page(messages)
+        const messages = yield* (
+          wantsMediaRefs(ctx.request) ? session.messagesWithRefs(input) : session.messages(input)
+        ).pipe(
+          Effect.catchTag("Session.NotFoundError", missingSession),
+          Effect.catchTag("Session.MessageDecodeError", failedMessageDecode),
+        )
+        return yield* respondMessages(page(messages), { headers: MEDIA_VARY_HEADERS }).pipe(Effect.orDie)
       }),
     )
   }),
