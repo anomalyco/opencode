@@ -70,6 +70,11 @@ const tests = [
   String.raw`\operatorname{arg\,max} x`,
   String.raw`\textrm{if }x`,
   String.raw`\displaylines{x=1\\y=2}`,
+  String.raw`x = 1 \\ 2 = y`,
+  String.raw`x = 1 \\[2pt] 2 = y`,
+  String.raw`x = 1 \\ [0,1]`,
+  String.raw`x = 1 \\`,
+  String.raw`{x = 1 \\ 2 = y}`,
   String.raw`\begin{aligned}&=x\\&=y\end{aligned}`,
   String.raw`\begin{aligned}{}&=x\\{}&=y\end{aligned}`,
   // parser.test.ts

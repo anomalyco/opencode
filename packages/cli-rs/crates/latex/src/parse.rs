@@ -144,7 +144,16 @@ pub fn parse_with(source: &str, mode: Mode) -> Result<Node> {
     }
     check_nesting(&source)?;
     let mut parser = Parser { boundaries: boundaries(&source), source, position: 0, depth: 0, mode };
-    let body = parser.row(&|_| false)?;
+    let at_break = |parser: &Parser| parser.starts_with("\\\\");
+    let mut lines = vec![parser.row(&at_break)?];
+    while at_break(&parser) {
+        parser.position += 2;
+        // Only an attached bracket is spacing: `\\ [0,1]` starts the next line with an interval.
+        if parser.peek() == Some('[') {
+            parser.skip_optional_bracket();
+        }
+        lines.push(parser.row(&at_break)?);
+    }
     parser.skip_whitespace();
     if parser.peek() == Some('}') {
         return parser.fail("Unexpected closing group".into());
@@ -152,7 +161,12 @@ pub fn parse_with(source: &str, mode: Mode) -> Result<Node> {
     if !parser.done() {
         return parser.fail(format!("Unexpected \"{}\"", parser.peek_str()));
     }
-    Ok(row(body))
+    lines.retain(|line| !line.is_empty());
+    if lines.len() <= 1 {
+        return Ok(row(lines.pop().unwrap_or_default()));
+    }
+    let rows = lines.into_iter().map(|line| vec![row(line)]).collect();
+    Ok(Node::Matrix { rows, environment: Environment::Gathered, columns: None })
 }
 
 /// Whether each character starts a grapheme, and the end: a literal is the rest of its grapheme.
@@ -281,7 +295,8 @@ impl Parser {
         let command = self.read_command()?;
         let command = command.as_str();
         Ok(Some(match command {
-            "\\" => Node::Row(Vec::new()),
+            // A group cannot break into lines, but what is on either side must not read as one term.
+            "\\" => Node::Space(1),
             "limits" | "nolimits" | "displaystyle" | "textstyle" | "scriptstyle" | "scriptscriptstyle" => {
                 return Ok(None);
             }
