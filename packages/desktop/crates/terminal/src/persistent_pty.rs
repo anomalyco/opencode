@@ -16,14 +16,14 @@ use std::collections::VecDeque;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::ErrorKind;
 #[cfg(not(target_arch = "wasm32"))]
-use std::net::TcpStream;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::Receiver;
 use std::time::Duration;
 use rune_core::time::Instant;
 
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_kit::client::ClientWebSocket;
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::PersistentPtySnapshot;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,10 +33,6 @@ use rune_core::machine::Effects;
 use serde_json::Value;
 #[cfg(not(target_arch = "wasm32"))]
 use tungstenite::Message;
-#[cfg(not(target_arch = "wasm32"))]
-use tungstenite::WebSocket;
-#[cfg(not(target_arch = "wasm32"))]
-use tungstenite::stream::MaybeTlsStream;
 
 use crate::connection::{Connection, Effect, Event, Failure, Size, Sizing};
 use crate::VtCore;
@@ -48,7 +44,7 @@ use crate::types::MouseInput;
 mod step;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) type Socket = WebSocket<MaybeTlsStream<TcpStream>>;
+pub(crate) type Socket = ClientWebSocket;
 
 // A page's attachment: its own WebSocket, on a task of the page's event loop.
 #[cfg(target_arch = "wasm32")]
@@ -142,13 +138,15 @@ pub(crate) fn run_persistent_worker(
         Err(status) => return finish(&shared, &waker, status),
     };
     let Some(mut worker) = Worker::new(&config, &snapshot, &shared, &waker, &id) else { return };
-    let ws = match connect(&url) {
+    let ws = match server.connect_websocket(&url, None, CONNECT_TIMEOUT) {
         Ok(socket) => socket,
         // Setting the socket up failed (`socket.errored`).
         Err(_) => return worker.errored(),
     };
     // A keystroke is a few bytes: send it now, not after the last one's ACK (Nagle).
-    tcp(&ws).set_nodelay(true).ok();
+    if let Some(raw) = ws.tcp_ref() {
+        raw.set_nodelay(true).ok();
+    }
     let Ok(mut ws) = wait.watch(ws) else {
         return finish(&shared, &waker, failed(Failure::Failed));
     };
@@ -177,99 +175,7 @@ pub(crate) fn run_persistent_worker(
 #[cfg(not(target_arch = "wasm32"))]
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Floor per candidate address when splitting the shared dial deadline across multiple DNS records.
-#[cfg(not(target_arch = "wasm32"))]
-const MIN_ADDR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Interleaves IPv4 and IPv6 candidates while preserving the OS's preferred first address family
-/// so a blackholed family cannot exhaust the dial budget before the other family is attempted.
-#[cfg(not(target_arch = "wasm32"))]
-fn interleave_addrs(addrs: Vec<std::net::SocketAddr>) -> Vec<std::net::SocketAddr> {
-    let first_v4 = addrs.first().is_some_and(std::net::SocketAddr::is_ipv4);
-    let (primary, secondary): (Vec<_>, Vec<_>) = addrs.into_iter().partition(|a| a.is_ipv4() == first_v4);
-    let (mut a, mut b) = (primary.into_iter(), secondary.into_iter());
-    let mut out = Vec::with_capacity(a.len() + b.len());
-    loop {
-        match (a.next(), b.next()) {
-            (Some(x), Some(y)) => {
-                out.push(x);
-                out.push(y);
-            }
-            (Some(x), None) => out.push(x),
-            (None, Some(y)) => out.push(y),
-            (None, None) => break,
-        }
-    }
-    out
-}
-
-/// Opens the attachment's WebSocket as `tungstenite::connect` does, a `wss://` server's
-/// certificate checked as the operating system checks it (`net_trust`); a `ws://` one builds no
-/// TLS configuration. Bounds dual-stack TCP dial and the TLS/WebSocket handshake under one shared
-/// [`CONNECT_TIMEOUT`] deadline, then clears socket timeouts before switching to non-blocking mode
-/// for [`SocketWait::watch`].
-#[cfg(not(target_arch = "wasm32"))]
-fn connect(url: &str) -> tungstenite::Result<Socket> {
-    use std::net::ToSocketAddrs as _;
-    use tungstenite::client::IntoClientRequest as _;
-    let request = url.into_client_request()?;
-    let uri = request.uri();
-    let host = uri.host().ok_or(tungstenite::Error::Url(tungstenite::error::UrlError::NoHostName))?;
-    let host = host.trim_start_matches('[').trim_end_matches(']').to_owned();
-    let tls = uri.scheme_str() == Some("wss");
-    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-    let addrs = interleave_addrs((host.as_str(), port).to_socket_addrs()?.collect());
-    if addrs.is_empty() {
-        return Err(tungstenite::Error::Io(std::io::Error::new(
-            ErrorKind::AddrNotAvailable,
-            "no resolved socket address for terminal host",
-        )));
-    }
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
-    let total = addrs.len();
-    let mut last_err = None;
-    let mut dialed = None;
-    for (idx, addr) in addrs.into_iter().enumerate() {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            last_err = Some(std::io::Error::new(ErrorKind::TimedOut, "terminal connect timed out"));
-            break;
-        }
-        let remaining_addrs = (total - idx) as u32;
-        let slice = remaining.checked_div(remaining_addrs).unwrap_or(remaining);
-        let attempt_timeout = slice.max(MIN_ADDR_TIMEOUT).min(remaining);
-        match TcpStream::connect_timeout(&addr, attempt_timeout) {
-            Ok(stream) => {
-                dialed = Some(stream);
-                break;
-            }
-            Err(err) => last_err = Some(err),
-        }
-    }
-    let tcp_stream = match dialed {
-        Some(stream) => stream,
-        None => {
-            return Err(tungstenite::Error::Io(last_err.unwrap_or_else(|| {
-                std::io::Error::new(ErrorKind::TimedOut, "terminal connect timed out")
-            })));
-        }
-    };
-    let handshake_remaining = deadline.saturating_duration_since(Instant::now());
-    if handshake_remaining.is_zero() {
-        return Err(tungstenite::Error::Io(std::io::Error::new(ErrorKind::TimedOut, "terminal handshake timed out")));
-    }
-    tcp_stream.set_read_timeout(Some(handshake_remaining))?;
-    tcp_stream.set_write_timeout(Some(handshake_remaining))?;
-    let socket = match tungstenite::client_tls_with_config(request, tcp_stream, None, tls.then(net_trust::rustls_client_config).flatten().map(tungstenite::Connector::Rustls)) {
-        Ok((socket, _)) => socket,
-        Err(tungstenite::HandshakeError::Failure(e)) => return Err(e),
-        Err(tungstenite::HandshakeError::Interrupted(_)) => return Err(tungstenite::Error::Io(ErrorKind::WouldBlock.into())),
-    };
-    let raw = tcp(&socket);
-    raw.set_read_timeout(None)?;
-    raw.set_write_timeout(None)?;
-    Ok(socket)
-}
 
 /// The server's snapshot of the terminal and the address to attach at (a one-use ticket in it),
 /// or how the attachment ends before it starts.
@@ -508,14 +414,7 @@ impl<'a> Worker<'a> {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn tcp(ws: &Socket) -> &TcpStream {
-    match ws.get_ref() {
-        MaybeTlsStream::Plain(tcp) => tcp,
-        MaybeTlsStream::Rustls(tls) => tls.get_ref(),
-        _ => unreachable!("tungstenite connects plain or rustls streams"),
-    }
-}
+
 
 /// A socket message as the connection's event, or `None` for one it doesn't take.
 fn message(msg: &Value, id: &str) -> Option<Event> {

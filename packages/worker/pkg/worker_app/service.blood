@@ -1,8 +1,11 @@
 /// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS),
-/// background daemon start/stop (`worker.pid`), executable resolution, and status.
+/// background daemon start/stop (`worker.pid`), reload signaling (`SIGHUP` gated by `worker.reload`),
+/// executable resolution, and status.
 namespace worker_app
 
 pub const PID_FILE: str = "worker.pid"
+pub const RELOAD_MARKER_FILE: str = "worker.reload"
+pub const LAUNCHD_LABEL: str = "ai.opencode.worker"
 
 /// Resolves the running executable path (`std.sys.Process.self_path`, `/proc/self/exe` on Linux,
 /// or `argv[0]` fallback).
@@ -42,6 +45,24 @@ pub fn write_pid_file(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std
     std.sys.Fs.write(path, std.bytes.of_str("${pid}\n"))?
 }
 
+/// Records that the daemon running under `pid` handles `SIGHUP` live reloads, so newer CLI
+/// invocations never send `SIGHUP` to older worker binaries that would terminate on it.
+pub fn write_reload_marker(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(state_dir)?
+    let path = std.path.join(state_dir, RELOAD_MARKER_FILE)
+    std.sys.Fs.write(path, std.bytes.of_str("${pid} sighup\n"))?
+}
+
+/// Returns `true` iff `<state_dir>/worker.reload` explicitly confirms `pid` supports `SIGHUP` reload.
+pub fn daemon_supports_sighup(state_dir: str, pid: u32) -> bool needs { std.sys.Fs } {
+    let path = std.path.join(state_dir, RELOAD_MARKER_FILE)
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { .. } => return false
+        std.Malformed { .. } => return false
+    }
+    text.trim() == "${pid} sighup"
+}
+
 pub fn read_pid_file(state_dir: str) -> Option<u32> needs { std.sys.Fs } {
     let path = std.path.join(state_dir, PID_FILE)
     let text = std.sys.Fs.read_text(path) catch {
@@ -67,6 +88,15 @@ pub fn remove_pid_file_if_mine(state_dir: str, my_pid: u32) needs { std.sys.Fs }
             std.sys.IoError { .. } => false
         }
     }
+    if daemon_supports_sighup(state_dir, my_pid) {
+        let rpath = std.path.join(state_dir, RELOAD_MARKER_FILE)
+        let _ = try {
+            std.sys.Fs.remove(rpath)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
 }
 
 priv fn is_worker_locked(state_dir: str) -> bool needs { std.sys.Fs } {
@@ -85,21 +115,50 @@ priv fn is_worker_locked(state_dir: str) -> bool needs { std.sys.Fs } {
     }
 }
 
+/// Returns `true` when invoked under systemd (`INVOCATION_ID`) or launchd (`XPC_SERVICE_NAME`).
+pub fn running_under_service_manager() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var("INVOCATION_ID") is .Some(v) && !v.is_empty() {
+        return true
+    }
+    if std.sys.Env.var("XPC_SERVICE_NAME") is .Some(v) && !v.is_empty() && v != "0" {
+        return true
+    }
+    false
+}
+
+/// Sends `SIGHUP` to a running `opencode-worker` daemon for `state_dir` ONLY if its
+/// `worker.reload` marker confirms it supports `SIGHUP` reload.
+/// Returns `true` if `SIGHUP` was delivered; returns `false` if no reload-capable daemon is running.
+pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if !is_worker_locked(state_dir) { return false }
+    let .Some(pid) = read_pid_file(state_dir) else { return false }
+    if !daemon_supports_sighup(state_dir, pid) { return false }
+    try {
+        std.sys.Process.kill(pid.to_u64(), std.os.SIGHUP)?
+        true
+    } catch {
+        std.os.Errno { .. } => false
+    }
+}
+
 /// Spawns `<exe> --state <state_dir> run` detached in the background, logging to `<state_dir>/worker.log`.
 pub fn start_background(
     state_dir: str,
     no_udp: bool,
     stun: str,
 ) -> Result<u32, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    let home_res: Result<Option<worker_engine.SavedHome>, worker_engine.StateError> = try {
-        .Ok(worker_engine.load_home(state_dir)?)
+    let servers_res: Result<Vec<worker_engine.SavedHome>, worker_engine.StateError> = try {
+        .Ok(worker_engine.load_servers(state_dir)?)
     } catch {
         e => .Err(e)
     }
-    match home_res {
-        .Ok(.Some(_)) => (),
-        .Ok(.None) => return .Err("not paired yet; run `opencode-worker join <link>` first"),
-        .Err(_) => return .Err("failed to read home.json in ${state_dir}"),
+    match servers_res {
+        .Ok(list) => {
+            if list.is_empty() {
+                return .Err("not paired yet; run `opencode-worker join <link>` or `add-server` first")
+            }
+        }
+        .Err(_) => return .Err("failed to read server configuration in ${state_dir}"),
     }
     if is_worker_locked(state_dir) {
         if read_pid_file(state_dir) is .Some(pid) {
@@ -232,7 +291,76 @@ priv fn run_cmd_checked(prog: str, args: [str]) -> Result<(), str> needs { std.s
     }
 }
 
-pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+priv fn run_cmd_quiet(prog: str, args: [str]) -> bool needs { std.sys.Process } {
+    run_cmd_checked(prog, args) is .Ok(())
+}
+
+/// Resolves the current user's numeric UID via `id -u` for macOS `launchctl` `gui/<uid>` domains.
+priv fn current_uid_str() -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command("id")
+    cmd.args.push("-u")
+    let out_opt: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run(cmd)?)
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+    let .Some(out) = out_opt else { return .None }
+    let trimmed = out.stdout.trim()
+    if trimmed.is_empty() { .None } else { .Some(trimmed) }
+}
+
+/// Loads/restarts the macOS LaunchAgent using modern `launchctl bootstrap gui/<uid> <plist>`
+/// + `launchctl kickstart -k gui/<uid>/ai.opencode.worker`, cleanly unloading any prior agent
+/// first, with fallback to `user/<uid>` if `gui/<uid>` is unavailable (e.g. headless SSH).
+priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, std.sys.Stdio } {
+    let .Some(uid) = current_uid_str() else {
+        std.sys.Stdio.eprintln("warning: could not determine uid for launchctl bootstrap")
+        return ()
+    }
+    let gui_domain = "gui/${uid}"
+    let gui_target = "${gui_domain}/${LAUNCHD_LABEL}"
+    // Unload any prior registration cleanly so `bootstrap` does not fail with EEXIST/5.
+    let _ = run_cmd_quiet("launchctl", ["bootout", gui_target.clone()])
+    let _ = run_cmd_quiet("launchctl", ["bootout", gui_domain.clone(), plist_path.clone()])
+
+    if run_cmd_checked("launchctl", ["bootstrap", gui_domain.clone(), plist_path.clone()]) is .Ok(()) {
+        if run_cmd_checked("launchctl", ["kickstart", "-k", gui_target]) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        return ()
+    }
+
+    // Fallback for non-GUI / SSH macOS sessions: try `user/<uid>` domain before legacy `load`.
+    let user_domain = "user/${uid}"
+    let user_target = "${user_domain}/${LAUNCHD_LABEL}"
+    let _ = run_cmd_quiet("launchctl", ["bootout", user_target.clone()])
+    if run_cmd_checked("launchctl", ["bootstrap", user_domain, plist_path.clone()]) is .Ok(()) {
+        if run_cmd_checked("launchctl", ["kickstart", "-k", user_target]) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        return ()
+    }
+
+    let _ = run_cmd_quiet("launchctl", ["unload", plist_path.clone()])
+    if run_cmd_checked("launchctl", ["load", "-w", plist_path.clone()]) is .Err(msg) {
+        std.sys.Stdio.eprintln("warning: launchctl bootstrap failed and fallback load failed: ${msg}")
+    }
+}
+
+priv fn launchctl_unload(plist_path: str) needs { std.sys.Process } {
+    if current_uid_str() is .Some(uid) {
+        let gui_domain = "gui/${uid}"
+        let _ = run_cmd_quiet("launchctl", ["bootout", "${gui_domain}/${LAUNCHD_LABEL}"])
+        let _ = run_cmd_quiet("launchctl", ["bootout", gui_domain, plist_path.clone()])
+        let user_domain = "user/${uid}"
+        let _ = run_cmd_quiet("launchctl", ["bootout", "${user_domain}/${LAUNCHD_LABEL}"])
+    } else {
+        let _ = run_cmd_quiet("launchctl", ["unload", plist_path.clone()])
+    }
+}
+
+pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let real_exe = if exe_path.is_empty() { resolve_current_exe() } else { exe_path.clone() }
     let bin_dir = std.path.join(state_dir, "bin")
     let mk_bin: Result<(), std.sys.IoError> = try {
@@ -258,6 +386,11 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             std.sys.Stdio.eprintln("error: failed to copy ${real_exe} to ${stable_bin}")
             return ()
         }
+    }
+    // Stop any existing `opencode-worker start`/foreground worker holding `worker.lock` so the
+    // installed login service takes ownership cleanly without lock contention.
+    if is_worker_locked(state_dir) {
+        let _ = stop_background(state_dir)
     }
     if std.os.target() is .Linux {
         let home = platform_home()
@@ -287,7 +420,10 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         if run_cmd_checked("systemctl", ["--user", "daemon-reload"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        if run_cmd_checked("systemctl", ["--user", "enable", "--now", "opencode-worker.service"]) is .Err(msg) {
+        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-worker.service"]) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        if run_cmd_checked("systemctl", ["--user", "restart", "opencode-worker.service"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
         std.sys.Stdio.eprintln("Installed systemd user service: ${unit_path}")
@@ -304,9 +440,9 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             std.sys.Stdio.eprintln("error: cannot create ${agents_dir}")
             return ()
         }
-        let plist_path = std.path.join(agents_dir, "ai.opencode.worker.plist")
+        let plist_path = std.path.join(agents_dir, "${LAUNCHD_LABEL}.plist")
         let log_path = std.path.join(state_dir, LOG_FILE)
-        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>ai.opencode.worker</string>\n<key>ProgramArguments</key><array><string>${stable_bin}</string><string>--state</string><string>${state_dir}</string><string>run</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${log_path}</string>\n</dict></plist>\n"
+        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>${LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array><string>${stable_bin}</string><string>--state</string><string>${state_dir}</string><string>run</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${log_path}</string>\n</dict></plist>\n"
         let wr_pl: Result<(), std.sys.IoError> = try {
             std.sys.Fs.write(plist_path, std.bytes.of_str(plist))?
             .Ok(())
@@ -317,6 +453,7 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             std.sys.Stdio.eprintln("error: failed to write ${plist_path}")
             return ()
         }
+        launchctl_install_and_start(plist_path)
         std.sys.Stdio.eprintln("Installed LaunchAgent: ${plist_path}")
     } else {
         std.sys.Stdio.eprintln("Service install is not yet automated on this OS; run `${stable_bin} --state ${state_dir} run`.")
@@ -340,7 +477,8 @@ pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std
         }
         std.sys.Stdio.eprintln("Uninstalled systemd user service.")
     } else if std.os.target() is .MacOs {
-        let plist_path = std.path.join(platform_home(), "Library/LaunchAgents/ai.opencode.worker.plist")
+        let plist_path = std.path.join(platform_home(), "Library/LaunchAgents/${LAUNCHD_LABEL}.plist")
+        launchctl_unload(plist_path)
         let rm_res: Result<(), std.sys.IoError> = try {
             std.sys.Fs.remove(plist_path)?
             .Ok(())
@@ -355,14 +493,14 @@ pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std
 }
 
 pub fn print_status(state_dir: str) needs { std.sys.Fs, std.sys.Stdio } {
-    let home_opt: Option<worker_engine.SavedHome> = try {
-        worker_engine.load_home(state_dir)?
+    let servers: Vec<worker_engine.SavedHome> = try {
+        worker_engine.load_servers(state_dir)?
     } catch {
         worker_engine.StateError.NoStateDir
         | worker_engine.StateError.Io { .. }
         | worker_engine.StateError.InvalidIdentity
         | worker_engine.StateError.InvalidHome { .. }
-        | worker_engine.StateError.Locked => .None
+        | worker_engine.StateError.Locked => Vec.new<worker_engine.SavedHome>()
     }
     let refused = worker_engine.refused_reason(state_dir)
     let locked = is_worker_locked(state_dir)
@@ -375,10 +513,15 @@ pub fn print_status(state_dir: str) needs { std.sys.Fs, std.sys.Stdio } {
         }
     }
     out.push_str("state: ${state_dir}\nlog: ${std.path.join(state_dir, LOG_FILE)}\n")
-    if home_opt is .Some(h) {
-        out.push_str("device: ${h.machine}\nhome: ${std.enc.hex_32(h.home_pub)}\n")
-    } else {
+    if servers.is_empty() {
         out.push_str("device: unpaired\n")
+    } else if servers.len() == 1u64 {
+        out.push_str("device: ${servers[0].machine}\nhome: ${std.enc.hex_32(servers[0].home_pub)}\n")
+    } else {
+        out.push_str("servers: ${servers.len()}\n")
+        for i: u64 in 0u64..servers.len() {
+            out.push_str("  - ${servers[i].machine} (${std.enc.hex_32(servers[i].home_pub)})\n")
+        }
     }
     if refused is .Some(r) {
         out.push_str("refused: ${r}\n")

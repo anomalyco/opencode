@@ -139,9 +139,20 @@ impl Server {
         use std::io::Read as _;
         let is_loopback = http::loopback(&self.base);
         let is_http = self.base.as_bytes().get(..7).is_some_and(|p| p.eq_ignore_ascii_case(b"http://"));
-        let key = AgentKey { is_loopback, is_http, reuse };
+        let is_p2p = self.is_p2p();
+        let key = AgentKey { is_loopback, is_http, is_p2p, reuse };
         let Some(agent) = abort.acquire_agent(key, || {
             let max_idle = usize::from(reuse);
+            if let Some(p2p_cfg) = self.p2p_config() {
+                return crate::client::p2p::p2p_agent_with_timeouts(
+                    p2p_cfg,
+                    max_idle,
+                    Some(CONNECT_TIMEOUT),
+                    None,
+                    None,
+                    http::WRITE_IDLE_REUSE,
+                );
+            }
             let mut config_builder = net_trust::agent_config_for(&self.base)
                 .http_status_as_error(false)
                 .max_redirects(0)
@@ -161,7 +172,7 @@ impl Server {
         }) else {
             return Err(RpcCallError::aborted());
         };
-        let url = format!("{}{path}", self.base);
+        let url = self.endpoint_url(path);
         let mut req = agent.post(url).header("Content-Type", "application/json");
         for &(name, value) in extra_headers {
             req = req.header(name, value);

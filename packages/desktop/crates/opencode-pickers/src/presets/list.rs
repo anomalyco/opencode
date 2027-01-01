@@ -72,6 +72,9 @@ pub(super) fn entries<'a>(
     for key in &pk.preset_menu.recent {
         let Some(model) = pk.catalog.models.find_key(key).filter(|m| !m.is_speed()) else { continue };
         let in_use = now.as_ref().is_some_and(|now| now.key() == *key);
+        if !in_use && !pk.visible(model) {
+            continue;
+        }
         // Starred since the menu opened, it has moved up to Favorites. The model in use stays
         // while no favorite is it at this effort and speed, as Desktop keeps a row for it.
         if favorites.iter().any(|f| f.model.key == model.key) && !(in_use && !in_favorites) {

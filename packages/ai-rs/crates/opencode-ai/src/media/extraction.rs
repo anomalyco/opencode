@@ -24,6 +24,7 @@ pub type Span = [i64; 2];
 /// An ISO date string for date estimates/forecasts, or a numeric value otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum NumberOrDate {
     /// Number variant.
     Number(f64),
@@ -34,6 +35,7 @@ pub enum NumberOrDate {
 /// One item in an extracted list value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ExtractionListItem {
     /// String variant.
     String(String),
@@ -127,6 +129,118 @@ pub struct ExtractionForecastAnswer {
     pub value: Vec<NumberOrDate>,
     /// Completed step responses in execution order.
     pub steps: Vec<ExtractionEstimateAnswer>,
+}
+
+impl<T> ExtractionValueAnswer<T> {
+    /// Create a new `ExtractionValueAnswer`.
+    pub fn new(value: Option<T>) -> Self {
+        Self {
+            value,
+            guess: None,
+            null_probability: None,
+            confidence: None,
+            span: None,
+        }
+    }
+
+    /// Set the best-effort guess.
+    pub fn guess(mut self, guess: T) -> Self {
+        self.guess = Some(guess);
+        self
+    }
+
+    /// Set the estimated probability that the field is absent from the input.
+    pub fn null_probability(mut self, null_probability: f64) -> Self {
+        self.null_probability = Some(null_probability);
+        self
+    }
+
+    /// Set the model confidence score.
+    pub fn confidence(mut self, confidence: f64) -> Self {
+        self.confidence = Some(confidence);
+        self
+    }
+
+    /// Set the character offset span `[start, end]` into the input text.
+    pub fn span(mut self, span: Span) -> Self {
+        self.span = Some(span);
+        self
+    }
+}
+
+impl ExtractionListAnswer {
+    /// Create a new `ExtractionListAnswer`.
+    pub fn new(value: Option<Vec<ExtractionListItem>>) -> Self {
+        Self {
+            value,
+            spans: None,
+            confidence: None,
+        }
+    }
+
+    /// Set the character offset spans for the extracted items.
+    pub fn spans(mut self, spans: impl IntoIterator<Item = Span>) -> Self {
+        self.spans = Some(spans.into_iter().collect());
+        self
+    }
+
+    /// Set the model confidence score.
+    pub fn confidence(mut self, confidence: f64) -> Self {
+        self.confidence = Some(confidence);
+        self
+    }
+}
+
+impl ExtractionEstimateAnswer {
+    /// Create a new `ExtractionEstimateAnswer`.
+    pub fn new(
+        value: NumberOrDate,
+        median: NumberOrDate,
+        p10: NumberOrDate,
+        p90: NumberOrDate,
+    ) -> Self {
+        Self {
+            value,
+            mean: None,
+            median,
+            p10,
+            p90,
+            below_probability: None,
+            above_probability: None,
+            quantiles: None,
+        }
+    }
+
+    /// Set the mean estimate.
+    pub fn mean(mut self, mean: NumberOrDate) -> Self {
+        self.mean = Some(mean);
+        self
+    }
+
+    /// Set the probability below the lower bound.
+    pub fn below_probability(mut self, below_probability: f64) -> Self {
+        self.below_probability = Some(below_probability);
+        self
+    }
+
+    /// Set the probability above the upper bound.
+    pub fn above_probability(mut self, above_probability: f64) -> Self {
+        self.above_probability = Some(above_probability);
+        self
+    }
+
+    /// Set the reported quantiles.
+    pub fn quantiles(mut self, quantiles: impl IntoIterator<Item = NumberOrDate>) -> Self {
+        self.quantiles = Some(quantiles.into_iter().collect());
+        self
+    }
+}
+
+impl ExtractionForecastAnswer {
+    /// Create a new `ExtractionForecastAnswer`.
+    pub fn new(value: Vec<NumberOrDate>, steps: Vec<ExtractionEstimateAnswer>) -> Self {
+        Self { value, steps }
+    }
 }
 
 /// Typed extraction answer decoded according to the requested field's `type`.
@@ -361,6 +475,29 @@ pub struct ExtractionResponse {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl ExtractionResponse {
+    /// Create a new `ExtractionResponse`.
+    pub fn new(answers: BTreeMap<String, ExtractionAnswer>) -> Self {
+        Self {
+            answers,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Validate and execute an [`ExtractionRequest`].

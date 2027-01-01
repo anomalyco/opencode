@@ -154,6 +154,7 @@ impl Client {
 
     /// Build a client over the default `reqwest` + `rustls` transport.
     #[cfg(feature = "reqwest-transport")]
+    #[allow(clippy::expect_used, reason = "one-time default HTTP client bootstrap")]
     pub fn default_http() -> Self {
         Self::builder()
             .transport(Arc::new(

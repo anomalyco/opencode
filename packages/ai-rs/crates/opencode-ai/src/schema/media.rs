@@ -98,6 +98,10 @@ pub struct MediaInfo {
 
 /// Synchronous view of an inline payload (`Bytes` or `Base64`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct InlineMedia {
     /// Lowercased MIME type.
     pub media_type: String,

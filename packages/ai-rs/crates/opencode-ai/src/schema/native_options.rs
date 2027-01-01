@@ -1313,6 +1313,7 @@ define_native_options! {
         OpenRouter(crate::protocols::openrouter_video::OpenRouterVideoOptions) =>
             "openrouter-video",
         Meta(crate::protocols::meta_video::MetaVideoOptions) => "meta-video",
+        Alibaba(crate::protocols::alibaba_video::AlibabaVideoOptions) => "alibaba-video",
     }
 }
 

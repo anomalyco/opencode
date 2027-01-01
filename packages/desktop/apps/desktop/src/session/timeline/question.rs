@@ -138,6 +138,10 @@ impl App {
             return SessionEntryFocus::Skipped;
         }
         blur_competing_fields(self);
+        if crate::surfaces::mcp_apps::message_docked(self) {
+            crate::surfaces::mcp_apps::focus_message_dock(self, tx);
+            return SessionEntryFocus::Focused;
+        }
         if dock_shown {
             if dock_busy_form {
                 return SessionEntryFocus::Skipped;

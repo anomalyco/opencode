@@ -322,6 +322,9 @@ import type {
   ExperimentalDeviceRemoveOutput,
   ExperimentalDeviceAddInput,
   ExperimentalDeviceAddOutput,
+  ExperimentalDeviceSelfWorkerRegisterInput,
+  ExperimentalDeviceSelfWorkerRegisterOutput,
+  ExperimentalDeviceSelfWorkerRemoveOutput,
   ExperimentalDeviceUpdateInput,
   ExperimentalDeviceUpdateOutput,
   ExperimentalPairCancelInput,
@@ -1717,6 +1720,33 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        self: {
+          worker: {
+            register: (input: ExperimentalDeviceSelfWorkerRegisterInput, requestOptions?: RequestOptions) =>
+              request<{ readonly data: ExperimentalDeviceSelfWorkerRegisterOutput }>(
+                {
+                  method: "POST",
+                  path: `/api/experimental/device/self/worker`,
+                  body: { key: input["key"], name: input["name"], platform: input["platform"] },
+                  successStatus: 200,
+                  declaredStatuses: [400, 401, 403, 409, 503],
+                  empty: false,
+                },
+                requestOptions,
+              ).then((value) => value.data),
+            remove: (requestOptions?: RequestOptions) =>
+              request<ExperimentalDeviceSelfWorkerRemoveOutput>(
+                {
+                  method: "DELETE",
+                  path: `/api/experimental/device/self/worker`,
+                  successStatus: 204,
+                  declaredStatuses: [400, 401, 403],
+                  empty: true,
+                },
+                requestOptions,
+              ),
+          },
+        },
         update: (input: ExperimentalDeviceUpdateInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalDeviceUpdateOutput }>(
             {

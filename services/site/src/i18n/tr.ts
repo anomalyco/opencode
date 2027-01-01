@@ -214,7 +214,7 @@ export const dict = {
     "Tüm API özelliklerinin kullanımı için kötüye kullanım izleme günlükleri oluşturulur ve 30 güne kadar saklanır.",
   "go.faq.a5.learnMore": "Daha fazla bilgi",
   "go.faq.a5.deepseekRetention":
-    "ZDR anlaşması aylık olarak yenilenir. Mevcut anlaşma 31 Aralık 2026 tarihine kadar geçerlidir.",
+    "ZDR anlaşması aylık olarak yenilenir. Mevcut anlaşma 31 Ocak 2027 tarihine kadar geçerlidir.",
   "go.faq.q6": "Kredi yükleyebilir miyim?",
   "go.faq.a6": "Daha fazla kullanıma ihtiyacınız varsa, hesabınıza kredi yükleyebilirsiniz.",
   "go.faq.q7": "İptal edebilir miyim?",
@@ -364,6 +364,7 @@ export const dict = {
   "docs.version.label": "Doküman sürümü",
   "docs.version.latest": "(güncel)",
   "docs.version.latestDocs": "Güncel dokümanlar",
+  "docs.version.latestName": "En yeni",
   "docs.version.v1Docs": "V1 dokümanları",
   "docs.version.switch": "{{version}}, doküman sürümünü değiştir",
   "docs.version.notice": "Dokümanların önceki bir sürümünü görüntülüyorsunuz.",

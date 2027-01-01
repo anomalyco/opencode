@@ -11,7 +11,10 @@ use rune::Tx;
 use serde_json::{Value, json};
 
 use crate::host::SettingsHost;
-use crate::pages::{extensions, plugin_update, project::Field as ProjectField};
+use crate::pages::devices;
+use crate::pages::extensions;
+use crate::pages::plugin_update;
+use crate::pages::project::Field as ProjectField;
 use crate::pages::project_extensions::{Lsp, SkillPairs, configured_lsps_entries};
 use crate::pages::roles::{Snapshot as AgentModelsSnapshot, parse_global_agent_models_bytes};
 use crate::pages::servers::{parse_global_shell_bytes, parse_shells_bytes};
@@ -129,6 +132,11 @@ pub enum SettingsRequest {
         active: Option<String>,
         linked: bool,
     },
+    LoadDevices { server: ServerKey, seq: u64 },
+    PairDevice { server: ServerKey, seq: u64 },
+    PollDevicePair { server: ServerKey, id: String },
+    CancelDevicePair { server: ServerKey, id: String },
+    RemoveDevice { server: ServerKey, id: String },
 }
 
 /// Outcome of `POST /api/plugin/check`.
@@ -257,6 +265,11 @@ pub enum SettingsReply {
         target: Target,
         result: Result<(), Skip>,
     },
+    DevicesLoaded { server: ServerKey, seq: u64, outcome: devices::wire::DevicesLoadOutcome },
+    DevicePairIssued { server: ServerKey, seq: u64, result: Result<devices::wire::PairIssued, String> },
+    DevicePairPolled { server: ServerKey, id: String, outcome: devices::wire::PairPollOutcome },
+    DevicePairCancelled,
+    DeviceRemoved { server: ServerKey, device_id: String, result: Result<(), String> },
 }
 
 fn format_wire_error(err: &WireError) -> String {
@@ -501,6 +514,11 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             };
             SettingsReply::WorktreeDeleted { attempt, target, result }
         }
+        SettingsRequest::LoadDevices { server, seq } => devices::requests::load_devices(srv, server, seq).await,
+        SettingsRequest::PairDevice { server, seq } => devices::requests::pair_device(srv, server, seq).await,
+        SettingsRequest::PollDevicePair { server, id } => devices::requests::poll_pair_status(srv, server, id).await,
+        SettingsRequest::CancelDevicePair { server: _, id } => devices::requests::cancel_pair(srv, id).await,
+        SettingsRequest::RemoveDevice { server, id } => devices::requests::remove_device(srv, server, id).await,
     }
 }
 
@@ -748,6 +766,22 @@ pub fn apply_reply(host: &mut dyn SettingsHost, reply: SettingsReply, tx: &mut T
                 tx.animated();
                 tx.motion_curve(worktrees::COLLAPSE);
             }
+        }
+        SettingsReply::DevicesLoaded { server, seq, outcome } => {
+            tx.instant();
+            devices::on_load_reply(host, server, seq, outcome);
+        }
+        SettingsReply::DevicePairIssued { server, seq, result } => {
+            tx.instant();
+            devices::on_pair_reply(host, server, seq, result, tx);
+        }
+        SettingsReply::DevicePairPolled { server, id, outcome } => {
+            devices::on_pair_poll_reply(host, server, id, outcome, tx);
+        }
+        SettingsReply::DevicePairCancelled => {}
+        SettingsReply::DeviceRemoved { server, device_id, result } => {
+            tx.instant();
+            devices::on_remove_reply(host, server, device_id, result);
         }
     }
 }

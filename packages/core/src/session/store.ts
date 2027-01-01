@@ -68,8 +68,7 @@ export interface Interface {
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
    * The newest completed, error-free assistant message above the sequence
-   * bound. Reads newest-first in pages so a long run of incomplete steps does
-   * not decode the whole history.
+   * bound. Filters in SQL so only the matching row is decoded and hydrated.
    */
   readonly lastAssistantAfter: (input: {
     readonly sessionID: Session.ID
@@ -134,6 +133,12 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStore") {}
 
 const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
+
+// json_type distinguishes a missing error key from a JSON null, which is not a valid error-free row.
+const completedAssistant = and(
+  sql`json_extract(${SessionMessageTable.data}, '$.time.completed') IS NOT NULL`,
+  sql`json_type(${SessionMessageTable.data}, '$.error') IS NULL`,
+)
 
 const layer = Layer.effect(
   Service,
@@ -293,34 +298,29 @@ const layer = Layer.effect(
         return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
-        let cursorSeq: number | undefined
-        while (true) {
-          const rows = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, input.sessionID),
-                eq(SessionMessageTable.type, "assistant"),
-                input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
-                cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(20)
-            .all()
-            .pipe(Effect.orDie)
-          for (const message of yield* SessionHistory.decodeMessageRows(db, rows)) {
-            if (message.type === "assistant" && message.time.completed !== undefined && message.error === undefined)
-              return message
-          }
-          if (rows.length < 20) return undefined
-          cursorSeq = rows[rows.length - 1]!.seq
-        }
+        const row = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.type, "assistant"),
+              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+              completedAssistant,
+            ),
+          )
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return undefined
+        const [message] = yield* SessionHistory.decodeMessageRows(db, [row])
+        return message?.type === "assistant" ? message : undefined
       }),
       turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
-        const rows = yield* db
-          .select()
+        // Read only (id, type) first so intermediate assistant rows never pull data, parts, or blobs.
+        const headers = yield* db
+          .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
           .from(SessionMessageTable)
           .where(
             and(
@@ -332,20 +332,25 @@ const layer = Layer.effect(
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
+        const ids = headers.flatMap((row, index) =>
+          row.type === "assistant" && headers[index + 1]?.type !== "assistant" ? [row.id] : [],
+        )
+        if (ids.length === 0) return []
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              sql`${SessionMessageTable.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+              completedAssistant,
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        if (rows.length === 0) return []
         const messages = yield* SessionHistory.decodeMessageRows(db, rows)
-        const finals: SessionMessage.Assistant[] = []
-        let last: SessionMessage.Assistant | undefined
-        for (const message of messages) {
-          if (message.type === "assistant") {
-            last = message
-            continue
-          }
-          if (message.type !== "idle") continue
-          if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-          last = undefined
-        }
-        if (last?.time.completed !== undefined && last.error === undefined) finals.push(last)
-        return finals
+        return messages.filter((message): message is SessionMessage.Assistant => message.type === "assistant")
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)
@@ -409,7 +414,10 @@ const layer = Layer.effect(
               // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
               // restart, idle or not: its script and handle died with the previous process, so nothing
               // under it may revive it.
-              const tree = sql`
+              // Only Sessions with state to clear or reports owed to them count as abandoned: a
+              // long-finished agent() child is left untouched. Both writes below only touch this
+              // subset of dead_tree, so evaluate the recursive CTE once and reuse the IDs.
+              const rows = yield* db.all<{ id: Session.ID }>(sql`
                 WITH RECURSIVE dead_tree(id) AS (
                   SELECT s.id FROM ${SessionTable} AS s
                   WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = s.id)
@@ -419,31 +427,28 @@ const layer = Layer.effect(
                   SELECT child.id FROM ${SessionTable} AS child JOIN dead_tree ON child.parent_id = dead_tree.id
                   WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = child.id)
                 )
-              `
-              // Only Sessions with state to clear or reports owed to them count as abandoned: a
-              // long-finished agent() child is left untouched.
-              const rows = yield* db.all<{ id: Session.ID }>(sql`
-                ${tree}
                 SELECT s.id FROM ${SessionTable} AS s
                 WHERE s.id IN (SELECT id FROM dead_tree)
                   AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell = 1
                     OR s.id IN (SELECT session_id FROM ${JobTable})
                     OR s.id IN (SELECT child_session_id FROM ${JobTable}))
               `)
+              const ids = rows.map((row) => row.id)
+              if (ids.length === 0) return ids
+              const abandoned = JSON.stringify(ids)
               yield* db.run(sql`
-                ${tree}
                 UPDATE ${SessionTable}
                 SET time_suspended = NULL, resume_attempts = 0, doorbell = 0, time_updated = time_updated
-                WHERE id IN (SELECT id FROM dead_tree)
+                WHERE id IN (SELECT value FROM json_each(${abandoned}))
                   AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1)
               `)
               yield* db.run(sql`
-                ${tree}
                 DELETE FROM ${JobTable}
                 WHERE status = 'running'
-                  AND (session_id IN (SELECT id FROM dead_tree) OR child_session_id IN (SELECT id FROM dead_tree))
+                  AND (session_id IN (SELECT value FROM json_each(${abandoned}))
+                    OR child_session_id IN (SELECT value FROM json_each(${abandoned})))
               `)
-              return rows.map((row) => row.id)
+              return ids
             }),
           )
           .pipe(Effect.orDie),

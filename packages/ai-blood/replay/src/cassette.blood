@@ -1,0 +1,643 @@
+/// `@opencode/http-recorder` v1 cassette replay oracle (`namespace ai_replay`, prefix `air_`).
+/// Wave 1 leaf: parses cassette JSON and replays all interactions across fragmented reads.
+namespace ai_replay
+
+priv fn air_field_str(v: std.json.Value, key: str) -> str fails { NotFound, Malformed } {
+    let x: std.json.Value = v.get(key)?
+    match x {
+        .Str { value } => value,
+        _ => fail Malformed { at: 0 },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum AirBodyEncoding {
+    Utf8,
+    Base64,
+}
+
+priv fn air_parse_body_encoding(body_encoding: str) -> AirBodyEncoding fails { Malformed } {
+    let enc: str = std.text.ascii_lower_str(body_encoding.trim())
+    if enc.len() == 0u64 || enc == "text" || enc == "utf8" || enc == "utf-8" {
+        AirBodyEncoding.Utf8
+    } else if enc == "base64" {
+        AirBodyEncoding.Base64
+    } else {
+        fail Malformed { at: 0u64 }
+    }
+}
+
+priv fn air_decode_base64(encoded: str) -> Vec<u8> fails { Malformed } {
+    if encoded.len() == 0u64 { return [] }
+    let raw: Vec<u8> = std.bytes.of_str(encoded)
+    let out: buf<u8> = std.buf.new<u8>()
+    let n: u64 = std.enc.base64_decode(raw.view_of(), std.enc.Base64.Standard, mut out)?
+    let bytes: Vec<u8> = []
+    if n > 0u64 {
+        bytes.push_bytes(out.view_of())
+    }
+    bytes
+}
+
+priv fn air_decode_utf8_body(raw: str, body_encoding: str) -> str fails { Malformed } {
+    match air_parse_body_encoding(body_encoding)? {
+        .Utf8 => raw.clone(),
+        .Base64 => {
+            let decoded: Vec<u8> = air_decode_base64(raw)?
+            if decoded.len() == 0u64 { return "" }
+            std.bytes.to_str(decoded.view_of())?
+        }
+    }
+}
+
+priv fn json_opt_str(v: std.json.Value, key: str) -> Option<str> fails { std.Malformed } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => fv.as_str(),
+            .Bool | .Number | .Array | .Object => {
+                fail std.Malformed { at: 0u64 }
+            }
+        },
+    }
+}
+
+priv fn air_field_body(v: std.json.Value, key: str) -> str fails { NotFound, Malformed } {
+    let raw: str = air_field_str(v, key)?
+    let enc: str = json_opt_str(v, "bodyEncoding")? ?? ""
+    if enc.len() == 0u64 { return raw }
+    air_decode_utf8_body(raw, enc)?
+}
+
+priv struct AirEnvelope {
+    priv name: str,
+    priv interactions: buf<std.json.Value>,
+}
+
+priv const CASSETTE_MISSING_INTERACTIONS: str = "missing or non-list interactions field"
+
+priv fn format_cassette_json_bad(at: u64, field: Option<str>) -> str {
+    if field is .Some(name) {
+        if name.len() > 0u64 {
+            return "invalid cassette json at byte ${at} (${name})"
+        }
+    }
+    "invalid cassette json at byte ${at}"
+}
+
+priv fn air_load_envelope(text: str) -> AirEnvelope fails { std.json.Bad, Malformed } {
+    let root: std.json.Value = std.json.decode<std.json.Value>(text)?
+    match root {
+        .Object => (),
+        .Null | .Bool | .Number | .Str | .List => {
+            fail Malformed { at: 0u64 }
+        }
+    }
+    let name: str = match ai.internal.json_get(root, "metadata") {
+        .Some(md) => ai.internal.json_str(md, "name") ?? "",
+        .None => "",
+    }
+    match ai.internal.json_get(root, "interactions") {
+        .Some(.List { items }) => AirEnvelope { name, interactions: items },
+        .None
+        | .Some(.Null)
+        | .Some(.Bool)
+        | .Some(.Number)
+        | .Some(.Str)
+        | .Some(.Object) => {
+            fail Malformed { at: 0u64 }
+        }
+    }
+}
+
+priv fn air_load_interactions(text: str) -> buf<std.json.Value> fails { std.json.Bad, Malformed } {
+    let AirEnvelope { interactions, .. } = air_load_envelope(text)?
+    interactions
+}
+
+/// How `replay_protocol` slices an SSE response body before feeding `http.SseParser`.
+/// `Fixed(0)` is clamped to 1-byte chunks so replay always terminates on non-empty bodies.
+@derive(Copy, Eq, Show)
+pub enum ChunkMode {
+    WholeBody,
+    Fixed(u64),
+}
+
+priv fn air_chunk_size(total: u64, mode: ChunkMode) -> u64 {
+    match mode {
+        .WholeBody => total,
+        .Fixed(n) => if n == 0u64 { 1u64 } else { n },
+    }
+}
+
+@derive(Copy, Eq)
+priv enum AirSseTarget {
+    Core { proto: ai.Protocol },
+    /// Native Mistral Chat decoder (`CodecState.for_config` with `id: "mistral"`).
+    MistralChat,
+    /// Alibaba Responses decoder (`CodecState.for_config` with `id: "alibaba"`).
+    AlibabaResponses,
+    Extra { proto: AiroExtraSseProto },
+    /// Synthetic SSE emitted by `ws_to_sse` for WebSocket Responses frames; bypasses HTTP
+    /// SSE proxy keepalive filtering so `null` and `: keepalive` frames still fail decoding.
+    WsResponses,
+}
+
+/// Dispatches core, extra, and WebSocket-wrapped SSE decoders through one state holder (mirroring
+/// `ai.CodecState` so `feed` and `finish` mutate the active decoder in place without a per-event
+/// enum swap).
+priv struct AirSseCodec {
+    priv target: AirSseTarget,
+    priv core: ai.CodecState,
+    priv cohere: ai.CohereState = ai.cohere_state_new(),
+    priv google_interactions: ai.GoogleInteractionsState = ai.google_interactions_state_new(),
+}
+
+priv fn AirSseCodec.new(target: AirSseTarget) -> AirSseCodec {
+    let core: ai.CodecState = match target {
+        .Core { proto } => ai.CodecState.new(proto),
+        .MistralChat => ai.CodecState.for_config(ai.ProviderConfig {
+            id: "mistral",
+            protocol: .OpenAiChat,
+            base_url: "https://api.mistral.ai/v1",
+            api_key: "",
+        }),
+        .AlibabaResponses => ai.CodecState.for_config(ai.ProviderConfig {
+            id: "alibaba",
+            protocol: .OpenAiResponses,
+            base_url: "https://dashscope-intl.aliyuncs.com/api/v2/apps/protocols/compatible-mode/v1",
+            api_key: "",
+        }),
+        .WsResponses => ai.CodecState.new(.OpenAiResponses),
+        .Extra => ai.CodecState.new(.OpenAiChat),
+    }
+    AirSseCodec { target, core }
+}
+
+priv fn AirSseCodec.feed(
+    mut codec: AirSseCodec,
+    event: str,
+    data: str,
+    mut out: Vec<ai.StreamEvent>,
+) fails { ai.Error } {
+    let is_err_event: bool = std.text.eq_ignore_ascii_case(std.text.trim_view(event), "error")
+    let filter_keepalive: bool = match codec.target {
+        .Core | .MistralChat | .AlibabaResponses | .Extra => true,
+        .WsResponses => false,
+    }
+    if !is_err_event && filter_keepalive && ai.is_sse_proxy_keepalive(data) { return }
+    match codec.target {
+        .Core { proto } => {
+            if is_err_event {
+                fail ai.classify_sse_error_event(proto, data)
+            }
+            codec.core.feed(data, mut out)?
+        },
+        .MistralChat => {
+            if is_err_event {
+                fail ai.classify_sse_error_event(.OpenAiChat, data)
+            }
+            codec.core.feed(data, mut out)?
+        },
+        .AlibabaResponses => {
+            if is_err_event {
+                fail ai.classify_sse_error_event(.OpenAiResponses, data)
+            }
+            codec.core.feed(data, mut out)?
+        },
+        .WsResponses => codec.core.feed(data, mut out)?,
+        .Extra { proto } => {
+            let evs = match proto {
+                .Cohere => ai.cohere_feed_data(mut codec.cohere, event, data)?,
+                .GoogleInteractions => ai.google_interactions_feed_data(mut codec.google_interactions, event, data)?,
+            }
+            out.append_move(move evs)
+        },
+    }
+}
+
+priv fn AirSseCodec.finish(mut codec: AirSseCodec, mut out: Vec<ai.StreamEvent>) fails { ai.Error } {
+    match codec.target {
+        .Core | .MistralChat | .AlibabaResponses | .WsResponses => codec.core.finish(mut out, .RequireReason)?,
+        .Extra { proto } => {
+            let fin = match proto {
+                .Cohere => ai.cohere_finish(mut codec.cohere)?,
+                .GoogleInteractions => ai.google_interactions_finish(mut codec.google_interactions)?,
+            }
+            out.append_move(move fin)
+        },
+    }
+}
+
+/// Shared chunked `http.SseParser` replay loop for core, extra, and WebSocket-wrapped SSE decoders.
+/// Slices `body` bytes directly without copying into a scratch buffer.
+priv fn air_replay_sse_target(
+    target: AirSseTarget,
+    body: str,
+    mode: ChunkMode,
+) -> Vec<ai.StreamEvent> fails { http.BadReply, ai.Error } {
+    let bytes: [u8] = body
+    let total: u64 = bytes.len()
+    let parser = http.SseParser.new()
+    let codec = AirSseCodec.new(target)
+    let out: Vec<ai.StreamEvent> = []
+    let chunk: u64 = air_chunk_size(total, mode)
+    let pos: u64 = 0u64
+    while pos < total {
+        let rem: u64 = total - pos
+        let take: u64 = if rem < chunk { rem } else { chunk }
+        let end: u64 = pos + take
+        let slice: [u8] = bytes[pos..end]
+        let at: u64 = 0u64
+        loop {
+            let .Some(ev) = parser.step(slice, mut at)? else { break }
+            codec.feed(ev.event, ev.data, mut out)?
+        }
+        pos = end
+    }
+    codec.finish(mut out)?
+    out
+}
+
+pub fn replay_protocol(proto: ai.Protocol, body: str, mode: ChunkMode) -> Vec<ai.StreamEvent> fails { http.BadReply, ai.Error } {
+    air_replay_sse_target(.Core { proto }, body, mode)?
+}
+
+/// Replays synthetic SSE emitted by `ws_to_sse` through the `OpenAiResponses` codec without
+/// HTTP SSE proxy keepalive filtering, so `null` and `: keepalive` server text frames still fail
+/// with `InvalidOutput`.
+pub fn replay_ws_responses(body: str, mode: ChunkMode) -> Vec<ai.StreamEvent> fails { http.BadReply, ai.Error } {
+    air_replay_sse_target(.WsResponses, body, mode)?
+}
+
+priv struct AirSummary {
+    priv event_fps: Vec<str> = [],
+    priv reasoning: str = "",
+    priv text: str = "",
+    priv tool_ids: Vec<str> = [],
+    priv tool_names: Vec<str> = [],
+    priv tool_args: Vec<str> = [],
+    priv tool_has_sig: Vec<bool> = [],
+    priv finish: Option<ai.FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv usage: ai.Usage = ai.Usage {},
+    priv saw_step_start: bool = false,
+    priv saw_step_finish: bool = false,
+}
+
+priv const AIR_F64_QUIET_NAN: u64 = 0x7ff8_0000_0000_0000u64
+
+priv fn air_cost_bits(has_cost: bool, cost_usd: f64) -> u64 {
+    if !has_cost { return 0u64 }
+    let bits: u64 = cost_usd.to_bits()
+    let mag: u64 = bits & (std.f64.SIGN - 1u64)
+    if mag > std.f64.INF {
+        AIR_F64_QUIET_NAN
+    } else if bits == std.f64.SIGN {
+        0u64
+    } else {
+        bits
+    }
+}
+
+priv fn air_push_bool(mut b: std.bytes.Bytes, v: bool) {
+    if v { b.push_str("true") } else { b.push_str("false") }
+}
+
+priv fn air_push_opt_str(mut b: std.bytes.Bytes, opt: Option<str>) {
+    match opt {
+        .Some(s) => std.json.push_str(mut b, s),
+        .None => b.push_str("null"),
+    }
+}
+
+priv fn air_push_usage_arr(mut b: std.bytes.Bytes, u: ai.Usage) {
+    let ai.Usage {
+        input_tokens,
+        output_tokens,
+        reasoning_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        total_tokens,
+        cost_usd,
+        has_cost,
+    } = u
+    b.push_byte('[')
+    b.push_u64(input_tokens)
+    b.push_byte(',')
+    b.push_u64(output_tokens)
+    b.push_byte(',')
+    b.push_u64(reasoning_tokens)
+    b.push_byte(',')
+    b.push_u64(cache_read_tokens)
+    b.push_byte(',')
+    b.push_u64(cache_write_tokens)
+    b.push_byte(',')
+    b.push_u64(total_tokens)
+    b.push_byte(',')
+    air_push_bool(mut b, has_cost)
+    b.push_byte(',')
+    b.push_u64(air_cost_bits(has_cost, cost_usd))
+    b.push_byte(']')
+}
+
+@derive(Copy, Eq)
+priv enum AirEventFmt {
+    Canonical,
+    Object,
+}
+
+priv fn air_ev_open(mut b: std.bytes.Bytes, fmt: AirEventFmt, tag: str, kind: str) {
+    match fmt {
+        .Canonical => {
+            b.push_str("[\"")
+            b.push_str(tag)
+            b.push_byte('"')
+        }
+        .Object => {
+            b.push_str("{\"kind\":\"")
+            b.push_str(kind)
+            b.push_byte('"')
+        }
+    }
+}
+
+priv fn air_ev_sep(mut b: std.bytes.Bytes, fmt: AirEventFmt, key: str) {
+    match fmt {
+        .Canonical => b.push_byte(','),
+        .Object => {
+            b.push_str(",\"")
+            b.push_str(key)
+            b.push_str("\":")
+        }
+    }
+}
+
+priv fn air_ev_str(mut b: std.bytes.Bytes, fmt: AirEventFmt, key: str, val: str) {
+    air_ev_sep(mut b, fmt, key)
+    std.json.push_str(mut b, val)
+}
+
+priv fn air_ev_opt_str(mut b: std.bytes.Bytes, fmt: AirEventFmt, key: str, val: Option<str>) {
+    air_ev_sep(mut b, fmt, key)
+    air_push_opt_str(mut b, val)
+}
+
+priv fn air_ev_u64(mut b: std.bytes.Bytes, fmt: AirEventFmt, key: str, val: u64) {
+    air_ev_sep(mut b, fmt, key)
+    b.push_u64(val)
+}
+
+priv fn air_ev_close(mut b: std.bytes.Bytes, fmt: AirEventFmt) {
+    match fmt {
+        .Canonical => b.push_byte(']'),
+        .Object => b.push_byte('}'),
+    }
+}
+
+priv fn air_ev_finish_tail(
+    mut b: std.bytes.Bytes,
+    fmt: AirEventFmt,
+    reason: ai.FinishReason,
+    raw_reason: str,
+    usage: ai.Usage,
+) {
+    air_ev_str(mut b, fmt, "finish", ai.FinishReason.wire(reason))
+    air_ev_sep(mut b, fmt, "raw_finish")
+    match fmt {
+        .Canonical => {
+            std.json.push_str(mut b, raw_reason)
+            b.push_byte(',')
+            air_push_usage_arr(mut b, usage)
+            b.push_byte(']')
+        }
+        .Object => {
+            if raw_reason.len() > 0u64 {
+                std.json.push_str(mut b, raw_reason)
+            } else {
+                b.push_str("null")
+            }
+            b.push_byte('}')
+        }
+    }
+}
+
+/// Single JSON encoder for `ai.StreamEvent` across `ai_replay`.
+/// `Canonical` emits the compact array with all eight `ai.Usage` fields (for chunk-invariant
+/// fingerprinting); `Object` emits the `event_seq` dict matching `tools/diff_cassettes.ts`
+/// (omitting `usage` on `StepFinish`/`Finish` and encoding empty `raw_reason` as `null`).
+priv fn air_push_event(mut b: std.bytes.Bytes, ev: ai.StreamEvent, fmt: AirEventFmt) {
+    match ev {
+        .StepStart { index } => {
+            air_ev_open(mut b, fmt, "SS", "StepStart")
+            air_ev_u64(mut b, fmt, "index", index.to_u64())
+            air_ev_close(mut b, fmt)
+        }
+        .ReasoningStart { id, field } => {
+            air_ev_open(mut b, fmt, "RS", "ReasoningStart")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "field", field)
+            air_ev_close(mut b, fmt)
+        }
+        .ReasoningDelta { id, text, field } => {
+            air_ev_open(mut b, fmt, "RD", "ReasoningDelta")
+            air_ev_str(mut b, fmt, "id", id)
+            match fmt {
+                .Canonical => {
+                    air_ev_str(mut b, fmt, "text", text)
+                    air_ev_str(mut b, fmt, "field", field)
+                }
+                .Object => {
+                    air_ev_str(mut b, fmt, "field", field)
+                    air_ev_str(mut b, fmt, "text", text)
+                }
+            }
+            air_ev_close(mut b, fmt)
+        }
+        .ReasoningEnd { id, signature } => {
+            air_ev_open(mut b, fmt, "RE", "ReasoningEnd")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_opt_str(mut b, fmt, "signature", signature)
+            air_ev_close(mut b, fmt)
+        }
+        .TextStart { id } => {
+            air_ev_open(mut b, fmt, "TS", "TextStart")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_close(mut b, fmt)
+        }
+        .TextDelta { id, text } => {
+            air_ev_open(mut b, fmt, "TD", "TextDelta")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "text", text)
+            air_ev_close(mut b, fmt)
+        }
+        .TextEnd { id, thought_signature } => {
+            air_ev_open(mut b, fmt, "TE", "TextEnd")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_opt_str(mut b, fmt, "signature", thought_signature)
+            air_ev_close(mut b, fmt)
+        }
+        .ToolInputStart { id, name, provider_executed } => {
+            air_ev_open(mut b, fmt, "TIS", "ToolInputStart")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "name", name)
+            if provider_executed {
+                air_ev_sep(mut b, fmt, "provider_executed")
+                air_push_bool(mut b, true)
+            }
+            air_ev_close(mut b, fmt)
+        }
+        .ToolInputDelta { id, name, text } => {
+            air_ev_open(mut b, fmt, "TID", "ToolInputDelta")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "name", name)
+            air_ev_str(mut b, fmt, "text", text)
+            air_ev_close(mut b, fmt)
+        }
+        .ToolInputEnd { id, name, arguments } => {
+            air_ev_open(mut b, fmt, "TIE", "ToolInputEnd")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "name", name)
+            air_ev_opt_str(mut b, fmt, "args", arguments)
+            air_ev_close(mut b, fmt)
+        }
+        .ToolInputError { id, name, raw_input, error } => {
+            air_ev_open(mut b, fmt, "TIERR", "ToolInputError")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "name", name)
+            air_ev_str(mut b, fmt, "raw_input", raw_input)
+            air_ev_str(mut b, fmt, "error", error)
+            air_ev_close(mut b, fmt)
+        }
+        .ToolCall { id, name, arguments_json, thought_signature, provider_executed } => {
+            air_ev_open(mut b, fmt, "TC", "ToolCall")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "name", name)
+            air_ev_str(mut b, fmt, "args", arguments_json)
+            air_ev_opt_str(mut b, fmt, "signature", thought_signature)
+            if provider_executed {
+                air_ev_sep(mut b, fmt, "provider_executed")
+                air_push_bool(mut b, true)
+            }
+            air_ev_close(mut b, fmt)
+        }
+        .ToolResult { id, name, result_json, is_error, provider_executed } => {
+            air_ev_open(mut b, fmt, "TR", "ToolResult")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "name", name)
+            air_ev_str(mut b, fmt, "result_json", result_json)
+            air_ev_sep(mut b, fmt, "is_error")
+            air_push_bool(mut b, is_error)
+            air_ev_sep(mut b, fmt, "provider_executed")
+            air_push_bool(mut b, provider_executed)
+            air_ev_close(mut b, fmt)
+        }
+        .Compaction { id, encrypted } => {
+            air_ev_open(mut b, fmt, "CMP", "Compaction")
+            air_ev_str(mut b, fmt, "id", id)
+            air_ev_str(mut b, fmt, "encrypted", encrypted)
+            air_ev_close(mut b, fmt)
+        }
+        .StepFinish { index, reason, raw_reason, usage } => {
+            air_ev_open(mut b, fmt, "SF", "StepFinish")
+            air_ev_u64(mut b, fmt, "index", index.to_u64())
+            air_ev_finish_tail(mut b, fmt, reason, raw_reason, usage)
+        }
+        .Finish { reason, raw_reason, usage } => {
+            air_ev_open(mut b, fmt, "FN", "Finish")
+            air_ev_finish_tail(mut b, fmt, reason, raw_reason, usage)
+        }
+    }
+}
+
+/// Appends the canonical JSON array representation of one `ai.StreamEvent`.
+priv fn air_push_event_json(mut b: std.bytes.Bytes, ev: ai.StreamEvent) {
+    air_push_event(mut b, ev, .Canonical)
+}
+
+/// Appends one `event_seq` JSON object matching `tools/diff_cassettes.ts`.
+priv fn air_push_event_obj(mut b: std.bytes.Bytes, ev: ai.StreamEvent) {
+    air_push_event(mut b, ev, .Object)
+}
+
+priv fn air_analyze(events: Vec<ai.StreamEvent>) -> AirSummary {
+    let fps: Vec<str> = []
+    let ev_buf = std.bytes.Bytes.new()
+    let reasoning_b = std.bytes.Bytes.new()
+    let text_b = std.bytes.Bytes.new()
+    let tool_ids: Vec<str> = []
+    let tool_names: Vec<str> = []
+    let tool_args: Vec<str> = []
+    let tool_has_sig: Vec<bool> = []
+    let finish: Option<ai.FinishReason> = .None
+    let raw_finish: str = ""
+    let final_usage: ai.Usage = ai.Usage {}
+    let saw_ss: bool = false
+    let saw_sf: bool = false
+    for i in 0..events.len() {
+        ev_buf.clear()
+        air_push_event_json(mut ev_buf, events[i])
+        fps.push(ev_buf.to_str() ?? "")
+        match events[i] {
+            .StepStart => saw_ss = true,
+            .ReasoningDelta { text, .. } => reasoning_b.push_str(text),
+            .TextDelta { text, .. } => text_b.push_str(text),
+            .ToolCall { id, name, arguments_json, thought_signature, .. } => {
+                tool_ids.push(id.clone())
+                tool_names.push(name.clone())
+                tool_args.push(arguments_json.clone())
+                tool_has_sig.push(thought_signature.is_some())
+            }
+            .StepFinish => saw_sf = true,
+            .Finish { reason, raw_reason, usage } => {
+                finish = .Some(reason)
+                raw_finish = raw_reason.clone()
+                final_usage = usage
+            }
+            .ReasoningStart | .ReasoningEnd
+            | .TextStart | .TextEnd
+            | .ToolInputStart | .ToolInputDelta | .ToolInputEnd
+            | .ToolInputError | .ToolResult | .Compaction => (),
+        }
+    }
+    AirSummary {
+        event_fps: fps,
+        reasoning: reasoning_b.to_str() ?? "",
+        text: text_b.to_str() ?? "",
+        tool_ids,
+        tool_names,
+        tool_args,
+        tool_has_sig,
+        finish,
+        raw_finish,
+        usage: final_usage,
+        saw_step_start: saw_ss,
+        saw_step_finish: saw_sf,
+    }
+}
+
+priv fn air_str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn air_same(a: AirSummary, b: AirSummary) -> bool {
+    if !air_str_vec_eq(a.event_fps, b.event_fps) { return false }
+    if a.reasoning != b.reasoning { return false }
+    if a.text != b.text { return false }
+    if !air_str_vec_eq(a.tool_ids, b.tool_ids) { return false }
+    if !air_str_vec_eq(a.tool_names, b.tool_names) { return false }
+    if !air_str_vec_eq(a.tool_args, b.tool_args) { return false }
+    if a.tool_has_sig.len() != b.tool_has_sig.len() { return false }
+    for i in 0..a.tool_has_sig.len() {
+        if a.tool_has_sig[i] != b.tool_has_sig[i] { return false }
+    }
+    if a.finish != b.finish { return false }
+    if a.raw_finish != b.raw_finish { return false }
+    if a.saw_step_start != b.saw_step_start { return false }
+    a.saw_step_finish == b.saw_step_finish
+}

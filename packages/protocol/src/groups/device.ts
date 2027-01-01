@@ -155,6 +155,27 @@ export const DeviceEndpoints = [
       "Create a short-lived, single-use four-word pairing code reserved for a worker with the given name.",
     ),
   ),
+  HttpApiEndpoint.post("device.self.worker.register", "/api/experimental/device/self/worker", {
+    payload: Device.RegisterSelfWorkerPayload,
+    success: Schema.Struct({ data: Device.SelfWorkerResult }),
+    error: [InvalidRequestError, ForbiddenError, ConflictError, ServiceUnavailableError],
+  }).annotateMerge(
+    deviceAnnotations(
+      "self.worker.register",
+      "Register caller's worker key",
+      "Link or rotate a 32-byte Ed25519 worker public key on the calling paired client device so it can also connect as a worker over opencode-link/1.",
+    ),
+  ),
+  HttpApiEndpoint.delete("device.self.worker.remove", "/api/experimental/device/self/worker", {
+    success: HttpApiSchema.NoContent,
+    error: [ForbiddenError],
+  }).annotateMerge(
+    deviceAnnotations(
+      "self.worker.remove",
+      "Unlink caller's worker key",
+      "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client.",
+    ),
+  ),
   HttpApiEndpoint.post("device.update", "/api/experimental/device/:id/update", {
     params: { id: Schema.String },
     payload: Device.UpdatePayload,

@@ -39,7 +39,13 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
             message: `Remote GUI plugin bundle serving is disabled: ${ctx.params.pluginID}`,
           })
         const bundle = yield* requireGui(ctx.params.pluginID)
-        const packed = yield* Effect.promise(() => packGuiBundle(bundle.directory))
+        const ifNoneMatch = ctx.request.headers["if-none-match"]
+        const packed = yield* Effect.promise(() =>
+          packGuiBundle(
+            bundle.directory,
+            ifNoneMatch === undefined ? undefined : (etag) => matchesIfNoneMatch(ifNoneMatch, etag),
+          ),
+        )
         if (!packed)
           return yield* new PluginNotFoundError({
             pluginID: ctx.params.pluginID,
@@ -52,7 +58,7 @@ export const PluginHandler = HttpApiBuilder.group(Api, "server.plugin", (handler
           etag: packed.etag,
           vary: "Accept-Encoding, Authorization, X-OpenCode-Directory",
         }
-        if (matchesIfNoneMatch(ctx.request.headers["if-none-match"], packed.etag))
+        if (!("tar" in packed) || matchesIfNoneMatch(ifNoneMatch, packed.etag))
           return HttpServerResponse.empty({ status: 304, headers })
         return HttpServerResponse.uint8Array(packed.tar, { status: 200, headers })
       }),

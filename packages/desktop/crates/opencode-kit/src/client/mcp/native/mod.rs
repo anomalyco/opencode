@@ -32,7 +32,8 @@ use self::machines::{
 use self::retire::{check_outbox, remove_closed, teardown_reactor_on_error};
 use super::{CallSink, ClientMcpOptions, Conn, Outbound, Outbox, Shared, lock, transition, transition_no_wake};
 use crate::client::Server;
-use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
+use crate::client::ClientWebSocket;
+use crate::client::polled::{McpReactorWebSocket, PolledSocket};
 
 /// Wake handle stored in [`Outbox`] so outbound replies, tool-list updates, and `ClientMcp::close`
 /// mark a specific connection pending and wake the shared `polling::Poller` without taking locks.
@@ -72,7 +73,7 @@ struct PendingAttach {
 }
 
 struct ActiveConn {
-    ws: PolledWebSocket,
+    ws: McpReactorWebSocket,
     ctx: ConnContext,
     out: Outbox,
     out_rx: Receiver<Outbound>,
@@ -192,10 +193,9 @@ fn dial_once(ctx: ConnContext) {
     }
     match outcome {
         ConnectOutcome::Connected(mut ws) => {
-            let tcp = tcp_ref(&ws);
-            tcp.set_read_timeout(None).ok();
-            tcp.set_write_timeout(None).ok();
-            if tcp.set_nonblocking(true).is_err() {
+            ws.set_read_timeout(None).ok();
+            ws.set_write_timeout(None).ok();
+            if ws.set_nonblocking(true).is_err() {
                 send_normal_close(&mut ws);
                 schedule_retry(ctx);
                 return;
@@ -311,7 +311,21 @@ fn run_reactor(poller: Arc<polling::Poller>) {
             }
             let key = next_key;
             next_key = next_key.wrapping_add(1);
-            match PolledSocket::add(poller.clone(), *pending.ws, polling::Event::readable(key)) {
+            let attached = match *pending.ws {
+                ClientWebSocket::Tcp(raw) => {
+                    PolledSocket::add(poller.clone(), *raw, polling::Event::readable(key))
+                        .map(McpReactorWebSocket::Polled)
+                        .map_err(|(w, _)| ClientWebSocket::Tcp(Box::new(w)))
+                }
+                ClientWebSocket::P2p(raw) => {
+                    let wake_poller = poller.clone();
+                    raw.get_ref().set_readiness_waker(Some(Arc::new(move || {
+                        wake_poller.notify().ok();
+                    })));
+                    Ok(McpReactorWebSocket::P2p(raw))
+                }
+            };
+            match attached {
                 Ok(ws) => {
                     guard.conns.insert(key, ActiveConn {
                         ws, ctx: pending.ctx, out: pending.out, out_rx: pending.out_rx,
@@ -324,7 +338,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                         read_budget: ReadBudget::Continue,
                     });
                 }
-                Err((ws, _)) => { close_raw_gracefully(ws); schedule_retry(pending.ctx); }
+                Err(ws) => { close_raw_gracefully(ws); schedule_retry(pending.ctx); }
             }
         }
 
@@ -353,6 +367,9 @@ fn run_reactor(poller: Arc<polling::Poller>) {
                 to_remove.push((key, exit));
                 continue;
             }
+            if conn.ws.p2p_has_readable() {
+                conn.read_budget = ReadBudget::Continue;
+            }
             if conn.read_budget == ReadBudget::Continue {
                 let (worked, exit) = drive_reads(conn);
                 if worked { mark_worked(&mut idle); }
@@ -366,6 +383,7 @@ fn run_reactor(poller: Arc<polling::Poller>) {
         if guard.conns.is_empty() { continue; }
 
         for (&key, conn) in &mut guard.conns {
+            if conn.ws.is_p2p() { continue; }
             let (wanted, ev) = match conn.write_state {
                 WriteState::Idle => (ArmedInterest::Readable, polling::Event::readable(key)),
                 WriteState::WantWrite => (ArmedInterest::ReadWrite, polling::Event::all(key)),

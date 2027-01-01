@@ -218,9 +218,13 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled() || imageGenerate(loaded.entries) === false) return
+        editor.namespace({
+          name: "generate",
+          description: "Generate or edit images and videos",
+        })
         editor.add({
-          name,
-          options: { codemode: { pinned: true } },
+          name: "image",
+          options: { namespace: "generate", codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,

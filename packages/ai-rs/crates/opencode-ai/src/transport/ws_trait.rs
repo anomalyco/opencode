@@ -83,6 +83,7 @@ impl std::fmt::Debug for WebSocketHandshake {
 
 /// One WebSocket message frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum WebSocketFrame {
     /// Text variant.
     Text(String),

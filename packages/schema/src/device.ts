@@ -13,6 +13,10 @@ import { NonNegativeInt, optional } from "./schema.js"
 export const Kind = Schema.Literals(["worker", "client", "legacy"]).annotate({ identifier: "Device.Kind" })
 export type Kind = typeof Kind.Type
 
+/** Capabilities enabled for a paired device on this server. */
+export const Capability = Schema.Literals(["client", "worker"]).annotate({ identifier: "Device.Capability" })
+export type Capability = typeof Capability.Type
+
 /**
  * How an online device is connected to this server.
  * `p2p` covers `blood-p2p` connections (direct WebRTC or relayed via `p2p-relay`).
@@ -64,9 +68,13 @@ export type Status = typeof Status.Type
 export const Info = Schema.Struct({
   id: Schema.String,
   name: Schema.optional(Schema.NullOr(Schema.String)),
-  /** Open string (`"worker"`, `"client"`, or future roles). */
+  /** Open string (`"worker"`, `"client"`, `"desktop"`, or future roles). */
   role: Schema.String,
   kind: Kind,
+  /** Capabilities enabled for this device (`["client"]`, `["worker"]`, or `["client", "worker"]`). */
+  capabilities: Schema.optional(Schema.Array(Capability)),
+  /** Linked worker machine ID when this client device also provides worker capability. */
+  workerId: Schema.optional(Schema.NullOr(Schema.String)),
   platform: Schema.optional(Schema.NullOr(Schema.String)),
   /** Unix epoch milliseconds when the device was paired, if known. */
   pairedAt: Schema.optional(Schema.NullOr(Schema.Int)),
@@ -103,6 +111,32 @@ export const AddResult = Schema.Struct({
   expires_in: Schema.Int,
 }).annotate({ identifier: "Device.AddResult" })
 export type AddResult = typeof AddResult.Type
+
+/** Request body for `POST /api/experimental/device/self/worker`. */
+export const RegisterSelfWorkerPayload = Schema.Struct({
+  /** 32-byte Ed25519 public key encoded as base64url or hex. */
+  key: Schema.String,
+  /** Optional proposed worker name (slugified and deduplicated into a valid machine name). */
+  name: optional(Schema.String),
+  /** Optional platform string (for example `darwin/arm64` or `linux/x64`). */
+  platform: optional(Schema.String),
+}).annotate({ identifier: "Device.RegisterSelfWorkerPayload" })
+export type RegisterSelfWorkerPayload = typeof RegisterSelfWorkerPayload.Type
+
+/** Response body for `POST /api/experimental/device/self/worker`. */
+export const SelfWorkerResult = Schema.Struct({
+  /** Unified paired device ID (`dev_*`). */
+  id: Schema.String,
+  /** Assigned worker machine name (same as `workerId`). */
+  assignedName: Schema.String,
+  /** Linked worker machine ID used for `opencode-link/1` and machine tools. */
+  workerId: Schema.String,
+  /** Server's 32-byte Ed25519 public key, base64url-encoded. */
+  serverPub: Schema.String,
+  /** Relay WebSocket URLs this server listens on. */
+  relayUrls: Schema.Array(Schema.String),
+}).annotate({ identifier: "Device.SelfWorkerResult" })
+export type SelfWorkerResult = typeof SelfWorkerResult.Type
 
 /** Request body for `POST /api/experimental/device/:id/update`. */
 export const UpdatePayload = Schema.Struct({
