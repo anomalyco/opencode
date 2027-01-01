@@ -143,30 +143,51 @@ function createPicker(
 
 // Each fff picker owns its own scanner, watcher and git threads, so it starts on the first search
 // instead of when the Location boots.
-export const makeFffLayer = (create: CreatePicker) =>
-  Layer.effect(
+export const makeFffLayer = (create: CreatePicker) => {
+  const engines = new Map<
+    string,
+    {
+      refs: number
+      state?: { readonly result: ReturnType<typeof createPicker>; scanned: boolean }
+    }
+  >()
+  return Layer.effect(
     Service,
     Effect.gen(function* () {
       const location = yield* Location.Service
-      let state: { readonly result: ReturnType<typeof createPicker>; scanned: boolean } | "closed" | undefined
-      // The layer owns the picker before it exists: creating and publishing it is one synchronous,
-      // uninterruptible step, so an interrupted search can't leave a native picker without this finalizer.
+      const key = location.directory
+      let shared = engines.get(key)
+      if (!shared) {
+        shared = { refs: 0 }
+        engines.set(key, shared)
+      }
+      shared.refs++
+      const engine = shared
+      let closed = false
+      // The layer owns its reference before the picker exists: creating and publishing it is one
+      // synchronous, uninterruptible step, so an interrupted search can't leave a native picker
+      // without a finalizer. Multiple graphs for one directory share the picker while any borrows it.
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          if (typeof state === "object" && state.result.ok) state.result.value.destroy()
-          state = "closed"
+          closed = true
+          engine.refs--
+          if (engine.refs > 0) return
+          if (engines.get(key) === engine) engines.delete(key)
+          if (engine.state?.result.ok) engine.state.result.value.destroy()
         }),
       )
       const acquire = Effect.uninterruptible(
         Effect.sync(() => {
-          if (state !== undefined) return { current: state, created: false }
-          state = { result: createPicker(create, location.directory), scanned: false }
-          return { current: state, created: true }
+          if (closed) return { current: undefined, created: false }
+          if (engine.state !== undefined) return { current: engine.state, created: false }
+          engine.state = { result: createPicker(create, location.directory), scanned: false }
+          return { current: engine.state, created: true }
         }),
       )
       const picker = Effect.gen(function* () {
+        if (closed) return undefined
         const { current, created } = yield* acquire
-        if (current === "closed") return undefined
+        if (!current) return undefined
         if (!current.result.ok) {
           if (created) yield* Effect.logWarning("failed to initialize fff", { error: current.result.error })
           return undefined
@@ -226,6 +247,7 @@ export const makeFffLayer = (create: CreatePicker) =>
       })
     }),
   )
+}
 
 export const fffLayer = makeFffLayer(Fff.create)
 
