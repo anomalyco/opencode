@@ -2,6 +2,7 @@ export * as Shell from "./shell.js"
 
 import path from "path"
 import {
+  Cause,
   Context,
   Deferred,
   Duration,
@@ -716,9 +717,13 @@ export const daemonNode = makeGlobalNode({
       return Daemon.of({
         at,
         watch: (effect) =>
-          fork(effect.pipe(Effect.catch((error) => Effect.logError("shell watcher failed", { error })))).pipe(
-            Effect.asVoid,
-          ),
+          fork(
+            effect.pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.logError("shell watcher failed", { cause }),
+              ),
+            ),
+          ).pipe(Effect.asVoid),
         handoffPrepared: pty.handoffPrepared,
       })
     }),

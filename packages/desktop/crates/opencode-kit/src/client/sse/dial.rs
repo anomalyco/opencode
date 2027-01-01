@@ -12,13 +12,14 @@ use rune_core::time::Instant;
 use rune_deflate::{Decoder, Format};
 
 use super::framing::{ChunkState, ChunkStep, down};
-use crate::client::polled::SseTransport;
+use crate::client::polled::{SseTransport, TcpSseTransport};
 use crate::client::{Server, http, split_base_query, worker};
 use crate::wire_error::{WireError, WireKind};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const ERROR_BODY_LIMIT: usize = 64 << 10;
 const MAX_INTERIM_RESPONSES: usize = 8;
+const P2P_SSE_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Negotiated `Content-Encoding` for an `/api/event` HTTP/1.1 response.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,34 +75,52 @@ struct ResponseHead {
 /// `CONNECT_TIMEOUT` (2 s), switches the socket to non-blocking mode, and returns it ready for
 /// the shared `opencode-events-rune` reactor.
 pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireError> {
-    let deadline = Instant::now() + worker::CONNECT_TIMEOUT;
-    let parsed = parse_base(&server.base)?;
-    if let Some(auth) = &server.auth
-        && auth.bytes().any(|b| b == b'\r' || b == b'\n')
-    {
-        return Err(down(WireKind::Other("invalid Authorization header".into())));
-    }
-
-    let (mut transport, request_target, proxy_auth) = match select_proxy(&server.base) {
-        Some(proxy) => connect_via_proxy(&proxy, &parsed, deadline)?,
-        None => {
-            let transport = connect_direct(&parsed, deadline)?;
-            (transport, parsed.origin_target("/api/event"), None)
-        }
-    };
+    let (mut transport, host_header, request_target, proxy_auth, deadline) =
+        if let Some(p2p_cfg) = server.p2p_config() {
+            let deadline = Instant::now() + P2P_SSE_CONNECT_TIMEOUT;
+            let rem = remaining(deadline)?;
+            let stream = opencode_p2p::P2pClient::shared()
+                .open_http_stream(&p2p_cfg.to_target(), rem)
+                .map_err(|e| down(map_io_err(e.to_io_error())))?;
+            (
+                SseTransport::P2p(stream),
+                p2p_cfg.virtual_host(),
+                "/api/event".to_owned(),
+                None,
+                deadline,
+            )
+        } else {
+            let deadline = Instant::now() + worker::CONNECT_TIMEOUT;
+            let parsed = parse_base(&server.base)?;
+            if let Some(auth) = &server.auth
+                && auth.bytes().any(|b| b == b'\r' || b == b'\n')
+            {
+                return Err(down(WireKind::Other("invalid Authorization header".into())));
+            }
+            let (transport, request_target, proxy_auth) = match select_proxy(&server.base) {
+                Some(proxy) => connect_via_proxy(&proxy, &parsed, deadline)?,
+                None => {
+                    let transport = connect_direct(&parsed, deadline)?;
+                    (transport, parsed.origin_target("/api/event"), None)
+                }
+            };
+            (transport, parsed.host_header, request_target, proxy_auth, deadline)
+        };
 
     let mut req = String::with_capacity(224);
     req.push_str("GET ");
     req.push_str(&request_target);
     req.push_str(" HTTP/1.1\r\nHost: ");
-    req.push_str(&parsed.host_header);
+    req.push_str(&host_header);
     req.push_str("\r\nAccept: text/event-stream\r\nCache-Control: no-cache\r\nAccept-Encoding: gzip, identity\r\nConnection: close\r\n");
     if let Some(pa) = &proxy_auth {
         req.push_str("Proxy-Authorization: ");
         req.push_str(pa);
         req.push_str("\r\n");
     }
-    if let Some(auth) = &server.auth {
+    if !server.is_p2p()
+        && let Some(auth) = &server.auth
+    {
         req.push_str("Authorization: ");
         req.push_str(auth);
         req.push_str("\r\n");
@@ -142,10 +161,9 @@ pub(in crate::client) fn dial_sse(server: &Server) -> Result<ConnectedSse, WireE
         }));
     }
 
-    let tcp = transport.tcp();
-    tcp.set_read_timeout(None).ok();
-    tcp.set_write_timeout(None).ok();
-    if let Err(err) = tcp.set_nonblocking(true) {
+    transport.set_read_timeout(None).ok();
+    transport.set_write_timeout(None).ok();
+    if let Err(err) = transport.set_nonblocking(true) {
         return Err(down(WireKind::Other(format!("failed to set SSE socket non-blocking: {err}"))));
     }
 
@@ -180,9 +198,9 @@ fn connect_direct(parsed: &ParsedBase, deadline: Instant) -> Result<SseTransport
     if parsed.tls {
         let rem = remaining(deadline)?;
         let tls = net_trust::TlsTcpStream::connect(tcp, &parsed.connect_host, rem).map_err(map_tls_err)?;
-        Ok(SseTransport::Tls(Box::new(tls)))
+        Ok(SseTransport::Tcp(TcpSseTransport::Tls(Box::new(tls))))
     } else {
-        Ok(SseTransport::Plain(tcp))
+        Ok(SseTransport::Tcp(TcpSseTransport::Plain(tcp)))
     }
 }
 
@@ -221,7 +239,7 @@ fn connect_via_proxy(
             }
             req.push_str("\r\n");
 
-            let mut plain = SseTransport::Plain(tcp);
+            let mut plain = SseTransport::Tcp(TcpSseTransport::Plain(tcp));
             write_all_deadline(&mut plain, req.as_bytes(), deadline)?;
             let (head, leftover) = read_final_response_head(&mut plain, deadline)?;
             if !(200..=299).contains(&head.status) {
@@ -240,20 +258,20 @@ fn connect_via_proxy(
             if !leftover.is_empty() {
                 return Err(down(WireKind::Dropped("unexpected bytes after proxy CONNECT".into())));
             }
-            let SseTransport::Plain(tcp) = plain else { unreachable!() };
+            let SseTransport::Tcp(TcpSseTransport::Plain(tcp)) = plain else { unreachable!() };
             let rem = remaining(deadline)?;
             let tls = net_trust::TlsTcpStream::connect(tcp, &parsed.connect_host, rem).map_err(map_tls_err)?;
-            Ok((SseTransport::Tls(Box::new(tls)), parsed.origin_target("/api/event"), None))
+            Ok((SseTransport::Tcp(TcpSseTransport::Tls(Box::new(tls))), parsed.origin_target("/api/event"), None))
         }
         (ureq::ProxyProtocol::Http, false) => {
             let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
-            Ok((SseTransport::Plain(tcp), target, proxy_auth))
+            Ok((SseTransport::Tcp(TcpSseTransport::Plain(tcp)), target, proxy_auth))
         }
         (ureq::ProxyProtocol::Https, false) => {
             let rem = remaining(deadline)?;
             let tls = net_trust::TlsTcpStream::connect(tcp, proxy_host, rem).map_err(map_tls_err)?;
             let target = format!("http://{}{}", parsed.host_header, parsed.origin_target("/api/event"));
-            Ok((SseTransport::Tls(Box::new(tls)), target, proxy_auth))
+            Ok((SseTransport::Tcp(TcpSseTransport::Tls(Box::new(tls))), target, proxy_auth))
         }
         (proto, _) => Err(down(WireKind::Other(format!("unsupported proxy protocol {proto:?} for SSE")))),
     }
@@ -392,7 +410,7 @@ fn map_tls_err(err: net_trust::TlsConnectError) -> WireError {
 fn write_all_deadline(transport: &mut SseTransport, mut data: &[u8], deadline: Instant) -> Result<(), WireError> {
     while !data.is_empty() {
         let rem = remaining(deadline)?;
-        transport.tcp().set_write_timeout(Some(rem)).ok();
+        transport.set_write_timeout(Some(rem)).ok();
         match transport.write(data) {
             Ok(0) => return Err(down(WireKind::Dropped("connection closed while sending request".into()))),
             Ok(n) => data = &data[n..],
@@ -402,7 +420,7 @@ fn write_all_deadline(transport: &mut SseTransport, mut data: &[u8], deadline: I
     }
     loop {
         let rem = remaining(deadline)?;
-        transport.tcp().set_write_timeout(Some(rem)).ok();
+        transport.set_write_timeout(Some(rem)).ok();
         match transport.flush() {
             Ok(()) => return Ok(()),
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
@@ -455,7 +473,7 @@ fn read_one_response_head(
     let mut tmp = [0u8; 4096];
     loop {
         let rem = remaining(deadline)?;
-        transport.tcp().set_read_timeout(Some(rem)).ok();
+        transport.set_read_timeout(Some(rem)).ok();
         match transport.read(&mut tmp) {
             Ok(0) => return Err(down(WireKind::Dropped("the stream ended before headers".into()))),
             Ok(n) => {
@@ -585,7 +603,7 @@ fn read_error_body(
     while body.len() < ERROR_BODY_LIMIT && chunk_state != ChunkState::Eof {
         let rem = deadline.saturating_duration_since(Instant::now());
         if rem.is_zero() { break; }
-        transport.tcp().set_read_timeout(Some(rem)).ok();
+        transport.set_read_timeout(Some(rem)).ok();
         match transport.read(&mut tmp) {
             Ok(0) => break,
             Ok(n) => match chunk_state.feed(&tmp[..n], &mut |slice| push_error_body(&mut body, slice)) {

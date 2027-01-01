@@ -47,6 +47,7 @@ import { Text } from "./text.js"
 import { Speech, type SpeechRequest, type SpeechRequestInput } from "./speech.js"
 import { Transcription, type TranscriptionRequest, type TranscriptionRequestInput } from "./transcription.js"
 import { build } from "./tool.js"
+import { CallerSignal } from "./tool-runtime.js"
 import type {
   NoExecute,
   PromiseToolExecute,
@@ -247,7 +248,10 @@ const make = (options: ClientOptions = {}) => {
             const provided = Context.add(context, ConfigProvider.ConfigProvider, ConfigProvider.fromEnv())
             if (signal === undefined) return events.pipe(Stream.provideContext(provided))
             if (signal.aborted) return Stream.fail(signal.reason)
-            return events.pipe(Stream.interruptWhen(abortEffect(signal)), Stream.provideContext(provided))
+            return events.pipe(
+              Stream.interruptWhen(abortEffect(signal)),
+              Stream.provideContext(Context.add(provided, CallerSignal, signal)),
+            )
           }),
         ),
       ),

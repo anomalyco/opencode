@@ -12,7 +12,7 @@ import {
   BROWSER_TUNNEL_PROTOCOL_VERSION,
   BROWSER_TUNNEL_TICKET_HEADER,
 } from "@opencode/protocol/groups/experimental/browser-tunnel"
-import { isWebSocketUpgrade } from "@opencode/protocol/groups/machine"
+import { isWebSocketUpgrade } from "@opencode/protocol/groups/device"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
 import { Effect, Option, Scope } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"

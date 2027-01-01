@@ -1,0 +1,816 @@
+/// Unit tests for `decisions.blood`.
+namespace ai
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv fn aid_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-12 * scale
+}
+
+priv fn aid_test_decode_err(proto: DecisionProtocol, req_body: str, resp_body: str) -> Option<Error> {
+    let r: Option<Error> = try {
+        let _: DecisionResponse = decode_decision_response(proto, req_body, resp_body)?
+        .None
+    } catch { e => .Some(e) }
+    r
+}
+
+priv fn has_err_kind(err: Option<Error>, want: ErrorKind) -> bool {
+    match err {
+        .Some(e) => e.kind == want,
+        .None => false,
+    }
+}
+
+priv fn aid_test_encode_err(proto: DecisionProtocol, req: DecisionRequest) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: str = encode_decision_request(proto, req)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aid_test_auto_err(url: str, req_body: str, resp_body: str) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: DecisionResponse = decode_decision_auto(url, req_body, resp_body)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aid_test_softmax_err(logits: Vec<f64>) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: Vec<f64> = decision_softmax(logits)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aid_test_norm_err(probs: Vec<f64>) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: Vec<f64> = normalize_probabilities(probs)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aid_test_str_at(v: std.json.Value, idx: u64, want: str) -> bool {
+    match ais_opt_at(v, idx) {
+        .Some(.Str { value }) => value == want,
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => false,
+    }
+}
+
+priv fn aid_test_sample_questions() -> Vec<DecisionQuestion> {
+    [
+        DecisionQuestion.Choice {
+            name: "department",
+            instructions: "Which team should handle this?",
+            choices: [
+                DecisionChoice { value: .Str { value: "billing" }, description: .Some("Payments and refunds") },
+                DecisionChoice { value: .Str { value: "technical" } },
+            ],
+        },
+        DecisionQuestion.Score {
+            name: "urgency",
+            instructions: "How urgent is this?",
+            levels: [
+                DecisionLevel { label: "Can wait" },
+                DecisionLevel { label: "Needs attention", description: .Some("Same day") },
+                DecisionLevel { label: "Blocking" },
+            ],
+        },
+        DecisionQuestion.Predicate {
+            name: "refund",
+            instructions: "Is the customer asking for a refund?",
+            true_criteria: .Some("They want money back."),
+            false_criteria: .Some("Anything else."),
+        },
+    ]
+}
+
+priv fn aid_test_is_valid_json(raw: str) -> bool {
+    let r: bool = try {
+        let v: std.json.Value = std.json.decode<std.json.Value>(raw)?
+        ais_is_object(v)
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    r
+}
+
+test "aid_detect_protocol_covers_all_provider_urls_and_body_fallback" {
+    assert detect_decision_protocol("https://inference.baseten.co/v1/systemone", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://inference.do-ai.run/v1/systemone", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://opencode.ai/inference/systemone/v1/systemone", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://openrouter.ai/api/v1/systemone", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://api.typesafe.ai/v1/systemone", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://api.typesafe.ai/v1/systemone/?trace=1#frag", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://api.cloudflare.com/client/v4/accounts/{account}/ai/run", "") == .Some(.Cloudflare)
+    assert detect_decision_protocol("https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/org/m", "") == .Some(.Cloudflare)
+    assert detect_decision_protocol("https://generativelanguage.googleapis.com/v1beta/decisions", "") == .Some(.Google)
+    assert detect_decision_protocol("https://user:pass@generativelanguage.googleapis.com:443/v1beta/decisions?k=1", "") == .Some(.Google)
+    assert detect_decision_protocol("https://api.openai.com/v1/decisions", "") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://ai-gateway.vercel.sh/v1/decisions", "") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://opencode.ai/zen/v1/decisions", "") == .Some(.OpenAi)
+
+    // Custom /decisions proxy is disambiguated by response or request body shape.
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":0.9}}}") == .Some(.Google)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"questions\":{\"ok\":{\"type\":\"noul\"}}}") == .Some(.Google)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"ok\",\"probability\":0.9}]}") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"questions\":[{\"type\":\"predicate\",\"name\":\"ok\"}]}") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{}") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{bad") == .Some(.OpenAi)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":0.9}}}") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":0.9}},\"usage\":{\"total_input_tokens\":10}}") == .Some(.Google)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"model\":\"m\",\"state\":\"hi\",\"questions\":{\"ok\":{\"type\":\"noul\"}}}") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"model\":\"m\",\"input\":[{\"type\":\"text\",\"text\":\"hi\"}],\"questions\":{\"ok\":{\"type\":\"noul\"}}}") == .Some(.Google)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"result\":{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":0.9}}}}") == .Some(.Cloudflare)
+    assert detect_decision_protocol("https://proxy.example/v1/decisions", "{\"model\":\"m\",\"input\":{\"state\":\"hi\",\"questions\":{\"ok\":{\"type\":\"noul\"}}}}") == .Some(.Cloudflare)
+
+    // Path-only and spoofed-host guards.
+    assert detect_decision_protocol("/v1/systemone", "") == .Some(.SystemOne)
+    assert detect_decision_protocol("https://googleapis.com.evil.example/v1/decisions", "") == .Some(.OpenAi)
+
+    // Body-only detection when URL has no decision path.
+    assert detect_decision_protocol("", "{\"result\":{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}}") == .Some(.Cloudflare)
+    assert detect_decision_protocol("", "{\"result\":{\"state\":\"Completed\",\"result\":{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}}}") == .Some(.Cloudflare)
+    assert detect_decision_protocol("", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"a\",\"probability\":0.5}]}") == .Some(.OpenAi)
+    assert detect_decision_protocol("", "{\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}") == .Some(.Google)
+    assert detect_decision_protocol("", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}") == .Some(.SystemOne)
+
+    // Non-decision endpoints return None.
+    assert detect_decision_protocol("https://api.openai.com/v1/chat/completions", "") == .None
+    assert detect_decision_protocol("https://proxy.example/unknown", "{bad") == .None
+    assert detect_decision_protocol("", "") == .None
+}
+
+test "aid_encode_request_system_one_and_cloudflare" {
+    let s1_json: str = encode_decision_request(.SystemOne, DecisionRequest {
+        model: "test-model",
+        input: [.Text { text: "Duplicate \"charge\"\nplease refund" }],
+        questions: aid_test_sample_questions(),
+    })?
+    let s1: std.json.Value = std.json.decode<std.json.Value>(s1_json)?
+    assert ai.internal.json_str(s1, "model") == .Some("test-model")
+    assert ai.internal.json_str(s1, "state") == .Some("Duplicate \"charge\"\nplease refund")
+    let .Some(qs) = ai.internal.json_get(s1, "questions") else { assert false; return }
+    let .Some(dept) = ai.internal.json_get(qs, "department") else { assert false; return }
+    assert ai.internal.json_str(dept, "type") == .Some("choice")
+    let .Some(dcrit) = ai.internal.json_get(dept, "criteria") else { assert false; return }
+    assert ai.internal.json_str(dcrit, "billing") == .Some("Payments and refunds")
+    assert ai.internal.json_str(dcrit, "technical") == .Some("")
+    let .Some(urg) = ai.internal.json_get(qs, "urgency") else { assert false; return }
+    let .Some(ucrit) = ai.internal.json_get(urg, "criteria") else { assert false; return }
+    assert aid_test_str_at(ucrit, 0u64, "Can wait")
+    assert aid_test_str_at(ucrit, 1u64, "Needs attention: Same day")
+    let .Some(refq) = ai.internal.json_get(qs, "refund") else { assert false; return }
+    assert ai.internal.json_str(refq, "type") == .Some("noul")
+    let .Some(rcrit) = ai.internal.json_get(refq, "criteria") else { assert false; return }
+    assert ai.internal.json_str(rcrit, "true") == .Some("They want money back.")
+    assert ai.internal.json_str(rcrit, "false") == .Some("Anything else.")
+
+    // Lone JSON object becomes unwrapped state.
+    let lone_json: str = encode_decision_request(.SystemOne, DecisionRequest {
+        model: "test-model",
+        input: [.Json { value_json: "{\"ticket\":\"hello\"}" }],
+        questions: [.Choice {
+            name: "ok",
+            instructions: "OK?",
+            choices: [DecisionChoice { value: .Bool { value: true } }, DecisionChoice { value: .Bool { value: false } }],
+        }],
+    })?
+    let lone: std.json.Value = std.json.decode<std.json.Value>(lone_json)?
+    let .Some(lst) = ai.internal.json_get(lone, "state") else { assert false; return }
+    assert ai.internal.json_str(lst, "ticket") == .Some("hello")
+
+    // Default SystemOne Assets placement and Cloudflare Root placement.
+    let assets_json: str = encode_decision_request(.SystemOne, DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "Photo:" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+        ],
+        questions: [.Predicate { name: "red", instructions: "Red?" }],
+    })?
+    let aroot: std.json.Value = std.json.decode<std.json.Value>(assets_json)?
+    let .Some(ast) = ai.internal.json_get(aroot, "state") else { assert false; return }
+    assert aid_test_str_at(ast, 1u64, "<image-1>")
+    let .Some(amap) = ai.internal.json_get(aroot, "assets") else { assert false; return }
+    let .Some(aimg) = ai.internal.json_get(amap, "<image-1>") else { assert false; return }
+    assert ai.internal.json_str(aimg, "format") == .Some("png")
+    assert ai.internal.json_str(aimg, "data_base64") == .Some("AQID")
+
+    // State placement maps audio/x-wav -> wav and PDF -> file.
+    let state_json: str = encode_decision_request(.SystemOne, DecisionRequest {
+        model: "test-model",
+        input: [
+            .Media { media_type: "audio/x-wav", data_base64: "AAAA" },
+            .Media { media_type: "application/pdf", data_base64: "JVBE", filename: .Some("doc.pdf") },
+        ],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .State,
+    })?
+    let sroot: std.json.Value = std.json.decode<std.json.Value>(state_json)?
+    let .Some(sst) = ai.internal.json_get(sroot, "state") else { assert false; return }
+    let .Some(aud_item) = ais_opt_at(sst, 0u64) else { assert false; return }
+    let .Some(ia) = ai.internal.json_get(aud_item, "input_audio") else { assert false; return }
+    assert ai.internal.json_str(ia, "format") == .Some("wav")
+    let .Some(pdf_item) = ais_opt_at(sst, 1u64) else { assert false; return }
+    let .Some(fp) = ai.internal.json_get(pdf_item, "file") else { assert false; return }
+    assert ai.internal.json_str(fp, "filename") == .Some("doc.pdf")
+
+    // SystemOne keeps audio/mpeg and audio/mp4 verbatim (unlike OpenAI Chat's mp3/m4a aliases).
+    let s1_aud_json: str = encode_decision_request(.SystemOne, DecisionRequest {
+        model: "test-model",
+        input: [
+            .Media { media_type: "audio/mpeg", data_base64: "AAAA" },
+            .Media { media_type: "audio/mp4", data_base64: "BBBB" },
+        ],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .State,
+    })?
+    let s1_aud_root: std.json.Value = std.json.decode<std.json.Value>(s1_aud_json)?
+    let .Some(s1_aud_st) = ai.internal.json_get(s1_aud_root, "state") else { assert false; return }
+    let .Some(mpeg_item) = ais_opt_at(s1_aud_st, 0u64) else { assert false; return }
+    let .Some(mpeg_ia) = ai.internal.json_get(mpeg_item, "input_audio") else { assert false; return }
+    assert ai.internal.json_str(mpeg_ia, "format") == .Some("mpeg")
+    let .Some(mp4_item) = ais_opt_at(s1_aud_st, 1u64) else { assert false; return }
+    let .Some(mp4_ia) = ai.internal.json_get(mp4_item, "input_audio") else { assert false; return }
+    assert ai.internal.json_str(mp4_ia, "format") == .Some("mp4")
+
+    // StateMessages placement wraps parts inside state.messages[0].content.
+    let sm_json: str = encode_decision_request(.SystemOne, DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "See:" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+            .Json { value_json: "{\"k\":1}" },
+        ],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .StateMessages,
+    })?
+    let smroot: std.json.Value = std.json.decode<std.json.Value>(sm_json)?
+    let .Some(smst) = ai.internal.json_get(smroot, "state") else { assert false; return }
+    let .Some(smmsgs) = ai.internal.json_get(smst, "messages") else { assert false; return }
+    let .Some(sm0) = ais_opt_at(smmsgs, 0u64) else { assert false; return }
+    assert ai.internal.json_str(sm0, "role") == .Some("user")
+
+    // Cloudflare wraps { model, input } and puts media in root lists.
+    let cf_json: str = encode_decision_request(.Cloudflare, DecisionRequest {
+        model: "provider/test-decision",
+        input: [
+            .Text { text: "Compare:" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+        ],
+        questions: [.Predicate { name: "red", instructions: "Red?" }],
+    })?
+    let cf: std.json.Value = std.json.decode<std.json.Value>(cf_json)?
+    assert ai.internal.json_str(cf, "model") == .Some("provider/test-decision")
+    let .Some(cfin) = ai.internal.json_get(cf, "input") else { assert false; return }
+    assert ai.internal.json_str(cfin, "state") == .Some("Compare:")
+    let .Some(cfimgs) = ai.internal.json_get(cfin, "images") else { assert false; return }
+    assert aid_test_str_at(cfimgs, 0u64, "data:image/png;base64,AQID")
+}
+
+test "aid_encode_request_openai_and_google" {
+    let oai_json: str = encode_decision_request(.OpenAi, DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "Ticket:" },
+            .Json { value_json: "{\"plan\":\"pro\"}" },
+            .Json { value_json: "[{\"a\":1}]" },
+            .Json { value_json: "42" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+            .Media { media_type: "image/jpeg", url: "https://example.com/a.jpg" },
+        ],
+        questions: aid_test_sample_questions(),
+        prompt_cache_key: .Some("support-v1"),
+        prompt_cache_mode: .Some("default"),
+        prompt_cache_ttl: .Some("5m"),
+        safety_identifier: .Some("user-1"),
+    })?
+    let oai: std.json.Value = std.json.decode<std.json.Value>(oai_json)?
+    assert ai.internal.json_str(oai, "model") == .Some("test-model")
+    assert ai.internal.json_str(oai, "prompt_cache_key") == .Some("support-v1")
+    assert ai.internal.json_str(oai, "safety_identifier") == .Some("user-1")
+    let .Some(pco) = ai.internal.json_get(oai, "prompt_cache_options") else { assert false; return }
+    assert ai.internal.json_str(pco, "ttl") == .Some("5m")
+    let .Some(oinp) = ai.internal.json_get(oai, "input") else { assert false; return }
+    let .Some(omsg) = ais_opt_at(oinp, 0u64) else { assert false; return }
+    let .Some(ocont) = ai.internal.json_get(omsg, "content") else { assert false; return }
+    let .Some(c1) = ais_opt_at(ocont, 1u64) else { assert false; return }
+    assert ai.internal.json_str(c1, "type") == .Some("input_json")
+    let .Some(c2) = ais_opt_at(ocont, 2u64) else { assert false; return }
+    assert ai.internal.json_str(c2, "type") == .Some("input_json")
+    let .Some(c3) = ais_opt_at(ocont, 3u64) else { assert false; return }
+    assert ai.internal.json_str(c3, "type") == .Some("input_text")
+    assert ai.internal.json_str(c3, "text") == .Some("42")
+    let .Some(c4) = ais_opt_at(ocont, 4u64) else { assert false; return }
+    assert ai.internal.json_str(c4, "image_url") == .Some("data:image/png;base64,AQID")
+    let .Some(oqs) = ai.internal.json_get(oai, "questions") else { assert false; return }
+    let .Some(oq2) = ais_opt_at(oqs, 2u64) else { assert false; return }
+    assert ai.internal.json_str(oq2, "type") == .Some("predicate")
+    assert ai.internal.json_str(oq2, "instructions") == .Some("Is the customer asking for a refund?\n\nTrue means: They want money back.\nFalse means: Anything else.")
+
+    // Google: newline-separated adjacent text, true_description/false_description, ultra_high on image only.
+    let ggl_json: str = encode_decision_request(.Google, DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "Ticket:" },
+            .Json { value_json: "{\"a\":1}" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+            .Media { media_type: "video/mp4", url: "https://example.com/v.mp4" },
+            .Media { media_type: "application/pdf", file_uri: "https://example.com/files/1" },
+        ],
+        questions: aid_test_sample_questions(),
+        media_resolution: .Some("ultra_high"),
+    })?
+    let ggl: std.json.Value = std.json.decode<std.json.Value>(ggl_json)?
+    let .Some(ginp) = ai.internal.json_get(ggl, "input") else { assert false; return }
+    let .Some(g1) = ais_opt_at(ginp, 1u64) else { assert false; return }
+    assert ai.internal.json_str(g1, "text") == .Some("\n{\"a\":1}")
+    let .Some(g2) = ais_opt_at(ginp, 2u64) else { assert false; return }
+    assert ai.internal.json_str(g2, "resolution") == .Some("ultra_high")
+    let .Some(g3) = ais_opt_at(ginp, 3u64) else { assert false; return }
+    assert ai.internal.json_str(g3, "type") == .Some("video")
+    assert ai.internal.json_get(g3, "resolution").is_none()
+    let .Some(g4) = ais_opt_at(ginp, 4u64) else { assert false; return }
+    assert ai.internal.json_str(g4, "type") == .Some("document")
+    let .Some(gqs) = ai.internal.json_get(ggl, "questions") else { assert false; return }
+    let .Some(gref) = ai.internal.json_get(gqs, "refund") else { assert false; return }
+    let .Some(gcrit) = ai.internal.json_get(gref, "criteria") else { assert false; return }
+    assert ai.internal.json_str(gcrit, "true_description") == .Some("They want money back.")
+    assert ai.internal.json_str(gcrit, "false_description") == .Some("Anything else.")
+}
+
+test "aid_encode_request_rejects_invalid_inputs" {
+    assert aid_test_encode_err(.SystemOne, DecisionRequest { model: "m", input: [], questions: [] }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Text { text: "hi" }],
+        questions: [.Predicate { name: "", instructions: "Empty?" }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.OpenAi, DecisionRequest {
+        model: "m",
+        input: [.Text { text: "hi" }],
+        questions: [.Choice { name: "", instructions: "Empty?", choices: [DecisionChoice { value: .Str { value: "a" } }] }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.Google, DecisionRequest {
+        model: "m",
+        input: [.Text { text: "hi" }],
+        questions: [.Score { name: "  \t ", instructions: "Blank?", levels: [DecisionLevel { label: "Low" }] }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.Cloudflare, DecisionRequest {
+        model: "m",
+        input: [.Text { text: "hi" }],
+        questions: [.Predicate { name: "   ", instructions: "Blank?" }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.OpenAi, DecisionRequest {
+        model: "m",
+        input: [.Text { text: "hi" }],
+        questions: [
+            .Predicate { name: "dup", instructions: "One?" },
+            .Predicate { name: "dup", instructions: "Two?" },
+        ],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Text { text: "hi" }],
+        questions: [.Choice {
+            name: "ok",
+            instructions: "OK?",
+            choices: [DecisionChoice { value: .Bool { value: true } }, DecisionChoice { value: .Str { value: "true" } }],
+        }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Json { value_json: "{bad" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.OpenAi, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "audio/wav", data_base64: "AAAA" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.Unsupported)
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "audio/wav", data_base64: "AAAA" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.Unsupported)
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "application/pdf", data_base64: "JVBE" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .StateMessages,
+    }) == .Some(.Unsupported)
+    assert aid_test_encode_err(.Google, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "text/csv", data_base64: "YSxi" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.Unsupported)
+    assert aid_test_encode_err(.Google, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "image/png", url: "http://example.com/a.png" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.InvalidRequest)
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "image/png", url: "https://example.com/a.png" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.InvalidRequest)
+}
+
+test "aid_softmax_and_normalize_probs" {
+    let empty_sm: Vec<f64> = decision_softmax([])?
+    assert empty_sm.len() == 0u64
+
+    let lp: Vec<f64> = decision_softmax([std.f64.ln(0.7), std.f64.ln(0.3)])?
+    assert aid_near(lp[0u64], 0.7)
+    assert aid_near(lp[1u64], 0.3)
+
+    let hi: Vec<f64> = decision_softmax([1000.0, 1000.0])?
+    assert aid_near(hi[0u64], 0.5)
+    assert aid_near(hi[1u64], 0.5)
+
+    let lo: Vec<f64> = decision_softmax([-1000.0, -1000.0])?
+    assert aid_near(lo[0u64], 0.5)
+    assert aid_near(lo[1u64], 0.5)
+
+    let masked: Vec<f64> = decision_softmax([0.0, std.f64.NEG_INFINITY, 0.0])?
+    assert aid_near(masked[0u64], 0.5)
+    assert masked[1u64] == 0.0
+    assert aid_near(masked[2u64], 0.5)
+
+    assert aid_test_softmax_err([std.f64.NAN, 0.0]) == .Some(.InvalidOutput)
+    assert aid_test_softmax_err([std.f64.INFINITY, 0.0]) == .Some(.InvalidOutput)
+    assert aid_test_softmax_err([std.f64.NEG_INFINITY, std.f64.NEG_INFINITY]) == .Some(.InvalidOutput)
+
+    let empty_np: Vec<f64> = normalize_probabilities([])?
+    assert empty_np.len() == 0u64
+    let np: Vec<f64> = normalize_probabilities([2.0, 6.0, 2.0])?
+    assert aid_near(np[0u64], 0.2)
+    assert aid_near(np[1u64], 0.6)
+    assert aid_near(np[2u64], 0.2)
+    let huge: Vec<f64> = normalize_probabilities([1.0e308, 1.0e308])?
+    assert aid_near(huge[0u64], 0.5)
+    assert aid_near(huge[1u64], 0.5)
+
+    assert aid_test_norm_err([-0.1, 1.1]) == .Some(.InvalidOutput)
+    assert aid_test_norm_err([0.0, 0.0]) == .Some(.InvalidOutput)
+    assert aid_test_norm_err([std.f64.NAN]) == .Some(.InvalidOutput)
+    assert aid_test_norm_err([std.f64.INFINITY]) == .Some(.InvalidOutput)
+}
+
+test "aid_decode_system_one_reorders_and_parses_metadata" {
+    let req_body: str = "{\"model\":\"test-model\",\"state\":\"Refund please.\",\"questions\":{\"department\":{\"type\":\"choice\",\"instructions\":\"Team?\",\"criteria\":{\"billing\":\"Pay\",\"technical\":\"Bugs\",\"sales\":\"Buy\"}},\"urgency\":{\"type\":\"score\",\"instructions\":\"Urgency?\",\"criteria\":[\"Low\",\"Med\",\"High\"]},\"refund\":{\"type\":\"noul\",\"instructions\":\"Refund?\"}}}"
+    let resp_body: str = "{\"model\":\"test-model\",\"id\":\"gen-1\",\"provider\":\"DemoHost\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.99},\"department\":{\"type\":\"choice\",\"choice\":\"billing\",\"probabilities\":{\"sales\":0.01,\"billing\":0.98,\"technical\":0.01},\"confidence\":0.95},\"urgency\":{\"type\":\"score\",\"score\":1.02,\"probabilities\":{\"2\":0.03,\"0\":0,\"1\":0.97},\"confidence\":0.9}},\"usage\":{\"input_tokens\":422,\"output_tokens\":69,\"cost\":0.0005}}"
+    let resp: DecisionResponse = decode_decision_auto("https://openrouter.ai/api/v1/systemone", req_body, resp_body)?
+    assert validate_decision_response(resp)
+    assert resp.protocol == .SystemOne
+    assert resp.model == .Some("test-model")
+    assert resp.response_id == .Some("gen-1")
+    assert resp.provider == .Some("DemoHost")
+    assert resp.answers.len() == 3u64
+    // Restored to request question order: department, urgency, refund.
+    assert resp.answers[0u64].id == "department"
+    assert resp.answers[0u64].kind == .Choice
+    assert resp.answers[0u64].label == "billing"
+    assert aid_near(resp.answers[0u64].probability, 0.98)
+    assert resp.answers[0u64].confidence == .Some(0.95)
+    assert resp.answers[0u64].distribution[0u64].label == "billing"
+    assert resp.answers[0u64].distribution[1u64].label == "technical"
+    assert resp.answers[0u64].distribution[2u64].label == "sales"
+    assert aid_test_is_valid_json(resp.answers[0u64].raw_json)
+    // Score sorted ascending by level; labels recovered from req_body criteria when legend is omitted.
+    assert resp.answers[1u64].id == "urgency"
+    assert resp.answers[1u64].kind == .Score
+    assert aid_near(resp.answers[1u64].value, 1.02)
+    assert resp.answers[1u64].label == "Med"
+    assert aid_near(resp.answers[1u64].probability, 0.97)
+    assert resp.answers[1u64].distribution[0u64].level == .Some(0i64)
+    assert resp.answers[1u64].distribution[0u64].label == "Low"
+    assert resp.answers[1u64].distribution[2u64].label == "High"
+    // Predicate (noul).
+    assert resp.answers[2u64].id == "refund"
+    assert resp.answers[2u64].kind == .Predicate
+    assert resp.answers[2u64].label == "true"
+    assert resp.answers[2u64].verdict == .Some(true)
+    assert aid_near(resp.answers[2u64].probability, 0.99)
+    assert resp.answers[2u64].confidence.is_none()
+    assert resp.answers[2u64].distribution.len() == 0u64
+    let .Some(u) = resp.usage else { assert false; return }
+    assert u.input_tokens == 422u64
+    assert u.output_tokens == 69u64
+    assert u.total_tokens == 491u64
+    assert u.has_cost
+    assert aid_near(u.cost_usd, 0.0005)
+
+    // Refusal and decoding without req_body.
+    let ref_resp: DecisionResponse = decode_decision_response(.SystemOne, "", "{\"model\":\"test-model\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.1},\"b\":{\"type\":\"refusal\",\"message\":\"Declined\"}}}")?
+    assert validate_decision_response(ref_resp)
+    assert ref_resp.answers[0u64].verdict == .Some(false)
+    assert ref_resp.answers[0u64].label == "false"
+    assert ref_resp.answers[1u64].kind == .Error
+    assert ref_resp.answers[1u64].error_reason == .Some(.Refusal)
+    assert ref_resp.answers[1u64].error_message == .Some("Declined")
+}
+
+test "aid_decode_openai_and_typed_bool_choices" {
+    let req_body: str = "{\"model\":\"test-model\",\"questions\":[{\"name\":\"flag\",\"type\":\"choice\",\"instructions\":\"Flag?\",\"choices\":[{\"value\":true,\"description\":\"\"},{\"value\":\"true\",\"description\":\"\"}]},{\"name\":\"score\",\"type\":\"score\",\"instructions\":\"Score?\",\"levels\":[{\"label\":\"Low\"},{\"label\":\"High\"}]},{\"name\":\"blocked\",\"type\":\"predicate\",\"instructions\":\"Blocked?\"}]}"
+    let resp_body: str = "{\"model\":\"test-model\",\"answers\":[{\"type\":\"refusal\",\"name\":\"blocked\"},{\"type\":\"score\",\"name\":\"score\",\"score\":0.8,\"probabilities\":[{\"value\":0,\"label\":\"Low\",\"probability\":0.2},{\"value\":1,\"label\":\"High\",\"probability\":0.8}],\"confidence\":0.6},{\"type\":\"choice\",\"name\":\"flag\",\"choice\":true,\"probabilities\":[{\"value\":true,\"probability\":0.9},{\"value\":\"true\",\"probability\":0.1}],\"confidence\":0.8}],\"usage\":{\"input_tokens\":430,\"input_tokens_details\":{\"cached_tokens\":10,\"cache_write_tokens\":5},\"output_tokens\":2,\"output_tokens_details\":{\"reasoning_tokens\":1},\"total_tokens\":432}}"
+    let resp: DecisionResponse = decode_decision_auto("https://api.openai.com/v1/decisions", req_body, resp_body)?
+    assert validate_decision_response(resp)
+    assert resp.protocol == .OpenAi
+    assert resp.answers[0u64].id == "flag"
+    assert resp.answers[0u64].choice_bool == .Some(true)
+    assert resp.answers[0u64].label == "true"
+    assert aid_near(resp.answers[0u64].probability, 0.9)
+    assert resp.answers[0u64].distribution[0u64].bool_value == .Some(true)
+    assert resp.answers[0u64].distribution[1u64].bool_value.is_none()
+    assert resp.answers[1u64].id == "score"
+    assert resp.answers[1u64].label == "High"
+    assert resp.answers[2u64].id == "blocked"
+    assert resp.answers[2u64].kind == .Error
+    assert resp.answers[2u64].error_reason == .Some(.Refusal)
+    assert resp.answers[2u64].error_message.is_none()
+    let .Some(u) = resp.usage else { assert false; return }
+    assert u.cache_read_tokens == 10u64
+    assert u.cache_write_tokens == 5u64
+    assert u.reasoning_tokens == 1u64
+    assert u.total_tokens == 432u64
+
+    // String "true" is rejected when only boolean true was offered.
+    let bool_only_req: str = "{\"questions\":[{\"name\":\"flag\",\"type\":\"choice\",\"choices\":[{\"value\":true}]}]}"
+    let str_resp: str = "{\"model\":\"m\",\"answers\":[{\"type\":\"choice\",\"name\":\"flag\",\"choice\":\"true\",\"probabilities\":[{\"value\":\"true\",\"probability\":1.0}],\"confidence\":1.0}]}"
+    assert has_err_kind(aid_test_decode_err(.OpenAi, bool_only_req, str_resp), .InvalidOutput)
+}
+
+test "aid_decode_google_without_model" {
+    let resp_body: str = "{\"answers\":{\"refund\":{\"confidence\":0.99,\"noul\":0.99,\"type\":\"noul\"},\"urgency\":{\"confidence\":0.57,\"score\":1.18,\"probabilities\":{\"0\":0.12,\"1\":0.58,\"2\":0.30},\"legend\":{\"0\":\"Low\",\"1\":\"Mid\",\"2\":\"High\"},\"type\":\"score\"}},\"usage\":{\"total_tokens\":242,\"total_input_tokens\":242,\"total_output_tokens\":0,\"input_tokens_by_modality\":[{\"modality\":\"text\",\"tokens\":242}]}}"
+    let resp: DecisionResponse = decode_decision_auto("https://generativelanguage.googleapis.com/v1beta/decisions", "", resp_body)?
+    assert validate_decision_response(resp)
+    assert resp.protocol == .Google
+    assert resp.model.is_none()
+    assert resp.answers.len() == 2u64
+    assert resp.answers[0u64].confidence.is_none()
+    assert resp.answers[1u64].label == "Mid"
+    assert resp.answers[1u64].distribution[1u64].label == "Mid"
+    let .Some(u) = resp.usage else { assert false; return }
+    assert u.input_tokens == 242u64
+    assert u.output_tokens == 0u64
+    assert u.total_tokens == 242u64
+
+    let via_proxy: DecisionResponse = decode_decision_auto("https://proxy.example/v1beta/decisions", "", resp_body)?
+    assert via_proxy.protocol == .Google
+
+    // Omitted total_tokens derives input + output; overflow fails closed via shared usage builder.
+    let no_tot: DecisionResponse = decode_decision_response(.Google, "", "{\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":{\"total_input_tokens\":12,\"total_output_tokens\":3}}")?
+    let .Some(gu) = no_tot.usage else { assert false; return }
+    assert gu.total_tokens == 15u64 && !gu.has_cost
+    assert has_err_kind(aid_test_decode_err(.Google, "", "{\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":{\"total_input_tokens\":18446744073709551615,\"total_output_tokens\":1}}"), .InvalidOutput)
+    let oai_pred: DecisionResponse = decode_decision_response(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"ok\",\"probability\":0.25,\"confidence\":0.75}],\"usage\":{\"input_tokens\":7,\"output_tokens\":2,\"cost\":0.002}}")?
+    assert oai_pred.answers[0u64].kind == .Predicate && oai_pred.answers[0u64].label == "false" && oai_pred.answers[0u64].verdict == .Some(false)
+    let .Some(ou) = oai_pred.usage else { assert false; return }
+    assert ou.total_tokens == 9u64 && ou.has_cost && aid_near(ou.cost_usd, 0.002)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"ok\",\"probability\":0.5}],\"usage\":{\"input_tokens\":18446744073709551615,\"output_tokens\":1}}"), .InvalidOutput)
+}
+
+test "aid_decode_cloudflare_direct_and_completed_envelope" {
+    let cf_url: str = "https://api.cloudflare.com/client/v4/accounts/{account}/ai/run"
+    let req_body: str = "{\"model\":\"provider/test\",\"input\":{\"state\":\"hi\",\"questions\":{\"refund\":{\"type\":\"noul\",\"instructions\":\"Refund?\"}}}}"
+    let direct: str = "{\"result\":{\"model\":\"provider/test\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.94}},\"usage\":{\"input_tokens\":100,\"output_tokens\":0}},\"success\":true,\"errors\":[],\"messages\":[]}"
+    let r1: DecisionResponse = decode_decision_auto(cf_url, req_body, direct)?
+    assert validate_decision_response(r1)
+    assert r1.protocol == .Cloudflare
+    assert r1.model == .Some("provider/test")
+    assert aid_near(r1.answers[0u64].probability, 0.94)
+
+    let wrapped: str = "{\"result\":{\"state\":\"Completed\",\"result\":{\"model\":\"provider/test-v2\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.99}},\"usage\":{\"input_tokens\":50,\"output_tokens\":5}}},\"success\":true}"
+    let r2: DecisionResponse = decode_decision_auto(cf_url, req_body, wrapped)?
+    assert validate_decision_response(r2)
+    assert r2.model == .Some("provider/test-v2")
+    let .Some(u2) = r2.usage else { assert false; return }
+    assert u2.total_tokens == 55u64
+
+    assert has_err_kind(aid_test_decode_err(.Cloudflare, "", "{\"success\":false,\"errors\":[{\"message\":\"bad input\",\"code\":7003}],\"result\":{}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.Cloudflare, "", "{\"success\":true,\"result\":{\"state\":\"Pending\"}}"), .InvalidOutput)
+}
+
+test "aid_decode_rejects_malformed_nonfinite_empty_and_mismatched" {
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", ""), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{not-json"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "[]"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[]}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"answers\":[{\"type\":\"predicate\",\"name\":\"a\",\"probability\":0.5}]}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":1e400}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":-0.01}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":1.01}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"score\",\"score\":1e400,\"confidence\":0.5,\"probabilities\":{\"0\":1.0}}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"score\",\"score\":0.0,\"confidence\":0.5,\"probabilities\":{\"bad\":1.0}}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"score\",\"name\":\"a\",\"score\":0.0,\"confidence\":0.5,\"probabilities\":[{\"value\":1.5,\"label\":\"x\",\"probability\":1.0}]}]}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"choice\",\"choice\":\"x\",\"confidence\":0.5,\"probabilities\":{\"y\":1.0}}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"unknown\"}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":\"bad\"}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":{\"input_tokens\":18446744073709551615,\"output_tokens\":1}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "{bad-req", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidRequest)
+
+    // Mismatched question counts, unoffered choices, and out-of-range scores.
+    let two_q: str = "{\"questions\":{\"a\":{\"type\":\"noul\"},\"b\":{\"type\":\"noul\"}}}"
+    assert has_err_kind(aid_test_decode_err(.SystemOne, two_q, "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.9}}}"), .InvalidOutput)
+    let tone_q: str = "{\"questions\":[{\"name\":\"tone\",\"type\":\"choice\",\"choices\":[{\"value\":\"calm\"}]}]}"
+    assert has_err_kind(aid_test_decode_err(.OpenAi, tone_q, "{\"model\":\"m\",\"answers\":[{\"type\":\"choice\",\"name\":\"tone\",\"choice\":\"angry\",\"probabilities\":[{\"value\":\"angry\",\"probability\":1.0}],\"confidence\":1.0}]}"), .InvalidOutput)
+    let score_q: str = "{\"questions\":{\"s\":{\"type\":\"score\",\"criteria\":[\"Low\",\"High\"]}}}"
+    assert has_err_kind(aid_test_decode_err(.SystemOne, score_q, "{\"model\":\"m\",\"answers\":{\"s\":{\"type\":\"score\",\"score\":2.5,\"confidence\":0.5,\"probabilities\":{\"0\":0.5,\"1\":0.5}}}}"), .InvalidOutput)
+
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"score\",\"score\":0.0,\"confidence\":0.5,\"probabilities\":{\"0\":0.5,\"0\":0.5}}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"choice\",\"name\":\"a\",\"choice\":\"x\",\"confidence\":0.5,\"probabilities\":[{\"value\":\"x\",\"probability\":0.5},{\"value\":\"x\",\"probability\":0.5}]}]}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5},\"a\":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidOutput)
+    assert aid_test_auto_err("https://example.com/chat", "", "{}") == .Some(.Unsupported)
+
+    // Empty and whitespace-only question/answer names fail closed.
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "{\"questions\":{\"\":{\"type\":\"noul\"}}}", "{\"model\":\"m\",\"answers\":{\"\":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidRequest)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "{\"questions\":{\"   \":{\"type\":\"noul\"}}}", "{\"model\":\"m\",\"answers\":{\"   \":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidRequest)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "{\"questions\":[{\"name\":\"\",\"type\":\"predicate\"}]}", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"\",\"probability\":0.5}]}"), .InvalidRequest)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "{\"questions\":[{\"name\":\"  \",\"type\":\"predicate\"}]}", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"  \",\"probability\":0.5}]}"), .InvalidRequest)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"\":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"  \":{\"type\":\"noul\",\"noul\":0.5}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"\",\"probability\":0.5}]}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\" \\t \",\"probability\":0.5}]}"), .InvalidOutput)
+
+    // Valid responses yield .None from aid_test_decode_err.
+    assert aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}}}").is_none()
+}
+
+test "decision_usage_cost_and_proxy_system_one_decode" {
+    let s1_neg: DecisionResponse = decode_decision_response(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":{\"input_tokens\":5,\"output_tokens\":1,\"cost\":-0.5}}")?
+    let .Some(u_s1_neg) = s1_neg.usage else { assert false; return }
+    assert !u_s1_neg.has_cost && u_s1_neg.cost_usd == 0.0
+
+    let s1_inf: DecisionResponse = decode_decision_response(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":{\"input_tokens\":5,\"output_tokens\":1,\"cost\":1e400}}")?
+    let .Some(u_s1_inf) = s1_inf.usage else { assert false; return }
+    assert !u_s1_inf.has_cost && u_s1_inf.cost_usd == 0.0
+
+    let s1_nz: DecisionResponse = decode_decision_response(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.5}},\"usage\":{\"input_tokens\":5,\"output_tokens\":1,\"cost\":-0.0}}")?
+    let .Some(u_s1_nz) = s1_nz.usage else { assert false; return }
+    assert u_s1_nz.has_cost && u_s1_nz.cost_usd.to_bits() == 0u64
+
+    let oa_neg: DecisionResponse = decode_decision_response(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"a\",\"probability\":0.5}],\"usage\":{\"input_tokens\":5,\"output_tokens\":1,\"cost\":-1}}")?
+    let .Some(u_oa_neg) = oa_neg.usage else { assert false; return }
+    assert !u_oa_neg.has_cost && u_oa_neg.cost_usd == 0.0
+
+    let oa_inf: DecisionResponse = decode_decision_response(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"a\",\"probability\":0.5}],\"usage\":{\"input_tokens\":5,\"output_tokens\":1,\"cost\":1e400}}")?
+    let .Some(u_oa_inf) = oa_inf.usage else { assert false; return }
+    assert !u_oa_inf.has_cost && u_oa_inf.cost_usd == 0.0
+
+    // SystemOne response served via a custom /decisions proxy preserves protocol and usage fields.
+    let via_proxy: DecisionResponse = decode_decision_auto(
+        "https://proxy.example/v1/decisions",
+        "{\"model\":\"m\",\"state\":\"hi\",\"questions\":{\"a\":{\"type\":\"noul\"}}}",
+        "{\"model\":\"m\",\"answers\":{\"a\":{\"type\":\"noul\",\"noul\":0.8}},\"usage\":{\"input_tokens\":11,\"output_tokens\":3,\"cost\":0.001}}",
+    )?
+    assert via_proxy.protocol == .SystemOne
+    let .Some(pu) = via_proxy.usage else { assert false; return }
+    assert pu.input_tokens == 11u64 && pu.output_tokens == 3u64 && pu.total_tokens == 14u64
+    assert pu.has_cost && aid_near(pu.cost_usd, 0.001)
+}
+
+test "aid_validate_response_checks_bounds_and_emptiness" {
+    let empty: DecisionResponse = DecisionResponse { protocol: .SystemOne, model: .Some("m"), answers: [], usage: .None }
+    assert !validate_decision_response(empty)
+
+    let ok: DecisionResponse = DecisionResponse {
+        protocol: .SystemOne,
+        model: .Some("m"),
+        answers: [
+            DecisionAnswer {
+                id: "q",
+                kind: .Choice,
+                label: "a",
+                value: 0.7,
+                probability: 0.7,
+                distribution: [DecisionOption { label: "a", prob: 0.7 }, DecisionOption { label: "b", prob: 0.3 }],
+                raw_json: "{}",
+                confidence: .Some(0.6),
+            },
+            DecisionAnswer {
+                id: "r",
+                kind: .Error,
+                label: "refusal",
+                value: 0.0,
+                probability: 0.0,
+                distribution: [],
+                raw_json: "{}",
+                error_reason: .Some(.Refusal),
+            },
+        ],
+        usage: .None,
+    }
+    assert validate_decision_response(ok)
+
+    let bad_prob: DecisionResponse = DecisionResponse {
+        protocol: .OpenAi,
+        model: .Some("m"),
+        answers: [DecisionAnswer { id: "q", kind: .Predicate, label: "true", value: 1.0, probability: std.f64.NAN, distribution: [], raw_json: "{}" }],
+        usage: .None,
+    }
+    assert !validate_decision_response(bad_prob)
+
+    let bad_hi: DecisionResponse = DecisionResponse {
+        protocol: .OpenAi,
+        model: .Some("m"),
+        answers: [DecisionAnswer { id: "q", kind: .Predicate, label: "true", value: 1.0, probability: 1.1, distribution: [], raw_json: "{}" }],
+        usage: .None,
+    }
+    assert !validate_decision_response(bad_hi)
+
+    let bad_conf: DecisionResponse = DecisionResponse {
+        protocol: .OpenAi,
+        model: .Some("m"),
+        answers: [DecisionAnswer { id: "q", kind: .Predicate, label: "true", value: 0.5, probability: 0.5, distribution: [], raw_json: "{}", confidence: .Some(-0.01) }],
+        usage: .None,
+    }
+    assert !validate_decision_response(bad_conf)
+
+    let bad_dist: DecisionResponse = DecisionResponse {
+        protocol: .OpenAi,
+        model: .Some("m"),
+        answers: [DecisionAnswer { id: "q", kind: .Choice, label: "a", value: 0.5, probability: 0.5, distribution: [DecisionOption { label: "a", prob: std.f64.INFINITY }], raw_json: "{}" }],
+        usage: .None,
+    }
+    assert !validate_decision_response(bad_dist)
+
+    let bad_val: DecisionResponse = DecisionResponse {
+        protocol: .OpenAi,
+        model: .Some("m"),
+        answers: [DecisionAnswer { id: "q", kind: .Score, label: "a", value: std.f64.NEG_INFINITY, probability: 0.5, distribution: [], raw_json: "{}" }],
+        usage: .None,
+    }
+    assert !validate_decision_response(bad_val)
+}
+
+test "root media placement rejects unsupported kind before missing inline data" {
+    // Single unmaterialized PDF under .Root (and Cloudflare default .Root) returns Unsupported, not InvalidRequest.
+    assert aid_test_encode_err(.SystemOne, DecisionRequest {
+        model: "m",
+        input: [.Media { media_type: "application/pdf", url: "https://example.com/a.pdf" }],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .Root,
+    }) == .Some(.Unsupported)
+    assert aid_test_encode_err(.Cloudflare, DecisionRequest {
+        model: "m",
+        input: [
+            .Media { media_type: "image/png", url: "https://example.com/a.png" },
+            .Media { media_type: "application/pdf", data_base64: "JVBE" },
+        ],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+    }) == .Some(.Unsupported)
+    let asset_placements: Vec<DecisionMediaPlacement> = [.Default, .Assets]
+    for i: u64 in 0u64..asset_placements.len() {
+        assert aid_test_encode_err(.SystemOne, DecisionRequest {
+            model: "m",
+            input: [
+                .Media { media_type: "image/png", url: "https://example.com/a.png" },
+                .Media { media_type: "application/pdf", data_base64: "JVBE" },
+            ],
+            questions: [.Predicate { name: "ok", instructions: "OK?" }],
+            media_placement: asset_placements[i],
+        }) == .Some(.Unsupported)
+    }
+}
+
+test "decision request hints reject malformed choices and score levels as InvalidRequest" {
+    let ok_choice_resp: str = "{\"model\":\"m\",\"answers\":[{\"type\":\"choice\",\"name\":\"c\",\"choice\":\"a\",\"probabilities\":[{\"value\":\"a\",\"probability\":1.0}],\"confidence\":1.0}]}"
+    // Non-string/non-bool choice value returns InvalidRequest (not InvalidOutput).
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "{\"questions\":[{\"name\":\"c\",\"type\":\"choice\",\"choices\":[{\"value\":123}]}]}", ok_choice_resp), .InvalidRequest)
+    // Choice entry missing value is rejected instead of silently dropped.
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "{\"questions\":[{\"name\":\"c\",\"type\":\"choice\",\"choices\":[{},{\"value\":\"a\"}]}]}", ok_choice_resp), .InvalidRequest)
+
+    let ok_score_resp: str = "{\"model\":\"m\",\"answers\":[{\"type\":\"score\",\"name\":\"s\",\"score\":0.0,\"probabilities\":[{\"value\":0,\"label\":\"High\",\"probability\":1.0}],\"confidence\":1.0}]}"
+    // Score level missing string label is rejected instead of silently dropped (which would shift indices).
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "{\"questions\":[{\"name\":\"s\",\"type\":\"score\",\"levels\":[{\"label\":1},{\"label\":\"High\"}]}]}", ok_score_resp), .InvalidRequest)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "{\"questions\":[{\"name\":\"s\",\"type\":\"score\",\"levels\":[{},{\"label\":\"High\"}]}]}", ok_score_resp), .InvalidRequest)
+
+    // System One score criteria with a non-string entry is rejected instead of shifting level indices.
+    let s1_score_resp: str = "{\"model\":\"m\",\"answers\":{\"s\":{\"type\":\"score\",\"score\":0.0,\"probabilities\":{\"0\":1.0},\"confidence\":1.0}}}"
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "{\"questions\":{\"s\":{\"type\":\"score\",\"criteria\":[123,\"High\"]}}}", s1_score_resp), .InvalidRequest)
+
+    // Duplicate choice key in System One probabilities and duplicate OpenAI answer name stay rejected.
+    assert has_err_kind(aid_test_decode_err(.SystemOne, "", "{\"model\":\"m\",\"answers\":{\"c\":{\"type\":\"choice\",\"choice\":\"a\",\"probabilities\":{\"a\":0.5,\"a\":0.5},\"confidence\":0.5}}}"), .InvalidOutput)
+    assert has_err_kind(aid_test_decode_err(.OpenAi, "", "{\"model\":\"m\",\"answers\":[{\"type\":\"predicate\",\"name\":\"a\",\"probability\":0.5},{\"type\":\"predicate\",\"name\":\"a\",\"probability\":0.5}]}"), .InvalidOutput)
+}

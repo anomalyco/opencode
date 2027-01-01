@@ -2,18 +2,20 @@ export * as ServerProcess from "./process"
 
 import { NodeHttpServer } from "@effect/platform-node"
 import { NodeHttpCompression, NodeStream } from "@effect/platform-node-shared"
-import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel/index"
-import { Bus } from "@opencode/core/bus"
-import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { Automation } from "@opencode/core/automation"
+import { Bus } from "@opencode/core/bus"
+import { Devices } from "@opencode/core/device"
+import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel/index"
+import { P2p } from "@opencode/core/machine/p2p"
+import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionSearchBuild } from "@opencode/core/session/search-build"
-import { InstallationEvent } from "@opencode/schema/installation-event"
-import { hasPtyConnectTicketURL } from "@opencode/protocol/groups/pty"
-import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/persistent-pty"
+import { hasDeviceFileTicketURL, isDeviceLinkUpgrade } from "@opencode/protocol/groups/device"
 import { hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { hasMcpClientTicketURL } from "@opencode/protocol/groups/mcp"
-import { hasMachineFileTicketURL, isMachineLinkUpgrade } from "@opencode/protocol/groups/machine"
+import { hasPersistentPtyConnectTicketURL } from "@opencode/protocol/groups/persistent-pty"
+import { hasPtyConnectTicketURL } from "@opencode/protocol/groups/pty"
 import { isPairingConnectURL } from "@opencode/protocol/groups/server"
+import { InstallationEvent } from "@opencode/schema/installation-event"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Effect, Exit, Latch, Layer, Option, Ref, Scope } from "effect"
 import { HttpBody, HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse, UrlParams } from "effect/http"
@@ -21,16 +23,22 @@ import { NetAddress } from "effect/net"
 import { createServer } from "node:http"
 import { ServerAuth } from "./auth"
 import { isAllowedCorsOrigin } from "./cors"
-import { machinesEnabled } from "./handlers/machine"
-import { authorizedRequest, unauthorizedResponse } from "./middleware/authorization"
+import { DeviceP2p, devicesEnabled } from "./handlers/device"
+import {
+  authorizedRequest,
+  classifyBasicCredential,
+  p2pPrincipalFromRequest,
+  unauthorizedResponse,
+} from "./middleware/authorization"
 import { etagMiddleware } from "./middleware/etag"
-import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
+import type { ServerOptions } from "./options"
 import { RemoteAccess } from "./remote-access"
 import { RequestSite } from "./request-site"
+import { REDACTED_URL_PARAMS, withoutParentSpan, withRedactedPairingSpans } from "./request-tracing"
 import { createRoutes } from "./routes"
 import { ServerInfo } from "./server-info"
 import { Status } from "./service-status"
-import type { ServerOptions } from "./options"
+import { DeviceStreamTracker } from "./stream-tracker"
 
 export interface Lifecycle<E = never, R = never> {
   readonly onListen: (
@@ -48,11 +56,42 @@ type App = Effect.Effect<
 export type Transform = (app: App) => App
 
 const errorResponseLogger = HttpMiddleware.make((app) =>
-  HttpMiddleware.logger(
-    Effect.tap(app, (response) =>
-      response.status < 400 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
-    ),
-  ),
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    const redactedUrl = ServerAuth.redactPairingUrl(request.url)
+    if (redactedUrl === request.url) {
+      return yield* HttpMiddleware.logger(
+        Effect.tap(app, (response) =>
+          response.status < 400 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
+        ),
+      )
+    }
+    const exit = yield* Effect.exit(app)
+    const redacted = request.modify({ url: redactedUrl })
+    return yield* HttpMiddleware.logger(
+      Effect.tap(exit, (response) =>
+        response.status < 400 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
+      ),
+    ).pipe(Effect.provideService(HttpServerRequest.HttpServerRequest, redacted))
+  }),
+)
+
+// Strip browser-only `Origin` and `Sec-Fetch-*` headers on authenticated `opencode-http/1` P2P streams
+// before RequestSite and CORS checks run.
+const stripP2pBrowserHeaders = HttpMiddleware.make((app) =>
+  Effect.gen(function* () {
+    const request = yield* HttpServerRequest.HttpServerRequest
+    if (p2pPrincipalFromRequest(request) === undefined) return yield* app
+    const filtered: Record<string, string> = {}
+    for (const [key, value] of Object.entries(request.headers)) {
+      const lower = key.toLowerCase()
+      if (lower === "origin" || lower.startsWith("sec-fetch-")) continue
+      if (typeof value === "string") filtered[key] = value
+    }
+    return yield* app.pipe(
+      Effect.provideService(HttpServerRequest.HttpServerRequest, request.modify({ headers: filtered as never })),
+    )
+  }),
 )
 
 // Extends Effect's default compressible set with application/x-tar so plugin GUI bundles compress over the wire.
@@ -152,13 +191,18 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
   }
   const urls = () => [...localURLs(), ...(remoteURLs?.() ?? [])]
   const application = yield* Ref.make(Option.none<App>())
+  const devicesRef = yield* Ref.make(Option.none<Devices.Interface>())
+  const streamTrackerRef = yield* Ref.make(Option.none<DeviceStreamTracker.Interface>())
+  const deviceP2pRef = yield* Ref.make(Option.none<DeviceP2p.Interface>())
+  let serverReady = false
   // Off until the routes are up, which is when the flag can be read.
-  const machinesFlag = yield* Ref.make(Effect.succeed(false))
+  const devicesFlag = yield* Ref.make(Effect.succeed(false))
   const app = dispatch(
     password,
     status,
     application,
-    machinesFlag,
+    devicesRef,
+    devicesFlag,
     options.app?.version ?? "unknown",
     urls,
     Global.Path.tmp,
@@ -168,6 +212,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     .serve(
       (transform ? transform(app) : app).pipe(
         RequestSite.middleware(options),
+        stripP2pBrowserHeaders,
         compressEventStream,
         etagMiddleware,
         HttpMiddleware.compression({ compressible: isCompressible }),
@@ -182,6 +227,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     .pipe(
       Effect.provide(NodeHttpServer.layerHttpServices),
       Effect.provideService(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS),
+      withRedactedPairingSpans,
       withoutParentSpan,
     )
   if (lifecycle)
@@ -194,9 +240,28 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
 
   const parentScope = yield* Scope.Scope
   const applicationScope = yield* Scope.fork(parentScope)
+  const p2pTesting = yield* P2p.Testing
   yield* Effect.addFinalizer(() =>
     status.beginStopping.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          serverReady = false
+        }),
+      ),
       Effect.andThen(Ref.set(application, Option.none())),
+      Effect.andThen(Ref.set(devicesRef, Option.none())),
+      Effect.andThen(
+        Ref.get(deviceP2pRef).pipe(
+          Effect.flatMap((p2p) => (Option.isSome(p2p) ? p2p.value.shutdown() : Effect.void)),
+        ),
+      ),
+      Effect.andThen(
+        Ref.get(streamTrackerRef).pipe(
+          Effect.flatMap((tracker) =>
+            Option.isSome(tracker) ? Effect.sync(() => void tracker.value.closeAll()) : Effect.void,
+          ),
+        ),
+      ),
       Effect.andThen(Effect.sync(() => bound.server.closeAllConnections())),
     ),
   )
@@ -227,9 +292,31 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
       yield* gateway.addReservedLocalPort(boundAddress.port)
       yield* Scope.addFinalizer(applicationScope, gateway.removeReservedLocalPort(boundAddress.port))
     }
-    yield* Ref.set(machinesFlag, yield* machinesEnabled.pipe(Effect.provide(context)))
+    const devices = Context.get(context, Devices.Service)
+    const streamTracker = Context.get(context, DeviceStreamTracker.Service)
+    const deviceP2p = Context.get(context, DeviceP2p.Service)
+    yield* Ref.set(devicesRef, Option.some(devices))
+    yield* Ref.set(streamTrackerRef, Option.some(streamTracker))
+    yield* Ref.set(deviceP2pRef, Option.some(deviceP2p))
+    yield* Ref.set(devicesFlag, yield* devicesEnabled.pipe(Effect.provide(context)))
     yield* Ref.set(application, Option.some(Context.get(context, HttpRouter.HttpRouter).asHttpEffect()))
+    serverReady = true
     yield* status.ready
+
+    // Bind blood-p2p ONLY in ServerProcess.start (never in createEmbeddedRoutes or ServerFetch).
+    yield* deviceP2p
+      .attach({
+        emitConnection: (socket) => {
+          bound.server.emit("connection", socket)
+        },
+        isServerReady: () => serverReady,
+      })
+      .pipe(
+        Effect.provideService(P2p.Testing, p2pTesting),
+        Effect.provideService(Scope.Scope, applicationScope),
+        Effect.forkIn(applicationScope),
+      )
+
     const bus = Context.get(context, Bus.Service)
     return {
       address: bound.http.address,
@@ -299,7 +386,8 @@ function dispatch(
   password: string,
   status: Status.Interface,
   application: Ref.Ref<Option.Option<App>>,
-  machinesFlag: Ref.Ref<Effect.Effect<boolean>>,
+  devicesRef: Ref.Ref<Option.Option<Devices.Interface>>,
+  devicesFlag: Ref.Ref<Effect.Effect<boolean>>,
   version: string,
   urls: () => ReadonlyArray<string>,
   tmp: string,
@@ -310,31 +398,44 @@ function dispatch(
     const url = rawRequestURL(request.url)
     const state = yield* status.current
     const app = yield* Ref.get(application)
-    const machines = yield* Ref.get(machinesFlag)
-    const ready = state.type === "ready" && Option.isSome(app)
-    if (request.method === "GET" && url?.pathname === "/api/info" && !ready) {
-      if (!(yield* authorizedRequest(request, auth))) return unauthorizedResponse(request)
-      return yield* infoResponse(status, version, urls, tmp)
+    const devicesOpt = yield* Ref.get(devicesRef)
+    const devices = Option.getOrUndefined(devicesOpt)
+    const devicesOn = yield* Ref.get(devicesFlag)
+    const ready = state.type === "ready" && Option.isSome(app) && devices !== undefined && devices.ready()
+
+    if (!ready) {
+      if (url !== undefined && isPairingConnectURL(url)) return unavailable(state)
+      if (p2pPrincipalFromRequest(request) !== undefined) return unavailable(state)
+      const cred = yield* classifyBasicCredential(request, auth)
+      if (cred === "password") {
+        if (request.method === "GET" && url?.pathname === "/api/info") {
+          return yield* infoResponse(status, version, urls, tmp)
+        }
+        return unavailable(state)
+      }
+      // Any non-password Basic credential gets 503 while booting so removed devices cannot slip through or see /api/info.
+      if (cred === "other") return unavailable(state)
+      return unauthorizedResponse(request)
     }
+
     const ticket =
       url !== undefined &&
       ((request.method === "GET" &&
         (hasPtyConnectTicketURL(url) ||
           hasPersistentPtyConnectTicketURL(url) ||
           hasMcpClientTicketURL(url))) ||
-        ((request.method === "GET" || request.method === "HEAD") && hasMachineFileTicketURL(url)))
+        ((request.method === "GET" || request.method === "HEAD") &&
+          hasDeviceFileTicketURL(url)))
     if (
       !(url !== undefined && isPairingConnectURL(url)) &&
-      (!ready ||
-        (!ticket &&
-          !hasBrowserTunnelUpgrade(request) &&
-          // With machines off the link's path is an unknown route, and gets this 401 like one.
-          !(isMachineLinkUpgrade(request) && (yield* machines)))) &&
-      !(yield* authorizedRequest(request, auth))
+      !ticket &&
+      !hasBrowserTunnelUpgrade(request) &&
+      // With devices off the link's path is an unknown route, and gets this 401 like one.
+      !(isDeviceLinkUpgrade(request) && (yield* devicesOn)) &&
+      !(yield* authorizedRequest(request, auth, devices))
     )
       return unauthorizedResponse(request)
-    if (ready) return yield* app.value
-    return unavailable(state)
+    return yield* app.value
   })
 }
 

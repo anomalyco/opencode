@@ -29,6 +29,7 @@ const MULTIPART_MODEL_PREFIX: &str = "@cf/black-forest-labs/flux-2-";
 
 /// Typed native options for Cloudflare Workers AI Run API image models.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CloudflareWorkersAiImageOptions {
     /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -51,6 +52,55 @@ pub struct CloudflareWorkersAiImageOptions {
     /// Negative prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
+}
+
+impl CloudflareWorkersAiImageOptions {
+    /// Create a new `CloudflareWorkersAiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set width.
+    pub fn width(mut self, width: u32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Set height.
+    pub fn height(mut self, height: u32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set steps.
+    pub fn steps(mut self, steps: u32) -> Self {
+        self.steps = Some(steps);
+        self
+    }
+
+    /// Set num steps.
+    pub fn num_steps(mut self, num_steps: u32) -> Self {
+        self.num_steps = Some(num_steps);
+        self
+    }
+
+    /// Set guidance.
+    pub fn guidance(mut self, guidance: f64) -> Self {
+        self.guidance = Some(guidance);
+        self
+    }
+
+    /// Set negative prompt.
+    pub fn negative_prompt(mut self, negative_prompt: impl Into<String>) -> Self {
+        self.negative_prompt = Some(negative_prompt.into());
+        self
+    }
 }
 
 impl From<CloudflareWorkersAiImageOptions> for NativeMap {

@@ -24,6 +24,7 @@ pub const MAX_INSTANCES: usize = 250;
 
 /// Typed options for Vertex `:predict` text embeddings. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVertexPredictEmbeddingOptions {
     /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
@@ -34,6 +35,31 @@ pub struct GoogleVertexPredictEmbeddingOptions {
     /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
+}
+
+impl GoogleVertexPredictEmbeddingOptions {
+    /// Create a new `GoogleVertexPredictEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set auto truncate.
+    pub fn auto_truncate(mut self, auto_truncate: bool) -> Self {
+        self.auto_truncate = Some(auto_truncate);
+        self
+    }
 }
 
 impl From<GoogleVertexPredictEmbeddingOptions> for NativeMap {

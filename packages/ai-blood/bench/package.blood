@@ -1,0 +1,10 @@
+/// `ai_bench`: deterministic, zero-network streaming codec benchmark (`namespace ai_bench`).
+/// Model B manifest (no `caps`/`test_caps`) for Blood v0.0.26.
+Package {
+    name: "ai_bench"
+    src: "src"
+    entry: "ai_bench.main"
+    deps: [
+        Dep { name: "ai" }
+    ]
+}

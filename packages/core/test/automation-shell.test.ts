@@ -441,3 +441,67 @@ noFullCodeModeIt.live("scheduled code enables full Code Mode file helpers with -
     })
   }),
 )
+
+it.live("scheduled code using file() prompts at creation and runs unattended after approval", () =>
+  Effect.gen(function* () {
+    const sessions = yield* Session.Service
+    const automations = yield* Automation.Service
+    const directory = AbsolutePath.make((yield* tmpdirScoped()).path)
+    yield* Effect.promise(() =>
+      Bun.write(
+        path.join(directory, "opencode.json"),
+        JSON.stringify({
+          permission: {
+            execute: "allow",
+            read: "ask",
+            edit: "ask",
+            external_directory: "ask",
+          },
+        }),
+      ),
+    )
+    yield* Effect.promise(() => Bun.write(path.join(directory, "fixture.txt"), "fixture contents"))
+    const session = yield* sessions.create({ location: { directory } })
+    const creating = yield* automations
+      .create({
+        name: "read with file global",
+        sessionID: session.id,
+        trigger,
+        action: {
+          type: "code",
+          code: `return { state: { text: await file("fixture.txt").text() }, done: true }`,
+        },
+      })
+      .pipe(Effect.forkChild)
+    const instances = yield* Instance.Service
+    yield* Effect.gen(function* () {
+      const permission = yield* Permission.Service
+      for (const action of ["read", "external_directory"]) {
+        const asks = yield* permission
+          .forSession(session.id)
+          .pipe(
+            Effect.repeat({ until: (asks) => asks.length > 0, schedule: Schedule.spaced("10 millis") }),
+            Effect.timeout("10 seconds"),
+          )
+        expect(asks).toMatchObject([
+          { action, resources: expect.arrayContaining(["*"]), metadata: { unattended: true, tools: [] } },
+        ])
+        expect(asks[0]?.save).toBeUndefined()
+        for (const ask of asks) yield* permission.reply({ requestID: ask.id, reply: "once" })
+      }
+    }).pipe(instances.provide(session))
+    const created = yield* Fiber.join(creating).pipe(Effect.timeout("10 seconds"))
+    const database = yield* Database.Service
+    yield* database.db
+      .update(AutomationTable)
+      .set({ next_due_at: yield* Clock.currentTimeMillis })
+      .where(eq(AutomationTable.id, created.id))
+      .run()
+    yield* automations.tick
+    expect(yield* automations.get(created.id)).toMatchObject({
+      status: "done",
+      lastOutcome: "fired",
+      state: { text: "fixture contents" },
+    })
+  }),
+)

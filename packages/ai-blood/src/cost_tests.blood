@@ -1,0 +1,566 @@
+/// Unit tests for `cost.blood`.
+namespace ai
+
+priv fn aic_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-12 * scale
+}
+
+test "computes basic input and output token cost per million" {
+    let pricing = ModelPricing {
+        input_per_million: .Some(3.0),
+        output_per_million: .Some(15.0),
+    }
+    let usage = Usage { input_tokens: 1_000_000u64, output_tokens: 500_000u64 }
+    let got: CostBreakdown = compute_cost(usage, pricing)
+    assert got.source == .Estimate
+    assert aic_near(got.input_usd, 3.0)
+    assert aic_near(got.output_usd, 7.5)
+    assert got.cache_read_usd == 0.0
+    assert got.cache_write_usd == 0.0
+    assert got.reasoning_usd == 0.0
+    assert aic_near(got.total_usd, 10.5)
+    assert aic_near(cost_for_tokens(250_000u64, 4.0), 1.0)
+}
+
+test "prices cache reads, first cache write lifetime, and reasoning at output price" {
+    // Mirrors upstream cost.test.ts case 2.
+    let pricing = ModelPricing {
+        input_per_million: .Some(2.0),
+        output_per_million: .Some(10.0),
+        cache_read_per_million: .Some(0.2),
+        cache_write_rates: [
+            CacheWriteRate { ttl: CACHE_TTL_5M, per_million: 2.5 },
+            CacheWriteRate { ttl: CACHE_TTL_1H, per_million: 4.0 },
+        ],
+    }
+    let usage = Usage {
+        input_tokens: 1_000u64,
+        cache_read_tokens: 300u64,
+        cache_write_tokens: 100u64,
+        output_tokens: 500u64,
+        reasoning_tokens: 200u64,
+    }
+    let got: CostBreakdown = compute_cost(usage, pricing)
+    let want: f64 = (600.0 * 2.0 + 300.0 * 0.2 + 100.0 * 2.5 + 500.0 * 10.0) / 1_000_000.0
+    assert got.source == .Estimate
+    assert aic_near(got.input_usd, 0.0012)
+    assert aic_near(got.cache_read_usd, 0.00006)
+    assert aic_near(got.cache_write_usd, 0.00025)
+    assert aic_near(got.output_usd, 0.003)
+    assert aic_near(got.reasoning_usd, 0.002)
+    assert aic_near(got.total_usd, want)
+}
+
+test "selects matching cache write lifetime and falls back to first for unknown ttl" {
+    // Mirrors upstream cost.test.ts 1h cache write lifetime test.
+    let pricing = ModelPricing {
+        input_per_million: .Some(3.0),
+        output_per_million: .Some(15.0),
+        cache_read_per_million: .Some(0.3),
+        cache_write_rates: [
+            CacheWriteRate { ttl: CACHE_TTL_5M, per_million: 3.75 },
+            CacheWriteRate { ttl: CACHE_TTL_1H, per_million: 6.0 },
+        ],
+    }
+    let usage = Usage {
+        input_tokens: 1_000_000u64,
+        cache_write_tokens: 1_000_000u64,
+    }
+    let got_1h = compute_cost_with(usage, pricing, CostFacts { cache_ttl: .Some(CACHE_TTL_1H) })
+    let got_unknown = compute_cost_with(
+        usage,
+        pricing,
+        CostFacts { cache_ttl: .Some(CACHE_TTL_24H) },
+    )
+    assert got_1h.source == .Estimate
+    assert aic_near(got_1h.total_usd, 6.0)
+    assert aic_near(got_1h.cache_write_usd, 6.0)
+    assert got_1h.input_usd == 0.0
+    assert aic_near(got_unknown.total_usd, 3.75)
+}
+
+test "clamps fresh input and visible output without underflow or u64 overflow" {
+    // Mirrors upstream cost.test.ts case 6 (text portion) plus u64.MAX cache overflow guard.
+    let pricing = ModelPricing {
+        input_per_million: .Some(10.0),
+        cache_read_per_million: .Some(1.0),
+        output_per_million: .Some(30.0),
+        reasoning_per_million: .Some(5.0),
+    }
+    let usage = Usage {
+        input_tokens: 100u64,
+        cache_read_tokens: 200u64,
+        output_tokens: 10u64,
+        reasoning_tokens: 50u64,
+    }
+    let got: CostBreakdown = compute_cost(usage, pricing)
+    let want: f64 = (200.0 * 1.0 + 50.0 * 5.0) / 1_000_000.0
+    assert got.input_usd == 0.0
+    assert got.output_usd == 0.0
+    assert aic_near(got.cache_read_usd, 0.0002)
+    assert aic_near(got.reasoning_usd, 0.00025)
+    assert aic_near(got.total_usd, want)
+
+    let huge_cache = Usage {
+        input_tokens: 50u64,
+        cache_read_tokens: std.u64.MAX,
+        cache_write_tokens: 10u64,
+    }
+    let free_cache = ModelPricing {
+        input_per_million: .Some(10.0),
+        cache_read_per_million: .Some(0.0),
+        cache_write_per_million: .Some(0.0),
+    }
+    let got_huge: CostBreakdown = compute_cost(huge_cache, free_cache)
+    assert got_huge.input_usd == 0.0
+    assert got_huge.total_usd == 0.0
+}
+
+test "honors explicit non_cached_input_tokens override in facts" {
+    let pricing = ModelPricing {
+        input_per_million: .Some(2.0),
+        cache_read_per_million: .Some(0.5),
+    }
+    let usage = Usage { input_tokens: 100u64, cache_read_tokens: 300u64 }
+    let facts = CostFacts { non_cached_input_tokens: .Some(400u64) }
+    let got: CostBreakdown = compute_cost_with(usage, pricing, facts)
+    assert aic_near(got.input_usd, 0.0008)
+    assert aic_near(got.cache_read_usd, 0.00015)
+    assert aic_near(got.total_usd, 0.00095)
+}
+
+test "applies long-context tier overrides strictly above threshold and merges fields" {
+    // Mirrors upstream cost.test.ts cases 1 and 3, plus exact boundary and partial cache-TTL merge.
+    let input_only = ModelPricing {
+        input_per_million: .Some(2.0),
+        tiers: [ContextTier { after_tokens: 1_000u64, input_per_million: .Some(4.0) }],
+    }
+    assert aic_near(compute_cost(Usage { input_tokens: 1_000u64 }, input_only).total_usd, 0.002)
+    assert aic_near(compute_cost(Usage { input_tokens: 2_000u64 }, input_only).total_usd, 0.008)
+
+    let both = ModelPricing {
+        input_per_million: .Some(2.0),
+        output_per_million: .Some(10.0),
+        cache_read_per_million: .Some(0.2),
+        cache_write_rates: [
+            CacheWriteRate { ttl: CACHE_TTL_5M, per_million: 2.5 },
+            CacheWriteRate { ttl: CACHE_TTL_1H, per_million: 4.0 },
+        ],
+        tiers: [
+            ContextTier {
+                after_tokens: 1_000u64,
+                input_per_million: .Some(4.0),
+                output_per_million: .Some(15.0),
+                cache_write_rates: [CacheWriteRate { ttl: CACHE_TTL_5M, per_million: 5.0 }],
+            },
+        ],
+    }
+    let got_both: CostBreakdown = compute_cost(Usage { input_tokens: 2_000u64, output_tokens: 100u64 }, both)
+    assert aic_near(got_both.total_usd, (2_000.0 * 4.0 + 100.0 * 15.0) / 1_000_000.0)
+
+    let got_partial_5m: CostBreakdown = compute_cost_with(
+        Usage { input_tokens: 2_000u64, cache_read_tokens: 500u64, cache_write_tokens: 500u64 },
+        both,
+        CostFacts {},
+    )
+    assert aic_near(got_partial_5m.cache_read_usd, 0.0001)
+    assert aic_near(got_partial_5m.cache_write_usd, 0.0025)
+
+    let got_partial_1h: CostBreakdown = compute_cost_with(
+        Usage { input_tokens: 2_000u64, cache_write_tokens: 500u64 },
+        both,
+        CostFacts { cache_ttl: .Some(CACHE_TTL_1H) },
+    )
+    assert aic_near(got_partial_1h.cache_write_usd, 0.002)
+
+    // Explicit context_tokens drives tier selection even when billed input_tokens is small.
+    let got_ctx: CostBreakdown = compute_cost_with(
+        Usage { input_tokens: 100u64 },
+        input_only,
+        CostFacts { context_tokens: .Some(2_000u64) },
+    )
+    assert aic_near(got_ctx.total_usd, 0.0004)
+}
+
+test "applies multipliers with three-valued unknown-condition skipping" {
+    // Mirrors upstream cost.test.ts case 4 (text portion): priority scales 2x;
+    // `not(region == "global")` is skipped when region is absent.
+    let pricing = ModelPricing {
+        input_per_million: .Some(2.0),
+        output_per_million: .Some(10.0),
+        multipliers: [
+            CostMultiplier {
+                when: CostWhen { service_tier: .Some("priority") },
+                factor: CostFactor.all(2.0),
+            },
+            CostMultiplier {
+                when: CostWhen { r#region: .Some("global"), negated: true },
+                factor: CostFactor.all(1.1),
+            },
+            CostMultiplier {
+                when: CostWhen { batch: .Some(true) },
+                factor: CostFactor.all(0.5),
+            },
+        ],
+    }
+    let usage = Usage { input_tokens: 1_000u64, output_tokens: 100u64 }
+    let facts_no_region = CostFacts { service_tier: .Some("priority"), batch: .Some(false) }
+    let got_no_region: CostBreakdown = compute_cost_with(usage, pricing, facts_no_region)
+    assert aic_near(got_no_region.total_usd, ((1_000.0 * 2.0 + 100.0 * 10.0) * 2.0) / 1_000_000.0)
+
+    let facts_us_batch = CostFacts {
+        service_tier: .Some("priority"),
+        r#region: .Some("us"),
+        batch: .Some(true),
+    }
+    let got_us_batch: CostBreakdown = compute_cost_with(usage, pricing, facts_us_batch)
+    assert aic_near(got_us_batch.total_usd, ((1_000.0 * 2.0 + 100.0 * 10.0) * 1.1) / 1_000_000.0)
+
+    let facts_global = CostFacts { service_tier: .Some("priority"), r#region: .Some("global") }
+    let got_global: CostBreakdown = compute_cost_with(usage, pricing, facts_global)
+    assert aic_near(got_global.total_usd, ((1_000.0 * 2.0 + 100.0 * 10.0) * 2.0) / 1_000_000.0)
+}
+
+test "handles missing optional rates, zero usage, and explicit free rates" {
+    let empty = ModelPricing {}
+    assert !has_pricing(empty)
+    let none_cost: CostBreakdown = compute_cost(Usage { input_tokens: 1_000u64, output_tokens: 1_000u64 }, empty)
+    assert none_cost.source == .Absent
+    assert none_cost.total_usd == 0.0
+
+    let free_model = ModelPricing { input_per_million: .Some(0.0), output_per_million: .Some(0.0) }
+    assert has_pricing(free_model)
+    let free_cost: CostBreakdown = compute_cost(Usage { input_tokens: 1_000_000u64 }, free_model)
+    assert free_cost.source == .Estimate
+    assert free_cost.total_usd == 0.0
+
+    // Missing cache read/write rates fall back to input rate; explicit 0.0 stays free.
+    let fallback_pricing = ModelPricing { input_per_million: .Some(4.0), output_per_million: .Some(12.0) }
+    let usage = Usage {
+        input_tokens: 1_000u64,
+        cache_read_tokens: 250u64,
+        cache_write_tokens: 250u64,
+        output_tokens: 500u64,
+    }
+    let got_fb: CostBreakdown = compute_cost(usage, fallback_pricing)
+    assert aic_near(got_fb.input_usd, 0.002)
+    assert aic_near(got_fb.cache_read_usd, 0.001)
+    assert aic_near(got_fb.cache_write_usd, 0.001)
+    assert aic_near(got_fb.output_usd, 0.006)
+    assert aic_near(got_fb.total_usd, 0.01)
+
+    let zero_usage: CostBreakdown = compute_cost(Usage {}, fallback_pricing)
+    assert zero_usage.source == .Estimate
+    assert zero_usage.total_usd == 0.0 && zero_usage.total_usd.to_bits() == 0u64
+
+    let output_only = ModelPricing { output_per_million: .Some(8.0) }
+    let got_out: CostBreakdown = compute_cost(Usage { input_tokens: 1_000u64, output_tokens: 500u64 }, output_only)
+    assert got_out.input_usd == 0.0
+    assert aic_near(got_out.total_usd, 0.004)
+}
+
+test "prefers valid reported billing override and ignores malformed reported costs" {
+    let pricing = ModelPricing { input_per_million: .Some(10.0), output_per_million: .Some(30.0) }
+    let reported = Usage {
+        input_tokens: 1_000_000u64,
+        output_tokens: 1_000_000u64,
+        cost_usd: 0.04473525,
+        has_cost: true,
+    }
+    let got_rep: CostBreakdown = compute_cost(reported, pricing)
+    assert got_rep.source == .Provider
+    assert aic_near(got_rep.total_usd, 0.04473525)
+    assert got_rep.input_usd == 0.0 && got_rep.output_usd == 0.0
+
+    // Reported zero (free/subscription) still wins over model pricing; -0.0 normalizes to +0.0.
+    let free_rep = Usage { input_tokens: 1_000_000u64, cost_usd: -0.0, has_cost: true }
+    let got_free: CostBreakdown = compute_cost(free_rep, pricing)
+    assert got_free.source == .Provider
+    assert got_free.total_usd == 0.0 && got_free.total_usd.to_bits() == 0u64
+
+    // Reported cost works even when pricing is empty.
+    let got_no_pricing: CostBreakdown = compute_cost(reported, ModelPricing {})
+    assert got_no_pricing.source == .Provider
+    assert aic_near(got_no_pricing.total_usd, 0.04473525)
+
+    // Negative, NaN, and infinite reported values are treated as absent and fall back to estimate.
+    let neg_rep = Usage { input_tokens: 1_000_000u64, cost_usd: -1.0, has_cost: true }
+    let nan_rep = Usage { input_tokens: 1_000_000u64, cost_usd: std.f64.NAN, has_cost: true }
+    let inf_rep = Usage { input_tokens: 1_000_000u64, cost_usd: std.f64.INFINITY, has_cost: true }
+    assert compute_cost(neg_rep, pricing).source == .Estimate
+    assert aic_near(compute_cost(neg_rep, pricing).total_usd, 10.0)
+    assert compute_cost(nan_rep, pricing).source == .Estimate
+    assert compute_cost(inf_rep, pricing).source == .Estimate
+    assert compute_cost(nan_rep, ModelPricing {}).source == .Absent
+}
+
+test "sanitizes negative, NaN, infinite, and overflowing rates safely" {
+    let invalid_only = ModelPricing {
+        input_per_million: .Some(-3.0),
+        output_per_million: .Some(std.f64.NAN),
+        reasoning_per_million: .Some(std.f64.INFINITY),
+        cache_read_per_million: .Some(std.f64.NEG_INFINITY),
+    }
+    assert !has_pricing(invalid_only)
+    assert compute_cost(Usage { input_tokens: 1_000u64 }, invalid_only).source == .Absent
+
+    assert cost_for_tokens(1_000u64, -5.0) == 0.0
+    assert cost_for_tokens(1_000u64, std.f64.NAN) == 0.0
+    assert cost_for_tokens(1_000u64, std.f64.INFINITY) == 0.0
+    assert cost_for_tokens(0u64, std.f64.INFINITY) == 0.0
+    assert cost_for_tokens(1_000u64, -0.0).to_bits() == 0u64
+
+    // Avoids spurious overflow when tokens * rate exceeds f64 max but scaled result is finite.
+    assert aic_near(cost_for_tokens(1_000_000u64, 1.0e308), 1.0e308)
+
+    // Saturates cleanly to finite max when even the scaled product or sum overflows f64.
+    let sat_prod: f64 = cost_for_tokens(std.u64.MAX, 1.0e308)
+    assert std.f64.is_finite(sat_prod) && sat_prod == AIC_F64_MAX
+
+    let huge_sum_pricing = ModelPricing {
+        input_per_million: .Some(1.0e308),
+        output_per_million: .Some(1.0e308),
+    }
+    let got_sum: CostBreakdown = compute_cost(
+        Usage { input_tokens: 1_000_000u64, output_tokens: 1_000_000u64 },
+        huge_sum_pricing,
+    )
+    assert got_sum.source == .Estimate
+    assert std.f64.is_finite(got_sum.total_usd) && got_sum.total_usd == AIC_F64_MAX
+
+    // Invalid multiplier factors are ignored (treated as 1.0); zero factor zeroes the cost.
+    let bad_mul = ModelPricing {
+        input_per_million: .Some(2.0),
+        output_per_million: .Some(10.0),
+        cache_read_per_million: .Some(0.5),
+        multipliers: [
+            CostMultiplier {
+                factor: CostFactor { input: -2.0, output: std.f64.NAN, cache_read: std.f64.INFINITY },
+            },
+        ],
+    }
+    let bad_got: CostBreakdown = compute_cost(
+        Usage { input_tokens: 1_500_000u64, output_tokens: 1_000_000u64, cache_read_tokens: 500_000u64 },
+        bad_mul,
+    )
+    assert aic_near(bad_got.input_usd, 2.0)
+    assert aic_near(bad_got.output_usd, 10.0)
+    assert aic_near(bad_got.cache_read_usd, 0.25)
+    assert aic_near(bad_got.total_usd, 12.25)
+
+    let zero_mul = ModelPricing {
+        input_per_million: .Some(2.0),
+        multipliers: [CostMultiplier { factor: CostFactor.all(0.0) }],
+    }
+    assert compute_cost(Usage { input_tokens: 1_000_000u64 }, zero_mul).total_usd == 0.0
+}
+
+test "compute_cost defaults batch to false while CostFacts preserves unknown" {
+    let pricing = ModelPricing {
+        input_per_million: .Some(10.0),
+        multipliers: [
+            CostMultiplier {
+                when: CostWhen { batch: .Some(false) },
+                factor: CostFactor.all(1.5),
+            },
+            CostMultiplier {
+                when: CostWhen { batch: .Some(true), negated: true },
+                factor: CostFactor.all(2.0),
+            },
+            CostMultiplier {
+                when: CostWhen { batch: .Some(true) },
+                factor: CostFactor.all(0.5),
+            },
+        ],
+    }
+    let usage = Usage { input_tokens: 1_000_000u64 }
+    assert aic_near(compute_cost(usage, pricing).total_usd, 30.0)
+    assert aic_near(compute_cost_with(usage, pricing, CostFacts {}).total_usd, 10.0)
+    assert aic_near(compute_cost_with(usage, pricing, CostFacts { batch: .Some(true) }).total_usd, 5.0)
+}
+
+test "reasoning multiplier resolves to 1.0 for explicit rate and inherits output otherwise" {
+    let usage = Usage { output_tokens: 2_000_000u64, reasoning_tokens: 1_000_000u64 }
+    let explicit_price_only = ModelPricing {
+        output_per_million: .Some(10.0),
+        reasoning_per_million: .Some(4.0),
+        multipliers: [CostMultiplier { factor: CostFactor { output: 2.0 } }],
+    }
+    let got_exp: CostBreakdown = compute_cost(usage, explicit_price_only)
+    assert aic_near(got_exp.output_usd, 20.0)
+    assert aic_near(got_exp.reasoning_usd, 4.0)
+    assert aic_near(got_exp.total_usd, 24.0)
+
+    let explicit_both = ModelPricing {
+        output_per_million: .Some(10.0),
+        reasoning_per_million: .Some(4.0),
+        multipliers: [CostMultiplier { factor: CostFactor { output: 2.0, reasoning: .Some(3.0) } }],
+    }
+    let got_both: CostBreakdown = compute_cost(usage, explicit_both)
+    assert aic_near(got_both.output_usd, 20.0)
+    assert aic_near(got_both.reasoning_usd, 12.0)
+    assert aic_near(got_both.total_usd, 32.0)
+
+    let inherited_price_only = ModelPricing {
+        output_per_million: .Some(10.0),
+        multipliers: [CostMultiplier { factor: CostFactor { output: 2.0 } }],
+    }
+    let got_inh: CostBreakdown = compute_cost(usage, inherited_price_only)
+    assert aic_near(got_inh.output_usd, 20.0)
+    assert aic_near(got_inh.reasoning_usd, 20.0)
+    assert aic_near(got_inh.total_usd, 40.0)
+
+    let inherited_ignores_reasoning = ModelPricing {
+        output_per_million: .Some(10.0),
+        multipliers: [CostMultiplier { factor: CostFactor { output: 2.0, reasoning: .Some(5.0) } }],
+    }
+    let got_inh_ign: CostBreakdown = compute_cost(usage, inherited_ignores_reasoning)
+    assert aic_near(got_inh_ign.output_usd, 20.0)
+    assert aic_near(got_inh_ign.reasoning_usd, 20.0)
+
+    let tier_explicit = ModelPricing {
+        output_per_million: .Some(10.0),
+        tiers: [ContextTier { after_tokens: 100u64, reasoning_per_million: .Some(4.0) }],
+        multipliers: [CostMultiplier { factor: CostFactor { output: 2.0 } }],
+    }
+    let tier_usage = Usage { input_tokens: 200u64, output_tokens: 2_000_000u64, reasoning_tokens: 1_000_000u64 }
+    let got_tier: CostBreakdown = compute_cost(tier_usage, tier_explicit)
+    assert aic_near(got_tier.output_usd, 20.0)
+    assert aic_near(got_tier.reasoning_usd, 4.0)
+}
+
+test "accumulates multiplier scales without premature intermediate saturation" {
+    let usage = Usage { input_tokens: 1_000_000u64 }
+    let hi_cancel = ModelPricing {
+        input_per_million: .Some(1.0),
+        multipliers: [
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e-200 } },
+        ],
+    }
+    let got_hi: CostBreakdown = compute_cost(usage, hi_cancel)
+    assert aic_near(got_hi.input_usd, 1.0e200)
+    assert (got_hi.input_usd - 1.0e200).abs() <= 1.0e185
+
+    let lo_cancel = ModelPricing {
+        input_per_million: .Some(1.0),
+        multipliers: [
+            CostMultiplier { factor: CostFactor { input: 1.0e-200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e-200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+        ],
+    }
+    let got_lo: CostBreakdown = compute_cost(usage, lo_cancel)
+    assert got_lo.input_usd > 0.0 && (got_lo.input_usd - 1.0e-200).abs() <= 1.0e-212
+
+    let rate_cancel = ModelPricing {
+        input_per_million: .Some(1.0e-200),
+        multipliers: [
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+        ],
+    }
+    assert aic_near(compute_cost(usage, rate_cancel).input_usd, 1.0e200)
+
+    let hi_zero = ModelPricing {
+        input_per_million: .Some(1.0),
+        multipliers: [
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+            CostMultiplier { factor: CostFactor { input: 0.0 } },
+        ],
+    }
+    let got_zero: CostBreakdown = compute_cost(usage, hi_zero)
+    assert got_zero.input_usd == 0.0 && got_zero.input_usd.to_bits() == 0u64
+
+    let hi_sat = ModelPricing {
+        input_per_million: .Some(1.0),
+        multipliers: [
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+            CostMultiplier { factor: CostFactor { input: 1.0e200 } },
+        ],
+    }
+    assert compute_cost(usage, hi_sat).input_usd == AIC_F64_MAX
+}
+
+test "stacks multiple context tiers in order and evaluates context_gt multipliers" {
+    let pricing = ModelPricing {
+        input_per_million: .Some(1.0),
+        output_per_million: .Some(10.0),
+        cache_read_per_million: .Some(0.1),
+        cache_write_rates: [
+            CacheWriteRate { ttl: CACHE_TTL_5M, per_million: 1.5 },
+            CacheWriteRate { ttl: CACHE_TTL_1H, per_million: 2.0 },
+        ],
+        tiers: [
+            ContextTier {
+                after_tokens: 1_000u64,
+                input_per_million: .Some(2.0),
+                output_per_million: .Some(20.0),
+                cache_write_rates: [CacheWriteRate { ttl: CACHE_TTL_5M, per_million: 3.0 }],
+            },
+            ContextTier {
+                after_tokens: 10_000u64,
+                input_per_million: .Some(4.0),
+                cache_read_per_million: .Some(0.5),
+                cache_write_rates: [CacheWriteRate { ttl: CACHE_TTL_1H, per_million: 6.0 }],
+            },
+        ],
+        multipliers: [
+            CostMultiplier {
+                when: CostWhen { context_gt: .Some(10_000u64) },
+                factor: CostFactor.all(1.5),
+            },
+            CostMultiplier {
+                when: CostWhen { context_gt: .Some(1_000u64), negated: true },
+                factor: CostFactor.all(0.5),
+            },
+        ],
+    }
+
+    let unit = Usage {
+        input_tokens: 3_000_000u64,
+        output_tokens: 1_000_000u64,
+        cache_read_tokens: 1_000_000u64,
+        cache_write_tokens: 1_000_000u64,
+    }
+
+    // At 1_000: base rates, negated context_gt(1_000) matches (0.5x).
+    let at_base = compute_cost_with(unit, pricing, CostFacts { context_tokens: .Some(1_000u64) })
+    assert aic_near(at_base.input_usd, 0.5)
+    assert aic_near(at_base.output_usd, 5.0)
+    assert aic_near(at_base.cache_read_usd, 0.05)
+    assert aic_near(at_base.cache_write_usd, 0.75)
+
+    // At 10_000: tier 1 only (strict >), neither multiplier matches (1.0x).
+    let at_t1 = compute_cost_with(unit, pricing, CostFacts { context_tokens: .Some(10_000u64) })
+    assert aic_near(at_t1.input_usd, 2.0)
+    assert aic_near(at_t1.output_usd, 20.0)
+    assert aic_near(at_t1.cache_read_usd, 0.1)
+    assert aic_near(at_t1.cache_write_usd, 3.0)
+
+    // At 10_001: tier 2 overrides input/cache_read/1h, keeps tier 1 output/5m, then 1.5x applies.
+    let at_t2_5m = compute_cost_with(
+        unit,
+        pricing,
+        CostFacts { context_tokens: .Some(10_001u64), cache_ttl: .Some(CACHE_TTL_5M) },
+    )
+    assert aic_near(at_t2_5m.input_usd, 6.0)
+    assert aic_near(at_t2_5m.output_usd, 30.0)
+    assert aic_near(at_t2_5m.cache_read_usd, 0.75)
+    assert aic_near(at_t2_5m.cache_write_usd, 4.5)
+
+    let at_t2_1h = compute_cost_with(
+        unit,
+        pricing,
+        CostFacts { context_tokens: .Some(10_001u64), cache_ttl: .Some(CACHE_TTL_1H) },
+    )
+    assert aic_near(at_t2_1h.cache_write_usd, 9.0)
+
+    // Default context_tokens falls back to usage.input_tokens for context_gt.
+    let default_ctx = compute_cost(Usage { input_tokens: 1_000_000u64 }, pricing)
+    assert aic_near(default_ctx.input_usd, 6.0)
+}

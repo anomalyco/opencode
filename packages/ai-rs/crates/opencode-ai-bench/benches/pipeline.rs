@@ -148,11 +148,11 @@ impl Transport for StaticChunkTransport {
                 .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
                 .collect();
             let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
-            Ok(HttpResponse {
-                status: 200,
-                headers: BTreeMap::from([("content-type".to_owned(), content_type.to_owned())]),
+            Ok(HttpResponse::new(
+                200,
+                BTreeMap::from([("content-type".to_owned(), content_type.to_owned())]),
                 body,
-            })
+            ))
         })
     }
 }
@@ -364,44 +364,25 @@ mod protocol_decode {
     #[divan::bench]
     fn response_fold_1000_deltas(bencher: divan::Bencher) {
         let mut events = Vec::with_capacity(1006);
-        events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
-            id: "r-0".into(),
-            native: None,
-        }));
+        events.push(StreamEvent::ReasoningStart(ReasoningStartEvent::new("r-0")));
         for _ in 0..400 {
-            events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
-                id: "r-0".into(),
-                text: "thinking token ".into(),
-                native: None,
-            }));
+            events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent::new(
+                "r-0",
+                "thinking token ",
+            )));
         }
-        events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
-            id: "r-0".into(),
-            text: None,
-            native: None,
-        }));
-        events.push(StreamEvent::TextStart(TextStartEvent {
-            id: "t-0".into(),
-            native: None,
-        }));
+        events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent::new("r-0")));
+        events.push(StreamEvent::TextStart(TextStartEvent::new("t-0")));
         for _ in 0..600 {
-            events.push(StreamEvent::TextDelta(TextDeltaEvent {
-                id: "t-0".into(),
-                text: "output token ".into(),
-                native: None,
-            }));
+            events.push(StreamEvent::TextDelta(TextDeltaEvent::new(
+                "t-0",
+                "output token ",
+            )));
         }
-        events.push(StreamEvent::TextEnd(TextEndEvent {
-            id: "t-0".into(),
-            text: None,
-            native: None,
-        }));
-        events.push(StreamEvent::Finish(FinishEvent {
-            finish: FinishDetails::new(FinishReason::Stop),
-            usage: None,
-            message: None,
-            native: None,
-        }));
+        events.push(StreamEvent::TextEnd(TextEndEvent::new("t-0")));
+        events.push(StreamEvent::Finish(FinishEvent::new(FinishDetails::new(
+            FinishReason::Stop,
+        ))));
 
         bencher.bench_local(|| {
             let batch = events.clone();

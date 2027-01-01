@@ -1,16 +1,23 @@
+import { Devices } from "@opencode/core/device"
+import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Pty } from "@opencode/core/pty"
 import { PtyProtocol } from "@opencode/core/pty/protocol"
 import { PtyTicket } from "@opencode/core/pty/ticket"
-import { Location } from "@opencode/core/location"
-import { LocationServiceMap } from "@opencode/core/location-service-map"
-import { Effect, Queue } from "effect"
+import { Effect, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { authorizedRequest, singleSearchParam } from "../middleware/authorization"
+import {
+  isPrincipalRevoked,
+  principalKey,
+  resolvePrincipal,
+  singleSearchParam,
+} from "../middleware/authorization"
+import { DeviceStreamTracker } from "../stream-tracker"
 import { ForbiddenError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   PTY_CONNECT_TICKET_QUERY,
@@ -28,6 +35,8 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     const tickets = yield* PtyTicket.Service
     const cors = yield* CorsConfig
     const auth = yield* ServerAuth.Config
+    const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
+    const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
 
     return handlers
       .handle(
@@ -98,11 +107,13 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
           const pty = yield* Pty.Service
           const location = yield* Location.Service
           yield* pty.get(ctx.params.ptyID).pipe(Effect.catchTag("Pty.NotFoundError", () => notFound(ctx.params.ptyID)))
+          const principal = ServerAuth.required(auth) ? yield* resolvePrincipal(request, auth, devices) : undefined
           return yield* response(
             tickets.issue({
               ptyID: ctx.params.ptyID,
               directory: location.directory,
               workspaceID: location.workspaceID,
+              ...(principal ? { principalId: principalKey(principal) } : {}),
             }),
           )
         }),
@@ -116,18 +127,23 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
           const ref = LocationServiceMap.canonical(requestRef(ctx.request))
           const params = yield* HttpServerRequest.ParsedSearchParams
           const ticket = singleSearchParam(params, PTY_CONNECT_TICKET_QUERY)
-          if (
-            ticket !== undefined &&
-            !(yield* tickets.consume({
+          let trackedPrincipal: string | undefined
+          if (ticket !== undefined) {
+            const consumed = yield* tickets.consumePrincipal({
               ticket,
               ptyID: ctx.params.ptyID,
               directory: ref.directory,
               workspaceID: ref.workspaceID,
-            }))
-          )
-            return HttpServerResponse.empty({ status: 403 })
-          if (ticket === undefined && ServerAuth.required(auth) && !(yield* authorizedRequest(ctx.request, auth)))
-            return HttpServerResponse.empty({ status: 401 })
+            })
+            if (!consumed.ok) return HttpServerResponse.empty({ status: 403 })
+            if (consumed.principalId !== undefined && isPrincipalRevoked(consumed.principalId, devices))
+              return HttpServerResponse.empty({ status: 401 })
+            trackedPrincipal = consumed.principalId
+          } else if (ServerAuth.required(auth)) {
+            const principal = yield* resolvePrincipal(ctx.request, auth, devices)
+            if (!principal) return HttpServerResponse.empty({ status: 401 })
+            trackedPrincipal = principalKey(principal)
+          }
 
           return yield* Effect.gen(function* () {
             const pty = yield* Pty.Service
@@ -171,6 +187,13 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               attachment.activate()
             }
 
+            if (streamTracker && trackedPrincipal !== undefined) {
+              yield* streamTracker.track(trackedPrincipal, {
+                close: () => {
+                  Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                },
+              })
+            }
             yield* runPtySocket({
               socket,
               outbox,

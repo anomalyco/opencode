@@ -344,7 +344,7 @@ pub fn file_actions(s: &App, p: &Pal, session: &str, file: session_view::Changed
     let info = s.session_untracked(session)?;
     // Workspace-qualified paths use the machine file viewer. A server without
     // that route cannot open them; never substitute a local file of the same name.
-    if info.workspace_id().is_some() && !crate::session::meta::flags::flag(s, session, "machines") {
+    if info.workspace_id().is_some() && !crate::session::meta::flags::flag(s, session, "devices") {
         return None;
     }
     let path = match &file {

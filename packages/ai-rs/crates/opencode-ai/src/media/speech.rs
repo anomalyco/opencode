@@ -23,6 +23,7 @@ use crate::transport::ExecutedResponse;
 
 /// Provider-native voice identifier: a voice name or ID string, or `{ id }` for OpenAI custom voices.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SpeechVoice {
     /// Name variant.
     Name(String),
@@ -95,6 +96,7 @@ impl<'de> Deserialize<'de> for SpeechVoice {
 
 /// One alignment timestamp entry (characters on ElevenLabs, words on Cartesia).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechTimestamp {
     /// Text content.
     pub text: String,
@@ -104,6 +106,17 @@ pub struct SpeechTimestamp {
     /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
+}
+
+impl SpeechTimestamp {
+    /// Create a new `SpeechTimestamp`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+        }
+    }
 }
 
 /// Strictly positive, finite speech playback speed (`> 0.0` and finite), mirroring
@@ -248,6 +261,7 @@ impl SpeechRequest {
 
 /// Completed speech generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechResponse {
     /// Audio asset payload.
     pub audio: MediaAsset,
@@ -262,8 +276,39 @@ pub struct SpeechResponse {
     pub native: Option<NativeMetadata>,
 }
 
+impl SpeechResponse {
+    /// Create a new `SpeechResponse`.
+    pub fn new(audio: MediaAsset) -> Self {
+        Self {
+            audio,
+            timestamps: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set alignment timestamps.
+    pub fn timestamps(mut self, timestamps: impl IntoIterator<Item = SpeechTimestamp>) -> Self {
+        self.timestamps = Some(timestamps.into_iter().collect());
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
 /// Terminal speech stream event carrying the assembled audio clip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechFinishEvent {
     /// Audio asset payload.
     pub audio: MediaAsset,
@@ -273,6 +318,29 @@ pub struct SpeechFinishEvent {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl SpeechFinishEvent {
+    /// Create a new `SpeechFinishEvent`.
+    pub fn new(audio: MediaAsset) -> Self {
+        Self {
+            audio,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral speech streaming event.

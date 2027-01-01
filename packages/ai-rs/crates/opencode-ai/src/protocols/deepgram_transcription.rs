@@ -23,6 +23,7 @@ pub const PATH: &str = "/v1/listen";
 
 /// Typed provider-native options for Deepgram Transcription. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DeepgramTranscriptionOptions {
     /// Smart format.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -60,9 +61,74 @@ pub struct DeepgramTranscriptionOptions {
 }
 
 impl DeepgramTranscriptionOptions {
+    /// Create a new `DeepgramTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set keyterm.
     pub fn keyterm(mut self, terms: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.keyterm = Some(terms.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set smart format.
+    pub fn smart_format(mut self, smart_format: bool) -> Self {
+        self.smart_format = Some(smart_format);
+        self
+    }
+
+    /// Set punctuate.
+    pub fn punctuate(mut self, punctuate: bool) -> Self {
+        self.punctuate = Some(punctuate);
+        self
+    }
+
+    /// Set paragraphs.
+    pub fn paragraphs(mut self, paragraphs: bool) -> Self {
+        self.paragraphs = Some(paragraphs);
+        self
+    }
+
+    /// Set utterances.
+    pub fn utterances(mut self, utterances: bool) -> Self {
+        self.utterances = Some(utterances);
+        self
+    }
+
+    /// Set detect language.
+    pub fn detect_language(mut self, detect_language: Value) -> Self {
+        self.detect_language = Some(detect_language);
+        self
+    }
+
+    /// Set diarize model.
+    pub fn diarize_model(mut self, diarize_model: impl Into<String>) -> Self {
+        self.diarize_model = Some(diarize_model.into());
+        self
+    }
+
+    /// Set filler words.
+    pub fn filler_words(mut self, filler_words: bool) -> Self {
+        self.filler_words = Some(filler_words);
+        self
+    }
+
+    /// Set numerals.
+    pub fn numerals(mut self, numerals: bool) -> Self {
+        self.numerals = Some(numerals);
+        self
+    }
+
+    /// Set mip opt out.
+    pub fn mip_opt_out(mut self, mip_opt_out: bool) -> Self {
+        self.mip_opt_out = Some(mip_opt_out);
+        self
+    }
+
+    /// Set tag.
+    pub fn tag(mut self, tag: Value) -> Self {
+        self.tag = Some(tag);
         self
     }
 }

@@ -126,6 +126,7 @@ pub trait Clock: Send + Sync {
 
 /// Real wall-clock and Tokio timer implementation of [`Clock`].
 #[derive(Debug, Default, Clone, Copy)]
+#[allow(clippy::exhaustive_structs, reason = "deliberately closed unit struct")]
 pub struct SystemClock;
 
 impl Clock for SystemClock {
@@ -149,13 +150,22 @@ impl Clock for SystemClock {
 
 /// A submitted queued generation. Store `id` with the provider and model ID to read the job later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Job {
     /// Unique identifier.
     pub id: String,
 }
 
+impl Job {
+    /// Create a new `Job` from its provider-assigned identifier.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+}
+
 /// Progress telemetry reported while a queued generation is running.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct JobProgress {
     /// Normalized `0.0..=1.0` when the provider reports progress.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -200,6 +210,7 @@ pub struct JobProgress {
 
 /// Progress observation emitted while polling a queued generation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ProgressEvent {
     /// Unique identifier.
     pub id: String,
@@ -323,6 +334,7 @@ pub(crate) struct StartedJob {
 
 /// Options for job-by-ID calls (`status`, `result`, `cancel`).
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct JobOptions {
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
@@ -351,6 +363,7 @@ impl JobOptions {
 
 /// How a queued generation is polled.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct PollOptions {
     /// Delay between status reads (defaults to 5s; set `Duration::ZERO` for instant polling in tests).
     pub interval: Duration,
@@ -388,6 +401,7 @@ impl PollOptions {
 
 /// Polling and per-call runtime options for `generate` / `stream` call builders on queued modalities.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct AwaitOptions {
     /// Poll.
     pub poll: PollOptions,

@@ -321,6 +321,7 @@ const locations = makeGlobalNode({
                       ),
                       Machines.node.mock({
                         caseInsensitive: () => undefined,
+                        runningProcesses: () => 0,
                         configureRelays: () => {},
                         transferPolicy: () => ({
                           relayed: () => false,
@@ -3185,6 +3186,45 @@ describe("Automation", () => {
         )
         expect(secondLoop.asked.map((request) => [request.action, request.resources])).toEqual([["read", ["*"]]])
         yield* Fiber.interrupt(secondLoop.answerLoop)
+      }),
+    )
+
+    it.effect("scans the file() global for read, edit, and external_directory permissions", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [
+          { action: "execute", resource: "*", effect: "allow" },
+          { action: "webfetch", resource: "*", effect: "allow" },
+          { action: "read", resource: "*", effect: "ask" },
+          { action: "edit", resource: "*", effect: "ask" },
+          { action: "external_directory", resource: "*", effect: "ask" },
+        ]
+        const cases: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
+          ["read-text", `return { state: await file("a").text() }`, ["read", "external_directory"]],
+          [
+            "read-slice",
+            `return { state: (await file("a").slice(0, 5).bytes()).length }`,
+            ["read", "external_directory"],
+          ],
+          ["write", `await file("a").write("x")`, ["edit", "external_directory"]],
+          ["append", `await file("a").append("x")`, ["edit", "external_directory"]],
+          ["delete", `const f = file("a"); await f.delete()`, ["edit", "external_directory"]],
+          [
+            "fetch-body",
+            `await fetch("https://example.com", { method: "POST", body: file("a") })`,
+            ["read", "external_directory"],
+          ],
+          ["escaped-ref", `const f = file("a"); return f`, ["read", "external_directory"]],
+          ["aliased-fn", `const fn = file; return fn`, ["read", "external_directory"]],
+          ["fn-member", `return { state: await file.call(null, "a").text() }`, ["read", "external_directory"]],
+          ["shadowed", `const file = { text: () => "hi" }; return { state: file.text() }`, []],
+        ]
+        for (const [name, source, expected] of cases) {
+          const { asked, answerLoop } = yield* answerAsks
+          yield* automations.create({ sessionID, name, trigger: every("1 minute"), action: code(source) }, invocation)
+          yield* Fiber.interrupt(answerLoop)
+          expect(asked.map((request) => request.action)).toEqual([...expected])
+        }
       }),
     )
 
