@@ -928,7 +928,21 @@ pub(crate) async fn build_json_request(
     spec: JsonRequestSpec<'_>,
 ) -> Result<crate::transport::HttpRequest> {
     let url = build_request_url(spec.base_url, spec.path, spec.model, spec.merged_http)?;
-    let bytes = serde_json::to_vec(spec.body).map_err(|err| {
+    // Compaction, decision, extraction and embedding bodies carry session text and bypass
+    // request preparation, so NULs are stripped from the encoded body here (base64-free bodies
+    // skip the copy).
+    let cleaned;
+    let body = if crate::protocols::sanitize::has_nul_object(spec.body) {
+        cleaned = {
+            let mut body = spec.body.clone();
+            crate::protocols::sanitize::strip_nul_object(&mut body);
+            body
+        };
+        &cleaned
+    } else {
+        spec.body
+    };
+    let bytes = serde_json::to_vec(body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize {}: {err}", spec.body_label))
     })?;
     let auth_headers = spec

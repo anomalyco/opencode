@@ -367,6 +367,19 @@ impl MediaBody {
     ) -> Result<()> {
         match self {
             Self::Json { value, .. } => {
+                // Prompts reach media routes too (image edits, transcription hints); base64 payloads
+                // never hold a NUL, so the clone only happens when plain text needs cleaning.
+                let cleaned;
+                let value = if crate::protocols::sanitize::has_nul_object(value) {
+                    cleaned = {
+                        let mut value = value.clone();
+                        crate::protocols::sanitize::strip_nul_object(&mut value);
+                        value
+                    };
+                    &cleaned
+                } else {
+                    value
+                };
                 let bytes = serde_json::to_vec(value).map_err(|err| {
                     AiError::invalid_request(format!("Failed to serialize request body: {err}"))
                 })?;

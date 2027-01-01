@@ -20,6 +20,7 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
+use crate::protocols::sanitize::strip_nul_object;
 use crate::protocols::shared::{
     apply_request_headers, build_request_url, flatten_request, project_tool_schemas,
 };
@@ -1376,6 +1377,7 @@ fn compile_language_request(
     };
 
     merged_http.merge_body_into(&mut body)?;
+    strip_nul_object(&mut body);
 
     let path = resolved
         .model

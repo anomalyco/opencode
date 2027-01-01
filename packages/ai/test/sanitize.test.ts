@@ -53,6 +53,38 @@ describe("sanitizeSurrogates", () => {
     ])
   })
 
+  test("drops NUL bytes in message text, tool input, tool output, and keys", () => {
+    const messages = [
+      Message.user("HEAD\u0000multi_ack thin-pack"),
+      Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { "q\u0000k": "in\u0000put" } })]),
+      Message.tool({ id: "call_1", name: "lookup", result: { output: ["\u0000\u0000", "result \u0000"] } }),
+    ]
+    const sanitized = sanitizeRequest(
+      ai.request({ model, system: "system \u0000prompt", tools: [tool], messages, maxTokens: 10 }),
+    )
+
+    expect(sanitized.messages.every((message) => Schema.is(Message)(message))).toBe(true)
+    expect(sanitized.system).toEqual([{ type: "text", text: "system prompt" }])
+    expect(sanitized.messages).toEqual([
+      Message.user("HEADmulti_ack thin-pack"),
+      Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { qk: "input" } })]),
+      Message.tool({ id: "call_1", name: "lookup", result: { output: ["", "result "] } }),
+    ])
+    expect(sanitized.tools[0]).toBe(tool)
+    expect(sanitized.maxTokens).toBe(10)
+  })
+
+  test("shares NUL-free messages and repairs only the ones that need it", () => {
+    const clean = Message.user("hello")
+    const poisoned = Message.user("abc\u0000def")
+    const output = sanitizeSurrogates({ messages: [clean, poisoned] })
+
+    expect(output.messages[0]).toBe(clean)
+    expect(output.messages[1]).not.toBe(poisoned)
+    expect(output.messages[1]).toEqual(Message.user("abcdef"))
+    expect(sanitizeSurrogates({ text: "no nul" }).text).toBe("no nul")
+  })
+
   test("keeps clean requests equal and shares unchanged nested values", () => {
     const messages = [Message.user("hello \u{1F600}"), Message.assistant("hi")]
     const request = ai.request({
