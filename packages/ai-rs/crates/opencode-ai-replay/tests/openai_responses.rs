@@ -9,14 +9,19 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use opencode_ai::error::{NetworkDelivery, NetworkRecovery};
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai::{self, ImageGenerationOptions};
 use opencode_ai::providers::opencode;
+use opencode_ai::transport::{
+    WebSocketConnector, WebSocketFallback, WebSocketFrame, WebSocketHandshake, WebSocketPool,
+    WebSocketPoolSettings,
+};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, CachePolicy, Client, FinishReason, MediaAsset, MediaPart,
-    Message, ModelDefinition, NetworkDelivery, NetworkRecovery, Request, RunOptions, StreamEvent,
-    TextPart, ToolCallPart, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
-    ToolResultValue, UserContentPart, WebSocketConnector, WebSocketFallback, WebSocketFrame,
-    WebSocketHandshake, WebSocketOptions, WebSocketPool, WebSocketPoolSettings,
+    Message, RunOptions, StreamEvent, TextPart, TextRequest, ToolCallPart, ToolChoice,
+    ToolDefinition, ToolResultContentPart, ToolResultPart, ToolResultValue, UserContentPart,
+    WebSocketOptions,
 };
 use opencode_ai_replay::{
     CassetteTransport, CassetteWebSocketConnector, RedactOptions, ReplayOptions,
@@ -81,11 +86,11 @@ async fn replays_openai_responses_gpt_5_5_reasoning() {
         .api_key("fixture")
         .model("gpt-5.5");
 
-    let req = Request::prompt(model, "Think briefly, then reply exactly with: Hello!")
+    let req = TextRequest::prompt(model, "Think briefly, then reply exactly with: Hello!")
         .system("Show concise reasoning when the provider supports visible reasoning summaries.")
         .cache(CachePolicy::None)
         .max_tokens(120)
-        .provider_options(
+        .native(
             opencode_ai::providers::openai::OpenAiResponsesOptions::default()
                 .reasoning_effort(opencode_ai::ReasoningEffort::Low)
                 .reasoning_summary("auto"),
@@ -116,14 +121,14 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
         .api_key("fixture")
         .model("gpt-5.5");
 
-    let first_req = Request::prompt(
+    let first_req = TextRequest::prompt(
         model.clone(),
         "Think briefly, then reply exactly with: Hello!",
     )
     .system("Show concise reasoning when the provider supports visible reasoning summaries.")
     .cache(CachePolicy::None)
     .max_tokens(120)
-    .provider_options(
+    .native(
         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
             .store(false)
             .include(["reasoning.encrypted_content"])
@@ -169,7 +174,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
         AssistantContentPart::Text(TextPart::new(first.message.text())),
     ]);
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [
             Message::user("Think briefly, then reply exactly with: Hello!"),
@@ -179,7 +184,7 @@ async fn replays_openai_responses_gpt_5_5_reasoning_continuation() {
     )
     .cache(CachePolicy::None)
     .max_tokens(40)
-    .provider_options(
+    .native(
         opencode_ai::providers::openai::OpenAiResponsesOptions::default()
             .store(false)
             .include(["reasoning.encrypted_content"])
@@ -205,7 +210,7 @@ async fn replays_openai_responses_gpt_5_5_tool_loop() {
         .model("gpt-5.5");
     let system = "Use the get_weather tool exactly once. After the tool result, reply exactly: Paris is sunny.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .cache(CachePolicy::None)
         .max_tokens(80)
@@ -218,7 +223,7 @@ async fn replays_openai_responses_gpt_5_5_tool_loop() {
     assert_eq!(calls[0].name, "get_weather");
     assert_eq!(calls[0].input["city"], "Paris");
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [
             Message::user("What is the weather in Paris?"),
@@ -265,7 +270,7 @@ async fn replays_openai_responses_gpt_5_5_image_tool_result() {
         schema,
     );
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         [
             Message::user("Use the read_screenshot tool, then reply with the words shown."),
@@ -317,7 +322,7 @@ async fn replays_openai_responses_cache_reports_cached_tokens() {
         .api_key("fixture")
         .model("gpt-4.1-mini");
 
-    let req = Request::prompt(model, "Say hi.")
+    let req = TextRequest::prompt(model, "Say hi.")
         .system(large_cacheable_system())
         .max_tokens(16)
         .temperature(0.0)
@@ -346,11 +351,14 @@ async fn replays_openai_responses_cache_gpt_6_2_sol() {
         .api_key("fixture")
         .model("gpt-6.2-sol");
 
-    let req = Request::prompt(model, "Say hi.")
+    let req = TextRequest::prompt(model, "Say hi.")
         .system(large_cacheable_system())
         .max_tokens(64)
         .affinity("recorded-cache-test-gpt-6-2")
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(
+            openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        );
 
     let first = client.generate(req.clone()).await.unwrap();
     assert!(
@@ -398,12 +406,15 @@ const ASYNC_SYSTEM: &str = "Start the weather lookup and answer the independent 
 const ASYNC_PROMPT: &str = "Check the weather for Paris. Meanwhile, list three essentials for any city trip, one line each.";
 const ASYNC_RESULT: &str = "Paris: 22°C and clear";
 
-fn async_request(model: opencode_ai::Model, messages: Vec<Message>) -> Request {
-    Request::messages(model, messages)
+fn async_request(model: opencode_ai::Model, messages: Vec<Message>) -> TextRequest {
+    TextRequest::messages(model, messages)
         .system(ASYNC_SYSTEM)
         .tools([async_weather_tool()])
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low)
+        .native(
+            openai::OpenAiResponsesOptions::default()
+                .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+        )
 }
 
 #[tokio::test]
@@ -576,10 +587,14 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
         .api_key("fixture")
         .model("gpt-6-luna");
 
-    let first_req = Request::prompt(model.clone(), "What's the weather in Paris? Use the tool.")
-        .tools([async_weather_tool()])
-        .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+    let first_req =
+        TextRequest::prompt(model.clone(), "What's the weather in Paris? Use the tool.")
+            .tools([async_weather_tool()])
+            .max_tokens(2048)
+            .native(
+                openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            );
 
     let first = client.generate(first_req).await.unwrap();
     let calls = first.message.tool_calls();
@@ -599,10 +614,13 @@ async fn replays_async_tools_awaits_in_loop_like_any_tool() {
 
     let second = client
         .generate(
-            Request::messages(model, history)
+            TextRequest::messages(model, history)
                 .tools([async_weather_tool()])
                 .max_tokens(2048)
-                .reasoning(opencode_ai::ReasoningEffort::Low),
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                ),
         )
         .await
         .unwrap();
@@ -637,7 +655,7 @@ async fn replays_openai_responses_hosted_image_generation_and_edit() {
     );
     let first = client
         .generate(
-            Request::messages(model.clone(), [initial.clone()])
+            TextRequest::messages(model.clone(), [initial.clone()])
                 .tools(tools.clone())
                 .tool_choice(ToolChoice::tool("image_generation")),
         )
@@ -673,7 +691,7 @@ async fn replays_openai_responses_hosted_image_generation_and_edit() {
 
     let edited = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     initial,
@@ -719,9 +737,12 @@ async fn replays_openai_responses_hosted_video_read_and_follow_up() {
     ]);
     let first = client
         .generate(
-            Request::messages(model.clone(), [video.clone()])
+            TextRequest::messages(model.clone(), [video.clone()])
                 .tools([openai::video_read()])
-                .reasoning(opencode_ai::ReasoningEffort::Low),
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                ),
         )
         .await
         .unwrap();
@@ -739,7 +760,7 @@ async fn replays_openai_responses_hosted_video_read_and_follow_up() {
 
     let second = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     video,
@@ -748,7 +769,10 @@ async fn replays_openai_responses_hosted_video_read_and_follow_up() {
                 ],
             )
             .tools([openai::video_read()])
-            .reasoning(opencode_ai::ReasoningEffort::Low),
+            .native(
+                openai::OpenAiResponsesOptions::default()
+                    .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+            ),
         )
         .await
         .unwrap();
@@ -783,7 +807,7 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
     let system = "Call get_weather once, then reply exactly: Paris is sunny.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-1"));
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .max_tokens(50)
@@ -795,7 +819,7 @@ async fn replays_openai_responses_websocket_continues_tool_call_over_one_socket(
         .unwrap();
     let call = first.message.tool_calls()[0].clone();
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [
             Message::user("What is the weather in Paris?"),
@@ -848,7 +872,7 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
 
     let first = client
         .generate(
-            Request::prompt(model.clone(), "Reply exactly: Alpha.")
+            TextRequest::prompt(model.clone(), "Reply exactly: Alpha.")
                 .system(system)
                 .max_tokens(30)
                 .cache(CachePolicy::None),
@@ -862,7 +886,7 @@ async fn replays_openai_responses_websocket_reconstructs_full_context_after_reco
 
     let second = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::user("Reply exactly: Alpha."),
@@ -989,7 +1013,7 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
     let system = "Follow the user's exact reply instruction.";
     let ws_opts = RunOptions::new().websocket(WebSocketOptions::session("ws-3"));
 
-    let req1 = Request::prompt(model.clone(), "Reply exactly: Ready.")
+    let req1 = TextRequest::prompt(model.clone(), "Reply exactly: Ready.")
         .system(system)
         .max_tokens(30)
         .cache(CachePolicy::None);
@@ -1003,7 +1027,7 @@ async fn replays_openai_responses_websocket_recovers_from_explicit_continuation_
     // Simulate a server-side reconnect with a stale continuation checkpoint (same as TS `channel.reconnect(true)`).
     swap_next.store(true, Ordering::SeqCst);
 
-    let req2 = Request::messages(
+    let req2 = TextRequest::messages(
         model,
         [
             Message::user("Reply exactly: Ready."),
@@ -1045,7 +1069,7 @@ async fn replays_pdf_openai_user_input() {
         .api_key("fixture")
         .model("gpt-4o-mini");
 
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         model,
         [
             UserContentPart::Media(
@@ -1082,7 +1106,7 @@ async fn replays_pdf_openai_tool_result() {
     .unwrap();
     let read_pdf = ToolDefinition::new("read_pdf", "Read the attached PDF.", schema);
 
-    let req = Request::messages(
+    let req = TextRequest::messages(
         model,
         [
             Message::user("Return only the verification code from the PDF."),
@@ -1133,7 +1157,7 @@ async fn replays_opencode_answers_over_responses() {
         .unwrap();
 
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");

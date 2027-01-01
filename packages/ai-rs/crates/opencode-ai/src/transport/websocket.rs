@@ -21,7 +21,7 @@ use crate::error::{
     TransportOperation, TransportType,
 };
 use crate::schema::options::Timeout;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 pub use crate::transport::continuation::ChannelCheckpoint;
 use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
@@ -44,6 +44,7 @@ const OVERSIZED_BODY_PREFIX: usize = 2000;
 /// - `Request`: falls back to HTTP for that request only and retries WebSocket next time.
 /// - `Never`: surfaces the WebSocket failure without falling back to HTTP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WebSocketFallback {
     /// Sticky variant.
     #[default]
@@ -56,6 +57,7 @@ pub enum WebSocketFallback {
 
 /// Lifecycle events emitted by [`WebSocketPool`] to `on_event`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WebSocketEventType {
     /// Connect variant.
     Connect,
@@ -108,6 +110,7 @@ impl WebSocketEventType {
 
 /// Event delivered to [`WebSocketPoolSettings::on_event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketEvent {
     /// Event type.
     pub event_type: WebSocketEventType,
@@ -117,13 +120,47 @@ pub struct WebSocketEvent {
     pub attributes: BTreeMap<String, String>,
 }
 
+impl WebSocketEvent {
+    /// Create a new `WebSocketEvent`.
+    pub fn new(event_type: WebSocketEventType, session: impl Into<String>) -> Self {
+        Self {
+            event_type,
+            session: session.into(),
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// Set event attributes.
+    pub fn attributes(mut self, attributes: BTreeMap<String, String>) -> Self {
+        self.attributes = attributes;
+        self
+    }
+}
+
 /// Context passed to pool hooks (`on_handshake`, `on_send`, `on_receive`).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WebSocketHookContext {
     /// Session.
     pub session: String,
     /// Request.
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
+}
+
+impl WebSocketHookContext {
+    /// Create a new `WebSocketHookContext`.
+    pub fn new(session: impl Into<String>) -> Self {
+        Self {
+            session: session.into(),
+            request: None,
+        }
+    }
+
+    /// Attach the associated request.
+    pub fn request(mut self, request: TextRequest) -> Self {
+        self.request = Some(request);
+        self
+    }
 }
 
 pub type HandshakeHook = Arc<
@@ -140,6 +177,7 @@ pub type EventHook = Arc<dyn Fn(WebSocketEvent) + Send + Sync>;
 
 /// Configuration for [`WebSocketPool`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WebSocketPoolSettings {
     /// Connector used to open new sockets. Defaults to `TungsteniteConnector` when `websocket`
     /// feature is enabled.
@@ -302,7 +340,7 @@ pub struct WebSocketChannelExchange {
     pub rotate_after: Option<Duration>,
     pub fallback: FallbackFactory,
     pub driver: Box<dyn WebSocketChannelDriver>,
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
 }
 
 /// Active WebSocket exchange returned by a pool or direct executor.
@@ -341,6 +379,7 @@ impl WebSocketChannelExecution {
 
 /// Either a reusable session [`WebSocketPool`] or a direct [`WebSocketConnector`] (one socket per call).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum WebSocketSource {
     /// Pool variant.
     Pool(Arc<WebSocketPool>),
@@ -2187,7 +2226,7 @@ fn handshake_affinity(hs: &WebSocketHandshake) -> String {
 
 fn resolve_idle_timeout(
     options: &WebSocketOptions,
-    request: Option<&Request>,
+    request: Option<&TextRequest>,
 ) -> Result<Option<Duration>> {
     let request_timeout = request.and_then(|req| req.model.http().merge(&req.http).timeout);
     if let Some(cfg) = request_timeout {
@@ -2222,7 +2261,7 @@ struct PooledExchangeState {
     driver: Box<dyn WebSocketChannelDriver>,
     create: ChannelCreate,
     url: String,
-    request: Option<Request>,
+    request: Option<TextRequest>,
     fallback: Option<FallbackFactory>,
     fallback_stream: Option<FrameStream>,
     idle_timeout: Option<Duration>,
@@ -3138,6 +3177,7 @@ mod live {
 
     /// Live WebSocket connector backed by `tokio-tungstenite` + `rustls` (`ring`).
     #[derive(Debug, Clone, Default)]
+    #[allow(clippy::exhaustive_structs, reason = "deliberately closed unit struct")]
     pub struct TungsteniteConnector;
 
     impl WebSocketConnector for TungsteniteConnector {

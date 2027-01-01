@@ -16,10 +16,10 @@ use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
 };
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, NativeOptions, TimeoutConfig, ToolSchemaSanitizer,
+    Capabilities, Compatibility, HttpOptions, NativeMap, TimeoutOptions, ToolSchemaSanitizer,
     ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::ToolEntry;
 use crate::transport::{
     BoxFuture, ExecutedResponse, HttpMiddleware, HttpRequest, RequestExecutor,
@@ -33,6 +33,7 @@ use crate::transport::{
 /// without altering `Api`, `Provider`, or `Model`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum ApiKind {
     /// Language API modality.
     Language,
@@ -54,6 +55,7 @@ pub enum ApiKind {
 
 /// A compiled outbound language request before transport execution.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompiledRequest {
     /// Selected API name override.
     pub api: String,
@@ -71,7 +73,7 @@ pub(crate) type WebSocketDriverFactory =
 
 /// Decoder turning a [`WebSocketChannelExecution`] into a provider-neutral [`EventStream`].
 pub(crate) type WebSocketStreamDecoder =
-    Box<dyn Fn(&Request, WebSocketChannelExecution) -> EventStream + Send + Sync>;
+    Box<dyn Fn(&TextRequest, WebSocketChannelExecution) -> EventStream + Send + Sync>;
 
 /// Predicate deciding whether a compiled HTTP(S) endpoint URL may upgrade to WebSocket.
 pub(crate) type WebSocketEnabledFn = Box<dyn Fn(&str) -> bool + Send + Sync>;
@@ -150,7 +152,7 @@ pub(crate) trait CompactionProtocol: Send + Sync {
 
     fn compact_endpoint<'a>(
         &'a self,
-        _request: &'a Request,
+        _request: &'a TextRequest,
         _executor: &'a RequestExecutor,
         _middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -164,7 +166,7 @@ pub(crate) trait CompactionProtocol: Send + Sync {
 
     fn compact_trigger<'a>(
         &'a self,
-        _request: &'a Request,
+        _request: &'a TextRequest,
         _executor: &'a RequestExecutor,
         _middlewares: &'a [Arc<dyn HttpMiddleware>],
         _websocket: Option<(&'a WebSocketSource, &'a WebSocketOptions)>,
@@ -181,6 +183,16 @@ pub(crate) trait CompactionProtocol: Send + Sync {
 /// Pure wire protocol implemented by every built-in language API (`openai_chat`, `openai_responses`,
 /// `anthropic_messages`, `gemini`, `bedrock_converse`, etc.).
 pub(crate) trait LanguageProtocol: Send + Sync + 'static {
+    /// Optional underlying protocol that unoverridden header, sanitizer, and capability methods
+    /// delegate to (matching `@opencode/ai`'s `Protocol.extend`).
+    ///
+    /// Path methods, `websocket_support`, `compaction`, and `execute_stream` stay on `self` so
+    /// wrapper overrides of `path`/`path_for`/`decode_stream` are never bypassed and optional
+    /// transports remain opt-in.
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        None
+    }
+
     /// Stable protocol identifier (e.g. `"openai-chat"`, `"openai-responses"`, `"anthropic-messages"`).
     fn id(&self) -> &'static str;
 
@@ -188,7 +200,7 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
     fn path(&self) -> &'static str;
 
     /// Dynamic endpoint path computed from the request (defaults to [`Self::path`]).
-    fn path_for(&self, _request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, _request: &TextRequest) -> Cow<'static, str> {
         Cow::Borrowed(self.path())
     }
 
@@ -196,59 +208,65 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
     ///
     /// Protocols whose path embeds request fields (such as Bedrock Converse's
     /// `/model/{modelId}/converse-stream`) override this; all other protocols inherit [`Self::path_for`].
-    fn request_path(&self, request: &Request, _body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, _body: &Map<String, Value>) -> String {
         self.path_for(request).into_owned()
     }
 
     /// Fixed headers every host on this protocol requires (e.g. `anthropic-version`).
     fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        &[]
+        self.base().map_or(&[], LanguageProtocol::fixed_headers)
     }
 
     /// Dynamic headers computed after body encoding (e.g. `anthropic-beta` merging or Vertex service tier).
     fn extra_headers(
         &self,
-        _request: &Request,
-        _body: &Map<String, Value>,
-        _existing_headers: &BTreeMap<String, String>,
+        request: &TextRequest,
+        body: &Map<String, Value>,
+        existing_headers: &BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
-        BTreeMap::new()
+        self.base().map_or_else(BTreeMap::new, |b| {
+            b.extra_headers(request, body, existing_headers)
+        })
     }
 
     /// Default tool JSON Schema sanitizer for every model on this protocol unless overridden.
     fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
-        None
+        self.base().and_then(LanguageProtocol::sanitizer)
     }
 
     /// Whether this protocol lowers mid-conversation `Message::effort(...)` markers natively.
-    fn supports_effort_updates(&self, _request: &Request) -> bool {
-        false
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
+        self.base()
+            .is_some_and(|b| b.supports_effort_updates(request))
     }
 
     /// Whether this protocol lowers async tools (`async: true` and `running: true` results).
     fn supports_async_tools(&self) -> bool {
-        false
+        self.base()
+            .is_some_and(LanguageProtocol::supports_async_tools)
     }
 
     /// Whether this protocol sends tool namespaces natively; otherwise requests are flattened
     /// before [`Self::encode_request`].
     fn supports_namespaces(&self) -> bool {
-        false
+        self.base()
+            .is_some_and(LanguageProtocol::supports_namespaces)
     }
 
     /// Mid-conversation tool update kinds this protocol can emit in place.
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        &[]
+        self.base().map_or(&[], LanguageProtocol::tool_update_kinds)
     }
 
     /// Whether a tool-update marker at `index` in `request.messages` can be emitted in place.
-    fn tool_update_placeable(&self, _request: &Request, _index: usize) -> bool {
-        true
+    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
+        self.base()
+            .is_none_or(|b| b.tool_update_placeable(request, index))
     }
 
     /// Whether a specific tool entry can be added or removed in place.
-    fn tool_update_declarable(&self, _tool: &ToolEntry) -> bool {
-        true
+    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
+        self.base().is_none_or(|b| b.tool_update_declarable(tool))
     }
 
     /// Optional WebSocket channel support (e.g. OpenAI Responses WebSocket mode).
@@ -261,20 +279,20 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
         None
     }
 
-    /// Encode the canonical [`Request`] into the protocol's wire JSON object.
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>>;
+    /// Encode the canonical [`TextRequest`] into the protocol's wire JSON object.
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>>;
 
     /// Convert a checked HTTP response stream into provider-neutral [`StreamEvent`]s.
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream;
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream;
 
     /// Execute a compiled request over HTTP (or a protocol-specific stateful transport such as
     /// Anthropic message threads or Gemini/Interactions continuation) and return its decoded [`EventStream`].
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         Box::pin(async move {
@@ -294,16 +312,12 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
 /// Enforce the terminal-event guard on a decoded HTTP language stream and attach `http_ctx` to any
 /// stream error that does not already carry one (matching `@opencode/ai`'s `route/client.ts`).
 pub(crate) fn guard_http_stream(
-    request: &Request,
+    request: &TextRequest,
     stream: EventStream,
     http_ctx: crate::error::HttpContext,
 ) -> EventStream {
     use futures_util::StreamExt;
-    let route = format!(
-        "{}/{}",
-        request.model.provider(),
-        request.model.api().name()
-    );
+    let route = request.model.route_label();
     let guarded = crate::client::require_terminal_event(stream, route);
     EventStream::new(guarded.map(move |item| {
         item.map_err(|err| {
@@ -408,7 +422,7 @@ pub(crate) trait ExtractionProtocol: Send + Sync {
 }
 
 /// Custom user-defined streaming format (`Api::custom`).
-pub type CustomStreamFn = Arc<dyn Fn(Request) -> Result<EventStream> + Send + Sync>;
+pub type CustomStreamFn = Arc<dyn Fn(TextRequest) -> Result<EventStream> + Send + Sync>;
 
 /// Model-dependent endpoint path resolver attached to [`ApiOverrides`].
 #[cfg(any(feature = "embedding", feature = "decision", feature = "experimental"))]
@@ -443,7 +457,7 @@ pub(crate) enum ApiImpl {
 }
 
 /// Dynamic per-model native defaults resolver attached to an [`Api`] (e.g. GPT-5 defaults on Azure/Mantle).
-pub(crate) type NativeDefaultsResolver = Arc<dyn Fn(&str) -> NativeOptions + Send + Sync>;
+pub(crate) type NativeDefaultsResolver = Arc<dyn Fn(&str) -> NativeMap + Send + Sync>;
 
 /// Per-model capability resolver attached to an [`Api`].
 pub type ModelCapabilitiesFn = Arc<dyn Fn(&str) -> Capabilities + Send + Sync>;
@@ -452,7 +466,7 @@ pub type ModelCapabilitiesFn = Arc<dyn Fn(&str) -> Capabilities + Send + Sync>;
 pub type ModelCompatibilityFn = Arc<dyn Fn(&str) -> Compatibility + Send + Sync>;
 
 /// Per-request header resolver attached to an [`Api`].
-pub type RequestHeadersFn = Arc<dyn Fn(&Request) -> BTreeMap<String, String> + Send + Sync>;
+pub type RequestHeadersFn = Arc<dyn Fn(&TextRequest) -> BTreeMap<String, String> + Send + Sync>;
 
 /// Host-bound overrides attached to an [`Api`] via [`Api::with`].
 #[derive(Clone, Default)]
@@ -487,7 +501,7 @@ pub struct ApiOverrides {
     pub model_compatibility: Option<ModelCompatibilityFn>,
     /// Request headers.
     pub request_headers: Option<RequestHeadersFn>,
-    pub(crate) native_defaults: NativeOptions,
+    pub(crate) native_defaults: NativeMap,
     pub(crate) native_defaults_fn: Option<NativeDefaultsResolver>,
     /// Default top p.
     pub default_top_p: Option<f64>,
@@ -539,10 +553,10 @@ impl Api {
         }
     }
 
-    /// Construct a custom language API from a single `Request -> EventStream` function.
+    /// Construct a custom language API from a single `TextRequest -> EventStream` function.
     pub fn custom_language(
         name: impl Into<String>,
-        stream: impl Fn(Request) -> Result<EventStream> + Send + Sync + 'static,
+        stream: impl Fn(TextRequest) -> Result<EventStream> + Send + Sync + 'static,
     ) -> Self {
         Self {
             name: name.into(),

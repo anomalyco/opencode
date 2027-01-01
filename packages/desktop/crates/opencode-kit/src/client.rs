@@ -34,6 +34,7 @@ pub use media::MAX_MEDIA_BYTES;
 #[cfg(not(target_arch = "wasm32"))]
 pub use media::TempMediaFile;
 mod output_head;
+pub mod p2p;
 mod plugins;
 #[cfg(not(target_arch = "wasm32"))]
 mod polled;
@@ -62,6 +63,9 @@ pub use hub::{CoalesceOutcome, EventHub, EventReceiver, EventTryIter, HUB_AT, Ss
 pub use ids::{message_id, session_id};
 pub use jobs::{JobEndpoint, is_job_endpoint_unsupported};
 pub use machine_files::{MachineFileTicket, machine_file_route};
+#[cfg(not(target_arch = "wasm32"))]
+pub use p2p::{ClientWebSocket, connect_websocket};
+pub use p2p::{P2pServerConfig, ServerTransport, parse_p2p_url};
 pub use plugins::{PluginEndpoint, is_plugin_endpoint_unsupported};
 #[cfg(not(target_arch = "wasm32"))]
 pub use streams::verify as verify_streams;
@@ -132,6 +136,10 @@ pub(crate) fn ws_base_and_query(base: &str) -> Result<(String, &str), &str> {
         }
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("ws") => {
             format!("ws://{}", rest.trim_end_matches('/'))
+        }
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("p2p") => {
+            let h = rest.trim_end_matches('/');
+            if h.ends_with(".p2p") { format!("ws://{h}") } else { format!("ws://{h}.p2p") }
         }
         Some((scheme, _)) => return Err(scheme),
         None => format!("ws://{}", raw_base.trim_end_matches('/')),
@@ -290,6 +298,7 @@ pub struct Server {
     pub(crate) agent: std::sync::Arc<std::sync::OnceLock<(String, ureq::Agent)>>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) transport: std::sync::Arc<flight::TransportState>,
+    pub(crate) p2p: Option<std::sync::Arc<P2pServerConfig>>,
 }
 
 impl std::fmt::Debug for Server {
@@ -325,18 +334,19 @@ impl Server {
         let auth = password
             .filter(|p| !p.is_empty())
             .map(|p| format!("Basic {}", base64(format!("opencode:{p}").as_bytes())));
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth, media_refs: false, remote_files: false, scope: None }
+        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth, media_refs: false, remote_files: false, scope: None, p2p: None }
     }
 
     /// `base` with no password (not even the environment's), for a caller that brings its own.
     pub fn anonymous(base: &str) -> Server {
         let clean = base.trim_end_matches('/').to_owned();
-        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth: None, media_refs: false, remote_files: false, scope: None }
+        Server { agent: std::sync::Arc::new(std::sync::OnceLock::new()), transport: std::sync::Arc::default(), base: clean, auth: None, media_refs: false, remote_files: false, scope: None, p2p: None }
     }
 
     /// Joins `self.base` (without surrounding whitespace, `#fragment`, or trailing `/`) with
     /// `path`, preserving any query string carried on `self.base`.
     pub(crate) fn endpoint_url(&self, path: &str) -> String {
+        if let Some(cfg) = &self.p2p { return format!("http://{}{path}", cfg.virtual_host()); }
         let base = self.base.trim();
         let (raw_base, base_query) = if base.contains(['?', '#']) { split_base_query(base) } else { (base, "") };
         let clean_base = raw_base.trim_end_matches('/');
@@ -366,6 +376,7 @@ impl Server {
     /// Uses HTTP Basic credentials (`username`, defaulting to `"opencode"` when absent or empty,
     /// and `password`) in place of any credentials `new` found.
     pub fn with_basic_auth(mut self, username: Option<&str>, password: &str) -> Server {
+        if self.p2p.is_some() { return self; }
         let user = username.map(str::trim).filter(|u| !u.is_empty()).unwrap_or("opencode");
         let next = (!password.is_empty()).then(|| format!("Basic {}", base64(format!("{user}:{password}").as_bytes())));
         if self.auth != next {
@@ -409,6 +420,7 @@ impl Server {
     /// A quick TCP check, so a missing server falls back to the fixture without waiting.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn reachable(&self) -> bool {
+        if self.p2p.is_some() { return opencode_p2p::is_library_available(); }
         let addrs = resolve_url_addrs(&self.base);
         if addrs.is_empty() {
             return false;

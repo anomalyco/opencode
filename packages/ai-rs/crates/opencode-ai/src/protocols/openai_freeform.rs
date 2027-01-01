@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::protocols::prepare::tools_update;
 use crate::protocols::shared::flatten_tools;
 use crate::schema::options::{FreeformFormat, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{Freeform, ToolDefinition};
 
 /// Prefix line for optional non-string parameters on a custom tool call.
@@ -105,7 +105,7 @@ pub fn resolve(tool: &ToolDefinition, formats: &[FreeformFormat]) -> Option<Cust
 }
 
 /// Resolve all custom tools in `request`, including ones added mid-conversation, keyed by flattened tool name.
-pub fn tools(request: &Request) -> BTreeMap<String, CustomToolSpec> {
+pub fn tools(request: &TextRequest) -> BTreeMap<String, CustomToolSpec> {
     let caps = request.model.capabilities();
     let formats = caps
         .freeform_tools
@@ -603,7 +603,7 @@ mod tests {
             ToolDefinition::new("patch", "Patch", schema.clone()).freeform(Freeform::text());
         let replaced = ToolDefinition::new("run", "Run JSON", schema);
 
-        let mut request = Request::prompt(model, "hi");
+        let mut request = TextRequest::prompt(model, "hi");
         request.tools = vec![initial.into()];
         request.messages.push(Message::System(SystemMessage {
             content: Vec::new(),

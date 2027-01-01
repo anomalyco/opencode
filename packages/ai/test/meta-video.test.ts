@@ -106,7 +106,7 @@ describe("ai.video.status / result / Meta", () => {
       )
       const response = yield* Effect.gen(function* () {
         const result = yield* ai.video.result(gateway, id)
-        expect(yield* ai.bytes(result.videos[0])).toEqual(Uint8Array.from([1, 2, 3]))
+        expect(yield* ai.media.bytes(result.videos[0])).toEqual(Uint8Array.from([1, 2, 3]))
         return result
       }).pipe(
         Effect.provide(

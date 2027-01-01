@@ -1,0 +1,221 @@
+/// `@opencode/http-recorder` v1 WebSocket cassette loader and SSE replay adapter
+/// (`namespace ai_replay`, internal prefix `airws_`).
+///
+/// Upstream `WebSocketInteractionSchema` records `transport: "websocket"`, an optional
+/// `connection: { sequence, url, protocols, close: { code, reason } }`, and `events`
+/// whose entries carry `direction` (`"client"` | `"server"`), `kind` (`"text"` | `"binary"`),
+/// `body` (UTF-8 string for `"text"`, base64 string for `"binary"`), and optional
+/// `bodyEncoding` (`"base64"` for `"binary"`). No timing field is emitted upstream, so
+/// `WsEvent.t_ms` defaults to `0u64` (and reads an optional `u64` `t_ms` when present).
+namespace ai_replay
+
+/// Direction of a recorded WebSocket frame (`"client"` -> `Send`, `"server"` -> `Recv`).
+@derive(Copy, Eq, Show)
+pub enum WsDirection {
+    Send,
+    Recv,
+    Unknown,
+}
+
+/// One recorded WebSocket frame inside a `transport == "websocket"` interaction.
+/// For `kind == "binary"`, `data` retains the raw base64 `body` string without UTF-8 decoding.
+@derive(Eq, Show)
+pub struct WsEvent {
+    pub dir: WsDirection,
+    pub data: str,
+    pub kind: str = "",
+    pub t_ms: u64 = 0u64,
+}
+
+/// One recorded WebSocket connection interaction preserving original frame order.
+@derive(Eq, Show)
+pub struct WsInteraction {
+    pub url: str,
+    pub events: Vec<WsEvent>,
+}
+
+priv fn airws_is_object(v: std.json.Value) -> bool {
+    match v {
+        .Object => true,
+        .Null | .Bool | .Number | .Str | .List => false,
+    }
+}
+
+priv fn airws_req_str(v: std.json.Value, key: str) -> str fails { std.Malformed } {
+    try {
+        air_field_str(v, key)?
+    } catch {
+        NotFound { .. } => fail std.Malformed { at: 0u64 },
+        std.Malformed { at } => fail std.Malformed { at },
+    }
+}
+
+priv fn airws_opt_u64(v: std.json.Value, key: str) -> u64 fails { std.Malformed } {
+    match ai.internal.json_get(v, key) {
+        .None | .Some(.Null) => 0u64,
+        .Some(.Number { value }) => {
+            let parsed: u64 = try {
+                std.num.parse_u64(value.text)?
+            } catch {
+                std.Malformed { .. } => fail std.Malformed { at: 0u64 },
+                std.Overflow { .. } => fail std.Malformed { at: 0u64 },
+            }
+            parsed
+        }
+        .Some(.Bool)
+        | .Some(.Str)
+        | .Some(.List)
+        | .Some(.Object) => {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+}
+
+priv fn airws_check_binary_encoding(ev: std.json.Value) fails { std.Malformed } {
+    if json_opt_str(ev, "bodyEncoding")? is .Some(value) {
+        if air_parse_body_encoding(value)? != .Base64 {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+}
+
+priv fn airws_parse_direction(raw: str) -> WsDirection {
+    match raw {
+        "client" => .Send,
+        "server" => .Recv,
+        _ => .Unknown,
+    }
+}
+
+priv fn airws_parse_event(ev: std.json.Value) -> WsEvent fails { std.Malformed } {
+    if !airws_is_object(ev) {
+        fail std.Malformed { at: 0u64 }
+    }
+    let dir_raw: str = airws_req_str(ev, "direction")?
+    let kind: str = airws_req_str(ev, "kind")?
+    let data: str = if kind == "text" {
+        let decoded: str = try {
+            air_field_body(ev, "body")?
+        } catch {
+            NotFound { .. } => fail std.Malformed { at: 0u64 },
+            std.Malformed { at } => fail std.Malformed { at },
+        }
+        decoded
+    } else {
+        let raw_body: str = airws_req_str(ev, "body")?
+        if kind == "binary" {
+            airws_check_binary_encoding(ev)?
+        }
+        raw_body
+    }
+    let t_ms: u64 = airws_opt_u64(ev, "t_ms")?
+    WsEvent {
+        dir: airws_parse_direction(dir_raw),
+        data,
+        kind,
+        t_ms,
+    }
+}
+
+priv fn airws_extract_url(it: std.json.Value) -> str fails { std.Malformed } {
+    match ai.internal.json_get(it, "connection") {
+        .None | .Some(.Null) => "",
+        .Some(conn) => {
+            if !airws_is_object(conn) {
+                fail std.Malformed { at: 0u64 }
+            }
+            json_opt_str(conn, "url")? ?? ""
+        }
+    }
+}
+
+priv fn airws_parse_interaction(it: std.json.Value) -> WsInteraction fails { std.Malformed } {
+    let url: str = airws_extract_url(it)?
+    let events: Vec<WsEvent> = []
+    match ai.internal.json_get(it, "events") {
+        .Some(.List { items }) => {
+            for i: u64 in 0u64..items.len() {
+                events.push(airws_parse_event(items.get(i).clone())?)
+            }
+        }
+        .None
+        | .Some(.Null)
+        | .Some(.Bool)
+        | .Some(.Number)
+        | .Some(.Str)
+        | .Some(.Object) => {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+    WsInteraction { url, events }
+}
+
+/// Extracts all `transport == "websocket"` interactions from an `@opencode/http-recorder`
+/// v1 JSON document in order, preserving event order and ignoring non-websocket interactions.
+pub fn load_ws_cassette(json_text: str) -> Vec<WsInteraction> fails { std.json.Bad, std.Malformed } {
+    let AirEnvelope { interactions: items, .. } = air_load_envelope(json_text)?
+    let out: Vec<WsInteraction> = []
+    for i: u64 in 0u64..items.len() {
+        let it: std.json.Value = items.get(i).clone()
+        if !airws_is_object(it) {
+            fail std.Malformed { at: 0u64 }
+        }
+        if json_opt_str(it, "transport")? == .Some("websocket") {
+            out.push(airws_parse_interaction(it)?)
+        }
+    }
+    out
+}
+
+/// Formats each received server text frame (`dir == .Recv` and `kind` is `"text"` or `""`)
+/// as an SSE event (`data: <payload>\n\n`, with each line of multiline payloads prefixed by
+/// `data: `) for replay via `replay_ws_responses` (backed by
+/// `air_replay_sse_target(.WsResponses, ...)`), reusing the Responses codec while preserving
+/// `null` and `: keepalive` decode failures. Do not pass this output to `replay_protocol`,
+/// which applies HTTP SSE proxy keepalive filtering.
+pub fn ws_to_sse(ix: WsInteraction) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    for i: u64 in 0u64..ix.events.len() {
+        if ix.events[i].dir == .Recv {
+            if ix.events[i].kind == "text" || ix.events[i].kind.len() == 0u64 {
+                http.write_sse_event(mut out, .None, .None, ix.events[i].data, .None)
+            }
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Splits one WebSocket interaction into per-turn slices, starting a new turn on each `.Send`
+/// frame (or on the first non-`.Send` frame when no `.Send` precedes it). Per-turn slices leave
+/// `url` empty instead of cloning `ix.url` per turn; callers retain `ix.url` and `ws_to_sse`
+/// ignores `url`.
+priv fn airws_split_turns(ix: WsInteraction) -> Vec<WsInteraction> {
+    let turns: Vec<WsInteraction> = []
+    for i: u64 in 0u64..ix.events.len() {
+        if ix.events[i].dir == .Send {
+            turns.push(WsInteraction { url: "", events: [] })
+        } else {
+            if turns.len() == 0u64 {
+                turns.push(WsInteraction { url: "", events: [] })
+            }
+            let last: u64 = turns.len() - 1u64
+            turns[last].events.push(WsEvent {
+                dir: ix.events[i].dir,
+                data: ix.events[i].data.clone(),
+                kind: ix.events[i].kind.clone(),
+                t_ms: ix.events[i].t_ms,
+            })
+        }
+    }
+    turns
+}
+
+priv fn airws_count_dir(ix: WsInteraction, dir: WsDirection) -> u64 {
+    let n: u64 = 0u64
+    for i: u64 in 0u64..ix.events.len() {
+        if ix.events[i].dir == dir {
+            n = n + 1u64
+        }
+    }
+    n
+}

@@ -41,7 +41,6 @@ mod ops {
     pub(super) trait HeightsOps: 'static {
         fn active_session_id(&self) -> Option<&str>;
         fn timeline_detail(&self) -> Detail;
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
         fn timeline_rows(&self, t: &Transcript) -> Rc<Projection>;
@@ -63,7 +62,7 @@ mod ops {
             live: bool,
             after: &HashSet<&str>,
         ) -> GroupPlan;
-        fn mcp_apps_height(&self, session: &str, c: &Call<'_>) -> f32;
+        fn mcp_apps_group_height(&self, session: &str, calls: &[Call<'_>]) -> f32;
         fn expanded(&self) -> &Disclosures;
         fn estimate_changes_height(
             &self,
@@ -86,7 +85,6 @@ mod ops {
     impl<S: TimelineHost> HeightsOps for S {
         fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
         fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
-        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, session, f); }
         fn timeline_rows(&self, t: &Transcript) -> Rc<Projection> { crate::timeline::rows(self, t) }
@@ -98,7 +96,7 @@ mod ops {
         fn build_plan(&self, session: &str, steps: &[Step<'_>], at: Rc<GroupLocs>, live: bool, after: &HashSet<&str>) -> GroupPlan {
             GroupPlan::new(self, session, steps, at, live, after, &[])
         }
-        fn mcp_apps_height(&self, session: &str, c: &Call<'_>) -> f32 { <S as TimelineHost>::mcp_apps_height(self, session, c) }
+        fn mcp_apps_group_height(&self, session: &str, calls: &[Call<'_>]) -> f32 { <S as TimelineHost>::mcp_apps_group_height(self, session, calls) }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
         fn estimate_changes_height(&self, session: &str, list: &[ScriptChangeItem<'_>], output_after: &HashMap<String, ScriptOutputMeta>) -> f32 {
             crate::tools::script::estimate_changes_height(self, session, list, output_after)
@@ -139,7 +137,6 @@ struct PressGroupParams<'a> {
     group_key: &'a str,
     vh: f32,
     detail: &'a crate::detail::Detail,
-    script_diffs: bool,
     flatten_cm: bool,
 }
 
@@ -157,7 +154,7 @@ fn press_group_tail_in<'t>(
     params: &PressGroupParams<'_>,
     hooks: &PressGroupHooks<'t>,
 ) -> Option<(usize, usize)> {
-    let flat = params.script_diffs && !params.flatten_cm;
+    let flat = !params.flatten_cm;
     let row = proj.rfind_key(params.group_key)?;
     let RowContent::Turn {
         start,
@@ -190,10 +187,10 @@ fn press_group_tail_in<'t>(
             let locs = &group[i..i + n];
             if let [loc] = locs {
                 return loc
-                    .step(slice, params.script_diffs)
+                    .step(slice)
                     .map_or(ROW_MIN_H, |step| (hooks.measure)(&[step], live, &plan));
             }
-            crate::timeline::group_hash::steps_from_locs(locs, slice, params.script_diffs)
+            crate::timeline::group_hash::steps_from_locs(locs, slice)
                 .map_or(ROW_MIN_H, |steps| (hooks.measure)(&steps, live, &plan))
         })
         .map(|skip| (skip, rows));
@@ -210,7 +207,6 @@ fn press_group_tail_in<'t>(
         &entries,
         phase,
         params.detail,
-        params.script_diffs,
         params.flatten_cm,
     );
     let placement = super::script_output_for_blocks(&blocks, flat);
@@ -247,14 +243,12 @@ fn measure_press_group_ops(
         return None;
     }
     let detail = s.timeline_detail();
-    let script_diffs = s.full_codemode(session);
     let flatten_cm = s.flatten_code_mode();
     let params = PressGroupParams {
         session,
         group_key,
         vh,
         detail: &detail,
-        script_diffs,
         flatten_cm,
     };
     with_transcript(s, session, |t| {
@@ -289,12 +283,15 @@ pub fn press_group<S: TimelineHost>(s: &mut S, tx: &mut rune::Tx, session: &str,
 
 #[inline(never)]
 fn app_height_in(s: &dyn ops::HeightsOps, session: &str, steps: &[Step]) -> f32 {
-    steps
+    let calls: Vec<Call<'_>> = steps
         .iter()
         .filter_map(call)
         .filter(|c| c.summary().has_mcp_app())
-        .map(|c| s.mcp_apps_height(session, &c))
-        .sum()
+        .collect();
+    if calls.is_empty() {
+        return 0.0;
+    }
+    s.mcp_apps_group_height(session, &calls)
 }
 
 /// Frames sit outside the collapsing list. Their height belongs to the outer row only.
@@ -578,7 +575,7 @@ fn tool_body_height(s: &dyn ops::HeightsOps, cx: Ctx<'_>, c: &Call<'_>, after_ch
                 shell_open_body_height(c, &out)
             }
         }
-        "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => {
+        "execute" if !s.flatten_code_mode() => {
             flat_execute_body_height(
                 c,
                 after_changes,

@@ -1,0 +1,309 @@
+/// Unit tests for `cassette.blood`.
+namespace ai_replay
+
+test "rejects incomplete streams and malformed SSE JSON" {
+    let st = ai.ChatStreamState.new()
+    let out: Vec<ai.StreamEvent> = []
+    let data: str = "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}"
+    let incomplete: bool = try {
+        ai.openai_chat_feed_data(mut st, data, mut out)?
+        ai.openai_chat_finish(mut st, mut out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert incomplete
+    let st2 = ai.ChatStreamState.new()
+    let out2: Vec<ai.StreamEvent> = []
+    let bad: bool = try {
+        ai.openai_chat_feed_data(mut st2, "{\"broken\":", mut out2)?
+        false
+    } catch { e => e.kind == .InvalidOutput }
+    assert bad
+}
+
+priv fn air_load_fails(raw: str) -> bool {
+    let failed: bool = try {
+        let c: Cassette = air_load_cassette(raw)?
+        c.interactions.len() == std.u64.MAX
+    } catch {
+        std.json.Bad { .. } => true,
+        Malformed { .. } => true,
+        NotFound { .. } => true,
+    }
+    failed
+}
+
+test "rejects malformed cassette payloads in loader" {
+    assert air_load_fails("{not json")
+    assert air_load_fails("{}")
+    assert air_load_fails("{\"interactions\":{}}")
+    assert air_load_fails("{\"interactions\":[{}]}")
+    assert air_load_fails("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":70000,\"body\":\"\"}}]}")
+    assert air_load_fails("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":123}}]}")
+    assert air_load_fails("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":42,\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"\"}}]}")
+    assert !air_load_fails("{\"interactions\":[]}")
+}
+
+test "replays identically for WholeBody, Fixed(0), Fixed(1), Fixed(n), u64 max, and empty SSE data frames" {
+    assert air_chunk_size(100u64, .WholeBody) == 100u64
+    assert air_chunk_size(0u64, .WholeBody) == 0u64
+    assert air_chunk_size(100u64, .Fixed(0u64)) == 1u64
+    assert air_chunk_size(100u64, .Fixed(1u64)) == 1u64
+    assert air_chunk_size(100u64, .Fixed(7u64)) == 7u64
+    assert air_chunk_size(100u64, .Fixed(std.u64.MAX)) == std.u64.MAX
+
+    let body: str = "data:\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata:   \n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+    let sw: AirSummary = air_analyze(air_replay_sse(body, .WholeBody)?)
+    let s0: AirSummary = air_analyze(air_replay_sse(body, .Fixed(0u64))?)
+    let s1: AirSummary = air_analyze(air_replay_sse(body, .Fixed(1u64))?)
+    let s7: AirSummary = air_analyze(air_replay_sse(body, .Fixed(7u64))?)
+    let sm: AirSummary = air_analyze(air_replay_sse(body, .Fixed(std.u64.MAX))?)
+    assert air_same(sw, s0)
+    assert air_same(s0, s1)
+    assert air_same(s1, s7)
+    assert air_same(s1, sm)
+    assert sw.text == "ok"
+    assert sw.finish == .Some(.Stop)
+
+    let ant_body: str = "data:\n\nevent: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    assert air_analyze(replay_protocol(.Anthropic, ant_body, .WholeBody)?).finish == .Some(.Stop)
+
+    let oar_body: str = "data:\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}\n\n"
+    assert air_analyze(replay_protocol(.OpenAiResponses, oar_body, .WholeBody)?).finish == .Some(.Stop)
+
+    let ggl_body: str = "data:\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+    let sg: AirSummary = air_analyze(replay_protocol(.Google, ggl_body, .WholeBody)?)
+    assert sg.text == "ok"
+    assert sg.finish == .Some(.Stop)
+}
+
+priv fn air_load_malformed(raw: str) -> bool {
+    let is_malformed: bool = try {
+        let c: Cassette = air_load_cassette(raw)?
+        c.interactions.len() == std.u64.MAX
+    } catch {
+        Malformed { .. } => true,
+        std.json.Bad { .. } => false,
+        NotFound { .. } => false,
+    }
+    is_malformed
+}
+
+test "decodes base64 and text bodyEncoding and rejects invalid encodings" {
+    let b64_sse: str = "ZGF0YTogeyJjaG9pY2VzIjpbeyJkZWx0YSI6eyJjb250ZW50Ijoib2sifX1dfQoKZGF0YTogeyJjaG9pY2VzIjpbeyJkZWx0YSI6e30sImZpbmlzaF9yZWFzb24iOiJzdG9wIn1dfQoKZGF0YTogW0RPTkVdCgo="
+    let i0: str = "{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"eyJtb2RlbCI6Im0ifQ==\",\"bodyEncoding\":\"base64\"},\"response\":{\"status\":400,\"body\":\"eyJlcnJvciI6eyJjb2RlIjoiMTIxMCIsIm1lc3NhZ2UiOiJiYWQifX0=\",\"bodyEncoding\":\"base64\"}}"
+    let i1: str = "{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"YQ==\",\"bodyEncoding\":\" BASE64 \"},\"response\":{\"status\":200,\"body\":\"YWI=\",\"bodyEncoding\":\"base64\"}}"
+    let i2: str = "{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"YWJj\",\"bodyEncoding\":\"base64\"},\"response\":{\"status\":200,\"body\":\"\",\"bodyEncoding\":\"base64\"}}"
+    let i3: str = "{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"plain\",\"bodyEncoding\":\"utf8\"},\"response\":{\"status\":200,\"body\":\"ok\",\"bodyEncoding\":\"text\"}}"
+    let i4: str = "{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"u8\",\"bodyEncoding\":\"UTF-8\"},\"response\":{\"status\":200,\"body\":\"n\",\"bodyEncoding\":null}}"
+    let i5: str = "{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"e\",\"bodyEncoding\":\"\"},\"response\":{\"status\":200,\"body\":\"${b64_sse}\",\"bodyEncoding\":\"base64\"}}"
+    let raw: str = "{\"interactions\":[${i0},${i1},${i2},${i3},${i4},${i5}]}"
+    let c: Cassette = air_load_cassette(raw)?
+    assert c.interactions.len() == 6u64
+    assert c.interactions[0].req_body == "{\"model\":\"m\"}"
+    assert c.interactions[0].resp_body == "{\"error\":{\"code\":\"1210\",\"message\":\"bad\"}}"
+    assert c.interactions[0].status == 400u16
+    assert c.interactions[1].req_body == "a"
+    assert c.interactions[1].resp_body == "ab"
+    assert c.interactions[2].req_body == "abc"
+    assert c.interactions[2].resp_body == ""
+    assert c.interactions[3].req_body == "plain"
+    assert c.interactions[3].resp_body == "ok"
+    assert c.interactions[4].req_body == "u8"
+    assert c.interactions[4].resp_body == "n"
+    assert c.interactions[5].req_body == "e"
+    let s: AirSummary = air_analyze(air_replay_sse(c.interactions[5].resp_body.clone(), .Fixed(5u64))?)
+    assert s.text == "ok"
+    assert s.finish == .Some(.Stop)
+
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"abc\",\"bodyEncoding\":\"base64\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"YQ\",\"bodyEncoding\":\"base64\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"AB==\",\"bodyEncoding\":\"base64\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"/w==\",\"bodyEncoding\":\"base64\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"},\"response\":{\"status\":200,\"body\":\"\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"a\",\"bodyEncoding\":\"gzip\"}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"a\",\"bodyEncoding\":123}}]}")
+    assert air_load_malformed("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"u\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"a\",\"bodyEncoding\":true}}]}")
+}
+
+test "joins fixture paths" {
+    assert air_join_rel_path_in(.Posix, "", "a/b.json") == "a/b.json"
+    assert air_join_rel_path_in(.Posix, "dir", "a/b.json") == "dir/a/b.json"
+    assert air_join_rel_path_in(.Posix, "dir/", "a/b.json") == "dir/a/b.json"
+    assert air_join_rel_path_in(.Windows, "", "a/b.json") == "a\\b.json"
+    assert air_join_rel_path_in(.Windows, "C:\\dir", "a/b.json") == "C:\\dir\\a\\b.json"
+    assert air_join_rel_path_in(.Windows, "C:\\dir\\", "a/b.json") == "C:\\dir\\a\\b.json"
+    assert air_join_rel_path_in(.Windows, "\\\\?\\C:\\dir", "a/b.json") == "\\\\?\\C:\\dir\\a\\b.json"
+}
+
+priv fn air_replay_is_rate_limit(body: str, mode: ChunkMode, want_msg: str) -> bool {
+    let matched: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_protocol(.OpenAiChat, body, mode)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, message, .. } => kind == .RateLimit && message == want_msg,
+        http.BadReply { .. } => false,
+    }
+    matched
+}
+
+test "earlier provider error precedes later oversized SSE line across chunk sizes" {
+    let err_frame: str = "data: {\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}\n\n"
+    let line_len: u64 = http.SSE_LINE_MAX + 16u64
+    let wire = std.bytes.Bytes.with_capacity(err_frame.len() + 6u64 + line_len + 2u64)
+    wire.push_str(err_frame)
+    wire.push_str("data: ")
+    let padded: u64 = wire.len() + line_len
+    wire.resize(padded, 120u8)
+    wire.push_str("\n\n")
+    let body: str = wire.to_str()?
+    assert air_replay_is_rate_limit(body, .Fixed(1u64), "slow down")
+    assert air_replay_is_rate_limit(body, .WholeBody, "slow down")
+    assert air_replay_is_rate_limit(body, .Fixed(std.u64.MAX), "slow down")
+    let tail: str = wire.to_str_range(err_frame.len(), wire.len())?
+    let oversized: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_protocol(.OpenAiChat, tail, .WholeBody)?
+        evs.len() == std.u64.MAX
+    } catch {
+        http.BadReply { .. } => true,
+        ai.Error { .. } => false,
+    }
+    assert oversized
+
+    // Named SSE error events with ordinary payload objects fail instead of being ignored.
+    let named_err: str = "event: error\ndata: {\"message\":\"upstream reset\"}\n\n"
+    let named_ok: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_protocol(.OpenAiChat, named_err, .Fixed(3u64))?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, retryable, message, .. } => kind == .ProviderUnknown && retryable && message == "upstream reset",
+        http.BadReply { .. } => false,
+    }
+    assert named_ok
+}
+
+test "filters SSE proxy keepalives and classifies empty named error events" {
+    let clean: str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+    let noisy: str = "data: null\n\ndata: : keepalive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: null\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: : keepalive\n\ndata: [DONE]\n\n"
+    let s_clean: AirSummary = air_analyze(replay_protocol(.OpenAiChat, clean, .WholeBody)?)
+    let s_noisy_w: AirSummary = air_analyze(replay_protocol(.OpenAiChat, noisy, .WholeBody)?)
+    let s_noisy_1: AirSummary = air_analyze(replay_protocol(.OpenAiChat, noisy, .Fixed(1u64))?)
+    let s_noisy_7: AirSummary = air_analyze(replay_protocol(.OpenAiChat, noisy, .Fixed(7u64))?)
+    assert air_same(s_clean, s_noisy_w)
+    assert air_same(s_clean, s_noisy_1)
+    assert air_same(s_clean, s_noisy_7)
+    assert s_clean.text == "hi"
+    assert s_clean.finish == .Some(.Stop)
+
+    let empty_err: str = "event: error\ndata: \n\ndata: [DONE]\n\n"
+    let empty_ok: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_protocol(.OpenAiChat, empty_err, .Fixed(3u64))?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, status, retryable, message, .. } =>
+            kind == .ProviderUnknown && status == 0u16 && retryable && message == "provider stream error",
+        http.BadReply { .. } => false,
+    }
+    assert empty_ok
+
+    let blank_err: str = "event:  ERROR \ndata:   \n\n"
+    let blank_ok: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_protocol(.Anthropic, blank_err, .WholeBody)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, status, retryable, message, .. } =>
+            kind == .ProviderUnknown && status == 0u16 && retryable && message == "provider stream error",
+        http.BadReply { .. } => false,
+    }
+    assert blank_ok
+
+    // Named error events take precedence over proxy keepalive payloads.
+    let err_null: str = "event: error\ndata: null\n\n${clean}"
+    let err_null_ok: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_protocol(.OpenAiChat, err_null, .WholeBody)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, status, retryable, message, .. } =>
+            kind == .ProviderUnknown && status == 0u16 && retryable && message == "null",
+        http.BadReply { .. } => false,
+    }
+    assert err_null_ok
+
+    // Extra SSE targets also drop non-error proxy keepalives and preserve event: error precedence.
+    let co_head: str = "event: message-start\ndata: {\"id\":\"m1\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[],\"tool_plan\":\"\",\"tool_calls\":[],\"citations\":[]}}}\n\n"
+    let co_end: str = "event: message-end\ndata: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"billed_units\":{\"input_tokens\":1,\"output_tokens\":1},\"tokens\":{\"input_tokens\":1,\"output_tokens\":1},\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n"
+    let co_clean: str = "${co_head}${co_end}"
+    let co_noisy: str = "data: null\n\n${co_head}data: : keepalive\n\n${co_end}data: null\n\n"
+    let s_co_clean: AirSummary = air_analyze(air_replay_sse_target(.Extra { proto: .Cohere }, co_clean, .WholeBody)?)
+    let s_co_noisy_w: AirSummary = air_analyze(air_replay_sse_target(.Extra { proto: .Cohere }, co_noisy, .WholeBody)?)
+    let s_co_noisy_7: AirSummary = air_analyze(air_replay_sse_target(.Extra { proto: .Cohere }, co_noisy, .Fixed(7u64))?)
+    assert air_same(s_co_clean, s_co_noisy_w)
+    assert air_same(s_co_clean, s_co_noisy_7)
+
+    let co_err_null: str = "event: error\ndata: null\n\n${co_clean}"
+    let co_err_null_ok: bool = try {
+        let evs: Vec<ai.StreamEvent> = air_replay_sse_target(.Extra { proto: .Cohere }, co_err_null, .WholeBody)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, .. } => kind == .InvalidOutput,
+        http.BadReply { .. } => false,
+    }
+    assert co_err_null_ok
+
+    let gi_clean: str = "event: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}\n\n"
+    assert air_extra_named_err_ok(.Cohere, "event: error\ndata: \n\n${co_clean}", .WholeBody, "provider stream error")
+    assert air_extra_named_err_ok(.Cohere, "event:  ERROR \ndata: [DONE]\n\n${co_clean}", .Fixed(5u64), "[DONE]")
+    assert air_extra_named_err_ok(.GoogleInteractions, "event: error\ndata: \n\n${gi_clean}", .WholeBody, "provider stream error")
+    assert air_extra_named_err_ok(.GoogleInteractions, "event:  ERROR \ndata: [DONE]\n\n${gi_clean}", .Fixed(5u64), "[DONE]")
+}
+
+priv fn air_extra_named_err_ok(proto: AiroExtraSseProto, body: str, mode: ChunkMode, want_msg: str) -> bool {
+    try {
+        let evs: Vec<ai.StreamEvent> = air_replay_sse_target(.Extra { proto }, body, mode)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, status, retryable, message, .. } =>
+            kind == .ProviderUnknown && status == 0u16 && retryable && message == want_msg,
+        http.BadReply { .. } => false,
+    }
+}
+
+priv fn air_test_finish_summary(usage: ai.Usage) -> AirSummary {
+    air_analyze([.Finish { reason: .Stop, raw_reason: "stop", usage }])
+}
+
+test "air_same normalizes usage cost_usd consistently with air_cost_bits" {
+    let no_cost_zero = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: false, cost_usd: 0.0 })
+    let no_cost_pos = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: false, cost_usd: 1.25 })
+    let no_cost_nan = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: false, cost_usd: std.f64.NAN })
+    assert air_same(no_cost_zero, no_cost_pos)
+    assert air_same(no_cost_zero, no_cost_nan)
+
+    let has_cost_zero = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: true, cost_usd: 0.0 })
+    let has_cost_neg_zero = air_test_finish_summary(ai.Usage {
+        input_tokens: 3u64,
+        has_cost: true,
+        cost_usd: std.f64.from_bits(std.f64.SIGN),
+    })
+    assert !air_same(no_cost_zero, has_cost_zero)
+    assert air_same(has_cost_zero, has_cost_neg_zero)
+
+    let nan_a = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: true, cost_usd: std.f64.NAN })
+    let nan_b = air_test_finish_summary(ai.Usage {
+        input_tokens: 3u64,
+        has_cost: true,
+        cost_usd: std.f64.from_bits(std.f64.INF | 1u64),
+    })
+    let nan_c = air_test_finish_summary(ai.Usage {
+        input_tokens: 3u64,
+        has_cost: true,
+        cost_usd: std.f64.from_bits(std.f64.SIGN | std.f64.INF | 7u64),
+    })
+    assert air_same(nan_a, nan_b)
+    assert air_same(nan_a, nan_c)
+    assert !air_same(nan_a, has_cost_zero)
+
+    let cost_a = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: true, cost_usd: 0.01 })
+    let cost_b = air_test_finish_summary(ai.Usage { input_tokens: 3u64, has_cost: true, cost_usd: 0.02 })
+    assert !air_same(cost_a, cost_b)
+}

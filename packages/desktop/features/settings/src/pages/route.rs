@@ -1,5 +1,5 @@
 //! Settings page routing metadata (`settings/route.ts`, `settings/pages.ts`): root tabs,
-//! plugin pages, project sub-pages, rail labels, and icons.
+//! inline sub-tab routes, plugin pages, project sub-pages, rail labels, and icons.
 
 use opencode_i18n::t;
 use rune::Icon;
@@ -7,7 +7,7 @@ use rune_theme_opencode::icons as ic;
 
 use super::project;
 
-/// A page of Settings: Desktop's root tabs (`SettingsRootTab`), a plugin's page, or a project's tab.
+/// A page of Settings: Desktop's root tabs, inline sub-tab routes, a plugin's page, or a project's tab.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Page {
     Providers,
@@ -16,13 +16,17 @@ pub enum Page {
     Extensions,
     Projects,
     Worktrees,
-    /// Preferences (`general`).
+    /// General app settings (`general`).
     #[default]
     General,
     Appearance,
+    /// Session defaults, composer behavior, and timeline display (`chat`).
+    Chat,
     Notifications,
     Shortcuts,
+    Terminal,
     Servers,
+    Devices,
     Experimental,
     About,
     /// A plugin's own page (`SettingsPage` without a host page), by its contribution key.
@@ -43,9 +47,12 @@ impl Page {
             Page::Worktrees => "workspaces",
             Page::General => "general",
             Page::Appearance => "appearance",
+            Page::Chat => "chat",
             Page::Notifications => "notifications",
             Page::Shortcuts => "shortcuts",
+            Page::Terminal => "terminal",
             Page::Servers => "servers",
+            Page::Devices => "devices",
             Page::Experimental => "experimental",
             Page::About => "about",
             Page::Plugin(id) => id,
@@ -53,8 +60,16 @@ impl Page {
         }
     }
 
-    /// The page tab `id` names; a plugin's page otherwise. `plugins` for the old Plugins page,
-    /// which is Extensions' Plugins tab now.
+    /// The top-level rail item that stays highlighted while this page (or inline sub-tab) is open.
+    pub fn rail_page(&self) -> &Page {
+        match self {
+            Page::Roles => &Page::Models,
+            Page::Worktrees => &Page::Projects,
+            other => other,
+        }
+    }
+
+    /// The page tab `id` names; a plugin's page otherwise.
     pub fn parse(id: &str) -> Page {
         match id {
             "providers" => Page::Providers,
@@ -63,11 +78,14 @@ impl Page {
             "extensions" | "plugins" => Page::Extensions,
             "projects" => Page::Projects,
             "workspaces" | "worktrees" => Page::Worktrees,
-            "general" | "preferences" | "" => Page::General,
+            "general" | "preferences" | "system" | "updates" | "" => Page::General,
             "appearance" => Page::Appearance,
+            "chat" | "sessions" | "timeline" => Page::Chat,
             "notifications" => Page::Notifications,
             "shortcuts" | "keybinds" => Page::Shortcuts,
+            "terminal" => Page::Terminal,
             "servers" | "server" => Page::Servers,
+            "devices" => Page::Devices,
             "experimental" => Page::Experimental,
             "about" => Page::About,
             // A project's page names no project; its list stands in.
@@ -85,11 +103,14 @@ impl Page {
             Page::Extensions => t!("settings.tab.extensions"),
             Page::Projects => t!("settings.tab.projects"),
             Page::Worktrees => t!("settings.tab.workspaces"),
-            Page::General => t!("settings.tab.preferences"),
+            Page::General => t!("settings.general.section.general"),
             Page::Appearance => t!("settings.general.section.appearance"),
+            Page::Chat => t!("rune.settings.tab.chat"),
             Page::Notifications => t!("settings.tab.notifications"),
             Page::Shortcuts => t!("settings.shortcuts.title"),
+            Page::Terminal => t!("rune.settings.tab.terminal"),
             Page::Servers => t!("settings.section.server"),
+            Page::Devices => t!("rune.settings.tab.devices"),
             Page::Experimental => t!("settings.tab.experimental"),
             Page::About => t!("settings.tab.about"),
             Page::Plugin(_) => "",
@@ -97,7 +118,7 @@ impl Page {
         }
     }
 
-    /// Its name in the rail (`rootClientTabs`, `serverTabs`), which calls Shortcuts by its short name.
+    /// Its name in the rail, which calls Shortcuts by its short name.
     pub fn tab_label(&self) -> &'static str {
         match self {
             Page::Shortcuts => t!("settings.tab.shortcuts"),
@@ -110,7 +131,7 @@ impl Page {
     pub fn per_server(&self) -> bool {
         matches!(
             self,
-            Page::Providers | Page::Models | Page::Roles | Page::Extensions | Page::Projects | Page::Worktrees | Page::Project(..)
+            Page::Providers | Page::Models | Page::Roles | Page::Extensions | Page::Projects | Page::Worktrees | Page::Devices | Page::Project(..)
         )
     }
 
@@ -125,9 +146,12 @@ impl Page {
             Page::Worktrees => &ic::OUTLINE_WORKTREE,
             Page::General => &ic::SLIDERS,
             Page::Appearance => &ic::APPEARANCE,
+            Page::Chat => &ic::COMMENT,
             Page::Notifications => &ic::NOTIFICATIONS,
             Page::Shortcuts => &ic::KEYBOARD,
+            Page::Terminal => &ic::TERMINAL,
             Page::Servers => &ic::SERVER,
+            Page::Devices => &ic::MONITOR,
             Page::Experimental => &ic::FLASK,
             Page::About => &ic::INFO,
             Page::Project(_, tab) => tab.icon(),

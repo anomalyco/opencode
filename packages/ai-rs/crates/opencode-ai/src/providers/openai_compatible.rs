@@ -9,7 +9,7 @@ use crate::protocols::{open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 #[cfg(feature = "image")]
 use crate::provider::{Model, ModelDefinition};
-pub use crate::schema::provider_options::OpenAiChatOptions;
+pub use crate::schema::native_options::OpenAiChatOptions;
 
 define_provider_handle! {
     /// Typed OpenAI-compatible provider handle serving Chat Completions, stateless Open Responses,
@@ -109,14 +109,14 @@ impl OpenAiCompatible {
 mod tests {
     use super::OpenAiCompatible;
     use crate::client::Client;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn requires_explicit_auth_or_no_auth() {
         let client = Client::default();
         let missing = OpenAiCompatible::new("https://compat.test/v1").model("local");
         let err = client
-            .compile_request(&Request::prompt(missing, "hi"))
+            .compile_request(&TextRequest::prompt(missing, "hi"))
             .unwrap_err();
         assert!(err.is_auth(), "expected auth error, got {err:?}");
 
@@ -124,7 +124,7 @@ mod tests {
             .no_auth()
             .model("local");
         let compiled = client
-            .compile_request(&Request::prompt(keyless, "hi"))
+            .compile_request(&TextRequest::prompt(keyless, "hi"))
             .unwrap();
         assert!(!compiled.http_request.headers.contains_key("authorization"));
 
@@ -132,7 +132,7 @@ mod tests {
             .api_key("sk-test")
             .model("local");
         let compiled = client
-            .compile_request(&Request::prompt(keyed, "hi"))
+            .compile_request(&TextRequest::prompt(keyed, "hi"))
             .unwrap();
         assert_eq!(
             compiled

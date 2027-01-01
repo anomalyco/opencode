@@ -3,7 +3,7 @@
 #[cfg(feature = "anthropic")]
 mod example {
     use opencode_ai::providers::anthropic;
-    use opencode_ai::{CacheHint, CachePolicy, Client, Request, Result, SystemPart};
+    use opencode_ai::{CacheHint, CachePolicy, Client, Result, SystemPart, TextRequest};
 
     const SENTENCE: &str = "You are a concise, factual assistant. Answer precisely and avoid filler. Cite numbers when known. ";
 
@@ -13,7 +13,7 @@ mod example {
             .api_key("fixture")
             .model("claude-haiku-4-5-20251001");
 
-        let req = Request::prompt(model, "Say hi.")
+        let req = TextRequest::prompt(model, "Say hi.")
             .system_parts([SystemPart::new(SENTENCE.repeat(250)).cache(CacheHint::ephemeral())])
             .cache(CachePolicy::None)
             .max_tokens(16)

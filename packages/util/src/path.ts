@@ -109,7 +109,7 @@ export function machineFileURL(server: string, text: string, action: "read" | "l
   // Only drive and `~\` paths are Windows ones: a POSIX name may hold a `\`.
   const path = /^(?:[A-Za-z]:|~\\)/.test(parsed.path) ? parsed.path.replaceAll("\\", "/") : parsed.path
   const query = new URLSearchParams({ path: `${parsed.machine}:${path}` })
-  return `${server.replace(/\/+$/, "")}/api/experimental/machine/file/${action}?${query}`
+  return `${server.replace(/\/+$/, "")}/api/experimental/device/file/${action}?${query}`
 }
 
 export function encodeFilePath(filepath: string): string {

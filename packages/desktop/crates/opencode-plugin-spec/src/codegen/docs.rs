@@ -274,15 +274,6 @@ fn gate_note(g: Gate<'_>) -> String {
         return String::new();
     }
     let mut parts = Vec::new();
-    if let Some(cap) = g.capability {
-        parts.push(format!("Requires capability: `\"{cap}\"`"));
-    }
-    match g.tier {
-        Some("bundled") => parts.push("Bundled plugins only".to_owned()),
-        Some("privileged") => parts.push("Privileged plugins only".to_owned()),
-        Some(other) => parts.push(format!("Tier: `{other}`")),
-        None => {}
-    }
     if !g.channels.is_empty() {
         let list: Vec<String> = g.channels.iter().map(|ch| format!("`{ch}`")).collect();
         parts.push(format!("Channels: {}", list.join(", ")));

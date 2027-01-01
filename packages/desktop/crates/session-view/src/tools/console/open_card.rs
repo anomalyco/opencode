@@ -338,7 +338,7 @@ pub(in crate::tools) fn open_console<S: TimelineHost>(s: &S, p: &Pal, args: Open
     if let (Some((cmd, _, decorated)), Some(f)) = (args.command, fold) {
         // A shimmering Shell title has the ordinary label width. Its static
         // replacement uses a heavier font, so keep measuring that case.
-        let bold = f.display.busy() && (s.reduced_motion() || s.software_decorative_reduced());
+        let bold = f.display.busy() && s.software_decorative_reduced();
         let words = command_words::<S>(f, p, args.id, cmd, decorated || bold);
         let section = if f.display.mounted() {
             let (sess, cid) = (args.session.to_owned(), args.id.to_owned());

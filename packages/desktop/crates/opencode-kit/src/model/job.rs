@@ -98,8 +98,8 @@ impl JobProgress {
 pub enum JobKind {
     Shell { shell_id: String, command: String, persistent: bool },
     Subagent { child_session_id: String, agent: String, description: String },
-    Image { path: String, model: String },
-    Video { path: String },
+    Image { path: String, model: String, call_id: String },
+    Video { path: String, call_id: String },
     CodeMode,
     /// Future job kind from a newer server; tolerated without dropping the job record.
     Unknown { kind: String },
@@ -215,8 +215,10 @@ impl JobInfo {
             JobKind::Subagent { child_session_id, agent, description } => {
                 child_session_id.capacity().saturating_add(agent.capacity()).saturating_add(description.capacity())
             }
-            JobKind::Image { path, model } => path.capacity().saturating_add(model.capacity()),
-            JobKind::Video { path } => path.capacity(),
+            JobKind::Image { path, model, call_id } => {
+                path.capacity().saturating_add(model.capacity()).saturating_add(call_id.capacity())
+            }
+            JobKind::Video { path, call_id } => path.capacity().saturating_add(call_id.capacity()),
             JobKind::CodeMode => 0,
             JobKind::Unknown { kind } => kind.capacity(),
         };
@@ -293,8 +295,8 @@ pub fn parse_job(v: &Value) -> Option<JobInfo> {
             agent: s(&v["agent"]),
             description: s(&v["description"]),
         },
-        "image" => JobKind::Image { path: s(&v["path"]), model: s(&v["model"]) },
-        "video" => JobKind::Video { path: s(&v["path"]) },
+        "image" => JobKind::Image { path: s(&v["path"]), model: s(&v["model"]), call_id: s(&v["callID"]) },
+        "video" => JobKind::Video { path: s(&v["path"]), call_id: s(&v["callID"]) },
         "codemode" => JobKind::CodeMode,
         other => JobKind::Unknown { kind: other.to_owned() },
     };

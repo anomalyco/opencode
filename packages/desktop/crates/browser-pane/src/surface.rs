@@ -202,8 +202,14 @@ fn wire_osr_pointer_and_keys_inner<S: 'static>(
                         access(s).step_zoom(spec.tab_id, dir);
                         return true;
                     }
-                    WheelStep::Scroll if read.is_none() => access(s).note_wheel_scroll(spec.tab_id),
-                    WheelStep::Scroll => {}
+                    WheelStep::Scroll => {
+                        if read.is_none() {
+                            access(s).note_wheel_scroll(spec.tab_id);
+                        }
+                        if let Some(t) = read_host(s, read, access).tab(spec.tab_id) {
+                            t.surface.luma().note_scroll();
+                        }
+                    }
                 }
             }
             input::wheel_send(read_host(s, read, access), spec.tab_id, spec.z, w, tx)
@@ -491,6 +497,14 @@ impl BrowserHost {
             self.send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: sc });
         }
         self.record_synced_viewport(tab_id);
+    }
+
+    /// Sizes a tab that is not drawn yet to the width and scale of `like`, the tab it will replace.
+    pub fn embed_resize_like(&mut self, tab_id: u64, like: u64, height_pt: f32) {
+        let Some((width_pt, scale)) = self.tab(like).map(|t| (t.viewport_pt.0, t.scale)) else {
+            return;
+        };
+        self.embed_resize(tab_id, width_pt, height_pt, scale);
     }
 
     fn send_mouse_move(&self, tab_id: u64, x: f32, y: f32, mods: u8, leave: bool) {

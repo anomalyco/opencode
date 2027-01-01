@@ -410,7 +410,10 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
         Effect::TimerStop => {}
         // Settings' per-server pages follow the server saved (`onServerChange` selects it).
         Effect::Save(Save::Add(mut server)) => {
-            if let Some(own) = page_server_target(&server.http.url) { apply_page_server_auth(s, &own, &server, tx); return; }
+            if let Some((own, has_saved)) = page_server_target(&server.http.url) {
+                if !has_saved || super::runtime::signed_out(&opencode_kit::servers::ServerKey::sidecar()) { apply_page_server_auth(s, &own, &server, tx); }
+                if !has_saved { return; }
+            }
             // Re-pairing an address already in the registry keeps its display name (#64139).
             if let Some(state) = s.kernel.slots.untracked(&DIALOG).session.state()
                 && state.target == Target::Add
@@ -433,11 +436,14 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
             {
                 machine::wipe_string(pw);
             }
-            if let Some(own) = page_server_target(&server.http.url) {
-                s.remove_server_tabs_everywhere(&old_key, tx);
-                s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = opencode_kit::servers::ServerKey::sidecar();
-                apply_page_server_auth(s, &own, &server, tx);
-                return;
+            if let Some((own, has_saved)) = page_server_target(&server.http.url) {
+                if !has_saved {
+                    s.remove_server_tabs_everywhere(&old_key, tx);
+                    s.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).server.key = opencode_kit::servers::ServerKey::sidecar();
+                    apply_page_server_auth(s, &own, &server, tx);
+                    return;
+                }
+                if super::runtime::signed_out(&opencode_kit::servers::ServerKey::sidecar()) { apply_page_server_auth(s, &own, &server, tx); }
             }
             follow(s, &server.http.url);
             super::add(s, server);
@@ -460,15 +466,10 @@ fn follow(s: &mut App, url: &str) {
     }
 }
 
-fn page_server_target(url: &str) -> Option<opencode_kit::client::Server> {
-    if cfg!(target_arch = "wasm32")
-        && let Some(own) = super::runtime::own_server()
-        && super::runtime::same_endpoint_base(url, &own.base)
-        && !super::list().iter().any(|x| super::runtime::same_endpoint_base(&x.url, &own.base))
-    {
-        return Some(own);
-    }
-    None
+fn page_server_target(url: &str) -> Option<(opencode_kit::client::Server, bool)> {
+    let own = super::runtime::own_server().filter(|o| cfg!(target_arch = "wasm32") && super::runtime::same_endpoint_base(url, &o.base))?;
+    let has_saved = super::list().iter().any(|x| super::runtime::same_endpoint_base(&x.url, &own.base));
+    Some((own, has_saved))
 }
 
 /// Applies verified credentials in-place to the hosting page server (`ServerKey::sidecar()`)
@@ -500,12 +501,40 @@ pub(super) fn apply_page_server_auth(
     super::health::nudge(s, &opencode_kit::servers::ServerKey::sidecar(), tx);
 }
 
+const LOOPBACK_PAIRING_ERROR: &str = "That server only listens on localhost, so this computer can’t reach it. Turn on Remote access in Settings → Devices on that server or run opencode pair --remote to connect from another computer.";
+
+fn is_loopback_url(base: &str) -> bool {
+    let authority = base.trim().split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map_or(authority, |(h, _)| h)
+    } else {
+        authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
+    };
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || (host.len() > 10 && host[host.len() - 10..].eq_ignore_ascii_case(".localhost"))
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+        })
+}
+
 enum PairPlan { Reuse(String, pairing::Pairing), Redeem(pairing::Link) }
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn prepare_pair(value: &str, last: Option<(String, pairing::Pairing)>) -> Result<PairPlan, Error> {
-    let Some(link) = pairing::pairing_link(value) else {
+    let Some(mut link) = pairing::pairing_link(value) else {
         return Err(if pairing::legacy_pairing_link(value) { Error::Redeem(t!("server.connect.link.legacy").to_owned()) } else { Error::LinkInvalid });
     };
+    let own_page_server = cfg!(target_arch = "wasm32")
+        && super::runtime::own_server()
+            .is_some_and(|own| link.urls.iter().any(|u| super::runtime::same_endpoint_base(u, &own.base)));
+    if !own_page_server {
+        if link.urls.iter().all(|u| is_loopback_url(u)) {
+            return Err(Error::Redeem(LOOPBACK_PAIRING_ERROR.to_owned()));
+        }
+        link.urls.retain(|u| !is_loopback_url(u));
+    }
     let Some((_, p)) = last.filter(|(code, _)| *code == link.code) else { return Ok(PairPlan::Redeem(link)) };
     // The same code again: an address the user edited since wins.
     let url = if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) };
@@ -738,44 +767,16 @@ pub(super) fn secret_field(
     let height = m.large_height.max(style.line_px() + 12.0);
     let focused = secret.is_focused() && !disabled;
     let mut raw = secret_input(secret, style)
-        .key("input")
-        .color(c.text_base)
-        .placeholder(placeholder.to_owned(), c.text_faint)
-        .caret(c.text_base, k.selection())
-        .selection_style(selection)
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0);
-    if !disabled {
-        raw = raw.on_secret_edit(on_edit);
-    }
+        .key("input").color(c.text_base).placeholder(placeholder.to_owned(), c.text_faint)
+        .caret(c.text_base, k.selection()).selection_style(selection).grow(1.0).shrink().min_w(0.0);
+    if !disabled { raw = raw.on_secret_edit(on_edit); }
     let field = rune_kit::headless::TextField::wrap(raw)
-        .single_line()
-        .label(label.to_owned())
-        .placeholder_text(placeholder.to_owned())
-        .disabled(disabled)
-        .invalid(false)
-        .read_only(false)
-        .secure(true)
-        .on_change(on_change)
-        .on_submit(on_submit)
-        .build();
-    let value = row()
-        .key("value")
-        .grow(1.0)
-        .shrink()
-        .min_w(0.0)
-        .gap(6.0)
-        .center_y()
-        .clip_rounded(0.0)
-        .child(el().w((m.padding_x - 6.0).max(0.0)))
-        .child(field);
-    let box_el = rune_kit::headless::TextField::textbox_container(row())
-        .h(height)
-        .w_full()
-        .pr(m.padding_x)
-        .gap(8.0)
-        .child(value);
+        .single_line().label(label.to_owned()).placeholder_text(placeholder.to_owned())
+        .disabled(disabled).invalid(false).read_only(false).secure(true)
+        .on_change(on_change).on_submit(on_submit).build();
+    let value = row().key("value").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y().clip_rounded(0.0)
+        .child(el().w((m.padding_x - 6.0).max(0.0))).child(field);
+    let box_el = rune_kit::headless::TextField::textbox_container(row()).h(height).w_full().pr(m.padding_x).gap(8.0).child(value);
     let surface = k.hover_surface(
         box_el.radius(m.radius).token_motion(k.motion.control),
         c.bg_base,

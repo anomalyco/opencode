@@ -1,6 +1,6 @@
 export * as SessionContext from "./context.js"
 
-import type { Message } from "@opencode/ai/effect"
+import type { Message, ToolDefinition } from "@opencode/ai/effect"
 import { Model } from "../model.js"
 import { Permission } from "../permission.js"
 import { Context, Effect, Layer } from "effect"
@@ -8,6 +8,7 @@ import { Agent } from "../agent.js"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { CodeModeAgents } from "../codemode/agents.js"
 import { CodeModeApi } from "../codemode/api.js"
+import { CodeModeFile } from "../codemode/file.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { CodeModeTool } from "../codemode/tool.js"
@@ -48,12 +49,18 @@ import { ThinkingSignature } from "./thinking-signature.js"
 import { SessionBlob } from "./blob.js"
 import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
   readonly agent: Agent.Selection & { readonly info: Agent.Info }
   readonly instructions: Instructions.List
   readonly tools: Tool.Snapshot
+  /**
+   * Tools offered partway through the conversation, after the history a side thread copied, instead of in the leading
+   * tool list, so the thread keeps the main session's cached prompt prefix. They still run through `tools`.
+   */
+  readonly added?: ReadonlyArray<ToolDefinition>
   readonly replModeKey?: string
 }
 
@@ -66,6 +73,7 @@ export interface Loaded {
   /** Stored sequence numbers by message ID, for anchoring in-place tool updates. */
   readonly messageSeqs?: ReadonlyMap<string, number>
   readonly tools: Tool.Snapshot
+  readonly added?: ReadonlyArray<ToolDefinition>
   /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
   readonly attachmentPaths?: AttachmentPaths
 }
@@ -208,11 +216,10 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
+      const [selected, hasWebSearch, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
-          flags.enabled("full_codemode"),
           flags.enabled("codemode_repl"),
           flags.enabled("codemode_agents"),
           agentRunner.current,
@@ -223,18 +230,19 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const full = (yield* flags.fullCodeMode(policyModel)) && Tool.codeModeAvailable(policy)
       const mode = {
         full,
         agents: codeModeAgents,
         ...(full && replFlag ? { repl: true, ...(session.parentID !== undefined ? { subagent: true } : {}) } : {}),
       }
-      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full })
+      const side = !!session.fork && (yield* store.sideParent(sessionID)) !== undefined
+      const available = modelTools({ model: policyModel, websearch: hasWebSearch, fullCodeMode: mode.full, side })
       const delegate =
         !Permission.Policy.isActionDenied(policy, "subagent") &&
         (yield* SubagentDepth.reached(session, store, config)) === undefined
       if (!delegate) available.hidden.add("subagent")
-      const tools = yield* registry.snapshot(policy, {
+      const snapshot = yield* registry.snapshot(policy, {
         mode,
         services,
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
@@ -246,6 +254,11 @@ const layer = Layer.effect(
         // An agent that can't run `execute` keeps every tool direct, so give it the flag-off policy.
         tools: available,
       })
+      const added = side ? snapshot.definitions.filter((definition) => definition.name === "handoff") : []
+      const tools =
+        added.length === 0
+          ? snapshot
+          : { ...snapshot, definitions: snapshot.definitions.filter((definition) => !added.includes(definition)) }
       const cwd = yield* sessionCwd.current(session.id)
       const loaded = yield* Effect.all(
         {
@@ -267,7 +280,9 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
+          SessionSystemPrompt.instructions(agent.info.system ? undefined : tools),
           CodeModeInstructions.make(tools.codeModeCatalog),
+          CodeModeFile.instructions(mode.full && tools.codeModeCatalog !== undefined),
           CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),
           loaded.mcp,
           loaded.references,
@@ -281,6 +296,7 @@ const layer = Layer.effect(
           AgentInstructions.make(agent.info),
         ]),
         tools,
+        ...(added.length === 0 ? {} : { added }),
         ...(mode.repl === true ? { replModeKey: CodeModeRepl.modeKey(mode.agents) } : {}),
       }
     })
@@ -326,6 +342,7 @@ const layer = Layer.effect(
         session: selection.session,
         agent: selection.agent,
         tools: selection.tools,
+        added: selection.added,
         ...(yield* primary(selection.session, selection.agent, selection.instructions)),
       }
     })

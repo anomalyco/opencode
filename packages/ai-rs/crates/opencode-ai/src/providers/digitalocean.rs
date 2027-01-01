@@ -15,7 +15,7 @@ use crate::protocols::openai_chat::{self, LoweringHooks};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{Capabilities, ExplicitCacheCapability};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.do-ai.run/v1";
@@ -31,7 +31,7 @@ impl LanguageProtocol for DigitalOceanChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         openai_chat::encode_request_with_hooks(
             request,
             &LoweringHooks {
@@ -41,7 +41,7 @@ impl LanguageProtocol for DigitalOceanChatProtocol {
         )
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_chat_stream(request, response)
     }
 }

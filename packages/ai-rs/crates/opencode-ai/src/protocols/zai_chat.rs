@@ -10,8 +10,9 @@ use crate::error::{AiError, Result};
 use crate::protocols::openai_chat;
 use crate::protocols::regional_shared::{parse_opt_bool, parse_opt_obj, parse_opt_str};
 use crate::schema::events::EventStream;
+use crate::schema::native_options::{ZaiChatOptions, deserialize_options};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 const ADAPTER: &str = "zai-chat";
@@ -66,52 +67,6 @@ fn parse_glm_version(model_id: &str) -> Option<(u64, u64)> {
     None
 }
 
-struct ZaiThinking<'a> {
-    kind: Option<&'a str>,
-    clear_thinking: Option<bool>,
-}
-
-struct ZaiChatOptions<'a> {
-    thinking: Option<ZaiThinking<'a>>,
-    tool_stream: Option<bool>,
-    do_sample: Option<bool>,
-    response_format_type: Option<&'a str>,
-    request_id: Option<&'a str>,
-    user_id: Option<&'a str>,
-}
-
-impl<'a> ZaiChatOptions<'a> {
-    fn parse(native: &'a Map<String, Value>) -> Result<Self> {
-        let _reasoning_effort = parse_opt_str(native, "reasoningEffort")?;
-        let thinking = parse_opt_obj(native, "thinking")?
-            .map(|obj| {
-                Ok::<_, AiError>(ZaiThinking {
-                    kind: parse_opt_str(obj, "type")?,
-                    clear_thinking: parse_opt_bool(obj, "clear_thinking")?,
-                })
-            })
-            .transpose()?;
-        let response_format_type = parse_opt_obj(native, "responseFormat")?
-            .map(|obj| {
-                parse_opt_str(obj, "type")?.ok_or_else(|| {
-                    AiError::invalid_request(
-                        "Invalid option `responseFormat.type`: expected string",
-                    )
-                })
-            })
-            .transpose()?;
-
-        Ok(Self {
-            thinking,
-            tool_stream: parse_opt_bool(native, "toolStream")?,
-            do_sample: parse_opt_bool(native, "doSample")?,
-            response_format_type,
-            request_id: parse_opt_str(native, "requestID")?,
-            user_id: parse_opt_str(native, "userID")?,
-        })
-    }
-}
-
 pub fn compatibility() -> Compatibility {
     Compatibility {
         max_tokens_field: Some(MaxTokensField::MaxTokens),
@@ -146,21 +101,36 @@ impl LanguageProtocol for ZaiChatProtocol {
         "/chat/completions"
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = ZaiChatOptions::parse(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts: ZaiChatOptions = deserialize_options(&request.native_raw, "Z.AI Chat")?;
+        let thinking = parse_opt_obj(&request.native_raw, "thinking")?
+            .map(|obj| {
+                Ok::<_, AiError>(
+                    [
+                        parse_opt_str(obj, "type")?
+                            .map(|k| ("type".to_owned(), Value::String(k.to_owned()))),
+                        parse_opt_bool(obj, "clear_thinking")?
+                            .map(|c| ("clear_thinking".to_owned(), Value::Bool(c))),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect(),
+                )
+            })
+            .transpose()?;
+        let response_format_type = parse_opt_obj(&request.native_raw, "responseFormat")?
+            .map(|obj| {
+                parse_opt_str(obj, "type")?.ok_or_else(|| {
+                    AiError::invalid_request(
+                        "Invalid option `responseFormat.type`: expected string",
+                    )
+                })
+            })
+            .transpose()?;
         let mut body = openai_chat::encode_request(request)?;
 
-        if let Some(t) = opts.thinking {
-            let map: Map<String, Value> = [
-                t.kind
-                    .map(|k| ("type".to_owned(), Value::String(k.to_owned()))),
-                t.clear_thinking
-                    .map(|c| ("clear_thinking".to_owned(), Value::Bool(c))),
-            ]
-            .into_iter()
-            .flatten()
-            .collect();
-            body.insert("thinking".into(), Value::Object(map));
+        if let Some(t) = thinking {
+            body.insert("thinking".into(), Value::Object(t));
         }
         let has_tools = body
             .get("tools")
@@ -175,7 +145,7 @@ impl LanguageProtocol for ZaiChatProtocol {
         if let Some(v) = opts.do_sample {
             body.insert("do_sample".into(), Value::Bool(v));
         }
-        if let Some(ty) = opts.response_format_type {
+        if let Some(ty) = response_format_type {
             body.insert(
                 "response_format".into(),
                 Value::Object(
@@ -184,16 +154,16 @@ impl LanguageProtocol for ZaiChatProtocol {
             );
         }
         if let Some(v) = opts.request_id {
-            body.insert("request_id".into(), Value::String(v.to_owned()));
+            body.insert("request_id".into(), Value::String(v));
         }
         if let Some(v) = opts.user_id {
-            body.insert("user_id".into(), Value::String(v.to_owned()));
+            body.insert("user_id".into(), Value::String(v));
         }
 
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         openai_chat::decode_stream(request, response)
     }
 }

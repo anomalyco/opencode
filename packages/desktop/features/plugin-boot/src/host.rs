@@ -9,6 +9,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
+#[cfg(target_arch = "wasm32")]
 use std::collections::BTreeMap;
 #[cfg(not(target_arch = "wasm32"))]
 use std::collections::BTreeSet;
@@ -19,7 +20,7 @@ use std::time::Duration;
 
 use opencode_plugin_runtime::boot::Boot;
 use opencode_plugin_runtime::dormant::{Record, Wait};
-use opencode_plugin_runtime::machines::{LifeEvent, Trust};
+use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_spec::Channel;
@@ -91,10 +92,9 @@ pub struct AppHalfStamp {
     pub asked: bool,
 }
 
-/// Payload passed to [`BootAction::CommitAdopted`] after tier, trust, and initial-event policy.
+/// Payload passed to [`BootAction::CommitAdopted`] after tier and initial-event policy.
 pub struct AdoptedPlugin {
     pub found: Found,
-    pub trust: Trust,
     pub precompiled: Option<ErasedCompiled>,
     pub replaces: Option<usize>,
     pub first: LifeEvent,
@@ -133,7 +133,6 @@ pub struct CompileHooks {
 pub struct FolderScanFilter {
     pub channel: Channel,
     pub disabled: BTreeSet<String>,
-    pub trusted: BTreeMap<String, String>,
     pub existing: Vec<(String, Tier)>,
 }
 
@@ -219,18 +218,11 @@ pub enum HostQuery<'a> {
         index: usize,
         dir: Option<&'a Path>,
     },
-    IsTrustDeferred {
-        id: &'a str,
-        tier: Tier,
-        dir: Option<&'a Path>,
-        hash: &'a str,
-    },
 }
 
 /// Borrowed string lookups evaluated by [`PluginBootHost::text`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TextQuery<'a> {
-    TrustedHash { id: &'a str, mode: ReadMode },
+pub enum TextQuery {
     ActiveSessionId,
     ActiveNarrowPanelOwner,
 }
@@ -264,8 +256,6 @@ pub enum BootAction<'a> {
     WakeWindow,
     MarkEngineExplicit,
     MarkPollDirty,
-    #[cfg(not(target_arch = "wasm32"))]
-    OnBrowserPluginChanged,
     #[cfg(not(target_arch = "wasm32"))]
     OnLaterDrained,
     #[cfg(not(target_arch = "wasm32"))]
@@ -317,7 +307,7 @@ pub trait PluginBootHost {
     fn query(&self, query: HostQuery<'_>) -> bool;
 
     /// Evaluates one borrowed string lookup.
-    fn text(&self, query: TextQuery<'_>) -> Option<&str>;
+    fn text(&self, query: TextQuery) -> Option<&str>;
 
     /// Looks up plugin `id` in the window's plugin list with the requested tracking discipline.
     fn plugin_entry(&self, id: &str, mode: ReadMode) -> Option<PluginEntry>;

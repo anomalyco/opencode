@@ -13,6 +13,7 @@ use crate::{
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
+    fn mention_project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
     /// Current display refresh rate in Hz when the host knows it (e.g. from Rune's
@@ -565,18 +566,20 @@ pub trait TimelineHost: Sized + 'static {
     fn turn_diffs(&self) -> bool {
         false
     }
-    /// The server's `full_codemode` flag (`GET /api/experimental/flag`, `opencode#66509`):
-    /// gates script file diffs/counts and enables the flat execute layout.
-    fn full_codemode(&self, _session: &str) -> bool {
-        false
-    }
     fn mcp_apps_enabled(&self, _session: &str) -> bool { false }
     fn mcp_apps_stamp(&self, _session: &str) -> u64 { 0 }
     fn render_mcp_apps(&self, _p: &palette::Pal, _session: &str, _call: &tools::Call<'_>) -> Option<El> { None }
     fn mcp_apps_height(&self, _session: &str, _call: &tools::Call<'_>) -> f32 { 0.0 }
+    fn render_mcp_apps_group(&self, p: &palette::Pal, session: &str, calls: &[tools::Call<'_>]) -> Option<El> {
+        let items: Vec<El> = calls.iter().filter_map(|c| self.render_mcp_apps(p, session, c)).collect();
+        (!items.is_empty()).then(|| rune::col().w_full().children(items))
+    }
+    fn mcp_apps_group_height(&self, session: &str, calls: &[tools::Call<'_>]) -> f32 {
+        calls.iter().map(|c| self.mcp_apps_height(session, c)).sum()
+    }
 
     /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode
-    /// `execute` scripts into native timeline rows even when `full_codemode` is enabled.
+    /// `execute` scripts into native timeline rows instead of flat `Execute` blocks.
     fn flatten_code_mode(&self) -> bool {
         false
     }
@@ -634,6 +637,15 @@ pub trait TimelineHost: Sized + 'static {
     /// timeline viewport runs under both, and Jump to latest shows past its height from the end.
     /// Rune measures it as the timeline scrolls, so no view reads it. None: the timeline's own.
     fn timeline_frame(&self) -> Option<&'static str> {
+        None
+    }
+    /// Target outer width of the timeline container while a host-driven width transition (not an
+    /// interactive drag) is in flight, in the same logical points as `"timeline-area"`.
+    ///
+    /// Callers invoke this inside `rune::memo` (where `Tracked` reads are paused), so hosts should
+    /// read through `rune::memo::layout_with` (or otherwise invalidate affected rows) when the
+    /// target changes.
+    fn timeline_target_width(&self) -> Option<f32> {
         None
     }
     /// Settings › Preferences › Background activity: where the pills over the composer sit.

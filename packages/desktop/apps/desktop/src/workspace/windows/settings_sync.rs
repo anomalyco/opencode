@@ -51,6 +51,21 @@ pub fn sync_settings(exclude_id: &str, next: &crate::settings::Settings) {
     });
 }
 
+/// Reloads shared model preferences (`model` and `model.presets`) in every other open window so
+/// visibility toggles and favorites changed in one window (such as the popped-out Settings window)
+/// apply live instead of staying stale or overwriting newer writes.
+pub fn sync_model_prefs(exclude_id: &str) {
+    for_each_other_live_window(exclude_id, |app| {
+        app.update_if(|s, tx| {
+            if !crate::model_prefs::reload_if_stale(s) {
+                return false;
+            }
+            tx.instant();
+            true
+        });
+    });
+}
+
 /// Syncs interface zoom set from Settings > Appearance across every other open window.
 pub fn sync_zoom(exclude_id: &str, level: f32) {
     for_each_other_live_window(exclude_id, |app| {

@@ -8,9 +8,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
+use opencode_ai::media::job::Clock;
 use opencode_ai::providers::AssemblyAi;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{Client, Clock, MediaAsset, PollConfig, TranscriptionRequest};
+use opencode_ai::{Client, MediaAsset, PollOptions, TranscriptionRequest};
 
 #[tokio::test(start_paused = true)]
 async fn transcription_read_retry_uses_the_injected_clock() {
@@ -24,13 +25,13 @@ async fn transcription_read_retry_uses_the_injected_clock() {
                 } else {
                     (200, r#"{"id":"t1","status":"processing"}"#.to_owned())
                 };
-                Ok(HttpResponse {
+                Ok(HttpResponse::new(
                     status,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(futures_util::stream::once(
+                    BTreeMap::new(),
+                    Box::pin(futures_util::stream::once(
                         async move { Ok(Bytes::from(body)) },
                     )),
-                })
+                ))
             })
         }
     }
@@ -80,13 +81,13 @@ async fn transcription_queued_poll_uses_the_injected_clock() {
                 } else {
                     r#"{"id":"t1","status":"completed","text":"hello"}"#.to_owned()
                 };
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(futures_util::stream::once(
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::new(),
+                    Box::pin(futures_util::stream::once(
                         async move { Ok(Bytes::from(body)) },
                     )),
-                })
+                ))
             })
         }
     }
@@ -116,7 +117,7 @@ async fn transcription_queued_poll_uses_the_injected_clock() {
     let resp = client
         .transcription()
         .generate(TranscriptionRequest::new(model, audio))
-        .poll(PollConfig::default().interval(Duration::from_secs(5)))
+        .poll(PollOptions::default().interval(Duration::from_secs(5)))
         .await
         .unwrap();
     assert_eq!(resp.text, "hello");

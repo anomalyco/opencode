@@ -1,0 +1,283 @@
+/// Worker filesystem operations (`stat`, `list`, `read`, `write`, `append`, `remove`, `mkdir`, `move`).
+namespace worker_engine
+
+priv fn map_file_kind(k: std.sys.FileKind) -> worker_proto.FileType {
+    match k {
+        .File => worker_proto.FileType.File,
+        .Dir => worker_proto.FileType.Directory,
+        .Symlink => worker_proto.FileType.Symlink,
+        .Other => worker_proto.FileType.Other,
+    }
+}
+
+priv fn stat_to_file_info(st: std.sys.Stat) -> worker_proto.FileInfo {
+    worker_proto.FileInfo {
+        kind: map_file_kind(st.kind),
+        size: st.len,
+        mtime_ms: st.modified.ns / 1000000i64,
+    }
+}
+
+priv fn io_to_fs_error(e: std.sys.IoError, path: str) -> worker_proto.FsError {
+    if e.kind is .NotFound {
+        return worker_proto.FsError {
+            kind: worker_proto.FsErrorKind.NotFound,
+            message: "not found: ${path}",
+            actual: .None,
+        }
+    }
+    if e.kind is .IsDir {
+        return worker_proto.FsError {
+            kind: worker_proto.FsErrorKind.WrongKind,
+            message: "${path} is a directory",
+            actual: .Some(worker_proto.FileType.Directory),
+        }
+    }
+    if e.kind is .NotDir {
+        return worker_proto.FsError {
+            kind: worker_proto.FsErrorKind.WrongKind,
+            message: "${path} is not a directory",
+            actual: .Some(worker_proto.FileType.File),
+        }
+    }
+    worker_proto.FsError {
+        kind: worker_proto.FsErrorKind.Failed,
+        message: "io error on ${path}",
+        actual: .None,
+    }
+}
+
+priv fn max_raw_bytes_for(max_message: u64) -> u64 {
+    let avail = if max_message > 512u64 { max_message - 512u64 } else { 0u64 }
+    (avail / 4u64) * 3u64
+}
+
+/// Returns the `0o777` permission bits of an existing regular file at `path` (without following
+/// symlinks, since atomic rename replaces a symlink itself), or `.None` when missing, non-regular,
+/// or on a virtual `Fs` layer that leaves `Stat.mode == 0`.
+priv fn existing_file_mode(path: str) -> Option<u32> needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let st = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        e => {
+            if e.kind is .NotFound || e.kind is .NotDir {
+                return .None
+            }
+            fail io_to_fs_error(e, path)
+        }
+    }
+    if st.kind is .File && st.mode != 0u16 {
+        // 511 == 0o777; matches std.os.replace_file (does not carry setuid/setgid/sticky bits).
+        .Some((st.mode & 511u16).to_u32())
+    } else {
+        .None
+    }
+}
+
+/// Publishes `file` over `path`, restoring `keep_mode` via `fchmod` (bypassing `umask`) before
+/// optional sync, close, and atomic rename.
+priv fn commit_atomic_with_mode(
+    move file: std.sys.AtomicFile,
+    path: str,
+    keep_mode: Option<u32>,
+    sync: Option<std.os.SyncMode>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(mode) = keep_mode else {
+        std.sys.AtomicFile.commit_with(move file, sync)?
+        return ()
+    }
+    let target = std.path.OsPath.from_str(path)
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(move file)
+    let prep_err: Option<std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, mode)?
+        if sync is .Some(sync_mode) {
+            std.sys.Fs.sync(fd, sync_mode)?
+        }
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if prep_err is .Some(e) {
+        std.sys.Fs.close_quiet(move fd)
+        let _removed: bool = try { std.sys.Fs.remove_os(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        fail e
+    }
+    try {
+        std.sys.Fs.close(move fd)?
+    } catch {
+        e => {
+            let _removed: bool = try { std.sys.Fs.remove_os(tmp)?; true } catch { std.sys.IoError { .. } => false }
+            fail e
+        }
+    }
+    try {
+        std.sys.Fs.rename_os(tmp, target)?
+    } catch {
+        e => {
+            let _removed: bool = try { std.sys.Fs.remove_os(tmp)?; true } catch { std.sys.IoError { .. } => false }
+            fail e
+        }
+    }
+    if sync is .Some(_) {
+        if target.parent_in(std.path.host_flavor()) is .Some(dir) {
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_bytes(dir))?
+        }
+    }
+}
+
+pub fn stat_file_info(path: str) -> worker_proto.FileInfo needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let st = try { std.sys.Fs.lstat(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+    stat_to_file_info(st)
+}
+
+pub fn execute_fs_call(call: worker_proto.FileCall, max_message: u64) -> worker_proto.FsResult needs { std.sys.Fs } fails { worker_proto.FsError } {
+    match call {
+        .Stat { path } => {
+            let info = stat_file_info(path)?
+            worker_proto.FsResult.Stat { info }
+        }
+        .List { path } => {
+            let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            if !(st.kind is .Dir) {
+                fail worker_proto.FsError {
+                    kind: worker_proto.FsErrorKind.WrongKind,
+                    message: "${path} is not a directory",
+                    actual: .Some(map_file_kind(st.kind)),
+                }
+            }
+            let raw = try { std.sys.Fs.list(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            let entries = Vec.with_capacity<worker_proto.DirEntry>(raw.len())
+            for i: u64 in 0u64..raw.len() {
+                entries.push(worker_proto.DirEntry {
+                    name: raw[i].name.clone(),
+                    kind: map_file_kind(raw[i].kind),
+                })
+            }
+            worker_proto.FsResult.List { entries }
+        }
+        .Read { path, range } => {
+            let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            if !(st.kind is .File) {
+                fail worker_proto.FsError {
+                    kind: worker_proto.FsErrorKind.WrongKind,
+                    message: "${path} is not a file",
+                    actual: .Some(map_file_kind(st.kind)),
+                }
+            }
+            let info = stat_to_file_info(st)
+            let cap = max_raw_bytes_for(max_message)
+            if range is .Some(r) {
+                if r.offset < 0i64 || r.length < 0i64 {
+                    fail worker_proto.FsError {
+                        kind: worker_proto.FsErrorKind.Failed,
+                        message: "invalid read range",
+                        actual: .None,
+                    }
+                }
+                let off = r.offset.to_u64()
+                let want = r.length.to_u64()
+                if off >= info.size || want == 0u64 {
+                    return worker_proto.FsResult.Read { info, bytes: Vec.new<u8>() }
+                }
+                let avail = info.size - off
+                let to_read = if want < avail { want } else { avail }
+                if to_read > cap {
+                    fail worker_proto.FsError {
+                        kind: worker_proto.FsErrorKind.Failed,
+                        message: "read exceeds maximum link message size",
+                        actual: .None,
+                    }
+                }
+                let fd = try { std.sys.Fs.open(path, .Read)? } catch { e => { fail io_to_fs_error(e, path) } }
+                let bytes = try {
+                    std.sys.Fs.read_exact_at(fd, off, to_read)?
+                } catch {
+                    e => {
+                        std.sys.Fs.close_quiet(move fd)
+                        fail io_to_fs_error(e, path)
+                    }
+                }
+                std.sys.Fs.close_quiet(move fd)
+                return worker_proto.FsResult.Read { info, bytes }
+            }
+            if info.size > cap {
+                fail worker_proto.FsError {
+                    kind: worker_proto.FsErrorKind.Failed,
+                    message: "file exceeds maximum link message size",
+                    actual: .None,
+                }
+            }
+            let bytes = try { std.sys.Fs.read(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            worker_proto.FsResult.Read { info, bytes }
+        }
+        .Write { path, bytes } => {
+            let keep_mode = existing_file_mode(path)?
+            try {
+                if keep_mode is .Some(_) {
+                    // 384 == 0o600; stage overwrites privately before restoring keep_mode on commit.
+                    let af = std.sys.AtomicFile.create(path, 384u32)?
+                    let write_err: Option<std.sys.IoError> = try {
+                        std.sys.AtomicFile.write_all(af, bytes.view_of())?
+                        .None
+                    } catch {
+                        e => .Some(e),
+                    }
+                    if write_err is .Some(e) {
+                        std.sys.AtomicFile.abort(move af)
+                        fail e
+                    }
+                    commit_atomic_with_mode(move af, path, keep_mode, .None)?
+                } else {
+                    std.sys.Fs.write_atomic(path, bytes.view_of())?
+                }
+            } catch {
+                e => { fail io_to_fs_error(e, path) }
+            }
+            worker_proto.FsResult.Null
+        }
+        .Append { path, bytes } => {
+            let fd = try { std.sys.Fs.open(path, .Append)? } catch { e => { fail io_to_fs_error(e, path) } }
+            let res = try {
+                std.sys.Fs.write_all(fd, bytes.view_of())?
+                true
+            } catch {
+                e => {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail io_to_fs_error(e, path)
+                }
+            }
+            let _ = res
+            std.sys.Fs.close_quiet(move fd)
+            worker_proto.FsResult.Null
+        }
+        .Remove { path } => {
+            let exists = try { std.sys.Fs.exists(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            if !exists {
+                fail worker_proto.FsError {
+                    kind: worker_proto.FsErrorKind.NotFound,
+                    message: "not found: ${path}",
+                    actual: .None,
+                }
+            }
+            try { std.sys.Fs.remove_tree(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            worker_proto.FsResult.Null
+        }
+        .Mkdir { path } => {
+            try { std.sys.Fs.make_dir_all(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            worker_proto.FsResult.Null
+        }
+        .Move { from, to } => {
+            try { std.sys.Fs.rename(from, to)? } catch { e => { fail io_to_fs_error(e, from) } }
+            worker_proto.FsResult.Null
+        }
+    }
+}
+
+pub fn execute_fs_reply(req: u64, call: worker_proto.FileCall, max_message: u64) -> worker_proto.FromWorker needs { std.sys.Fs } {
+    try {
+        let result = execute_fs_call(call, max_message)?
+        worker_proto.FromWorker.FsOk { req, result }
+    } catch {
+        err => worker_proto.FromWorker.FsErr { req, error: err }
+    }
+}

@@ -17,9 +17,9 @@ pub fn width(label: &str) -> f32 {
 
 /// Another running label in the Working label's light (Desktop's `TextShimmer`, as a running
 /// tool's title has it). Its sweep starts as it mounts, as a CSS animation does: the first pass
-/// comes in from the left at once rather than waiting out of sight for a shared rhythm. Still
-/// in its weak ink when motion is reduced (Rune holds an endless slide at its midpoint, which
-/// would park the light mid-word).
+/// comes in from the left at once rather than waiting out of sight for a shared rhythm. Keeps
+/// sweeping under Reduce Motion (`essential(true)`) and falls back to a static medium label on
+/// settled software renderers.
 #[inline]
 pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -31,7 +31,7 @@ pub fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) ->
 #[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
 pub(super) fn shimmer_impl<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     let (weak, strong) = colors(p);
-    if s.reduced_motion() || s.software_decorative_reduced() {
+    if s.software_decorative_reduced() {
         let active_font = if font == UI { UI_MED } else { font };
         return rune::row().child(text(words).key("label").font(active_font).color(strong));
     }
@@ -180,7 +180,7 @@ pub(super) fn sheen(run: Run, words: &str, font: TextStyle, lit: Color, b: Band)
 pub(super) fn sheen_slide(key: &str, words: &str, font: TextStyle, lit: Color, b: Band, delay: f64, times: Option<u32>) -> El {
     let w = b.width;
     let (a, c) = (b.x0 / w, b.x1 / w);
-    let spec = |from: f32, to: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS) };
+    let spec = |from: f32, to: f32| LoopSpec { delay, ..LoopSpec::slide(b.period, [from, 0.0], [to, 0.0]).easing(Easing::LINEAR).fps(SHEEN_FPS).essential(true) };
     // Keep the counter-sliding child and its text leaf unkeyed under `.key(key)` so Rune's
     // `SlideKind::Counter` (`counter_has_rewind_target`) stays false and never rejects `loop_step`
     // under Rewind while positional identity preserves `LoopTrack::retime` across label updates.

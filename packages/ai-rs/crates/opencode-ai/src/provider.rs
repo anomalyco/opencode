@@ -14,7 +14,7 @@ use crate::schema::events::CompactionMechanism;
 use crate::schema::ids::{ModelId, ProviderId};
 use crate::schema::options::{
     Capabilities, Compatibility, GenerationOptions, HttpOptions, ModelCost, ModelLimits,
-    ModelModalities, NativeOptions, deep_merge_json,
+    ModelModalities, NativeMap, deep_merge_json,
 };
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, HttpRequest};
@@ -24,6 +24,10 @@ pub type CustomAuthFn = Arc<dyn Fn(&mut HttpRequest, Option<&Secret>) -> Result<
 
 /// Custom per-request authentication hook (e.g. AWS SigV4 signing or Azure header rewriting).
 #[derive(Clone)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed newtype wrapper"
+)]
 pub struct CustomAuth(pub CustomAuthFn);
 
 impl fmt::Debug for CustomAuth {
@@ -53,6 +57,7 @@ pub trait AuthResolver: Send + Sync {
 
 /// How a provider authenticates outbound HTTP requests.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AuthSource {
     /// Read the first non-empty environment variable in `env_vars` when a request is sent.
     Env {
@@ -307,7 +312,7 @@ pub struct ModelDefinition {
     pub http: HttpOptions,
     /// Default portable generation options applied under each language request for this model.
     pub generation: GenerationOptions,
-    pub(crate) native_defaults: NativeOptions,
+    pub(crate) native_defaults: NativeMap,
     /// Optional token and context limits from the bundled catalog.
     pub limits: Option<ModelLimits>,
     /// Optional pricing metadata from the bundled catalog.
@@ -351,9 +356,9 @@ impl ModelDefinition {
     }
 
     /// Set default typed per-provider options applied to every language request on this model.
-    pub fn provider_options(
+    pub fn native(
         mut self,
-        options: impl Into<crate::schema::provider_options::ProviderOptions>,
+        options: impl Into<crate::schema::native_options::NativeOptions>,
     ) -> Self {
         deep_merge_json(&mut self.native_defaults, options.into().to_wire_map());
         self
@@ -379,7 +384,7 @@ struct ModelInner {
     http: HttpOptions,
     capabilities: Capabilities,
     compatibility: Compatibility,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
     generation: GenerationOptions,
     limits: Option<ModelLimits>,
     cost: Option<ModelCost>,
@@ -439,6 +444,10 @@ impl Model {
         &self.0.api
     }
 
+    pub(crate) fn route_label(&self) -> String {
+        format!("{}/{}", self.0.provider, self.0.api.name())
+    }
+
     /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
@@ -496,18 +505,13 @@ impl Model {
         &self.0.compatibility
     }
 
-    pub(crate) fn native_defaults(&self) -> &NativeOptions {
+    pub(crate) fn native_defaults(&self) -> &NativeMap {
         &self.0.native_defaults
     }
 
     /// Return default portable generation options applied under each language request.
     pub fn generation(&self) -> &GenerationOptions {
         &self.0.generation
-    }
-
-    /// Return default top p.
-    pub fn default_top_p(&self) -> Option<f64> {
-        self.0.generation.top_p
     }
 
     /// Return limits.
@@ -579,7 +583,7 @@ pub struct Provider {
     http: HttpOptions,
     capabilities: Capabilities,
     compatibility: Compatibility,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
     bundled_catalog: Option<&'static Catalog>,
 }
 
@@ -628,7 +632,7 @@ impl Provider {
             http: HttpOptions::default(),
             capabilities: Capabilities::default(),
             compatibility: Compatibility::default(),
-            native_defaults: NativeOptions::new(),
+            native_defaults: NativeMap::new(),
             bundled_catalog: None,
         }
     }
@@ -689,7 +693,7 @@ impl Provider {
     pub fn auth(mut self, auth: AuthSource) -> Self {
         if matches!(auth, AuthSource::None) {
             // Keep `self.auth` and per-API overrides intact so a later `.api_key(...)` or
-            // per-request `Request::api_key(...)` still formats the key with the API's header.
+            // per-request `TextRequest::api_key(...)` still formats the key with the API's header.
             self.auth_disabled = true;
             return self;
         }
@@ -898,6 +902,10 @@ impl Provider {
 
     /// Resolve the default language model on a statically-guaranteed typed built-in provider.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
@@ -932,6 +940,10 @@ impl Provider {
     /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
     /// handles (which only expose modalities/APIs they register) route through this helper.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,
@@ -1171,7 +1183,7 @@ pub struct ProviderBuilder {
     http: HttpOptions,
     capabilities: Capabilities,
     compatibility: Compatibility,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
     bundled_catalog: Option<&'static Catalog>,
 }
 
@@ -1266,7 +1278,7 @@ impl ProviderBuilder {
     }
 
     #[cfg(any(feature = "amazon-bedrock", feature = "google-vertex"))]
-    pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
+    pub(crate) fn native_defaults(mut self, defaults: NativeMap) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self
     }
@@ -1694,16 +1706,16 @@ mod tests {
     #[test]
     fn builtin_provider_api_defaults_yield_to_caller_overrides() {
         use crate::providers::{
-            azure::Azure, cloudflare_ai_gateway::CloudflareAiGateway, typesafe_ai::TypeSafeAi,
+            azure::Azure, cloudflare_ai_gateway::CloudflareAiGateway, typesafe_ai::TypesafeAi,
             vercel_ai_gateway::VercelAiGateway,
         };
-        use crate::{Client, Request};
+        use crate::{Client, TextRequest};
 
         let client = Client::default();
 
         // Vercel AI Gateway: `anthropic-version` default vs caller `.header(...)`.
         let vg_default = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 VercelAiGateway::from_env()
                     .api_key("k")
                     .messages("anthropic/claude-sonnet-4-6"),
@@ -1719,7 +1731,7 @@ mod tests {
             Some("2023-06-01")
         );
         let vg_custom = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 VercelAiGateway::from_env()
                     .api_key("k")
                     .header("anthropic-version", "2024-01-01")
@@ -1738,7 +1750,7 @@ mod tests {
 
         // Cloudflare AI Gateway: `cf-aig-gateway-id` default vs caller `.header(...)`.
         let cf_default = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 CloudflareAiGateway::account("acct")
                     .gateway_id("gw")
                     .build()
@@ -1756,7 +1768,7 @@ mod tests {
             Some("gw")
         );
         let cf_custom = client
-            .compile_request(&Request::prompt(
+            .compile_request(&TextRequest::prompt(
                 CloudflareAiGateway::account("acct")
                     .gateway_id("gw")
                     .build()
@@ -1777,7 +1789,7 @@ mod tests {
 
         // TypeSafeAI: `typesafe-danger-zone-images` default vs caller `.header(...)`.
         assert_eq!(
-            TypeSafeAi::from_env()
+            TypesafeAi::from_env()
                 .decision("system-one")
                 .headers()
                 .get("typesafe-danger-zone-images")
@@ -1785,7 +1797,7 @@ mod tests {
             Some("true")
         );
         assert_eq!(
-            TypeSafeAi::from_env()
+            TypesafeAi::from_env()
                 .header("typesafe-danger-zone-images", "false")
                 .decision("system-one")
                 .headers()

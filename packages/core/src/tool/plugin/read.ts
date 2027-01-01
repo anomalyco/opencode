@@ -5,7 +5,6 @@ import { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
-import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
 import { Permission } from "../../permission.js"
@@ -34,7 +33,7 @@ const description = (codemode: boolean) =>
         "Read a file or directory: text, images, and PDFs.",
         "An image or PDF is attached to the execute result even if the program doesn't return it.",
         `A call returns one page, at most ${ReadToolFileSystem.MAX_READ_LINES} lines or ${ReadToolFileSystem.MAX_READ_BYTES / 1024} KB, and \`next\` is where the following page starts.`,
-        "Use `Bun.file` to read files without these limits.",
+        "Use `file(path)` to read files without these limits.",
       ].join(" ")
     : [
         "Read the contents of a file or directory. Supports text files, images, and PDFs.",
@@ -51,16 +50,13 @@ export const Plugin = {
     const sessionInstructions = yield* SessionInstructions.Service
     const environment = yield* Environment.Service
     const currentWorkingDirectory = yield* Environment.workingDirectoryResolver
-    const flags = yield* Flag.Service
     const discovery = yield* InstructionDiscovery.Service
 
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
           name,
-          options: flags.current().full_codemode.enabled
-            ? { codemode: { pinned: true, description: description(true), idempotent: true } }
-            : { codemode: false },
+          options: { codemode: { pinned: true, description: description(true), idempotent: true } },
           description: description(false),
           input: Input,
           output: ReadToolFileSystem.Output,

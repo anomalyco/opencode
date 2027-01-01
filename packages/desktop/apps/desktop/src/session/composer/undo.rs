@@ -302,6 +302,20 @@ fn visit_deleted_tabs_in<'a>(what: &'a Undoable, f: &mut impl FnMut(&'a crate::s
     }
 }
 
+/// Whether `(server, id)` is currently hidden inside an uncommitted delete undo offer.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn is_pending_delete(s: &App, server: &ServerKey, id: &str) -> bool {
+    let matches_one = |srv: &ServerKey, root: &str, hidden: &[opencode_kit::model::SessionInfo]| {
+        crate::servers::runtime::same_peer_key(srv, server)
+            && (root == id || hidden.iter().any(|info| info.id == id))
+    };
+    s.composer_ext.undos.iter().any(|offer| match &offer.what {
+        Undoable::Deleted { server: srv, session, hidden, .. } => matches_one(srv, session, hidden),
+        Undoable::DeletedMany(all) => all.iter().any(|e| matches_one(&e.server, &e.session, &e.hidden)),
+        _ => false,
+    })
+}
+
 /// Drops matching `(server, gone)` hidden sessions and detached tabs from pending (uncommitted)
 /// delete undo offers so an external deletion during the undo window is neither re-persisted by
 /// `save_tabs` nor resurrected by Undo or a failed deferred delete.
@@ -432,6 +446,21 @@ pub(crate) fn prune_comments_for_server(s: &mut App, server: &ServerKey) { split
 fn prune_comments_for_server_impl(s: &mut App, server: &ServerKey) {
     prune_matching(s, |what| {
         matches!(what, Undoable::Comment(discarded) if crate::servers::runtime::same_peer_key(discarded.server(), server))
+    });
+}
+
+/// Rekeys member `from` to `to` in any pending [`Undoable::Sections`] toast offer.
+pub(crate) fn rekey_sections(s: &mut App, from: &str, to: &str) { split_call!(rekey_sections_impl, rekey_sections, s, from, to); }
+#[cfg_attr(all(target_arch = "wasm32", rune_wasm_split), inline(never))]
+fn rekey_sections_impl(s: &mut App, from: &str, to: &str) {
+    if !rune::Tracked::untracked(&s.composer_ext.undos)
+        .any_offer(|what| matches!(what, Undoable::Sections(doc) if doc.section_of(from).is_some()))
+    {
+        return;
+    }
+    let _ = s.composer_ext.undos.retain_offers_mut(|what| {
+        if let Undoable::Sections(doc) = what { doc.rekey(from, to); }
+        true
     });
 }
 

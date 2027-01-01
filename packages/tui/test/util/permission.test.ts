@@ -32,4 +32,25 @@ test("preserves permission roots and self-contained metadata", () => {
       },
     }),
   ).toMatchObject({ title: 'Publish "Report" to console:opencode.ai:org_1 (private)', lines: [] })
+  expect(
+    permissionPresentation({
+      action: "handoff",
+      resources: ["*"],
+      metadata: { message: "Add a 5-minute TTL.\nKeep the LRU cap." },
+    }),
+  ).toMatchObject({
+    icon: "→",
+    title: "Send to main agent",
+    lines: ["Add a 5-minute TTL.", "Keep the LRU cap."],
+  })
+  expect(
+    permissionPresentation({
+      action: "handoff",
+      resources: ["*"],
+      input: { message: "Fallback from tool input" },
+    }),
+  ).toMatchObject({
+    title: "Send to main agent",
+    lines: ["Fallback from tool input"],
+  })
 })

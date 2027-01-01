@@ -1,4 +1,4 @@
-import { APICallError } from "@ai-sdk/provider"
+import { APICallError, UnsupportedFunctionalityError } from "@ai-sdk/provider"
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
@@ -14,7 +14,7 @@ import {
   Media,
   Message,
   ProviderID,
-  type LLMRequest,
+  type TextRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
 import { Effect, Fiber, Layer, Stream } from "effect"
@@ -91,8 +91,8 @@ class Sent {
 }
 const recorder: LanguageModelV3 = { ...streamModel([]), doStream: (options) => Promise.reject(new Sent(options)) }
 
-const sentOptions = (request: LLMRequest) =>
-  ai.stream(request).pipe(
+const sentOptions = (request: TextRequest) =>
+  ai.stream(request, { retry: false }).pipe(
     Stream.runDrain,
     Effect.flip,
     Effect.provide(client),
@@ -709,6 +709,108 @@ it.effect("sends AI SDK requests through the client's HTTP when the provider nam
   }),
 )
 
+it.effect("replaces only the audio and video an AI SDK package refuses to encode", () =>
+  Effect.gen(function* () {
+    const messages: unknown[] = []
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = createOpenAICompatible({
+        ...event.options,
+        name: "test",
+        baseURL: "https://example.test/v1",
+        transformRequestBody: (body) => {
+          messages.push(body.messages)
+          return body
+        },
+      })
+    })
+    const media = (type: string, filename: string) =>
+      ({ type: "media", media: Media.base64("AAAA", type), filename }) as const
+    yield* ai
+      .stream({
+        model: yield* aisdk.model(model("test-audio-provider")),
+        messages: [
+          Message.user([
+            media("audio/wav", "clip.wav"),
+            media("audio/flac", "clip.flac"),
+            media("audio/ogg", "clip.ogg"),
+            media("video/mp4", "clip.mp4"),
+          ]),
+        ],
+      })
+      .pipe(Stream.runDrain, Effect.provide(answering(() => Effect.void)))
+
+    expect(messages).toEqual([
+      [
+        {
+          role: "user",
+          content: [
+            { type: "input_audio", input_audio: { data: "AAAA", format: "wav" } },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.flac" (the ai-sdk API does not support audio/flac input). Inform the user.',
+            },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.ogg" (the ai-sdk API does not support audio/ogg input). Inform the user.',
+            },
+            {
+              type: "text",
+              text: 'ERROR: Cannot read "clip.mp4" (the ai-sdk API does not support video/mp4 input). Inform the user.',
+            },
+          ],
+        },
+      ],
+    ])
+  }),
+)
+
+it.effect("keeps audio when an AI SDK package refuses video without naming its type", () =>
+  Effect.gen(function* () {
+    const prompts: LanguageModelV3CallOptions["prompt"][] = []
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          ...streamModel([]),
+          doStream: (options: LanguageModelV3CallOptions) => {
+            prompts.push(options.prompt)
+            return prompts.length === 1
+              ? Promise.reject(new UnsupportedFunctionalityError({ functionality: "video understanding" }))
+              : streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage }]).doStream(
+                  options,
+                )
+          },
+        }),
+      }
+    })
+    yield* ai
+      .stream({
+        model: yield* aisdk.model(model("test-video-provider")),
+        messages: [
+          Message.user([
+            { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
+            { type: "media", media: Media.base64("AAAA", "video/mp4") },
+          ]),
+        ],
+      })
+      .pipe(Stream.runDrain, Effect.provide(client))
+
+    expect(prompts[1]).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "file", mediaType: "audio/wav", data: "AAAA", filename: "clip.wav" },
+          {
+            type: "text",
+            text: "ERROR: Cannot read video (the ai-sdk API does not support video/mp4 input). Inform the user.",
+          },
+        ],
+      },
+    ])
+  }),
+)
+
 it.effect("routes AI SDK requests and responses through HTTP hook middleware", () =>
   Effect.gen(function* () {
     const sent: Array<{ url: string; headers: Headers; body: string }> = []
@@ -814,7 +916,9 @@ it.effect("fails with a retryable transport error when response headers time out
       { preconnect: fetch.preconnect },
     )
     const request = yield* compatibleRequest(customFetch, { headerTimeout: 25 })
-    const failed = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip, Effect.forkChild)
+    const failed = yield* ai
+      .generate(request, { retry: false })
+      .pipe(Effect.provide(client), Effect.flip, Effect.forkChild)
     yield* Effect.promise(() => sending.promise)
     yield* TestClock.adjust("25 millis")
     const error = yield* Fiber.join(failed)
@@ -942,7 +1046,7 @@ const streamFailure = (failure: unknown, streamed = false) =>
     })
     const resolved = yield* aisdk.model(model("test-ai-sdk"))
     return yield* ai
-      .generate(ai.request({ model: resolved, prompt: "Hello" }))
+      .generate(ai.request({ model: resolved, prompt: "Hello" }), { retry: false })
       .pipe(Effect.provide(client), Effect.flip)
   })
 
@@ -1032,7 +1136,7 @@ it.effect("classifies a failed response the AI SDK got like a built-in API's", (
         preconnect: fetch.preconnect,
       }),
     )
-    const error = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip)
+    const error = yield* ai.generate(request, { retry: false }).pipe(Effect.provide(client), Effect.flip)
     expect(error.reason).toMatchObject({ _tag: "RateLimit", message: "Slow down", retryAfterMs: 7000, body })
     expect(error.reason.http?.status).toBe(429)
   }),
@@ -1048,7 +1152,7 @@ it.effect("keeps the code of a host name that didn't resolve", () =>
         { preconnect: fetch.preconnect },
       ),
     )
-    const error = yield* ai.generate(request).pipe(Effect.provide(client), Effect.flip)
+    const error = yield* ai.generate(request, { retry: false }).pipe(Effect.provide(client), Effect.flip)
     expect(error.reason).toMatchObject({ _tag: "Network", operation: "request", code: "ENOTFOUND" })
     expect(ModelRetry.isUnreachable(error)).toBeTrue()
   }),

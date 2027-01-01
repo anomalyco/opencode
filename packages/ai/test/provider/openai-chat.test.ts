@@ -4,7 +4,7 @@ import { HttpClientRequest } from "effect/http"
 import {
   ai,
   AIError,
-  type LanguageModel,
+  type Model,
   StreamEvent,
   Media,
   Message,
@@ -1886,6 +1886,37 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("does not duplicate streamed reasoning_content when a trailing reasoning.text detail repeats it", () =>
+    Effect.gen(function* () {
+      const details = [
+        {
+          type: "reasoning.text",
+          text: "Think hard.",
+          signature: "sig-abc",
+          format: "anthropic-claude-v1",
+          index: 0,
+        },
+      ]
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { choices: [{ delta: { reasoning_content: "Think " } }] },
+              { choices: [{ delta: { reasoning_content: "hard." } }] },
+              { choices: [{ delta: { reasoning_details: details } }] },
+              { choices: [{ delta: { content: "Done" }, finish_reason: "stop" }] },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.reasoning).toBe("Think hard.")
+      expect(response.message.content.find((part) => part.type === "reasoning")?.native).toEqual({
+        openai: { reasoningField: "reasoning_content", reasoningDetails: details },
+      })
+    }),
+  )
+
   it.effect("uses reasoning details as display fallback without inventing a scalar replay field", () =>
     Effect.gen(function* () {
       const details = [
@@ -2860,7 +2891,7 @@ describe("OpenAI Chat route", () => {
 
   it.effect("defers mid-conversation system updates across pending tool calls", () =>
     Effect.gen(function* () {
-      const deepseekModel: LanguageModel = {
+      const deepseekModel: Model = {
         ...model,
         id: "deepseek-v4.1-flash",
         capabilities: { ...model.capabilities, systemUpdates: true },

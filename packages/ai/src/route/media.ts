@@ -206,7 +206,12 @@ export const queued = <Request extends MediaRequest, Response, Token>(
   const start = Effect.fn("MediaRoute.start")(function* (request: Request, execute: Execute) {
     const submitted = yield* transport.submit(
       request,
-      { unsupported: protocol.unsupported, prepare: protocol.start.prepare, from: protocol.start.body.from },
+      {
+        unsupported: protocol.unsupported,
+        headers: protocol.start.headers,
+        prepare: protocol.start.prepare,
+        from: protocol.start.body.from,
+      },
       execute,
     )
     const started = yield* protocol.start.decode(submitted.response, submitted.context)
@@ -337,6 +342,7 @@ const makeTransport = <Request extends MediaRequest>(
       request: Request,
       protocol: {
         readonly unsupported?: ReadonlyArray<keyof Request & string>
+        readonly headers?: Readonly<Record<string, string>>
         readonly prepare?: MediaProtocol.Prepare<Request>
         readonly from: (request: Request) => Effect.Effect<MediaProtocol.Body, AIError>
       },
@@ -390,8 +396,10 @@ const makeTransport = <Request extends MediaRequest>(
         ),
         http?.query,
       )
+      const submitHeaders =
+        protocol.headers === undefined ? headers : Headers.merge(Headers.fromInput(protocol.headers), headers)
       const sent = yield* send(
-        { method: "POST", url, headers, request: resolved, body, timeout },
+        { method: "POST", url, headers: submitHeaders, request: resolved, body, timeout },
         request.http?.fetch,
         execute,
       )

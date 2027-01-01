@@ -100,6 +100,8 @@ fn react_heard(s: &mut App, h: &crate::events::Heard, motion_wanted: bool, need_
                 for del in &ids { crate::panels::width::forget_session_compact(s, del); }
                 s.forget_session_queues(&ids);
                 crate::restore::prune_promoted_sessions(s, &server, &ids);
+                #[cfg(not(target_arch = "wasm32"))]
+                crate::restore::copies::meta::forget_copies(s, &server, &ids);
                 let open_here = match &*s.route { Route::Session { id: open, server: on } if *on == server => Some(open.clone()), _ => None };
                 let open_deleted = open_here.as_deref().is_some_and(|open| borrow_in(&ids, id_set.as_ref(), open).is_some());
                 let open_chain: Vec<&str> = open_here.as_deref().filter(|_| open_deleted)
@@ -221,7 +223,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             crate::settings::on_invalidate(s, crate::settings::SettingsInvalidation::ServerReconnected(&active_server));
             crate::session::meta::flags::reset_server(s);
             #[cfg(not(target_arch = "wasm32"))]
-            crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+            crate::surfaces::browser::tunnel::on_sse_connected(s, &active_server);
             crate::plugin_host::on_sidecar_plugins_updated(s, &active_server);
             // A restarted server forgets its file watches (`server.connected` in Desktop), and a
             // change made meanwhile went unreported.
@@ -240,7 +242,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             if let Some(m) = crate::files::split::ready_module(s) { (m.watch_connected)(s, false); }
             #[cfg(not(target_arch = "wasm32"))]
             {
-                crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
+                crate::surfaces::browser::tunnel::on_sse_connected(s, &active_server);
                 if crate::servers::sidecar::managed() && crate::servers::runtime::is_local_sidecar(&active_server) { crate::plugin_host::on_sidecar_plugins_updated(s, &active_server); }
             }
         }
@@ -250,7 +252,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         Incoming::StreamDown(e) => {
             let active_server = crate::servers::runtime::active(s).clone();
             #[cfg(not(target_arch = "wasm32"))]
-            crate::surfaces::browser::rpc::on_sse_disconnected(s, &active_server);
+            crate::surfaces::browser::tunnel::on_sse_disconnected(s, &active_server);
             crate::plugin_host::bridge::servers::on_stream_down(s, &active_server, tx);
             reconnect::stream_down(s, e, tx);
         }
@@ -334,10 +336,13 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.recent_page.observe(&info);
             }
             let parent = info.parent.clone();
+            let now_archived = info.is_archived();
+            let mut was_unarchived = false;
             let revert_sid = info.revert().map(|b| (info.id.clone(), b.to_owned()));
             let (visible_meta, cost_changed, root_and_tab) = match s.session_index(&info.id) {
                 Some(idx) => {
                     let old = &rune::Tracked::untracked(&s.sessions)[idx];
+                    was_unarchived = !old.is_archived();
                     info.viewed = info.viewed.max(old.viewed);
                     let meta = old.title != info.title
                         || old.directory != info.directory
@@ -347,7 +352,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                         || old.fork_source() != info.fork_source()
                         || old.outcome_str() != info.outcome_str()
                         || old.archived() != info.archived()
-                        || old.browser != info.browser
                         || old.model != info.model
                         || old.agent != info.agent;
                     let cost_changed = old.cost.to_bits() != info.cost.to_bits();
@@ -413,6 +417,20 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 s.fetch_info(&missing);
             }
             let reconciled = root_and_tab.is_some() && s.reconcile_child_tabs(Some(tx));
+            let boot_verify = crate::launch::boot::evict::take_verify_archived(s, &sid);
+            if now_archived && (was_unarchived || boot_verify) {
+                let here = crate::servers::runtime::active(s).clone();
+                let still_unarchived_tab = was_unarchived
+                    || Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && t.server == here && t.id.as_str() == sid.as_str() && !t.archived);
+                if still_unarchived_tab {
+                    crate::rewind::read_sessions(s);
+                    let (moved, closed) = s.close_archived_session_tabs(&here, &sid, tx);
+                    if moved || closed {
+                        if !moved { tx.animated(); }
+                        return true;
+                    }
+                }
+            }
             let worktree_id = match &*s.route {
                 Route::Session { id, server }
                     if server == crate::servers::runtime::active(s)
@@ -451,6 +469,8 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Children { parent, sessions } => {
             let changed = crate::shell::navigation::subagents::note(s, &parent, !sessions.is_empty());
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::surfaces::browser::maybe_fetch_nested_children(s, &parent, &sessions);
             let listed = s.children_listed(sessions);
             if listed {
                 s.reconcile_child_tabs(Some(tx));
@@ -512,6 +532,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             }
         }
         Incoming::LookupMissing(id) => {
+            crate::launch::boot::evict::take_verify_archived(s, &id);
             if s.start_lookup_missing(&id, tx) {
                 return true;
             }
@@ -729,7 +750,10 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.session_search.invalidate();
             tx.animated();
             let old = std::mem::replace(&mut *s.projects, projects);
-            if !old.is_empty() { opencode_ui::drop_off_ui(old); }
+            if !old.is_empty() {
+                s.migrate_closed_from_prior(&old);
+                opencode_ui::drop_off_ui(old);
+            }
         }
         Incoming::DefaultDirectory(seq, directory) => { let empty = directory.is_empty(); crate::start_location::answered(s, seq, directory); if empty { return false; } }
         Incoming::Flags { directory, req, outcome } => crate::session::meta::flags::answered(s, req, directory, outcome, tx),
@@ -749,11 +773,6 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             failed(s, error, tx);
         }
         Incoming::Settled { ticket, result } => settled(s, ticket, result, tx),
-        #[cfg(not(target_arch = "wasm32"))]
-        Incoming::PromptGate { session, directory, release } => {
-            crate::surfaces::browser::rpc::hold_start_gate(s, &session, &directory, release);
-            return false;
-        }
         Incoming::Created(mut info, req_id) => {
             if let Some(changed) = s.created_ack(&mut info, tx) { return changed; }
             let id = info.id.clone();

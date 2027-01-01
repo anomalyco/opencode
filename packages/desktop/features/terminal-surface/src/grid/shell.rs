@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opencode_ui::palette::Pal;
 use opencode_ui::style::{UI, UI_SMALL};
-use rune::{El, ImePurpose, TextStyle, col, el, spacer, text};
+use rune::{Direction, El, ImePurpose, TextStyle, col, el, spacer, text};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
 use super::metrics::{cell_metrics_at, cell_tracking, terminal_font_style};
@@ -308,10 +308,15 @@ pub(super) fn finish_canvas_layer(
     mut canvas_layer: El,
 ) -> El {
     if let Some(((x, y), bar)) = quote {
+        let ui_dir = match opencode_i18n::direction() {
+            opencode_i18n::Direction::Ltr => Direction::Ltr,
+            opencode_i18n::Direction::Rtl => Direction::Rtl,
+        };
         canvas_layer = canvas_layer.child(
             el().key("terminal-quote")
                 .absolute(x, y)
                 .unmirrored()
+                .dir(ui_dir)
                 .paint_contained_self()
                 .child(bar),
         );

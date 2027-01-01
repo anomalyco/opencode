@@ -37,7 +37,7 @@ impl Server {
     /// (`auth_token`); password-protected servers download media through the authenticated API
     /// (`Authorization` header) instead.
     pub fn stream_url(&self, path: &str) -> Option<String> {
-        if self.auth.is_some() {
+        if self.auth.is_some() || self.p2p.is_some() {
             return None;
         }
         Some(format!("{}{path}", self.base))
@@ -318,7 +318,7 @@ impl Server {
         use std::io::Read as _;
 
         let agent = self.agent();
-        let url = format!("{}{path}", self.base);
+        let url = self.endpoint_url(path);
         let mut resp = super::http::call_idempotent(None, || {
             let mut req = agent
                 .get(&url)

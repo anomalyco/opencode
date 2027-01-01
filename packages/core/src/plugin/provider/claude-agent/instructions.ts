@@ -14,8 +14,9 @@ const InstructionsMetadata = Schema.Struct({
   }),
 })
 
-// Claude Code writes its own date and environment, so OpenCode's would repeat them.
-const SUPPLIED_BY_CLAUDE = new Set(["core/date", "core/environment"])
+// Claude Code writes its own date and environment, so OpenCode's would repeat them. Tool guidance belongs to the
+// OpenCode prompt it replaces.
+const SUPPLIED_BY_CLAUDE = new Set(["core/date", "core/environment", "core/tool-guidance"])
 
 export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx: Context) {
   yield* Effect.forEach(

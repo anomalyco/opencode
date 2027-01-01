@@ -20,7 +20,7 @@ export const program = Effect.gen(function* () {
       Effect.catchReason("AI.Error", "Unsupported", () => Effect.succeed(status.status)),
     )
   const { videos } = yield* ai.video.result(model, job.id)
-  return (yield* ai.bytes(videos[0])).byteLength
+  return (yield* ai.media.bytes(videos[0])).byteLength
 })
 // #endregion
 

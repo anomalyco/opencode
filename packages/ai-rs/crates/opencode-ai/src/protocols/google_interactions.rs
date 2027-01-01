@@ -8,7 +8,6 @@
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -16,7 +15,7 @@ use crate::api::{Api, CompiledRequest, LanguageProtocol};
 use crate::classify::{
     ProviderFailureInput, classify_provider_failure, provider_error_message, reported_code,
 };
-use crate::client::{RunOptions, apply_request_auth};
+use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::gemini::{
     SKIP_THOUGHT_SIGNATURE_VALIDATOR, SafetySetting, decode_safety_settings,
@@ -27,10 +26,15 @@ use crate::protocols::shared::{
     json_number_f64, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_file_media,
     tool_result_text, total_tokens, wrap_system_update,
 };
+use crate::protocols::stream_driver::JsonStreamMachine;
+use crate::protocols::stream_driver::resumable::{
+    HopDecision, MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS, ResumableJsonMachine, drive_resumable_sse,
+    execute_resumable_sse,
+};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::{MediaAsset, MediaSource};
@@ -38,19 +42,16 @@ use crate::schema::messages::{
     AssistantContentPart, Message, SystemMessage, ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    NativeMetadata, NativeOptions, TimeoutConfig, ToolSchemaSanitizer, ToolUpdateKind,
+    CachePolicy, NativeMap, NativeMetadata, TimeoutOptions, ToolSchemaSanitizer, ToolUpdateKind,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{
     ToolChoice, ToolDefinition, ToolEntry, ToolResultContentPart, ToolResultValue,
 };
-use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecutor};
 
 pub const ADAPTER: &str = "google-interactions";
 const CONTINUATION: &str = "requires_continuation";
-// Matches Google's GenAI SDKs (Python, JS, and Go).
-const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 
 /// Typed provider-native options for Google Interactions. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -117,7 +118,7 @@ impl GoogleInteractionsOptions {
     }
 }
 
-impl From<GoogleInteractionsOptions> for NativeOptions {
+impl From<GoogleInteractionsOptions> for NativeMap {
     fn from(options: GoogleInteractionsOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -155,7 +156,7 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
         ]
     }
 
-    fn tool_update_placeable(&self, request: &Request, _index: usize) -> bool {
+    fn tool_update_placeable(&self, request: &TextRequest, _index: usize) -> bool {
         request.model.capabilities().system_updates == Some(true)
     }
 
@@ -165,112 +166,30 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
             .all(|def| def.native.is_none())
     }
 
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_interactions_body(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let http = HttpContext {
             url: request.model.base_url().unwrap_or_default().to_owned(),
             status: response.status,
             headers: response.headers.clone(),
         };
-        let state = ParserState::new(
-            format!(
-                "{}/{}",
-                request.model.provider(),
-                request.model.api().name()
-            ),
+        let machine = InteractionsMachine::new(
+            request.model.route_label(),
             request.model.metadata_key().to_owned(),
             http,
         );
-        let sse = SseStream::new(response.body, SseOptions::default());
-        let include_raw = request.include_raw;
-        #[derive(Clone, Copy, PartialEq, Eq)]
-        enum StreamPhase {
-            Reading,
-            Done,
-        }
-
-        let stream = futures_util::stream::unfold(
-            (
-                sse,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                StreamPhase::Reading,
-                include_raw,
-            ),
-            |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
-                    }
-                    if phase == StreamPhase::Done {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(_) => {
-                                    phase = StreamPhase::Done;
-                                    return Some((
-                                        Err(invalid_stream_event(
-                                            &state.route,
-                                            Some(frame.data),
-                                            Some(state.http.clone()),
-                                        )),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            };
-                            match state.step(&raw_json, &frame.data) {
-                                Ok((events, terminal)) => {
-                                    if include_raw {
-                                        pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json,
-                                        }));
-                                    }
-                                    pending.extend(events);
-                                    if terminal {
-                                        phase = StreamPhase::Done;
-                                    }
-                                }
-                                Err(err) => {
-                                    phase = StreamPhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            phase = StreamPhase::Done;
-                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                        }
-                        None => {
-                            phase = StreamPhase::Done;
-                            if !state.terminal_emitted {
-                                return Some((
-                                    Err(incomplete_stream_error(None, Some(state.http.clone()))),
-                                    (sse, state, pending, phase, include_raw),
-                                ));
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        EventStream::new(stream)
+        drive_resumable_sse(response.body, machine, request.include_raw, None)
     }
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         execute_interactions_stream(
@@ -286,401 +205,312 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
 /// Execute a Google Interactions request with transparent multi-hop `requires_continuation` and
 /// network-drop checkpoint resume. Reused by Vertex Interactions.
 pub(crate) fn execute_interactions_stream(
-    request: Request,
+    request: TextRequest,
     compiled: CompiledRequest,
     executor: RequestExecutor,
-    timeouts: TimeoutConfig,
+    timeouts: TimeoutOptions,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 ) -> BoxFuture<'static, Result<EventStream>> {
-    Box::pin(async move {
-        let route = format!(
-            "{}/{}",
-            request.model.provider(),
-            request.model.api().name()
-        );
-        let first_url = compiled.http_request.url.clone();
-        let first_response = executor
-            .execute(compiled.http_request.clone(), timeouts, &call_middlewares)
-            .await?;
-        let first_http = HttpContext {
-            url: first_url,
-            status: first_response.status,
-            headers: first_response.headers.clone(),
-        };
-        let state = ParserState::new(route, request.model.metadata_key().to_owned(), first_http);
-        let sse = SseStream::new(first_response.body, SseOptions::default());
+    execute_resumable_sse(
+        request,
+        compiled,
+        executor,
+        timeouts,
+        call_middlewares,
+        InteractionsMachine::new,
+    )
+}
 
-        #[derive(Clone)]
-        struct Resume {
-            token: String,
-            owner: Option<String>,
-            reconnects_without_progress: usize,
-            last_error_message: Option<String>,
-            last_error_http: Option<HttpContext>,
+#[derive(Clone)]
+struct InteractionsResume {
+    token: String,
+    owner: Option<String>,
+    reconnects_without_progress: usize,
+    last_error_message: Option<String>,
+    last_error_http: Option<HttpContext>,
+}
+
+struct HopState {
+    token: Option<String>,
+    owner: Option<String>,
+    status: Option<String>,
+    content_since_token: bool,
+    terminal: bool,
+    pending_tools: HashSet<i64>,
+    resume: Option<InteractionsResume>,
+}
+
+impl HopState {
+    fn new(resume: Option<InteractionsResume>) -> Self {
+        let token = resume.as_ref().map(|r| r.token.clone());
+        Self {
+            token,
+            owner: None,
+            status: None,
+            content_since_token: false,
+            terminal: false,
+            pending_tools: HashSet::new(),
+            resume,
         }
+    }
 
-        struct HopState {
-            token: Option<String>,
-            owner: Option<String>,
-            status: Option<String>,
-            content_since_token: bool,
-            terminal: bool,
-            dropped: Option<AiError>,
-            pending_tools: HashSet<i64>,
-            resume: Option<Resume>,
-        }
-
-        impl HopState {
-            fn new(resume: Option<Resume>) -> Self {
-                let token = resume.as_ref().map(|r| r.token.clone());
-                Self {
-                    token,
-                    owner: None,
-                    status: None,
-                    content_since_token: false,
-                    terminal: false,
-                    dropped: None,
-                    pending_tools: HashSet::new(),
-                    resume,
-                }
+    fn track(&mut self, event: &WireEvent) {
+        match event {
+            WireEvent::InteractionCreated { id } => {
+                self.owner = id.clone();
             }
-        }
-
-        enum DriverPhase {
-            Reading,
-            Failing(AiError),
-            Done,
-        }
-
-        struct Driver {
-            request: Request,
-            compiled: CompiledRequest,
-            executor: RequestExecutor,
-            timeouts: TimeoutConfig,
-            call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
-            sse: SseStream<crate::transport::TimedBodyStream>,
-            parser: ParserState,
-            hop: HopState,
-            pending: VecDeque<StreamEvent>,
-            phase: DriverPhase,
-        }
-
-        let driver = Driver {
-            request,
-            compiled,
-            executor,
-            timeouts,
-            call_middlewares,
-            sse,
-            parser: state,
-            hop: HopState::new(None),
-            pending: VecDeque::new(),
-            phase: DriverPhase::Reading,
-        };
-
-        let stream = futures_util::stream::unfold(driver, |mut drv| async move {
-            loop {
-                if let Some(ev) = drv.pending.pop_front() {
-                    return Some((Ok(ev), drv));
+            WireEvent::InteractionStatusUpdate {
+                interaction_id,
+                status,
+                continuation_token,
+                ..
+            } => {
+                self.status = Some(status.clone());
+                if let Some(id) = interaction_id {
+                    self.owner = Some(id.clone());
                 }
-                match std::mem::replace(&mut drv.phase, DriverPhase::Done) {
-                    DriverPhase::Reading => drv.phase = DriverPhase::Reading,
-                    DriverPhase::Failing(err) => return Some((Err(err), drv)),
-                    DriverPhase::Done => return None,
-                }
-
-                match drv.sse.next().await {
-                    Some(Ok(frame)) => {
-                        let raw_json: Value = match serde_json::from_str(&frame.data) {
-                            Ok(v) => v,
-                            Err(_) => {
-                                drv.phase = DriverPhase::Done;
-                                return Some((
-                                    Err(invalid_stream_event(
-                                        &drv.parser.route,
-                                        Some(frame.data),
-                                        Some(drv.parser.http.clone()),
-                                    )),
-                                    drv,
-                                ));
-                            }
-                        };
-
-                        let event = match parse_wire_event(&raw_json) {
-                            Ok(ev) => ev,
-                            Err(()) => {
-                                drv.phase = DriverPhase::Done;
-                                return Some((
-                                    Err(invalid_stream_event(
-                                        &drv.parser.route,
-                                        Some(frame.data),
-                                        Some(drv.parser.http.clone()),
-                                    )),
-                                    drv,
-                                ));
-                            }
-                        };
-
-                        // Track continuation checkpoints & content-since-token for this hop.
-                        track_hop_event(&mut drv.hop, &event);
-
-                        let is_completed_event =
-                            matches!(event, WireEvent::InteractionCompleted(_));
-
-                        match drv.parser.step_event(&event, &raw_json, &frame.data) {
-                            Ok((events, terminal)) => {
-                                if drv.request.include_raw {
-                                    drv.pending
-                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
-                                }
-                                drv.pending.extend(events);
-                                if terminal {
-                                    drv.phase = DriverPhase::Done;
-                                } else if is_completed_event {
-                                    // `interaction.completed` with `status == "requires_continuation"`:
-                                    // mirror TS `Stream.takeUntil(e => e.event_type === "interaction.completed")`
-                                    // and trigger end-of-hop continuation, draining queued `Raw` and
-                                    // boundary events before any terminal error is yielded.
-                                    let res = handle_hop_end(&mut drv).await;
-                                    apply_hop_end(&mut drv, res);
-                                }
-                            }
-                            Err(err) => {
-                                drv.phase = DriverPhase::Done;
-                                return Some((Err(err), drv));
-                            }
-                        }
-                    }
-                    Some(Err(err)) => {
-                        if matches!(err.reason(), AiErrorReason::Network { .. }) {
-                            drv.hop.dropped = Some(err);
-                            let res = handle_hop_end(&mut drv).await;
-                            apply_hop_end(&mut drv, res);
-                            continue;
-                        }
-                        drv.phase = DriverPhase::Done;
-                        return Some((Err(err), drv));
-                    }
-                    None => {
-                        let res = handle_hop_end(&mut drv).await;
-                        apply_hop_end(&mut drv, res);
-                    }
-                }
-            }
-
-            fn apply_hop_end(drv: &mut Driver, res: Result<bool>) {
-                match res {
-                    Ok(true) => {}
-                    Ok(false) if !drv.parser.terminal_emitted => {
-                        drv.phase = DriverPhase::Failing(incomplete_stream_error(
-                            None,
-                            Some(drv.parser.http.clone()),
-                        ));
-                    }
-                    Ok(false) => drv.phase = DriverPhase::Done,
-                    Err(e) => drv.phase = DriverPhase::Failing(e),
-                }
-            }
-
-            fn track_hop_event(hop: &mut HopState, event: &WireEvent) {
-                match event {
-                    WireEvent::InteractionCreated { id } => {
-                        hop.owner = id.clone();
-                    }
-                    WireEvent::InteractionStatusUpdate {
-                        interaction_id,
-                        status,
-                        continuation_token,
-                        ..
-                    } => {
-                        hop.status = Some(status.clone());
-                        if let Some(id) = interaction_id {
-                            hop.owner = Some(id.clone());
-                        }
-                        if let Some(tok) = continuation_token
-                            && hop.token.as_deref() != Some(tok.as_str())
-                        {
-                            hop.token = Some(tok.clone());
-                            hop.content_since_token = false;
-                        }
-                    }
-                    WireEvent::InteractionCompleted(interaction) => {
-                        hop.terminal = true;
-                        hop.status = Some(interaction.status.clone());
-                        if let Some(id) = &interaction.id {
-                            hop.owner = Some(id.clone());
-                        }
-                        if let Some(tok) = &interaction.continuation_token {
-                            hop.token = Some(tok.clone());
-                            hop.content_since_token = false;
-                        }
-                    }
-                    WireEvent::StepStart { index, step } => {
-                        if step.step_type == "function_call" {
-                            hop.pending_tools.insert(*index);
-                        }
-                        if hop.pending_tools.contains(index)
-                            || !step.content.is_empty()
-                            || !step.summary.is_empty()
-                            || step.signature.as_deref().is_some_and(|s| !s.is_empty())
-                        {
-                            hop.content_since_token = true;
-                        }
-                    }
-                    WireEvent::StepDelta { .. } => {
-                        hop.content_since_token = true;
-                    }
-                    WireEvent::StepStop { index } => {
-                        if hop.pending_tools.remove(index) {
-                            hop.content_since_token = true;
-                        }
-                    }
-                    WireEvent::Error(_) | WireEvent::Unknown => {}
-                }
-            }
-
-            async fn handle_hop_end(drv: &mut Driver) -> Result<bool> {
-                let needs_continuation = drv.hop.status.as_deref() == Some(CONTINUATION);
-                let resumable = needs_continuation
-                    || (!drv.hop.terminal
-                        && matches!(drv.hop.status.as_deref(), None | Some("in_progress")));
-                let prev_token = drv.hop.resume.as_ref().map(|r| r.token.as_str());
-                let new_token = drv.hop.token.as_deref() != prev_token;
-
-                if let Some(tok) = drv.hop.token.clone()
-                    && resumable
-                    && !drv.hop.content_since_token
-                    && (drv.hop.terminal || drv.hop.pending_tools.is_empty())
-                    && (!needs_continuation || new_token)
+                if let Some(tok) = continuation_token
+                    && self.token.as_deref() != Some(tok.as_str())
                 {
-                    let reconnects_without_progress = if new_token {
-                        0
+                    self.token = Some(tok.clone());
+                    self.content_since_token = false;
+                }
+            }
+            WireEvent::InteractionCompleted(interaction) => {
+                self.terminal = true;
+                self.status = Some(interaction.status.clone());
+                if let Some(id) = &interaction.id {
+                    self.owner = Some(id.clone());
+                }
+                if let Some(tok) = &interaction.continuation_token {
+                    self.token = Some(tok.clone());
+                    self.content_since_token = false;
+                }
+            }
+            WireEvent::StepStart { index, step } => {
+                if step.step_type == "function_call" {
+                    self.pending_tools.insert(*index);
+                }
+                if self.pending_tools.contains(index)
+                    || !step.content.is_empty()
+                    || !step.summary.is_empty()
+                    || step.signature.as_deref().is_some_and(|s| !s.is_empty())
+                {
+                    self.content_since_token = true;
+                }
+            }
+            WireEvent::StepDelta { .. } => {
+                self.content_since_token = true;
+            }
+            WireEvent::StepStop { index } => {
+                if self.pending_tools.remove(index) {
+                    self.content_since_token = true;
+                }
+            }
+            WireEvent::Error(_) | WireEvent::Unknown => {}
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrameStop {
+    Continue,
+    /// `interaction.completed` with `status == "requires_continuation"`: mirror TS
+    /// `Stream.takeUntil(e => e.event_type === "interaction.completed")` and end the hop.
+    HopComplete,
+    Terminal,
+}
+
+struct InteractionsMachine {
+    parser: ParserState,
+    hop: HopState,
+    stop: FrameStop,
+}
+
+impl InteractionsMachine {
+    fn new(route: String, metadata_key: String, http: HttpContext) -> Self {
+        Self {
+            parser: ParserState::new(route, metadata_key, http),
+            hop: HopState::new(None),
+            stop: FrameStop::Continue,
+        }
+    }
+}
+
+impl JsonStreamMachine for InteractionsMachine {
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        let event = parse_wire_event(raw).map_err(|()| {
+            invalid_stream_event(
+                &self.parser.route,
+                Some(raw_str.to_owned()),
+                Some(self.parser.http.clone()),
+            )
+        })?;
+        self.hop.track(&event);
+        let is_completed_event = matches!(event, WireEvent::InteractionCompleted(_));
+        let (events, terminal) = self.parser.step_event(&event, raw, raw_str)?;
+        self.stop = if terminal {
+            FrameStop::Terminal
+        } else if is_completed_event {
+            FrameStop::HopComplete
+        } else {
+            FrameStop::Continue
+        };
+        Ok(events)
+    }
+
+    fn invalid_json(&self, raw_str: String, _err: serde_json::Error) -> AiError {
+        invalid_stream_event(
+            &self.parser.route,
+            Some(raw_str),
+            Some(self.parser.http.clone()),
+        )
+    }
+
+    fn is_terminal(&self) -> bool {
+        self.stop == FrameStop::Terminal
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        if !self.parser.terminal_emitted {
+            return Err(incomplete_stream_error(
+                None,
+                Some(self.parser.http.clone()),
+            ));
+        }
+        Ok(Vec::new())
+    }
+}
+
+impl ResumableJsonMachine for InteractionsMachine {
+    const SERIALIZE_ERROR_LABEL: &'static str = "Interactions continuation body";
+
+    fn take_hop_complete(&mut self) -> bool {
+        if self.stop == FrameStop::HopComplete {
+            self.stop = FrameStop::Continue;
+            return true;
+        }
+        false
+    }
+
+    fn end_hop(
+        &mut self,
+        dropped: Option<AiError>,
+        base_body: &Map<String, Value>,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Result<HopDecision> {
+        let needs_continuation = self.hop.status.as_deref() == Some(CONTINUATION);
+        let resumable = needs_continuation
+            || (!self.hop.terminal
+                && matches!(self.hop.status.as_deref(), None | Some("in_progress")));
+        let prev_token = self.hop.resume.as_ref().map(|r| r.token.as_str());
+        let new_token = self.hop.token.as_deref() != prev_token;
+
+        if let Some(tok) = self.hop.token.clone()
+            && resumable
+            && !self.hop.content_since_token
+            && (self.hop.terminal || self.hop.pending_tools.is_empty())
+            && (!needs_continuation || new_token)
+        {
+            let reconnects_without_progress = if new_token {
+                0
+            } else {
+                self.hop
+                    .resume
+                    .as_ref()
+                    .map_or(0, |r| r.reconnects_without_progress)
+                    + 1
+            };
+            let last_error_message =
+                dropped
+                    .as_ref()
+                    .map(|e| e.message().to_owned())
+                    .or_else(|| {
+                        if new_token {
+                            None
+                        } else {
+                            self.hop
+                                .resume
+                                .as_ref()
+                                .and_then(|r| r.last_error_message.clone())
+                        }
+                    });
+            let last_error_http = dropped
+                .as_ref()
+                .and_then(|e| e.http().cloned())
+                .or_else(|| {
+                    if new_token {
+                        None
                     } else {
-                        drv.hop
+                        self.hop
                             .resume
                             .as_ref()
-                            .map(|r| r.reconnects_without_progress)
-                            .unwrap_or(0)
-                            + 1
-                    };
-                    let last_error_message = drv
-                        .hop
-                        .dropped
-                        .as_ref()
-                        .map(|e| e.message().to_owned())
-                        .or_else(|| {
-                            if new_token {
-                                None
-                            } else {
-                                drv.hop
-                                    .resume
-                                    .as_ref()
-                                    .and_then(|r| r.last_error_message.clone())
-                            }
-                        });
-                    let last_error_http = drv
-                        .hop
-                        .dropped
-                        .as_ref()
-                        .and_then(|e| e.http().cloned())
-                        .or_else(|| {
-                            if new_token {
-                                None
-                            } else {
-                                drv.hop
-                                    .resume
-                                    .as_ref()
-                                    .and_then(|r| r.last_error_http.clone())
-                            }
-                        });
-
-                    if reconnects_without_progress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS {
-                        if let Some(msg) = last_error_message {
-                            let code = reported_code(None, last_error_http.as_ref());
-                            return Err(AiError::new(
-                                AiErrorReason::Provider {
-                                    problem: ProviderProblem::IncompleteStream,
-                                    retry_after: None,
-                                },
-                                msg,
-                            )
-                            .with_http(last_error_http)
-                            .with_code(code));
-                        }
-                        return Ok(false);
+                            .and_then(|r| r.last_error_http.clone())
                     }
+                });
 
-                    let next_owner = if new_token {
-                        drv.hop.owner.clone()
-                    } else {
-                        drv.hop.resume.as_ref().and_then(|r| r.owner.clone())
-                    };
-                    let next_resume = Resume {
-                        token: tok.clone(),
-                        owner: next_owner.clone(),
-                        reconnects_without_progress,
-                        last_error_message,
-                        last_error_http,
-                    };
-
-                    // Close open blocks and record per-hop usage before sending the next request.
-                    let boundary_events = drv.parser.begin_next_request()?;
-                    drv.pending.extend(boundary_events);
-
-                    let mut next_body = drv.compiled.body.clone();
-                    next_body.insert("continuation_token".into(), Value::String(tok));
-                    if next_body.get("store").and_then(Value::as_bool) == Some(true)
-                        && let Some(owner) = next_owner.filter(|s| !s.is_empty())
-                    {
-                        next_body.remove("input");
-                        next_body.insert("previous_interaction_id".into(), Value::String(owner));
-                    }
-                    let bytes = serde_json::to_vec(&next_body).map_err(|err| {
-                        AiError::invalid_request(format!(
-                            "Failed to serialize Interactions continuation body: {err}"
-                        ))
-                    })?;
-                    let mut next_http = drv.compiled.http_request.clone();
-                    let merged_http = drv.request.model.http().merge(&drv.request.http);
-                    next_http.replace_json_body(bytes, merged_http.encoding)?;
-                    apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
-                    drv.request
-                        .model
-                        .auth()
-                        .apply_custom(&mut next_http, drv.request.api_key.as_ref())?;
-                    let next_url = next_http.url.clone();
-                    let next_resp = drv
-                        .executor
-                        .execute(next_http, drv.timeouts, &drv.call_middlewares)
-                        .await?;
-                    drv.parser.http = HttpContext {
-                        url: next_url,
-                        status: next_resp.status,
-                        headers: next_resp.headers.clone(),
-                    };
-                    drv.sse = SseStream::new(next_resp.body, SseOptions::default());
-                    drv.hop = HopState::new(Some(next_resume));
-                    return Ok(true);
-                }
-
-                if let Some(err) = drv.hop.dropped.take() {
-                    return Err(err);
-                }
-                if drv.hop.terminal && needs_continuation && drv.hop.token.is_none() {
+            if reconnects_without_progress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS {
+                if let Some(msg) = last_error_message {
+                    let code = reported_code(None, last_error_http.as_ref());
                     return Err(AiError::new(
-                        AiErrorReason::InvalidOutput {
-                            route: Some(drv.parser.route.clone()),
+                        AiErrorReason::Provider {
+                            problem: ProviderProblem::IncompleteStream,
+                            retry_after: None,
                         },
-                        "Google Interactions continued without a token",
+                        msg,
                     )
-                    .with_http(Some(drv.parser.http.clone())));
+                    .with_http(last_error_http)
+                    .with_code(code));
                 }
-                Ok(false)
+                return Ok(HopDecision::Finish);
             }
-        });
 
-        Ok(EventStream::new(stream))
-    })
+            let next_owner = if new_token {
+                self.hop.owner.clone()
+            } else {
+                self.hop.resume.as_ref().and_then(|r| r.owner.clone())
+            };
+            let next_resume = InteractionsResume {
+                token: tok.clone(),
+                owner: next_owner.clone(),
+                reconnects_without_progress,
+                last_error_message,
+                last_error_http,
+            };
+
+            // Close open blocks and record per-hop usage before sending the next request.
+            out.extend(self.parser.begin_next_request()?);
+
+            let mut next_body = base_body.clone();
+            next_body.insert("continuation_token".into(), Value::String(tok));
+            if next_body.get("store").and_then(Value::as_bool) == Some(true)
+                && let Some(owner) = next_owner.filter(|s| !s.is_empty())
+            {
+                next_body.remove("input");
+                next_body.insert("previous_interaction_id".into(), Value::String(owner));
+            }
+            self.hop = HopState::new(Some(next_resume));
+            return Ok(HopDecision::Continue(next_body));
+        }
+
+        if let Some(err) = dropped {
+            return Err(err);
+        }
+        if self.hop.terminal && needs_continuation && self.hop.token.is_none() {
+            return Err(AiError::new(
+                AiErrorReason::InvalidOutput {
+                    route: Some(self.parser.route.clone()),
+                },
+                "Google Interactions continued without a token",
+            )
+            .with_http(Some(self.parser.http.clone())));
+        }
+        Ok(HopDecision::Finish)
+    }
+
+    fn set_http(&mut self, http: HttpContext) {
+        self.parser.http = http;
+    }
 }
 
 // =============================================================================
@@ -864,7 +694,7 @@ fn lower_system_input(
     (tools, Some(Value::Object(step)))
 }
 
-fn lower_messages(request: &Request) -> Result<Vec<Value>> {
+fn lower_messages(request: &TextRequest) -> Result<Vec<Value>> {
     let mut steps: Vec<Value> = Vec::new();
     let key = request.model.metadata_key();
     let native_system = request.model.capabilities().system_updates == Some(true);
@@ -1016,7 +846,7 @@ fn append_turn_content(steps: &mut Vec<Value>, start: usize, step_type: &str, co
     steps.push(json!({ "type": step_type, "content": [content] }));
 }
 
-pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_interactions_body(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
     if definitions.iter().any(|t| t.native.is_some()) {
         return Err(AiError::invalid_request(
@@ -1032,7 +862,7 @@ pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, 
         ));
     }
 
-    let native = &request.native;
+    let native = &request.native_raw;
     let store = native
         .get("store")
         .and_then(Value::as_bool)
@@ -1113,6 +943,10 @@ pub(crate) fn encode_interactions_body(request: &Request) -> Result<Map<String, 
             .collect::<Vec<_>>()
             .join("\n");
         body.insert("system_instruction".into(), Value::String(text));
+    }
+    // Gemini Developer API only; Vertex AI (and gateways that may route to it) reject cache_control.
+    if matches!(request.cache, Some(CachePolicy::None)) && request.model.provider() == "google" {
+        body.insert("cache_control".into(), json!({ "mode": "off" }));
     }
     if let Some(tier) = service_tier {
         body.insert("service_tier".into(), Value::String(tier));
@@ -1698,6 +1532,7 @@ impl ParserState {
         Ok(events)
     }
 
+    #[cfg(test)]
     fn step(&mut self, raw: &Value, raw_str: &str) -> Result<(Vec<StreamEvent>, bool)> {
         let event = parse_wire_event(raw).map_err(|()| {
             invalid_stream_event(
@@ -2088,7 +1923,7 @@ mod tests {
     use crate::Client;
     use crate::providers::google::Google;
     use crate::schema::events::StreamEvent;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
     use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
     struct StaticSseTransport(&'static str);
@@ -2121,7 +1956,7 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let mut req = Request::prompt(model, "hi");
+        let mut req = TextRequest::prompt(model, "hi");
         req.include_raw = true;
 
         let mut stream = client.stream(req).await.expect("open stream");
@@ -2294,7 +2129,10 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(
             matches!(
@@ -2319,8 +2157,8 @@ mod tests {
         let model = Google::from_env()
             .api_key("test")
             .interactions("gemini-2.5-flash");
-        let req = Request::prompt(model, "hi")
-            .provider_options(super::GoogleInteractionsOptions::default().store(true));
+        let req = TextRequest::prompt(model, "hi")
+            .native(super::GoogleInteractionsOptions::default().store(true));
         let mut stream = client.stream(req).await.unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();
@@ -2360,7 +2198,10 @@ mod tests {
             .build()
             .unwrap();
         let model = provider.try_model("gemini-2.5-flash").unwrap();
-        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let mut stream = client
+            .stream(TextRequest::prompt(model, "hi"))
+            .await
+            .unwrap();
         while let Some(item) = stream.next().await {
             item.unwrap();
         }
@@ -2372,6 +2213,96 @@ mod tests {
                 req.headers.get("x-body-len").map(String::as_str),
                 Some(expected.as_str()),
                 "hop {i} signature mismatch"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn maps_cache_none_to_top_level_cache_control_on_google_only() {
+        use crate::schema::options::CachePolicy;
+
+        let client = Client::default();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+
+        let disabled = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert_eq!(
+            disabled.body.get("cache_control"),
+            Some(&serde_json::json!({ "mode": "off" }))
+        );
+        assert!(
+            disabled
+                .body
+                .get("generation_config")
+                .and_then(|v| v.get("cache_control"))
+                .is_none()
+        );
+
+        let follow_up = client
+            .compile_request(
+                &TextRequest::prompt(model.clone(), "next")
+                    .cache(CachePolicy::None)
+                    .native(
+                        super::GoogleInteractionsOptions::default()
+                            .previous_interaction_id("int_1"),
+                    ),
+            )
+            .unwrap();
+        assert_eq!(
+            follow_up.body.get("cache_control"),
+            Some(&serde_json::json!({ "mode": "off" }))
+        );
+
+        let auto = client
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Auto))
+            .unwrap();
+        assert!(!auto.body.contains_key("cache_control"));
+
+        let unset = client
+            .compile_request(&TextRequest::prompt(model, "hi"))
+            .unwrap();
+        assert!(!unset.body.contains_key("cache_control"));
+
+        let other = crate::provider::Provider::builder("opencode")
+            .base_url("https://example.test/v1beta")
+            .api(super::api())
+            .build()
+            .unwrap()
+            .try_model("gemini-3.8-flash")
+            .unwrap();
+        let other_req = client
+            .compile_request(&TextRequest::prompt(other, "hi").cache(CachePolicy::None))
+            .unwrap();
+        assert!(!other_req.body.contains_key("cache_control"));
+
+        let hop1 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}\n\n";
+        let hop2 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n";
+        let transport = Arc::new(SequenceSseTransport::new(vec![hop1, hop2]));
+        let stream_client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let stream_model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-3.8-flash");
+        let mut stream = stream_client
+            .stream(TextRequest::prompt(stream_model, "hi").cache(CachePolicy::None))
+            .await
+            .unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for req in reqs.iter() {
+            let body: serde_json::Value =
+                serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
+            assert_eq!(
+                body.get("cache_control"),
+                Some(&serde_json::json!({ "mode": "off" }))
             );
         }
     }

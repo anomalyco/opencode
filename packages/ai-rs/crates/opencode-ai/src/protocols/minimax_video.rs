@@ -20,7 +20,7 @@ use crate::protocols::shared::json_number_f64;
 use crate::provider::Model;
 use crate::schema::events::{ImageMeter, Usage, UsageFlow, VideoMeter};
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.minimax.io";
@@ -51,6 +51,7 @@ const INSUFFICIENT_BALANCE: i64 = 1008;
 
 /// Typed native options for MiniMax Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MiniMaxVideoOptions {
     /// MiniMax `extra` wire configuration object.
     #[serde(rename = "extra", skip_serializing_if = "Option::is_none")]
@@ -63,7 +64,32 @@ pub struct MiniMaxVideoOptions {
     pub callback_url: Option<String>,
 }
 
-impl From<MiniMaxVideoOptions> for NativeOptions {
+impl MiniMaxVideoOptions {
+    /// Create a new `MiniMaxVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set extra config.
+    pub fn extra_config(mut self, extra_config: Value) -> Self {
+        self.extra_config = Some(extra_config);
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
+}
+
+impl From<MiniMaxVideoOptions> for NativeMap {
     fn from(options: MiniMaxVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -279,7 +305,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }

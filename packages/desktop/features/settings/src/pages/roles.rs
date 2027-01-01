@@ -468,6 +468,7 @@ struct RoleTriggerArgs {
 trait RoleRowOps {
     fn menu_open(&self, anchor: &str) -> bool;
     fn switcher(&self, p: &Pal) -> Option<El>;
+    fn subtabs(&self, _p: &Pal) -> Option<El> { None }
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El;
     fn wire_reset(&self, reset: El, agent_id: String) -> El;
 }
@@ -493,9 +494,8 @@ impl<H: SettingsHost + PopupHost + 'static> RoleRowOps for H {
         self.popup().open_at(anchor)
     }
 
-    fn switcher(&self, p: &Pal) -> Option<El> {
-        super::servers::switcher(self, p)
-    }
+    fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { super::subtabs::models::<H>(self, p, &super::Page::Roles) }
 
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
         let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
@@ -520,6 +520,7 @@ struct WasmRoleRowOps<'a, H> { host: &'a dyn Any, _marker: PhantomData<fn() -> H
 impl<H: 'static> RoleRowOps for WasmRoleRowOps<'_, H> {
     fn menu_open(&self, anchor: &str) -> bool { split_bridge::menu_open(self.host, anchor) }
     fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { split_bridge::roles_subtabs(self.host, p) }
     fn wire_trigger(&self, trigger: El, args: RoleTriggerArgs) -> El {
         let RoleTriggerArgs { anchor, agent_id, select_label, default_label } = args;
         let anchor_open = anchor.clone();
@@ -725,7 +726,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
         body = body.child(section_op(p, "settings-roles-subagents", Some(t!("settings.roles.section.subagents")), list_op(p, "settings-roles-subagents-list", rows)));
     }
     body = body.child(section_op(p, "settings-roles-background", Some(t!("settings.roles.section.background")), list_op(p, "settings-roles-background-list", vec![title_model_row(s, ops, p)])));
-    let header = header_with_op(p, t!("settings.roles.title"), t!("settings.roles.description"), ops.switcher(p));
+    let header = col().w_full().gap(20.0).child(header_with_op(p, t!("settings.models.title"), t!("settings.roles.description"), ops.switcher(p))).children(ops.subtabs(p));
     page_with_op(p, "settings-roles-page", header, body, true)
 }
 

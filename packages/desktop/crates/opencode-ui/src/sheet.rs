@@ -116,7 +116,7 @@ fn draggable_sheet_parts(p: &Pal, key: &str, leaving: bool, travel: f32, win_h: 
         .opacity(if leaving { 0.0 } else { 1.0 - drag.unwrap_or(0.0) / travel.max(1.0) })
         .opacity_motion(fade)
         .transition(Transition::asymmetric(Transition::opacity().springs(SpringPair::new(Spring::new(SLIDE_IN, 0.0), Spring::NONE)), Transition::none()));
-    let mut panel = col()
+    let panel = col()
         .key(key)
         .role("dialog")
         .pin(Some(-left), None, Some(-right), Some(kb - bottom))
@@ -124,10 +124,13 @@ fn draggable_sheet_parts(p: &Pal, key: &str, leaving: bool, travel: f32, win_h: 
         .pl(PAD + left)
         .pr(PAD + right)
         .pb(PAD + bleed_bottom)
-        .corners([16.0, 16.0, 0.0, 0.0])
-        .fill(p.bg_deep)
-        .elevate(p.overlay)
-        .no_window_drag()
+        .corners([16.0, 16.0, 0.0, 0.0]);
+    let mut panel = if crate::glass::is_active() {
+        crate::glass::apply(panel, crate::glass::GlassTier::Menu)
+    } else {
+        panel.fill(p.bg_deep).elevate(p.overlay)
+    }
+    .no_window_drag()
         .offset(0.0, if leaving { travel } else { drag.unwrap_or(0.0) })
         .offset_motion(Curve::tween(if leaving { SLIDE_OUT } else { SLIDE_IN }, SLIDE))
         .transition(Transition::asymmetric(

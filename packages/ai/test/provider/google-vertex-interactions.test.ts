@@ -321,4 +321,18 @@ describe("Google Vertex Interactions", () => {
       ])
     }),
   )
+
+  it.effect("omits cache_control when cache is none on Vertex Interactions", () =>
+    Effect.gen(function* () {
+      const model = GoogleVertex.googleVertex({
+        accessToken: "vertex-token",
+        location: "global",
+        project: "vertex-project",
+      }).model("gemini-3.8-flash", { api: "interactions" })
+      const prepared = yield* compileRequest(ai.request({ model, prompt: "Hi", cache: "none" }))
+
+      expect(prepared.body).not.toHaveProperty("cache_control")
+      expect(prepared.body.generation_config).not.toHaveProperty("cache_control")
+    }),
+  )
 })

@@ -348,7 +348,7 @@ const open = Effect.fnUntraced(function* (
     return { machine: link.machine, connection }
   }
   const desc = carrier.describe?.()
-  const isRelayed = desc?.type === "iroh" && desc.route?.path === "relayed"
+  const isRelayed = desc?.type === "blood-p2p" && desc.route?.path === "relayed"
   const mux = yield* Mux.open(carrier, ciphers, workerCodec, {
     role: "home",
     budgets: options.budgets,

@@ -56,6 +56,7 @@ const PROVIDERS: Record<string, Record<string, ApiRoute>> = {
       "language",
     ],
     "@opencode/ai/providers/alibaba/images": ["alibaba-images", "https://dashscope-intl.aliyuncs.com/api/v1", "image"],
+    "@opencode/ai/providers/alibaba/videos": ["alibaba-video", "https://dashscope-intl.aliyuncs.com", "video"],
     "@opencode/ai/providers/alibaba/embeddings": [
       "openai-embeddings",
       "https://dashscope-intl.aliyuncs.com/compatible-mode/v1",

@@ -199,6 +199,24 @@ pub struct Snippet {
     pub cut_after: bool,
 }
 
+/// About `width` characters of `body` around the query's first match, preserving original line
+/// breaks for callers that strip Markdown before building a [`Snippet`]. `None` when no word of
+/// the query is in it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn window<'a>(body: &'a str, query: &str, width: usize) -> Option<&'a str> {
+    let trimmed = query.trim();
+    if body.is_empty() || trimmed.is_empty() {
+        return None;
+    }
+    let mode = SearchFold::for_query(trimmed);
+    let (start, end, _) = if body.is_ascii() {
+        snippet_ascii(body.as_bytes(), trimmed, mode, width)?
+    } else {
+        snippet_unicode(body, trimmed, mode, width)?
+    };
+    Some(&body[start..end])
+}
+
 /// About `width` characters of `body` around the query's first match: a third before it, the
 /// rest after. `None` when no word of the query is in it.
 #[cfg(not(target_arch = "wasm32"))]

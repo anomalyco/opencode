@@ -19,7 +19,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::{ImageMeter, Usage, UsageFlow, VideoMeter};
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, Resolution, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos";
@@ -43,6 +43,7 @@ const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Typed native options for Meta Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MetaVideoOptions {
     /// Clip to continue from its last frame: `{ "video_url" }`, `{ "file_id" }` or, for a finished
     /// Muse Video job, `{ "video_id" }`.
@@ -56,7 +57,32 @@ pub struct MetaVideoOptions {
     pub moderation: Option<String>,
 }
 
-impl From<MetaVideoOptions> for NativeOptions {
+impl MetaVideoOptions {
+    /// Create a new `MetaVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set previous video.
+    pub fn previous_video(mut self, previous_video: Value) -> Self {
+        self.previous_video = Some(previous_video);
+        self
+    }
+
+    /// Set safety identifier.
+    pub fn safety_identifier(mut self, safety_identifier: impl Into<String>) -> Self {
+        self.safety_identifier = Some(safety_identifier.into());
+        self
+    }
+
+    /// Set moderation.
+    pub fn moderation(mut self, moderation: impl Into<String>) -> Self {
+        self.moderation = Some(moderation.into());
+        self
+    }
+}
+
+impl From<MetaVideoOptions> for NativeMap {
     fn from(options: MetaVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -235,7 +261,7 @@ impl VideoRouteProtocol for MetaVideoProtocol {
         }
 
         let native_out: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(_, v)| !v.is_null())
             .map(|(k, v)| (k.clone(), v.clone()))

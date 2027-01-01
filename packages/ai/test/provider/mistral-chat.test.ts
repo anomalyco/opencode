@@ -614,6 +614,16 @@ describe("Mistral Chat", () => {
     }),
   )
 
+  it.effect("counts reasoning within completion tokens", () =>
+    Effect.gen(function* () {
+      const usage = { prompt_tokens: 7, completion_tokens: 12, completion_tokens_details: { reasoning_tokens: 9 } }
+      const response = yield* ai
+        .generate(request)
+        .pipe(Effect.provide(fixedResponse(sseEvents(chunk({}, "stop", usage)))))
+      expect(response.usage).toMatchObject({ outputTokens: 12, reasoningTokens: 9, totalTokens: 19 })
+    }),
+  )
+
   it.effect("maps usage variants and clamps cache reads", () =>
     Effect.gen(function* () {
       for (const usage of [

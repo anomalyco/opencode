@@ -3,9 +3,11 @@
 //! Mirrors `packages/ai/examples/providers/built-in.ts` for Google models.
 
 #[cfg(feature = "google")]
+use opencode_ai::provider::ModelDefinition;
+#[cfg(feature = "google")]
 use opencode_ai::providers::google;
 #[cfg(feature = "google")]
-use opencode_ai::{Client, ModelDefinition, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 
 #[cfg(feature = "google")]
 pub async fn run_interactions(client: &Client) -> Result<String> {
@@ -15,9 +17,9 @@ pub async fn run_interactions(client: &Client) -> Result<String> {
     let interactions =
         provider.model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))?;
 
-    let req = Request::prompt(interactions, "Reply with exactly one word: hello")
+    let req = TextRequest::prompt(interactions, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
     client.text(req).await
     // #endregion
 }
@@ -29,7 +31,7 @@ async fn main() -> Result<()> {
     let provider = google::Google::from_env();
     let gemini = provider.model("gemini-2.5-flash");
     let answer = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             gemini,
             "Reply with the single word: ready.",
         ))

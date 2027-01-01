@@ -1,0 +1,151 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "crypto"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:af00622aba5fb0bfcf51ee42ca4ca2c5e69a596cde2d53a7b727f53084a3a581"
+      path: "pkg/crypto"
+    }
+    LockedDep {
+      name: "crypto.awslc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:522945444fa4dda4330c6cc7ae03d30b7dbd21d214aa90d0427304e9a1f42231"
+      path: "pkg/crypto/awslc"
+      deps: ["crypto"]
+      allow_ffi: true
+    }
+    LockedDep {
+      name: "html"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:7b44134901587554e30a2448af4589fe8e8bf7d1c7ee732c5e4f19dc48d4404c"
+      path: "pkg/html"
+    }
+    LockedDep {
+      name: "http"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:f5ffc6d8b65db77945d09d02f06f6831aa0c194062d2b468979c3ae94b0bf827"
+      path: "pkg/http"
+      deps: ["html", "schedule", "tls", "tls.io"]
+      caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
+    }
+    LockedDep {
+      name: "p2p_conn"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:eadb1f4d3d93dceccf1b99fabfe9d27fbb8f86ee217e2a13c7a4280fa8f15c7f"
+      path: "pkg/p2p_conn"
+      deps: ["crypto", "p2p_core", "p2p_dtls", "p2p_ice", "p2p_relay", "p2p_sctp", "p2p_stun"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "p2p_core"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:873d000bf8b1e047559bd8a9f13b58b08ad5db9e9c6c0764831b666d793eed8c"
+      path: "pkg/p2p_core"
+      deps: ["crypto", "tls"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "p2p_dtls"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:ab3dfca814c7f79e322399676b0cdf97acf0cca8f4b3ec1461b8802cea4a95a4"
+      path: "pkg/p2p_dtls"
+      deps: ["crypto", "p2p_core"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "p2p_ice"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:89c190018d2cd36e1e1002696d17439c0eb3a99f3dedc748c7ad71a7bdecce09"
+      path: "pkg/p2p_ice"
+      deps: ["p2p_core", "p2p_stun"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "p2p_pair"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:bcc545e4641302fdd4d38fe7cc7630c4b703a77344d415deac534dcf23b7708f"
+      path: "pkg/p2p_pair"
+      deps: ["crypto"]
+    }
+    LockedDep {
+      name: "p2p_relay"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:a6757f930e9fb0a758f1447a418a119cc70b8163e8e2a32daab1dd399ab6d018"
+      path: "pkg/p2p_relay"
+      deps: ["crypto", "p2p_core", "p2p_stun"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "p2p_sctp"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:1618e6827d62e7558b664f89a4451efafd87e13536447b335a98508ae0389487"
+      path: "pkg/p2p_sctp"
+      deps: ["crypto", "p2p_core"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "p2p_stun"
+      url: "https://github.com/anomalyco/blood-p2p.git"
+      version: "0.1.0"
+      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
+      hash: "blake3:ebecb0ace6aa5a06641e6f8c743493ef69134915b2e56c358e9c41560f65e855"
+      path: "pkg/p2p_stun"
+      deps: ["p2p_core"]
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "schedule"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:f100f2c5ecd7f5d72a682e2fef1eb601c3da48ea545c9463973704b392633b54"
+      path: "pkg/schedule"
+      caps: [.Clock]
+    }
+    LockedDep {
+      name: "tls"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.28"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:e819c8b5ba13c7f8092233cdf04727fa7374ea8a5cf4ad6a2a654943867ce2b1"
+      path: "pkg/tls"
+      caps: [.Fs]
+    }
+    LockedDep {
+      name: "tls.io"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "c3b7430d145ebedb7248e0b92a86780d14c8c211"
+      hash: "blake3:4e404bf6519c07ed4a0746f857b697c0511b27ac3f58b47780401f0741fff9e1"
+      path: "pkg/tls/io"
+      deps: ["tls"]
+      caps: [.Fs, .Net]
+    }
+  ]
+}

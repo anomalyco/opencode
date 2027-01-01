@@ -15,7 +15,7 @@ use crate::media::embedding::{
 };
 use crate::protocols::shared::merge_json_records;
 use crate::schema::events::Usage;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-vertex-predict-embeddings";
 const NAME: &str = "Google Vertex text embeddings";
@@ -24,6 +24,7 @@ pub const MAX_INSTANCES: usize = 250;
 
 /// Typed options for Vertex `:predict` text embeddings. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVertexPredictEmbeddingOptions {
     /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
@@ -36,7 +37,32 @@ pub struct GoogleVertexPredictEmbeddingOptions {
     pub auto_truncate: Option<bool>,
 }
 
-impl From<GoogleVertexPredictEmbeddingOptions> for NativeOptions {
+impl GoogleVertexPredictEmbeddingOptions {
+    /// Create a new `GoogleVertexPredictEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set auto truncate.
+    pub fn auto_truncate(mut self, auto_truncate: bool) -> Self {
+        self.auto_truncate = Some(auto_truncate);
+        self
+    }
+}
+
+impl From<GoogleVertexPredictEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleVertexPredictEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -114,7 +140,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         }
         let mut task_type = None;
         let mut title = None;
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             match k.as_str() {
                 "taskType" => task_type = Some(v.clone()),
                 "title" => title = Some(v.clone()),

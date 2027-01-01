@@ -1,5 +1,8 @@
+import { App } from "@opencode/core/app"
 import { Artifact } from "@opencode/core/artifact"
 import { Database } from "@opencode/core/database/database"
+import { FileSystem } from "@opencode/core/filesystem"
+import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -20,6 +23,7 @@ import { missingSession } from "./session-error"
 
 /** `artifacts.*` in the `server.experimental` group. Every route needs experimental.artifacts in the resolved Location. */
 export const makeArtifact = Effect.gen(function* () {
+  const app = yield* App.Service
   const locations = yield* LocationServiceMap.Service
   const sessions = yield* Session.Service
   const database = yield* Database.Service
@@ -66,7 +70,7 @@ export const makeArtifact = Effect.gen(function* () {
       return requestRef(request)
     })
 
-  const inLocation = <A, E>(
+  const inLocation = <A, E, E2 = never>(
     request: HttpServerRequest.HttpServerRequest,
     options: {
       readonly location?: { readonly directory?: string; readonly workspace?: string }
@@ -74,11 +78,35 @@ export const makeArtifact = Effect.gen(function* () {
       readonly artifactID?: Artifact.ID
     },
     effect: Effect.Effect<A, E, Artifact.Service | Location.Service>,
+    beforeBoot?: Effect.Effect<void, E2>,
   ) =>
     Effect.gen(function* () {
       const ref = yield* resolveLocation(request, options)
+      // Check the feature flag (and any pre-boot lookup) from cold config before booting the full Location.
+      if (locations.configEntries && ref.workspaceID === undefined && !(yield* locations.has(ref))) {
+        const entries = yield* locations.configEntries(ref).pipe(
+          locationErrors,
+          Effect.catchIf(
+            (error): error is FileSystem.DirectoryAccessDeniedError =>
+              error instanceof FileSystem.DirectoryAccessDeniedError,
+            (error) => Effect.fail(new ForbiddenError({ message: error.message })),
+          ),
+        )
+        const overrides = yield* Flag.Overrides
+        if (!Flag.resolve({ entries, channel: app.channel, overrides }).artifacts.enabled) {
+          return yield* new Artifact.DisabledError()
+        }
+        if (beforeBoot) yield* beforeBoot
+      }
       return yield* effect.pipe(Effect.provide(locations.get(ref)), locationErrors)
     })
+
+  const requireStored = (artifactID: Artifact.ID) =>
+    Artifact.locate(database, artifactID).pipe(
+      Effect.flatMap((directory) =>
+        directory === undefined ? Effect.fail(new Artifact.NotFoundError({ artifactID })) : Effect.void,
+      ),
+    )
 
   const mapCommon = <A, E>(effect: Effect.Effect<A, E>) =>
     effect.pipe(
@@ -156,6 +184,7 @@ export const makeArtifact = Effect.gen(function* () {
           const artifacts = yield* Artifact.Service
           return yield* response(artifacts.get(artifactID))
         }),
+        requireStored(artifactID),
       ).pipe(mapCommon),
 
     update: (
@@ -171,6 +200,7 @@ export const makeArtifact = Effect.gen(function* () {
           const artifacts = yield* Artifact.Service
           return yield* response(artifacts.update(artifactID, payload))
         }),
+        requireStored(artifactID),
       ).pipe(mapCommon),
 
     remove: (
@@ -186,6 +216,7 @@ export const makeArtifact = Effect.gen(function* () {
           yield* artifacts.remove(artifactID)
           return HttpApiSchema.NoContent.make()
         }),
+        requireStored(artifactID),
       ).pipe(mapCommon),
 
     view: (
@@ -224,6 +255,7 @@ export const makeArtifact = Effect.gen(function* () {
             },
           })
         }),
+        requireStored(artifactID),
       ).pipe(mapCommon),
   }
 })

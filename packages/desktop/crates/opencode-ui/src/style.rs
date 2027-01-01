@@ -581,11 +581,12 @@ pub const DIAGRAM_MIN_SCALE: f32 = 0.78;
 // A task item's checkbox is the browser's own, disabled (`<input type="checkbox" disabled>`):
 // Chromium's grey fill and white tick when checked, a pale box in a grey outline when not.
 fn apply_task_checkbox(md: MarkdownStyle, p: &Pal, gap: f32) -> MarkdownStyle {
-    let hex = |s: &str, or: Color| rune::color::hex(s).unwrap_or(or);
-    let checked = hex(if p.dark { "#757575" } else { "#d2d2d2" }, p.layer2);
-    let unchecked = hex(if p.dark { "#3b3b3b" } else { "#f9f9f9" }, p.layer2);
-    let mark = hex(if p.dark { "#3b3b3b" } else { "#ffffff" }, p.text);
-    let border = hex(if p.dark { "#626262" } else { "#d1d1d1" }, p.border);
+    let (checked, unchecked, mark, border) = if crate::glass::is_active() {
+        (p.layer2, p.hover, p.text, p.border)
+    } else {
+        let hex = |s: &str, or: Color| rune::color::hex(s).unwrap_or(or);
+        (hex(if p.dark { "#757575" } else { "#d2d2d2" }, p.layer2), hex(if p.dark { "#3b3b3b" } else { "#f9f9f9" }, p.layer2), hex(if p.dark { "#3b3b3b" } else { "#ffffff" }, p.text), hex(if p.dark { "#626262" } else { "#d1d1d1" }, p.border))
+    };
     md.task_checkbox(13.0, 2.0, gap, Some(4.0), checked, mark, unchecked, border)
 }
 
@@ -624,7 +625,7 @@ pub fn activity_ring_static(p: &Pal, size: f32) -> El { static_ring(size, busy_i
 /// card that works draws this, so they all read alike at any size (throttled to 8 Hz on settled
 /// software tiers).
 pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
-    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k));
+    let s = rune_kit::Spinner::new().size(size).color(busy_ink(k)).essential(true);
     (if settled_software() { s.fps(8.0) } else { s }).build(k).key("ring")
 }
 
@@ -633,7 +634,7 @@ pub fn busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
 /// (`tab-nav.css:64-67`). Holds a static frame (0 Hz) on settled software tiers.
 pub fn tab_busy_glyph(k: &rune_kit::Kit, size: f32) -> El {
     let color = if k.dark { k.c.icon_base } else { busy_ink(k) };
-    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).build(k).key("ring") }
+    if settled_software() { static_ring(size, color) } else { rune_kit::Spinner::new().size(size).color(color).essential(true).build(k).key("ring") }
 }
 
 /// The busy glyph's ink in light and dark: `icon_muted` (`activity-ring.css`,
@@ -643,7 +644,7 @@ pub fn busy_ink(k: &rune_kit::Kit) -> Color {
 }
 
 /// A session state a navigation row marks with a dot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dot {
     Unread,
     /// A permission or question waits.
