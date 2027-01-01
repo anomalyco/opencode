@@ -55,7 +55,6 @@ fn ws_tls_wants_write(ws: &WsConn) -> bool {
 /// Verified `pair_found` rendezvous record from the signaling relay.
 #[derive(Clone, Debug)]
 pub(crate) struct PairFound {
-    pub lookup_pub: [u8; 32],
     pub host_pub: [u8; 32],
     pub status: PairStatus,
 }
@@ -720,7 +719,7 @@ impl SignalClient {
         }
         pending
             .reply
-            .send(Ok(Some(PairFound { lookup_pub: pending.lookup_pub, host_pub, status })))
+            .send(Ok(Some(PairFound { host_pub, status })))
             .ok();
     }
 }

@@ -6,7 +6,7 @@
   "pair.description": "Connect a phone, tablet, or another computer to this machine's OpenCode server",
   "pair.open": "Pair device",
   "pair.unavailable": "Pairing is unavailable right now.",
-  "dialog.description": "Scan the code with the OpenCode app on another device, copy the link, or enter the four words.",
+  "dialog.description": "Scan the code with the OpenCode app on another device, copy the link, or enter the pairing code.",
   "remote.title": "Remote access",
   "remote.description": "Reach this computer's OpenCode server over the internet through an encrypted tunnel. Turning it off only disconnects tunnel-based HTTP clients, not workers.",
   "remote.error": "Could not update remote access. Try again.",

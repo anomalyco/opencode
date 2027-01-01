@@ -382,7 +382,7 @@ impl P2pStream {
         self.poller.notify().ok();
     }
 
-    /// Reads one discrete carrier frame (preserving frame boundaries for `opencode-pair/1`).
+    /// Reads one discrete carrier frame (preserving frame boundaries for `opencode-pair-token/1`).
     /// Returns `Ok(None)` on clean remote EOF.
     pub fn read_frame(&self, timeout: Option<Duration>) -> Result<Option<Vec<u8>>, P2pError> {
         let deadline = timeout.map(|d| Instant::now() + d);

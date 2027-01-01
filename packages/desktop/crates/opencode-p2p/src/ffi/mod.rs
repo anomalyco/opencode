@@ -1,9 +1,8 @@
-//! Thin FFI symbol table and safe slice wrappers for `libblood_p2p` (`BP_VERSION = 0x0001_0200`).
+//! Thin FFI symbol table and safe slice wrappers for `libblood_p2p` (`BP_VERSION = 0x0002_0100`).
 //!
 //! All `unsafe` code in `opencode-p2p` is strictly isolated inside `crate::ffi`.
 
 mod loader;
-mod pair;
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -27,7 +26,7 @@ pub(crate) const BP_CAND_SRFLX: u8 = 1;
 
 type FnBpVersion = unsafe extern "C" fn() -> u32;
 type FnBloodThreadEnter = unsafe extern "C" fn() -> i32;
-type FnBloodThreadLeave = unsafe extern "C" fn() -> i32;
+type FnBloodThreadLeave = unsafe extern "C" fn();
 type FnEngineNew = unsafe extern "C" fn(u32) -> u64;
 type FnEngineFree = unsafe extern "C" fn(u64) -> i32;
 type FnConnNewEx = unsafe extern "C" fn(
@@ -63,22 +62,6 @@ type FnConnClose = unsafe extern "C" fn(u64, u64, u64) -> i32;
 type FnConnAbort = unsafe extern "C" fn(u64, u64, u8) -> i32;
 type FnConnDescribe = unsafe extern "C" fn(u64, u64, *mut u8, u64) -> i32;
 
-pub(super) type FnPairCodeParse = unsafe extern "C" fn(*const u8, u64, *mut u8, u64) -> i32;
-pub(super) type FnPairLookupBuckets = unsafe extern "C" fn(u64, u64, *mut u8, u64) -> i32;
-pub(super) type FnPairDeriveLookupKey =
-    unsafe extern "C" fn(*const u8, u64, u64, u32, u32, u32, *mut u8, u64) -> i32;
-pub(super) type FnPairJoinerStart = unsafe extern "C" fn(
-    *const u8, u64, *const u8, u64, *const u8, u64, *const u8, u64,
-    *const u8, u64, *const u8, u64, *mut u8, u64,
-) -> i32;
-pub(super) type FnPairJoinerRecvHello =
-    unsafe extern "C" fn(u64, *const u8, u64, *const u8, u64, *mut u8, u64) -> i32;
-pub(super) type FnPairJoinerRecvConfirm =
-    unsafe extern "C" fn(u64, *const u8, u64, *const u8, u64) -> i32;
-pub(super) type FnPairJoinerSendEnroll = unsafe extern "C" fn(u64, *const u8, u64, *mut u8, u64) -> i32;
-pub(super) type FnPairJoinerRecvEnrollResp =
-    unsafe extern "C" fn(u64, *const u8, u64, *const u8, u64, *mut u8, u64) -> i32;
-pub(super) type FnPairJoinerFree = unsafe extern "C" fn(u64) -> i32;
 
 struct BloodThreadGuard(Option<FnBloodThreadLeave>);
 
@@ -129,31 +112,34 @@ pub(crate) struct BloodP2pLib {
     bp_conn_close: FnConnClose,
     bp_conn_abort: FnConnAbort,
     bp_conn_describe: FnConnDescribe,
-    pub(super) bp_pair_code_parse: FnPairCodeParse,
-    pub(super) bp_pair_lookup_buckets: FnPairLookupBuckets,
-    pub(super) bp_pair_derive_lookup_key: FnPairDeriveLookupKey,
-    pub(super) bp_pair_joiner_start: FnPairJoinerStart,
-    pub(super) bp_pair_joiner_recv_hello: FnPairJoinerRecvHello,
-    pub(super) bp_pair_joiner_recv_confirm: FnPairJoinerRecvConfirm,
-    pub(super) bp_pair_joiner_send_enroll: FnPairJoinerSendEnroll,
-    pub(super) bp_pair_joiner_recv_enroll_resp: FnPairJoinerRecvEnrollResp,
-    pub(super) bp_pair_joiner_free: FnPairJoinerFree,
+}
+
+/// Volatile-zeroes `buf` so the compiler cannot elide clearing secret material.
+pub(crate) fn wipe_bytes(buf: &mut [u8]) {
+    for byte in buf.iter_mut() {
+        // SAFETY: `byte` is a valid, uniquely borrowed, aligned `u8` reference.
+        #[allow(unsafe_code)]
+        unsafe {
+            ptr::write_volatile(byte, 0);
+        }
+    }
+    std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
 #[inline]
-pub(super) fn in_ptr(slice: &[u8]) -> (*const u8, u64) {
+fn in_ptr(slice: &[u8]) -> (*const u8, u64) {
     if slice.is_empty() { (ptr::null(), 0) } else { (slice.as_ptr(), slice.len() as u64) }
 }
 
 #[inline]
-pub(super) fn out_ptr(slice: &mut [u8]) -> (*mut u8, u64) {
+fn out_ptr(slice: &mut [u8]) -> (*mut u8, u64) {
     if slice.is_empty() { (ptr::null_mut(), 0) } else { (slice.as_mut_ptr(), slice.len() as u64) }
 }
 
 macro_rules! load_sym {
     ($handle:expr, $name:literal, $ty:ty) => {{
         let raw = $handle.symbol($name)?;
-        // SAFETY: Symbol `$name` was verified against `BP_VERSION` (`0x0001_0200`) and matches
+        // SAFETY: Symbol `$name` was verified against `BP_VERSION` (`0x0002_0100`) and matches
         // the exported C ABI signature in `p2p_ffi`.
         #[allow(unsafe_code)]
         let f: $ty = unsafe { std::mem::transmute(raw) };
@@ -205,7 +191,7 @@ fn bind_symbols(handle: DynHandle) -> Result<BloodP2pLib, P2pError> {
     let bp_version = load_sym!(handle, "bp_version", FnBpVersion);
     let blood_thread_enter = load_sym!(handle, "blood_thread_enter", FnBloodThreadEnter);
     let blood_thread_leave = handle.symbol("blood_thread_leave").ok().map(|raw| {
-        // SAFETY: `blood_thread_leave` is `extern "C" fn() -> i32` in the Blood runtime cdylib.
+        // SAFETY: `blood_thread_leave` is `extern "C" fn()` (`void`) in `blood_p2p.h`.
         #[allow(unsafe_code)]
         unsafe { std::mem::transmute::<*mut c_void, FnBloodThreadLeave>(raw) }
     });
@@ -245,15 +231,6 @@ fn bind_symbols(handle: DynHandle) -> Result<BloodP2pLib, P2pError> {
         bp_conn_close: load_sym!(handle, "bp_conn_close", FnConnClose),
         bp_conn_abort: load_sym!(handle, "bp_conn_abort", FnConnAbort),
         bp_conn_describe: load_sym!(handle, "bp_conn_describe", FnConnDescribe),
-        bp_pair_code_parse: load_sym!(handle, "bp_pair_code_parse", FnPairCodeParse),
-        bp_pair_lookup_buckets: load_sym!(handle, "bp_pair_lookup_buckets", FnPairLookupBuckets),
-        bp_pair_derive_lookup_key: load_sym!(handle, "bp_pair_derive_lookup_key", FnPairDeriveLookupKey),
-        bp_pair_joiner_start: load_sym!(handle, "bp_pair_joiner_start", FnPairJoinerStart),
-        bp_pair_joiner_recv_hello: load_sym!(handle, "bp_pair_joiner_recv_hello", FnPairJoinerRecvHello),
-        bp_pair_joiner_recv_confirm: load_sym!(handle, "bp_pair_joiner_recv_confirm", FnPairJoinerRecvConfirm),
-        bp_pair_joiner_send_enroll: load_sym!(handle, "bp_pair_joiner_send_enroll", FnPairJoinerSendEnroll),
-        bp_pair_joiner_recv_enroll_resp: load_sym!(handle, "bp_pair_joiner_recv_enroll_resp", FnPairJoinerRecvEnrollResp),
-        bp_pair_joiner_free: load_sym!(handle, "bp_pair_joiner_free", FnPairJoinerFree),
         blood_thread_enter,
         blood_thread_leave,
         _handle: handle,
@@ -277,7 +254,7 @@ fn ensure_thread_entered_with(enter: FnBloodThreadEnter, leave: Option<FnBloodTh
 
 impl BloodP2pLib {
     #[inline]
-    pub(super) fn enter(&self) {
+    fn enter(&self) {
         ensure_thread_entered_with(self.blood_thread_enter, self.blood_thread_leave);
     }
 

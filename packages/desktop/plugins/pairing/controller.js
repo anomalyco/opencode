@@ -833,7 +833,7 @@ function create(deps) {
                     type: "code.loaded",
                     attempt,
                     id: typeof pairing.id === "string" ? pairing.id : null,
-                    words: pairing.words === true,
+                    p2p: Boolean(pairing.id),
                     code: pairing.code,
                     urls: Array.isArray(infoAfter.urls) ? infoAfter.urls : [],
                     hostname: typeof infoAfter.hostname === "string" ? infoAfter.hostname : null,

@@ -140,10 +140,10 @@ impl P2pClient {
         SHARED_CLIENT.get_or_init(Self::new)
     }
 
-    /// Pairs a new server using four words, reusing any existing [`P2pEndpoint`] for `client_seed`
-    /// with overlapping relays so already-connected servers stay connected with zero
-    /// `duplicate_login` disconnects.
-    pub fn pair_with_words(
+    /// Pairs a new server using a 22-character pairing token, reusing any existing [`P2pEndpoint`]
+    /// for `client_seed` with overlapping relays so already-connected servers stay connected with
+    /// zero `duplicate_login` disconnects.
+    pub fn pair_with_token(
         &self,
         code: &str,
         relays: &[String],

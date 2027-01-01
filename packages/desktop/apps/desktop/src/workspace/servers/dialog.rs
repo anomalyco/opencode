@@ -230,8 +230,8 @@ pub(crate) fn open_page_server_impl(s: &mut App, tx: &mut Tx) {
     open_with_state(s, state);
 }
 
-/// Opens Add server pre-filled with a pairing link or four-word code from an external deep link
-/// (`opencode://pair#<words>`). Always leaves worker tool-execution UNCHECKED so the user must
+/// Opens Add server pre-filled with a pairing link or pairing code from an external deep link
+/// (`opencode://pair#<token>`). Always leaves worker tool-execution UNCHECKED so the user must
 /// explicitly opt in before granting command execution to an external deep-linked server.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_pair(s: &mut App, code: &str, tx: &mut Tx) {

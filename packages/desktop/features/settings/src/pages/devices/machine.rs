@@ -22,7 +22,7 @@ pub enum PairTab {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CopiedField {
-    Words,
+    Code,
     Link,
     Command,
 }
@@ -70,7 +70,6 @@ pub enum PairPhase {
 pub struct PairCodeData {
     pub id: Option<String>,
     pub code: String,
-    pub words: bool,
     pub urls: Vec<String>,
     pub hostname: Option<String>,
     pub version: Option<String>,
@@ -249,7 +248,6 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     state.pair = PairPhase::PairCode(Box::new(PairCodeData {
                         id: issued.id,
                         code: issued.code,
-                        words: issued.words,
                         urls: issued.urls,
                         hostname: issued.hostname,
                         version: issued.version,

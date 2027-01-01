@@ -150,13 +150,12 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
     sp.devices.load = LoadPhase::Ready { server, devices };
     sp.devices.pair = match pair_tab {
         Some(tab) => {
-            let code = "violin-garden-tiger-lamp".to_owned();
+            let code = "k9Xm2pQ7vR4nL8wT3yB6cA".to_owned();
             let urls = vec!["https://romulus.example.com".to_owned()];
             let payload = qr_payload(&code, &urls, Some("romulus"));
             PairPhase::PairCode(Box::new(PairCodeData {
                 id: Some("pair_demo123".into()),
                 code,
-                words: true,
                 urls,
                 hostname: Some("romulus".into()),
                 version: Some("0.0.0-dev-1650".into()),
@@ -308,7 +307,7 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-server-add-pair", |s| {
         seed_devices(s, None, false);
         #[cfg(not(target_arch = "wasm32"))]
-        crate::servers::dialog::open_pair(s, "amber-falcon-river-stone", &mut rune::Tx::default());
+        crate::servers::dialog::open_pair(s, "m4Zt8qW2xN6jK3vP9rF5dQ", &mut rune::Tx::default());
     }),
     ("settings-experimental", |s| on(s, Page::Experimental)),
     ("settings-about", |s| on(s, Page::About)),

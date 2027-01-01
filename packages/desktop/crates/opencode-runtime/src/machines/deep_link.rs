@@ -91,8 +91,8 @@ pub fn jump(url: &str, own: &str) -> Option<Jump> {
     }
 }
 
-/// Parses a `<own>://pair#<words>` or `opencode://pair#<words>` pairing deep link, returning
-/// the normalized lowercase four-word code.
+/// Parses a `<own>://pair#<token>` or `opencode://pair#<token>` pairing deep link, returning
+/// the canonical 22-character pairing token with exact case preserved.
 pub fn pair_code(url: &str, own: &str) -> Option<String> {
     let (scheme, rest) = url.trim().split_once("://")?;
     if !scheme.eq_ignore_ascii_case(own) && !scheme.eq_ignore_ascii_case("opencode") {
@@ -103,8 +103,8 @@ pub fn pair_code(url: &str, own: &str) -> Option<String> {
     if !host.eq_ignore_ascii_case("pair") {
         return None;
     }
-    let code = frag.trim();
-    opencode_kit::pairing::is_four_word_code(code).then(|| code.to_ascii_lowercase())
+    let code = frag.trim_ascii();
+    opencode_kit::pairing::is_pair_token(code).then(|| code.to_owned())
 }
 
 /// A return link from OpenCode Console, carrying the originating window identifier from

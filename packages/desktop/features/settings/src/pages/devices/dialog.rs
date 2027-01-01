@@ -1,4 +1,4 @@
-//! Modal pairing dialog for Settings › Devices: keeps the QR code and four-word code anchored
+//! Modal pairing dialog for Settings › Devices: keeps the QR code and pairing code anchored
 //! at the top across all three device-type tabs (`Mobile` | `Desktop` | `Headless server`).
 
 use opencode_i18n::t;
@@ -40,13 +40,14 @@ fn is_published_version(v: &str) -> bool {
 }
 
 fn headless_join_command(version: Option<&str>, code: &str) -> (String, bool) {
+    let sep = if code.starts_with('-') { "-- " } else { "" };
     let Some(ver) = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v)) else {
-        return (format!("opencode-worker join {code} --install"), false);
+        return (format!("opencode-worker join --install {sep}{code}"), false);
     };
     let cmd = if ver.contains("-dev-") {
-        format!("curl -fsSL https://opencode.ai/worker | CHANNEL=dev VERSION={ver} sh -s -- join {code}")
+        format!("curl -fsSL https://opencode.ai/worker | CHANNEL=dev VERSION={ver} sh -s -- join {sep}{code}")
     } else {
-        format!("curl -fsSL https://opencode.ai/worker | VERSION={ver} sh -s -- join {code}")
+        format!("curl -fsSL https://opencode.ai/worker | VERSION={ver} sh -s -- join {sep}{code}")
     };
     (cmd, true)
 }
@@ -160,7 +161,7 @@ fn desktop_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData)
         .w_full()
         .gap(10.0)
         .child(text(t!("rune.settings.devices.pair.desktopDesc")).font(META).color(p.muted).wrap());
-    if data.words {
+    if data.id.is_some() {
         out = out.child(link_row::<H>(p, data, format!("opencode://pair#{}", data.code)));
     } else if let Some(link) = reachable_connect_link(data) {
         out = out.child(link_row::<H>(p, data, link));
@@ -356,9 +357,9 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                     p,
                     data.code.clone(),
                     MONO_CODE,
-                    t!("rune.settings.devices.copyWords"),
-                    data.copied == Some(CopiedField::Words),
-                    CopiedField::Words,
+                    t!("rune.settings.devices.copyCode"),
+                    data.copied == Some(CopiedField::Code),
+                    CopiedField::Code,
                 ))
                 .child(rule(1.0, p.border_muted))
                 .child(
@@ -412,6 +413,6 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
         .child(inner);
 
     // `DialogSize::Tall` anchors the modal's top edge (`size.top(win_h)`), keeping the QR code
-    // and four-word code completely still when switching between device-type tabs.
+    // and pairing code completely still when switching between device-type tabs.
     sized_modal("device-pair", p, DialogSize::Tall, Fit::Content, dialog_window(cx, s.zoom()), card)
 }

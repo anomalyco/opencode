@@ -108,7 +108,6 @@ pub struct PairIssued {
     pub id: Option<String>,
     pub code: String,
     pub expires_in: u64,
-    pub words: bool,
     pub urls: Vec<String>,
     pub hostname: Option<String>,
     pub version: Option<String>,
@@ -287,16 +286,10 @@ pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIs
     let code = non_empty_str(obj.get("code"))?;
     let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
     let id = non_empty_str(obj.get("id"));
-    let words = obj.get("words").and_then(Value::as_bool).unwrap_or(false)
-        || (code.split('-').count() == 4
-            && code
-                .split('-')
-                .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase())));
     Some(PairIssued {
         id,
         code,
         expires_in,
-        words,
         urls: info.urls,
         hostname: info.hostname,
         version: info.version,

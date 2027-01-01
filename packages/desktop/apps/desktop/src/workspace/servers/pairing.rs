@@ -31,7 +31,7 @@ pub enum Redeemed {
     Expired,
     /// No address answered.
     Unreachable,
-    /// A four-word code without a direct HTTP server URL (peer discovery not yet connected).
+    /// A pairing token without a direct HTTP server URL (peer-to-peer transport unavailable).
     WordCodePending,
 }
 
@@ -290,14 +290,13 @@ fn format_p2p_error(err: &opencode_p2p::P2pError) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// Legacy flag-off servers also issue 22-char base64url codes without publishing to the P2P relay,
+/// so fall back to HTTP `/auth/connect` only when `libblood_p2p` is unavailable or `pair_lookup`
+/// returned `not_found` (never on `used`, `closed`, bad signature, or bad MAC).
 fn p2p_error_allows_http_fallback(err: &opencode_p2p::P2pError) -> bool {
     matches!(
         err,
-        opencode_p2p::P2pError::LibraryUnavailable { .. }
-            | opencode_p2p::P2pError::NotFound
-            | opencode_p2p::P2pError::Signal { .. }
-            | opencode_p2p::P2pError::ConnectFailed(_)
-            | opencode_p2p::P2pError::Timeout(_)
+        opencode_p2p::P2pError::LibraryUnavailable { .. } | opencode_p2p::P2pError::NotFound
     )
 }
 
@@ -310,7 +309,7 @@ enum P2pPairOutcome {
 #[cfg(not(target_arch = "wasm32"))]
 async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     use super::machine::{Error, Event, Http};
-    if !is_four_word_code(&link.code) {
+    if !is_pair_token(&link.code) {
         return P2pPairOutcome::FallbackHttp;
     }
     let has_reachable_http = link.urls.iter().any(|u| !is_loopback(u));
@@ -338,7 +337,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     if let Err(err) = std::thread::Builder::new()
         .name("opencode-p2p-pair".to_owned())
         .spawn(move || {
-            let res = opencode_p2p::pair_with_words(&code, &relays, &seed, "desktop", &hostname, platform);
+            let res = opencode_p2p::pair_with_token(&code, &relays, &seed, "desktop", &hostname, platform);
             let _ = tx.send(res);
         })
     {
@@ -436,7 +435,7 @@ fn finish_pair(
     (Event::SubmitFailed { attempt, error }, Some((code, paired)))
 }
 
-/// `controller.ts`'s `pair`: prefers native `blood-p2p` for four-word codes, else redeems an HTTP
+/// `controller.ts`'s `pair`: prefers native `blood-p2p` for 22-character pairing tokens, else redeems an HTTP
 /// connect link (or reuses the token of the code it redeemed last) and checks the server.
 pub(super) async fn pair(
     attempt: u64,
@@ -451,7 +450,7 @@ pub(super) async fn pair(
         .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(link) = pairing_link(value)
-        && is_four_word_code(&link.code)
+        && is_pair_token(&link.code)
         && !(keep_http_origin && link.urls.iter().any(|u| !is_loopback(u)))
     {
         match try_pair_p2p(attempt, &link).await {

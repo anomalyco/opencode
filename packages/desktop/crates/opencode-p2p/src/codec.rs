@@ -1,5 +1,5 @@
-//! Binary wire codecs for `blood-p2p` TLV configuration, poll-batch actions, and `opencode-pair/1`
-//! enrollment payloads.
+//! Binary wire codecs for `blood-p2p` TLV configuration, poll-batch actions, and
+//! `opencode-pair-token/1` enrollment payloads.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
@@ -208,34 +208,63 @@ fn decode_send_udp(payload: &[u8]) -> Option<(SocketAddr, &[u8])> {
     }
 }
 
-/// Encodes `EnrollReq` for `bp_pair_joiner_send_enroll`:
-/// `[ed25519_pub: 32][u16_le role][u16_le name][u16_le platform]`.
+// `opencode-pair-token/1` enrollment body bounds (`PAIRING.md` §3).
+const MAX_ROLE_LEN: usize = 64;
+const MAX_NAME_LEN: usize = 128;
+const MAX_PLATFORM_LEN: usize = 128;
+const MAX_DEVICE_ID_LEN: usize = 128;
+const MAX_RELAY_URLS: usize = 16;
+const MAX_RELAY_URL_LEN: usize = 512;
+const MAX_SERVER_NAME_LEN: usize = 128;
+const MAX_EXT_LEN: usize = 1024;
+
+pub(crate) const MIN_ENROLL_RESP_BODY_LEN: usize = 32 + 6 + 1;
+pub(crate) const MAX_ENROLL_RESP_BODY_LEN: usize = 32
+    + 6
+    + MAX_DEVICE_ID_LEN
+    + MAX_NAME_LEN
+    + MAX_RELAY_URLS * (2 + MAX_RELAY_URL_LEN)
+    + (2 + MAX_SERVER_NAME_LEN)
+    + (2 + MAX_EXT_LEN);
+
+fn push_u16_be_str(
+    out: &mut Vec<u8>,
+    s: &str,
+    min_len: usize,
+    max_len: usize,
+    label: &str,
+) -> Result<(), P2pError> {
+    let raw = s.as_bytes();
+    if raw.len() < min_len || raw.len() > max_len {
+        return Err(P2pError::InvalidArgument(format!(
+            "enrollment {label} length {} out of bounds ({min_len}..={max_len})",
+            raw.len()
+        )));
+    }
+    out.extend_from_slice(&(raw.len() as u16).to_be_bytes());
+    out.extend_from_slice(raw);
+    Ok(())
+}
+
+/// Encodes an unframed `opencode-pair-token/1` `EnrollReq` body:
+/// `ed25519_pub(32) || u16_be_str(role) || u16_be_str(name) || u16_be_str(platform)`.
 pub(crate) fn encode_enroll_req(
     ed25519_pub: &[u8; 32],
     role: &str,
     name: &str,
     platform: &str,
 ) -> Result<Vec<u8>, P2pError> {
-    let fields = [role.as_bytes(), name.as_bytes(), platform.as_bytes()];
-    let mut total = 32usize;
-    for f in fields {
-        if f.len() > u16::MAX as usize {
-            return Err(P2pError::InvalidArgument("enrollment field exceeds 65535 bytes".into()));
-        }
-        total += 2 + f.len();
-    }
-    let mut out = Vec::with_capacity(total);
+    let mut out = Vec::with_capacity(32 + 6 + role.len() + name.len() + platform.len());
     out.extend_from_slice(ed25519_pub);
-    for f in fields {
-        out.extend_from_slice(&(f.len() as u16).to_le_bytes());
-        out.extend_from_slice(f);
-    }
+    push_u16_be_str(&mut out, role, 1, MAX_ROLE_LEN, "role")?;
+    push_u16_be_str(&mut out, name, 0, MAX_NAME_LEN, "name")?;
+    push_u16_be_str(&mut out, platform, 0, MAX_PLATFORM_LEN, "platform")?;
     Ok(out)
 }
 
-/// Decoded `EnrollResp` returned by `bp_pair_joiner_recv_enroll_resp`.
+/// Decoded `opencode-pair-token/1` `EnrollResp` body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RawEnrollResp {
+pub struct EnrollResp {
     pub server_pub: [u8; 32],
     pub device_id: String,
     pub assigned_name: String,
@@ -244,13 +273,21 @@ pub(crate) struct RawEnrollResp {
     pub ext: Option<Vec<u8>>,
 }
 
-fn read_u16_str(buf: &[u8], pos: &mut usize) -> Result<String, P2pError> {
-    if *pos + 2 > buf.len() {
+fn read_u16_be_str(
+    buf: &[u8],
+    pos: &mut usize,
+    min_len: usize,
+    max_len: usize,
+) -> Result<String, P2pError> {
+    if buf.len().saturating_sub(*pos) < 2 {
         return Err(P2pError::PairFailed("truncated enrollment response".into()));
     }
-    let len = usize::from(u16::from_le_bytes([buf[*pos], buf[*pos + 1]]));
+    let len = usize::from(u16::from_be_bytes([buf[*pos], buf[*pos + 1]]));
     *pos += 2;
-    if *pos + len > buf.len() {
+    if len < min_len || len > max_len {
+        return Err(P2pError::PairFailed("enrollment string length out of bounds".into()));
+    }
+    if buf.len().saturating_sub(*pos) < len {
         return Err(P2pError::PairFailed("truncated enrollment string".into()));
     }
     let s = std::str::from_utf8(&buf[*pos..*pos + len])
@@ -260,47 +297,61 @@ fn read_u16_str(buf: &[u8], pos: &mut usize) -> Result<String, P2pError> {
     Ok(s)
 }
 
-/// Decodes `[server_pub: 32][u16_le device_id][u16_le assigned_name][u16_le n][u16_le url]*n([u16_le server_name]([u16_le ext])?)?`.
-pub(crate) fn decode_enroll_resp(buf: &[u8]) -> Result<RawEnrollResp, P2pError> {
-    if buf.len() < 32 {
-        return Err(P2pError::PairFailed("enrollment response shorter than 32 bytes".into()));
+/// Decodes an unframed `opencode-pair-token/1` `EnrollResp` body:
+/// `server_pub(32) || u16_str(device_id) || u16_str(assigned_name) || u16_be(n) || u16_str(url)*n || [u16_str(server_name) || [u16_bytes(ext)]]`.
+///
+/// Accepts 0, 1, or 2 trailing fields (`server_name`, `ext`), rejects trailing garbage, and
+/// enforces `PAIRING.md` §3 bounds and strict RFC 3629 UTF-8.
+pub(crate) fn decode_enroll_resp(buf: &[u8]) -> Result<EnrollResp, P2pError> {
+    if !(MIN_ENROLL_RESP_BODY_LEN..=MAX_ENROLL_RESP_BODY_LEN).contains(&buf.len()) {
+        return Err(P2pError::PairFailed("enrollment response length out of bounds".into()));
     }
     let mut server_pub = [0u8; 32];
     server_pub.copy_from_slice(&buf[..32]);
     let mut pos = 32usize;
-    let device_id = read_u16_str(buf, &mut pos)?;
-    let assigned_name = read_u16_str(buf, &mut pos)?;
-    if pos + 2 > buf.len() {
+    let device_id = read_u16_be_str(buf, &mut pos, 1, MAX_DEVICE_ID_LEN)?;
+    let assigned_name = read_u16_be_str(buf, &mut pos, 0, MAX_NAME_LEN)?;
+    if buf.len().saturating_sub(pos) < 2 {
         return Err(P2pError::PairFailed("truncated relay URL count".into()));
     }
-    let url_count = usize::from(u16::from_le_bytes([buf[pos], buf[pos + 1]]));
+    let url_count = usize::from(u16::from_be_bytes([buf[pos], buf[pos + 1]]));
     pos += 2;
-    let mut relay_urls = Vec::with_capacity(url_count.min(32));
+    if url_count > MAX_RELAY_URLS {
+        return Err(P2pError::PairFailed("too many relay URLs in enrollment response".into()));
+    }
+    let mut relay_urls = Vec::with_capacity(url_count);
     for _ in 0..url_count {
-        relay_urls.push(read_u16_str(buf, &mut pos)?);
+        relay_urls.push(read_u16_be_str(buf, &mut pos, 1, MAX_RELAY_URL_LEN)?);
     }
     let mut server_name = None;
     let mut ext = None;
     if pos < buf.len() {
-        let sn = read_u16_str(buf, &mut pos)?;
+        let sn = read_u16_be_str(buf, &mut pos, 0, MAX_SERVER_NAME_LEN)?;
         if !sn.is_empty() {
             server_name = Some(sn);
         }
     }
     if pos < buf.len() {
-        if pos + 2 > buf.len() {
+        if buf.len().saturating_sub(pos) < 2 {
             return Err(P2pError::PairFailed("truncated enrollment ext length".into()));
         }
-        let elen = usize::from(u16::from_le_bytes([buf[pos], buf[pos + 1]]));
+        let elen = usize::from(u16::from_be_bytes([buf[pos], buf[pos + 1]]));
         pos += 2;
-        if pos + elen > buf.len() {
+        if elen > MAX_EXT_LEN {
+            return Err(P2pError::PairFailed("enrollment ext exceeds maximum length".into()));
+        }
+        if buf.len().saturating_sub(pos) < elen {
             return Err(P2pError::PairFailed("truncated enrollment ext body".into()));
         }
         if elen > 0 {
             ext = Some(buf[pos..pos + elen].to_vec());
         }
+        pos += elen;
     }
-    Ok(RawEnrollResp { server_pub, device_id, assigned_name, relay_urls, server_name, ext })
+    if pos != buf.len() {
+        return Err(P2pError::PairFailed("trailing bytes in enrollment response".into()));
+    }
+    Ok(EnrollResp { server_pub, device_id, assigned_name, relay_urls, server_name, ext })
 }
 
 /// Snapshot of a connection's active path and RTT decoded from `bp_conn_describe`.

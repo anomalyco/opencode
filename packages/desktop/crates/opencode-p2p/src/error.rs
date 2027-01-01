@@ -3,8 +3,8 @@
 use std::fmt;
 use std::io;
 
-/// Expected `libblood_p2p` C ABI version (`0x0001_0200` = 66048).
-pub const BP_VERSION: u32 = 0x0001_0200;
+/// Expected `libblood_p2p` C ABI version (`0x0002_0100` = 2.1.0, `blood-p2p` 0.6.0).
+pub const BP_VERSION: u32 = 0x0002_0100;
 
 /// Default signaling and relay WebSocket endpoint.
 pub const DEFAULT_RELAY_URL: &str = "wss://p2p.anoma.ly/ws";
@@ -15,8 +15,8 @@ pub const DEFAULT_STUN_ADDR: &str = "p2p.anoma.ly:3478";
 /// Maximum application payload bytes per `blood-p2p` carrier frame.
 pub const MAX_FRAME_BYTES: usize = 65_497;
 
-/// ALPN protocol identifier for four-word SPAKE2 device pairing.
-pub const PAIR_ALPN: &str = "opencode-pair/1";
+/// ALPN protocol identifier for 128-bit token device pairing.
+pub const PAIR_ALPN: &str = "opencode-pair-token/1";
 
 /// ALPN protocol identifier for authenticated HTTP/SSE/WS tunneling.
 pub const HTTP_ALPN: &str = "opencode-http/1";
@@ -203,13 +203,13 @@ pub enum P2pError {
     AbiMismatch { expected: u32, got: u32 },
     /// Required native symbol was missing from `libblood_p2p`.
     MissingSymbol(&'static str),
-    /// Pairing code is malformed or not a valid four-word BIP-39 code.
+    /// Pairing code is malformed or not a valid canonical 22-character base64url token.
     InvalidCode(String),
     /// No active pairing invitation was found on the relay(s) for this code.
     NotFound,
     /// Pairing code was already redeemed or cancelled on the host.
     CodeUnavailable(PairStatus),
-    /// SPAKE2 or enrollment handshake failed.
+    /// Token pairing or enrollment handshake failed.
     PairFailed(String),
     /// Relay signaling error or authentication rejection.
     Signal { code: String, message: String },

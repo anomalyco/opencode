@@ -71,7 +71,7 @@ module.exports = plugin.defineWindow((ctx) => {
         title: I18n.T("title"),
         description: I18n.T("description"),
         entries: [
-            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote words" },
+            { id: "pairing", title: I18n.T("title"), keywords: "pair device qr phone remote code" },
             {
                 id: "settings-remote-access",
                 title: I18n.T("remote.title"),
