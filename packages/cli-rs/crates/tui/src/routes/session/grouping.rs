@@ -448,18 +448,20 @@ pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
 fn script_counts(tool: &SessionMessageAssistantTool) -> (usize, usize, usize) {
     let metadata = tool_metadata(&tool.state);
     let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return (0, 0, 0) };
-    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold(
-        (0, 0, 0),
-        |(agents, workers, models), name| match name {
+    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold((0, 0, 0), |(agents, workers, models), name| {
+        match name {
             "agent" | "subagent" | "task" => (agents + 1, workers, models),
             "agent.start" => (agents, workers + 1, models),
             _ if matches!(
                 ToolKind::of(name),
                 ToolKind::GenerateText | ToolKind::GenerateImage | ToolKind::GenerateVideo | ToolKind::Classify
-            ) => (agents, workers, models + 1),
+            ) =>
+            {
+                (agents, workers, models + 1)
+            }
             _ => (agents, workers, models),
-        },
-    )
+        }
+    })
 }
 
 fn tool<'a>(index: Messages<'a>, message: MessageKey, part: &Part) -> Option<&'a SessionMessageAssistantTool> {

@@ -1,7 +1,9 @@
 //! Expandable nested calls and code-mode execution results.
 
 use opencode_api::generated::{SessionID, SessionMessageAssistantContentItem, SessionMessageInfo};
-use opencode_tui_ui::tool_info::{ExecuteCall, ExecuteStatus, ToolKind, execute_calls, fit_execute_call_summary, model_tool_summary};
+use opencode_tui_ui::tool_info::{
+    ExecuteCall, ExecuteStatus, ToolKind, execute_calls, fit_execute_call_summary, model_tool_summary,
+};
 
 use super::dispatch::{BlockTool, ICON_WIDTH, Inline, InlineTool, Props, Status, content_width};
 use super::patch;

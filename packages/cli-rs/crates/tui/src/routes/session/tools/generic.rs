@@ -96,7 +96,12 @@ impl Generic {
             let summary = model_tool_summary(kind, |k| props.input.get(k).value(), running, model.as_deref())
                 .unwrap_or_else(|| call_summary(tool, props.input.iter()));
             let has_input = !details.inputs.is_empty();
-            (if status == Status::Error { "✗" } else { glyph }, pending, summary, has_input || status == Status::Completed)
+            (
+                if status == Status::Error { "✗" } else { glyph },
+                pending,
+                summary,
+                has_input || status == Status::Completed,
+            )
         } else {
             (
                 if status == Status::Error { "✗" } else { "✓" },
