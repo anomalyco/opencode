@@ -99,13 +99,26 @@ on("click", (event) => {
   if (section) return toggleSection()
 })
 
-// Code tabs, and plan tabs (which switch together across the page by their sync key and are remembered).
-function selectTab(tab: HTMLElement) {
+// Code tabs, and plan/language tabs (which switch together across the page by their sync key and are remembered).
+function selectTab(tab: HTMLElement, updateUrl = true) {
   const plan = tab.dataset.planTab
   const owner = tab.closest<HTMLElement>("[data-code-tabs], [data-plan-tabs]")!
-  const groups = plan ? $$(`[data-plan-tabs][data-sync-key="${owner.dataset.syncKey}"]`) : [owner]
-  if (plan) localStorage.setItem(`docs-plan-tabs:${owner.dataset.syncKey}`, plan)
+  const key = owner.dataset.syncKey
+  const groups = plan ? $$(`[data-plan-tabs][data-sync-key="${key}"]`) : [owner]
   const index = $$("[role=tab]", owner).indexOf(tab)
+  if (plan && key) {
+    localStorage.setItem(`docs-plan-tabs:${key}`, plan)
+    $$(`[data-sync-panels="${key}"] > [data-plan-panel]`).forEach((panel) => {
+      panel.hidden = panel.dataset.planPanel !== plan
+    })
+    const param = owner.dataset.urlParam
+    if (updateUrl && param) {
+      const url = new URL(location.href)
+      if (index === 0) url.searchParams.delete(param)
+      else url.searchParams.set(param, plan)
+      history.replaceState(history.state, "", url)
+    }
+  }
   for (const group of groups) {
     const tabs = $$("[role=tab]", group)
     const at = plan ? tabs.findIndex((item) => item.dataset.planTab === plan) : index
@@ -117,10 +130,12 @@ function selectTab(tab: HTMLElement) {
   }
 }
 
+const initialParams = new URLSearchParams(location.search)
 $$("[data-plan-tabs]").forEach((tabs) => {
-  const plan = localStorage.getItem(`docs-plan-tabs:${tabs.dataset.syncKey}`)
-  const tab = plan && $<HTMLElement>(`[data-plan-tab="${plan}"]`, tabs)
-  if (tab) selectTab(tab)
+  const param = tabs.dataset.urlParam
+  const plan = (param && initialParams.get(param)) || localStorage.getItem(`docs-plan-tabs:${tabs.dataset.syncKey}`)
+  const tab = plan && $$("[data-plan-tab]", tabs).find((item) => item.dataset.planTab === plan)
+  if (tab) selectTab(tab, false)
 })
 
 // The phone section menu (the sidebar folded into a button).

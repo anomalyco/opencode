@@ -1,25 +1,84 @@
 ---
 title: "AI overview"
-description: "Call text, image, speech, and video models from 38 providers with @opencode/ai."
+description: "Call text, image, speech, and video models from 38 providers in TypeScript, Rust, or Blood."
 ---
 
-`@opencode/ai` calls text, image, speech, and video models from 38 providers
-through one TypeScript API. It is the library OpenCode uses for its own model
-calls.
+OpenCode's AI SDK calls text, image, speech, and video models from 38 providers
+through one shared wire contract. Pick a language below to switch every example
+on this page. For Effect programs, see the [Effect guide](/build/ai/effect).
 
-For Effect programs, see the [Effect guide](/build/ai/effect). For Rust, see the
-[Rust crate](/build/ai/rust).
+<LangTabs id="ai-lang" label="SDK language" syncKey="ai-lang" param="lang">
+<div slot="typescript">
 
-Install the package:
+`@opencode/ai` is the standalone TypeScript package OpenCode uses for its own
+model calls. Install it with Bun or your package manager.
 
 ```sh
 bun add @opencode/ai
 ```
 
+</div>
+<div slot="rust">
+
+`opencode-ai` is the Rust port of `@opencode/ai`, with the same 38 providers
+and shared test cassettes. Its calls are async, so run them in a runtime such as
+Tokio. It requires Rust 1.88 or later.
+
+```sh
+cargo add opencode-ai
+```
+
+Default Cargo features enable `rustls-ring`, `openai`, `anthropic`, `google`,
+`openai-compatible`, and `catalog`. Enable `all-providers`, `all-media`, or
+`full` for the rest. Growing public types are marked `#[non_exhaustive]`, so
+build them with constructors and bare setters (such as
+`TimeoutOptions::new().total(...)`) and include a wildcard arm when matching.
+
+</div>
+<div slot="blood">
+
+`packages/ai-blood` is the pure Sans-I/O Blood port of `@opencode/ai`, pinned to
+Blood `v0.0.26` in `packages/ai-blood/scripts/pins.env`. It lives in the
+OpenCode repository and shares its provider catalogs and recorded cassettes
+directly with `@opencode/ai`.
+
+- **`ai` (root package)** has zero dependencies (`deps: []`) and declares no
+  capabilities. It encodes requests, decodes streaming SSE, AWS event-stream,
+  and WebSocket frames, classifies errors, and signs AWS SigV4 requests. Your
+  code performs the I/O.
+- **`ai_http` (`http_adapter/`)** is an optional streaming SSE adapter over
+  upstream `pkg/http` and `http.Tls`, with retries, cancellation, and bounded
+  gzip decoding.
+
+Stage the pinned upstream `pkg/*` trees when using `ai_http` or `ai_replay`.
+
+```sh
+cd packages/ai-blood
+BLOOD_REPO=/path/to/blood ./scripts/bootstrap.sh
+```
+
+Add `ai` (and optionally `ai_http`) to your `package.blood` dependencies.
+
+```blood
+Package {
+    name: "my_app"
+    src: "src"
+    deps: [
+        Dep { name: "ai" }
+    ]
+}
+```
+
+</div>
+</LangTabs>
+
 ## Generate text
 
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
 Each provider reads its API key from the environment, such as `OPENAI_API_KEY`.
-Create a model from a provider and pass it to `ai.text`:
+Create a model from a provider and pass it to `ai.text`.
 
 ```ts example="basics/text.ts#docs"
 import { ai } from "@opencode/ai"
@@ -34,9 +93,58 @@ const answer = await ai.text({
 console.log(answer)
 ```
 
+</div>
+<div slot="rust">
+
+`OpenAi::from_env()` reads `OPENAI_API_KEY`. Create a `Client` and pass a
+request to `client.text`.
+
+```rust example="basics_text.rs#docs"
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Result, TextRequest};
+
+let client = Client::default_http();
+let model = OpenAi::from_env().model("gpt-4.1-mini");
+let answer = client
+    .text(TextRequest::prompt(
+        model,
+        "Name the largest planet in one word.",
+    ))
+    .await?;
+println!("{answer}");
+```
+
+</div>
+<div slot="blood">
+
+With `ai_http`, `run_step` sends one streaming SSE request, decodes events with
+`ai.CodecState.for_config`, and returns `Result<ai.StepOutcome, ai.Error>`. Provide
+`http.Tls`, `std.sys.Net`, `std.sys.Poll`, `std.sys.Clock`, `http.HostLookup`,
+and `std.tasks.Tasks` at the call site.
+
+```blood
+let config = ai.provider_openai_responses(api_key)
+let req = ai.Request {
+    model: "gpt-4.1-mini",
+    messages: [
+        ai.Message {
+            role: .User,
+            parts: [.Text { text: "Name the largest planet in one word." }],
+        },
+    ],
+}
+let result = ai_http.run_step(config, req, ai_http.AdapterConfig.default(), .None)
+```
+
+</div>
+</LangSwitch>
+
 ## Stream text
 
-`ai.stream` returns the response as events. Text arrives in `text-delta` events:
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+`ai.stream` returns the response as events. Text arrives in `text-delta` events.
 
 ```ts example="basics/stream.ts#docs"
 import { ai } from "@opencode/ai"
@@ -54,11 +162,70 @@ for await (const event of stream) {
 }
 ```
 
+</div>
+<div slot="rust">
+
+`client.stream` returns the response as events. Text arrives in
+`StreamEvent::TextDelta` events.
+
+```rust example="basics_stream.rs#docs"
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Result, StreamEvent, TextRequest};
+
+let client = Client::default_http();
+let model = OpenAi::from_env().model("gpt-4.1-mini");
+let mut stream = client
+    .stream(TextRequest::prompt(model, "Count from 1 to 5."))
+    .await?;
+
+while let Some(event) = stream.next().await {
+    if let StreamEvent::TextDelta(delta) = event? {
+        print!("{}", delta.text);
+    }
+}
+```
+
+</div>
+<div slot="blood">
+
+Use `ProviderConfig.build_post` (which calls `ai.try_encode_request` and returns
+`HttpPost fails { Error }`) to build the request, then send it with your own
+HTTP client or `ai_http.post_sse`. Allocate one `ai.CodecState.for_config` per
+response so provider-specific decoders such as Mistral Chat are selected.
+
+```blood
+fn decode_sse(
+    config: ai.ProviderConfig,
+    req: ai.Request,
+    frames: Vec<str>,
+) -> Vec<ai.StreamEvent> fails { ai.Error } {
+    let post = config.build_post(req)?
+    // Send `post` with your HTTP client or `ai_http.post_sse`, then feed each SSE `data` payload.
+    let codec = ai.CodecState.for_config(config)
+    let events: Vec<ai.StreamEvent> = []
+    for data in frames {
+        codec.feed(data, mut events)?
+    }
+    codec.finish(mut events, .RequireReason)?
+    events
+}
+```
+
+For non-SSE streams, `ai.aws_event_stream_decode_step` and
+`ai.bedrock_converse_feed_frame` decode Bedrock Converse event-stream frames,
+and `ai.OpenResponsesWsDriver` drives OpenAI Responses over WebSocket.
+
+</div>
+</LangSwitch>
+
 ## Call tools
+
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
 
 `ai.loop` runs the model's tool calls and calls the model again until it
 answers. A tool's input is an Effect Schema, a Standard Schema such as Zod, or a
-JSON Schema object:
+JSON Schema object.
 
 ```ts example="tools/loop.ts#docs"
 import { Schema } from "effect"
@@ -84,10 +251,69 @@ const result = await ai
 console.log(Message.text(result.message))
 ```
 
+</div>
+<div slot="rust">
+
+`client.agent_loop` runs the model's tool calls until it answers. Define typed
+tool inputs with `serde` and `schemars`.
+
+```rust example="tools_loop.rs#docs"
+use opencode_ai::providers::openai::OpenAi;
+use opencode_ai::{Client, Result, TextRequest, Tool};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct WeatherInput {
+    city: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct WeatherOutput {
+    celsius: i32,
+}
+
+let client = Client::default_http();
+let model = OpenAi::from_env().model("gpt-4.1-mini");
+let weather = Tool::typed::<WeatherInput>("weather", "Get the current temperature for a city.")
+    .execute(|input, _ctx| async move {
+        Ok(WeatherOutput {
+            celsius: if input.city == "Paris" { 18 } else { 25 },
+        })
+    });
+
+let result = client
+    .agent_loop(TextRequest::prompt(model, "How warm is Paris?").tools([weather]))
+    .collect()
+    .await?;
+println!("{}", result.message.text());
+```
+
+</div>
+<div slot="blood">
+
+Tool execution stays in your own loop so tools can require any capabilities.
+Inspect `outcome.pending` after `ai_http.run_step` (or `ai.fold_step_events`),
+run each call, and build the follow-up request with `ai.next_request`.
+
+```blood
+let results: Vec<ai.ToolDispatchResult> = [
+    ai.ToolDispatchResult { content: "{\"celsius\":18}" },
+]
+let next = ai.next_request(req, outcome.response, outcome.pending, results)?
+```
+
+</div>
+</LangSwitch>
+
 ## Generate images
 
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
 Media models have their own calls. `ai.image.generate` returns the images, and
-`ai.media.write` saves one to a file:
+`ai.media.write` saves one to a file.
 
 ```ts example="media/image.ts#docs"
 import { ai } from "@opencode/ai"
@@ -101,9 +327,58 @@ const { images } = await ai.image.generate({
 await ai.media.write(images[0], "lighthouse.png")
 ```
 
+</div>
+<div slot="rust">
+
+Enable the `image` feature (or `all-media`). `client.image().generate` returns
+`MediaAsset` values, and `client.media()` reads or writes them.
+
+```rust example="media_image.rs#image"
+let response = client
+    .image()
+    .generate(
+        ImageRequest::new(
+            provider.image("gpt-image-2"),
+            "A small red lighthouse on a rock, flat illustration",
+        )
+        .aspect("1:1")
+        .resolution("1K")
+        .native(
+            OpenAiImageOptions::default()
+                .quality("low")
+                .output_format("jpeg")
+                .output_compression(30),
+        ),
+    )
+    .await?;
+let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
+let bytes = client.media().bytes(image).await?; // also client.media().write, base64, data_url, chunks (or image.write(client, ...))
+```
+
+</div>
+<div slot="blood">
+
+`ai.build_image_request` builds a `MediaHttpRequest` for your HTTP client, and
+`ai.decode_image_response` parses the response body.
+
+```blood
+let http_req = ai.build_image_request(.OpenAi, ai.ImageRequest {
+    model: "gpt-image-2",
+    prompt: "A red lighthouse on a rock, flat illustration",
+    aspect_ratio: .Some("1:1"),
+})?
+let response = ai.decode_image_response(.OpenAi, status, content_type, resp_body)?
+```
+
+</div>
+</LangSwitch>
+
 ## Generate video
 
-`ai.video.generate` submits the job and polls until the video is ready:
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+`ai.video.generate` submits the job and polls until the video is ready.
 
 ```ts example="media/video.ts#docs"
 import { ai } from "@opencode/ai"
@@ -121,9 +396,63 @@ const { videos } = await ai.video.generate(
 await ai.media.write(videos[0], "balloon.mp4")
 ```
 
+</div>
+<div slot="rust">
+
+Enable the `video` feature and the provider feature (such as `xai`).
+`client.video().generate` submits the job and polls until it finishes.
+
+```rust example="media_video.rs#video"
+let model = provider.video("grok-imagine-video-1.5");
+
+// Submits the job, polls it every 5 seconds and returns the videos.
+let response = client
+    .video()
+    .generate(
+        VideoRequest::new(
+            model,
+            "A single red balloon drifting slowly upward against a clear blue sky.",
+        )
+        .aspect("16:9")
+        .resolution("480p")
+        .duration(Duration::from_secs(2)),
+    )
+    .poll(
+        PollOptions::new()
+            .interval(Duration::from_secs(5))
+            .timeout(Duration::from_secs(10 * 60)),
+    )
+    .await?;
+// Finished videos are usually URLs that expire: download them with write, chunks or materialize.
+let video = client.media().materialize(&response.videos[0]).await?;
+```
+
+</div>
+<div slot="blood">
+
+`ai.build_video_submit_request` and `ai.decode_video_response` handle job
+submission and snapshots. Pair them with `ai.build_video_poll_request` and
+`ai.next_video_poll_action` in your polling loop.
+
+```blood
+let submit = ai.build_video_submit_request(.Xai, ai.VideoRequest {
+    model: "grok-imagine-video-1.5",
+    prompt: "A red balloon drifting up against a blue sky.",
+    aspect_ratio: "16:9",
+    duration_sec: .Some(2u64),
+})
+let job = ai.decode_video_response(.Xai, status, resp_body)?
+```
+
+</div>
+</LangSwitch>
+
 ## Generate speech
 
-`ai.speech.generate` turns text into audio:
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+`ai.speech.generate` turns text into audio.
 
 ```ts example="media/speech.ts#docs"
 import { ai } from "@opencode/ai"
@@ -136,9 +465,57 @@ const { audio } = await ai.speech.generate({
 await ai.media.write(audio, "hello.mp3")
 ```
 
+</div>
+<div slot="rust">
+
+Enable the `speech` feature and the provider feature (such as `deepgram`).
+`client.speech()` supports both full-clip generation and streaming chunks.
+
+```rust example="media_speech.rs#speech"
+// The whole file, MP3 unless `format` says otherwise.
+let response = client
+    .speech()
+    .generate(SpeechRequest::new(model.clone(), "Hello from OpenCode."))
+    .await?;
+let _audio = &response.audio; // a MediaAsset; save it with client.media().write(&response.audio, "hello.mp3").await?
+
+// Chunks as they arrive, then one finish with the assembled clip.
+let mut received = 0usize;
+let mut stream = client
+    .speech()
+    .stream(SpeechRequest::new(model, "Hello from OpenCode.").format("pcm"))
+    .await?;
+while let Some(event) = stream.next().await {
+    if let SpeechEvent::AudioDelta { chunk } = event? {
+        received += chunk.len();
+    }
+}
+```
+
+</div>
+<div slot="blood">
+
+`ai.encode_speech_request` encodes the JSON request body, and
+`ai.decode_speech_bytes` decodes the returned audio bytes.
+
+```blood
+let body = ai.encode_speech_request(.Deepgram, ai.SpeechRequest {
+    model: "aura-2-thalia-en",
+    text: "Hello from OpenCode.",
+    voice: "",
+})?
+let speech = ai.decode_speech_bytes(.Deepgram, status, content_type, resp_bytes)?
+```
+
+</div>
+</LangSwitch>
+
 ## Transcribe audio
 
-`ai.media.file` loads a file, and `ai.transcription.generate` returns its text:
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+`ai.media.file` loads a file, and `ai.transcription.generate` returns its text.
 
 ```ts example="media/transcription.ts#docs"
 import { ai } from "@opencode/ai"
@@ -153,9 +530,53 @@ const { text } = await ai.transcription.generate({
 console.log(text)
 ```
 
+</div>
+<div slot="rust">
+
+Enable the `transcription` feature. `client.media().file` loads the audio
+asynchronously, and `client.transcription()` returns or streams the transcript.
+
+```rust example="media_transcription.rs#transcription"
+let model = provider.transcription("gpt-4o-mini-transcribe");
+let audio = client.media().file(audio_path).await?;
+
+let response = client
+    .transcription()
+    .generate(TranscriptionRequest::new(model.clone(), audio.clone()).language("en"))
+    .await?;
+
+// Text deltas as the model transcribes, then one finish with the whole transcript.
+let mut streamed = String::new();
+let mut stream = client
+    .transcription()
+    .stream(TranscriptionRequest::new(model, audio).language("en"))
+    .await?;
+while let Some(event) = stream.next().await {
+    if let TranscriptionEvent::TextDelta { text } = event? {
+        streamed.push_str(&text);
+    }
+}
+```
+
+</div>
+<div slot="blood">
+
+Upload the audio request with your HTTP client, then decode the JSON or SSE
+response with `ai.decode_transcription`.
+
+```blood
+let transcript = ai.decode_transcription(.OpenAi, status, resp_body)?
+```
+
+</div>
+</LangSwitch>
+
 ## Create embeddings
 
-`ai.embed` returns one vector for each value:
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+`ai.embed` returns one vector for each value.
 
 ```ts example="media/embeddings.ts#docs"
 import { ai } from "@opencode/ai"
@@ -169,10 +590,55 @@ const { embeddings } = await ai.embed({
 console.log(embeddings.map((v) => v.length))
 ```
 
+</div>
+<div slot="rust">
+
+Enable the `embedding` feature. `client.embed` returns one vector for each
+input string.
+
+```rust example="media_embeddings.rs#embeddings"
+use opencode_ai::providers::openai;
+
+let response = client
+    .embed(
+        EmbeddingRequest::new(
+            provider.embedding("text-embedding-3-small"),
+            ["I was charged twice.", "How do I reset my password?"],
+        )
+        .dimensions(256)
+        .input_type(EmbeddingInputType::Document),
+    )
+    .await?;
+let [charge, password] = response.embeddings.as_slice() else {
+    unreachable!("two inputs produce two embeddings");
+};
+```
+
+</div>
+<div slot="blood">
+
+`ai.build_embedding_request` returns an `HttpPost` (add your auth header before
+sending), and `ai.embedding_decode_response` parses the vectors.
+
+```blood
+let post = ai.build_embedding_request(.OpenAi, "https://api.openai.com/v1", ai.EmbeddingRequest {
+    model: "text-embedding-3-small",
+    inputs: ["I was charged twice.", "Reset my password"],
+    dimensions: .Some(256u64),
+})
+let response = ai.embedding_decode_response(.OpenAi, status, resp_body)?
+```
+
+</div>
+</LangSwitch>
+
 ## Make decisions
 
-`ai.decide` answers typed questions about an input. A `predicate` is
-a yes or no question:
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+`ai.decide` answers typed questions about an input. A `predicate` is a yes or
+no question.
 
 ```ts example="media/decisions.ts#docs"
 import { ai } from "@opencode/ai"
@@ -192,5 +658,127 @@ const { answers } = await ai.decide({
 console.log(answers[0])
 ```
 
+</div>
+<div slot="rust">
+
+Enable the `decision` feature. `client.decide` answers predicate, choice, and
+score questions over text and media inputs.
+
+```rust example="media_decisions.rs#decisions"
+use opencode_ai::providers::openai;
+
+let photo = MediaAsset::from_file(photo_path).await?;
+let response = client
+    .decide(DecisionRequest::new(
+        provider.decision("gpt-6-luna"),
+        [
+            DecisionPart::text(
+                "I was charged twice for this order. Please refund the duplicate payment.",
+            ),
+            DecisionPart::media(photo),
+        ],
+        [
+            DecisionQuestion::predicate("refund", "Is the customer asking for a refund?"),
+            DecisionQuestion::choice(
+                "department",
+                "Which team should handle this?",
+                [
+                    ChoiceOption::with_description("billing", "Payments and refunds"),
+                    ChoiceOption::new("technical"),
+                ],
+            ),
+            DecisionQuestion::score(
+                "urgency",
+                "How urgent is this?",
+                [
+                    ScoreLevel::new("Can wait"),
+                    ScoreLevel::new("Needs prompt attention"),
+                    ScoreLevel::new("Blocking revenue"),
+                ],
+            ),
+        ],
+    ))
+    .await?;
+```
+
+</div>
+<div slot="blood">
+
+`ai.encode_decision_request` validates and encodes the questions, and
+`ai.decode_decision_response` parses the answers.
+
+```blood
+let req_body = ai.encode_decision_request(.OpenAi, ai.DecisionRequest {
+    model: "gpt-6-luna",
+    input: [.Text { text: "I was charged twice." }],
+    questions: [
+        .Predicate {
+            name: "refund",
+            instructions: "Is the customer asking for a refund?",
+        },
+    ],
+})?
+let response = ai.decode_decision_response(.OpenAi, req_body, resp_body)?
+```
+
+</div>
+</LangSwitch>
+
+## Retries and auth
+
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+Transient failures retry automatically up to 2 times (`maxRetries` defaults to
+`2`, with exponential backoff capped at 60 seconds per wait). Set
+`retry: { maxRetries: 0 }` to disable retries.
+
+Providers read API keys from their standard environment variables, and
+`amazonBedrock` and `googleVertex` support the AWS and Google credential chains.
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
-for every provider, error handling, and the full API.
+for every provider, portable `reasoning` options, error handling, and the full
+API.
+
+</div>
+<div slot="rust">
+
+Transient failures retry automatically up to 2 times (`max_retries` defaults to
+`2`, with exponential backoff capped at 60 seconds per wait).
+
+Built-in provider handles expose `from_env()` and typed setters for keys and
+cloud credentials. See [docs.rs](https://docs.rs/opencode-ai) for every
+provider, portable `TextRequest::reasoning`, error handling, and the full API.
+
+</div>
+<div slot="blood">
+
+`ai_http.AdapterConfig.default()` retries transient failures up to 2 times
+(`max_retries: 2`, `max_delay` 60 seconds) and defaults to HTTPS and global IP
+addresses only (`allow_http: false`, `allow_private_ips: false`). When driving
+HTTP yourself, classify failed responses with `ai.classify_http_response_at` and
+pass the current epoch time in milliseconds so `Retry-After` dates stay pure.
+
+```blood
+let err = ai.classify_http_response_at(config.protocol, status, headers, body, now_ms)
+```
+
+Because `ai` holds no capabilities, it never reads environment variables or
+discovers IAM or ADC credentials. Pass credentials explicitly.
+
+- **Static providers** use `ai.provider_preset` (23 language providers) and
+  `ai.media_provider_preset` (7 media providers), plus
+  `ai.provider_openai_compatible` and `ai.provider_anthropic_compatible`.
+- **Amazon Bedrock** accepts `ai.BedrockAuth.Bearer`, `ai.BedrockAuth.Keyless`,
+  or `ai.BedrockAuth.SigV4` with caller-supplied `ai.AwsCredentials` and a Unix
+  timestamp. Standalone signing is available through `ai.sigv4_sign`.
+- **Google Vertex AI** accepts `ai.VertexAuth.AccessToken`,
+  `ai.VertexAuth.ApiKey` (Express Mode), or `ai.VertexAuth.Keyless`.
+- **Other cloud builders** in `cloud_providers.blood` cover Azure, Alibaba,
+  Cloudflare AI Gateway, and Cloudflare Workers AI.
+
+See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
+and [INTERFACE.md](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/INTERFACE.md)
+for the full contract.
+
+</div>
+</LangSwitch>

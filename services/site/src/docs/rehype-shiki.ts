@@ -47,6 +47,7 @@ const labels: Record<string, string> = {
   py: "Python",
   go: "Go",
   rust: "Rust",
+  blood: "Blood",
   dockerfile: "Dockerfile",
   sql: "SQL",
   http: "HTTP",
@@ -136,16 +137,21 @@ async function highlightOnce(text: string, requested: string) {
   const shiki = await highlighter
   // With the languages it embeds, so a Markdown block's YAML frontmatter or nested fences are
   // highlighted whatever page loaded them first.
-  const grammar = await bundledLanguages[requested as keyof typeof bundledLanguages]?.()
-  const embedded = grammar?.default.flatMap((item) => item.embeddedLangsLazy ?? []) ?? []
-  const lang = await shiki
-    .loadLanguage(...([requested, ...embedded] as Parameters<typeof shiki.loadLanguage>))
-    .then(() => requested)
-    .catch(() => {
-      if (isSpecialLang(requested)) return requested
-      console.warn(`[Shiki] The language "${requested}" doesn't exist, falling back to "plaintext".`)
-      return "plaintext"
-    })
+  const lang =
+    requested === "blood"
+      ? "plaintext"
+      : await (async () => {
+          const grammar = await bundledLanguages[requested as keyof typeof bundledLanguages]?.()
+          const embedded = grammar?.default.flatMap((item) => item.embeddedLangsLazy ?? []) ?? []
+          return shiki
+            .loadLanguage(...([requested, ...embedded] as Parameters<typeof shiki.loadLanguage>))
+            .then(() => requested)
+            .catch(() => {
+              if (isSpecialLang(requested)) return requested
+              console.warn(`[Shiki] The language "${requested}" doesn't exist, falling back to "plaintext".`)
+              return "plaintext"
+            })
+        })()
   const pre = shiki.codeToHast(text, { theme: "opencode-docs", lang }).children[0] as Element
   pre.properties = {
     tabIndex: 0,

@@ -38,7 +38,7 @@ export function docsRoute(url: URL, accept: string, slugs: Record<DocsSet["id"],
   const slug = page.replace(/^\/|\/$/g, "") || "index"
   if (set.id === "v1" && !slugs.v1.includes(slug)) return v1Fallback(slug, file, url.search)
   const target = moved.get(slug)
-  if (target) return redirect(docsLocaleHref(target, latestDocs, pageLocale), 301)
+  if (target) return redirect(movedHref(target, pageLocale), 301)
   if (!slugs[set.id].includes(slug))
     return redirect(v1Address(pageLocale, slug, file, path.endsWith("/"), url.search), 302)
   const canonical = docsLocaleHref(slug, set, pageLocale)
@@ -75,6 +75,7 @@ export function docsHostRedirect(url: URL) {
 // V1 pages whose V2 page has another address. The API reference moved under Build, away from the
 // Console's inference API.
 const moved = new Map([
+  ["build/ai/rust", "build/ai?lang=rust"],
   ["console/inference", "console/api/inference"],
   ["api", apiReferenceSlug],
   ["go", "console/go"],
@@ -112,12 +113,17 @@ function v1Fallback(slug: string, file: boolean, search: string) {
   const href = (slug: string) => `${file ? docsMarkdownHref(slug, v1Docs) : docsHref(slug, v1Docs)}${search}`
   if (locale !== undefined && locale !== first) return redirect(href(locale ? `${locale}/${page}` : page), 301)
   const target = moved.get(page)
-  if (target) return redirect(docsHref(target, latestDocs), 301)
+  if (target) return redirect(movedHref(target), 301)
   // Share links (docs.opencode.ai/s/<id>). Sharing is discontinued; opncd.ai explains it (lib/legacy.ts).
   if (first === "s" && rest.length === 1) return redirect(`https://opncd.ai/share/${rest[0]}`, 301)
   // The config schemas the V1 app served beside its pages are the site's.
   if (slug === "config.json" || slug === "tui.json") return redirect(`/${slug}`, 301)
   return { type: "missing" as const }
+}
+
+function movedHref(target: string, locale: Locale = "en") {
+  const [slug, query] = target.split("?")
+  return `${docsLocaleHref(slug, latestDocs, locale)}${query ? `?${query}` : ""}`
 }
 
 function redirect(location: string, status: number) {

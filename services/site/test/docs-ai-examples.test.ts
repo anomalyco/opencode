@@ -11,7 +11,7 @@ const pages = await Promise.all(pagesOf().map(async (page) => ({ page, source: a
 
 describe("@opencode/ai docs examples", () => {
   test("covers every AI docs page", () => {
-    expect(pages.map((p) => path.basename(p.page))).toEqual(["effect.mdx", "index.mdx", "rust.mdx"])
+    expect(pages.map((p) => path.basename(p.page))).toEqual(["effect.mdx", "index.mdx"])
   })
 
   test.each(pages.map((page) => [page.page.split("/content/")[1], page] as const))(
