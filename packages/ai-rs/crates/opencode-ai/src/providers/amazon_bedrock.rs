@@ -91,6 +91,7 @@ pub use crate::protocols::bedrock_converse::{
 };
 
 define_provider_handle! {
+    @without_api_key
     /// Typed Amazon Bedrock provider handle serving Converse (default) and Mantle
     /// (`responses`, `chat-completions`, `messages`).
     pub struct AmazonBedrock;
@@ -136,6 +137,15 @@ impl AmazonBedrock {
     /// `AWS_BEARER_TOKEN_BEDROCK`, or the AWS default credential chain).
     pub fn from_env() -> Self {
         Self::from_provider(Self::builder().assemble())
+    }
+
+    /// Return a modified copy with an explicit Bedrock bearer API key.
+    ///
+    /// Preserves an explicit empty key so requests fail with [`AiErrorReason::Authentication`]
+    /// instead of falling back to `AWS_BEARER_TOKEN_BEDROCK`, SigV4, or an earlier configured key.
+    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+        self.inner = self.inner.set_api_key(key.into());
+        self
     }
 }
 
@@ -559,5 +569,58 @@ mod tests {
             compile_request_standalone(&TextRequest::prompt(keyed.model("m"), "hi").api_key(""))
                 .expect_err("empty per-request api_key must not fall back to provider key");
         assert!(matches!(err.reason(), AiErrorReason::Authentication));
+    }
+
+    #[test]
+    fn post_build_empty_api_key_fails_authentication_instead_of_falling_back() {
+        let creds = AwsCredentials::new("us-east-1", "AKIA", "secret");
+        let providers = [
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .build()
+                .expect("default provider builds")
+                .api_key(""),
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .credentials(creds)
+                .build()
+                .expect("credentialed provider builds")
+                .api_key(""),
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .api_key("sk-provider")
+                .build()
+                .expect("keyed provider builds")
+                .api_key(""),
+            AmazonBedrock::builder()
+                .region("us-east-1")
+                .no_auth()
+                .build()
+                .expect("no_auth provider builds")
+                .api_key(""),
+        ];
+
+        for provider in &providers {
+            for model in [provider.model("m"), provider.messages("m")] {
+                let err = compile_request_standalone(&TextRequest::prompt(model, "hi"))
+                    .expect_err("post-build empty api_key must fail with Authentication");
+                assert!(matches!(err.reason(), AiErrorReason::Authentication));
+                assert_eq!(err.message(), "Explicit API key is empty");
+            }
+        }
+
+        // A non-empty per-request key still overrides the empty handle key.
+        let compiled = compile_request_standalone(
+            &TextRequest::prompt(providers[2].model("m"), "hi").api_key("sk-req"),
+        )
+        .expect("per-request key overrides empty handle key");
+        assert_eq!(
+            compiled
+                .http_request
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer sk-req")
+        );
     }
 }
