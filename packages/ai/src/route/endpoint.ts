@@ -68,8 +68,12 @@ export type QueryValues = Readonly<Record<string, string | ReadonlyArray<string>
 export const trimBaseUrl = (value: string) => value.replace(/\/+$/, "")
 
 /** Join `baseURL` and `path` and parse the result; an invalid URL fails as `InvalidRequest`. */
-export const join = (baseURL: string | undefined, path: string): Effect.Effect<URL, AIError> =>
-  parse(`${trimBaseUrl(baseURL ?? "")}${path}`)
+export const join = (baseURL: string | undefined, path: string): Effect.Effect<URL, AIError> => {
+  const base = trimBaseUrl(baseURL ?? "")
+  if (base.length === 0) return parse(path)
+  const trimmed = path.replace(/^\/+/, "")
+  return parse(trimmed.length === 0 ? base : `${base}/${trimmed}`)
+}
 
 /** Overlay `query` parameters onto `url` in place; array values become repeated parameters. */
 export const applyQuery = (url: URL, query: QueryValues | undefined): URL => {

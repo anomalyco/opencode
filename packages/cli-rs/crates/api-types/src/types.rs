@@ -12679,6 +12679,14 @@ DeviceKind {
 }
 }
 
+literal_enum! {
+/// `Device.Capability`
+DeviceCapability {
+    Client => "client",
+    Worker => "worker",
+}
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DeviceStatusUnpaired {
     pub r#type: tag::Unpaired,
@@ -12895,6 +12903,15 @@ pub struct DeviceInfo {
     pub name: Option<Option<String>>,
     pub role: String,
     pub kind: DeviceKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<DeviceCapability>>,
+    #[serde(
+        rename = "workerId",
+        default,
+        deserialize_with = "crate::de::double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub worker_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub platform: Option<Option<String>>,
     #[serde(
@@ -12941,6 +12958,30 @@ pub struct DeviceAddResult {
 
 /// Output of `Client::experimental_device_add`.
 pub type ExperimentalDeviceAddOutput = DeviceAddResult;
+
+/// Input of `Client::experimental_device_self_worker_register`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalDeviceSelfWorkerRegisterInput {
+    pub key: String,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DeviceSelfWorkerResult {
+    pub id: String,
+    #[serde(rename = "assignedName")]
+    pub assigned_name: String,
+    #[serde(rename = "workerId")]
+    pub worker_id: String,
+    #[serde(rename = "serverPub")]
+    pub server_pub: String,
+    #[serde(rename = "relayUrls")]
+    pub relay_urls: Vec<String>,
+}
+
+/// Output of `Client::experimental_device_self_worker_register`.
+pub type ExperimentalDeviceSelfWorkerRegisterOutput = DeviceSelfWorkerResult;
 
 literal_enum! {
 /// `Machine.UpdateMode`

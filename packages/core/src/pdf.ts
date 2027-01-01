@@ -4,6 +4,19 @@ import { createCipheriv, createHash } from "node:crypto"
 
 // The standard security handler pads every password to 32 bytes with this string, so it also stands for an empty one.
 const PADDING = Buffer.from("28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a", "hex")
+// PDF readers look for %PDF- and %%EOF within 1024 bytes of the start and end (ISO 32000-1 / PDF Reference H.3.4.18).
+const BOUNDARY_BYTES = 1024
+
+/**
+ * Whether the bytes are missing a `%PDF-` header or a trailing `%%EOF` marker, such as a download cut off
+ * mid-transfer. Providers reject incomplete PDFs on every subsequent turn.
+ */
+export function isTruncated(bytes: Uint8Array) {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const head = buffer.subarray(0, BOUNDARY_BYTES)
+  const tail = buffer.subarray(Math.max(0, buffer.byteLength - BOUNDARY_BYTES))
+  return !head.includes("%PDF-") || !tail.includes("%%EOF")
+}
 
 /**
  * Whether the PDF can only be opened with a password. Permissions-only encryption (an empty open password) opens

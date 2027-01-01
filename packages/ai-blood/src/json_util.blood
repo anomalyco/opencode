@@ -1,0 +1,1174 @@
+/// Shared JSON, ASCII, numeric, URL, base64, and media helpers (`namespace ai`, prefix `ais_`).
+namespace ai
+
+priv fn ais_trim_bounds(s: str, start: u64, end: u64) -> (u64, u64) {
+    let lo: u64 = start
+    let hi: u64 = end
+    while lo < hi && std.text.is_ascii_space(s.byte(lo)) { lo += 1u64 }
+    while hi > lo && std.text.is_ascii_space(s.byte(hi - 1u64)) { hi -= 1u64 }
+    (lo, hi)
+}
+
+priv fn ais_ascii_lower_range(s: str, lo: u64, hi: u64) -> str {
+    if lo >= hi { return "" }
+    let out = std.bytes.Bytes.with_capacity(hi - lo)
+    for i: u64 in lo..hi {
+        out.push_byte(std.text.ascii_lower(s.byte(i)))
+    }
+    out.to_str() ?? ""
+}
+
+priv fn ais_parse_u64_opt(s: str) -> Option<u64> {
+    if s.len() == 0u64 || !std.text.is_ascii_digit(s.byte(0u64)) { return .None }
+    let r: Option<u64> = try {
+        .Some(std.num.parse_u64(s)?)
+    } catch {
+        Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    r
+}
+
+priv fn ais_parse_i64_opt(s: str) -> Option<i64> {
+    if s.len() == 0u64 { return .None }
+    let r: Option<i64> = try {
+        .Some(std.num.parse_i64(s)?)
+    } catch {
+        Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+    r
+}
+
+priv fn ais_fmt_i64(n: i64) -> str {
+    let s: str = ""
+    std.text.push_i64(mut s, n)
+    s
+}
+
+/// Adds `a` and `b`, failing with `InvalidOutput` (`"${label} overflow"`) on `u64` overflow.
+priv fn ais_checked_add(a: u64, b: u64, label: str) -> u64 fails { Error } {
+    try {
+        std.u64.checked_add(a, b)?
+    } catch {
+        std.Overflow { .. } => fail ais_invalid_out("${label} overflow"),
+    }
+}
+
+priv fn ais_trim_trailing_slashes(s: str) -> str {
+    let end: u64 = s.len()
+    while end > 0u64 && s.byte(end - 1u64) == '/' {
+        end -= 1u64
+    }
+    if end == 0u64 { return "" }
+    if end == s.len() { return s.clone() }
+    s[0u64..end].clone()
+}
+
+/// Returns true when `s` contains an empty `/`-delimited segment or a standalone `.` or `..` segment.
+priv fn ais_has_empty_or_dot_segment(s: str) -> bool {
+    let n: u64 = s.len()
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i <= n {
+        let at_end: bool = i == n
+        if at_end || s.byte(i) == '/' {
+            let seg_len: u64 = i - start
+            if seg_len == 0u64 { return true }
+            if seg_len == 1u64 && s.byte(start) == '.' { return true }
+            if seg_len == 2u64 && s.byte(start) == '.' && s.byte(start + 1u64) == '.' {
+                return true
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    false
+}
+
+priv fn ais_find_from(s: str, needle: str, from: u64) -> Option<u64> {
+    let r: Option<u64> = try { .Some(std.text.find_from(s, needle, from)?) } catch { NotFound { .. } => .None }
+    r
+}
+
+/// Reads an optional non-blank JSON string field `key`, returning `.None` when missing, non-string,
+/// empty, or ASCII-whitespace-only (preserving the original untrimmed string otherwise).
+priv fn ais_opt_nonblank_str(v: std.json.Value, key: str) -> Option<str> {
+    let .Some(s) = ais_opt_str_view(v, key) else { return .None }
+    let (lo, hi): (u64, u64) = ais_trim_bounds(s, 0u64, s.len())
+    if lo < hi { .Some(s.to_owned()) } else { .None }
+}
+
+priv fn ais_opt_str_value(v: std.json.Value) -> Option<str> {
+    match v {
+        .Str { value } => {
+            let (lo, hi): (u64, u64) = ais_trim_bounds(value, 0u64, value.len())
+            if lo < hi { .Some(value.clone()) } else { .None }
+        }
+        .Null | .Bool | .Number | .List | .Object => .None,
+    }
+}
+
+priv fn ais_is_object(v: std.json.Value) -> bool {
+    v.is_object()
+}
+
+priv fn ais_is_list(v: std.json.Value) -> bool {
+    v.is_array()
+}
+
+/// Returns true when `root` carries a non-null `"error"` field.
+priv fn ais_has_error_field(root: std.json.Value) -> bool {
+    match root.get_view("error") {
+        .Some(ev) => !ev.is_null(),
+        .None => false,
+    }
+}
+
+/// Trims `raw` and decodes it as a JSON value, returning `.None` for empty or malformed input.
+priv fn ais_decode_json_opt(raw: str) -> Option<std.json.Value> {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 { return .None }
+    let r: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(trimmed)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    r
+}
+
+/// Decodes `raw` as a JSON object, failing with `InvalidOutput` on malformed JSON or non-objects.
+priv fn ais_decode_json_obj(raw: str, label: str) -> std.json.Value fails { Error } {
+    let parsed: std.json.Value = try {
+        std.json.decode<std.json.Value>(raw)?
+    } catch {
+        std.json.Bad { .. } => fail ais_invalid_out("invalid ${label} JSON"),
+    }
+    if !parsed.is_object() {
+        fail ais_invalid_out("${label} must be a JSON object")
+    }
+    parsed
+}
+
+priv fn ais_opt_str_view(v: std.json.Value, key: str) -> Option<view str> from { v } {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_str_view(),
+        .None => .None,
+    }
+}
+
+priv fn ais_opt_get_is_obj(v: std.json.Value, key: str) -> bool {
+    match v.get_view(key) {
+        .Some(fv) => fv.is_object(),
+        .None => false,
+    }
+}
+
+priv fn ais_opt_at(v: std.json.Value, idx: u64) -> Option<std.json.Value> {
+    match v.at_view(idx) {
+        .Some(fv) => .Some(fv.to_owned()),
+        .None => .None,
+    }
+}
+
+/// Accepts finite nonnegative USD costs (canonicalizing `-0.0` to `0.0`); rejects `NaN`, infinities, and negatives.
+priv fn ais_finite_nonneg_cost(c: f64) -> Option<f64> {
+    if std.f64.is_finite(c) && c >= 0.0 {
+        .Some(if c == 0.0 { 0.0 } else { c })
+    } else {
+        .None
+    }
+}
+
+/// Reads an optional finite nonnegative `f64` field `key` from `v` (canonicalizing `-0.0` to `0.0`).
+priv fn ais_opt_cost_f64(v: std.json.Value, key: str) -> Option<f64> {
+    let .Some(c) = ai.internal.json_f64(v, key) else { return .None }
+    ais_finite_nonneg_cost(c)
+}
+
+priv const AIS_COPILOT_NANO_AIU_PER_USD: f64 = 100_000_000_000.0
+
+/// Converts a finite nonnegative `copilot_usage.total_nano_aiu` value (already validated via
+/// `ais_opt_cost_f64` / `ais_doc_opt_cost_f64`, 1e11 nano-AIU per USD) to USD.
+@inline
+priv fn ais_nano_aiu_to_usd(nano: f64) -> Option<f64> {
+    ais_finite_nonneg_cost(nano / AIS_COPILOT_NANO_AIU_PER_USD)
+}
+
+/// Extracts an optional `copilot_usage.total_nano_aiu` cost (1e11 nano-AIU per USD) without cloning `copilot_usage`.
+priv fn ais_opt_copilot_cost(frame: std.json.Value) -> Option<f64> {
+    let .Some(cu) = frame.get_view("copilot_usage") else { return .None }
+    let .Some(nano) = ais_opt_cost_f64(cu, "total_nano_aiu") else { return .None }
+    ais_nano_aiu_to_usd(nano)
+}
+
+priv const AIS_XAI_TICKS_PER_USD: f64 = 10_000_000_000.0
+
+/// Reads an optional finite nonnegative `cost_in_usd_ticks` cost (`ticks / 1e10`) from a usage object.
+priv fn ais_opt_xai_tick_cost(u: std.json.Value) -> Option<f64> {
+    let .Some(ticks) = ais_opt_cost_f64(u, "cost_in_usd_ticks") else { return .None }
+    ais_finite_nonneg_cost(ticks / AIS_XAI_TICKS_PER_USD)
+}
+
+/// Reads an optional non-empty JSON string field `key` (`s.len() > 0`; unlike `ais_opt_nonblank_str`,
+/// whitespace-only strings are preserved).
+priv fn ais_opt_nonempty_str(v: std.json.Value, key: str) -> Option<str> {
+    match ai.internal.json_str(v, key) {
+        .Some(s) => if s.len() > 0u64 { .Some(s) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Reads a required JSON string field `key`, failing with `InvalidOutput` on missing, `null`, or non-string values.
+priv fn ais_req_str(v: std.json.Value, key: str, label: str) -> str fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.as_str() {
+            .Some(s) => s,
+            .None => fail ais_invalid_out("missing or invalid ${label}"),
+        },
+        .None => fail ais_invalid_out("missing or invalid ${label}"),
+    }
+}
+
+/// Reads an optional JSON string field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types.
+priv fn ais_opt_str_strict(v: std.json.Value, key: str, label: str) -> Option<str> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => fv.as_str(),
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid ${label} type")
+            }
+        },
+    }
+}
+
+/// Reads an optional JSON object field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types.
+priv fn ais_opt_obj(v: std.json.Value, key: str, label: str) -> Option<std.json.Value> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Object => .Some(fv.to_owned()),
+            .Bool | .Number | .Str | .Array => {
+                fail ais_invalid_out("${label} must be a JSON object")
+            }
+        },
+    }
+}
+
+/// Reads a required JSON object field `key`, failing with `InvalidOutput` on missing, `null`, or non-object values.
+priv fn ais_req_obj(v: std.json.Value, key: str, label: str) -> std.json.Value fails { Error } {
+    match v.get_view(key) {
+        .Some(fv) => match fv.kind() {
+            .Object => fv.to_owned(),
+            .Null | .Bool | .Number | .Str | .Array => {
+                fail ais_invalid_out("missing or invalid ${label}")
+            }
+        },
+        .None => fail ais_invalid_out("missing or invalid ${label}"),
+    }
+}
+
+priv fn ais_val_u64_strict(v: std.json.Value, label: str) -> Option<u64> fails { Error } {
+    match v {
+        .Null => .None,
+        .Number { value } => {
+            let parsed: u64 = try {
+                std.num.parse_u64(value.text)?
+            } catch {
+                Malformed { .. } => fail ais_invalid_out("invalid ${label}"),
+                std.Overflow { .. } => fail ais_u64_num_error(value.text, label),
+            }
+            .Some(parsed)
+        }
+        .Bool | .Str | .List | .Object => {
+            fail ais_invalid_out("invalid ${label}")
+        }
+    }
+}
+
+/// Reads an optional strict `u64` JSON field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types, negatives, fractions, exponents, or overflow.
+priv fn ais_opt_u64_strict(v: std.json.Value, key: str, label: str) -> Option<u64> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => ais_val_u64_strict(fv, label)?,
+    }
+}
+
+/// Reads a required strict `u64` JSON field `key`, failing with `InvalidOutput` on missing, `null`, wrong type, negative, fractional, or overflowing values.
+priv fn ais_req_u64(v: std.json.Value, key: str, label: str) -> u64 fails { Error } {
+    match ais_opt_u64_strict(v, key, label)? {
+        .Some(n) => n,
+        .None => fail ais_invalid_out("missing or invalid ${label}"),
+    }
+}
+
+/// Parses `text` as a finite `f64`, failing with `InvalidOutput` on malformed or non-finite values.
+priv fn ais_parse_f64_finite(text: str, label: str) -> f64 fails { Error } {
+    let parsed: f64 = try {
+        std.num.parse_f64(text)?
+    } catch {
+        Malformed { .. } => fail ais_invalid_out("invalid ${label}"),
+    }
+    if !std.f64.is_finite(parsed) {
+        fail ais_invalid_out("${label} must be finite")
+    }
+    parsed
+}
+
+priv fn ais_val_f64_strict(v: std.json.Value, label: str) -> Option<f64> fails { Error } {
+    match v {
+        .Null => .None,
+        .Number { value } => .Some(ais_parse_f64_finite(value.text, label)?),
+        .Bool | .Str | .List | .Object => {
+            fail ais_invalid_out("${label} must be a number")
+        }
+    }
+}
+
+/// Reads an optional finite `f64` JSON field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types, malformed text, or non-finite values.
+priv fn ais_opt_f64_strict(v: std.json.Value, key: str, label: str) -> Option<f64> fails { Error } {
+    match v.get_view(key) {
+        .None => .None,
+        .Some(fv) => ais_val_f64_strict(fv, label)?,
+    }
+}
+
+/// Shared flat-tape [[std.json.DocNode]] accessors for the four core SSE decoders.
+/// `DocNode.get` is last-key-wins (matching `Value.get_view`), `DocNode.as_str_bytes` returns
+/// decoded UTF-8 bytes zero-copy (from `src` or `unesc`), `DocNode.as_u64` matches `Value.as_u64`
+/// (rejecting negatives, `-0`, fractions, exponents, and overflow), and `DocNode.as_f64` returns
+/// `.None` on non-finite overflow.
+@inline
+priv fn ais_doc_opt_str(v: std.json.DocNode, key: str) -> Option<str> {
+    match v.get(key) {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+@inline
+priv fn ais_doc_str_eq(v: std.json.DocNode, want: str) -> bool {
+    match v.as_str_bytes() {
+        .Some(b) => std.bytes.eq(b, want),
+        .None => false,
+    }
+}
+
+@inline
+priv fn ais_doc_opt_str_eq(v: std.json.DocNode, key: str, want: str) -> bool {
+    match v.get(key) {
+        .Some(fv) => ais_doc_str_eq(fv, want),
+        .None => false,
+    }
+}
+
+/// Returns leading/trailing ASCII whitespace trim bounds `(lo, hi)` within `b`.
+priv fn ais_bytes_trim_bounds(b: [u8]) -> (u64, u64) {
+    let lo: u64 = 0u64
+    let hi: u64 = b.len()
+    while lo < hi && std.text.is_ascii_space(b[lo]) { lo += 1u64 }
+    while hi > lo && std.text.is_ascii_space(b[hi - 1u64]) { hi -= 1u64 }
+    (lo, hi)
+}
+
+/// Returns the ASCII-trimmed string when `v` is a non-blank JSON string, else `.None`.
+priv fn ais_doc_trim_str(v: std.json.DocNode) -> Option<str> {
+    let .Some(b) = v.as_str_bytes() else { return .None }
+    let (lo, hi): (u64, u64) = ais_bytes_trim_bounds(b)
+    if lo == hi { return .None }
+    let .Some(s) = v.as_str() else { return .None }
+    if lo == 0u64 && hi == b.len() { .Some(s) } else { .Some(s[lo..hi].clone()) }
+}
+
+@inline
+priv fn ais_doc_opt_u64(v: std.json.DocNode, key: str) -> Option<u64> {
+    match v.get(key) {
+        .Some(fv) => fv.as_u64(),
+        .None => .None,
+    }
+}
+
+/// Reads an optional JSON string `DocNode` field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types without allocating on the success path.
+priv fn ais_doc_opt_str_node(v: std.json.DocNode, key: str, label: str) -> Option<std.json.DocNode> from { v } fails { Error } {
+    match v.get(key) {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Str => .Some(fv),
+            .Bool | .Number | .Array | .Object => {
+                fail ais_invalid_out("invalid ${label} type")
+            }
+        },
+    }
+}
+
+/// Reads an optional JSON string field `key` from a `DocNode` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types.
+priv fn ais_doc_opt_str_strict(v: std.json.DocNode, key: str, label: str) -> Option<str> fails { Error } {
+    match ais_doc_opt_str_node(v, key, label)? {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+/// Reads an optional non-empty JSON string `DocNode` field `key` (`null`, absent, or `""` -> `.None`), failing with `InvalidOutput` on non-string values.
+priv fn ais_doc_opt_ne_str_node(v: std.json.DocNode, key: str, label: str) -> Option<std.json.DocNode> from { v } fails { Error } {
+    match ais_doc_opt_str_node(v, key, label)? {
+        .Some(fv) => if fv.len() > 0u64 { .Some(fv) } else { .None },
+        .None => .None,
+    }
+}
+
+/// Reads an optional non-empty JSON string field `key` from a `DocNode` (`null`, absent, or `""` -> `.None`), failing with `InvalidOutput` on non-string values.
+priv fn ais_doc_opt_ne_str_strict(v: std.json.DocNode, key: str, label: str) -> Option<str> fails { Error } {
+    match ais_doc_opt_ne_str_node(v, key, label)? {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+/// Reads an optional JSON object `DocNode` field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on other types.
+priv fn ais_doc_opt_obj(v: std.json.DocNode, key: str, label: str) -> Option<std.json.DocNode> from { v } fails { Error } {
+    match v.get(key) {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Object => .Some(fv),
+            .Bool | .Number | .Str | .Array => {
+                fail ais_invalid_out("${label} must be an object")
+            }
+        },
+    }
+}
+
+priv fn ais_is_ascii_digits(b: [u8]) -> bool {
+    if b.len() == 0u64 { return false }
+    for i: u64 in 0u64..b.len() {
+        if b[i] < '0' || b[i] > '9' { return false }
+    }
+    true
+}
+
+/// Distinguishes all-digit `u64` overflow from non-integer JSON number lexemes (such as an
+/// overflowing integer prefix followed by a fraction or exponent, where `std.num.parse_u64`
+/// reports `std.Overflow` before scanning trailing bytes).
+priv fn ais_u64_num_error(raw: [u8], label: str) -> Error {
+    if ais_is_ascii_digits(raw) {
+        ais_invalid_out("${label} overflow")
+    } else {
+        ais_invalid_out("invalid ${label}")
+    }
+}
+
+/// Reads an optional strict `u64` `DocNode` field `key` (`null` or absent -> `.None`), failing with `InvalidOutput` on negatives, `-0`, fractions, exponents, overflow, or non-numbers (matching `ais_opt_u64_strict`).
+priv fn ais_doc_opt_u64_strict(v: std.json.DocNode, key: str, label: str) -> Option<u64> fails { Error } {
+    match v.get(key) {
+        .None => .None,
+        .Some(fv) => match fv.kind() {
+            .Null => .None,
+            .Number => match fv.as_u64() {
+                .Some(n) => .Some(n),
+                .None => fail ais_u64_num_error(fv.raw_bytes(), label),
+            },
+            .Bool | .Str | .Array | .Object => {
+                fail ais_invalid_out("invalid ${label}")
+            }
+        },
+    }
+}
+
+/// Reads an optional finite nonnegative `f64` field `key` from `v` (canonicalizing `-0.0` to `0.0`).
+@inline
+priv fn ais_doc_opt_cost_f64(v: std.json.DocNode, key: str) -> Option<f64> {
+    let .Some(fv) = v.get(key) else { return .None }
+    let .Some(c) = fv.as_f64() else { return .None }
+    ais_finite_nonneg_cost(c)
+}
+
+/// Extracts an optional `copilot_usage.total_nano_aiu` cost (1e11 nano-AIU per USD) from a `DocNode`.
+@inline
+priv fn ais_doc_opt_copilot_cost(frame: std.json.DocNode) -> Option<f64> {
+    let .Some(cu) = frame.get("copilot_usage") else { return .None }
+    let .Some(nano) = ais_doc_opt_cost_f64(cu, "total_nano_aiu") else { return .None }
+    ais_nano_aiu_to_usd(nano)
+}
+
+priv const AIS_DOC_FLOAT_SCAN_MAX_DEPTH: u64 = 24u64
+
+priv fn ais_doc_may_have_float_at(n: std.json.DocNode, depth: u64) -> bool {
+    if depth >= AIS_DOC_FLOAT_SCAN_MAX_DEPTH { return true }
+    match n.kind() {
+        .Null | .Bool | .Str => false,
+        .Number => n.as_u64().is_none() && n.as_i64().is_none(),
+        .Array => {
+            let it: std.json.DocElems = n.elems()
+            while it.next(n) is .Some(elem) {
+                if ais_doc_may_have_float_at(elem, depth + 1u64) { return true }
+            }
+            false
+        }
+        .Object => {
+            let it: std.json.DocFields = n.fields()
+            while it.next(n) is .Some(f) {
+                if ais_doc_may_have_float_at(f.value, depth + 1u64) { return true }
+            }
+            false
+        }
+    }
+}
+
+/// Returns true when `n` may contain a float or out-of-range number (conservatively true at
+/// depth >= 24). Exact `i64::MIN..=u64::MAX` integers (including `-0`), strings, booleans, and
+/// `null` return false, so callers can serialize via [[std.json.DocNode.encode]] or materialize
+/// via [[std.json.DocNode.to_value]] without re-parsing the frame.
+priv fn ais_doc_may_have_float(n: std.json.DocNode) -> bool {
+    ais_doc_may_have_float_at(n, 0u64)
+}
+
+/// Decodes an already-validated JSON frame into an owned [[std.json.Value]] without rewriting
+/// finite floats (unlike [[std.json.DocNode.to_value]], which formats via `put_f64`).
+priv fn ais_decode_lossless_frame(trimmed: str) -> Option<std.json.Value> {
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(trimmed)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    parsed
+}
+
+/// Returns true when `bytes` contains only JSON whitespace (or is empty).
+priv fn ais_is_ascii_ws_only(bytes: [u8]) -> bool {
+    std.json.skip_ws(bytes, 0u64) == bytes.len()
+}
+
+/// Returns true when `bytes` holds one complete JSON value with no trailing non-whitespace bytes.
+priv fn ais_is_valid_json_bytes(bytes: [u8]) -> bool {
+    let at: u64 = 0u64
+    let ok: bool = try {
+        std.json.skip_value(bytes, mut at)?
+        std.json.skip_ws(bytes, at) == bytes.len()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    ok
+}
+
+/// Shared pure-Blood JSON string literal encoder (`"..."`).
+priv fn ais_json_str(s: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(s.len() + 2)
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+/// Appends `raw_json` into a JSON array buffer, opening with `[` on the first item.
+priv fn ais_push_json_item(mut b: std.bytes.Bytes, raw_json: str) {
+    if b.len() == 0 { b.push_byte('[') } else { b.push_byte(',') }
+    b.push_str(raw_json)
+}
+
+/// Closes a JSON array buffer built with `ais_push_json_item` and returns its JSON text.
+priv fn ais_wrap_array(mut b: std.bytes.Bytes) -> str {
+    if b.len() == 0 { return "[]" }
+    b.push_byte(']')
+    b.to_str() ?? "[]"
+}
+
+priv fn ais_push_kv_sep(mut b: std.bytes.Bytes, key: str) {
+    if b.len() == 0u64 { b.push_byte('{') } else { b.push_byte(',') }
+    std.json.push_str(mut b, key)
+    b.push_byte(':')
+}
+
+/// Appends `"key":raw_val` into a JSON object buffer, opening with `{` on the first field.
+priv fn ais_push_kv(mut b: std.bytes.Bytes, key: str, raw_val: str) {
+    ais_push_kv_sep(mut b, key)
+    b.push_str(raw_val)
+}
+
+/// Appends `"key":"val"` (JSON-escaped) into a JSON object buffer, opening with `{` on the first field.
+priv fn ais_push_kv_str(mut b: std.bytes.Bytes, key: str, val: str) {
+    ais_push_kv_sep(mut b, key)
+    std.json.push_str(mut b, val)
+}
+
+/// Appends `"key":val` into a JSON object buffer, opening with `{` on the first field.
+priv fn ais_push_kv_u64(mut b: std.bytes.Bytes, key: str, val: u64) {
+    ais_push_kv_sep(mut b, key)
+    b.push_u64(val)
+}
+
+/// Appends `"key":val` into a JSON object buffer, opening with `{` on the first field.
+priv fn ais_push_kv_i64(mut b: std.bytes.Bytes, key: str, val: i64) {
+    ais_push_kv_sep(mut b, key)
+    b.push_i64(val)
+}
+
+/// Closes a JSON object buffer built with `ais_push_kv` and returns its JSON text.
+priv fn ais_wrap_object(mut b: std.bytes.Bytes) -> str {
+    if b.len() == 0u64 { return "{}" }
+    b.push_byte('}')
+    b.to_str() ?? "{}"
+}
+
+/// Parses and re-encodes `s` when its trimmed text decodes as a JSON object, returning `.None` for empty, malformed, or non-object input.
+pub fn canonical_json_object(s: str) -> Option<str> {
+    let trimmed: str = s.trim()
+    if trimmed.len() == 0 { return .None }
+    let parsed: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(trimmed)?) } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match parsed {
+        .Some(.Object { keys, values }) => .Some(std.json.encode<std.json.Value>(.Object { keys, values })),
+        .Some(_) | .None => .None,
+    }
+}
+
+/// Parses and re-encodes `s` as a JSON object, returning `"{}"` for empty, malformed, or non-object input.
+priv fn ais_raw_json_object(s: str) -> str {
+    canonical_json_object(s) ?? "{}"
+}
+
+/// Returns true iff `b` is allowed in an RFC 6838 restricted MIME name (`[A-Za-z0-9!#$&^_.+-]`).
+priv fn ais_is_mime_token_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b)
+        || b == 33u8
+        || b == 35u8
+        || b == 36u8
+        || b == 38u8
+        || b == 94u8
+        || b == 95u8
+        || b == 46u8
+        || b == 43u8
+        || b == 45u8
+}
+
+/// Returns true iff `s` is a bare RFC 6838 `type/subtype` (exactly one `/`, alphanumeric first
+/// byte and 1..=127 restricted-name bytes per segment, no `:`, whitespace, control bytes, or `;`).
+priv fn ais_is_valid_mime_type(s: str) -> bool {
+    let n: u64 = s.len()
+    let seen_slash: bool = false
+    let seg_len: u64 = 0u64
+    for i: u64 in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b == 47u8 {
+            if seen_slash || seg_len == 0u64 { return false }
+            seen_slash = true
+            seg_len = 0u64
+        } else if seg_len == 0u64 {
+            if !std.text.is_ascii_alnum(b) { return false }
+            seg_len = 1u64
+        } else if ais_is_mime_token_byte(b) && seg_len < 127u64 {
+            seg_len += 1u64
+        } else {
+            return false
+        }
+    }
+    seen_slash && seg_len > 0u64
+}
+
+/// Returns the lowercase RFC 6838 `type/subtype` (e.g. `"image/png"`), or `""` if invalid.
+priv fn ais_media_base_type(media_type: str) -> str {
+    if !ais_is_valid_mime_type(media_type) { return "" }
+    std.text.ascii_lower_str(media_type)
+}
+
+/// Returns the trimmed, ASCII-lowercased media type before any `;` parameter in a
+/// `Content-Type` header (unlike `ais_media_base_type`, preserves permissive media types
+/// and strips parameters instead of rejecting them).
+priv fn ais_base_media_type(content_type: str) -> str {
+    let hi: u64 = ais_find_from(content_type, ";", 0u64) ?? content_type.len()
+    let (lo, end): (u64, u64) = ais_trim_bounds(content_type, 0u64, hi)
+    ais_ascii_lower_range(content_type, lo, end)
+}
+
+/// Returns true when `host` equals `domain` or is a strict subdomain (`*.domain`).
+priv fn ais_host_matches(host: str, domain: str) -> bool {
+    host == domain || host.ends_with(".${domain}")
+}
+
+priv fn ais_starts_with_ascii_ci(s: str, prefix_lower: str) -> bool {
+    let plen: u64 = prefix_lower.len()
+    s.len() >= plen && std.bytes.eq_ignore_ascii_case(s, 0u64, plen, prefix_lower)
+}
+
+priv fn ais_has_url_authority(s: str, prefix_len: u64) -> bool {
+    let n: u64 = s.len()
+    if n <= prefix_len { return false }
+    let first: u8 = s.byte(prefix_len)
+    if first == '/' || first == '?' || first == '#' { return false }
+    for i: u64 in prefix_len..n {
+        let b: u8 = s.byte(i)
+        if b <= 32u8 || b == 127u8 { return false }
+    }
+    true
+}
+
+priv fn ais_is_http_url(s: str) -> bool {
+    (ais_starts_with_ascii_ci(s, "https://") && ais_has_url_authority(s, 8u64))
+        || (ais_starts_with_ascii_ci(s, "http://") && ais_has_url_authority(s, 7u64))
+}
+
+priv fn ais_is_gs_uri(s: str) -> bool {
+    ais_starts_with_ascii_ci(s, "gs://") && ais_has_url_authority(s, 5u64)
+}
+
+/// Splits `url` into lowercased `(host, path)` after trimming ASCII whitespace and stripping
+/// `?query`, `#fragment`, trailing `/`, userinfo (`user@`), and non-bracketed `:port`.
+priv fn ais_split_url_host_path(url: str) -> (str, str) {
+    let low: str = std.text.ascii_lower_str(url.trim())
+    let qf_cut: u64 = low.len()
+    if ais_find_from(low, "?", 0u64) is .Some(q) {
+        if q < qf_cut { qf_cut = q }
+    }
+    if ais_find_from(low, "#", 0u64) is .Some(h) {
+        if h < qf_cut { qf_cut = h }
+    }
+    let cut: u64 = qf_cut
+    while cut > 0u64 && low.byte(cut - 1u64) == '/' {
+        cut -= 1u64
+    }
+    if cut == 0u64 { return ("", "") }
+    if low.byte(0u64) == '/' {
+        return ("", low[0u64..cut].clone())
+    }
+    let host_start: u64 = match ais_find_from(low, "://", 0u64) {
+        .Some(sep) => {
+            let has_slash_before: bool = match ais_find_from(low, "/", 0u64) {
+                .Some(sl) => sl < sep,
+                .None => false,
+            }
+            if sep + 3u64 <= qf_cut && !has_slash_before { sep + 3u64 } else { 0u64 }
+        }
+        .None => 0u64,
+    }
+    if host_start >= cut { return ("", "") }
+    let path_start: u64 = match ais_find_from(low, "/", host_start) {
+        .Some(ps) => if ps < cut { ps } else { cut },
+        .None => cut,
+    }
+    let h0: u64 = host_start
+    for i: u64 in host_start..path_start {
+        if low.byte(i) == '@' { h0 = i + 1u64 }
+    }
+    let host_end: u64 = path_start
+    if h0 < host_end && low.byte(h0) != '[' {
+        if ais_find_from(low, ":", h0) is .Some(cp) {
+            if cp < host_end { host_end = cp }
+        }
+    }
+    let host: str = if h0 < host_end { low[h0..host_end].clone() } else { "" }
+    let path: str = if path_start < cut { low[path_start..cut].clone() } else { "" }
+    (host, path)
+}
+
+/// Reports whether the parsed URL path of `cleaned` (stripped of query, fragment, and trailing
+/// slashes) ends with `suffix`, without mistaking authority hosts like `https://chat` for paths.
+priv fn url_path_ends_with(cleaned: str, suffix: str) -> bool {
+    if !cleaned.ends_with(suffix) { return false }
+    let parsed: Option<std.url.Url> = try {
+        .Some(std.url.parse(cleaned)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    if parsed is .Some(u) { return u.path.ends_with(suffix) }
+    let resolved: Option<std.url.Url> = try {
+        .Some(std.url.resolve("https://placeholder.invalid", cleaned)?)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+    match resolved {
+        .Some(u) => u.path.ends_with(suffix),
+        .None => false,
+    }
+}
+
+priv fn ais_opt_str_or_empty(v: Option<str>) -> str {
+    match v {
+        .Some(s) => s.clone(),
+        .None => "",
+    }
+}
+
+priv fn ais_is_json_number(s: str) -> bool {
+    let n: u64 = s.len()
+    if n == 0u64 { return false }
+    let i: u64 = 0u64
+    if s.byte(i) == '-' {
+        i += 1u64
+        if i >= n { return false }
+    }
+    if s.byte(i) == '0' {
+        i += 1u64
+    } else if s.byte(i) >= '1' && s.byte(i) <= '9' {
+        i += 1u64
+        while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1u64 }
+    } else {
+        return false
+    }
+    if i < n && s.byte(i) == '.' {
+        i += 1u64
+        if i >= n || s.byte(i) < '0' || s.byte(i) > '9' { return false }
+        while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1u64 }
+    }
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1u64
+        if i < n && (s.byte(i) == '+' || s.byte(i) == '-') { i += 1u64 }
+        if i >= n || s.byte(i) < '0' || s.byte(i) > '9' { return false }
+        while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' { i += 1u64 }
+    }
+    i == n
+}
+
+/// Trims `v` and returns it unchanged when it is a finite RFC 8259 JSON number literal, else `""`.
+priv fn ais_opt_raw_num(v: Option<str>) -> str {
+    let trimmed: str = match v {
+        .Some(raw) => raw.trim(),
+        .None => return "",
+    }
+    if !ais_is_json_number(trimmed) { return "" }
+    let finite: bool = try {
+        std.f64.is_finite(std.num.parse_f64(trimmed)?)
+    } catch {
+        Malformed { .. } => false,
+    }
+    if finite { trimmed } else { "" }
+}
+
+priv enum AisInlineMedia {
+    Inline { media_type: str, data_base64: str, charset: str = "" },
+    Invalid,
+    Absent,
+}
+
+priv fn ais_is_base64_byte(b: u8) -> bool {
+    (b >= 65u8 && b <= 90u8)
+        || (b >= 97u8 && b <= 122u8)
+        || (b >= 48u8 && b <= 57u8)
+        || b == 43u8
+        || b == 47u8
+}
+
+/// Strips ASCII whitespace (bytes 9..=13, 32), validates non-empty standard RFC 4648 base64
+/// (matching `oc_ai` / `transform.blood`), and restores trailing `=` padding when omitted.
+priv fn ais_normalize_base64(s: str) -> Option<str> {
+    let n: u64 = s.len()
+    if n == 0u64 { return .None }
+    let out = std.bytes.Bytes.with_capacity(n)
+    let size: u64 = 0u64
+    let padding: u64 = 0u64
+    for i: u64 in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b == 32u8 || (b >= 9u8 && b <= 13u8) { continue }
+        if b == 61u8 {
+            padding += 1u64
+            if padding > 2u64 { return .None }
+        } else if padding > 0u64 || !ais_is_base64_byte(b) {
+            return .None
+        }
+        out.push_byte(b)
+        size += 1u64
+    }
+    let rem: u64 = size % 4u64
+    if size == 0u64 || rem == 1u64 || (padding > 0u64 && rem != 0u64) {
+        return .None
+    }
+    if rem == 2u64 {
+        out.push_byte(61u8)
+        out.push_byte(61u8)
+    } else if rem == 3u64 {
+        out.push_byte(61u8)
+    }
+    .Some(out.to_str() ?? "")
+}
+
+/// Byte-offset bounds for a base64 `data:` URL header and payload within `raw`.
+///
+/// `raw[header_start..marker_start]` is the raw media type and MIME parameter slice
+/// after `data:` and before `;base64,`. `payload_start` equals `marker_start + 8` and
+/// marks the start of the non-empty raw payload (`payload_start < raw.len()`).
+@derive(Copy, Eq, Show)
+pub struct DataUrlBounds {
+    pub header_start: u64,
+    pub marker_start: u64,
+    pub payload_start: u64,
+}
+
+@derive(Copy, Eq, Show)
+priv enum DataUrlScanPhase {
+    MediaType,
+    ParamName,
+    ParamValue,
+    CodecsStart,
+    CodecsToken,
+    CodecsAfterComma,
+    CodecsTail,
+}
+
+priv fn is_codec_token_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b) || b == 46u8 || b == 95u8 || b == 45u8
+}
+
+priv fn skip_quoted_value(s: str, open_quote: u64, end: u64) -> Option<u64> {
+    let i: u64 = open_quote + 1u64
+    while i < end {
+        let b: u8 = s.byte(i)
+        if b == 92u8 {
+            if i + 1u64 >= end { return .None }
+            i += 2u64
+            continue
+        }
+        if b == 34u8 { return .Some(i + 1u64) }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn find_unquoted_semi_or_end(s: str, start: u64, end: u64) -> u64 {
+    let i: u64 = start
+    while i < end {
+        let b: u8 = s.byte(i)
+        if b == 34u8 {
+            let .Some(after) = skip_quoted_value(s, i, end) else { return end }
+            i = after
+            continue
+        }
+        if b == 59u8 { return i }
+        i += 1u64
+    }
+    end
+}
+
+/// Finds exact byte-offset bounds for an RFC 2397 base64 `data:` URL in `raw` without
+/// trimming, allocating, or validating the media type or base64 payload bytes.
+///
+/// Requires a case-insensitive `data:` prefix at byte 0 and a case-insensitive `;base64,`
+/// marker followed by at least one payload byte. Allows an empty header (`data:;base64,...`),
+/// ignores commas and `;base64,` inside balanced `"`-quoted MIME parameter values (with `\`
+/// escapes, returning `.None` on unclosed quotes), and allows unquoted commas inside a
+/// case-insensitive `codecs=` parameter when separating `[A-Za-z0-9][A-Za-z0-9._-]*` tokens.
+/// Any other unquoted comma ends the header as a non-base64 `data:` URL and returns `.None`.
+/// Exposed for callers slicing raw base64 `data:` URLs without decoding or allocating; the
+/// unquoted `codecs=` extension is intentionally permissive and can interpret an RFC 2397
+/// non-base64 URL whose header ends in `codecs=<tok>` and whose payload starts with
+/// `<tok>;base64,...` as base64.
+pub fn find_base64_data_url_bounds(raw: str) -> Option<DataUrlBounds> {
+    if !ais_starts_with_ascii_ci(raw, "data:") { return .None }
+    let header_start: u64 = 5u64
+    let n: u64 = raw.len()
+    let phase: DataUrlScanPhase = .MediaType
+    let param_start: u64 = header_start
+    let i: u64 = header_start
+    while i < n {
+        let b: u8 = raw.byte(i)
+        if b == 59u8 && phase != .CodecsAfterComma {
+            if n - i >= 8u64 && std.bytes.eq_ignore_ascii_case(raw, i, i + 8u64, ";base64,") {
+                let payload_start: u64 = i + 8u64
+                if payload_start < n {
+                    return .Some(DataUrlBounds { header_start, marker_start: i, payload_start })
+                }
+                return .None
+            }
+            param_start = i + 1u64
+            phase = .ParamName
+            i += 1u64
+            continue
+        }
+        if b == 34u8 {
+            if phase != .ParamValue && phase != .CodecsStart && phase != .CodecsToken {
+                return .None
+            }
+            let .Some(after) = skip_quoted_value(raw, i, n) else { return .None }
+            i = after
+            phase = .ParamValue
+            continue
+        }
+        match phase {
+            .MediaType | .ParamValue => {
+                if b == 44u8 { return .None }
+            }
+            .ParamName => {
+                if b == 44u8 { return .None }
+                if b == 61u8 {
+                    let (klo, khi): (u64, u64) = ais_trim_bounds(raw, param_start, i)
+                    if std.bytes.eq_ignore_ascii_case(raw, klo, khi, "codecs") {
+                        phase = .CodecsStart
+                    } else {
+                        phase = .ParamValue
+                    }
+                }
+            }
+            .CodecsStart => {
+                if b == 44u8 { return .None }
+                if std.text.is_ascii_alnum(b) {
+                    phase = .CodecsToken
+                } else if !std.text.is_ascii_space(b) {
+                    phase = .ParamValue
+                }
+            }
+            .CodecsToken => {
+                if b == 44u8 {
+                    phase = .CodecsAfterComma
+                } else if !is_codec_token_byte(b) {
+                    phase = .ParamValue
+                }
+            }
+            .CodecsAfterComma => {
+                if !std.text.is_ascii_alnum(b) { return .None }
+                phase = .CodecsTail
+            }
+            .CodecsTail => {
+                if b == 44u8 {
+                    phase = .CodecsAfterComma
+                } else if !is_codec_token_byte(b) {
+                    return .None
+                }
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+priv fn ais_parse_data_url_charset(meta: str, start: u64, end: u64) -> Option<str> {
+    let charset: str = ""
+    let seen: bool = false
+    let pos: u64 = start
+    while pos < end {
+        let seg_start: u64 = if meta.byte(pos) == 59u8 { pos + 1u64 } else { pos }
+        let next_semi: u64 = find_unquoted_semi_or_end(meta, seg_start, end)
+        let (lo, hi): (u64, u64) = ais_trim_bounds(meta, seg_start, next_semi)
+        if lo < hi {
+            let eq: u64 = std.text.find_byte_in(meta, lo, hi, 61u8)
+            if eq < hi {
+                let (klo, khi): (u64, u64) = ais_trim_bounds(meta, lo, eq)
+                if khi - klo == 7u64 && ais_ascii_lower_range(meta, klo, khi) == "charset" {
+                    let (vlo0, vhi0): (u64, u64) = ais_trim_bounds(meta, eq + 1u64, hi)
+                    let vlo: u64 = vlo0
+                    let vhi: u64 = vhi0
+                    if vhi - vlo >= 2u64 && meta.byte(vlo) == 34u8 && meta.byte(vhi - 1u64) == 34u8 {
+                        let (qvlo, qvhi): (u64, u64) = ais_trim_bounds(meta, vlo + 1u64, vhi - 1u64)
+                        vlo = qvlo
+                        vhi = qvhi
+                    }
+                    if vlo >= vhi { return .None }
+                    let val: str = ais_ascii_lower_range(meta, vlo, vhi)
+                    if seen && val != charset { return .None }
+                    charset = val
+                    seen = true
+                }
+            }
+        }
+        pos = next_semi
+    }
+    .Some(charset)
+}
+
+priv fn ais_parse_data_url(s: str) -> Option<(str, str, str)> {
+    let trimmed: str = s.trim()
+    let .Some(bounds) = find_base64_data_url_bounds(trimmed) else { return .None }
+    let semi: u64 = std.text.find_byte_in(trimmed, bounds.header_start, bounds.marker_start, 59u8)
+    let raw_mime: str = trimmed[bounds.header_start..semi].clone()
+    if !ais_is_valid_mime_type(raw_mime) { return .None }
+    let .Some(charset) = ais_parse_data_url_charset(trimmed, semi, bounds.marker_start) else { return .None }
+    let mime: str = std.text.ascii_lower_str(raw_mime)
+    let raw_payload: str = trimmed[bounds.payload_start..trimmed.len()].clone()
+    let .Some(payload) = ais_normalize_base64(raw_payload) else { return .None }
+    .Some((mime, payload, charset))
+}
+
+/// Parsed base64 `data:` URL components returned by `parse_data_url`.
+@derive(Eq, Show)
+pub struct DataUrl {
+    pub media_type: str,
+    pub charset: str,
+    pub data_base64: str,
+}
+
+/// Parses a base64 `data:` URL into its lowercased `media_type`, optional lowercased `charset`
+/// (empty when omitted), and normalized `data_base64` payload. Strips ASCII whitespace from the
+/// payload, validates a non-empty standard RFC 4648 base64 alphabet and length/padding layout, and
+/// restores omitted trailing `=` padding (without rejecting non-zero trailing pad bits).
+pub fn parse_data_url(raw: str) -> Option<DataUrl> {
+    let .Some((media_type, data_base64, charset)) = ais_parse_data_url(raw) else { return .None }
+    .Some(DataUrl { media_type, charset, data_base64 })
+}
+
+priv fn ais_inline_from_data_url(raw: str, declared_media_type: str) -> AisInlineMedia {
+    let .Some((uri_mime, payload, charset)) = ais_parse_data_url(raw) else { return .Invalid }
+    if declared_media_type.len() == 0u64 {
+        return .Inline { media_type: uri_mime, data_base64: payload, charset }
+    }
+    if !ais_is_valid_mime_type(declared_media_type) { return .Invalid }
+    .Inline { media_type: declared_media_type.clone(), data_base64: payload, charset }
+}
+
+priv fn ais_media_inline(media: MediaPart) -> AisInlineMedia {
+    if media.data_base64.len() > 0u64 {
+        let raw: str = media.data_base64.trim()
+        if raw.len() == 0u64 { return .Invalid }
+        if ais_starts_with_ascii_ci(raw, "data:") {
+            return ais_inline_from_data_url(raw, media.media_type)
+        }
+        let .Some(norm) = ais_normalize_base64(raw) else { return .Invalid }
+        if !ais_is_valid_mime_type(media.media_type) { return .Invalid }
+        return .Inline { media_type: media.media_type.clone(), data_base64: norm }
+    }
+    if media.file_uri.len() > 0u64 {
+        let raw_uri: str = media.file_uri.trim()
+        if ais_starts_with_ascii_ci(raw_uri, "data:") {
+            return ais_inline_from_data_url(raw_uri, media.media_type)
+        }
+    }
+    if media.url.len() > 0u64 {
+        let raw_url: str = media.url.trim()
+        if ais_starts_with_ascii_ci(raw_url, "data:") {
+            return ais_inline_from_data_url(raw_url, media.media_type)
+        }
+    }
+    .Absent
+}
+
+priv fn ais_media_data_url(media_type: str, data_base64: str) -> str {
+    "data:${media_type};base64,${data_base64}"
+}
+
+priv fn ais_media_ref_uri(media: MediaPart) -> str {
+    if ais_is_http_url(media.file_uri) || ais_is_gs_uri(media.file_uri) { return media.file_uri.clone() }
+    if ais_is_http_url(media.url) || ais_is_gs_uri(media.url) { return media.url.clone() }
+    ""
+}
+
+priv fn ais_media_http_url(media: MediaPart) -> str {
+    if ais_is_http_url(media.url) { return media.url.clone() }
+    if ais_is_http_url(media.file_uri) { return media.file_uri.clone() }
+    ""
+}
+
+priv fn ais_media_file_id(media: MediaPart) -> str {
+    let fid: str = media.file_uri
+    if fid.len() == 0u64 { return "" }
+    for i: u64 in 0u64..fid.len() {
+        let b: u8 = fid.byte(i)
+        // Reject control chars, spaces, non-ASCII, ':', '/', and '\\' so URI schemes and paths never pass as file ids.
+        if b <= 32u8 || b >= 127u8 || b == 58u8 || b == 47u8 || b == 92u8 {
+            return ""
+        }
+    }
+    fid.clone()
+}
+
+priv fn ais_audio_format(base_mime: str) -> str {
+    if !base_mime.starts_with("audio/") || base_mime.len() <= 6u64 { return "" }
+    let sub: str = base_mime[6u64..base_mime.len()].clone()
+    match sub {
+        "mpeg" => "mp3",
+        "x-wav" | "wave" | "vnd.wave" => "wav",
+        "x-m4a" | "mp4" => "m4a",
+        "x-aiff" => "aiff",
+        "x-flac" => "flac",
+        _ => sub,
+    }
+}

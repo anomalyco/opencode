@@ -12,6 +12,8 @@ use crate::schema::tools::ToolDefinition;
 
 #[cfg(feature = "image")]
 pub use crate::protocols::alibaba_images::AlibabaImageOptions;
+#[cfg(feature = "video")]
+pub use crate::protocols::alibaba_video::AlibabaVideoOptions;
 pub use crate::schema::native_options::{AlibabaChatOptions, AlibabaResponsesOptions};
 
 /// Alibaba Cloud region identifier (`ap-southeast-1`).
@@ -105,16 +107,24 @@ struct AlibabaUrls {
     messages: String,
     #[cfg(feature = "image")]
     images: String,
+    #[cfg(feature = "video")]
+    videos: String,
+}
+
+fn urls_for_base(base_url: String) -> AlibabaUrls {
+    AlibabaUrls {
+        compatible: base_url.clone(),
+        messages: base_url.clone(),
+        #[cfg(feature = "image")]
+        images: base_url.clone(),
+        #[cfg(feature = "video")]
+        videos: base_url,
+    }
 }
 
 fn try_build_provider(config: AlibabaConfig) -> Result<Provider> {
     let urls = if let Some(base_url) = config.base_url {
-        AlibabaUrls {
-            compatible: base_url.clone(),
-            messages: base_url.clone(),
-            #[cfg(feature = "image")]
-            images: base_url,
-        }
+        urls_for_base(base_url)
     } else {
         let region = config.region.as_deref().ok_or_else(|| {
             AiError::new(
@@ -149,6 +159,9 @@ fn urls_for_host(host: &str) -> AlibabaUrls {
         messages: format!("https://{host}/apps/anthropic/v1"),
         #[cfg(feature = "image")]
         images: format!("https://{host}/api/v1"),
+        // The video API takes the host root; its paths carry the `/api/v1` prefix.
+        #[cfg(feature = "video")]
+        videos: format!("https://{host}"),
     }
 }
 
@@ -175,6 +188,10 @@ fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
     let pb = pb.api(crate::protocols::alibaba_images::api().with(|o| {
         o.base_url = Some(urls.images);
     }));
+    #[cfg(feature = "video")]
+    let pb = pb.api(crate::protocols::alibaba_video::api().with(|o| {
+        o.base_url = Some(urls.videos);
+    }));
     #[cfg(feature = "embedding")]
     let pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
         o.base_url = Some(urls.compatible);
@@ -186,7 +203,7 @@ fn build_alibaba_provider(urls: AlibabaUrls) -> Provider {
 
 define_provider_handle! {
     /// Typed Alibaba Cloud Model Studio provider handle serving Chat Completions (default),
-    /// Messages, Responses, images, and embeddings.
+    /// Messages, Responses, images, videos, and embeddings.
     pub struct Alibaba;
 }
 impl_provider_language!(Alibaba);
@@ -212,6 +229,7 @@ impl_provider_named_api!(
     "Build an Alibaba Open Responses model."
 );
 impl_provider_image!(Alibaba);
+impl_provider_video!(Alibaba);
 impl_provider_embedding!(Alibaba);
 
 impl Alibaba {
@@ -240,13 +258,7 @@ impl Alibaba {
 
     /// Build an Alibaba Model Studio provider with a complete base URL override across all APIs.
     pub fn from_base_url(base_url: impl Into<String>) -> Self {
-        let base_url = base_url.into();
-        Self::from_provider(build_alibaba_provider(AlibabaUrls {
-            compatible: base_url.clone(),
-            messages: base_url.clone(),
-            #[cfg(feature = "image")]
-            images: base_url,
-        }))
+        Self::from_provider(build_alibaba_provider(urls_for_base(base_url.into())))
     }
 }
 

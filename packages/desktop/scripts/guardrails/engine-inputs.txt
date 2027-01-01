@@ -1,6 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-revision 81
+revision 82
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -15,7 +15,7 @@ ca1eb1771d3fa17ab0fdf8c400ea1ac0abd3c81a apps/browser-engine/src/agent.rs
 dd3064014c9a9eddda7f7f3faaa7ced684ace92e apps/browser-engine/src/bin/opencode_browser_engine_helper.rs
 602250e1c0da2f8d39a711c1b6e06dba8fd4869a apps/browser-engine/src/cdp_ledger/dispatch.rs
 004ef4f023481e61995486dc874aa30f86235a9b apps/browser-engine/src/cdp_ledger/mod.rs
-16286d83744a60664c984ca79b409963dee5d144 apps/browser-engine/src/cdp_ledger/observer/events.rs
+b0066fda2f0a0de17d3b0bc31b0d6d60f32ec321 apps/browser-engine/src/cdp_ledger/observer/events.rs
 479292fb5907ea42627572804f430567ec170d38 apps/browser-engine/src/cdp_ledger/observer/mod.rs
 3edbb20690580df1f147aebb90f7da586b7ed8de apps/browser-engine/src/cdp_ledger/scanner.rs
 d35ea469ee30a83c426819846918a8066c56990c apps/browser-engine/src/cef_runtime.rs
@@ -74,7 +74,7 @@ e57c7e2679fd7fc08082ed6a4e0204de7a7d6a9b apps/browser-engine/src/extensions/sw_w
 ff7bdb451b1f4b80b008e63996a008fcbf4e626f apps/browser-engine/src/extensions/web_nav.rs
 9dd406331f58ab77b7659a29150ad38481b6be7a apps/browser-engine/src/favicon.rs
 d771373a8d6f5f11c6450842287976e9c8455256 apps/browser-engine/src/find.rs
-9c3e4889f47a4ad688c0343816fddaa8be2073f2 apps/browser-engine/src/frame_authority.rs
+90bdb9575562a20fe2f79120748abb989e3cf192 apps/browser-engine/src/frame_authority.rs
 2e51f9f4b2dadfcb45f0ef60650e1d7f5f6097ec apps/browser-engine/src/frame_crop.rs
 7c46a8e0ab3b860a97c514020c42b6da0ad751be apps/browser-engine/src/glib_pump.rs
 47524c2adb3e5ce598f7bbca104d31b463817498 apps/browser-engine/src/handlers/display_load.rs

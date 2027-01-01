@@ -145,6 +145,29 @@ pub struct EmbeddingResponse {
     pub native: Option<NativeMetadata>,
 }
 
+impl EmbeddingResponse {
+    /// Create a new `EmbeddingResponse`.
+    pub fn new(embeddings: impl IntoIterator<Item = Vec<f64>>) -> Self {
+        Self {
+            embeddings: embeddings.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
 /// Validate and execute an [`EmbeddingRequest`], splitting across requests when `values` exceeds
 /// the API's `max_values` batch limit.
 pub(crate) async fn execute_embedding(

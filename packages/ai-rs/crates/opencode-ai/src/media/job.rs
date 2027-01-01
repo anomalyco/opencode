@@ -126,6 +126,7 @@ pub trait Clock: Send + Sync {
 
 /// Real wall-clock and Tokio timer implementation of [`Clock`].
 #[derive(Debug, Default, Clone, Copy)]
+#[allow(clippy::exhaustive_structs, reason = "deliberately closed unit struct")]
 pub struct SystemClock;
 
 impl Clock for SystemClock {

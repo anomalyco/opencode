@@ -575,6 +575,7 @@ pub enum RequestEncoding {
 /// [`Timeout::Duration`] must be non-zero; zero durations are rejected with
 /// [`crate::AiErrorReason::InvalidRequest`]. Use [`Timeout::Disabled`] to turn a timeout off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum Timeout {
     /// Positive timeout duration. Zero durations are rejected when executing a request.
     Duration(Duration),
@@ -1032,6 +1033,10 @@ impl ToolCapabilities {
 
 /// Reasoning token budget bounds advertised by a model.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ReasoningBudget {
     /// Min.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1541,6 +1546,10 @@ impl ModelLimits {
 
 /// Input and output MIME modalities advertised for a model in the bundled catalog.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ModelModalities {
     /// Input payload or arguments.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

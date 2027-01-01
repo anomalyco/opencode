@@ -465,3 +465,150 @@ test "end-to-end v4 mux-v1: Noise XX link + 200 KiB bulk-write + ranged bulk-rea
         assert e2e_ok
     }
 }
+test "cli parsing: pubkey, add-server, remove-server, serve, and join --install" {
+    let p1 = parse_cli(["pubkey"])?
+    assert p1.cmd == CliCmd.Pubkey { json: false }
+
+    let p2 = parse_cli(["pubkey", "--json"])?
+    assert p2.cmd == CliCmd.Pubkey { json: true }
+
+    let pub_hex = "1111111111111111111111111111111111111111111111111111111111111111"
+    let a1 = parse_cli([
+        "--state", "/tmp/w",
+        "add-server",
+        "--pub", pub_hex.clone(),
+        "--relay", "wss://relay.example/ws",
+        "--name", "mac-studio",
+        "--device-id", "dev_1",
+        "--reload",
+    ])?
+    assert a1.state == .Some("/tmp/w")
+    assert a1.cmd == CliCmd.AddServer {
+        pub_hex: pub_hex.clone(),
+        relay: "wss://relay.example/ws",
+        name: "mac-studio",
+        device_id: .Some("dev_1"),
+        reload: true,
+        json: false,
+    }
+
+    let a2 = parse_cli(["add-server", "--pub", pub_hex.clone(), "--name", "box", "--no-reload", "--json"])?
+    assert a2.cmd == CliCmd.AddServer {
+        pub_hex: pub_hex.clone(),
+        relay: DEFAULT_RELAY_URL,
+        name: "box",
+        device_id: .None,
+        reload: false,
+        json: true,
+    }
+
+    let r1 = parse_cli(["remove-server", "--pub", pub_hex.clone()])?
+    assert r1.cmd == CliCmd.RemoveServer { pub_hex: .Some(pub_hex), name: .None, reload: true, json: false }
+
+    let r2 = parse_cli(["remove-server", "--name", "box", "--no-reload"])?
+    assert r2.cmd == CliCmd.RemoveServer { pub_hex: .None, name: .Some("box"), reload: false, json: false }
+
+    let sv = parse_cli(["serve", "--no-udp"])?
+    assert sv.cmd == CliCmd.Run { no_udp: true, stun: DEFAULT_STUN_ADDR }
+
+    let j1 = parse_cli(["join", "amber-falcon-river-stone", "--install", "--name", "gpu"])?
+    assert j1.cmd == CliCmd.Join { input: .Some("amber-falcon-river-stone"), install: true, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
+
+    let bad_add: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["add-server", "--name", "x"])?) } catch { e => .Err(e) }
+    assert bad_add is .Err(_)
+    let bad_rm: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["remove-server"])?) } catch { e => .Err(e) }
+    assert bad_rm is .Err(_)
+}
+
+test "pubkey json format contains only public key fields and never secret seed" {
+    let seed: [u8; 32] = [0x99u8; 32]
+    let pub_key = std.crypto.ed25519_public(seed)
+    let seed_hex = std.enc.hex_32(seed)
+    let pub_hex = std.enc.hex_32(pub_key)
+    let pub_b64 = std.enc.base64_str(pub_key, std.enc.Base64.UrlNoPad)
+
+    let out = format_pubkey_json(pub_key, "dev-host", "linux/x64", worker_proto.WORKER_VERSION)
+    assert out.contains(pub_hex)
+    assert out.contains(pub_b64)
+    assert out.contains("\"hostname\":\"dev-host\"")
+    assert out.contains("\"platform\":\"linux/x64\"")
+    assert out.contains("\"version\":\"${worker_proto.WORKER_VERSION}\"")
+    assert !out.contains(seed_hex)
+}
+
+test "pre-handshake signaling reject hardening (PR #77826)" {
+    let peer_a: [u8; 32] = [0xAAu8; 32]
+    let peer_b: [u8; 32] = [0xBBu8; 32]
+    let hex_a = std.enc.hex_32(peer_a)
+    let hex_b = std.enc.hex_32(peer_b)
+
+    // Missing `from` must be ignored
+    let d_no_from = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"protocol\":\"opencode-link/1\",\"reason\":13}")?
+    assert parse_unauth_signal_reject(d_no_from, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+
+    // Foreign peer `from` must be ignored
+    let d_wrong_peer = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_b}\",\"protocol\":\"opencode-link/1\",\"reason\":13}")?
+    assert parse_unauth_signal_reject(d_wrong_peer, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+
+    // Wrong protocol must be ignored
+    let d_wrong_proto = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-pair/1\",\"reason\":13}")?
+    assert parse_unauth_signal_reject(d_wrong_proto, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+
+    // Wrong nonce/ufrag must be ignored
+    let d_wrong_nonce = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-link/1\",\"nonce\":\"00000000\",\"reason\":13}")?
+    assert parse_unauth_signal_reject(d_wrong_nonce, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+
+    // Post-handshake or DTLS-authenticated session must NEVER be aborted by signaling reject
+    let d_busy = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-link/1\",\"reason\":13}")?
+    assert parse_unauth_signal_reject(d_busy, .Connected, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+    assert parse_unauth_signal_reject(d_busy, .RelayOnly, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+    assert parse_unauth_signal_reject(d_busy, .Connecting, true, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+
+    // Matching pre-handshake Busy (code 13) is honored
+    assert parse_unauth_signal_reject(d_busy, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.Busy)
+
+    // Relay-authenticated pre-handshake Revoked / WrongRole from `peer_pub` with matching protocol
+    // IS honored so offline-removed workers exit cleanly, while foreign-peer / post-handshake are blocked.
+    let rev_code = p2p_conn.mn_close_reason_code(p2p_conn.CloseReason.Revoked)
+    let wr_code = p2p_conn.mn_close_reason_code(p2p_conn.CloseReason.WrongRole)
+    let d_rev = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-link/1\",\"reason\":${rev_code}}")?
+    let d_wr = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-link/1\",\"reason\":${wr_code}}")?
+    let d_rev_foreign = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_b}\",\"protocol\":\"opencode-link/1\",\"reason\":${rev_code}}")?
+    assert parse_unauth_signal_reject(d_rev, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.Revoked)
+    assert parse_unauth_signal_reject(d_wr, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.WrongRole)
+    assert parse_unauth_signal_reject(d_rev_foreign, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+    assert parse_unauth_signal_reject(d_rev, .Connected, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+    assert parse_unauth_signal_reject(d_rev, .Connecting, true, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+}
+
+test "worker.reload SIGHUP capability marker gates reload signaling by PID" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-reload-cap-")?
+        let dir = td.path().clone()
+        let ok = try {
+            // Older daemon: only worker.pid exists -> MUST NOT advertise SIGHUP support.
+            write_pid_file(dir, 55555u32)?
+            assert !daemon_supports_sighup(dir, 55555u32)
+
+            // New daemon writes matching worker.reload marker.
+            write_reload_marker(dir, 55555u32)?
+            assert daemon_supports_sighup(dir, 55555u32)
+            // Stale marker for a different PID MUST NOT match.
+            assert !daemon_supports_sighup(dir, 66666u32)
+
+            // Cleanup removes both worker.pid and worker.reload only for owning PID.
+            remove_pid_file_if_mine(dir, 66666u32)
+            assert read_pid_file(dir) == .Some(55555u32)
+            assert daemon_supports_sighup(dir, 55555u32)
+
+            remove_pid_file_if_mine(dir, 55555u32)
+            assert read_pid_file(dir) is .None
+            assert !daemon_supports_sighup(dir, 55555u32)
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}

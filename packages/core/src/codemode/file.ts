@@ -176,14 +176,12 @@ const followedFile = (files: Environment.Files, absolute: string) =>
       : Effect.succeed(info),
   )
 
+// Unlike Bun.file().exists(), returns true for directories too (matching fs.existsSync and stat() for valid targets).
 const exists = (handle: Handle) =>
   call("access", handle.name, (host) =>
     Effect.gen(function* () {
       const target = yield* host.access.authorizeRead(handle.name, host.context)
-      return yield* Environment.typeFollowing(target.environment.files, target.absolute).pipe(
-        Effect.map((type) => type === "file"),
-        Effect.catchTag("Environment.NotFound", () => Effect.succeed(false)),
-      )
+      return yield* Environment.exists(target.environment.files, target.absolute)
     }),
   )
 

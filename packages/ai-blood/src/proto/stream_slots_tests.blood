@@ -1,0 +1,179 @@
+/// Direct unit tests for shared streaming block, tool-slot, and SSE-frame helpers.
+namespace ai
+
+test "stream_slots block lifecycle disambiguates reused indexes and clears redacted bytes" {
+    let blocks: Vec<StreamBlock> = []
+    let out: Vec<StreamEvent> = []
+    let (p0, id0) = stream_open_block(mut blocks, 0u64, .Text, .Some("sig_t"))
+    assert p0 == 0u64 && id0 == "t_0" && stream_find_block(blocks, 0u64) == .Some(0u64)
+    stream_close_block(mut blocks, p0, mut out)
+    stream_close_block(mut blocks, p0, mut out)
+    assert stream_find_block(blocks, 0u64).is_none() && out.len() == 1u64 && (out[0u64] is .TextEnd)
+    if out[0u64] is .TextEnd { id, thought_signature } {
+        assert id == "t_0" && thought_signature == .Some("sig_t")
+    }
+    let (_, id1) = stream_open_block(mut blocks, 0u64, .Text, .None)
+    assert id1 == "t_0_1"
+
+    let (pr, rid) = stream_open_block(mut blocks, 0u64, .RedactedReasoning, .None)
+    assert rid == "r_0"
+    let rb = std.bytes.Bytes.new()
+    rb.push_byte(1u8)
+    blocks[pr].redacted_bytes = .Some(move rb)
+    stream_close_block(mut blocks, pr, mut out)
+    assert blocks[pr].redacted_bytes.is_none() && out.len() == 2u64 && (out[1u64] is .ReasoningEnd)
+    if out[1u64] is .ReasoningEnd { id, signature } {
+        assert id == "r_0" && signature == .Some("AQ==")
+    }
+}
+
+test "stream_slots tool phases, validation, fallback ids, and emission" {
+    let tools: Vec<StreamToolSlot> = []
+    let a0 = std.bytes.Bytes.new()
+    a0.push_str("{\"x\":1}")
+    tools.push(StreamToolSlot { index: 0u64, id: "", name: "deferred", args: a0 })
+    tools.push(StreamToolSlot { index: 1u64, id: "call_0", name: "live", args: std.bytes.Bytes.new(), phase: .Started })
+    tools.push(StreamToolSlot { index: 2u64, id: "open", name: "", args: std.bytes.Bytes.new() })
+
+    let out: Vec<StreamEvent> = []
+    stream_close_tool(mut tools, 0u64, mut out)
+    assert tools[0u64].phase == .EndedPending && out.len() == 0u64
+    stream_close_tool(mut tools, 1u64, mut out)
+    stream_close_tool(mut tools, 1u64, mut out)
+    assert tools[1u64].phase == .Closed && out.len() == 1u64 && (out[0u64] is .ToolInputEnd)
+    assert stream_find_open_tool(tools, 1u64).is_none() && stream_find_open_tool(tools, 2u64) == .Some(2u64)
+
+    let used = std.BTreeSet.new<str>()
+    let reserved = std.BTreeSet.new<str>()
+    let _ = reserved.insert("call_1")
+    assert stream_validate_ended_tools(tools, mut used, "test", "test").is_none()
+    let fin: Vec<StreamEvent> = []
+    stream_emit_ended_tools(tools, mut used, reserved, mut fin)
+    assert fin.len() == 5u64
+    assert (fin[0u64] is .ToolInputStart) && (fin[1u64] is .ToolInputDelta) && (fin[2u64] is .ToolInputEnd)
+    assert (fin[3u64] is .ToolCall) && (fin[4u64] is .ToolCall)
+    if fin[3u64] is .ToolCall { id, arguments_json, .. } { assert id == "call_2" && arguments_json == "{\"x\":1}" }
+    if fin[4u64] is .ToolCall { id, arguments_json, .. } { assert id == "call_0" && arguments_json == "{}" }
+
+    stream_close_tool(mut tools, 2u64, mut out)
+    let used2 = std.BTreeSet.new<str>()
+    assert stream_validate_ended_tools(tools, mut used2, "test", "test").is_some()
+    let owners = std.BTreeMap.new<str, u64>()
+    stream_claim_tool_id_owner(mut owners, "c1", 0u64, "test")?
+    stream_claim_tool_id_owner(mut owners, "c1", 0u64, "test")?
+    let dup_failed: bool = try {
+        stream_claim_tool_id_owner(mut owners, "c1", 1u64, "test")?
+        false
+    } catch {
+        Error { .. } => true,
+    }
+    assert dup_failed
+}
+
+test "stream_slots decode_sse_frame checks event: error before strict type field" {
+    let f_blank = stream_decode_sse_frame("", "  ", .Type)?
+    let f_done = stream_decode_sse_frame("message", "[DONE]", .Type)?
+    let f_err = stream_decode_sse_frame("error", "{\"type\":123,\"message\":\"boom\"}", .Type)?
+    let f_inband = stream_decode_sse_frame("message", "{\"error\":{\"message\":\"x\"}}", .Type)?
+    let f_ev = stream_decode_sse_frame("content-end", "{\"index\":0}", .Type)?
+    assert (f_blank is .Skip) && (f_done is .Skip) && (f_err is .Error) && (f_inband is .Error) && (f_ev is .Event)
+    if f_ev is .Event { typ, .. } { assert typ == "content-end" }
+}
+
+test "stream_slots lifecycle predicates, latched error replay, and ensure_step" {
+    let open = StreamLifecycle.Open
+    let sealed = StreamLifecycle.Sealed
+    let finished = StreamLifecycle.Finished
+    let failed = StreamLifecycle.Failed {
+        err: Error { kind: .RateLimit, status: 429u16, message: "slow", retryable: true },
+    }
+    assert !stream_is_sealed(open) && !stream_is_finished(open)
+    assert stream_is_sealed(sealed) && !stream_is_finished(sealed)
+    assert stream_is_sealed(finished) && stream_is_finished(finished)
+    assert stream_is_sealed(failed) && stream_is_finished(failed)
+    stream_check_latched(open)?
+    stream_check_latched(sealed)?
+    stream_check_latched(finished)?
+    let latched: Option<Error> = try {
+        stream_check_latched(failed)?
+        .None
+    } catch { e => .Some(e) }
+    let .Some(le) = latched else { assert false; return }
+    assert le.kind == .RateLimit && le.status == 429u16 && le.retryable && le.message == "slow"
+
+    let started: bool = false
+    let out: Vec<StreamEvent> = []
+    stream_ensure_step(mut started, mut out)
+    stream_ensure_step(mut started, mut out)
+    assert started && out.len() == 1u64 && (out[0u64] is .StepStart)
+    if out[0u64] is .StepStart { index } { assert index == 0u32 }
+}
+
+test "stream_slots decode_sse_frame EventType and error edges" {
+    let f_et = stream_decode_sse_frame("message", "{\"type\":\"ignored\",\"event_type\":\"content.delta\"}", .EventType)?
+    assert f_et is .Event
+    if f_et is .Event { typ, .. } { assert typ == "content.delta" }
+    let f_et_err = stream_decode_sse_frame("message", "{\"event_type\":\"error\",\"message\":\"x\"}", .EventType)?
+    assert f_et_err is .Error
+
+    let bad_hdrs: Vec<str> = ["message", "", "message", "message", "message", "error"]
+    let bad_data: Vec<str> = ["{}", "{}", "{\"event_type\":7}", "[]", "{bad", "null"]
+    for i: u64 in 0u64..bad_hdrs.len() {
+        let err_opt: Option<Error> = try {
+            let _ = stream_decode_sse_frame(bad_hdrs[i], bad_data[i], .EventType)?
+            .None
+        } catch { e => .Some(e) }
+        let .Some(err) = err_opt else { assert false; return }
+        assert err.kind == .InvalidOutput && !err.retryable
+    }
+
+    let sent_data: Vec<str> = ["", "  [DONE] "]
+    let sent_msgs: Vec<str> = ["provider stream error", "[DONE]"]
+    for i: u64 in 0u64..sent_data.len() {
+        let err_opt: Option<Error> = try {
+            let _ = stream_decode_sse_frame(" ERROR ", sent_data[i], .EventType)?
+            .None
+        } catch { e => .Some(e) }
+        let .Some(err) = err_opt else { assert false; return }
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == sent_msgs[i]
+    }
+}
+
+test "stream_slots tool validation rejects duplicate ids, blank names, and bad JSON" {
+    let bad_args = std.bytes.Bytes.new()
+    bad_args.push_str("{bad")
+    let unended: Vec<StreamToolSlot> = [
+        StreamToolSlot { index: 0u64, id: "u1", name: "   ", args: bad_args },
+    ]
+    let used_u = std.BTreeSet.new<str>()
+    assert stream_validate_ended_tools(unended, mut used_u, "tool", "tool").is_none()
+
+    let dup: Vec<StreamToolSlot> = [
+        StreamToolSlot { index: 0u64, id: "d1", name: "a", args: std.bytes.Bytes.new() },
+        StreamToolSlot { index: 1u64, id: "d1", name: "b", args: std.bytes.Bytes.new() },
+    ]
+    let used_d = std.BTreeSet.new<str>()
+    let .Some(dup_err) = stream_validate_ended_tools(dup, mut used_d, "tool", "tool") else { assert false; return }
+    assert dup_err.kind == .InvalidOutput && !dup_err.retryable
+
+    let blank: Vec<StreamToolSlot> = [
+        StreamToolSlot { index: 0u64, id: "b1", name: "   ", args: std.bytes.Bytes.new(), phase: .EndedPending },
+    ]
+    let used_b = std.BTreeSet.new<str>()
+    let .Some(blank_err) = stream_validate_ended_tools(blank, mut used_b, "tool", "tool") else { assert false; return }
+    assert blank_err.kind == .InvalidOutput && !blank_err.retryable
+
+    let bad_json = std.bytes.Bytes.new()
+    bad_json.push_str("{bad")
+    let invalid: Vec<StreamToolSlot> = [
+        StreamToolSlot { index: 0u64, id: "j1", name: "fn", args: bad_json, phase: .Closed },
+    ]
+    let used_j = std.BTreeSet.new<str>()
+    let .Some(json_err) = stream_validate_ended_tools(invalid, mut used_j, "tool", "tool") else { assert false; return }
+    assert json_err.kind == .InvalidOutput && !json_err.retryable
+
+    let owners = std.BTreeMap.new<str, u64>()
+    stream_claim_tool_id_owner(mut owners, "", 0u64, "tool")?
+    stream_claim_tool_id_owner(mut owners, "", 1u64, "tool")?
+    assert owners.len() == 0u64
+}

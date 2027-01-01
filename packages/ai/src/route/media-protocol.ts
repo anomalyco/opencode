@@ -122,6 +122,8 @@ export interface Queued<Request, Response, Token> {
   /** The job's token, encoded as the job ID callers persist and pass back to `status`, `result` and `cancel`. */
   readonly token: Schema.Codec<Token, string>
   readonly start: {
+    /** Headers sent only on the submit POST, never on poll or cancel calls; caller headers win. */
+    readonly headers?: Readonly<Record<string, string>>
     readonly prepare?: Prepare<Request>
     readonly body: { readonly from: (request: Request) => Effect.Effect<Body, AIError> }
     readonly decode: (

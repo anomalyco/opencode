@@ -24,6 +24,10 @@ pub type CustomAuthFn = Arc<dyn Fn(&mut HttpRequest, Option<&Secret>) -> Result<
 
 /// Custom per-request authentication hook (e.g. AWS SigV4 signing or Azure header rewriting).
 #[derive(Clone)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed newtype wrapper"
+)]
 pub struct CustomAuth(pub CustomAuthFn);
 
 impl fmt::Debug for CustomAuth {
@@ -898,6 +902,10 @@ impl Provider {
 
     /// Resolve the default language model on a statically-guaranteed typed built-in provider.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
@@ -932,6 +940,10 @@ impl Provider {
     /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
     /// handles (which only expose modalities/APIs they register) route through this helper.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,

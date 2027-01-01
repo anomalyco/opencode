@@ -1,0 +1,1256 @@
+/// Core oracle index parsing, cassette caching, row projection/encoding, evaluation, and
+/// built-in negative-control self-checks (`namespace ai_replay`).
+namespace ai_replay
+
+priv const AIRO_CHUNK_SIZES: [u64; 4] = [1u64, 7u64, 64u64, 4096u64]
+priv const AIRO_EMPTY_SHA256: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+@derive(Copy, Eq)
+priv enum AiroProjMode {
+    Skip,
+    Collect,
+}
+
+priv struct AiroProjection {
+    priv text_len: u64,
+    priv text_sha: str,
+    priv reasoning_len: u64,
+    priv reasoning_sha: str,
+    priv tools_json: str,
+    priv events_json: str,
+}
+
+priv struct AiroRow {
+    priv path: str,
+    priv protocol: ai.Protocol,
+    priv interaction: u64,
+}
+
+priv enum AiroIndexOutcome {
+    Rows { rows: Vec<AiroRow> },
+    Error { message: str },
+}
+
+priv struct AiroContentType {
+    priv present: bool,
+    priv media_type: str,
+}
+
+priv enum AiroInteraction {
+    Ready {
+        status: u16,
+        has_content_type: bool,
+        content_type: str,
+        body_encoding: str,
+        headers: Vec<ai.Header>,
+        resp_body: str,
+        req_url: str = "",
+    },
+    Invalid { error: str },
+}
+
+priv enum AiroCassetteParse {
+    Ok { items: Vec<AiroInteraction> },
+    Err { message: str },
+}
+
+priv enum AiroCacheState {
+    Empty,
+    Loaded { path: str, items: Vec<AiroInteraction> },
+    Failed { path: str, error: str },
+}
+
+@derive(Copy, Eq, Show)
+priv enum AiroReplayErrKind {
+    Ai { kind: ai.ErrorKind },
+    BadReply,
+}
+
+priv enum AiroReplayOutcome {
+    Events { events: Vec<ai.StreamEvent> },
+    Err {
+        kind: AiroReplayErrKind,
+        status: u16,
+        retryable: bool,
+        retry_after_ms: Option<u64>,
+        message: str,
+    },
+}
+
+priv struct AiroRunMeta {
+    priv ok: bool,
+    priv events: u64,
+    priv tool_calls: u64,
+    priv finish: Option<ai.FinishReason>,
+    priv raw_finish: str,
+    priv usage: ai.Usage,
+    priv error_kind: str,
+    priv ai_error_kind: Option<ai.ErrorKind> = .None,
+    priv error_status: u16 = 0u16,
+    priv retryable: bool = false,
+    priv retry_after_ms: Option<u64> = .None,
+    priv error_msg: str,
+    priv proj: AiroProjection,
+}
+
+priv struct AiroMismatch {
+    priv chunk: u64,
+    priv detail: str,
+}
+
+priv struct AiroRowReport {
+    priv status: u16,
+    priv is_http_error: bool,
+    priv ok: bool,
+    priv events: u64,
+    priv finish: Option<ai.FinishReason>,
+    priv raw_finish: str,
+    priv error: Option<str>,
+    priv error_kind: Option<str>,
+    priv error_status: Option<u16>,
+    priv retryable: Option<bool>,
+    priv retry_after_ms: Option<u64>,
+    priv digest: str,
+    priv mismatch: Option<AiroMismatch>,
+    priv tool_calls: u64,
+    priv usage: ai.Usage,
+    priv proj: AiroProjection,
+}
+
+priv fn airo_parse_index(text: str) -> AiroIndexOutcome {
+    let lines = std.text.lines(text)
+    let rows: Vec<AiroRow> = []
+    for i in 0u64..lines.len() {
+        let trimmed = lines[i].trim()
+        if trimmed.len() == 0u64 { continue }
+        let lineno = i + 1u64
+        let val = try {
+            std.json.decode<std.json.Value>(trimmed)?
+        } catch {
+            std.json.Bad { at, .. } => {
+                return .Error { message: "index line ${lineno}: invalid json at byte ${at}" }
+            },
+        }
+        let .Some(proto_str) = ai.internal.json_str(val, "protocol") else {
+            return .Error { message: "index line ${lineno}: missing or non-string protocol" }
+        }
+        match airo_parse_protocol(proto_str) {
+            .Some(proto) => {
+                let .Some(rel_path) = ai.internal.json_str(val, "path") else {
+                    return .Error { message: "index line ${lineno}: missing or non-string path" }
+                }
+                let .Some(interaction) = ai.internal.json_u64(val, "interaction") else {
+                    return .Error { message: "index line ${lineno}: missing or invalid interaction" }
+                }
+                match ai.internal.json_get(val, "is_http_error") {
+                    .None | .Some(.Null) | .Some(.Bool) => (),
+                    .Some(.Number) | .Some(.Str) | .Some(.List) | .Some(.Object) => {
+                        return .Error { message: "index line ${lineno}: is_http_error must be boolean" }
+                    },
+                }
+                rows.push(AiroRow { path: rel_path, protocol: proto, interaction })
+            },
+            .None => {
+                if !proto_str.starts_with("unsupported:") {
+                    return .Error { message: "index line ${lineno}: unknown protocol '${proto_str}'" }
+                }
+            },
+        }
+    }
+    .Rows { rows }
+}
+
+priv fn airo_is_safe_rel_path(rel: str) -> bool {
+    if rel.len() == 0u64 { return false }
+    if rel.starts_with("/") || rel.contains("\\") || rel.contains(":") { return false }
+    if rel == ".." || rel.starts_with("../") || rel.ends_with("/..") || rel.contains("/../") {
+        return false
+    }
+    true
+}
+
+/// Joins a host directory path with a slash-separated corpus-relative path under `flavor`.
+/// Converts `/` to `\` on Windows so verbatim (`\\?\`) and backslash roots stay valid.
+priv fn air_join_rel_path_in(flavor: std.path.PathFlavor, base: str, rel_path: str) -> str {
+    match flavor {
+        .Posix => std.path.join_in(flavor, base, rel_path),
+        .Windows => std.path.join_in(flavor, base, rel_path.replace("/", "\\")),
+    }
+}
+
+priv fn air_join_rel_path(base: str, rel_path: str) -> str {
+    air_join_rel_path_in(std.path.host_flavor(), base, rel_path)
+}
+
+priv fn airo_normalize_media_type(raw: str) -> str {
+    let semi = std.text.find_byte_in(raw, 0u64, raw.len(), 59u8)
+    let base = if semi < raw.len() { raw[0u64..semi].clone() } else { raw.clone() }
+    std.text.ascii_lower_str(base.trim())
+}
+
+priv fn airo_extract_content_type(resp: std.json.Value) -> AiroContentType {
+    let hdr_opt = ai.internal.json_get(resp, "headers")
+    match hdr_opt {
+        .Some(.Object { keys, values }) => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0u64..n {
+                if std.text.ascii_lower_str(keys.get(i)) == "content-type" {
+                    match values.get(i) {
+                        .Str { value } => {
+                            return AiroContentType {
+                                present: true,
+                                media_type: airo_normalize_media_type(value),
+                            }
+                        },
+                        .List { items } => {
+                            if items.len() > 0u64 {
+                                match items.get(0u64) {
+                                    .Str { value } => {
+                                        return AiroContentType {
+                                            present: true,
+                                            media_type: airo_normalize_media_type(value),
+                                        }
+                                    },
+                                    .Null | .Bool | .Number | .List | .Object => {
+                                        return AiroContentType { present: true, media_type: "" }
+                                    },
+                                }
+                            }
+                            return AiroContentType { present: true, media_type: "" }
+                        },
+                        .Null | .Bool | .Number | .Object => {
+                            return AiroContentType { present: true, media_type: "" }
+                        },
+                    }
+                }
+            }
+            AiroContentType { present: false, media_type: "" }
+        },
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) | .None => {
+            AiroContentType { present: false, media_type: "" }
+        },
+    }
+}
+
+priv fn airo_extract_headers(resp: std.json.Value) -> Vec<ai.Header> {
+    let out: Vec<ai.Header> = []
+    match ai.internal.json_get(resp, "headers") {
+        .Some(.Object { keys, values }) => {
+            let n = std.num.min<u64>(keys.len(), values.len())
+            for i in 0u64..n {
+                let name = keys.get(i).clone()
+                match values.get(i) {
+                    .Str { value } => out.push(ai.Header { name: name.clone(), value: value.clone() }),
+                    .Number { value } => out.push(ai.Header { name: name.clone(), value: value.text.clone() }),
+                    .Bool { value } => out.push(ai.Header { name: name.clone(), value: if value { "true" } else { "false" } }),
+                    .List { items } => {
+                        for j in 0u64..items.len() {
+                            match items.get(j) {
+                                .Str { value } => out.push(ai.Header { name: name.clone(), value: value.clone() }),
+                                .Number { value } => out.push(ai.Header { name: name.clone(), value: value.text.clone() }),
+                                .Bool { value } => out.push(ai.Header { name: name.clone(), value: if value { "true" } else { "false" } }),
+                                .Null | .List | .Object => (),
+                            }
+                        }
+                    },
+                    .Null | .Object => (),
+                }
+            }
+        },
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) | .None => (),
+    }
+    out
+}
+
+priv fn airo_parse_interaction(it: std.json.Value) -> AiroInteraction {
+    let .Some(resp) = ai.internal.json_get(it, "response") else {
+        return .Invalid { error: "missing response object" }
+    }
+    let .Some(status_u64) = ai.internal.json_u64(resp, "status") else {
+        return .Invalid { error: "missing or invalid response.status" }
+    }
+    if status_u64 > 65535u64 {
+        return .Invalid { error: "response.status out of u16 range" }
+    }
+    let status = status_u64.to_u16()
+    let body_encoding = try { (json_opt_str(resp, "bodyEncoding")? ?? "").trim() } catch {
+        std.Malformed { .. } => return .Invalid { error: "response.bodyEncoding is not a string" },
+    }
+    let body_opt = try { json_opt_str(resp, "body")? } catch {
+        std.Malformed { .. } => return .Invalid { error: "response.body is not a string" },
+    }
+    let resp_body = match body_opt {
+        .Some(value) => value,
+        .None => {
+            if status >= 200u16 && status < 300u16 {
+                return .Invalid { error: "response.body missing or null" }
+            }
+            ""
+        },
+    }
+    let req_url = match ai.internal.json_get(it, "request") {
+        .Some(req) => ai.internal.json_str(req, "url") ?? "",
+        .None => "",
+    }
+    let ct = airo_extract_content_type(resp)
+    let headers = airo_extract_headers(resp)
+    .Ready {
+        status,
+        has_content_type: ct.present,
+        content_type: ct.media_type,
+        body_encoding,
+        headers,
+        resp_body,
+        req_url,
+    }
+}
+
+priv enum AiroInteractionsLoad {
+    Ok { items: buf<std.json.Value> },
+    Err { message: str },
+}
+
+priv fn airo_load_interactions(json_text: str) -> AiroInteractionsLoad {
+    let loaded: AiroInteractionsLoad = try {
+        let items = air_load_interactions(json_text)?
+        .Ok { items }
+    } catch {
+        std.json.Bad { at, field, .. } => {
+            .Err { message: format_cassette_json_bad(at, field) }
+        },
+        std.Malformed { .. } => {
+            .Err { message: CASSETTE_MISSING_INTERACTIONS }
+        },
+    }
+    loaded
+}
+
+priv fn airo_parse_cassette(text: str) -> AiroCassetteParse {
+    let items = match airo_load_interactions(text) {
+        .Ok { items } => items,
+        .Err { message } => return .Err { message },
+    }
+    let out: Vec<AiroInteraction> = []
+    for i in 0u64..items.len() {
+        out.push(airo_parse_interaction(items.get(i)))
+    }
+    .Ok { items: out }
+}
+
+priv fn airo_cache_matches(cache: AiroCacheState, want_path: str) -> bool {
+    match cache {
+        .Empty => false,
+        .Loaded { path, .. } => path == want_path,
+        .Failed { path, .. } => path == want_path,
+    }
+}
+
+priv fn airo_read_cassette_entry(recordings_dir: str, rel_path: str) -> AiroCacheState needs { std.sys.Fs } {
+    if !airo_is_safe_rel_path(rel_path) {
+        return .Failed { path: rel_path.clone(), error: "invalid relative cassette path" }
+    }
+    let full_path = air_join_rel_path(recordings_dir, rel_path)
+    let text = try {
+        std.sys.Fs.read_text(full_path)?
+    } catch {
+        std.sys.IoError { kind, path: err_path } => {
+            return .Failed {
+                path: rel_path.clone(),
+                error: "read ${err_path}: ${kind.message()}",
+            }
+        },
+        std.Malformed { at } => {
+            return .Failed {
+                path: rel_path.clone(),
+                error: "invalid utf-8 at byte ${at}",
+            }
+        },
+    }
+    match airo_parse_cassette(text) {
+        .Ok { items } => .Loaded { path: rel_path.clone(), items },
+        .Err { message } => .Failed { path: rel_path.clone(), error: message },
+    }
+}
+
+priv fn airo_ensure_cached(mut cache: AiroCacheState, recordings_dir: str, rel_path: str) needs { std.sys.Fs } {
+    if airo_cache_matches(cache, rel_path) { return }
+    cache = airo_read_cassette_entry(recordings_dir, rel_path)
+}
+
+priv fn airo_push_opt_u64(mut b: std.bytes.Bytes, opt: Option<u64>) {
+    match opt {
+        .Some(v) => b.push_u64(v),
+        .None => b.push_str("null"),
+    }
+}
+
+priv fn airo_push_opt_u16(mut b: std.bytes.Bytes, opt: Option<u16>) {
+    match opt {
+        .Some(v) => b.push_u64(v.to_u64()),
+        .None => b.push_str("null"),
+    }
+}
+
+priv fn airo_push_opt_bool(mut b: std.bytes.Bytes, opt: Option<bool>) {
+    match opt {
+        .Some(v) => air_push_bool(mut b, v),
+        .None => b.push_str("null"),
+    }
+}
+
+priv fn airo_push_opt_f64(mut b: std.bytes.Bytes, present: bool, v: f64) {
+    if !present || !std.f64.is_finite(v) {
+        b.push_str("null")
+        return
+    }
+    let clean: f64 = if v == 0.0 { 0.0 } else { v }
+    b.push_str(std.json.encode<f64>(clean))
+}
+
+priv fn airo_push_usage_obj(mut b: std.bytes.Bytes, u: ai.Usage) {
+    let ai.Usage {
+        input_tokens,
+        output_tokens,
+        reasoning_tokens,
+        cache_read_tokens,
+        cache_write_tokens,
+        total_tokens,
+        cost_usd,
+        has_cost,
+    } = u
+    b.push_str("{\"input\":")
+    b.push_u64(input_tokens)
+    b.push_str(",\"output\":")
+    b.push_u64(output_tokens)
+    b.push_str(",\"reasoning\":")
+    b.push_u64(reasoning_tokens)
+    b.push_str(",\"cache_read\":")
+    b.push_u64(cache_read_tokens)
+    b.push_str(",\"cache_write\":")
+    b.push_u64(cache_write_tokens)
+    b.push_str(",\"total\":")
+    b.push_u64(total_tokens)
+    b.push_str(",\"has_cost\":")
+    air_push_bool(mut b, has_cost)
+    b.push_str(",\"cost\":")
+    airo_push_opt_f64(mut b, has_cost, cost_usd)
+    b.push_byte('}')
+}
+
+priv fn airo_truncate_utf8(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes { return s.clone() }
+    let cut = max_bytes
+    while cut > 0u64 && (s.byte(cut) & 0xc0u8) == 0x80u8 {
+        cut = cut - 1u64
+    }
+    let head = s[0u64..cut].clone()
+    "${head}..."
+}
+
+priv fn airo_empty_projection() -> AiroProjection {
+    AiroProjection {
+        text_len: 0u64,
+        text_sha: AIRO_EMPTY_SHA256,
+        reasoning_len: 0u64,
+        reasoning_sha: AIRO_EMPTY_SHA256,
+        tools_json: "[]",
+        events_json: "[]",
+    }
+}
+
+priv fn airo_sha256_str(s: str, mut scratch: std.bytes.Bytes) -> str {
+    scratch.clear()
+    scratch.push_str(s)
+    std.enc.hex_32(std.crypto.sha256(scratch.view_of()))
+}
+
+priv fn airo_encode_ok(
+    events: Vec<ai.StreamEvent>,
+    proj_mode: AiroProjMode,
+    mut canon: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRunMeta {
+    let collect = proj_mode is .Collect
+    let text_buf = std.bytes.Bytes.new()
+    let reason_buf = std.bytes.Bytes.new()
+    let tools_json_buf = std.bytes.Bytes.new()
+    let events_json_buf = std.bytes.Bytes.new()
+    let hash_buf = std.bytes.Bytes.new()
+    if collect {
+        tools_json_buf.push_byte('[')
+        events_json_buf.push_byte('[')
+    }
+    let finish: Option<ai.FinishReason> = .None
+    let raw_finish = ""
+    let usage = ai.Usage {}
+    let saw_step_start = false
+    let saw_step_finish = false
+    let tool_calls = 0u64
+    let n = events.len()
+
+    canon.push_str("{\"v\":1,\"ok\":true,\"events\":[")
+    for i in 0u64..n {
+        if i > 0u64 { canon.push_byte(',') }
+        air_push_event_json(mut canon, events[i])
+        if collect {
+            if i > 0u64 { events_json_buf.push_byte(',') }
+            air_push_event_obj(mut events_json_buf, events[i])
+        }
+        match events[i] {
+            .StepStart => saw_step_start = true,
+            .StepFinish => saw_step_finish = true,
+            .TextDelta { text, .. } => { if collect { text_buf.push_str(text) } },
+            .ReasoningDelta { text, .. } => { if collect { reason_buf.push_str(text) } },
+            .Finish { reason, raw_reason, usage: u } => {
+                finish = .Some(reason)
+                raw_finish = raw_reason.clone()
+                usage = u
+            },
+            .ToolCall { id, name, arguments_json, thought_signature, .. } => {
+                if tool_calls > 0u64 { tools_buf.push_byte(',') }
+                tools_buf.push_byte('[')
+                std.json.push_str(mut tools_buf, id)
+                tools_buf.push_byte(',')
+                std.json.push_str(mut tools_buf, name)
+                tools_buf.push_byte(',')
+                std.json.push_str(mut tools_buf, arguments_json)
+                tools_buf.push_byte(',')
+                air_push_opt_str(mut tools_buf, thought_signature)
+                tools_buf.push_byte(']')
+                if collect {
+                    if tool_calls > 0u64 { tools_json_buf.push_byte(',') }
+                    tools_json_buf.push_str("{\"id\":")
+                    std.json.push_str(mut tools_json_buf, id)
+                    tools_json_buf.push_str(",\"name\":")
+                    std.json.push_str(mut tools_json_buf, name)
+                    tools_json_buf.push_str(",\"args_len\":")
+                    tools_json_buf.push_u64(arguments_json.len())
+                    tools_json_buf.push_str(",\"args_sha\":")
+                    let args_sha = airo_sha256_str(arguments_json, mut hash_buf)
+                    std.json.push_str(mut tools_json_buf, args_sha)
+                    tools_json_buf.push_str(",\"has_sig\":")
+                    match thought_signature {
+                        .Some(sig) => {
+                            tools_json_buf.push_str("true,\"sig_sha\":")
+                            let sig_sha = airo_sha256_str(sig, mut hash_buf)
+                            std.json.push_str(mut tools_json_buf, sig_sha)
+                        },
+                        .None => tools_json_buf.push_str("false"),
+                    }
+                    tools_json_buf.push_byte('}')
+                }
+                tool_calls = tool_calls + 1u64
+            },
+            .ReasoningStart | .ReasoningEnd | .TextStart | .TextEnd
+            | .ToolInputStart | .ToolInputDelta | .ToolInputEnd | .ToolInputError
+            | .ToolResult | .Compaction => (),
+        }
+    }
+    let proj: AiroProjection = if collect {
+        tools_json_buf.push_byte(']')
+        events_json_buf.push_byte(']')
+        AiroProjection {
+            text_len: text_buf.len(),
+            text_sha: std.enc.hex_32(std.crypto.sha256(text_buf.view_of())),
+            reasoning_len: reason_buf.len(),
+            reasoning_sha: std.enc.hex_32(std.crypto.sha256(reason_buf.view_of())),
+            tools_json: tools_json_buf.to_str() ?? "[]",
+            events_json: events_json_buf.to_str() ?? "[]",
+        }
+    } else {
+        airo_empty_projection()
+    }
+    canon.push_str("],\"summary\":{\"count\":")
+    canon.push_u64(n)
+    canon.push_str(",\"finish\":")
+    match finish {
+        .Some(r) => std.json.push_str(mut canon, ai.FinishReason.wire(r)),
+        .None => canon.push_str("null"),
+    }
+    canon.push_str(",\"raw_finish\":")
+    std.json.push_str(mut canon, raw_finish)
+    canon.push_str(",\"saw_step_start\":")
+    air_push_bool(mut canon, saw_step_start)
+    canon.push_str(",\"saw_step_finish\":")
+    air_push_bool(mut canon, saw_step_finish)
+    canon.push_str(",\"usage\":")
+    air_push_usage_arr(mut canon, usage)
+    canon.push_str(",\"tool_calls\":[")
+    canon.push_bytes(tools_buf.view_of())
+    canon.push_str("]}}")
+
+    AiroRunMeta {
+        ok: true,
+        events: n,
+        tool_calls,
+        finish,
+        raw_finish,
+        usage,
+        error_kind: "",
+        error_status: 0u16,
+        retryable: false,
+        retry_after_ms: .None,
+        error_msg: "",
+        proj,
+    }
+}
+
+priv fn airo_encode_err(
+    kind: str,
+    status: u16,
+    retryable: bool,
+    retry_after_ms: Option<u64>,
+    message: str,
+    mut canon: std.bytes.Bytes,
+) {
+    canon.push_str("{\"v\":1,\"ok\":false,\"error\":{\"kind\":")
+    std.json.push_str(mut canon, kind)
+    canon.push_str(",\"status\":")
+    canon.push_u64(status.to_u64())
+    canon.push_str(",\"retryable\":")
+    air_push_bool(mut canon, retryable)
+    canon.push_str(",\"retry_after_ms\":")
+    airo_push_opt_u64(mut canon, retry_after_ms)
+    canon.push_str(",\"message\":")
+    std.json.push_str(mut canon, message)
+    canon.push_str("}}")
+}
+
+priv fn airo_run_sse_once(
+    target: AirSseTarget,
+    resp_body: str,
+    mode: ChunkMode,
+    proj_mode: AiroProjMode,
+    mut canon: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRunMeta {
+    canon.clear()
+    tools_buf.clear()
+    let replay: AiroReplayOutcome = try {
+        let evs = match target {
+            .Core { proto } => replay_protocol(proto, resp_body, mode)?,
+            .WsResponses => replay_ws_responses(resp_body, mode)?,
+            .MistralChat | .AlibabaResponses | .Extra => air_replay_sse_target(target, resp_body, mode)?,
+        }
+        .Events { events: evs }
+    } catch {
+        http.BadReply { at } => .Err {
+            kind: .BadReply,
+            status: 0u16,
+            retryable: false,
+            retry_after_ms: .None,
+            message: "sse framing error at byte ${at}",
+        },
+        ai.Error { kind, status, message, retryable, retry_after_ms } => .Err {
+            kind: .Ai { kind },
+            status,
+            retryable,
+            retry_after_ms,
+            message,
+        },
+    }
+    airo_finalize_replay(move replay, proj_mode, mut canon, mut tools_buf)
+}
+
+priv fn airo_run_once(
+    proto: ai.Protocol,
+    resp_body: str,
+    mode: ChunkMode,
+    proj_mode: AiroProjMode,
+    mut canon: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRunMeta {
+    airo_run_sse_once(.Core { proto }, resp_body, mode, proj_mode, mut canon, mut tools_buf)
+}
+
+priv fn airo_first_diff(a: [u8], b: [u8]) -> Option<u64> {
+    let cpl = std.bytes.common_prefix_len(a, b)
+    if a.len() == b.len() && cpl == a.len() {
+        .None
+    } else {
+        .Some(cpl)
+    }
+}
+
+priv fn airo_push_ascii_preview(mut out: std.bytes.Bytes, data: [u8], at: u64) {
+    let lo = if at > 16u64 { at - 16u64 } else { 0u64 }
+    let hi = if at > data.len() {
+        data.len()
+    } else if data.len() - at > 48u64 {
+        at + 48u64
+    } else {
+        data.len()
+    }
+    if lo > 0u64 { out.push_str("...") }
+    for i in lo..hi {
+        let c = data[i]
+        if c >= 32u8 && c <= 126u8 {
+            out.push_byte(c)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(std.enc.hex_digit_lower(c.to_u64() >> 4u64))
+            out.push_byte(std.enc.hex_digit_lower(c.to_u64() & 15u64))
+        }
+    }
+    if hi < data.len() { out.push_str("...") }
+}
+
+/// Appends the redacted chunk-mismatch summary fields (no raw payload bytes) shared by
+/// `airo_build_mismatch_detail` and `airo_format_safe_mismatch`.
+priv fn airo_push_mismatch_summary(
+    mut b: std.bytes.Bytes,
+    base_bytes: [u8],
+    got_bytes: [u8],
+    diff_at: u64,
+    base_meta: AiroRunMeta,
+    got_meta: AiroRunMeta,
+    base_digest: str,
+    got_digest: str,
+) {
+    b.push_str("first_diff_byte=")
+    b.push_u64(diff_at)
+    b.push_str(" base_len=")
+    b.push_u64(base_bytes.len())
+    b.push_str(" got_len=")
+    b.push_u64(got_bytes.len())
+    b.push_str(" base_ok=")
+    air_push_bool(mut b, base_meta.ok)
+    b.push_str(" got_ok=")
+    air_push_bool(mut b, got_meta.ok)
+    b.push_str(" base_events=")
+    b.push_u64(base_meta.events)
+    b.push_str(" got_events=")
+    b.push_u64(got_meta.events)
+    b.push_str(" base_digest=")
+    b.push_str(base_digest)
+    b.push_str(" got_digest=")
+    b.push_str(got_digest)
+    if base_meta.error_kind.len() > 0u64 {
+        b.push_str(" base_err=")
+        b.push_str(base_meta.error_kind)
+    }
+    if got_meta.error_kind.len() > 0u64 {
+        b.push_str(" got_err=")
+        b.push_str(got_meta.error_kind)
+    }
+}
+
+priv fn airo_build_mismatch_detail(
+    base_bytes: [u8],
+    got_bytes: [u8],
+    diff_at: u64,
+    base_meta: AiroRunMeta,
+    got_meta: AiroRunMeta,
+    base_digest: str,
+    got_digest: str,
+) -> str {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    airo_push_mismatch_summary(mut b, base_bytes, got_bytes, diff_at, base_meta, got_meta, base_digest, got_digest)
+    b.push_str(" base_ctx=[")
+    airo_push_ascii_preview(mut b, base_bytes, diff_at)
+    b.push_str("] got_ctx=[")
+    airo_push_ascii_preview(mut b, got_bytes, diff_at)
+    b.push_byte(']')
+    b.to_str() ?? "canonical digest mismatch"
+}
+
+priv fn airo_make_error_report(
+    status: u16,
+    is_http_error: bool,
+    kind: str,
+    error_status: u16,
+    retryable: bool,
+    retry_after_ms: Option<u64>,
+    canon_message: str,
+    display_message: str,
+    mut canon: std.bytes.Bytes,
+) -> AiroRowReport {
+    canon.clear()
+    airo_encode_err(kind, error_status, retryable, retry_after_ms, canon_message, mut canon)
+    let digest = std.enc.hex_32(std.crypto.sha256(canon.view_of()))
+    let trunc = airo_truncate_utf8(display_message, AIRO_ERR_MAX_BYTES)
+    let formatted = if trunc.len() > 0u64 { "${kind}: ${trunc}" } else { kind.clone() }
+    AiroRowReport {
+        status,
+        is_http_error,
+        ok: false,
+        events: 0u64,
+        finish: .None,
+        raw_finish: "",
+        error: .Some(formatted),
+        error_kind: .Some(kind.clone()),
+        error_status: .Some(error_status),
+        retryable: .Some(retryable),
+        retry_after_ms,
+        digest,
+        mismatch: .None,
+        tool_calls: 0u64,
+        usage: ai.Usage {},
+        proj: airo_empty_projection(),
+    }
+}
+
+priv fn airo_eval_interaction(
+    proto: ai.Protocol,
+    status: u16,
+    has_content_type: bool,
+    content_type: str,
+    body_encoding: str,
+    headers: Vec<ai.Header>,
+    resp_body: str,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRowReport {
+    airo_eval_interaction_target(
+        proto,
+        .Core { proto },
+        status,
+        has_content_type,
+        content_type,
+        body_encoding,
+        headers,
+        resp_body,
+        mut base_buf,
+        mut cur_buf,
+        mut tools_buf,
+    )
+}
+
+priv fn airo_eval_interaction_target(
+    proto: ai.Protocol,
+    target: AirSseTarget,
+    status: u16,
+    has_content_type: bool,
+    content_type: str,
+    body_encoding: str,
+    headers: Vec<ai.Header>,
+    resp_body: str,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRowReport {
+    if status < 200u16 || status >= 300u16 {
+        let is_err_status = status >= 400u16
+        let decoded_body = if body_encoding.len() > 0u64 {
+            try {
+                air_decode_utf8_body(resp_body, body_encoding)?
+            } catch {
+                std.Malformed { .. } => {
+                    return airo_make_error_report(
+                        status,
+                        is_err_status,
+                        "UnsupportedEncoding",
+                        status,
+                        false,
+                        .None,
+                        body_encoding,
+                        body_encoding,
+                        mut base_buf,
+                    )
+                },
+            }
+        } else {
+            resp_body.clone()
+        }
+        let classified = ai.classify_http_response_at(proto, status, headers, decoded_body, 0u64)
+        let kname = airo_error_kind_name(classified.kind)
+        let kind_label = "HttpError:${kname}"
+        let display = "status ${status}: ${classified.message}"
+        return airo_make_error_report(
+            status,
+            is_err_status,
+            kind_label,
+            classified.status,
+            classified.retryable,
+            classified.retry_after_ms,
+            classified.message,
+            display,
+            mut base_buf,
+        )
+    }
+    if body_encoding.len() > 0u64 {
+        let enc_res: Result<AirBodyEncoding, std.Malformed> = try air_parse_body_encoding(body_encoding)
+        if !(enc_res is .Ok(.Utf8)) {
+            return airo_make_error_report(
+                status,
+                false,
+                "UnsupportedEncoding",
+                status,
+                false,
+                .None,
+                body_encoding,
+                body_encoding,
+                mut base_buf,
+            )
+        }
+    }
+    if has_content_type && content_type != "text/event-stream" {
+        let shown = if content_type.len() > 0u64 { content_type.clone() } else { "(empty)" }
+        let canon_msg = "${shown}\n${resp_body}"
+        return airo_make_error_report(
+            status,
+            false,
+            "NonSse",
+            status,
+            false,
+            .None,
+            canon_msg,
+            shown,
+            mut base_buf,
+        )
+    }
+
+    let base_meta = airo_run_sse_once(target, resp_body, .WholeBody, .Collect, mut base_buf, mut tools_buf)
+    let base_digest = std.enc.hex_32(std.crypto.sha256(base_buf.view_of()))
+    let mismatch: Option<AiroMismatch> = .None
+
+    for ci in 0u64..4u64 {
+        let step = AIRO_CHUNK_SIZES[ci]
+        let cur_meta = airo_run_sse_once(target, resp_body, .Fixed(step), .Skip, mut cur_buf, mut tools_buf)
+        let diff_opt = airo_first_diff(base_buf.view_of(), cur_buf.view_of())
+        if diff_opt is .Some(diff_at) {
+            let cur_digest = std.enc.hex_32(std.crypto.sha256(cur_buf.view_of()))
+            let detail = airo_build_mismatch_detail(
+                base_buf.view_of(),
+                cur_buf.view_of(),
+                diff_at,
+                base_meta,
+                cur_meta,
+                base_digest,
+                cur_digest,
+            )
+            mismatch = .Some(AiroMismatch { chunk: step, detail })
+            break
+        }
+    }
+
+    airo_report_from_meta(status, move base_meta, base_digest, move mismatch)
+}
+
+priv fn airo_report_from_meta(
+    status: u16,
+    move base_meta: AiroRunMeta,
+    base_digest: str,
+    move mismatch: Option<AiroMismatch>,
+) -> AiroRowReport {
+    let AiroRunMeta {
+        ok,
+        events,
+        tool_calls,
+        finish,
+        raw_finish,
+        usage,
+        error_kind,
+        error_status,
+        retryable,
+        retry_after_ms,
+        error_msg,
+        proj,
+        ..
+    } = base_meta
+    let err_opt: Option<str> = if ok { .None } else { .Some(error_msg) }
+    let kind_opt: Option<str> = if ok { .None } else { .Some(error_kind) }
+    let err_status_opt: Option<u16> = if ok { .None } else { .Some(error_status) }
+    let retry_opt: Option<bool> = if ok { .None } else { .Some(retryable) }
+    let retry_after_opt: Option<u64> = if ok { .None } else { retry_after_ms }
+    AiroRowReport {
+        status,
+        is_http_error: false,
+        ok,
+        events,
+        finish,
+        raw_finish,
+        error: err_opt,
+        error_kind: kind_opt,
+        error_status: err_status_opt,
+        retryable: retry_opt,
+        retry_after_ms: retry_after_opt,
+        digest: base_digest.clone(),
+        mismatch,
+        tool_calls,
+        usage,
+        proj,
+    }
+}
+
+priv fn airo_eval_cached(
+    cache: AiroCacheState,
+    proto: ai.Protocol,
+    interaction: u64,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> AiroRowReport {
+    match cache {
+        .Empty => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, "cassette cache uninitialized", "cassette cache uninitialized", mut base_buf),
+        .Failed { error, .. } => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf),
+        .Loaded { items, .. } => {
+            if interaction >= items.len() {
+                let msg = "interaction index ${interaction} out of range (len=${items.len()})"
+                airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+            } else {
+                match items[interaction] {
+                    .Invalid { error } => airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf),
+                    .Ready { status, has_content_type, content_type, body_encoding, headers, resp_body, req_url } => {
+                        let target: AirSseTarget = if proto == .OpenAiChat
+                            && (req_url.starts_with("https://api.mistral.ai/") || req_url.starts_with("http://api.mistral.ai/"))
+                        {
+                            .MistralChat
+                        } else if proto == .OpenAiResponses
+                            && (req_url.starts_with("https://dashscope-intl.aliyuncs.com/") || req_url.starts_with("https://dashscope.aliyuncs.com/"))
+                        {
+                            .AlibabaResponses
+                        } else {
+                            .Core { proto }
+                        }
+                        airo_eval_interaction_target(
+                            proto,
+                            target,
+                            status,
+                            has_content_type,
+                            content_type,
+                            body_encoding,
+                            headers,
+                            resp_body,
+                            mut base_buf,
+                            mut cur_buf,
+                            mut tools_buf,
+                        )
+                    },
+                }
+            }
+        },
+    }
+}
+
+priv struct AiroRowKey {
+    priv path: str,
+    priv label: str,
+    priv interaction: u64,
+    priv ws_turn: Option<u64> = .None,
+}
+
+priv fn airo_encode_row_line(
+    path: str,
+    proto: ai.Protocol,
+    interaction: u64,
+    report: AiroRowReport,
+    mut out: std.bytes.Bytes,
+) {
+    let key = AiroRowKey { path: path.clone(), label: airo_protocol_label(proto), interaction }
+    airo_encode_row_line_key(key, report, mut out)
+}
+
+priv fn airo_encode_row_line_key(
+    key: AiroRowKey,
+    report: AiroRowReport,
+    mut out: std.bytes.Bytes,
+) {
+    let chunk_ok = report.mismatch is .None
+    out.clear()
+    out.push_str("{\"path\":")
+    std.json.push_str(mut out, key.path)
+    out.push_str(",\"protocol\":")
+    std.json.push_str(mut out, key.label)
+    out.push_str(",\"interaction\":")
+    out.push_u64(key.interaction)
+    if key.ws_turn is .Some(turn) {
+        out.push_str(",\"ws_turn\":")
+        out.push_u64(turn)
+    }
+    out.push_str(",\"status\":")
+    out.push_u64(report.status.to_u64())
+    out.push_str(",\"is_http_error\":")
+    air_push_bool(mut out, report.is_http_error)
+    out.push_str(",\"ok\":")
+    air_push_bool(mut out, report.ok)
+    out.push_str(",\"chunk_invariant\":")
+    air_push_bool(mut out, chunk_ok)
+    out.push_str(",\"events\":")
+    out.push_u64(report.events)
+    out.push_str(",\"finish\":")
+    match report.finish {
+        .Some(r) => std.json.push_str(mut out, ai.FinishReason.wire(r)),
+        .None => out.push_str("null"),
+    }
+    out.push_str(",\"error\":")
+    air_push_opt_str(mut out, report.error)
+    out.push_str(",\"digest\":")
+    std.json.push_str(mut out, report.digest)
+    match report.mismatch {
+        .Some(mm) => {
+            out.push_str(",\"mismatch_chunk\":")
+            out.push_u64(mm.chunk)
+            out.push_str(",\"mismatch_detail\":")
+            std.json.push_str(mut out, mm.detail)
+        },
+        .None => ()
+    }
+    out.push_str(",\"raw_finish\":")
+    if report.raw_finish.len() > 0u64 {
+        std.json.push_str(mut out, report.raw_finish)
+    } else {
+        out.push_str("null")
+    }
+    out.push_str(",\"error_kind\":")
+    air_push_opt_str(mut out, report.error_kind)
+    out.push_str(",\"error_status\":")
+    airo_push_opt_u16(mut out, report.error_status)
+    out.push_str(",\"retryable\":")
+    airo_push_opt_bool(mut out, report.retryable)
+    out.push_str(",\"retry_after_ms\":")
+    airo_push_opt_u64(mut out, report.retry_after_ms)
+    out.push_str(",\"tool_calls\":")
+    out.push_u64(report.tool_calls)
+    out.push_str(",\"usage\":")
+    airo_push_usage_obj(mut out, report.usage)
+    out.push_str(",\"text_len\":")
+    out.push_u64(report.proj.text_len)
+    out.push_str(",\"text_sha\":")
+    std.json.push_str(mut out, report.proj.text_sha)
+    out.push_str(",\"reasoning_len\":")
+    out.push_u64(report.proj.reasoning_len)
+    out.push_str(",\"reasoning_sha\":")
+    std.json.push_str(mut out, report.proj.reasoning_sha)
+    out.push_str(",\"tools\":")
+    out.push_str(report.proj.tools_json)
+    out.push_str(",\"event_seq\":")
+    out.push_str(report.proj.events_json)
+    out.push_str("}\n")
+}
+
+@derive(Copy, Eq)
+priv struct AiroRunCounts {
+    priv processed: u64,
+    priv load_errors: u64,
+    priv drift_rows: u64,
+}
+
+priv fn airo_record_row(mut counts: AiroRunCounts, report: AiroRowReport) {
+    counts.processed = counts.processed + 1u64
+    if report.error_kind == .Some("LoadError") {
+        counts.load_errors = counts.load_errors + 1u64
+    }
+    if !(report.mismatch is .None) {
+        counts.drift_rows = counts.drift_rows + 1u64
+    }
+}
+
+priv fn airo_run_failure(counts: AiroRunCounts) -> Option<str> {
+    if counts.processed == 0u64 {
+        return .Some("no eligible rows processed")
+    }
+    if counts.load_errors > 0u64 || counts.drift_rows > 0u64 {
+        return .Some("processed=${counts.processed} load_errors=${counts.load_errors} drift=${counts.drift_rows}")
+    }
+    .None
+}
+
+priv fn airo_stream_rows(
+    recordings_dir: str,
+    rows: Vec<AiroRow>,
+) -> AiroRunCounts needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let out_buf = std.io.StdoutWriter.new()
+    let line_buf = std.bytes.Bytes.with_capacity(512u64)
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+    let cache: AiroCacheState = .Empty
+    let counts = AiroRunCounts { processed: 0u64, load_errors: 0u64, drift_rows: 0u64 }
+    for i in 0u64..rows.len() {
+        airo_ensure_cached(mut cache, recordings_dir, rows[i].path)
+        let report = airo_eval_cached(
+            cache,
+            rows[i].protocol,
+            rows[i].interaction,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        )
+        airo_record_row(mut counts, report)
+        airo_encode_row_line(rows[i].path, rows[i].protocol, rows[i].interaction, report, mut line_buf)
+        out_buf.write_bytes(line_buf.view_of())?
+    }
+    std.io.StdoutWriter.finish(move out_buf)?
+    counts
+}
+
+priv fn airo_check_negative_control(
+    proto: ai.Protocol,
+    full_body: str,
+    dropped_body: str,
+    truncated_body: str,
+    mut base_buf: std.bytes.Bytes,
+    mut cur_buf: std.bytes.Bytes,
+    mut tools_buf: std.bytes.Bytes,
+) -> Option<str> {
+    let label = airo_protocol_label(proto)
+    let no_hdrs: Vec<ai.Header> = []
+    let full = airo_eval_interaction(proto, 200u16, true, "text/event-stream", "", no_hdrs, full_body, mut base_buf, mut cur_buf, mut tools_buf)
+    if !full.ok || !(full.mismatch is .None) || full.tool_calls != 1u64 {
+        return .Some("${label}: baseline tool stream failed")
+    }
+    let dropped = airo_eval_interaction(proto, 200u16, true, "text/event-stream", "", no_hdrs, dropped_body, mut base_buf, mut cur_buf, mut tools_buf)
+    if !(dropped.mismatch is .None) {
+        return .Some("${label}: dropped-delta stream broke chunk invariance")
+    }
+    if dropped.ok && dropped.proj.tools_json == full.proj.tools_json {
+        return .Some("${label}: dropped tool-argument delta did not fail or alter tool projection")
+    }
+    let trunc = airo_eval_interaction(proto, 200u16, true, "text/event-stream", "", no_hdrs, truncated_body, mut base_buf, mut cur_buf, mut tools_buf)
+    if !(trunc.mismatch is .None) {
+        return .Some("${label}: truncated stream broke chunk invariance")
+    }
+    if trunc.ok || trunc.error_kind != .Some("IncompleteStream") {
+        return .Some("${label}: truncated terminal event did not fail with IncompleteStream")
+    }
+    .None
+}
+
+priv fn airo_run_self_check() -> Option<str> {
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+
+    let oac_d1 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n"
+    let oac_d2 = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}]}}]}\n\n"
+    let oac_end = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n"
+    if airo_check_negative_control(.OpenAiChat, "${oac_d1}${oac_d2}${oac_end}", "${oac_d1}${oac_end}", "${oac_d1}${oac_d2}", mut base_buf, mut cur_buf, mut tools_buf) is .Some(err) {
+        return .Some(err)
+    }
+
+    let oar_head = "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"get_weather\",\"arguments\":\"\"}}\n\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"delta\":\"{\\\"city\\\":\"}\n\n"
+    let oar_d2 = "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"delta\":\"\\\"Paris\\\"}\"}\n\n"
+    let oar_done = "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"get_weather\",\"status\":\"completed\"}}\n\n"
+    let oar_end = "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r_1\",\"output\":[]}}\n\n"
+    if airo_check_negative_control(.OpenAiResponses, "${oar_head}${oar_d2}${oar_done}${oar_end}", "${oar_head}${oar_done}${oar_end}", "${oar_head}${oar_d2}${oar_done}", mut base_buf, mut cur_buf, mut tools_buf) is .Some(err) {
+        return .Some(err)
+    }
+
+    let ant_head = "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c_1\",\"name\":\"get_weather\",\"input\":{}}}\n\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"city\\\":\"}}\n\n"
+    let ant_d2 = "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"Paris\\\"}\"}}\n\n"
+    let ant_stop = "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n"
+    let ant_end = "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\ndata: {\"type\":\"message_stop\"}\n\n"
+    if airo_check_negative_control(.Anthropic, "${ant_head}${ant_d2}${ant_stop}${ant_end}", "${ant_head}${ant_stop}${ant_end}", "${ant_head}${ant_d2}${ant_stop}", mut base_buf, mut cur_buf, mut tools_buf) is .Some(err) {
+        return .Some(err)
+    }
+
+    let ggl_full = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}}]},\"finishReason\":\"STOP\"}]}\n\n"
+    let ggl_drop = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c_1\",\"name\":\"get_weather\"}}]},\"finishReason\":\"STOP\"}]}\n\n"
+    let ggl_trunc = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}}]}}]}\n\n"
+    if airo_check_negative_control(.Google, ggl_full, ggl_drop, ggl_trunc, mut base_buf, mut cur_buf, mut tools_buf) is .Some(err) {
+        return .Some(err)
+    }
+
+    .None
+}
+priv fn airo_write_self_check() -> u8 needs { std.sys.Stdio } {
+    match airo_run_self_check() {
+        .None => airo_write_stdout("ai-oracle: self-check ok\n"),
+        .Some(reason) => {
+            std.sys.Stdio.eprintln("ai-oracle: self-check failed: ${reason}")
+            1u8
+        },
+    }
+}

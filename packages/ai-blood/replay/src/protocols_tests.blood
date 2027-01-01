@@ -1,0 +1,858 @@
+/// Phase 2 Wave 1 protocol codec replay & encoding tests (`namespace ai_replay`).
+namespace ai_replay
+
+test "encodes anthropic messages request with tools and scrubbed tool ids" {
+    let msgs: Vec<ai.Message> = [
+        ai.Message { role: .User, parts: [ai.Part.Text { text: "What is the weather?" }] },
+        ai.Message { role: .Assistant, parts: [
+            ai.Part.Reasoning { text: "thinking", signature: .Some("sig") },
+            ai.Part.Text { text: "Let me check." },
+            ai.Part.ToolCall { id: "call.1", name: "get_weather", arguments_json: "{\"city\":\"Paris\"}" },
+        ] },
+        ai.Message { role: .Tool, parts: [
+            ai.Part.ToolResult { call_id: "call.1", tool_name: "get_weather", content: "sunny", is_error: false },
+        ] },
+        ai.Message { role: .Tool, parts: [
+            ai.Part.ToolResult { call_id: "call.two", tool_name: "get_weather", content: "rain", is_error: true },
+        ] },
+    ]
+    let tools: Vec<ai.ToolDef> = [
+        ai.ToolDef { name: "get_weather", description: "Weather", parameters_json: "{\"type\":\"object\"}" },
+    ]
+    let req: ai.Request = ai.Request {
+        model: "MiniMax-M3",
+        system: "Be concise.",
+        messages: msgs,
+        tools: tools,
+        tool_choice: .Some(.Named { name: "get_weather" }),
+        max_tokens: .Some(64),
+        temperature_raw: .Some("0.2"),
+    }
+    let encoded: str = ai.anthropic_encode_request(req, ai.provider_anthropic("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    assert ai.internal.json_str(root, "model") == .Some("MiniMax-M3")
+    assert ai.internal.json_bool(root, "stream") == .Some(true)
+    assert ai.internal.json_u64(root, "max_tokens") == .Some(64)
+    assert encoded.contains("\"system\":[{\"type\":\"text\",\"text\":\"Be concise.\"}]")
+    assert encoded.contains("\"input_schema\":{\"type\":\"object\"}")
+    assert encoded.contains("\"tool_choice\":{\"type\":\"tool\",\"name\":\"get_weather\"}")
+    assert encoded.contains("\"tool_use_id\":\"call_1\"")
+    assert encoded.contains("\"id\":\"call_1\"")
+    assert encoded.contains("\"input\":{\"city\":\"Paris\"}")
+    assert encoded.contains("\"type\":\"thinking\"")
+    assert encoded.contains("\"signature\":\"sig\"")
+    assert encoded.contains("\"is_error\":true")
+    assert encoded.contains("\"temperature\":0.2")
+    let msgs_opt: Option<std.json.Value> = ai.internal.json_get(root, "messages")
+    match msgs_opt {
+        .Some(mv) => match mv {
+            .List { items } => assert items.len() == 3,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    let no_msgs: Vec<ai.Message> = []
+    let req_def: ai.Request = ai.Request { model: "m", messages: no_msgs }
+    let enc_def: str = ai.anthropic_encode_request(req_def, ai.provider_anthropic("k"))
+    let root_def: std.json.Value = std.json.decode<std.json.Value>(enc_def)?
+    assert ai.internal.json_u64(root_def, "max_tokens") == .Some(32000)
+}
+
+test "encodes openai responses request with function tools and inputs" {
+    let msgs: Vec<ai.Message> = [
+        ai.Message { role: .User, parts: [ai.Part.Text { text: "What is the weather?" }] },
+        ai.Message { role: .Assistant, parts: [
+            ai.Part.Text { text: "Checking." },
+            ai.Part.ToolCall { id: "call_1", name: "get_weather", arguments_json: "{\"city\":\"Paris\"}" },
+        ] },
+        ai.Message { role: .Tool, parts: [
+            ai.Part.ToolResult { call_id: "call_1", tool_name: "get_weather", content: "sunny" },
+        ] },
+    ]
+    let tools: Vec<ai.ToolDef> = [
+        ai.ToolDef { name: "get_weather", description: "Weather", parameters_json: "{\"type\":\"object\"}" },
+    ]
+    let req: ai.Request = ai.Request {
+        model: "gpt-5.5",
+        system: "Use tools.",
+        messages: msgs,
+        tools: tools,
+        tool_choice: .Some(.Required),
+        max_tokens: .Some(80),
+        temperature_raw: .Some("0.5"),
+    }
+    let encoded: str = ai.openai_responses_encode_request(req, ai.provider_openai_responses("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    assert ai.internal.json_str(root, "model") == .Some("gpt-5.5")
+    assert ai.internal.json_bool(root, "stream") == .Some(true)
+    assert ai.internal.json_bool(root, "store") == .Some(false)
+    assert ai.internal.json_u64(root, "max_output_tokens") == .Some(80)
+    assert encoded.contains("\"include\":[\"reasoning.encrypted_content\"]")
+    assert encoded.contains("\"role\":\"developer\"")
+    assert encoded.contains("\"type\":\"input_text\"")
+    assert encoded.contains("\"type\":\"output_text\"")
+    assert encoded.contains("\"type\":\"function_call\"")
+    assert encoded.contains("\"call_id\":\"call_1\"")
+    assert encoded.contains("\"type\":\"function_call_output\"")
+    assert encoded.contains("\"type\":\"function\",\"name\":\"get_weather\"")
+    assert encoded.contains("\"parameters\":{\"type\":\"object\"}")
+    assert encoded.contains("\"strict\":false")
+    assert encoded.contains("\"tool_choice\":\"required\"")
+    assert encoded.contains("\"temperature\":0.5")
+    let input_opt: Option<std.json.Value> = ai.internal.json_get(root, "input")
+    match input_opt {
+        .Some(iv) => match iv {
+            .List { items } => assert items.len() == 5,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+    let tools_opt: Option<std.json.Value> = ai.internal.json_get(root, "tools")
+    match tools_opt {
+        .Some(tv) => match tv {
+            .List { items } => assert items.len() == 1,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "omits tool_choice when tools list is empty" {
+    let no_msgs: Vec<ai.Message> = []
+    let no_tools: Vec<ai.ToolDef> = []
+    let req: ai.Request = ai.Request {
+        model: "m",
+        messages: no_msgs,
+        tools: no_tools,
+        tool_choice: .Some(.Required),
+    }
+    let ant: str = ai.anthropic_encode_request(req, ai.provider_anthropic("k"))
+    let oar: str = ai.openai_responses_encode_request(req, ai.provider_openai_responses("k"))
+    let oac: str = ai.openai_chat_encode_request(req, ai.provider_opencode("k"))
+    let ggl: str = ai.google_encode_request(req, ai.provider_google("k"))
+    assert !ant.contains("\"tool_choice\"")
+    assert !oar.contains("\"tool_choice\"")
+    assert !oac.contains("\"tool_choice\"")
+    assert !ggl.contains("\"toolConfig\"")
+}
+
+test "encodes google gemini request without model or stream and merges tool responses" {
+    let msgs: Vec<ai.Message> = [
+        ai.Message { role: .User, parts: [ai.Part.Text { text: "Weather?" }] },
+        ai.Message { role: .Assistant, parts: [
+            ai.Part.Reasoning { text: "thinking", signature: .Some("sig") },
+            ai.Part.Text { text: "Checking." },
+            ai.Part.ToolCall { id: "call_1", name: "get_weather", arguments_json: "{\"city\":\"Paris\"}", thought_signature: .Some("tsig") },
+        ] },
+        ai.Message { role: .Tool, parts: [
+            ai.Part.ToolResult { call_id: "call_1", tool_name: "get_weather", content: "sunny" },
+        ] },
+        ai.Message { role: .Tool, parts: [
+            ai.Part.ToolResult { call_id: "call_2", tool_name: "get_weather", content: "rain" },
+        ] },
+    ]
+    let tools: Vec<ai.ToolDef> = [
+        ai.ToolDef { name: "get_weather", description: "Weather", parameters_json: "{\"type\":\"object\"}" },
+    ]
+    let req: ai.Request = ai.Request {
+        model: "gemini-3.5-flash",
+        system: "Be brief.",
+        messages: msgs,
+        tools: tools,
+        tool_choice: .Some(.Named { name: "get_weather" }),
+        max_tokens: .Some(128),
+        temperature_raw: .Some("0.1"),
+    }
+    let encoded: str = ai.google_encode_request(req, ai.provider_google("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    assert ai.internal.json_get(root, "model").is_none()
+    assert ai.internal.json_get(root, "stream").is_none()
+    let sys_opt: Option<std.json.Value> = ai.internal.json_get(root, "systemInstruction")
+    assert sys_opt.is_some()
+    assert encoded.contains("\"text\":\"Be brief.\"")
+    assert encoded.contains("\"thought\":true")
+    assert encoded.contains("\"thoughtSignature\":\"sig\"")
+    assert encoded.contains("\"functionCall\":{\"id\":\"call_1\",\"name\":\"get_weather\",\"args\":{\"city\":\"Paris\"}}")
+    assert encoded.contains("\"thoughtSignature\":\"tsig\"")
+    assert encoded.contains("\"functionResponse\"")
+    assert encoded.contains("\"parametersJsonSchema\":{\"type\":\"object\"}")
+    assert encoded.contains("\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"ANY\",\"allowedFunctionNames\":[\"get_weather\"]}}")
+    assert encoded.contains("\"generationConfig\":{\"maxOutputTokens\":128,\"temperature\":0.1}")
+    let contents_opt: Option<std.json.Value> = ai.internal.json_get(root, "contents")
+    match contents_opt {
+        .Some(cv) => match cv {
+            .List { items } => assert items.len() == 3,
+            _ => assert false,
+        },
+        .None => assert false,
+    }
+}
+
+test "rejects streams without finish reasons on all three protocols" {
+    let ant_st = ai.AnthropicStreamState.new()
+    let ant_out: Vec<ai.StreamEvent> = []
+    let ant_incomplete: bool = try {
+        ai.anthropic_feed_data(mut ant_st, "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":1}}}", mut ant_out)?
+        ai.anthropic_feed_data(mut ant_st, "{\"type\":\"message_stop\"}", mut ant_out)?
+        ai.anthropic_finish(mut ant_st, mut ant_out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert ant_incomplete
+    let oar_st = ai.ResponsesStreamState.new()
+    let oar_out: Vec<ai.StreamEvent> = []
+    let oar_incomplete: bool = try {
+        ai.openai_responses_feed_data(mut oar_st, "{\"type\":\"response.created\",\"response\":{}}", mut oar_out)?
+        ai.openai_responses_finish(mut oar_st, mut oar_out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert oar_incomplete
+    let ggl_st = ai.GoogleStreamState.new()
+    let ggl_out: Vec<ai.StreamEvent> = []
+    let ggl_incomplete: bool = try {
+        ai.google_feed_data(mut ggl_st, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}", mut ggl_out)?
+        ai.google_finish(mut ggl_st, mut ggl_out, .RequireReason)?
+        false
+    } catch { e => e.kind == .IncompleteStream }
+    assert ggl_incomplete
+}
+
+test "replays encrypted responses reasoning without summary deltas and rejects foreign provenance" {
+    let st = ai.ResponsesStreamState.new()
+    let evs: Vec<ai.StreamEvent> = []
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_enc\",\"encrypted_content\":\"ENC_BLOB\",\"summary\":[]}}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_enc\",\"encrypted_content\":\"ENC_BLOB\",\"summary\":[]}}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1,\"total_tokens\":2}}}", mut evs)?
+    ai.openai_responses_finish(mut st, mut evs, .RequireReason)?
+    let got_sig: str = ""
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningEnd { signature: .Some(s), .. } { got_sig = s.clone() }
+    }
+    assert got_sig == "ENC_BLOB"
+    let req = ai.Request {
+        model: "gpt-5",
+        messages: [ai.Message {
+            role: .Assistant,
+            parts: [
+                .Reasoning { text: "", signature: .Some("ENC_BLOB"), protocol: "openai-responses" },
+                .Reasoning { text: "foreign", signature: .Some("ANT_SIG"), protocol: "anthropic" },
+                .Text { text: "ok" },
+            ],
+        }],
+    }
+    let cfg = ai.provider_openai_responses("k")
+    let enc: str = ai.openai_responses_encode_request(req, cfg)
+    assert enc.contains("ENC_BLOB")
+    assert !enc.contains("ANT_SIG")
+    let ant_enc: str = ai.anthropic_encode_request(req, ai.provider_anthropic("k"))
+    assert ant_enc.contains("ANT_SIG")
+    assert !ant_enc.contains("ENC_BLOB")
+}
+
+test "extends responses arguments suffix and skips incomplete tool calls" {
+    let st = ai.ResponsesStreamState.new()
+    let evs: Vec<ai.StreamEvent> = []
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"\"}}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\"}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}", mut evs)?
+    ai.openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}", mut evs)?
+    ai.openai_responses_finish(mut st, mut evs, .RequireReason)?
+    let got_args: str = ""
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { arguments_json, .. } { got_args = arguments_json.clone() }
+    }
+    assert got_args == "{\"path\":\"a.txt\"}"
+
+    // Incomplete response must not queue unfinished tool call
+    let st2 = ai.ResponsesStreamState.new()
+    let evs2: Vec<ai.StreamEvent> = []
+    ai.openai_responses_feed_data(mut st2, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"arguments\":\"\"}}", mut evs2)?
+    ai.openai_responses_feed_data(mut st2, "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r2\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"status\":\"incomplete\",\"arguments\":\"{\"}]}}", mut evs2)?
+    ai.openai_responses_finish(mut st2, mut evs2, .RequireReason)?
+    let calls2: u64 = 0
+    for i in 0..evs2.len() {
+        if evs2[i] is .ToolCall { calls2 += 1 }
+    }
+    assert calls2 == 0
+}
+
+test "avoids google duplicate generated call ids when model supplies tool_1" {
+    let st = ai.GoogleStreamState.new()
+    let evs: Vec<ai.StreamEvent> = []
+    ai.google_feed_data(mut st, "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"tool_1\",\"name\":\"read\",\"args\":{\"path\":\"a\"}}},{\"functionCall\":{\"name\":\"read\",\"args\":{\"path\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}", mut evs)?
+    ai.google_finish(mut st, mut evs, .RequireReason)?
+    let cids: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { id, .. } { cids.push(id.clone()) }
+    }
+    assert cids.len() == 2
+    assert cids[0] == "tool_1"
+    assert cids[1] == "tool_2"
+}
+
+test "skips local tool dispatch for anthropic server_tool_use and interrupted tool_use" {
+    let st = ai.AnthropicStreamState.new()
+    let evs: Vec<ai.StreamEvent> = []
+    ai.anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\",\"input\":{}}}", mut evs)?
+    ai.anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut evs)?
+    ai.anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut evs)?
+    ai.anthropic_finish(mut st, mut evs, .RequireReason)?
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { provider_executed, .. } {
+            assert provider_executed
+        }
+    }
+
+    let st2 = ai.AnthropicStreamState.new()
+    let evs2: Vec<ai.StreamEvent> = []
+    ai.anthropic_feed_data(mut st2, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"write\",\"input\":{}}}", mut evs2)?
+    ai.anthropic_finish(mut st2, mut evs2, .AllowPartial)?
+    for i in 0..evs2.len() {
+        assert !(evs2[i] is .ToolCall)
+    }
+}
+
+test "round trips anthropic redacted thinking blocks" {
+    let st = ai.AnthropicStreamState.new()
+    let evs: Vec<ai.StreamEvent> = []
+    ai.anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"REDACTED_XYZ\"}}", mut evs)?
+    ai.anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut evs)?
+    ai.anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut evs)?
+    ai.anthropic_finish(mut st, mut evs, .RequireReason)?
+    let got_field: str = ""
+    let got_sig: Option<str> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningStart { field, .. } {
+            got_field = field.clone()
+        }
+        if evs[i] is .ReasoningEnd { signature: sig_opt, .. } {
+            got_sig = sig_opt.clone()
+        }
+    }
+    assert got_field == "redacted_thinking"
+    assert got_sig == .Some("REDACTED_XYZ")
+    let req: ai.Request = ai.Request {
+        model: "claude-sonnet-4",
+        messages: [ai.Message { role: .Assistant, parts: [
+            ai.Part.Reasoning {
+                text: "",
+                field: "redacted_thinking",
+                signature: .Some("REDACTED_XYZ"),
+                protocol: "anthropic",
+            },
+        ] }],
+    }
+    let enc: str = ai.anthropic_encode_request(req, ai.provider_anthropic("k"))
+    assert enc.contains("\"type\":\"redacted_thinking\"")
+    assert enc.contains("\"data\":\"REDACTED_XYZ\"")
+}
+
+test "preserves google thoughtSignature on plain text and empty trailing parts" {
+    let st = ai.GoogleStreamState.new()
+    let evs: Vec<ai.StreamEvent> = []
+    ai.google_feed_data(mut st, "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"},{\"thoughtSignature\":\"TS_TXT\"}]},\"finishReason\":\"STOP\"}]}", mut evs)?
+    ai.google_finish(mut st, mut evs, .RequireReason)?
+    let got_ts: Option<str> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .TextEnd { thought_signature, .. } {
+            got_ts = thought_signature.clone()
+        }
+    }
+    assert got_ts == .Some("TS_TXT")
+    let req: ai.Request = ai.Request {
+        model: "gemini-3.5-flash",
+        messages: [ai.Message { role: .Assistant, parts: [
+            ai.Part.Text { text: "hi", thought_signature: .Some("TS_TXT") },
+        ] }],
+    }
+    let enc: str = ai.google_encode_request(req, ai.provider_google("k"))
+    assert enc.contains("\"text\":\"hi\",\"thoughtSignature\":\"TS_TXT\"")
+}
+
+test "chat and google ignore non-zero candidate finish_reason for candidate 0 tool" {
+    let st_c = ai.CodecState.new(.OpenAiChat)
+    let ev_c: Vec<ai.StreamEvent> = []
+    st_c.feed("{\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut ev_c)?
+    st_c.feed("{\"choices\":[{\"index\":1,\"finish_reason\":\"stop\"}]}", mut ev_c)?
+    let c_inc: bool = try {
+        st_c.finish(mut ev_c, .RequireReason)?
+        false
+    } catch {
+        ai.Error { kind, .. } => kind == .IncompleteStream,
+    }
+    let c_tools: u64 = 0u64
+    for i in 0..ev_c.len() {
+        if ev_c[i] is .ToolCall { c_tools += 1u64 }
+    }
+    assert c_inc && c_tools == 0u64
+
+    let st_g = ai.CodecState.new(.Google)
+    let ev_g: Vec<ai.StreamEvent> = []
+    st_g.feed("{\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"f\",\"args\":{\"a\":1}}}]}}]}", mut ev_g)?
+    st_g.feed("{\"candidates\":[{\"index\":1,\"finishReason\":\"STOP\"}]}", mut ev_g)?
+    let g_inc: bool = try {
+        st_g.finish(mut ev_g, .RequireReason)?
+        false
+    } catch {
+        ai.Error { kind, .. } => kind == .IncompleteStream,
+    }
+    let g_tools: u64 = 0u64
+    for i in 0..ev_g.len() {
+        if ev_g[i] is .ToolCall { g_tools += 1u64 }
+    }
+    assert g_inc && g_tools == 0u64
+}
+
+test "chat preserves reasoning-inclusive output on unchanged partial trailer and revisions" {
+    let st1 = ai.CodecState.new(.OpenAiChat)
+    let ev1: Vec<ai.StreamEvent> = []
+    st1.feed("{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170}}", mut ev1)?
+    st1.feed("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100}}", mut ev1)?
+    assert st1.usage().output_tokens == 70u64 && st1.usage().total_tokens == 170u64
+
+    let st2 = ai.CodecState.new(.OpenAiChat)
+    let ev2: Vec<ai.StreamEvent> = []
+    st2.feed("{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170}}", mut ev2)?
+    st2.feed("{\"choices\":[{\"index\":0,\"finish_reason\":\"stop\"}],\"usage\":{\"completion_tokens\":60}}", mut ev2)?
+    assert st2.usage().output_tokens == 80u64 && st2.usage().total_tokens == 180u64
+}
+
+test "anthropic releases overlapping tool calls in stop order when stopped in reverse" {
+    let st = ai.CodecState.new(.Anthropic)
+    let ev: Vec<ai.StreamEvent> = []
+    st.feed("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"a\",\"input\":{}}}", mut ev)?
+    st.feed("{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"b\",\"input\":{}}}", mut ev)?
+    st.feed("{\"type\":\"content_block_stop\",\"index\":1}", mut ev)?
+    st.feed("{\"type\":\"content_block_stop\",\"index\":0}", mut ev)?
+    st.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}", mut ev)?
+    st.finish(mut ev, .RequireReason)?
+    let ids: Vec<str> = []
+    for i in 0..ev.len() {
+        if ev[i] is .ToolCall { id, .. } { ids.push(id.clone()) }
+    }
+    assert ids.len() == 2u64 && ids[0] == "t1" && ids[1] == "t0"
+}
+
+test "negative controls catch dropped tool deltas and truncated terminal events across all four protocols" {
+    assert airo_run_self_check() is .None
+}
+
+test "ws replay fails on truncated or zero-turn cassettes while counting recorded provider errors" {
+    let send_ev: str = "{\"direction\":\"client\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.create\\\"}\"}"
+    let delta_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.output_text.delta\\\",\\\"delta\\\":\\\"partial\\\"}\"}"
+    let bad_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{not-json\"}"
+    let err_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"bad ref\\\"},\\\"status\\\":400}\"}"
+    let rl_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.failed\\\",\\\"response\\\":{\\\"error\\\":{\\\"type\\\":\\\"rate_limit_error\\\",\\\"message\\\":\\\"slow down\\\"}}}\"}"
+
+    let trunc_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${delta_ev}]}]}"
+    let trunc_failed: bool = match airo_replay_ws_text(trunc_doc) {
+        .Failed { message } => message.contains("IncompleteStream"),
+        .Ok | .Invalid => false,
+    }
+    assert trunc_failed
+
+    let trunc_sse: str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
+    let base_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let c7_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let c64_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let m0: AiroRunMeta = airo_run_once(.OpenAiResponses, trunc_sse, .WholeBody, .Skip, mut base_buf, mut tools_buf)
+    let m7: AiroRunMeta = airo_run_once(.OpenAiResponses, trunc_sse, .Fixed(7u64), .Skip, mut c7_buf, mut tools_buf)
+    let m64: AiroRunMeta = airo_run_once(.OpenAiResponses, trunc_sse, .Fixed(64u64), .Skip, mut c64_buf, mut tools_buf)
+    assert !m0.ok && m0.error_kind == "IncompleteStream"
+    assert !m7.ok && m7.error_kind == "IncompleteStream"
+    assert !m64.ok && m64.error_kind == "IncompleteStream"
+    assert airo_first_diff(base_buf.view_of(), c7_buf.view_of()) is .None
+    assert airo_first_diff(base_buf.view_of(), c64_buf.view_of()) is .None
+    let turn_failed: bool = match airo_replay_ws_turn(trunc_sse, mut base_buf, mut c7_buf, mut tools_buf) {
+        .Failed { detail } => detail.contains("IncompleteStream"),
+        .Events | .ProviderError => false,
+    }
+    assert turn_failed
+
+    // Malformed server payload fails closed instead of counting as a provider error.
+    let bad_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${bad_ev}]}]}"
+    let bad_failed: bool = match airo_replay_ws_text(bad_doc) {
+        .Failed { message } => message.contains("InvalidOutput"),
+        .Ok | .Invalid => false,
+    }
+    assert bad_failed
+
+    // Zero-turn WS cassettes (empty interactions or only empty-event interactions) fail.
+    let empty_failed: bool = match airo_replay_ws_text("{\"version\":1,\"interactions\":[]}") {
+        .Failed { message } => message.contains("no WebSocket turns"),
+        .Ok | .Invalid => false,
+    }
+    assert empty_failed
+    let empty_ev_failed: bool = match airo_replay_ws_text("{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[]}]}") {
+        .Failed { message } => message.contains("no WebSocket turns"),
+        .Ok | .Invalid => false,
+    }
+    assert empty_ev_failed
+
+    // Genuine recorded provider error events count as error turns and pass.
+    let err_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${err_ev},${send_ev},${rl_ev}]}]}"
+    let err_ok: bool = match airo_replay_ws_text(err_doc) {
+        .Ok { interactions, count, extra, errors, .. } => interactions == 1u64 && count == 2u64 && extra == 0u64 && errors == 2u64,
+        .Failed | .Invalid => false,
+    }
+    assert err_ok
+}
+
+priv fn airpt_step_finish_fp(u: ai.Usage) -> str {
+    let evs: Vec<ai.StreamEvent> = [
+        .StepFinish { index: 2u32, reason: .ToolCalls, raw_reason: "tool_calls", usage: u },
+    ]
+    let s: AirSummary = air_analyze(evs)
+    s.event_fps[0u64].clone()
+}
+
+priv fn airpt_all_modes_invalid_with_prefix(raw: str, prefix: str) -> bool {
+    let emb_ok: bool = match airo_replay_embed_text(.OpenAi, raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let dec_ok: bool = match airo_replay_decision_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let img_ok: bool = match airo_replay_image_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let sp_ok: bool = match airo_replay_speech_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let tr_ok: bool = match airo_replay_transcription_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let vid_ok: bool = match airo_replay_video_text(.None, raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Report => false,
+    }
+    let cnt_ok: bool = match airo_replay_count_text(.Extraction, raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    emb_ok && dec_ok && img_ok && sp_ok && tr_ok && vid_ok && cnt_ok
+}
+
+test "airo_is_recorded_provider_error classifies every ErrorKind variant and separates BadReply" {
+    let recorded: Vec<ai.ErrorKind> = [
+        .RateLimit,
+        .QuotaExceeded,
+        .ContextOverflow,
+        .PayloadTooLarge,
+        .MediaLimit,
+        .InvalidReasoning,
+        .InvalidRequest,
+        .Authentication,
+        .ContentFilter,
+        .ProviderInternal,
+        .ProviderUnknown,
+    ]
+    let non_recorded: Vec<ai.ErrorKind> = [
+        .IncompleteStream,
+        .InvalidOutput,
+        .Timeout,
+        .Network,
+        .Cancelled,
+        .Unsupported,
+    ]
+    assert recorded.len() + non_recorded.len() == 17u64
+    for k in recorded { assert airo_is_recorded_provider_error(k) }
+    for k in non_recorded { assert !airo_is_recorded_provider_error(k) }
+
+    let canon: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let trunc_meta: AiroRunMeta = airo_run_once(
+        .OpenAiResponses,
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+        .WholeBody,
+        .Skip,
+        mut canon,
+        mut tools_buf,
+    )
+    assert !trunc_meta.ok && trunc_meta.error_kind == "IncompleteStream" && trunc_meta.ai_error_kind == .Some(.IncompleteStream)
+    assert airo_ws_turn_from_meta(trunc_meta) is .Failed
+
+    let inv_meta: AiroRunMeta = airo_run_once(
+        .OpenAiResponses,
+        "data: {not-json\n\n",
+        .WholeBody,
+        .Skip,
+        mut canon,
+        mut tools_buf,
+    )
+    assert !inv_meta.ok && inv_meta.error_kind == "InvalidOutput" && inv_meta.ai_error_kind == .Some(.InvalidOutput)
+    assert airo_ws_turn_from_meta(inv_meta) is .Failed
+
+    let rl_meta: AiroRunMeta = airo_run_once(
+        .OpenAiResponses,
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow\"}}}\n\n",
+        .WholeBody,
+        .Skip,
+        mut canon,
+        mut tools_buf,
+    )
+    assert !rl_meta.ok && rl_meta.error_kind == "RateLimit" && rl_meta.ai_error_kind == .Some(.RateLimit)
+    assert airo_ws_turn_from_meta(rl_meta) is .ProviderError
+
+    let long_len: u64 = http.SSE_LINE_MAX + 16u64
+    let wire = std.bytes.Bytes.with_capacity(6u64 + long_len + 2u64)
+    wire.push_str("data: ")
+    wire.resize(6u64 + long_len, 120u8)
+    wire.push_str("\n\n")
+    let bad_sse: str = wire.to_str()?
+    let bad_meta: AiroRunMeta = airo_run_once(.OpenAiResponses, bad_sse, .WholeBody, .Skip, mut canon, mut tools_buf)
+    assert !bad_meta.ok && bad_meta.error_kind == "BadReply" && bad_meta.ai_error_kind is .None
+    let bad_failed: bool = match airo_ws_turn_from_meta(bad_meta) {
+        .Failed { detail } => detail.contains("BadReply"),
+        .Events | .ProviderError => false,
+    }
+    assert bad_failed
+}
+
+test "air_load_interactions rejects missing, non-list, and malformed JSON across all seven modes" {
+    let empty_ok = try {
+        air_load_interactions("{\"interactions\":[]}")?.len() == 0u64
+    } catch {
+        std.json.Bad { .. } => false,
+        Malformed { .. } => false,
+    }
+    assert empty_ok
+    let two_ok = try {
+        air_load_interactions("{\"interactions\":[{},{\"a\":1}]}")?.len() == 2u64
+    } catch {
+        std.json.Bad { .. } => false,
+        Malformed { .. } => false,
+    }
+    assert two_ok
+
+    let missing_cases: Vec<str> = [
+        "{}",
+        "[]",
+        "null",
+        "{\"interactions\":null}",
+        "{\"interactions\":true}",
+        "{\"interactions\":42}",
+        "{\"interactions\":\"[]\"}",
+        "{\"interactions\":{}}",
+    ]
+    for raw in missing_cases {
+        let is_missing = try {
+            let _ = air_load_interactions(raw)?
+            false
+        } catch {
+            Malformed { .. } => {
+                CASSETTE_MISSING_INTERACTIONS == "missing or non-list interactions field"
+            },
+            std.json.Bad { .. } => false,
+        }
+        assert is_missing
+    }
+
+    let malformed_cases: Vec<str> = [
+        "",
+        "{bad",
+        "{\"interactions\":[",
+        "{\"interactions\":[1,]}",
+    ]
+    for raw in malformed_cases {
+        let is_bad = try {
+            let _ = air_load_interactions(raw)?
+            false
+        } catch {
+            std.json.Bad { at, field, .. } => {
+                format_cassette_json_bad(at, field).starts_with("invalid cassette json at byte ")
+            },
+            Malformed { .. } => false,
+        }
+        assert is_bad
+    }
+
+    assert airpt_all_modes_invalid_with_prefix("{}", "missing or non-list interactions field")
+    assert airpt_all_modes_invalid_with_prefix("{\"interactions\":{}}", "missing or non-list interactions field")
+    assert airpt_all_modes_invalid_with_prefix("{bad", "invalid cassette json at byte ")
+    let meta_env: Cassette = air_load_cassette("{\"metadata\":{\"name\":\"demo\"},\"interactions\":[]}")?
+    assert meta_env.name == "demo" && meta_env.interactions.len() == 0u64
+    assert airws_load_status("null") == "malformed" && air_load_fails("null")
+}
+
+test "shared StreamEvent JSON encoder matches between airo_encode_ok and air_analyze with full StepFinish usage" {
+    let cost: f64 = 0.0125
+    let cost_bits: u64 = cost.to_bits()
+    let full_usage = ai.Usage {
+        input_tokens: 11u64,
+        output_tokens: 22u64,
+        reasoning_tokens: 33u64,
+        cache_read_tokens: 44u64,
+        cache_write_tokens: 55u64,
+        total_tokens: 165u64,
+        cost_usd: cost,
+        has_cost: true,
+    }
+    let evs: Vec<ai.StreamEvent> = [
+        .StepStart { index: 2u32 },
+        .StepFinish { index: 2u32, reason: .ToolCalls, raw_reason: "tool_calls", usage: full_usage },
+        .Finish { reason: .ToolCalls, raw_reason: "tool_calls", usage: full_usage },
+    ]
+    let summary: AirSummary = air_analyze(evs)
+    assert summary.event_fps.len() == 3u64
+    let want_sf: str = "[\"SF\",2,\"tool-calls\",\"tool_calls\",[11,22,33,44,55,165,true,${cost_bits}]]"
+    let want_fn: str = "[\"FN\",\"tool-calls\",\"tool_calls\",[11,22,33,44,55,165,true,${cost_bits}]]"
+    assert summary.event_fps[1u64] == want_sf
+    assert summary.event_fps[2u64] == want_fn
+
+    let canon: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let meta: AiroRunMeta = airo_encode_ok(evs, .Collect, mut canon, mut tools_buf)
+    let canon_v: std.json.Value = std.json.decode<std.json.Value>(canon.to_str()?)?
+    let sf_v: std.json.Value = std.json.decode<std.json.Value>(want_sf)?
+    let fn_v: std.json.Value = std.json.decode<std.json.Value>(want_fn)?
+    let canon_matches: bool = match ai.internal.json_get(canon_v, "events") {
+        .Some(.List { items }) => items.len() == 3u64
+            && items.get(1u64) == sf_v
+            && items.get(2u64) == fn_v,
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
+    }
+    assert canon_matches
+
+    // event_seq keeps omitting usage on StepFinish/Finish for diff_cassettes.ts compatibility.
+    let seq_v: std.json.Value = std.json.decode<std.json.Value>(meta.proj.events_json)?
+    let seq_compat: bool = match seq_v {
+        .List { items } => items.len() == 3u64
+            && ai.internal.json_get(items.get(1u64), "usage") is .None
+            && ai.internal.json_get(items.get(2u64), "usage") is .None,
+        .Null | .Bool | .Number | .Str | .Object => false,
+    }
+    assert seq_compat
+
+    // Every StepFinish usage field participates in the encoded fingerprint.
+    let variants: Vec<ai.Usage> = [
+        ai.Usage { input_tokens: 12u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 23u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 34u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 45u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 56u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 166u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: false },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: 0.025, has_cost: true },
+    ]
+    for u in variants {
+        assert airpt_step_finish_fp(u) != want_sf
+    }
+    let pos_zero = ai.Usage { has_cost: true, cost_usd: 0.0 }
+    let neg_zero = ai.Usage { has_cost: true, cost_usd: -0.0 }
+    assert airpt_step_finish_fp(pos_zero) == airpt_step_finish_fp(neg_zero)
+    let no_cost_a = ai.Usage { has_cost: false, cost_usd: 0.0 }
+    let no_cost_b = ai.Usage { has_cost: false, cost_usd: 9.99 }
+    assert airpt_step_finish_fp(no_cost_a) == airpt_step_finish_fp(no_cost_b)
+}
+
+priv fn airpt_event_encoded_pair(ev: ai.StreamEvent, want_canon: str, want_obj: str) -> bool {
+    let cb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ob: std.bytes.Bytes = std.bytes.Bytes.new()
+    air_push_event_json(mut cb, ev)
+    air_push_event_obj(mut ob, ev)
+    (cb.to_str() ?? "") == want_canon && (ob.to_str() ?? "") == want_obj
+}
+
+test "unified air_push_event preserves canonical and object schemas for all 14 variants and airo_encode_ok matches air_analyze" {
+    let fin_usage = ai.Usage { input_tokens: 3u64, output_tokens: 4u64, total_tokens: 7u64 }
+    let evs: Vec<ai.StreamEvent> = [
+        .StepStart { index: 0u32 },
+        .ReasoningStart { id: "r1", field: "thinking" },
+        .ReasoningDelta { id: "r1", text: "hmm", field: "thinking" },
+        .ReasoningEnd { id: "r1", signature: .Some("rsig") },
+        .TextStart { id: "t1" },
+        .TextDelta { id: "t1", text: "hi" },
+        .TextEnd { id: "t1", thought_signature: .None },
+        .ToolInputStart { id: "c1", name: "lookup" },
+        .ToolInputDelta { id: "c1", name: "lookup", text: "{}" },
+        .ToolInputEnd { id: "c1", name: "lookup", arguments: .Some("{}") },
+        .ToolInputError { id: "c2", name: "bad", raw_input: "{", error: "eof" },
+        .ToolCall { id: "c1", name: "lookup", arguments_json: "{}", thought_signature: .Some("tsig") },
+        .StepFinish { index: 0u32, reason: .Stop, raw_reason: "", usage: ai.Usage {} },
+        .Finish { reason: .Stop, raw_reason: "stop", usage: fin_usage },
+    ]
+    assert airpt_event_encoded_pair(evs[0u64], "[\"SS\",0]", "{\"kind\":\"StepStart\",\"index\":0}")
+    assert airpt_event_encoded_pair(evs[1u64], "[\"RS\",\"r1\",\"thinking\"]", "{\"kind\":\"ReasoningStart\",\"id\":\"r1\",\"field\":\"thinking\"}")
+    assert airpt_event_encoded_pair(evs[2u64], "[\"RD\",\"r1\",\"hmm\",\"thinking\"]", "{\"kind\":\"ReasoningDelta\",\"id\":\"r1\",\"field\":\"thinking\",\"text\":\"hmm\"}")
+    assert airpt_event_encoded_pair(evs[3u64], "[\"RE\",\"r1\",\"rsig\"]", "{\"kind\":\"ReasoningEnd\",\"id\":\"r1\",\"signature\":\"rsig\"}")
+    assert airpt_event_encoded_pair(evs[4u64], "[\"TS\",\"t1\"]", "{\"kind\":\"TextStart\",\"id\":\"t1\"}")
+    assert airpt_event_encoded_pair(evs[5u64], "[\"TD\",\"t1\",\"hi\"]", "{\"kind\":\"TextDelta\",\"id\":\"t1\",\"text\":\"hi\"}")
+    assert airpt_event_encoded_pair(evs[6u64], "[\"TE\",\"t1\",null]", "{\"kind\":\"TextEnd\",\"id\":\"t1\",\"signature\":null}")
+    assert airpt_event_encoded_pair(evs[7u64], "[\"TIS\",\"c1\",\"lookup\"]", "{\"kind\":\"ToolInputStart\",\"id\":\"c1\",\"name\":\"lookup\"}")
+    assert airpt_event_encoded_pair(evs[8u64], "[\"TID\",\"c1\",\"lookup\",\"{}\"]", "{\"kind\":\"ToolInputDelta\",\"id\":\"c1\",\"name\":\"lookup\",\"text\":\"{}\"}")
+    assert airpt_event_encoded_pair(evs[9u64], "[\"TIE\",\"c1\",\"lookup\",\"{}\"]", "{\"kind\":\"ToolInputEnd\",\"id\":\"c1\",\"name\":\"lookup\",\"args\":\"{}\"}")
+    assert airpt_event_encoded_pair(evs[10u64], "[\"TIERR\",\"c2\",\"bad\",\"{\",\"eof\"]", "{\"kind\":\"ToolInputError\",\"id\":\"c2\",\"name\":\"bad\",\"raw_input\":\"{\",\"error\":\"eof\"}")
+    assert airpt_event_encoded_pair(evs[11u64], "[\"TC\",\"c1\",\"lookup\",\"{}\",\"tsig\"]", "{\"kind\":\"ToolCall\",\"id\":\"c1\",\"name\":\"lookup\",\"args\":\"{}\",\"signature\":\"tsig\"}")
+    assert airpt_event_encoded_pair(evs[12u64], "[\"SF\",0,\"stop\",\"\",[0,0,0,0,0,0,false,0]]", "{\"kind\":\"StepFinish\",\"index\":0,\"finish\":\"stop\",\"raw_finish\":null}")
+    assert airpt_event_encoded_pair(evs[13u64], "[\"FN\",\"stop\",\"stop\",[3,4,0,0,0,7,false,0]]", "{\"kind\":\"Finish\",\"finish\":\"stop\",\"raw_finish\":\"stop\"}")
+    assert airpt_event_encoded_pair(
+        ai.StreamEvent.Finish { reason: .Stop, raw_reason: "", usage: ai.Usage {} },
+        "[\"FN\",\"stop\",\"\",[0,0,0,0,0,0,false,0]]",
+        "{\"kind\":\"Finish\",\"finish\":\"stop\",\"raw_finish\":null}",
+    )
+
+    let summary: AirSummary = air_analyze(evs)
+    let canon: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let meta: AiroRunMeta = airo_encode_ok(evs, .Collect, mut canon, mut tools_buf)
+    assert meta.finish == summary.finish
+    assert meta.raw_finish == summary.raw_finish
+    assert meta.usage == summary.usage
+    assert meta.tool_calls == 1u64
+    let canon_v: std.json.Value = std.json.decode<std.json.Value>(canon.to_str()?)?
+    let sum_ok: bool = match ai.internal.json_get(canon_v, "summary") {
+        .Some(sv) => ai.internal.json_u64(sv, "count") == .Some(14u64)
+            && ai.internal.json_str(sv, "finish") == .Some("stop")
+            && ai.internal.json_str(sv, "raw_finish") == .Some("stop")
+            && ai.internal.json_bool(sv, "saw_step_start") == .Some(summary.saw_step_start)
+            && ai.internal.json_bool(sv, "saw_step_finish") == .Some(summary.saw_step_finish),
+        .None => false,
+    }
+    assert sum_ok
+    let seq_v: std.json.Value = std.json.decode<std.json.Value>(meta.proj.events_json)?
+    let seq_ok: bool = match seq_v {
+        .List { items } => items.len() == 14u64,
+        .Null | .Bool | .Number | .Str | .Object => false,
+    }
+    assert seq_ok
+}
+
+test "google interactions pending_continuation lifecycle via public API" {
+    let st = ai.google_interactions_state_new()
+    assert st.pending_continuation().is_none()
+
+    let _ = ai.google_interactions_feed_data(
+        mut st,
+        "interaction.status_update",
+        "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_1\",\"status\":\"in_progress\",\"continuation_token\":\"tok_status\"}",
+    )?
+    assert st.pending_continuation().is_none()
+
+    let _ = ai.google_interactions_feed_data(
+        mut st,
+        "interaction.completed",
+        "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_next\"}}",
+    )?
+    assert st.pending_continuation() == .Some(ai.GoogleInteractionsContinuation {
+        interaction_id: "int_1",
+        continuation_token: "tok_next",
+    })
+
+    let _ = ai.google_interactions_feed_data(
+        mut st,
+        "interaction.completed",
+        "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"completed\"}}",
+    )?
+    assert st.pending_continuation().is_none()
+
+    let _ = ai.google_interactions_finish(mut st)?
+    assert st.pending_continuation().is_none()
+}

@@ -1,0 +1,286 @@
+/// Pure HTTP error classification and `Retry-After` header parsing (`namespace ai`, prefix `aih_`).
+/// Delegates to the single ordered classifier `ais_classify_error` in `src/error_classify.blood` without
+/// altering the locked 4-argument `classify_http_error` signature.
+namespace ai
+
+/// Matches JavaScript `Number.MAX_SAFE_INTEGER` (2^53 - 1), used by upstream `clampRetryAfterMs`.
+priv const AIH_MAX_RETRY_AFTER_MS: u64 = 9_007_199_254_740_991u64
+priv const AIH_MAX_RETRY_AFTER_SECS: u64 = 9_007_199_254_740u64
+
+@derive(Copy, Eq)
+priv enum AihRetryUnit {
+    Millis,
+    Seconds,
+}
+
+priv const AIH_WEEKDAYS: [str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+priv const AIH_MONTHS: [str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+
+priv fn aih_parse_ms_header(s: str) -> Option<u64> {
+    let (lo, hi): (u64, u64) = ais_trim_bounds(s, 0u64, s.len())
+    if lo == hi { return .None }
+    aih_parse_retry_duration_ms(s, lo, hi, .Millis)
+}
+
+/// Parses an integer or fractional ASCII millisecond or delta-seconds slice into milliseconds,
+/// rounding upward and clamping to `AIH_MAX_RETRY_AFTER_MS` (`Number.MAX_SAFE_INTEGER`), including
+/// on `u64` integer-part overflow. Rejects non-decimal syntax.
+priv fn aih_parse_retry_duration_ms(s: str, lo: u64, hi: u64, unit: AihRetryUnit) -> Option<u64> {
+    let i: u64 = lo
+    let int_part: u64 = 0u64
+    let int_digits: u64 = 0u64
+    while i < hi {
+        let c: u8 = s.byte(i)
+        if c < '0' || c > '9' { break }
+        let d: u64 = (c - '0').to_u64()
+        int_part = if int_part > (std.u64.MAX - d) / 10u64 { std.u64.MAX } else { int_part * 10u64 + d }
+        int_digits += 1u64
+        i += 1u64
+    }
+    if int_digits == 0u64 { return .None }
+    let frac_ms: u64 = 0u64
+    let round_up: bool = false
+    if i < hi {
+        if s.byte(i) != '.' { return .None }
+        i += 1u64
+        let frac_digits: u64 = 0u64
+        while i < hi {
+            let c: u8 = s.byte(i)
+            if c < '0' || c > '9' { return .None }
+            let d: u64 = (c - '0').to_u64()
+            if unit == .Seconds && frac_digits == 0u64 { frac_ms += d * 100u64 }
+            else if unit == .Seconds && frac_digits == 1u64 { frac_ms += d * 10u64 }
+            else if unit == .Seconds && frac_digits == 2u64 { frac_ms += d }
+            else if d != 0u64 { round_up = true }
+            frac_digits += 1u64
+            i += 1u64
+        }
+        if frac_digits == 0u64 { return .None }
+    }
+    let extra_ms: u64 = if round_up { frac_ms + 1u64 } else { frac_ms }
+    let base_ms: u64 = match unit {
+        .Millis => {
+            if int_part >= AIH_MAX_RETRY_AFTER_MS { return .Some(AIH_MAX_RETRY_AFTER_MS) }
+            int_part
+        }
+        .Seconds => {
+            if int_part > AIH_MAX_RETRY_AFTER_SECS { return .Some(AIH_MAX_RETRY_AFTER_MS) }
+            int_part * 1_000u64
+        }
+    }
+    let total: u64 = base_ms + extra_ms
+    if total > AIH_MAX_RETRY_AFTER_MS { .Some(AIH_MAX_RETRY_AFTER_MS) } else { .Some(total) }
+}
+
+priv fn aih_parse_fixed_digits(s: str, off: u64, count: u64) -> Option<u64> {
+    if off > s.len() || count > s.len() - off { return .None }
+    let acc: u64 = 0u64
+    for i: u64 in 0u64..count {
+        let c: u8 = s.byte(off + i)
+        if c < '0' || c > '9' { return .None }
+        acc = acc * 10u64 + (c - '0').to_u64()
+    }
+    .Some(acc)
+}
+
+priv fn aih_is_weekday_at(s: str, off: u64) -> bool {
+    for i: u64 in 0u64..AIH_WEEKDAYS.len() {
+        if std.text.matches_at(s, off, AIH_WEEKDAYS[i]) { return true }
+    }
+    false
+}
+
+priv fn aih_parse_month_at(s: str, off: u64) -> u64 {
+    for i: u64 in 0u64..AIH_MONTHS.len() {
+        if std.text.matches_at(s, off, AIH_MONTHS[i]) { return i + 1u64 }
+    }
+    0u64
+}
+
+/// Parses an RFC 9110 IMF-fixdate (`Wed, 21 Oct 2026 07:28:00 GMT`) when `now_ms > 0`, returning
+/// remaining milliseconds clamped to `[0, 9_007_199_254_740_991]`.
+priv fn aih_parse_imf_fixdate_ms(s: str, lo: u64, hi: u64, now_ms: u64) -> Option<u64> {
+    if now_ms == 0u64 || hi - lo != 29u64 { return .None }
+    if !aih_is_weekday_at(s, lo) || !std.text.matches_at(s, lo + 3u64, ", ") { return .None }
+    let .Some(day) = aih_parse_fixed_digits(s, lo + 5u64, 2u64) else { return .None }
+    if s.byte(lo + 7u64) != ' ' { return .None }
+    let month: u64 = aih_parse_month_at(s, lo + 8u64)
+    if month == 0u64 || s.byte(lo + 11u64) != ' ' { return .None }
+    let .Some(year) = aih_parse_fixed_digits(s, lo + 12u64, 4u64) else { return .None }
+    if s.byte(lo + 16u64) != ' ' { return .None }
+    let .Some(hour) = aih_parse_fixed_digits(s, lo + 17u64, 2u64) else { return .None }
+    if s.byte(lo + 19u64) != ':' { return .None }
+    let .Some(minute) = aih_parse_fixed_digits(s, lo + 20u64, 2u64) else { return .None }
+    if s.byte(lo + 22u64) != ':' { return .None }
+    let .Some(second) = aih_parse_fixed_digits(s, lo + 23u64, 2u64) else { return .None }
+    if !std.text.matches_at(s, lo + 25u64, " GMT") { return .None }
+    if day < 1u64 || day > 31u64 { return .None }
+    if hour > 23u64 || minute > 59u64 || second > 59u64 { return .None }
+    let date: std.time.Date = try {
+        std.time.date(year.to_i32(), std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    if year < 1970u64 { return .Some(0u64) }
+    let days: u64 = std.time.days_from_civil(date).to_u64()
+    let secs: u64 = days * 86_400u64 + hour * 3_600u64 + minute * 60u64 + second
+    let target_ms: u64 = secs * 1_000u64
+    if target_ms <= now_ms { return .Some(0u64) }
+    let diff_ms: u64 = target_ms - now_ms
+    if diff_ms > AIH_MAX_RETRY_AFTER_MS { .Some(AIH_MAX_RETRY_AFTER_MS) } else { .Some(diff_ms) }
+}
+
+/// Parses an HTTP `Retry-After` value (integer or fractional seconds rounded upward, or RFC 9110
+/// IMF-fixdate when `now_ms > 0`) into milliseconds, trimming ASCII whitespace and clamping to
+/// `9_007_199_254_740_991` ms (`Number.MAX_SAFE_INTEGER`). Past HTTP-dates clamp to `0`.
+pub fn parse_retry_after_ms_at(header_val: str, now_ms: u64) -> Option<u64> {
+    let (lo, hi): (u64, u64) = ais_trim_bounds(header_val, 0u64, header_val.len())
+    if lo == hi { return .None }
+    if aih_parse_retry_duration_ms(header_val, lo, hi, .Seconds) is .Some(ms) { return .Some(ms) }
+    aih_parse_imf_fixdate_ms(header_val, lo, hi, now_ms)
+}
+
+
+/// Resolves a retry delay in milliseconds from response headers (ASCII case-insensitive),
+/// preferring the first valid `retry-after-ms` (integer or fractional, rounded up), then
+/// `retry-after` (delta-seconds or IMF-fixdate when `now_ms > 0`). All values clamp to
+/// `9_007_199_254_740_991` ms (`Number.MAX_SAFE_INTEGER`).
+pub fn parse_retry_after_headers_at(headers: Vec<Header>, now_ms: u64) -> Option<u64> {
+    let fallback: Option<u64> = .None
+    let n: u64 = headers.len()
+    for i: u64 in 0u64..n {
+        if std.text.eq_ignore_ascii_case(headers[i].name, "retry-after-ms") {
+            if aih_parse_ms_header(headers[i].value) is .Some(ms) { return .Some(ms) }
+        } else if fallback.is_none() && std.text.eq_ignore_ascii_case(headers[i].name, "retry-after") {
+            fallback = parse_retry_after_ms_at(headers[i].value, now_ms)
+        }
+    }
+    fallback
+}
+
+
+/// Parses the first `x-should-retry` response header (strict `"true"` / `"false"`, matching
+/// upstream `retryHint` in `packages/ai/src/schema/errors.ts`).
+pub fn parse_should_retry_headers(headers: Vec<Header>) -> Option<bool> {
+    let n: u64 = headers.len()
+    for i: u64 in 0u64..n {
+        if std.text.eq_ignore_ascii_case(headers[i].name, "x-should-retry") {
+            if headers[i].value == "true" { return .Some(true) }
+            if headers[i].value == "false" { return .Some(false) }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn aih_response_error_message(root: std.json.Value) -> Option<str> {
+    let .Some(rv) = ai.internal.json_get(root, "response") else { return .None }
+    ais_nested_error_message(rv)
+}
+
+priv fn aih_extract_message(protocol: Protocol, root: std.json.Value) -> Option<str> {
+    match protocol {
+        .Anthropic => {
+            if ais_opt_nonblank_str(root, "message") is .Some(s) { return .Some(s) }
+            if ai.internal.json_get(root, "error") is .Some(ev) {
+                if ais_opt_nonblank_str(ev, "message") is .Some(s) { return .Some(s) }
+                if ais_opt_nonblank_str(ev, "type") is .Some(s) { return .Some(s) }
+                if ais_opt_str_value(ev) is .Some(s) { return .Some(s) }
+            }
+            ais_common_fallback_message(root)
+        }
+        .OpenAiResponses => {
+            if ais_opt_nonblank_str(root, "message") is .Some(s) { return .Some(s) }
+            if ais_nested_error_message(root) is .Some(s) { return .Some(s) }
+            if aih_response_error_message(root) is .Some(s) { return .Some(s) }
+            ais_common_fallback_message(root)
+        }
+        .OpenAiChat | .Google => {
+            if ais_nested_error_message(root) is .Some(s) { return .Some(s) }
+            ais_common_fallback_message(root)
+        }
+    }
+}
+
+/// Classifies an HTTP response from its wire protocol, HTTP status, response headers, body, and
+/// injected current epoch milliseconds `now_ms`. Delegates to `ais_classify_error` with no second
+/// reranking table, and applies retry headers/overrides only for failed (`>= 400`) HTTP statuses.
+pub fn classify_http_response_at(
+    protocol: Protocol,
+    status: u16,
+    headers: Vec<Header>,
+    body: str,
+    now_ms: u64,
+) -> Error {
+    let failed_http: bool = ais_is_failed_http_status(status)
+    let retry_after_ms: Option<u64> = if failed_http {
+        parse_retry_after_headers_at(headers, now_ms)
+    } else {
+        .None
+    }
+    let should_retry_hdr: Option<bool> = if failed_http {
+        parse_should_retry_headers(headers)
+    } else {
+        .None
+    }
+    let trimmed: str = body.trim()
+    let codes: Vec<str> = []
+    let n: u64 = headers.len()
+    for i: u64 in 0u64..n {
+        if std.text.eq_ignore_ascii_case(headers[i].name, "x-amzn-errortype") {
+            ais_push_aws_code(mut codes, headers[i].value)
+        }
+    }
+    let (root_opt, eff_status): (Option<std.json.Value>, u16) = ais_collect_http_codes(status, trimmed, mut codes)
+    let msg: str = match root_opt {
+        .Some(root) => aih_extract_message(protocol, root) ?? trimmed.clone(),
+        .None => if trimmed.len() == 0u64 { "HTTP ${status}" } else { trimmed.clone() },
+    }
+    ais_push_gateway_label_code(mut codes, msg)
+    ais_classify_error(eff_status, codes, msg, trimmed, retry_after_ms, should_retry_hdr)
+}
+
+/// Protocol-aware 3-argument wrapper around `classify_http_response_at` with no response headers.
+/// Named `classify_http_error_for` (matching `provider_opencode_for`) to avoid colliding with
+/// the locked 4-argument `classify_http_error` in `src/error_classify.blood`.
+pub fn classify_http_error_for(protocol: Protocol, status: u16, body: str) -> Error {
+    classify_http_response_at(protocol, status, [], body, 0u64)
+}
+
+/// Classifies a blank or `[DONE]` named SSE `event: error` payload without tying the caller to a
+/// `Protocol` variant. Returns `.None` for any other payload.
+priv fn aih_classify_sse_sentinel_error(data: str) -> Option<Error> {
+    let trimmed: view str = data.trim_view()
+    if trimmed.len() == 0u64 {
+        return .Some(Error {
+            kind: .ProviderUnknown,
+            message: "provider stream error",
+            retryable: true,
+        })
+    }
+    if trimmed == "[DONE]" {
+        return .Some(Error {
+            kind: .ProviderUnknown,
+            message: "[DONE]",
+            retryable: true,
+        })
+    }
+    .None
+}
+
+/// Classifies a named SSE `event: error` payload for `protocol`. Blank payloads return a
+/// retryable `ProviderUnknown` error (`"provider stream error"`); `[DONE]` returns a retryable
+/// `ProviderUnknown` error (`"[DONE]"`); other payloads delegate to
+/// `classify_http_error_for(protocol, 0u16, data)`.
+pub fn classify_sse_error_event(protocol: Protocol, data: str) -> Error {
+    if aih_classify_sse_sentinel_error(data) is .Some(err) { return err }
+    classify_http_error_for(protocol, 0u16, data)
+}
+
+/// Returns `true` for known proxy keepalives serialized as SSE `data:` payloads (matching
+/// upstream `packages/ai/src/route/framing.ts`) while preserving `[DONE]` for protocol codecs.
+pub fn is_sse_proxy_keepalive(data: str) -> bool {
+    data == "null" || data == ": keepalive"
+}

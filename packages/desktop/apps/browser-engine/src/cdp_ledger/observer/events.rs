@@ -46,7 +46,7 @@ impl TabCdpObserver {
         // before any filter below.
         let (mut obs, app_attached) = {
             let mut ledger = self.cdp_ledger.lock().unwrap();
-            let obs = ledger.observe_event(&method, &params, session_id.as_deref());
+            let obs = ledger.observe_event(&method, &params, session_id.as_deref(), self.extensions_active);
             (obs, ledger.app_attached)
         };
         if let Some(child_sid) = obs.new_web_session.as_deref() {
@@ -97,16 +97,22 @@ impl TabCdpObserver {
             for (attach, parent_sid) in obs.announce {
                 self.emit_cdp_event("Target.attachedToTarget", attach, parent_sid);
             }
+            for (attach, sid) in obs.announce_frames {
+                self.emit_cdp_event("Page.frameAttached", attach, sid);
+            }
         }
-        // `#274` Round-5 §4: with extensions active, `Page.*` events stay in the engine (frames
-        // reach the app through pruned `Page.getFrameTree` replies), and pop-up/navigation
-        // requests are never forwarded.
+        let screencast_blocked = method == "Page.screencastFrame"
+            && (session_id.is_some() || self.reach_granted(&crate::frame_authority::Reach::WholeTab).is_some());
+        // `#274` Round-5 §4: with extensions active, `EngineCdpLedger::observe_event` restricts
+        // `Page.*` to a fail-closed allowlist of committed non-extension frames and URLs;
+        // `ServiceWorker.*`, `Page.frameRequestedNavigation`, and `Page.windowOpen` are never
+        // forwarded.
         if !obs.forward
             || method.starts_with("ServiceWorker.")
-            || (self.extensions_active && method.starts_with("Page."))
             || matches!(method.as_str(), "Page.frameRequestedNavigation" | "Page.windowOpen")
             || whole_tab
             || blocked
+            || screencast_blocked
         {
             return;
         }

@@ -10,9 +10,10 @@ use indexmap::IndexMap;
 use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
-    ConflictError, DeviceInfo, DeviceNotFoundError, DeviceStatus, DeviceTransport, DeviceUpdateResult,
-    ExperimentalDeviceAddInput, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput, ForbiddenError,
-    InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState, ServiceUnavailableError,
+    ConflictError, DeviceCapability, DeviceInfo, DeviceNotFoundError, DeviceStatus, DeviceTransport,
+    DeviceUpdateResult, ExperimentalDeviceAddInput, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput,
+    ForbiddenError, InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState,
+    ServiceUnavailableError,
 };
 use opencode_util::{bail, error};
 
@@ -121,7 +122,7 @@ async fn select_targets(client: &Client, args: &DeviceUpdateArgs) -> error::Resu
     }
     let mut online = Vec::new();
     for device in client.experimental_device_list().await? {
-        if device.role != "worker" {
+        if !is_worker(&device) {
             continue;
         }
         if matches!(device.status, DeviceStatus::Online(_)) {
@@ -134,6 +135,11 @@ async fn select_targets(client: &Client, args: &DeviceUpdateArgs) -> error::Resu
         let _ = print("No online worker devices to update.\n");
     }
     Ok(online)
+}
+
+fn is_worker(device: &DeviceInfo) -> bool {
+    device.capabilities.as_deref().is_some_and(|caps| caps.contains(&DeviceCapability::Worker))
+        || device.role == "worker"
 }
 
 fn skip_reason(status: &DeviceStatus) -> String {
