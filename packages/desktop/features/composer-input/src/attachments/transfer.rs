@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::{PathAttachment, Server, UploadError};
+use opencode_kit::model::Attachment;
 use rune::{Tx, WakeKey};
 use rune::machine::{Attempt, Effects};
 #[cfg(not(target_arch = "wasm32"))]
@@ -138,13 +139,20 @@ pub fn attach_path(_host: &mut dyn AttachmentsHost, _path: &Path) {}
 
 /// A pasteboard payload has no source path even with a local server. Stage it exactly like
 /// a remote file (`packages/app/src/composer/attachments/attachments.ts` `add` / `stage`).
+/// Pasted text exists nowhere else in the app, so it attaches inline if its upload fails.
 pub fn upload_clipboard(host: &mut dyn AttachmentsHost, name: String, mime: &str, bytes: Vec<u8>) {
     let Some(server) = host.live_server() else {
         host.toast_fail(opencode_i18n::t!("rune.attach.failed").into(), opencode_i18n::t!("common.requestFailed").into());
         return;
     };
     host.on_draft_edited();
-    upload(host, server, name, mime.to_owned(), bytes.len() as u64, UploadSource::Clipboard(bytes));
+    let size = bytes.len() as u64;
+    let source = if mime == "text/plain" {
+        UploadSource::PastedText(Attachment { mime: mime.to_owned(), name: name.clone(), bytes: bytes.into(), media: None })
+    } else {
+        UploadSource::Clipboard(bytes)
+    };
+    upload(host, server, name, mime.to_owned(), size, source);
 }
 
 /// A picker change can leave native audio in a draft whose new model cannot read it.
@@ -174,6 +182,8 @@ pub(super) enum UploadSource {
     #[cfg(not(target_arch = "wasm32"))]
     File(PathBuf),
     Clipboard(Vec<u8>),
+    /// The attachment to land inline when the upload fails.
+    PastedText(Attachment),
     Inline(Arc<[u8]>),
     Handle {
         handle: rune::FileHandle,
@@ -414,6 +424,7 @@ pub(super) async fn execute_upload(
             std::fs::File::open(path).map(|file| (UploadBody::File(file), size)).map_err(|e| upload_io_error(&name, e))
         }
         UploadSource::Clipboard(bytes) => Ok((UploadBody::Slice(bytes.as_slice()), size)),
+        UploadSource::PastedText(text) => Ok((UploadBody::Slice(text.bytes.as_ref()), size)),
         UploadSource::Inline(bytes) => Ok((UploadBody::Slice(bytes.as_ref()), size)),
         UploadSource::Handle { handle, known_mime } => {
             resolve_handle_body(handle, &name, known_mime.is_some(), &stop).await.map(|resolved| {
@@ -619,20 +630,16 @@ pub fn poll_uploads(host: &mut dyn AttachmentsHost, tx: &mut Tx) -> bool {
     changed
 }
 
-fn take_same_draft(
-    host: &dyn AttachmentsHost,
-    attempt: Attempt,
-    run: Option<&UploadRun>,
-    aborted_same_draft: &mut Vec<(Attempt, bool)>,
-) -> bool {
-    if let Some(r) = run {
-        host.active_server() == r.server && host.draft_key() == r.draft
-    } else {
-        aborted_same_draft
-            .iter()
-            .position(|&(a, _)| a == attempt)
-            .is_some_and(|i| aborted_same_draft.swap_remove(i).1)
-    }
+/// The attempt's run, whether it is still listed or a timeout's Abort just took it.
+fn take_run(host: &mut dyn AttachmentsHost, attempt: Attempt, aborted: &mut Vec<(Attempt, UploadRun)>) -> Option<UploadRun> {
+    host.attach_mut().runner.runs.remove(&attempt).or_else(|| {
+        let i = aborted.iter().position(|(a, _)| *a == attempt)?;
+        Some(aborted.swap_remove(i).1)
+    })
+}
+
+fn is_same_draft(host: &dyn AttachmentsHost, run: Option<&UploadRun>) -> bool {
+    run.is_some_and(|r| host.active_server() == r.server && host.draft_key() == r.draft)
 }
 
 fn upload_effects(
@@ -641,24 +648,23 @@ fn upload_effects(
     mut done: Option<Result<PathAttachment, Option<Failed>>>,
     tx: &mut Tx,
 ) {
-    // Timeouts emit Abort right before Reject for the same attempt; remember whether each
-    // aborted run belonged to the active draft so Reject does not lose its scope once removed.
-    let mut aborted_same_draft: Vec<(Attempt, bool)> = Vec::new();
+    // Timeouts emit Abort right before Reject for the same attempt; keep each aborted run so
+    // Reject does not lose its draft or its pasted text once removed.
+    let mut aborted: Vec<(Attempt, UploadRun)> = Vec::new();
     for effect in effects {
         match effect {
             uploads::Effect::Run(_) | uploads::Effect::WakeAt(_) => {}
             uploads::Effect::Abort(attempt) => {
                 let run = host.attach_mut().runner.runs.remove(&attempt);
                 if let Some(run) = run {
-                    let same_draft = host.active_server() == run.server && host.draft_key() == run.draft;
-                    aborted_same_draft.push((attempt, same_draft));
                     run.stop.store(true, Ordering::Relaxed);
                     opencode_kit::client::Server::abort_upload(&run.tag);
+                    aborted.push((attempt, run));
                 }
             }
             uploads::Effect::Resolve(attempt) => {
-                let run = host.attach_mut().runner.runs.remove(&attempt);
-                let same_draft = take_same_draft(host, attempt, run.as_ref(), &mut aborted_same_draft);
+                let run = take_run(host, attempt, &mut aborted);
+                let same_draft = is_same_draft(host, run.as_ref());
                 if let (Some(run), Some(Ok(r))) = (run, done.take()) {
                     if let UploadSource::Inline(bytes) = &*run.source {
                         // A switch back, removal or tab change wins over the outstanding copy.
@@ -679,8 +685,8 @@ fn upload_effects(
                 }
             }
             uploads::Effect::Reject(attempt, why) => {
-                let run = host.attach_mut().runner.runs.remove(&attempt);
-                let same_draft = take_same_draft(host, attempt, run.as_ref(), &mut aborted_same_draft);
+                let run = take_run(host, attempt, &mut aborted);
+                let same_draft = is_same_draft(host, run.as_ref());
                 let failed = match done.take() {
                     Some(Err(Some(f))) => Some(f),
                     _ => None,
@@ -698,6 +704,12 @@ fn upload_effects(
                 };
                 // Desktop's `onUploadError` toast: no action, gone after the region's 5 s.
                 host.toast_say(opencode_i18n::t!("prompt.toast.uploadFailed.title").into(), line);
+                // Inline text goes to the model whole rather than by path, but the paste isn't lost.
+                if let Some(run) = &run
+                    && let UploadSource::PastedText(text) = &*run.source
+                {
+                    host.land_inline(&run.server, run.draft.as_deref(), text.clone());
+                }
                 tx.animated();
                 if same_draft {
                     tx.follow_edge();
