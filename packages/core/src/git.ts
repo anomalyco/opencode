@@ -1213,6 +1213,50 @@ const layer = Layer.effect(
       return new Set(listed)
     })
 
+    /**
+     * For paths the filesystem may treat as one file, such as `Button.tsx` and `button.tsx` where case is ignored.
+     * Removals go first, or removing the absent name would delete the file just restored under the other one. The index
+     * drops the absent names too, or later captures would keep recording the restored file under them.
+     */
+    const restoreOrdered = Effect.fnUntraced(function* (input: {
+      repository: Repository
+      files: ReadonlyMap<RelativePath, TreeID>
+    }) {
+      const plan = yield* Effect.forEach(input.files, ([file, tree]) =>
+        hasEntry(input.repository, tree, file).pipe(Effect.map((present) => ({ file, tree, present }))),
+      )
+      const absent = plan.filter((item) => !item.present).map((item) => item.file)
+      const present = plan.filter((item) => item.present)
+      // One failing removal must not stop the other files from being restored.
+      const removed = yield* Effect.exit(
+        Effect.forEach(absent, (file) => removePath(input.repository, file), { discard: true }),
+      )
+      if (present.length)
+        yield* withTemporaryIndex(input.repository, (index) =>
+          Effect.gen(function* () {
+            if (absent.length)
+              yield* repositoryOperation(
+                "restore",
+                input.repository,
+                ["update-index", "--force-remove", "-z", "--stdin"],
+                { stdin: absent.join("\0") + "\0", index },
+              )
+            yield* Effect.forEach(
+              present,
+              (item) =>
+                repositoryOperation(
+                  "restore",
+                  input.repository,
+                  ["checkout", item.tree, "--", literalPathspec(item.file)],
+                  { index },
+                ),
+              { discard: true },
+            )
+          }),
+        )
+      yield* removed
+    })
+
     /** Batched paths cost one ls-tree and one checkout per source tree instead of two processes per file. */
     const restore = Effect.fn("Git.tree.restore")(
       (input: { repository: Repository; files: ReadonlyMap<RelativePath, TreeID> }) =>
@@ -1220,26 +1264,7 @@ const layer = Layer.effect(
           input.repository,
           Effect.gen(function* () {
             if (!input.files.size) return
-            if (!canBatchRestore([...input.files.keys()]))
-              return yield* Effect.forEach(
-                input.files,
-                ([file, tree]) =>
-                  Effect.gen(function* () {
-                    if (!(yield* hasEntry(input.repository, tree, file)))
-                      return yield* removePath(input.repository, file)
-                    yield* withTemporaryIndex(input.repository, (index) =>
-                      repositoryOperation(
-                        "restore",
-                        input.repository,
-                        ["checkout", tree, "--", literalPathspec(file)],
-                        {
-                          index,
-                        },
-                      ),
-                    )
-                  }),
-                { discard: true },
-              )
+            if (!canBatchRestore([...input.files.keys()])) return yield* restoreOrdered(input)
             const groups = new Map<TreeID, RelativePath[]>()
             input.files.forEach((tree, file) => {
               const list = groups.get(tree)
@@ -1602,18 +1627,16 @@ function spawnGit(
 }
 
 function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return proc
-    .run(spawnGit(cwd, args, { stdin: "ignore" }))
-    .pipe(
-      Effect.map(
-        (result) =>
-          ({
-            exitCode: result.exitCode,
-            text: result.stdout.toString("utf8"),
-            stderr: result.stderr.toString("utf8"),
-          }) satisfies Result,
-      ),
-    )
+  return proc.run(spawnGit(cwd, args, { stdin: "ignore" })).pipe(
+    Effect.map(
+      (result) =>
+        ({
+          exitCode: result.exitCode,
+          text: result.stdout.toString("utf8"),
+          stderr: result.stderr.toString("utf8"),
+        }) satisfies Result,
+    ),
+  )
 }
 
 function isNotDirectory(error: PlatformError.PlatformError) {

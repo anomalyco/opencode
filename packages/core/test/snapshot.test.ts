@@ -427,6 +427,47 @@ describe.concurrent("Snapshot", () => {
     ),
   )
 
+  testEffect(Layer.empty).live("restores a file whose name changed only in case, in both directions", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const project = path.join(tmp.path, "project")
+        const names = () => Effect.promise(async () => (await fs.readdir(project)).filter((name) => name !== ".git"))
+        yield* Effect.promise(async () => {
+          await fs.mkdir(project)
+          await fs.writeFile(path.join(project, "Button.tsx"), "one\n")
+          await initGit(project, true)
+        })
+        yield* Effect.gen(function* () {
+          const snapshot = yield* Snapshot.Service
+          const before = yield* snapshot.capture()
+          yield* Effect.promise(() => fs.rename(path.join(project, "Button.tsx"), path.join(project, "tmp.tsx")))
+          const between = yield* snapshot.capture()
+          yield* Effect.promise(() => fs.rename(path.join(project, "tmp.tsx"), path.join(project, "button.tsx")))
+          const after = yield* snapshot.capture()
+          if (!before || !between || !after) throw new globalThis.Error("capture failed")
+
+          yield* snapshot.restore({
+            files: new Map([
+              [RelativePath.make("Button.tsx"), before],
+              [RelativePath.make("tmp.tsx"), before],
+              [RelativePath.make("button.tsx"), between],
+            ]),
+          })
+          expect(yield* names()).toEqual(["Button.tsx"])
+          expect(yield* read(path.join(project, "Button.tsx"))).toBe("one\n")
+
+          const undone = yield* snapshot.capture()
+          if (!undone) throw new globalThis.Error("capture failed")
+          const changed = yield* snapshot.files({ from: after, to: undone })
+          expect(changed.toSorted()).toEqual([RelativePath.make("Button.tsx"), RelativePath.make("button.tsx")])
+          yield* snapshot.restore({ files: new Map(changed.map((file) => [file, after])) })
+          expect(yield* names()).toEqual(["button.tsx"])
+          expect(yield* read(path.join(project, "button.tsx"))).toBe("one\n")
+        }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+      }),
+    ),
+  )
+
   testEffect(Layer.empty).live("restores the other files when removing one path fails", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
