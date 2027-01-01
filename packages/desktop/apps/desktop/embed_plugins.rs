@@ -25,6 +25,14 @@ fn fnv1a_128_field(h: &mut u128, bytes: &[u8]) {
     }
 }
 
+fn fnv1a_128(bytes: &[u8]) -> (u64, u64) {
+    let mut h = FNV1A_128_OFFSET;
+    for &b in bytes {
+        h = (h ^ u128::from(b)).wrapping_mul(FNV1A_128_PRIME);
+    }
+    ((h >> 64) as u64, h as u64)
+}
+
 fn unsupported_toml_value() -> serde_json::Value {
     // Private 1-key object (not `Null`, which `Option<T>` accepts as `None`) so Serde's
     // `IgnoredAny` skips unknown fields while every known `Manifest` field rejects it.
@@ -166,6 +174,7 @@ fn embed_js_plugins(
     wasm: bool,
     office: bool,
     bundle_assets: bool,
+    bundle_plugin_catalogs: bool,
     rune_pin: Option<&str>,
 ) {
     use std::fmt::Write as _;
@@ -177,17 +186,18 @@ fn embed_js_plugins(
     let psbc_root = out.join("plugins_psbc");
     std::fs::create_dir_all(&cache_dir)
         .unwrap_or_else(|e| panic!("create {}: {e}", cache_dir.display()));
-    // Packaged macOS builds (`cfg(bundle_assets)`) stage full multi-language plugin catalogs and
-    // `.psbcpack` bytecode bundles beside the exe (`target/[<triple>/]<profile>/{plugin-catalogs,
-    // plugin-packs}/`, matching `opencode-i18n`'s `i18n/` directory) so `build-app.sh` copies them
-    // into `Contents/Resources/`. Unbundled builds leave `profile_dir` as `None` and never touch
-    // those shared directories so sibling cached bundled builds keep their staged files.
-    let profile_dir = (bundle_assets && !wasm).then(|| {
+    // Packaged macOS, Windows, and Linux builds (`cfg(bundle_plugin_catalogs)`) stage full
+    // multi-language plugin catalogs beside the exe (`target/[<triple>/]<profile>/plugin-catalogs/`,
+    // matching `opencode-i18n`'s `i18n/` directory). Packaged macOS builds (`cfg(bundle_assets)`)
+    // also stage `.psbcpack` bytecode bundles under `plugin-packs/`. Unbundled builds leave each
+    // path as `None` and never touch those shared directories so sibling cached bundled builds keep
+    // their staged files.
+    let profile_dir = ((bundle_assets || bundle_plugin_catalogs) && !wasm).then(|| {
         out.ancestors().nth(3).unwrap_or_else(|| {
             panic!("could not derive target profile directory from OUT_DIR={}", out.display())
         })
     });
-    let catalog_beside = profile_dir.map(|root_dir| {
+    let catalog_beside = profile_dir.filter(|_| bundle_plugin_catalogs).map(|root_dir| {
         let dir = root_dir.join("plugin-catalogs");
         std::fs::create_dir_all(&dir)
             .unwrap_or_else(|e| panic!("create {}: {e}", dir.display()));
@@ -195,7 +205,7 @@ fn embed_js_plugins(
     });
     let mut written_catalogs: std::collections::HashSet<std::ffi::OsString> =
         std::collections::HashSet::new();
-    let mut catalog_sizes: Vec<(String, usize)> = Vec::new();
+    let mut catalog_sizes: Vec<(String, usize, u64, u64)> = Vec::new();
     let compiler_fp = psbc_compiler_fingerprint(rune_pin, wasm);
     let mut consts = String::new();
     let mut code = String::from(
@@ -315,7 +325,8 @@ fn embed_js_plugins(
             let file_name = format!("{id}.bin");
             write_if_changed(&beside.join(&file_name), &full_bytes);
             written_catalogs.insert(std::ffi::OsString::from(file_name));
-            catalog_sizes.push((id.clone(), full_bytes.len()));
+            let (h1, h2) = fnv1a_128(&full_bytes);
+            catalog_sizes.push((id.clone(), full_bytes.len(), h1, h2));
             // Keep English embedded in `BUILTINS` as fallback when the bundle directory is absent.
             let en_locales: Vec<(String, Vec<u8>)> = locales
                 .into_iter()
@@ -470,16 +481,22 @@ fn embed_js_plugins(
     languages.push_str("];\n");
     hashes.push_str("];\n");
     code = consts + &code + &contributions + &signals + &languages + &hashes;
-    code.push_str("#[allow(dead_code)]\npub static CATALOG_SIZES: &[(&str, usize)] = &[\n");
-    for (id, len) in &catalog_sizes {
-        writeln!(code, "    ({id:?}, {len}),").ok();
+    code.push_str("#[allow(dead_code)]\npub static CATALOG_SIZES: &[(&str, usize, u64, u64)] = &[\n");
+    for (id, len, h1, h2) in &catalog_sizes {
+        writeln!(code, "    ({id:?}, {len}, {h1:#018x}, {h2:#018x}),").ok();
+    }
+    code.push_str("];\n");
+    code.push_str("#[allow(dead_code)]\npub static CATALOG_SHARE_FILES: &[&str] = &[\n");
+    for (id, _, _, _) in &catalog_sizes {
+        let share_rel = format!("plugin-catalogs/{id}.bin");
+        writeln!(code, "    {share_rel:?},").ok();
     }
     code.push_str("];\n");
     emit_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), wasm, &mut code);
     let packs_dir = if wasm {
         Some(out.join("web-plugins"))
     } else {
-        profile_dir.map(|dir| dir.join("plugin-packs"))
+        profile_dir.filter(|_| bundle_assets).map(|dir| dir.join("plugin-packs"))
     };
     if let Some(packs_dir) = packs_dir {
         let pack_entries: Vec<(&str, &[(&str, std::path::PathBuf)])> = bundles

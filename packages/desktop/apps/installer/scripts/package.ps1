@@ -1,7 +1,7 @@
 # Builds OpenCode (Rune)'s Windows artifacts into -Out:
 #
 #   OpenCode-Rune-<version>-windows-<arch>.tar.zst    the install folder (opencode-desktop.exe, opencode-desktop.dll,
-#                                                     i18n/ non-English locales, the toasts' icon, the licences), the updater's windows-<arch>-zst target
+#                                                     i18n/ non-English locales, plugin-catalogs/, the toasts' icon, the licences), the updater's windows-<arch>-zst target
 #   OpenCode-Rune-<version>-windows-<arch>.zip        legacy DEFLATE zip of the same folder (windows-<arch> target)
 #   OpenCode-Rune-<version>-windows-<arch>-setup.exe  the setup, with the .tar.zst payload embedded
 #
@@ -114,9 +114,10 @@ if ($Payload) {
         Write-Warning 'Building an instrumented PGO training artifact: use for training only, never distribute or install.'
     }
 
-    # Externalize non-English locales into i18n/ beside opencode-desktop.exe
-    # (crates/opencode-i18n/build.rs, src/bundle.rs) so opencode-desktop.dll embeds English only
-    # (~8 MiB removed from .rdata). Local `cargo run` leaves this unset and keeps all locales embedded.
+    # Externalize non-English locales into i18n/ and built-in plugin catalogs into plugin-catalogs/
+    # beside opencode-desktop.exe (crates/opencode-i18n/build.rs, apps/desktop/build.rs) so
+    # opencode-desktop.dll embeds English only while keeping fonts embedded. Local `cargo run`
+    # leaves this unset and keeps all locales and catalogs embedded.
     $prevBundleAssets = $env:OPENCODE_RUNE_BUNDLE_ASSETS
     $env:OPENCODE_RUNE_BUNDLE_ASSETS = '1'
     try {
@@ -215,6 +216,50 @@ if ($Payload) {
     $emptySpans = @($actualItems | Where-Object { $_.Extension -eq '.spans' -and $_.Length -eq 0 } | ForEach-Object Name)
     if ($emptySpans.Count -gt 0) {
         throw "zero-byte span tables in ${i18nDst}: $($emptySpans -join ', ')"
+    }
+    $isPackaged = $channel -cne 'local' -or $env:OPENCODE_RUNE_PACKAGED -eq '1'
+    $catalogsRequired = $isPackaged -or $env:OPENCODE_RUNE_EMBED_PLUGINS -eq '1' -or ($isRelease -and $env:OPENCODE_RUNE_DISK_BUILTINS -ne '1')
+    if ($catalogsRequired) {
+        # Multi-language built-in plugin catalogs written beside the binary by
+        # `apps/desktop/embed_plugins.rs` (English stays embedded as fallback).
+        $catalogsSrc = Join-Path $appBin 'plugin-catalogs'
+        if (-not (Test-Path -LiteralPath $catalogsSrc -PathType Container)) {
+            throw "no plugin catalogs in $catalogsSrc"
+        }
+        $catalogsDst = Join-Path $stage 'plugin-catalogs'
+        Copy-Item -LiteralPath $catalogsSrc -Destination $catalogsDst -Recurse
+        $expectedCatalogs = @(
+            Get-ChildItem -LiteralPath (Join-Path $root 'plugins') -Directory | ForEach-Object {
+                $pluginDir = $_.FullName
+                if (-not (Test-Path -LiteralPath (Join-Path $pluginDir 'plugin.toml') -PathType Leaf)) { return }
+                $localeFiles = @()
+                foreach ($sub in @('locales', 'locales/fill')) {
+                    $ld = Join-Path $pluginDir $sub
+                    if (Test-Path -LiteralPath $ld -PathType Container) {
+                        $localeFiles += @(Get-ChildItem -LiteralPath $ld -File | Where-Object { $_.Extension -ceq '.json' -and $_.Name -cne 'en.json' })
+                    }
+                }
+                if ($localeFiles.Count -gt 0) { "$($_.Name).bin" }
+            } | Sort-Object -Unique
+        )
+        if ($expectedCatalogs.Count -eq 0) {
+            throw 'plugins/ contains no built-in plugins with non-English locales'
+        }
+        $unexpectedCatalogDirs = @(Get-ChildItem -LiteralPath $catalogsDst -Directory | ForEach-Object Name)
+        if ($unexpectedCatalogDirs.Count -gt 0) {
+            throw "unexpected subdirectories in ${catalogsDst}: $($unexpectedCatalogDirs -join ', ')"
+        }
+        $actualCatalogItems = @(Get-ChildItem -LiteralPath $catalogsDst -File)
+        $actualCatalogFiles = @($actualCatalogItems | ForEach-Object Name | Sort-Object)
+        $missingCatalogs = @($expectedCatalogs | Where-Object { $_ -cnotin $actualCatalogFiles })
+        $extraCatalogs = @($actualCatalogFiles | Where-Object { $_ -cnotin $expectedCatalogs })
+        if ($missingCatalogs.Count -gt 0 -or $extraCatalogs.Count -gt 0) {
+            throw "plugin catalogs in $catalogsSrc do not match plugins/*/locales (missing: [$($missingCatalogs -join ', ')]; extra: [$($extraCatalogs -join ', ')])"
+        }
+        $emptyCatalogs = @($actualCatalogItems | Where-Object { $_.Length -eq 0 } | ForEach-Object Name)
+        if ($emptyCatalogs.Count -gt 0) {
+            throw "zero-byte plugin catalogs in ${catalogsDst}: $($emptyCatalogs -join ', ')"
+        }
     }
     if (-not $cross) {
         # Redirect any raw profile emitted by the `--version` smoke check of an instrumented build
