@@ -125,6 +125,19 @@ test("shows the TPS default in session settings", () => {
   expect(setting?.default).toBe(true)
 })
 
+test("validates the follow output setting", () => {
+  expect(decodeInfo({ session: { follow: "stay" } })).toEqual({ session: { follow: "stay" } })
+  expect(decodeInfo({ session: { follow: "auto" } })).toEqual({ session: { follow: "auto" } })
+  expect(() => decodeInfo({ session: { follow: "never" } })).toThrow()
+  expect(resolve({}, { terminalSuspend: true }).session.follow).toBe("auto")
+  expect(settings.find((setting) => setting.path.join(".") === "session.follow")).toMatchObject({
+    title: "Follow output",
+    category: "Session",
+    default: "auto",
+    values: ["auto", "stay"],
+  })
+})
+
 test("shows transcript verbosity in session settings", () => {
   expect(settings.find((setting) => setting.path.join(".") === "session.verbosity")).toMatchObject({
     category: "Session",
