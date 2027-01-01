@@ -2,7 +2,6 @@
 
 use std::sync::Arc;
 
-use serde_json::Value;
 
 use super::{InternedDir, ModelRef, OptInternedStr, OptParentId, OptTimestamp, SharedStr, intern_parent_opt};
 
@@ -124,15 +123,13 @@ pub struct SessionInfo {
     /// Rarely populated fields (`archived` plus boxed `rare` revert/custom outcome),
     /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
-    /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B + 1 B = 20 B`): when the session last went
+    /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B = 19 B`): when the session last went
     /// idle (`time.idle`), when someone last viewed it (`time.viewed`), when its latest run
-    /// started (`time.busy`), how its last run ended (`outcome`), and browser ownership.
+    /// started (`time.busy`), and how its last run ended (`outcome`).
     pub idle: OptTimestamp,
     pub viewed: OptTimestamp,
     pub busy: OptTimestamp,
     pub outcome: SessionOutcome,
-    /// Whether a desktop holds the session's browser.
-    pub browser: BrowserGrant,
 }
 
 impl Clone for SessionInfo {
@@ -153,13 +150,12 @@ impl Clone for SessionInfo {
             created: self.created,
             outcome: self.outcome,
             cold: self.cold.clone(),
-            browser: self.browser,
         }
     }
 }
 
 // 64-bit inline layout: 120 B align-8 fields (32 B inline-SSO `id` + 16 B `title` + 9 * 8 B)
-// + 20 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser`) = 140 B -> 144 B inline
+// + 19 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome`) = 139 B -> 144 B inline
 // with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
 // 6 B `OptTimestamp` avoids growing inline size to 152 B).
 // `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, `workspace_id`, `fork_source`, or a Code Mode run
@@ -177,39 +173,6 @@ const _: () = {
     assert!(size_of::<SessionCold>() == 12);
     assert!(size_of::<SessionInfo>() <= 112);
 };
-
-/// Whether a desktop holds a session's browser: the server writes a grant into the session's
-/// `permissions` (`browser` `*` `allow`) while a desktop is attached to it and revokes it when
-/// that attachment ends (`packages/plugin-browser/src/connection.ts`; event `session.permissions`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BrowserGrant {
-    /// Details this window has not read from the server (a saved row, a placeholder): they say
-    /// nothing about a grant (`packages/gui-plugins/src/browser/prompt-gate.ts` `unheld`).
-    #[default]
-    Unread,
-    /// A desktop is attached: this window or another.
-    Held,
-    /// No desktop is attached.
-    Free,
-}
-
-impl BrowserGrant {
-    /// What a session's `permissions`, as the server sends them, say: it leaves them out of a
-    /// session that has none.
-    pub fn of(permissions: &Value) -> Self {
-        let grant = |rule: &Value| {
-            rule["action"] == "browser" && rule["resource"] == "*" && rule["effect"] == "allow"
-        };
-        if permissions
-            .as_array()
-            .is_some_and(|rules| rules.iter().any(grant))
-        {
-            Self::Held
-        } else {
-            Self::Free
-        }
-    }
-}
 
 impl SessionInfo {
     /// An optimistic session has only its draft directory until the server confirms the ID.

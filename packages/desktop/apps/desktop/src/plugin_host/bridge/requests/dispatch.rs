@@ -337,6 +337,11 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
             // Session details' Automations list opens the page on one automation.
             (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
+            // Signed-out Usage dialog opens the Connect dialog straight to OpenCode.
+            (None, Some(input)) if id == "provider.connect" && app.plugins.is_builtin_or_override_plugin(plugin) => {
+                let from_settings = app.settings_open();
+                app.open_connect(Some(&input), from_settings, tx);
+            }
             // Context panel's export button exports that session off the UI thread (including subagents).
             (None, Some(input))
                 if id == "session.export"

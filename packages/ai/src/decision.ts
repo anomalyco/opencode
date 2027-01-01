@@ -1,5 +1,6 @@
 import { Effect, Schema } from "effect"
 import { AIService } from "./ai-service.js"
+import type { RetryOptions } from "./retry.js"
 import { Media } from "./media.js"
 import { requestParser } from "./media-model.js"
 import { isModel, type Model } from "./model.js"
@@ -251,9 +252,12 @@ const decisionPart = (part: DecisionPartInput): DecisionPart => {
 
 export function generate<const M extends Model<"decision">, const Questions extends DecisionQuestions>(
   input: DecisionRequestInput<M, Questions>,
+  options?: { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<DecisionResponseFor<Questions>, AIError, AIService>
-export function generate(input: DecisionRequestInput) {
-  return parseRequest(() => request(input)).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.decide(request))))
+export function generate(input: DecisionRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
+  return parseRequest(() => request(input)).pipe(
+    Effect.flatMap((request) => AIService.use((ai) => ai.decide(request, options))),
+  )
 }
 
 export const Decision = {

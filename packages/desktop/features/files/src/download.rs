@@ -1,7 +1,7 @@
 //! Byte-preserving file downloads from the artifact preview `...` menu.
 //!
 //! Cached text/PDF buffers, confinement-verified local workspace files, and remote
-//! `/api/fs/read/...` or `/api/experimental/machine/file/read` files are saved off the UI thread
+//! `/api/fs/read/...` or `/api/experimental/device/file/read` files are saved off the UI thread
 //! on native (via atomic `.part` files with ` (1)` collision suffixes in the Downloads folder) and
 //! downloaded as `application/octet-stream` `Blob`s on `wasm32`.
 

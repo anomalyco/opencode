@@ -2096,8 +2096,8 @@ describe("Config", () => {
               expect(document?.info.username).toBe("user-")
               expect(document?.info.snapshots).toBe(false)
               const remote = document?.info.mcp?.servers?.remote
-              expect(remote?.type).toBe("remote")
-              if (remote?.type !== "remote") return
+              expect(remote && "type" in remote ? remote.type : undefined).toBe("remote")
+              if (!remote || !("type" in remote) || remote.type !== "remote") return
               expect(remote.headers).toEqual({
                 Authorization: String.raw`Bearer C:\Users\new\"secret"`,
                 "X-Token": 'file\n"token"',

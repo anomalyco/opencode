@@ -861,7 +861,11 @@ effect: (ctx) =>
   }),
 ```
 
-Attach, list, or remove keyed session instruction entries with `instructions.entry`. Entries render as `<context key="...">` blocks in the session's instructions, and updates or removals are announced at the next step boundary without queuing a message turn.
+Attach, list, or remove keyed session instruction entries with `instructions.entry`. Entries render as `<context key="...">` blocks in the session's instructions, and updates or removals are announced as `<system-update>` blocks at the next step boundary without queuing a message turn.
+
+Prefer `instructions.entry` over editing `event.system` when instructions can change during a session. It keeps the
+system prefix frozen for the epoch to help preserve the prompt cache, persists across restarts and forks, and applies to
+`context`, `compaction`, and `generate` automatically.
 
 ```ts
 effect: (ctx) =>
@@ -1290,20 +1294,35 @@ effect: (ctx) =>
 
 ### Sessions
 
-Modify assembled system instructions, messages, or tools immediately before model dispatch. `context` runs for the
-agent loop; `compaction`, `generate`, and `title` run for those auxiliary requests. `compaction` and `title` accept a
-`result` that skips the model call.
+Modify assembled system instructions, messages, or tools immediately before model dispatch. `context` runs only for the
+primary agent loop; `compaction` (including background summaries), `generate` (including prompt-cache warming), and
+`title` run separately. `compaction` and `title` accept a `result` that skips the model call.
+
+<Callout type="warning">
+  Providers cache prompts by exact prefix. Editing `system`, `tools`, shared `messages`, or cache-affecting `options`
+  (such as `reasoningEffort`) on `context` alone, adding request-varying text to `event.system`, or rewriting earlier
+  `event.messages` can invalidate the prompt cache on follow-up, compaction, and warming requests.
+</Callout>
+
+When you want compaction and warming to reuse the prompt cache, prefer registering the same deterministic `system`,
+`tools`, shared `messages`, and cache-affecting `options` on `context`, `compaction`, and `generate` unless a request
+kind intentionally differs. Options such as `temperature` or `maxTokens` can usually stay on `context`, and shared
+prefix edits usually omit `title`, which uses a separate prompt. For instructions that change during a session, prefer
+`ctx.session.instructions.entry` (see [Sessions](#sessions)) over editing `event.system`.
 
 ```ts
 effect: (ctx) =>
   Effect.gen(function* () {
     const session = ctx.session
-    yield* session.hook("context", (event) =>
-      Effect.sync(() => {
-        event.system.push({ type: "text", text: "Keep the review focused on correctness." })
-        delete event.tools.write
-      }),
-    )
+    for (const kind of ["context", "compaction", "generate"] as const) {
+      yield* session.hook(kind, (event) =>
+        Effect.sync(() => {
+          event.system.push({ type: "text", text: "Keep the review focused on correctness." })
+          if (event.tools.read) event.tools.read.description = "Read a file using narrow line ranges."
+          delete event.tools.write
+        }),
+      )
+    }
     yield* session.hook("compaction", (event) =>
       Effect.map(summarize(event.messages), (summary) => {
         event.result = { summary }

@@ -55,7 +55,7 @@ pub(crate) fn cache_bytes() -> usize {
 }
 
 #[derive(Clone, Copy)]
-struct QuoteCtx<'a> { frame: Option<&'static str>, session: &'a str, id: &'a str, pending: bool }
+struct QuoteCtx<'a> { frame: Option<&'static str>, primary: bool, session: &'a str, id: &'a str, pending: bool }
 
 fn f32_bits(v: f32) -> u32 {
     if v.is_nan() { f32::NAN.to_bits() } else if v == 0.0 { 0.0f32.to_bits() } else { v.to_bits() }
@@ -107,6 +107,7 @@ mod ops {
     pub(super) trait QuotesOps: 'static {
         fn host_type(&self) -> std::any::TypeId;
         fn timeline_frame(&self) -> Option<&'static str>;
+        fn is_primary_session(&self, session: &str) -> bool;
         fn is_settled_software(&self) -> bool;
         fn quotes_disclosure_stamp(&self, id: &str) -> u64;
         fn is_shutting(&self, key: &str) -> bool;
@@ -119,6 +120,7 @@ mod ops {
     impl<S: TimelineHost> QuotesOps for S {
         fn host_type(&self) -> std::any::TypeId { std::any::TypeId::of::<S>() }
         fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
+        fn is_primary_session(&self, session: &str) -> bool { crate::genui::is_primary_session(self, Some(session)) }
         fn is_settled_software(&self) -> bool { <S as TimelineHost>::is_settled_software(self) }
         fn quotes_disclosure_stamp(&self, id: &str) -> u64 { <S as TimelineHost>::expanded(self).stamp_parts("quote-open:", id, ":") }
         fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
@@ -175,6 +177,10 @@ fn quote_tier(ctx: &QuoteCtx<'_>, quoted: &str, icon: bool, font: rune::TextStyl
         let vp = r[2].clamp(0.0, def);
         if clamp_hi.is_some_and(|hi| vp < hi) { 2 } else if single_hi.is_some_and(|hi| vp < hi) { 1 } else { t_def }
     };
+    if !ctx.primary {
+        return with_prefixed_key("scroll-", ctx.session, |key| rune::memo::layout_with(key, pred))
+            .unwrap_or(t_def);
+    }
     rune::memo::layout_with("timeline-area", pred)
         .or_else(|| match ctx.frame {
             Some(frame) => rune::memo::layout_with(frame, pred),
@@ -189,7 +195,7 @@ fn hash_comments(comments: &[PromptComment], h: &mut DefaultHasher) {
         match c {
             PromptComment::Quote(q) => (0u8, q.text.as_str(), q.source_icon(), q.source_label(), q.comment()).hash(h),
             PromptComment::File(f) => (1u8, f.path.as_str(), f.lines, f.comment.as_str()).hash(h),
-            PromptComment::Note(n) => (2u8, n.icon.as_deref(), n.title.as_deref(), n.label.as_str(), n.comment.as_str()).hash(h),
+            PromptComment::Note(n) => (2u8, n.icon.as_deref(), n.title.as_deref(), n.label.as_str(), n.comment.as_str(), n.origin.as_str(), n.subtitle.as_deref()).hash(h),
         }
     }
 }
@@ -216,6 +222,7 @@ fn build_quotes(s: &dyn ops::QuotesOps, p: &Pal, ctx: &QuoteCtx<'_>, comments: &
         let (quoted, comment) = match c {
             PromptComment::Quote(q) => (quote(s, p, ctx, i, q), q.comment()),
             PromptComment::File(f) => (Some(behind_bar(p, ctx.pending, file(p, f), true)), Some(f.comment.as_str())),
+            PromptComment::Note(n) if crate::user_parts::is_app_note(n) => (Some(app_provenance(p, ctx.pending, n)), None),
             PromptComment::Note(n) => (Some(behind_bar(p, ctx.pending, note(p, n), true)), Some(n.comment.as_str())),
         };
         let comment = comment.map(str::trim).filter(|c| !c.is_empty()).map(|c| remark(p, ctx.pending, c));
@@ -230,7 +237,8 @@ fn view_inner(s: &dyn ops::QuotesOps, p: &Pal, session: &str, id: &str, pending:
     if comments.is_empty() {
         return None;
     }
-    let ctx = QuoteCtx { frame: s.timeline_frame(), session, id, pending };
+    let primary = s.is_primary_session(session);
+    let ctx = QuoteCtx { frame: primary.then(|| s.timeline_frame()).flatten(), primary, session, id, pending };
     let Some(stamp) = rune::text::metrics_stamp() else {
         return Some(with_prefixed_key("quotes-", id, |k| build_quotes(s, p, &ctx, &comments).key(k)));
     };
@@ -485,6 +493,35 @@ fn note(p: &Pal, n: &NoteComment) -> El {
         )
 }
 
+/// An MCP app's note: where the message came from and the context it carried, as one quiet
+/// line under the words rather than a quoted passage.
+fn app_provenance(p: &Pal, pending: bool, n: &NoteComment) -> El {
+    let (source, detail) = crate::user_parts::app_note_parts(n);
+    let ink = if pending { p.faint } else { p.muted };
+    let line = match detail {
+        Some(d) => format!("{source} · {d}"),
+        None => source.to_owned(),
+    };
+    let font = rune::TextStyle::new(12.0, 440.0).lh(18.0).tracking(0.05);
+    let words = text(line.as_str())
+        .font(font)
+        .color(ink)
+        .spans(vec![rune::Span::new(0, source.len()).weight(530.0)])
+        .dir(rune::Direction::Auto)
+        .truncate()
+        .help_when_truncated(line.clone())
+        .help_above()
+        .shrink()
+        .min_w(0.0);
+    row()
+        .key("provenance")
+        .gap(6.0)
+        .center_y()
+        .min_w(0.0)
+        .shrink()
+        .child(icon(&rune_theme_opencode::icons::CUBE, 13.0).color(if pending { p.icon_faint } else { p.icon_muted }).shrink_by(0.0))
+        .child(words)
+}
 /// `user-message-quote-comment`: the comment in the bubble's ink, its `@path` mentions (which
 /// travel with the prompt as attached files) in the accent (`[data-highlight="file"]`).
 fn remark(p: &Pal, pending: bool, comment: &str) -> El {

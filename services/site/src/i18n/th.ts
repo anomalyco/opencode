@@ -211,7 +211,7 @@ export const dict = {
   "go.faq.a5.gptRetention":
     "ระบบสร้างบันทึกเพื่อตรวจสอบการใช้งานในทางที่ผิดสำหรับทุกการใช้ฟีเจอร์ API และเก็บไว้สูงสุด 30 วัน",
   "go.faq.a5.learnMore": "ดูข้อมูลเพิ่มเติม",
-  "go.faq.a5.deepseekRetention": "ข้อตกลง ZDR จะต่ออายุทุกเดือน ข้อตกลงปัจจุบันมีผลใช้ถึงวันที่ 31 ธันวาคม 2026",
+  "go.faq.a5.deepseekRetention": "ข้อตกลง ZDR จะต่ออายุทุกเดือน ข้อตกลงปัจจุบันมีผลใช้ถึงวันที่ 31 มกราคม 2027",
   "go.faq.q6": "การเติมเงิน",
   "go.faq.a6": "หากต้องการใช้งานเพิ่ม คุณเติมเงินในบัญชีได้",
   "go.faq.q7": "การยกเลิกแพ็กเกจ",
@@ -360,6 +360,7 @@ export const dict = {
   "docs.version.label": "เวอร์ชันเอกสาร",
   "docs.version.latest": "(ล่าสุด)",
   "docs.version.latestDocs": "เอกสารล่าสุด",
+  "docs.version.latestName": "ล่าสุด",
   "docs.version.v1Docs": "เอกสาร V1",
   "docs.version.switch": "{{version}} สลับเวอร์ชันเอกสาร",
   "docs.version.notice": "คุณกำลังดูเอกสารเวอร์ชันก่อนหน้า",

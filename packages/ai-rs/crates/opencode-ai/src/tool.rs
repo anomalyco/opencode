@@ -30,6 +30,7 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 ///
 /// Returned to the model as a `ToolResultValue::Error` so it can adjust or recover.
 #[derive(Debug)]
+#[non_exhaustive]
 pub struct ToolFailure {
     /// Human-readable message.
     pub message: String,
@@ -86,6 +87,7 @@ impl From<String> for ToolFailure {
 
 /// Execution context passed to a tool's `execute` handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ToolExecuteContext {
     /// Unique identifier.
     pub id: String,
@@ -95,8 +97,26 @@ pub struct ToolExecuteContext {
     pub namespace: Option<String>,
 }
 
+impl ToolExecuteContext {
+    /// Create a new `ToolExecuteContext`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+}
+
 /// Input passed to a typed tool's `to_model_output` projection.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ToolModelOutputInput<I, O> {
     /// Unique identifier.
     pub id: String,
@@ -104,6 +124,17 @@ pub struct ToolModelOutputInput<I, O> {
     pub input: I,
     /// Output payload.
     pub output: O,
+}
+
+impl<I, O> ToolModelOutputInput<I, O> {
+    /// Create a new `ToolModelOutputInput`.
+    pub fn new(id: impl Into<String>, input: I, output: O) -> Self {
+        Self {
+            id: id.into(),
+            input,
+            output,
+        }
+    }
 }
 
 /// Stateful tool trait for tools holding shared resources (DB pools, HTTP clients, workspace state)

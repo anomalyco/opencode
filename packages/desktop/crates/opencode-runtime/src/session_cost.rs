@@ -365,7 +365,6 @@ pub fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         created,
         outcome,
         cold,
-        browser,
     } = a;
     let _ = (outcome, cold);
     *id == b.id
@@ -385,5 +384,4 @@ pub fn session_info_eq(a: &SessionInfo, b: &SessionInfo) -> bool {
         && a.revert() == b.revert()
         && a.fork_source() == b.fork_source()
         && a.archived() == b.archived()
-        && *browser == b.browser
 }

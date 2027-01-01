@@ -249,7 +249,7 @@ impl App {
     }
 
     pub fn dock_shown(&self) -> bool {
-        self.dock_face_str().is_some()
+        self.dock_face_str().is_some() || crate::surfaces::mcp_apps::message_docked(self)
     }
 
     pub fn reply_permission(&mut self, id: &str, decision: &str) {

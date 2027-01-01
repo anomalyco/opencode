@@ -14,7 +14,7 @@ export default defineApp({
   steps: [
     // With `@opentui/core` 0.9.9 under the step's CPU cap, keys typed before TS has loaded the plugin were lost every
     // time, so typing waits for its box.
-    { checkpoint: "loaded", until: "alpha beta gamma", masks: [startup, { ...HOME_PLACEHOLDER, y: 14 }] },
+    { checkpoint: "loaded", until: "alpha beta gamma", masks: [startup, { ...HOME_PLACEHOLDER, y: 12 }] },
     { type: "hello world" },
     { keys: ["left", "left", "left", "left", "left"] },
     { keys: ["f8"] },

@@ -847,14 +847,18 @@ impl TerminalHandle {
         replay_capacity: usize,
     ) -> Result<Self> {
         let pty_system = native_pty_system();
-        let pair = pty_system
-            .openpty(PtySize {
-                rows: request.rows,
-                cols: request.cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .context("failed to open PTY")?;
+        let size = PtySize {
+            rows: request.rows,
+            cols: request.cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        };
+        // openpty marks the descriptors close-on-exec only after opening them.
+        #[cfg(unix)]
+        let pair = pipe::without_spawn(|| pty_system.openpty(size));
+        #[cfg(not(unix))]
+        let pair = pty_system.openpty(size);
+        let pair = pair.context("failed to open PTY")?;
 
         let mut command = CommandBuilder::new(&request.program);
         command.args(request.args.iter());

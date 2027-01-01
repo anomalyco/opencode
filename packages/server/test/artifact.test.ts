@@ -99,13 +99,35 @@ export default {
     })
     const handler = server.handler
     const api = client(handler)
+    const locations = Context.get(server.context, LocationServiceMap.Service)
+    const booted: string[] = []
+    const stopBootWatch = locations.onBoot?.((ref) => booted.push(ref.directory))
+    yield* Effect.addFinalizer(() => Effect.sync(() => stopBootWatch?.()))
     yield* server.pluginsLoaded(enabled)
 
     const remoteID = yield* Effect.promise(async () => {
-      // Disabled location returns ForbiddenError
+      // Disabled location returns ForbiddenError without booting the cold Location
       await expect(
         api.experimental.artifacts.list({ location: { directory: disabled } }),
       ).rejects.toMatchObject({ _tag: "ForbiddenError" })
+      const disabledView = await handler(
+        new Request(
+          `http://opencode.local/api/experimental/artifacts/art_missing/view/?location%5Bdirectory%5D=${encodeURIComponent(disabled)}`,
+        ),
+      )
+      expect(disabledView.status).toBe(403)
+      expect(await disabledView.json()).toMatchObject({ _tag: "ForbiddenError" })
+      expect(booted).not.toContain(disabled)
+
+      // Missing artifact on a cold enabled location returns 404 without booting it
+      const missingView = await handler(
+        new Request(
+          `http://opencode.local/api/experimental/artifacts/art_missing/view/?location%5Bdirectory%5D=${encodeURIComponent(enabledOther)}`,
+        ),
+      )
+      expect(missingView.status).toBe(404)
+      expect(await missingView.json()).toMatchObject({ _tag: "ArtifactNotFoundError" })
+      expect(booted).not.toContain(enabledOther)
 
       // Providers list includes built-in local (default) and plugin-registered s3
       const providers = await api.experimental.artifacts.providers({ location: { directory: enabled } })

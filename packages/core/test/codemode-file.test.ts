@@ -187,7 +187,7 @@ describe("Code Mode file(path)", () => {
     expect(result.missing).toMatchObject({ code: "ENOENT", syscall: "open", path: "nope.txt" })
     expect(result.dirErr).toMatchObject({ code: "EISDIR", syscall: "open", path: "dir" })
     expect([typeof result.missing.errno, typeof result.st.mtimeMs]).toEqual(["number", "number"])
-    expect([result.exists, result.statKeys, result.dirType, result.missingStat]).toEqual([[true, false, false], ["mtimeMs", "size", "type"], "directory", null])
+    expect([result.exists, result.statKeys, result.dirType, result.missingStat]).toEqual([[true, true, false], ["mtimeMs", "size", "type"], "directory", null])
     expect(result.st).toMatchObject({ type: "file", size: 8 })
   })
 
@@ -239,7 +239,7 @@ describe("Code Mode file(path)", () => {
       allowAll,
       services,
     )
-    expect([result.info.exists, result.info.types]).toEqual([[true, false, false], ["directory", "symlink"]])
+    expect([result.info.exists, result.info.types]).toEqual([[true, true, false], ["directory", "symlink"]])
     expect(result.info.link).toMatchObject({ type: "file", size: 6 })
     expect([result.self, result.copied, result.dirCodes, bigReads]).toEqual([[6, 6], 3, ["EISDIR", "EISDIR", "EISDIR"], ["0+0"]])
     const isLink = (name: string) => fs.lstat(path.join(tmp.path, name)).then((s) => s.isSymbolicLink(), () => null)

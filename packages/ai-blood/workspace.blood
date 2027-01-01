@@ -1,0 +1,20 @@
+/// Standalone workspace for `blood-ai`.
+/// The root package (`ai`) stays a zero-dependency, pure Sans-I/O library (`namespace ai`).
+/// Upstream `pkg/*` trees are needed only by `ai_replay` and the optional `ai_http` adapter
+/// (`http.SseParser`, `http.HttpStream`, and their transitive dependencies) and are staged
+/// gitignored via `scripts/bootstrap.sh` at `scripts/pins.env`.
+/// `std` comes from the matching pinned Blood `std-store`.
+Workspace {
+    members: [
+        "pkg/html",
+        "pkg/schedule",
+        "pkg/tls",
+        "pkg/tls/io",
+        "pkg/verify",
+        "pkg/http",
+        ".",
+        "bench",
+        "http_adapter",
+        "replay",
+    ]
+}

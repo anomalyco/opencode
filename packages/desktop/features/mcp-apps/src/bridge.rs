@@ -44,21 +44,18 @@ pub(super) fn handle_inbound(
     };
     match msg.id {
         None => handle_notification(host, &key, &pkt.token, &msg, &srv, touched_sessions),
-        Some(ref id) => {
-            handle_request(
-                host,
-                &key,
-                &pkt.token,
-                id,
-                &msg,
-                &pkt.time_zone,
-                dark,
-                locale,
-                &srv,
-                tx,
-            );
-            false
-        }
+        Some(ref id) => handle_request(
+            host,
+            &key,
+            &pkt.token,
+            id,
+            &msg,
+            &pkt.time_zone,
+            dark,
+            locale,
+            &srv,
+            tx,
+        ),
     }
 }
 
@@ -142,7 +139,7 @@ fn handle_request(
     locale: &'static str,
     srv: &Arc<McpAppHttpServer>,
     tx: &mut Tx,
-) {
+) -> bool {
     let params = msg.params.as_ref();
     match msg.method.as_str() {
         "ui/initialize" => {
@@ -166,6 +163,8 @@ fn handle_request(
                     "serverTools": {},
                     "serverResources": {},
                     "logging": {},
+                    "message": { "text": {}, "image": {} },
+                    "updateModelContext": { "text": {}, "structuredContent": {} },
                     "sandbox": { "csp": csp, "permissions": {} },
                 },
                 "hostContext": {
@@ -190,7 +189,7 @@ fn handle_request(
                 .and_then(validate_external_link);
             let Some(url) = valid else {
                 srv.push_rpc(token, &rpc_error(id, -32602, "Invalid URL"));
-                return;
+                return false;
             };
             host.open_external_url(tx, &url);
             srv.push_rpc(token, &rpc_result(id, json!({})));
@@ -198,15 +197,11 @@ fn handle_request(
         "ui/request-display-mode" => {
             srv.push_rpc(token, &rpc_result(id, json!({ "mode": "inline" })));
         }
-        "ui/message" | "ui/update-model-context" => {
-            srv.push_rpc(
-                token,
-                &rpc_error(
-                    id,
-                    -32000,
-                    "OpenCode does not accept this from MCP Apps yet",
-                ),
-            );
+        "ui/message" => {
+            return super::chat::handle_message(host, key, token, id, params, srv, tx);
+        }
+        "ui/update-model-context" => {
+            return super::chat::handle_update_model_context(host, key, token, id, params, srv);
         }
         _ => {
             srv.push_rpc(
@@ -215,6 +210,7 @@ fn handle_request(
             );
         }
     }
+    false
 }
 
 fn dispatch_tool_call(

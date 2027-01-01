@@ -122,6 +122,14 @@ pub fn classify_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootS
             return WorkspaceRootSafety::Broad;
         }
     }
+    // Treat `/root` like a home directory even when `home` is `None` (cross-OS remote Linux
+    // sessions): block bare `/root` and its broad top-level folders, while allowing `/root/<project>`.
+    if eq_path_lex(&lex, "/root") {
+        return WorkspaceRootSafety::Home;
+    }
+    if is_home_broad_lex(&lex, "/root") {
+        return WorkspaceRootSafety::Broad;
+    }
     WorkspaceRootSafety::Safe
 }
 
@@ -351,7 +359,6 @@ fn is_broad_root_lex(lex: &str) -> bool {
         "/proc",
         "/sys",
         "/boot",
-        "/root",
     ];
     UNIX_SYSTEM_TREES.iter().any(|sys| lower == *sys || lower.starts_with(&format!("{sys}/")))
 }

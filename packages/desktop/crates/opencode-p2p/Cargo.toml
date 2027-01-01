@@ -1,0 +1,28 @@
+[package]
+name = "opencode-p2p"
+version = "0.0.1"
+description = "Native blood-p2p client transport and four-word pairing for OpenCode Desktop"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+aws-lc-rs = "1"
+getrandom = "0.4"
+net-trust = { path = "../net-trust" }
+polling.workspace = true
+socket2 = "0.6"
+tungstenite = { version = "0.28", default-features = false, features = ["handshake", "__rustls-tls"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_LibraryLoader"] }
+
+[lints]
+workspace = true

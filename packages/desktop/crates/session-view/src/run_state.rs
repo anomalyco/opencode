@@ -153,7 +153,6 @@ mod ops {
         fn session_revert(&self, session: &str) -> Option<&str>;
         fn is_session_executing(&self, session: &str) -> bool;
         fn turn_diffs(&self) -> bool;
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn is_session_stopped(&self, session: &str) -> bool;
         fn is_session_live(&self, session: &str) -> bool;
@@ -172,7 +171,6 @@ mod ops {
         fn session_revert(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, session) }
         fn is_session_executing(&self, session: &str) -> bool { <S as TimelineHost>::is_session_executing(self, session) }
         fn turn_diffs(&self) -> bool { <S as TimelineHost>::turn_diffs(self) }
-        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
         fn is_session_stopped(&self, session: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, session) }
         fn is_session_live(&self, session: &str) -> bool { <S as TimelineHost>::is_session_live(self, session) }
@@ -246,7 +244,7 @@ fn thought_folded_in_group_in(s: &dyn ops::RunStateOps, session: &str, detail: &
             detail,
             executing,
             &|| s.turn_diffs(),
-            &|| (s.full_codemode(session), s.flatten_code_mode()),
+            &|| s.flatten_code_mode(),
         )
     }) == Some(true)
 }
@@ -263,7 +261,7 @@ fn thought_folded_in_transcript(
     detail: &crate::detail::Detail,
     executing: bool,
     turn_diffs: &dyn Fn() -> bool,
-    code_mode: &dyn Fn() -> (bool, bool),
+    flatten_code_mode: &dyn Fn() -> bool,
 ) -> bool {
     use crate::detail::{Placement, notice_placement};
     use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
@@ -286,8 +284,7 @@ fn thought_folded_in_transcript(
         Entry::Idle => Some(false),
         Entry::Notice(_) | Entry::Skip => None,
     }).unwrap_or(false);
-    let (full_codemode, flatten_code_mode) = code_mode();
-    let blocks = fold_with_flags((session, start), &entries, live, detail, full_codemode, flatten_code_mode);
+    let blocks = fold_with_flags((session, start), &entries, live, detail, flatten_code_mode());
     blocks.iter().rev().find_map(|b| match b {
         Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
         Block::Thought { .. } => Some(false),

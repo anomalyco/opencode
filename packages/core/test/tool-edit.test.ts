@@ -44,6 +44,7 @@ const sessionID = Session.ID.make("ses_edit_tool_test")
 const makeEditFixture = () => {
   const fixture: {
     assertions: Permission.AssertInput[]
+    checks: Permission.AssertInput[]
     writes: string[]
     reads: number
     denyAction?: string
@@ -53,6 +54,7 @@ const makeEditFixture = () => {
     formatFile: (target: string) => Effect.Effect<boolean>
   } = {
     assertions: [],
+    checks: [],
     writes: [],
     reads: 0,
     readAllowed: true,
@@ -60,25 +62,24 @@ const makeEditFixture = () => {
     formatFile: () => Effect.succeed(false),
   }
 
+  const denied = (input: Permission.AssertInput) =>
+    input.action === fixture.denyAction
+      ? Effect.fail(
+          new Permission.BlockedError({
+            rules: [],
+            permission: input.action,
+            resources: input.resources,
+          }),
+        )
+      : Effect.void
   const permission = permissionLayer({
     allows: (input) => Effect.succeed(input.action === "read" && fixture.readAllowed),
+    assertNotDenied: (input) => Effect.sync(() => fixture.checks.push(input)).pipe(Effect.andThen(denied(input))),
     assert: (input) =>
       Effect.sync(() => {
         fixture.assertions.push(input)
         fixture.onAssert?.(input)
-      }).pipe(
-        Effect.andThen(
-          input.action === fixture.denyAction
-            ? Effect.fail(
-                new Permission.BlockedError({
-                  rules: [],
-                  permission: input.action,
-                  resources: input.resources,
-                }),
-              )
-            : Effect.void,
-        ),
-      ),
+      }).pipe(Effect.andThen(denied(input))),
   })
 
   const formatter = Layer.mock(Formatter.Service, {
@@ -130,7 +131,7 @@ const call = (input: typeof EditTool.Input.Type, id = "call-edit") => ({
   call: { type: "tool-call" as const, id, name: "edit", input },
 })
 
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 
 describe("EditTool", () => {
   it.live("registers and replaces relative exact text through FileMutation once", () =>
@@ -141,12 +142,13 @@ describe("EditTool", () => {
         Effect.andThen(
           withTool(tmp.path, edit, (registry) =>
             Effect.gen(function* () {
-              expect(yield* toolDefinitions(registry)).toMatchObject([
+              const direct = { tools: { direct: new Set(["edit"]) } }
+              expect(yield* toolDefinitions(registry, undefined, direct)).toMatchObject([
                 { name: "edit", outputSchema: { type: "string" } },
                 { name: "execute" },
               ])
               expect(
-                (yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }])).map(
+                (yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }], direct)).map(
                   (tool) => tool.name,
                 ),
               ).toEqual(["execute"])
@@ -376,7 +378,8 @@ describe("EditTool", () => {
                 error: { type: "permission.rejected", message: "Permission denied: edit" },
               })
               expect(missing).toEqual(matching)
-              expect(edit.assertions.map((input) => input.action)).toEqual(["edit", "edit"])
+              expect(edit.assertions.map((input) => input.action)).toEqual(["edit"])
+              expect(edit.checks.map((input) => input.action)).toEqual(["edit"])
               expect(edit.reads).toBe(2)
               expect(edit.writes).toEqual([])
             }),
@@ -432,6 +435,9 @@ describe("EditTool", () => {
                     "Found 2 matches for oldString in matches.txt, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.\n\nMatches:\n1: same same (2 matches)",
                 },
               })
+              // Missing and ambiguous edits have no diff to approve, so they never ask.
+              expect(edit.assertions.map((input) => input.action)).toEqual([])
+              expect(edit.checks.map((input) => input.action)).toEqual(["edit", "edit"])
               expect(edit.writes).toEqual([])
             }),
           ),

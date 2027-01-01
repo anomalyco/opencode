@@ -14,6 +14,7 @@ import {
   type NativeOptionsOf,
 } from "./schema/index.js"
 import { AIService } from "./ai-service.js"
+import type { RetryOptions } from "./retry.js"
 
 // ---------------------------------------------------------------------------
 // Model
@@ -137,9 +138,12 @@ const requestEffect = (input: ImageRequestInput) => parseRequest(() => request(i
 
 export function generate<const M extends Model<"image">>(
   input: ImageRequestInput<M>,
-  options?: AwaitOptions,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<ImageResponse, AIError, AIService>
-export function generate(input: ImageRequestInput, options?: AwaitOptions) {
+export function generate(
+  input: ImageRequestInput,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
+) {
   return requestEffect(input).pipe(
     Effect.flatMap((request) => AIService.use((ai) => ai.image.generate(request, options))),
   )
@@ -147,9 +151,9 @@ export function generate(input: ImageRequestInput, options?: AwaitOptions) {
 
 export function stream<const M extends Model<"image">>(
   input: ImageRequestInput<M>,
-  options?: AwaitOptions,
+  options?: AwaitOptions & { readonly retry?: boolean | RetryOptions },
 ): Stream.Stream<ImageEvent, AIError, AIService>
-export function stream(input: ImageRequestInput, options?: AwaitOptions) {
+export function stream(input: ImageRequestInput, options?: AwaitOptions & { readonly retry?: boolean | RetryOptions }) {
   return Stream.unwrap(
     requestEffect(input).pipe(
       Effect.flatMap((request) => AIService.useSync((ai) => ai.image.stream(request, options))),
@@ -160,9 +164,10 @@ export function stream(input: ImageRequestInput, options?: AwaitOptions) {
 /** Submit a generation and return at once; nothing polls. Inline and stream routes fail with `Unsupported`. */
 export function start<const M extends Model<"image">>(
   input: ImageRequestInput<M>,
+  options?: { readonly retry?: boolean | RetryOptions },
 ): Effect.Effect<ImageJob, AIError, AIService>
-export function start(input: ImageRequestInput) {
-  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.image.start(request))))
+export function start(input: ImageRequestInput, options?: { readonly retry?: boolean | RetryOptions }) {
+  return requestEffect(input).pipe(Effect.flatMap((request) => AIService.use((ai) => ai.image.start(request, options))))
 }
 
 /** One status read for a job ID. */

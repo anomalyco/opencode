@@ -212,7 +212,7 @@ fn merge(doc: &mut WindowDoc, key: &ServerKey, e: &Entry, active: bool) {
                 continue;
             }
             list.push(tab);
-            let info = TabInfo { title: text(&t.title), directory: if t.draft { None } else { text(&t.directory) }, prompted: None };
+            let info = TabInfo { title: text(&t.title), directory: if t.draft { None } else { text(&t.directory) }, prompted: None, archived: None };
             if !info.is_empty() {
                 doc.info.push((tab_key, info));
             }
@@ -221,7 +221,7 @@ fn merge(doc: &mut WindowDoc, key: &ServerKey, e: &Entry, active: bool) {
     for c in e.closed.iter().flatten() {
         let tab = SessionTab::new(key.clone(), &c.id);
         doc.closed.retain(|x| x.tab != tab);
-        let info = TabInfo { title: text(&c.title), directory: text(&c.directory), prompted: c.prompted.then_some(true) };
+        let info = TabInfo { title: text(&c.title), directory: text(&c.directory), prompted: c.prompted.then_some(true), archived: None };
         doc.closed.push(ClosedTab { tab, index: c.index, info: (!info.is_empty()).then_some(info) });
     }
     for (k, d) in e.drafts.iter().flatten() {

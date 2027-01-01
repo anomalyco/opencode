@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { asc, eq, or } from "drizzle-orm"
+import { asc, eq, or, type SQL } from "drizzle-orm"
 import {
   Array,
   Cause,
@@ -14,6 +14,7 @@ import {
   Ref,
   Schema,
   Scope,
+  SubscriptionRef,
   SynchronizedRef,
 } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -222,8 +223,10 @@ export interface Interface {
   readonly unhold: (id: string) => Effect.Effect<void>
   /** Restores a durable background row into the live registry, preserving its notification id and generation. */
   readonly rehydrate: (input: RehydrateInput) => Effect.Effect<Info>
-  /** Registers a listener for quiet or teardown cancellations; returns an unsubscribe effect. */
-  readonly onSettled: (listener: (info: Info) => Effect.Effect<void>) => Effect.Effect<Effect.Effect<void>>
+  /** Monotonic counter bumped on every JobTable deletion and blocker-clearing settlement. */
+  readonly settled: Effect.Effect<number>
+  /** Registers a listener invoked after a blocker-clearing settlement commits; returns an unsubscribe effect. */
+  readonly onSettled: (listener: () => Effect.Effect<void>) => Effect.Effect<Effect.Effect<void>>
   readonly completeBackground: (notificationID: SessionMessage.ID) => Effect.Effect<void>
   /** Whether an explicit caller cancellation stopped this job (not shutdown teardown). */
   readonly isCancelled: (id: string) => Effect.Effect<boolean>
@@ -324,7 +327,32 @@ export const make = Effect.gen(function* () {
     scope: yield* Scope.Scope,
   }
   const bus = Option.getOrUndefined(yield* Effect.serviceOption(Bus.Service))
-  const settledListeners = new Set<(info: Info) => Effect.Effect<void>>()
+  const settled = yield* SubscriptionRef.make(0)
+  const settledListeners = new Set<() => Effect.Effect<void>>()
+  const bumpSettled = SubscriptionRef.update(settled, (n) => n + 1)
+
+  // Single JobTable deletion seam: every row removal bumps `settled` without touching state.jobs or
+  // opening a transaction, so it stays safe inside BEGIN IMMEDIATE commit callbacks.
+  const deleteRows = (where: SQL | undefined) =>
+    db.delete(JobTable).where(where).run().pipe(Effect.orDie, Effect.andThen(bumpSettled))
+
+  // Bumps `settled` again after state.jobs reflects the cleared blocker (SynchronizedRef.get does not
+  // wait on modifyEffect), then runs listeners outside state.jobs so callers observe rechecks on return.
+  const notifySettled = Effect.fnUntraced(function* (id: string) {
+    yield* bumpSettled
+    yield* Effect.forEach(
+      [...settledListeners],
+      (listener) =>
+        listener().pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("Job settled listener failed", { id, cause }).pipe(Effect.asVoid),
+          ),
+        ),
+      { discard: true },
+    )
+  })
 
   // Clients follow listed jobs through this instead of polling the list.
   const updated = (listed: JobInfo | undefined) =>
@@ -703,7 +731,7 @@ export const make = Effect.gen(function* () {
           },
         }
         // Settling work owns its outbox row: the settlement commit writes or deletes it.
-        if (quiet && job.info.notificationID) yield* deleteBackgroundRow(job.info.notificationID)
+        if (quiet && job.info.notificationID) yield* deleteRows(eq(JobTable.notification_id, job.info.notificationID))
         else if (mode === "caller" && !job.settling) yield* persistBackground(next)
         return [
           {
@@ -743,18 +771,7 @@ export const make = Effect.gen(function* () {
     // Quiet and teardown cancels send no completion notice of their own. Let held ancestors recheck
     // whether this cancellation removed their last piece of blocking work.
     if (result.cancelled && result.info && (mode === "quiet" || mode === "teardown")) {
-      yield* Effect.forEach(
-        [...settledListeners],
-        (listener) =>
-          listener(result.info!).pipe(
-            Effect.catchCause((cause) =>
-              Cause.hasInterruptsOnly(cause)
-                ? Effect.failCause(cause)
-                : Effect.logWarning("Job settled listener failed", { id, cause }).pipe(Effect.asVoid),
-            ),
-          ),
-        { discard: true },
-      )
+      yield* notifySettled(id)
     }
     return result.info
   }, Effect.uninterruptible)
@@ -768,11 +785,7 @@ export const make = Effect.gen(function* () {
       .filter((job) => job.info.status === "running" && matchesSession(job, sessionID))
       .map((job) => job.info.id)
     const cancelled = yield* Effect.forEach(ids, (id) => cancelInternal(id, options?.quiet ? "quiet" : "teardown"))
-    yield* db
-      .delete(JobTable)
-      .where(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
-      .run()
-      .pipe(Effect.orDie)
+    yield* deleteRows(or(eq(JobTable.session_id, sessionID), eq(JobTable.child_session_id, sessionID)))
     yield* SynchronizedRef.update(state.jobs, (jobs) => {
       const next = new Map(jobs)
       for (const [id, job] of jobs) {
@@ -780,8 +793,9 @@ export const make = Effect.gen(function* () {
       }
       return next
     })
+    yield* notifySettled(sessionID)
     return cancelled.filter((info): info is Info => info !== undefined)
-  })
+  }, Effect.uninterruptible)
 
   const pendingBackground: Interface["pendingBackground"] = Effect.gen(function* () {
     const rows = yield* db
@@ -898,10 +912,12 @@ export const make = Effect.gen(function* () {
     )
   })
 
-  const completeBackground: Interface["completeBackground"] = Effect.fn("Job.completeBackground")((notificationID) =>
-    SynchronizedRef.updateEffect(state.jobs, (jobs) =>
+  const completeBackground: Interface["completeBackground"] = Effect.fn("Job.completeBackground")(function* (
+    notificationID,
+  ) {
+    yield* SynchronizedRef.updateEffect(state.jobs, (jobs) =>
       Effect.gen(function* () {
-        yield* db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie)
+        yield* deleteRows(eq(JobTable.notification_id, notificationID))
         const entry = [...jobs].find(([, job]) => job.info.notificationID === notificationID)
         if (!entry) return jobs
         yield* Deferred.succeed(entry[1].acknowledged, undefined)
@@ -913,8 +929,9 @@ export const make = Effect.gen(function* () {
         next.delete(entry[0])
         return next
       }),
-    ),
-  )
+    )
+    yield* notifySettled(notificationID)
+  }, Effect.uninterruptible)
 
   const currentGeneration: Interface["currentGeneration"] = Effect.fn("Job.currentGeneration")(function* (id) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
@@ -981,7 +998,7 @@ export const make = Effect.gen(function* () {
   )
 
   const deleteBackgroundRow: Interface["deleteBackgroundRow"] = Effect.fn("Job.deleteBackgroundRow")((notificationID) =>
-    db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie, Effect.asVoid),
+    deleteRows(eq(JobTable.notification_id, notificationID)),
   )
 
   return Service.of({
@@ -1004,6 +1021,7 @@ export const make = Effect.gen(function* () {
     awaitHeld,
     unhold,
     rehydrate,
+    settled: SubscriptionRef.get(settled),
     onSettled,
     completeBackground,
     isCancelled,

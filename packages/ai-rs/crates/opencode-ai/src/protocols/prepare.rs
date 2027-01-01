@@ -636,7 +636,7 @@ fn mark_message(message: &mut Message, hint: &CacheHint, budget: &mut usize) {
 /// Inject automatic `CacheHint`s onto tools, system boundaries, and message tail when the model
 /// accepts explicit inline cache markers and the request's cache policy allows them.
 pub fn apply_cache_policy(mut request: TextRequest) -> TextRequest {
-    let Some(explicit) = request.model.capabilities().explicit_cache() else {
+    let Some(explicit) = request.model.capabilities().effective_explicit_cache() else {
         return request;
     };
 

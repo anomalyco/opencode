@@ -13,9 +13,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use opencode_ai::error::TimeoutScope;
 use opencode_ai::experimental::{
-    CloudflareExtractionSettings, ExtractionAnswer, ExtractionEstimateAnswer, ExtractionField,
-    ExtractionForecastAnswer, ExtractionListAnswer, ExtractionListItem, ExtractionRequest,
-    ExtractionValueAnswer, NumberOrDate, cloudflare_workers_ai_extraction_model,
+    CloudflareExtractionSettings, ExtractionAnswer, ExtractionField, ExtractionListItem,
+    ExtractionRequest, NumberOrDate, cloudflare_workers_ai_extraction_model,
 };
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{AiErrorReason, Client, HttpOptions, Timeout, TimeoutOptions};
@@ -71,11 +70,11 @@ fn json_response(status: u16, body: Value) -> Result<HttpResponse, TransportErro
     let bytes = Bytes::from(serde_json::to_vec(&body).unwrap());
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    Ok(HttpResponse {
+    Ok(HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
-    })
+        Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
+    ))
 }
 
 fn parse_req_body(req: &HttpRequest) -> Value {
@@ -306,92 +305,89 @@ async fn sends_clairic_fields_and_decodes_typed_answers() {
         .await
         .unwrap();
 
+    let ExtractionAnswer::Text(invoice) = &response.answers["invoice"] else {
+        panic!("expected text answer for invoice");
+    };
+    assert_eq!(invoice.value.as_deref(), Some("INV-7"));
+    assert_eq!(invoice.guess.as_deref(), Some("INV-7"));
+    assert_eq!(invoice.null_probability, Some(0.01));
+    assert_eq!(invoice.confidence, Some(0.99));
+    assert_eq!(invoice.span, Some([8, 13]));
+
+    let ExtractionAnswer::Number(total) = &response.answers["total"] else {
+        panic!("expected number answer for total");
+    };
+    assert_eq!(total.value, None);
+    assert_eq!(total.guess, Some(1080.0));
+    assert_eq!(total.null_probability, Some(0.6));
+    assert_eq!(total.confidence, Some(0.9));
+    assert_eq!(total.span, None);
+
+    let ExtractionAnswer::Text(due) = &response.answers["due"] else {
+        panic!("expected text answer for due");
+    };
+    assert_eq!(due.value.as_deref(), Some("2026-04-01"));
+    assert_eq!(due.guess, None);
+    assert_eq!(due.null_probability, Some(0.0));
+    assert_eq!(due.confidence, Some(1.0));
+    assert_eq!(due.span, None);
+
+    let ExtractionAnswer::List(contacts) = &response.answers["contacts"] else {
+        panic!("expected list answer for contacts");
+    };
     assert_eq!(
-        response.answers["invoice"],
-        ExtractionAnswer::Text(ExtractionValueAnswer {
-            value: Some("INV-7".into()),
-            guess: Some("INV-7".into()),
-            null_probability: Some(0.01),
-            confidence: Some(0.99),
-            span: Some([8, 13]),
-        })
+        contacts.value,
+        Some(vec![
+            ExtractionListItem::String("Dana".into()),
+            ExtractionListItem::String("Priya".into()),
+        ])
     );
+    assert_eq!(contacts.spans, Some(vec![[67, 71], [73, 78]]));
+    assert_eq!(contacts.confidence, Some(0.98));
+
+    let ExtractionAnswer::Estimate(pay_days) = &response.answers["payDays"] else {
+        panic!("expected estimate answer for payDays");
+    };
+    assert_eq!(pay_days.value, NumberOrDate::Number(30.0));
+    assert_eq!(pay_days.mean, Some(NumberOrDate::Number(29.5)));
+    assert_eq!(pay_days.median, NumberOrDate::Number(30.0));
+    assert_eq!(pay_days.p10, NumberOrDate::Number(21.0));
+    assert_eq!(pay_days.p90, NumberOrDate::Number(38.0));
+    assert_eq!(pay_days.below_probability, Some(0.001));
+    assert_eq!(pay_days.above_probability, Some(0.002));
     assert_eq!(
-        response.answers["total"],
-        ExtractionAnswer::Number(ExtractionValueAnswer {
-            value: None,
-            guess: Some(1080.0),
-            null_probability: Some(0.6),
-            confidence: Some(0.9),
-            span: None,
-        })
+        pay_days.quantiles,
+        Some(vec![
+            NumberOrDate::Number(20.0),
+            NumberOrDate::Number(30.0),
+            NumberOrDate::Number(40.0),
+        ])
     );
+
+    let ExtractionAnswer::Forecast(sales) = &response.answers["sales"] else {
+        panic!("expected forecast answer for sales");
+    };
     assert_eq!(
-        response.answers["due"],
-        ExtractionAnswer::Text(ExtractionValueAnswer {
-            value: Some("2026-04-01".into()),
-            guess: None,
-            null_probability: Some(0.0),
-            confidence: Some(1.0),
-            span: None,
-        })
+        sales.value,
+        vec![NumberOrDate::Number(140.0), NumberOrDate::Number(148.0)]
     );
-    assert_eq!(
-        response.answers["contacts"],
-        ExtractionAnswer::List(ExtractionListAnswer {
-            value: Some(vec![
-                ExtractionListItem::String("Dana".into()),
-                ExtractionListItem::String("Priya".into()),
-            ]),
-            spans: Some(vec![[67, 71], [73, 78]]),
-            confidence: Some(0.98),
-        })
-    );
-    assert_eq!(
-        response.answers["payDays"],
-        ExtractionAnswer::Estimate(ExtractionEstimateAnswer {
-            value: NumberOrDate::Number(30.0),
-            mean: Some(NumberOrDate::Number(29.5)),
-            median: NumberOrDate::Number(30.0),
-            p10: NumberOrDate::Number(21.0),
-            p90: NumberOrDate::Number(38.0),
-            below_probability: Some(0.001),
-            above_probability: Some(0.002),
-            quantiles: Some(vec![
-                NumberOrDate::Number(20.0),
-                NumberOrDate::Number(30.0),
-                NumberOrDate::Number(40.0),
-            ]),
-        })
-    );
-    assert_eq!(
-        response.answers["sales"],
-        ExtractionAnswer::Forecast(ExtractionForecastAnswer {
-            value: vec![NumberOrDate::Number(140.0), NumberOrDate::Number(148.0)],
-            steps: vec![
-                ExtractionEstimateAnswer {
-                    value: NumberOrDate::Number(140.0),
-                    mean: Some(NumberOrDate::Number(140.0)),
-                    median: NumberOrDate::Number(141.0),
-                    p10: NumberOrDate::Number(130.0),
-                    p90: NumberOrDate::Number(151.0),
-                    below_probability: None,
-                    above_probability: None,
-                    quantiles: None,
-                },
-                ExtractionEstimateAnswer {
-                    value: NumberOrDate::Number(148.0),
-                    mean: Some(NumberOrDate::Number(148.0)),
-                    median: NumberOrDate::Number(148.0),
-                    p10: NumberOrDate::Number(131.0),
-                    p90: NumberOrDate::Number(165.0),
-                    below_probability: None,
-                    above_probability: None,
-                    quantiles: None,
-                },
-            ],
-        })
-    );
+    assert_eq!(sales.steps.len(), 2);
+    assert_eq!(sales.steps[0].value, NumberOrDate::Number(140.0));
+    assert_eq!(sales.steps[0].mean, Some(NumberOrDate::Number(140.0)));
+    assert_eq!(sales.steps[0].median, NumberOrDate::Number(141.0));
+    assert_eq!(sales.steps[0].p10, NumberOrDate::Number(130.0));
+    assert_eq!(sales.steps[0].p90, NumberOrDate::Number(151.0));
+    assert_eq!(sales.steps[0].below_probability, None);
+    assert_eq!(sales.steps[0].above_probability, None);
+    assert_eq!(sales.steps[0].quantiles, None);
+    assert_eq!(sales.steps[1].value, NumberOrDate::Number(148.0));
+    assert_eq!(sales.steps[1].mean, Some(NumberOrDate::Number(148.0)));
+    assert_eq!(sales.steps[1].median, NumberOrDate::Number(148.0));
+    assert_eq!(sales.steps[1].p10, NumberOrDate::Number(131.0));
+    assert_eq!(sales.steps[1].p90, NumberOrDate::Number(165.0));
+    assert_eq!(sales.steps[1].below_probability, None);
+    assert_eq!(sales.steps[1].above_probability, None);
+    assert_eq!(sales.steps[1].quantiles, None);
 
     let usage = response.usage.as_ref().unwrap();
     assert_eq!(usage.input_tokens, Some(655));
@@ -455,16 +451,14 @@ async fn passes_unknown_field_types_through_and_drops_extra_answers() {
 
     assert_eq!(response.answers.len(), 2);
     assert!(!response.answers.contains_key("extra"));
-    assert_eq!(
-        response.answers["ship"],
-        ExtractionAnswer::Text(ExtractionValueAnswer {
-            value: Some("2026-05-20".into()),
-            guess: None,
-            null_probability: None,
-            confidence: Some(0.97),
-            span: None,
-        })
-    );
+    let ExtractionAnswer::Text(ship) = &response.answers["ship"] else {
+        panic!("expected text answer for ship");
+    };
+    assert_eq!(ship.value.as_deref(), Some("2026-05-20"));
+    assert_eq!(ship.guess, None);
+    assert_eq!(ship.null_probability, None);
+    assert_eq!(ship.confidence, Some(0.97));
+    assert_eq!(ship.span, None);
     assert_eq!(
         response.answers["money"],
         ExtractionAnswer::Custom(
@@ -590,10 +584,9 @@ async fn enforces_fake_clock_headers_timeout_on_extract() {
     let err = hanging
         .extract(
             ExtractionRequest::new(model, "text", [("x", ExtractionField::text())]).http(
-                HttpOptions::default().timeout(TimeoutOptions {
-                    headers: Some(Timeout::Duration(Duration::from_millis(25))),
-                    ..Default::default()
-                }),
+                HttpOptions::default().timeout(
+                    TimeoutOptions::new().headers(Timeout::Duration(Duration::from_millis(25))),
+                ),
             ),
         )
         .await
