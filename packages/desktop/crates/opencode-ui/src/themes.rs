@@ -1,6 +1,6 @@
 //! Desktop's colour themes (Settings › Appearance › Theme). `assets/themes.json` holds each
 //! of Desktop's theme files resolved as Desktop resolves them (`tools/themes.ts`), so a theme
-//! here paints what it paints there. The default, OpenCode, keeps `assets/theme.json` and
+//! here paints what it paints there. The default, Mine Code Next, keeps `assets/theme.json` and
 //! takes only its code colours from there.
 //!
 //! The chosen theme is per thread, like Rune's blend mode: the view reads it through

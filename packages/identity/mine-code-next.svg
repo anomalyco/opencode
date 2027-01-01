@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1450" height="320" viewBox="0 0 1450 320" fill="none">
+  <defs>
+    <linearGradient id="signal" x1="68" y1="54" x2="270" y2="268" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#50F5D0"/>
+      <stop offset="0.52" stop-color="#42D8FF"/>
+      <stop offset="1" stop-color="#9E8BFF"/>
+    </linearGradient>
+    <linearGradient id="word" x1="390" y1="98" x2="1350" y2="244" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E8F7FF"/>
+      <stop offset="1" stop-color="#A6B8D3"/>
+    </linearGradient>
+  </defs>
+  <rect x="16" y="16" width="288" height="288" rx="68" fill="#090E1B"/>
+  <rect x="24" y="24" width="272" height="272" rx="60" stroke="#273956" stroke-width="4"/>
+  <path d="M80 232V88H124L160 128L196 88H240V232H200V155L160 198L120 155V232H80Z" fill="url(#signal)"/>
+  <path d="M132 256H188" stroke="#42D8FF" stroke-width="6" stroke-linecap="round" opacity="0.82"/>
+  <circle cx="208" cy="256" r="3" fill="#9E8BFF"/>
+  <text x="372" y="191" fill="url(#word)" font-family="Inter, Arial, sans-serif" font-size="100" font-weight="700" letter-spacing="5">MINE CODE NEXT</text>
+  <path d="M372 240H722" stroke="#42D8FF" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="746" cy="240" r="3" fill="#9E8BFF"/>
+</svg>
