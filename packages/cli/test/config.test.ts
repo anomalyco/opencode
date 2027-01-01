@@ -72,6 +72,31 @@ test("preserves the schema in an existing cli.json", async () => {
   expect(await Bun.file(file).json()).toEqual(config)
 })
 
+test("persists tool expansion and loads it in a fresh config service", async () => {
+  await using directory = await tmpdir()
+  await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      yield* service.update((draft) => {
+        draft.session = { tool_expansion: "always" }
+      })
+    }),
+  )
+
+  const config = await run(
+    directory.path,
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.get()
+    }),
+  )
+  expect(config.session?.tool_expansion).toBe("always")
+  expect(await Bun.file(path.join(directory.path, "cli.json")).json()).toMatchObject({
+    session: { tool_expansion: "always" },
+  })
+})
+
 test("merges inline CLI config content over the global config", async () => {
   await using directory = await tmpdir()
   const file = path.join(directory.path, "cli.json")

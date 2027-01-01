@@ -24,6 +24,8 @@ export const registry = {
     "Run built-in file, shell, and websearch tools through Code Mode's execute tool. Defaults to on for every model in local and dev builds and only for supported model families in releases. Set true for all models, false to disable, or a map of model or family glob patterns to booleans; models the map doesn't match keep the default.",
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
+  codemode_tool_results:
+    "Store bounded previews of nested Code Mode tool results for transcript disclosure, without adding them to model-facing call summaries.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
   devices:

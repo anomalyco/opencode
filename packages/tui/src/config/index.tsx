@@ -182,6 +182,10 @@ export const Info = Schema.Struct({
         description:
           "Transcript detail level: low summarizes each run of tools and thoughts, high opens exploration and instruction groups",
       }),
+      tool_expansion: Schema.optional(Schema.Literals(["auto", "always"])).annotate({
+        description:
+          "Default tool call disclosure; 'always' opens tool details and tool groups, 'auto' keeps existing behavior",
+      }),
       image_preview: Schema.optional(Schema.Boolean).annotate({
         description: "Show user attachment and tool-result images in the session transcript",
       }),
@@ -288,10 +292,11 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps" | "tool_expansion"> & {
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
     tps: boolean
+    tool_expansion: "auto" | "always"
   }
   tabs: {
     mode: "auto" | "on" | "off"
@@ -342,6 +347,7 @@ export function resolve(
       new_location: input.session?.new_location ?? "launch",
       permissions: input.session?.permissions ?? "prompt",
       tps: input.session?.tps ?? true,
+      tool_expansion: input.session?.tool_expansion ?? "auto",
     },
     tabs: {
       ...input.tabs,
