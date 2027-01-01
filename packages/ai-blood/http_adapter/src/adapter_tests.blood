@@ -9,6 +9,7 @@ priv const MAX_TEST_REQ_BODY: u64 = 65_536u64
 
 @derive(Copy, Eq)
 priv enum ServerScript {
+    MistralToolCall,
     PlainFragmentedChunked,
     ProxyKeepalives,
     SseWithCharset,
@@ -230,6 +231,9 @@ priv fn serve_one(
 ) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
     read_request(peer)
     match script {
+        .MistralToolCall => {
+            send_sse_body(peer, "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"calc\",\"arguments\":{\"x\":1}}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+        },
         .PlainFragmentedChunked => {
             send_str(peer, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n")
             // ": keepalive\n\n" (13 = 0xd), "data: first\n\n" (13 = 0xd),
@@ -1907,6 +1911,48 @@ test "run_step surfaces ProviderConfig.build_post encoding errors before sending
         if move res is .Err(err) {
             assert err.kind == .InvalidRequest
             assert err.message.contains("video/mp4")
+        } else {
+            assert false
+        }
+    }
+}
+
+test "run_step decodes Mistral object tool arguments with the provider codec" {
+    if std.perf.steps() != 0u64 { return }
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.tasks.PoolTasks,
+        http.TlsNone,
+        http.LiteralLookup,
+    } {
+        let .Some(preset) = ai.provider_preset("mistral") else { assert false; return }
+        let (listener, port) = listen_loopback()?
+        defer { std.sys.Net.close(move listener) ?? () }
+        let cfg = preset.to_config("sk-m", "mistral-large-latest")
+        cfg.base_url = "http://127.0.0.1:${port}/v1"
+        let req = ai.Request {
+            model: "mistral-large-latest",
+            messages: [ai.Message { role: .User, parts: [.Text { text: "hi" }] }],
+        }
+        let done = std.sync.WaitFlag.new()
+        defer done.close()
+        let replied = std.sync.WaitFlag.new()
+        defer replied.close()
+        let attempts = std.sync.Atomic.new<u64>(0u64)
+        let res = scope {
+            let server = fork {
+                run_server(listener, .MistralToolCall, attempts, done, replied)
+            }
+            defer {
+                done.notify_all()
+                let _ = std.tasks.Task.join<(), std.tasks.NoError>(move server)
+            }
+            run_step(cfg, req, loopback_config(), .None)
+        }
+        if move res is .Ok(out) {
+            assert out.pending.len() == 1u64
         } else {
             assert false
         }

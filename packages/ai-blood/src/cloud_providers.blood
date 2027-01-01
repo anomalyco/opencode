@@ -56,7 +56,8 @@ priv struct ResolvedCloudReq {
 /// go through each cloud config's `build_post` finalizer (or `build_routed_post`) and Vertex
 /// Anthropic body rewriting, gateway/caller headers, query parameters, and Bedrock Mantle SigV4
 /// signing run when required.
-priv fn ResolvedCloudReq.encode_base_post(resolved: ResolvedCloudReq, req: Request) -> HttpPost {
+priv fn ResolvedCloudReq.encode_base_post(resolved: ResolvedCloudReq, req: Request) -> HttpPost fails { Error } {
+    let body = try_encode_request(req, resolved.config)?
     let headers = resolved.headers.clone()
     if resolved.config.protocol == .Anthropic {
         merge_anthropic_beta_header(mut headers, anthropic_beta_header(resolved.config, req))
@@ -65,7 +66,7 @@ priv fn ResolvedCloudReq.encode_base_post(resolved: ResolvedCloudReq, req: Reque
     HttpPost {
         url: resolved.url.clone(),
         headers,
-        body: encode_request(req, resolved.config),
+        body,
     }
 }
 
@@ -655,7 +656,7 @@ pub fn AzureConfig.build_request(config: AzureConfig, model: str) -> CloudHttpRe
 pub fn AzureConfig.build_post(config: AzureConfig, req: Request) -> HttpPost fails { Error } {
     let (pcfg, url): (ProviderConfig, str) = aicld_azure_resolve(config, req.model)?
     let resolved: ResolvedCloudReq = aicld_resolve_req(move pcfg, move url)
-    resolved.encode_base_post(req)
+    resolved.encode_base_post(req)?
 }
 
 /// Builds an Azure OpenAI `/decisions` `HttpPost` (matching upstream `azure.ts` `decision` route).
@@ -849,7 +850,7 @@ pub fn VertexConfig.build_request(config: VertexConfig, model: str) -> CloudHttp
 pub fn VertexConfig.build_post(config: VertexConfig, req: Request) -> HttpPost fails { Error } {
     let (pcfg, url): (ProviderConfig, str) = aicld_vertex_resolve(config, req.model)?
     let resolved = aicld_resolve_req(move pcfg, move url)
-    let post = resolved.encode_base_post(req)
+    let post = resolved.encode_base_post(req)?
     if config.protocol == .Anthropic {
         post.body = vertex_rewrite_anthropic_body(post.body)?
     }
@@ -1165,7 +1166,7 @@ pub fn BedrockMantleConfig.build_post(
     req: Request,
 ) -> HttpPost fails { Error } {
     let resolved = config.resolve_req(req.model)?
-    let post = resolved.encode_base_post(req)
+    let post = resolved.encode_base_post(req)?
     config.sign_post(mut post)?
     post
 }
@@ -1257,7 +1258,7 @@ pub fn AlibabaConfig.build_request(config: AlibabaConfig, model: str) -> CloudHt
 pub fn AlibabaConfig.build_post(config: AlibabaConfig, req: Request) -> HttpPost fails { Error } {
     let (pcfg, url) = config.resolve(req.model)?
     let resolved = aicld_resolve_req(move pcfg, move url)
-    resolved.encode_base_post(req)
+    resolved.encode_base_post(req)?
 }
 
 priv fn cloudflare_display_name(provider_id: str) -> str {
@@ -1463,11 +1464,11 @@ pub fn CloudflareAiGatewayConfig.build_routed_post(
     let route = config.route_model(req.model)
     let resolved = aicld_cf_gateway_resolve(config, route.protocol, req.model)?
     if route.model == req.model {
-        return resolved.encode_base_post(req)
+        return resolved.encode_base_post(req)?
     }
     let routed_req = req.clone()
     routed_req.model = route.model
-    resolved.encode_base_post(routed_req)
+    resolved.encode_base_post(routed_req)?
 }
 
 /// Returns the Cloudflare Run API (`/ai/run`) base URL derived from `account_id` or `base_url`.
@@ -1508,7 +1509,7 @@ pub fn CloudflareAiGatewayConfig.build_post(
     req: Request,
 ) -> HttpPost fails { Error } {
     let resolved = aicld_cf_gateway_resolve(config, config.protocol, req.model)?
-    resolved.encode_base_post(req)
+    resolved.encode_base_post(req)?
 }
 
 priv fn CloudflareWorkersAiConfig.build_cfg(
@@ -1590,5 +1591,5 @@ pub fn CloudflareWorkersAiConfig.build_post(
 ) -> HttpPost fails { Error } {
     let (pcfg, url) = config.resolve(req.model)?
     let resolved = aicld_resolve_req(move pcfg, move url)
-    resolved.encode_base_post(req)
+    resolved.encode_base_post(req)?
 }
