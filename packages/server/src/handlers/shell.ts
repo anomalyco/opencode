@@ -1,4 +1,5 @@
 import { FileAccess } from "@opencode/core/file-access"
+import { Job } from "@opencode/core/job"
 import { Shell } from "@opencode/core/shell"
 import { Location } from "@opencode/core/location"
 import { Effect } from "effect"
@@ -9,6 +10,7 @@ import { response } from "../location"
 
 export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers) =>
   Effect.gen(function* () {
+    const jobs = yield* Job.Service
     return handlers
       .handle(
         "shell.list",
@@ -72,7 +74,13 @@ export const ShellHandler = HttpApiBuilder.group(Api, "server.shell", (handlers)
         "shell.remove",
         Effect.fnUntraced(function* (ctx) {
           const shell = yield* Shell.Service
-          yield* shell.remove(ctx.params.id).pipe(Effect.catchTag("Shell.NotFoundError", () => Effect.void))
+          // A shell tool's command has a job under the same ID. Cancel it first, so the session hears of a cancel
+          // rather than a failure to find the removed shell. Code Mode can't call this route, so a user did.
+          yield* shell.get(ctx.params.id).pipe(
+            Effect.andThen(jobs.cancel(ctx.params.id, { byUser: true })),
+            Effect.andThen(shell.remove(ctx.params.id)),
+            Effect.catchTag("Shell.NotFoundError", () => Effect.void),
+          )
           return HttpApiSchema.NoContent.make()
         }),
       )

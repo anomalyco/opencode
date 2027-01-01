@@ -2596,6 +2596,38 @@ describe("ShellTool", () => {
     }),
   )
 
+  for (const { name, options, text } of [
+    { name: "says the user cancelled", options: { byUser: true }, text: "Cancelled by the user" },
+    { name: "does not blame the user for another cancel", options: undefined, text: "Cancelled" },
+  ])
+    it.live(`${name} in a background command's notice`, () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            const admitted = yield* bus.subscribe(SessionEvent.InboxEnqueued).pipe(
+              Stream.filter((event) => event.data.sessionID === sessionID && event.data.item.type === "synthetic"),
+              Stream.runHead,
+              Effect.forkScoped({ startImmediately: true }),
+            )
+            const result = yield* executeTool(
+              registry,
+              call({ command: progressOverflowCommand(0, "release"), background: true }),
+            )
+            const id = ID.make(String(result.metadata?.shellID))
+            const jobs = yield* Job.Service
+            yield* jobs.cancel(id, options)
+            const notice = yield* Fiber.join(admitted)
+            expect(notice._tag).toBe("Some")
+            if (notice._tag !== "Some" || notice.value.data.item.type !== "synthetic") return
+            expect(notice.value.data.item.payload.text).toEndWith(`>\n${text}\n</background-result>`)
+            expect(notice.value.data.item.payload.metadata).toMatchObject({ shellID: id, state: "cancelled" })
+          }),
+        )
+      }),
+    )
+
   it.live("suppresses background cancel notices for worker sessions torn down via Job.cancelSession", () =>
     withTempDir((tmp) => {
       reset()

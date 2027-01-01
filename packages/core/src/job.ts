@@ -82,6 +82,8 @@ export type Info = {
   notificationID?: SessionMessage.ID
   /** Cancelled with `quiet`: the caller reported the cancel itself, so no completion notice follows. */
   quiet?: true
+  /** Cancelled with `byUser`: a user's action stopped it, so its notice can say so. */
+  byUser?: true
 }
 
 type Active = {
@@ -202,8 +204,14 @@ export interface Interface {
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
   readonly background: (id: string) => Effect.Effect<Info | undefined>
   readonly backgroundAll: (input: BackgroundAllInput) => Effect.Effect<Info[]>
-  /** With `quiet`, no completion notice follows and the job's outbox row is removed. */
-  readonly cancel: (id: string, options?: { readonly quiet?: boolean }) => Effect.Effect<Info | undefined>
+  /**
+   * With `quiet`, no completion notice follows and the job's outbox row is removed. Set `byUser` only where the
+   * cancel can't come from a model.
+   */
+  readonly cancel: (
+    id: string,
+    options?: { readonly quiet?: boolean; readonly byUser?: boolean },
+  ) => Effect.Effect<Info | undefined>
   /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
   readonly cancelSession: (sessionID: SessionSchema.ID, options?: { readonly quiet?: boolean }) => Effect.Effect<Info[]>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
@@ -708,7 +716,11 @@ export const make = Effect.gen(function* () {
   // "caller" saves a cancelled outbox row for its notice, "quiet" leaves no row and no entry because the caller
   // reports the cancel itself, and "teardown" (cancelSession) only stops the work.
   // Uninterruptible: once the entry says cancelled, the rest must run, or waiters hang and the work keeps going.
-  const cancelInternal = Effect.fnUntraced(function* (id: string, mode: "caller" | "quiet" | "teardown") {
+  const cancelInternal = Effect.fnUntraced(function* (
+    id: string,
+    mode: "caller" | "quiet" | "teardown",
+    byUser = false,
+  ) {
     const quiet = mode === "quiet"
     const completed_at = yield* Clock.currentTimeMillis
     const result = yield* SynchronizedRef.modifyEffect(
@@ -728,6 +740,7 @@ export const make = Effect.gen(function* () {
             status: "cancelled" as const,
             completed_at,
             ...(quiet ? { quiet: true as const } : {}),
+            ...(byUser ? { byUser: true as const } : {}),
           },
         }
         // Settling work owns its outbox row: the settlement commit writes or deletes it.
@@ -777,7 +790,7 @@ export const make = Effect.gen(function* () {
   }, Effect.uninterruptible)
 
   const cancel: Interface["cancel"] = Effect.fn("Job.cancel")((id, options) =>
-    cancelInternal(id, options?.quiet ? "quiet" : "caller"),
+    cancelInternal(id, options?.quiet ? "quiet" : "caller", options?.byUser),
   )
 
   const cancelSession: Interface["cancelSession"] = Effect.fn("Job.cancelSession")(function* (sessionID, options) {

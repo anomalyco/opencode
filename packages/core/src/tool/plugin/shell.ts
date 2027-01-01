@@ -257,7 +257,8 @@ const notify = Effect.fnUntraced(function* (
     return yield* input.release
   }
   const output = info.status === "completed" ? yield* Deferred.await(input.settled) : undefined
-  const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : "Cancelled"
+  const cancelled = info.byUser ? "Cancelled by the user" : "Cancelled"
+  const text = output ? (info.output ?? "") : info.status === "error" ? (info.error ?? "Command failed") : cancelled
   // Admission is idempotent on `notificationID`, so transient defects can be retried safely.
   const delivered = yield* retryDefects(
     sessions

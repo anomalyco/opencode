@@ -252,6 +252,57 @@ it.live("cancels background jobs quietly when asked, and emits a cancelled notic
     ])
     expect(yield* jobs.get("sh_quiet")).toBeUndefined()
     expect(yield* jobs.get("sh_default")).toMatchObject({ status: "cancelled" })
+    // A model can call this route through Code Mode, so it never counts as the user's cancel.
+    expect(yield* jobs.get("sh_default")).not.toHaveProperty("byUser")
     expect(yield* jobs.get("sh_false")).toMatchObject({ status: "cancelled" })
+  }),
+)
+
+it.live("cancels a shell's job when the shell is removed", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-shell-remove-api-")).path
+    const global = path.join(dir, "global")
+    const project = path.join(dir, "project")
+    yield* Effect.promise(() => Promise.all([global, project].map((item) => fs.mkdir(item, { recursive: true }))))
+
+    const captured = yield* Deferred.make<Job.Interface>()
+    const jobNode = makeGlobalNode({
+      service: Job.Service,
+      layer: Layer.effect(
+        Job.Service,
+        Job.make.pipe(Effect.tap((service) => Deferred.succeed(captured, service))),
+      ),
+      deps: [Database.node],
+    })
+    const handler = yield* ServerFetch.make(
+      {
+        app: { version: "test" },
+        database: { path: path.join(dir, "opencode.db") },
+        config: { directory: global, project: false, claude: false },
+        models: { fetch: false },
+        fs: { filewatcher: false },
+      },
+      { overrides: [Job.node.replace(jobNode)] },
+    )
+    const jobs = yield* Deferred.await(captured)
+    const api = client(handler)
+    const location = { directory: project }
+
+    const session = yield* Effect.promise(() => api.session.create({ location }))
+    const command = `"${process.execPath}" -e "setTimeout(() => {}, 60000)"`
+    const shell = (yield* Effect.promise(() => api.shell.create({ command, location }))).data
+    yield* jobs.start({
+      id: shell.id,
+      type: "shell",
+      recovery: { kind: "shell", sessionID: Session.ID.make(session.id), shellID: shell.id, command },
+      background: true,
+      run: Effect.never,
+    })
+
+    yield* Effect.promise(() => api.shell.remove({ id: shell.id, location }))
+    expect(yield* jobs.get(shell.id)).toMatchObject({ status: "cancelled", byUser: true })
+    expect((yield* Effect.promise(() => api.shell.list({ location }))).data).toEqual([])
+    // Removing it again, like removing any unknown shell, does nothing.
+    yield* Effect.promise(() => api.shell.remove({ id: shell.id, location }))
   }),
 )
