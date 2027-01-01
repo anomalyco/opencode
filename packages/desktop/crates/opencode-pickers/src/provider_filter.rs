@@ -207,6 +207,12 @@ fn toggle_active(pk: &mut Pickers) {
     pk.provider_panel = ProviderPanel::Open { active: idx };
 }
 
+fn scroll_active<S: PickerHost>(s: &S, tx: &mut Tx) {
+    if let ProviderPanel::Open { active } = s.pickers().provider_panel {
+        tx.scroll_into_view_in("picker-provider-scroll", format!("provider-option-{active}"));
+    }
+}
+
 /// Keyboard handling for the provider filter: arrows, Space/Enter and Escape while open, and the
 /// shortcut that opens/closes the dropdown while the model dialog is showing.
 pub(super) fn key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -224,6 +230,7 @@ pub(super) fn key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool 
             Key::Down | Key::Up if ev.mods == Default::default() => {
                 let step = if ev.key == Key::Down { 1 } else { -1 };
                 move_active(s.pickers_mut(), step);
+                scroll_active(s, tx);
                 tx.instant();
                 return true;
             }
@@ -250,6 +257,7 @@ pub(super) fn key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool 
     if FILTER_KEY.matches_tx(ev, tx) {
         let focus_key = if s.picker_uses_presets() { "model-presets-search" } else { "picker-search" };
         s.pickers_mut().provider_panel_toggle();
+        scroll_active(s, tx);
         s.pickers_mut().search.focused = true;
         tx.focus(focus_key, false);
         tx.instant();
@@ -274,6 +282,7 @@ pub(super) fn trigger_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) 
         || matches!(&ev.key, Key::Text(t) if t == " ");
     if activate {
         s.pickers_mut().provider_panel_toggle();
+        scroll_active(s, tx);
         tx.instant();
         return true;
     }
@@ -309,6 +318,7 @@ pub(super) fn view<S: PickerHost>(s: &S, p: &Pal) -> El {
         .on_press(|s: &mut S, tx: &mut Tx| {
             let focus_key = if s.picker_uses_presets() { "model-presets-search" } else { "picker-search" };
             s.pickers_mut().provider_panel_toggle();
+            scroll_active(s, tx);
             s.pickers_mut().search.focused = true;
             tx.focus(focus_key, false);
             tx.instant();
@@ -343,27 +353,11 @@ pub(super) fn view<S: PickerHost>(s: &S, p: &Pal) -> El {
         return section;
     }
     let active = active.min(rows - 1);
-    let visible = rows.min(MAX_VISIBLE);
-    let start = if rows <= MAX_VISIBLE {
-        0
-    } else {
-        active.saturating_sub(MAX_VISIBLE / 2).min(rows - MAX_VISIBLE)
-    };
-    let mut panel = col()
-        .key("picker-provider-panel")
-        .role("menu")
-        .label(aria.to_owned())
-        .w_full()
-        .padding(LIST.inset)
-        .gap(LIST.row_gap)
-        .radius(LIST.radius())
-        .fill(p.layer1)
-        .border(0.5, p.border)
-        .transition(Transition::none());
-    for row_index in start..start + visible {
+    let mut body = col().key("picker-provider-options").w_full().gap(LIST.row_gap);
+    for row_index in 0..rows {
         let (key, label, checked, provider_id) = if row_index == 0 {
             (
-                "provider-all".to_owned(),
+                format!("provider-option-{row_index}"),
                 opencode_i18n::t!("rune.model.providers.all").to_owned(),
                 pk.provider_selection.is_empty(),
                 None,
@@ -371,7 +365,7 @@ pub(super) fn view<S: PickerHost>(s: &S, p: &Pal) -> El {
         } else {
             let choice = &choices[row_index - 1];
             (
-                ["provider-", choice.id.as_str()].concat(),
+                format!("provider-option-{row_index}"),
                 choice.label.clone(),
                 pk.provider_selection.contains(&choice.id),
                 Some(choice.id.clone()),
@@ -382,7 +376,7 @@ pub(super) fn view<S: PickerHost>(s: &S, p: &Pal) -> El {
             .checked(checked)
             .active(row_index == active);
         let id_for_pick = provider_id;
-        panel = panel.child(pop::option::<S>(
+        body = body.child(pop::option::<S>(
             p,
             LIST,
             opt,
@@ -402,6 +396,31 @@ pub(super) fn view<S: PickerHost>(s: &S, p: &Pal) -> El {
             },
         ));
     }
+    let row_h = LIST.row_h_for_pointer();
+    let content_h = rows as f32 * row_h + rows.saturating_sub(1) as f32 * LIST.row_gap;
+    let max_h = MAX_VISIBLE as f32 * row_h + (MAX_VISIBLE - 1) as f32 * LIST.row_gap;
+    let viewport = col()
+        .key("picker-provider-viewport")
+        .w_full()
+        .h(content_h.min(max_h))
+        .shrink()
+        .min_h(0.0)
+        .clip_soft(0.0);
+    let scroll = opencode_ui::scroller::scroller("picker-provider-scroll")
+        .bar(opencode_ui::scroller::Bar::MenuScroll)
+        .always_visible()
+        .build::<S>(p, viewport, body);
+    let panel = col()
+        .key("picker-provider-panel")
+        .role("menu")
+        .label(aria.to_owned())
+        .w_full()
+        .padding(LIST.inset)
+        .radius(LIST.radius())
+        .fill(p.layer1)
+        .border(0.5, p.border)
+        .transition(Transition::none())
+        .child(scroll);
     section = section.child(
         col()
             .key("picker-provider-panel-wrap")
