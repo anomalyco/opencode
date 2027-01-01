@@ -196,6 +196,7 @@ pub struct Server {
     pub worker_enabled: Option<bool>,
     pub relays: Option<Vec<String>>,
     pub p2p_device_id: Option<String>,
+    pub worker_server_pub: Option<String>,
 }
 
 impl std::fmt::Debug for Server {
@@ -210,6 +211,7 @@ impl std::fmt::Debug for Server {
             .field("worker_enabled", &self.worker_enabled)
             .field("relays", &self.relays)
             .field("p2p_device_id", &self.p2p_device_id)
+            .field("worker_server_pub", &self.worker_server_pub)
             .finish()
     }
 }
@@ -224,6 +226,7 @@ impl Server {
             worker_enabled: self.worker_enabled,
             relays: self.relays,
             p2p_device_id: self.p2p_device_id,
+            worker_server_pub: self.worker_server_pub,
         }
     }
 
@@ -254,6 +257,8 @@ pub enum Health {
 struct Registry {
     loaded: bool,
     list: Vec<Server>,
+    #[cfg(not(target_arch = "wasm32"))]
+    handoff_gen: std::collections::HashMap<String, u64>,
 }
 
 thread_local! {
@@ -325,6 +330,7 @@ fn load() -> Vec<Server> {
                 worker_enabled,
                 relays,
                 p2p_device_id,
+                worker_server_pub,
             } = conn
             else {
                 return None;
@@ -339,6 +345,7 @@ fn load() -> Vec<Server> {
                 worker_enabled,
                 relays,
                 p2p_device_id,
+                worker_server_pub,
             })
         })
         .collect()
@@ -358,6 +365,7 @@ fn save(list: &[Server]) {
                 s.worker_enabled,
                 s.relays.as_deref(),
                 s.p2p_device_id.as_deref(),
+                s.worker_server_pub.as_deref(),
             )
         })
         .collect();
@@ -438,31 +446,93 @@ pub(super) async fn check_http(http: &machine::Http, timeout: Duration) -> Healt
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn server_pub_hex_of(url: &str) -> Option<String> {
-    opencode_kit::client::parse_p2p_url(url).map(|b| opencode_p2p::hex_encode(&b))
+fn server_pub_hex_of(server: &Server) -> Option<String> {
+    server
+        .worker_server_pub
+        .clone()
+        .or_else(|| opencode_kit::client::parse_p2p_url(&server.url).map(|b| opencode_p2p::hex_encode(&b)))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn sync_worker_handoff(entry: &Server, prev_enabled: Option<bool>) {
-    let want = entry.worker_enabled.unwrap_or(false);
-    if !want && prev_enabled != Some(true) {
-        return;
-    }
-    let Some(client_srv) = registry::server_for(&entry.clone().into_conn()) else {
-        return;
-    };
-    let pub_hex = server_pub_hex_of(&entry.url);
-    if want {
-        worker_handoff::enable_worker_for_server(client_srv, pub_hex, entry.relays.clone().unwrap_or_default());
-    } else {
-        worker_handoff::disable_worker_for_server(client_srv, pub_hex);
+fn bump_handoff_gen(r: &mut Registry, url: &str) -> u64 {
+    let slot = r.handoff_gen.entry(url.to_owned()).or_insert(0);
+    *slot = slot.wrapping_add(1).max(1);
+    *slot
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn apply_worker_handoff_result(url: &str, seq: u64, res: Result<String, String>, s: &mut crate::App) {
+    match res {
+        Ok(pub_hex) => {
+            let applied = with(|r| {
+                if r.handoff_gen.get(url).copied() != Some(seq) {
+                    return false;
+                }
+                let Some(entry) = r.list.iter_mut().find(|x| x.url == url) else {
+                    return false;
+                };
+                entry.worker_enabled = Some(true);
+                entry.worker_server_pub = Some(pub_hex);
+                bump_version();
+                save(&r.list);
+                true
+            });
+            if applied {
+                changed();
+            }
+        }
+        Err(err) => {
+            let stale = with(|r| {
+                if r.handoff_gen.get(url).copied() != Some(seq) {
+                    return true;
+                }
+                if let Some(entry) = r.list.iter_mut().find(|x| x.url == url) {
+                    entry.worker_enabled = Some(false);
+                    bump_version();
+                    save(&r.list);
+                }
+                false
+            });
+            if !stale {
+                changed();
+                crate::status_toast::fail(
+                    s,
+                    opencode_i18n::t!("rune.dialog.server.workerHandoffFailed"),
+                    err,
+                );
+            }
+        }
     }
 }
 
+pub(super) type HandoffDeliver = Box<dyn Fn(crate::jobs::Apply) + Send + 'static>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_enable_handoff(entry: &Server, seq: u64, deliver: HandoffDeliver) {
+    let Some(client_srv) = registry::server_for(&entry.clone().into_conn()) else {
+        let url = entry.url.clone();
+        deliver(Box::new(move |s: &mut crate::App, _: &mut rune::Tx| {
+            apply_worker_handoff_result(&url, seq, Err("Server connection unavailable.".to_owned()), s);
+        }) as crate::jobs::Apply);
+        return;
+    };
+    let url = entry.url.clone();
+    let pub_hex = server_pub_hex_of(entry);
+    let relays = entry.relays.clone().unwrap_or_default();
+    worker_handoff::enable_worker_for_server(client_srv, pub_hex, relays, move |res| {
+        deliver(Box::new(move |s: &mut crate::App, _: &mut rune::Tx| {
+            apply_worker_handoff_result(&url, seq, res, s);
+        }) as crate::jobs::Apply);
+    });
+}
+
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
-/// version bump and checks it afresh.
-pub(super) fn add_saved(server: machine::Saved) {
+/// version bump and checks it afresh. When `worker_enabled` is requested on native, persists
+/// `worker_enabled: Some(false)` until serialized handoff succeeds, then updates + persists
+/// `worker_server_pub` or surfaces a failure toast.
+pub(super) fn add_saved(server: machine::Saved, deliver: Option<HandoffDeliver>) {
     let Some(url) = opencode_kit::servers::key::normalize_server_url(&server.http.url) else { return };
+    let want_worker = server.worker_enabled.unwrap_or(false);
     let mut entry = Server {
         url: url.clone(),
         username: server.http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
@@ -473,8 +543,9 @@ pub(super) fn add_saved(server: machine::Saved) {
         worker_enabled: server.worker_enabled,
         relays: server.http.relays,
         p2p_device_id: server.http.p2p_device_id,
+        worker_server_pub: None,
     };
-    let (saved_entry, prev_worker) = with(|r| {
+    let (saved_entry, prev_worker, handoff_gen) = with(|r| {
         let prev = match r.list.iter_mut().find(|x| x.url == url) {
             Some(x) => {
                 let prev_w = x.worker_enabled;
@@ -489,23 +560,45 @@ pub(super) fn add_saved(server: machine::Saved) {
                 if entry.p2p_device_id.is_none() {
                     entry.p2p_device_id = x.p2p_device_id.take();
                 }
+                entry.worker_server_pub = x.worker_server_pub.take();
+                // Keep `workerEnabled: false` until async handoff confirms success.
+                #[cfg(not(target_arch = "wasm32"))]
+                if want_worker && prev_w != Some(true) {
+                    entry.worker_enabled = Some(false);
+                }
                 *x = entry.clone();
                 prev_w
             }
             None => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if want_worker {
+                    entry.worker_enabled = Some(false);
+                }
                 r.list.push(entry.clone());
                 None
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let seq = if want_worker || prev == Some(true) { bump_handoff_gen(r, &url) } else { 0 };
+        #[cfg(target_arch = "wasm32")]
+        let seq = 0u64;
         bump_version();
         save(&r.list);
-        (entry, prev)
+        (entry, prev, seq)
     });
     changed();
     #[cfg(not(target_arch = "wasm32"))]
-    sync_worker_handoff(&saved_entry, prev_worker);
+    if want_worker {
+        if let Some(deliver) = deliver {
+            start_enable_handoff(&saved_entry, handoff_gen, deliver);
+        }
+    } else if prev_worker == Some(true)
+        && let Some(client_srv) = registry::server_for(&saved_entry.clone().into_conn())
+    {
+        worker_handoff::disable_worker_for_server(client_srv, server_pub_hex_of(&saved_entry));
+    }
     #[cfg(target_arch = "wasm32")]
-    let _ = (saved_entry, prev_worker);
+    let _ = (want_worker, saved_entry, prev_worker, handoff_gen, deliver);
 }
 
 /// `servers.remove`.
@@ -513,6 +606,8 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     let gone = with(|r| {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = bump_handoff_gen(r, url);
         bump_version();
         save(&r.list);
         Some((server, at))
@@ -520,29 +615,45 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     if gone.is_some() && crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(url); }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((ref server, _)) = gone
-        && server.worker_enabled == Some(true)
+        && (server.worker_enabled == Some(true) || server.worker_server_pub.is_some())
         && let Some(client_srv) = registry::server_for(&server.clone().into_conn())
     {
-        worker_handoff::disable_worker_for_server(client_srv, server_pub_hex_of(&server.url));
+        worker_handoff::disable_worker_for_server(client_srv, server_pub_hex_of(server));
     }
     changed();
     gone
 }
 
 /// A removed server's Undo: listed again at `index`, password and name as they were.
-pub fn put_back(server: Server, index: usize) {
+pub fn put_back(s: &crate::App, mut server: Server, index: usize) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let want_worker = server.worker_enabled == Some(true);
+    #[cfg(not(target_arch = "wasm32"))]
+    if want_worker {
+        server.worker_enabled = Some(false);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let restored = server.clone();
-    with(|r| {
-        r.list.retain(|x| x.url != server.url);
+    let seq = with(|r| {
+        let url = server.url.clone();
+        r.list.retain(|x| x.url != url);
         let at = index.min(r.list.len());
         r.list.insert(at, server);
+        #[cfg(not(target_arch = "wasm32"))]
+        let seq = if want_worker { bump_handoff_gen(r, &url) } else { 0 };
+        #[cfg(target_arch = "wasm32")]
+        let seq = 0u64;
         bump_version();
         save(&r.list);
+        seq
     });
     changed();
     #[cfg(not(target_arch = "wasm32"))]
-    sync_worker_handoff(&restored, None);
+    if want_worker {
+        start_enable_handoff(&restored, seq, Box::new(s.deliverer()));
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = (s, seq);
 }
 
 /// Removes `url` and offers it back via [`ServerRuntimeHost::offer_removed_server_undo`].

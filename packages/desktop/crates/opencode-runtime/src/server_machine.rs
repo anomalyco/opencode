@@ -52,6 +52,7 @@ pub struct Original {
     pub worker_enabled: Option<bool>,
     pub relays: Option<Vec<String>>,
     pub p2p_device_id: Option<String>,
+    pub worker_server_pub: Option<String>,
 }
 
 impl fmt::Debug for Original {
@@ -65,6 +66,7 @@ impl fmt::Debug for Original {
             .field("worker_enabled", &self.worker_enabled)
             .field("relays", &self.relays)
             .field("p2p_device_id", &self.p2p_device_id)
+            .field("worker_server_pub", &self.worker_server_pub)
             .finish()
     }
 }
@@ -389,13 +391,32 @@ impl State {
         ]
     }
 
+    /// Whether the current form can submit to a paired device principal (pairing link/code,
+    /// `p2p://` server, or an already paired server with a linked worker). Password-only auth
+    /// receives HTTP 403 on `/api/experimental/device/self/worker`.
+    pub fn supports_worker_handoff(&self) -> bool {
+        if self.method == Method::Link {
+            return true;
+        }
+        if pairing::pairing_link(&self.draft.url).is_some()
+            || opencode_kit::client::parse_p2p_url(self.draft.url.trim()).is_some()
+        {
+            return true;
+        }
+        matches!(
+            &self.target,
+            Target::Edit(o) if o.worker_enabled == Some(true) || o.worker_server_pub.is_some()
+        )
+    }
+
     fn saved(&mut self, http: Http) -> Vec<Effect> {
         let value = if self.method == Method::Link { &self.draft.link } else { &self.draft.url };
         let name = Some(self.draft.name.trim().to_owned())
             .filter(|n| !n.is_empty())
             .or_else(|| http.server_name.clone().filter(|n| !n.trim().is_empty()))
             .or_else(|| pairing::pairing_link(value).and_then(|link| link.name));
-        let server = Saved { http, name, worker_enabled: Some(self.draft.allow_worker) };
+        let allow_worker = self.draft.allow_worker && self.supports_worker_handoff();
+        let server = Saved { http, name, worker_enabled: Some(allow_worker) };
         let save = match &self.target {
             Target::Edit(o) if o.url != server.http.url => Save::Replace { original: o.url.clone(), server },
             _ => Save::Add(server),

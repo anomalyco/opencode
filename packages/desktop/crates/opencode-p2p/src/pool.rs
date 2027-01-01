@@ -1,6 +1,10 @@
-//! Connection pool (`P2pClient`) sharing ONE [`P2pEndpoint`] (and relay login) per `client_seed`
-//! across all paired servers and four-word pairing sessions, merging relay URLs as new servers
-//! join and automatically replacing an endpoint if its signaling session enters a fatal state.
+//! Connection pool (`P2pClient`) managing shared [`P2pEndpoint`] instances per `client_seed`:
+//! - Overlapping relay sets share one [`P2pEndpoint`] (merging additional failover relays) so two
+//!   endpoints never log into the same relay with the same `client_seed` (`duplicate_login`).
+//! - Disjoint custom relay sets bind separate [`P2pEndpoint`] instances so both relays remain
+//!   connected simultaneously.
+//! - Any endpoint whose signaling client enters `Fatal` / `Closed` is evicted and replaced on the
+//!   next dial or pairing request.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
@@ -45,6 +49,18 @@ pub(crate) fn normalize_relays(relays: &[String]) -> Vec<String> {
     out
 }
 
+fn relays_overlap(a: &[String], b: &[String]) -> bool {
+    a.iter().any(|x| b.iter().any(|y| x == y))
+}
+
+fn merge_relays(dst: &mut Vec<String>, src: &[String]) {
+    for url in src {
+        if !dst.iter().any(|u| u == url) {
+            dst.push(url.clone());
+        }
+    }
+}
+
 impl P2pTarget {
     pub fn new(server_pub: [u8; 32], relays: Vec<String>, client_seed: [u8; 32]) -> Self {
         Self { server_pub, relays, client_seed }
@@ -70,6 +86,11 @@ enum EndpointSlot {
     Ready(P2pEndpoint),
 }
 
+struct EndpointEntry {
+    relays: Vec<String>,
+    slot: EndpointSlot,
+}
+
 enum EndpointBindResult {
     Pending,
     Ready(P2pEndpoint),
@@ -78,7 +99,7 @@ enum EndpointBindResult {
 
 enum ConnSlot {
     Connecting(Arc<(Mutex<DialResult>, Condvar)>),
-    Connected(P2pConn),
+    Connected { conn: P2pConn, endpoint: P2pEndpoint },
 }
 
 enum DialResult {
@@ -89,17 +110,14 @@ enum DialResult {
 
 #[derive(Default)]
 struct PoolState {
-    /// Strictly one shared `P2pEndpoint` per `client_seed` so two endpoints never log into the
-    /// same signaling relay with identical credentials (`duplicate_login`).
-    endpoints: HashMap<[u8; 32], EndpointSlot>,
+    /// One `P2pEndpoint` per disjoint relay set under each `client_seed`: overlapping relay sets
+    /// share a single endpoint (avoiding `duplicate_login`), while disjoint custom relays run
+    /// concurrently on separate endpoints.
+    endpoints: HashMap<[u8; 32], Vec<EndpointEntry>>,
     conns: HashMap<ConnKey, ConnSlot>,
 }
 
 /// Process-wide (or caller-owned) `opencode-http/1` connection pool.
-///
-/// Shares strictly one [`P2pEndpoint`] (and relay WebSocket login) per `client_seed`, merging newly
-/// requested relay URLs into the running endpoint and replacing it automatically if its signaling
-/// client enters a fatal state.
 pub struct P2pClient {
     state: Mutex<PoolState>,
 }
@@ -122,8 +140,9 @@ impl P2pClient {
         SHARED_CLIENT.get_or_init(Self::new)
     }
 
-    /// Pairs a new server using four words on the shared [`P2pEndpoint`] for `client_seed` so
-    /// already-connected servers stay connected with zero `duplicate_login` disconnects.
+    /// Pairs a new server using four words, reusing any existing [`P2pEndpoint`] for `client_seed`
+    /// with overlapping relays so already-connected servers stay connected with zero
+    /// `duplicate_login` disconnects.
     pub fn pair_with_words(
         &self,
         code: &str,
@@ -139,7 +158,7 @@ impl P2pClient {
         if !ep.is_usable() {
             self.evict_unusable_endpoint(client_seed, &ep);
         } else if res.is_err() && !existed {
-            self.drop_endpoint_if_unused(client_seed);
+            self.drop_endpoint_if_unused(client_seed, &ep);
         }
         res
     }
@@ -154,11 +173,11 @@ impl P2pClient {
             let waiter = {
                 let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
                 match st.conns.get(&key) {
-                    Some(ConnSlot::Connected(conn)) if !conn.is_closed() => {
+                    Some(ConnSlot::Connected { conn, .. }) if !conn.is_closed() => {
                         return Ok(conn.clone());
                     }
                     Some(ConnSlot::Connecting(gate)) => Some(Arc::clone(gate)),
-                    Some(ConnSlot::Connected(_)) | None => {
+                    Some(ConnSlot::Connected { .. }) | None => {
                         let gate = Arc::new((Mutex::new(DialResult::Pending), Condvar::new()));
                         st.conns.insert(key.clone(), ConnSlot::Connecting(Arc::clone(&gate)));
                         drop(st);
@@ -218,7 +237,7 @@ impl P2pClient {
     pub fn is_connected(&self, target: &P2pTarget) -> bool {
         let key = target.conn_key();
         let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        matches!(st.conns.get(&key), Some(ConnSlot::Connected(conn)) if !conn.is_closed())
+        matches!(st.conns.get(&key), Some(ConnSlot::Connected { conn, .. }) if !conn.is_closed())
     }
 
     /// Returns the active transport path and RTT for `target`, if currently connected.
@@ -227,44 +246,44 @@ impl P2pClient {
             let key = target.conn_key();
             let st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             match st.conns.get(&key) {
-                Some(ConnSlot::Connected(conn)) if !conn.is_closed() => Some(conn.clone()),
+                Some(ConnSlot::Connected { conn, .. }) if !conn.is_closed() => Some(conn.clone()),
                 _ => None,
             }
         }?;
         conn.path_info()
     }
 
-    /// Cleanly disconnects and removes the pooled connection for `target`, shutting down the
-    /// underlying endpoint only if no other servers remain on `client_seed`.
+    /// Cleanly disconnects and removes the pooled connection for `target`, shutting down its
+    /// underlying endpoint only if no other servers remain on that endpoint.
     pub fn disconnect(&self, target: &P2pTarget) {
         let removed = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             st.conns.remove(&target.conn_key())
         };
-        if let Some(ConnSlot::Connected(conn)) = removed {
+        if let Some(ConnSlot::Connected { conn, endpoint }) = removed {
             conn.abort(CloseReason::LocalClose);
             drop(conn);
+            self.drop_endpoint_if_unused(&target.client_seed, &endpoint);
         }
-        self.drop_endpoint_if_unused(&target.client_seed);
     }
 
     /// Cleanly aborts and removes every pooled connection and shuts down all endpoints.
     pub fn close_all(&self) {
-        let (conns, endpoints): (Vec<ConnSlot>, Vec<EndpointSlot>) = {
+        let (conns, endpoints): (Vec<ConnSlot>, Vec<EndpointEntry>) = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             (
                 st.conns.drain().map(|(_, v)| v).collect(),
-                st.endpoints.drain().map(|(_, v)| v).collect(),
+                st.endpoints.drain().flat_map(|(_, v)| v).collect(),
             )
         };
         for slot in conns {
-            if let ConnSlot::Connected(conn) = slot {
+            if let ConnSlot::Connected { conn, .. } = slot {
                 conn.abort(CloseReason::Shutdown);
                 drop(conn);
             }
         }
-        for slot in endpoints {
-            if let EndpointSlot::Ready(ep) = slot {
+        for entry in endpoints {
+            if let EndpointSlot::Ready(ep) = entry.slot {
                 ep.shutdown_wait(Duration::from_millis(200));
                 drop(ep);
             }
@@ -277,29 +296,49 @@ impl P2pClient {
         relays: Vec<String>,
     ) -> Result<(P2pEndpoint, bool), P2pError> {
         loop {
-            let mut dead_ep = None;
+            let mut dead_eps = Vec::new();
             let waiter = {
                 let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                match st.endpoints.get(&client_seed) {
-                    Some(EndpointSlot::Ready(ep)) if ep.is_usable() => {
-                        let ep = ep.clone();
-                        drop(st);
-                        ep.add_relays(&relays);
-                        return Ok((ep, true));
-                    }
-                    Some(EndpointSlot::Binding(gate)) => Some(Arc::clone(gate)),
-                    Some(EndpointSlot::Ready(_)) | None => {
-                        if let Some(EndpointSlot::Ready(prev)) = st.endpoints.remove(&client_seed) {
-                            dead_ep = Some(prev);
+                let entries = st.endpoints.entry(client_seed).or_default();
+                let mut i = 0;
+                while i < entries.len() {
+                    if matches!(&entries[i].slot, EndpointSlot::Ready(ep) if !ep.is_usable()) {
+                        if let EndpointSlot::Ready(ep) = entries.swap_remove(i).slot {
+                            dead_eps.push(ep);
                         }
+                    } else {
+                        i += 1;
+                    }
+                }
+
+                let overlapping =
+                    entries.iter_mut().find(|e| relays_overlap(&e.relays, &relays));
+                match overlapping {
+                    Some(entry) => {
+                        merge_relays(&mut entry.relays, &relays);
+                        match &entry.slot {
+                            EndpointSlot::Ready(ep) => {
+                                let ep = ep.clone();
+                                drop(st);
+                                for dead in dead_eps {
+                                    dead.shutdown_wait(Duration::from_millis(200));
+                                }
+                                ep.add_relays(&relays);
+                                return Ok((ep, true));
+                            }
+                            EndpointSlot::Binding(gate) => Some(Arc::clone(gate)),
+                        }
+                    }
+                    None => {
                         let gate =
                             Arc::new((Mutex::new(EndpointBindResult::Pending), Condvar::new()));
-                        st.endpoints
-                            .insert(client_seed, EndpointSlot::Binding(Arc::clone(&gate)));
+                        entries.push(EndpointEntry {
+                            relays: relays.clone(),
+                            slot: EndpointSlot::Binding(Arc::clone(&gate)),
+                        });
                         drop(st);
-                        if let Some(prev) = dead_ep {
-                            prev.shutdown_wait(Duration::from_millis(200));
-                            drop(prev);
+                        for dead in dead_eps {
+                            dead.shutdown_wait(Duration::from_millis(200));
                         }
                         return self
                             .bind_endpoint_and_store(client_seed, relays, gate)
@@ -307,6 +346,10 @@ impl P2pClient {
                     }
                 }
             };
+
+            for dead in dead_eps {
+                dead.shutdown_wait(Duration::from_millis(200));
+            }
 
             if let Some(gate) = waiter {
                 let (lock, cvar) = &*gate;
@@ -340,9 +383,20 @@ impl P2pClient {
     ) -> Result<P2pEndpoint, P2pError> {
         match P2pEndpoint::bind(client_seed, relays, None) {
             Ok(ep) => {
-                {
+                let merged_relays = {
                     let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.endpoints.insert(client_seed, EndpointSlot::Ready(ep.clone()));
+                    let entries = st.endpoints.entry(client_seed).or_default();
+                    if let Some(entry) = entries.iter_mut().find(|e| {
+                        matches!(&e.slot, EndpointSlot::Binding(g) if Arc::ptr_eq(g, &gate))
+                    }) {
+                        entry.slot = EndpointSlot::Ready(ep.clone());
+                        Some(entry.relays.clone())
+                    } else {
+                        None
+                    }
+                };
+                if let Some(all_relays) = merged_relays {
+                    ep.add_relays(&all_relays);
                 }
                 let (lock, cvar) = &*gate;
                 *lock.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -353,8 +407,13 @@ impl P2pClient {
             Err(err) => {
                 {
                     let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    if matches!(st.endpoints.get(&client_seed), Some(EndpointSlot::Binding(g)) if Arc::ptr_eq(g, &gate)) {
-                        st.endpoints.remove(&client_seed);
+                    if let Some(entries) = st.endpoints.get_mut(&client_seed) {
+                        entries.retain(|e| {
+                            !matches!(&e.slot, EndpointSlot::Binding(g) if Arc::ptr_eq(g, &gate))
+                        });
+                        if entries.is_empty() {
+                            st.endpoints.remove(&client_seed);
+                        }
                     }
                 }
                 let (lock, cvar) = &*gate;
@@ -369,25 +428,49 @@ impl P2pClient {
     fn evict_unusable_endpoint(&self, client_seed: &[u8; 32], failed: &P2pEndpoint) {
         let removed = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let matches = matches!(
-                st.endpoints.get(client_seed),
-                Some(EndpointSlot::Ready(ep)) if ep.same_endpoint(failed)
-            );
-            if matches { st.endpoints.remove(client_seed) } else { None }
+            let mut found = None;
+            if let Some(entries) = st.endpoints.get_mut(client_seed) {
+                if let Some(pos) = entries.iter().position(|e| {
+                    matches!(&e.slot, EndpointSlot::Ready(ep) if ep.same_endpoint(failed))
+                }) && let EndpointSlot::Ready(ep) = entries.swap_remove(pos).slot
+                {
+                    found = Some(ep);
+                }
+                if entries.is_empty() {
+                    st.endpoints.remove(client_seed);
+                }
+            }
+            found
         };
-        if let Some(EndpointSlot::Ready(ep)) = removed {
+        if let Some(ep) = removed {
             ep.shutdown_wait(Duration::from_millis(200));
             drop(ep);
         }
     }
 
-    fn drop_endpoint_if_unused(&self, client_seed: &[u8; 32]) {
+    fn drop_endpoint_if_unused(&self, client_seed: &[u8; 32], target_ep: &P2pEndpoint) {
         let removed = {
             let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            let has_conns = st.conns.keys().any(|ck| ck.client_seed == *client_seed);
-            if !has_conns { st.endpoints.remove(client_seed) } else { None }
+            let has_conns = st.conns.values().any(|slot| {
+                matches!(slot, ConnSlot::Connected { endpoint, .. } if endpoint.same_endpoint(target_ep))
+            });
+            let mut found = None;
+            if !has_conns
+                && let Some(entries) = st.endpoints.get_mut(client_seed)
+            {
+                if let Some(pos) = entries.iter().position(|e| {
+                    matches!(&e.slot, EndpointSlot::Ready(ep) if ep.same_endpoint(target_ep))
+                }) && let EndpointSlot::Ready(ep) = entries.swap_remove(pos).slot
+                {
+                    found = Some(ep);
+                }
+                if entries.is_empty() {
+                    st.endpoints.remove(client_seed);
+                }
+            }
+            found
         };
-        if let Some(EndpointSlot::Ready(ep)) = removed {
+        if let Some(ep) = removed {
             ep.shutdown_wait(Duration::from_millis(200));
             drop(ep);
         }
@@ -397,7 +480,7 @@ impl P2pClient {
         let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let should_remove = matches!(
             st.conns.get(key),
-            Some(ConnSlot::Connected(conn)) if conn.is_closed() || stale.is_closed()
+            Some(ConnSlot::Connected { conn, .. }) if conn.is_closed() || stale.is_closed()
         );
         if should_remove {
             st.conns.remove(key);
@@ -433,7 +516,7 @@ impl P2pClient {
             Ok(conn) => {
                 {
                     let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-                    st.conns.insert(key, ConnSlot::Connected(conn.clone()));
+                    st.conns.insert(key, ConnSlot::Connected { conn: conn.clone(), endpoint: ep });
                 }
                 let (lock, cvar) = &*gate;
                 *lock.lock().unwrap_or_else(PoisonError::into_inner) =

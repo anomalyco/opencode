@@ -656,8 +656,8 @@ impl App {
 
 // ── Concrete `App` forwarding entrypoints ─────────────────────────────────────
 
-pub fn add(_s: &mut App, server: machine::Saved) {
-    super::add_saved(server);
+pub fn add(s: &mut App, server: machine::Saved) {
+    super::add_saved(server, Some(Box::new(s.deliverer())));
 }
 pub fn remove_offering(s: &mut App, url: &str) {
     super::remove_offering_host(s, url);

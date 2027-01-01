@@ -706,6 +706,32 @@ if [ -n "$ICON_DIR" ] && [ -z "${OPENCODE_RUNE_ICON:-}" ] && [ -d "$ICON_DIR/ico
   fi
   rm -rf "$icon_build"
 fi
+p2p_arch=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo x64 || echo arm64)
+p2p_src=""
+for cand in \
+  "${OPENCODE_P2P_LIB:-}" \
+  "$ROOT/../../node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib" \
+  "$ROOT/../../node_modules/.bun/node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib"; do
+  if [ -n "$cand" ] && [ -f "$cand" ]; then
+    p2p_src="$cand"
+    break
+  fi
+done
+if [ -n "$p2p_src" ]; then
+  p2p_dst="$APP/Contents/MacOS/libblood_p2p.dylib"
+  cp "$p2p_src" "$p2p_dst"
+  chmod 0755 "$p2p_dst"
+  if command -v lipo >/dev/null 2>&1 && [ -n "${expected_arch:-}" ]; then
+    p2p_lipo=$(lipo -archs "$p2p_dst")
+    [ "$p2p_lipo" = "$expected_arch" ] || {
+      echo "libblood_p2p.dylib arch reported '$p2p_lipo', expected '$expected_arch'" >&2
+      exit 1
+    }
+  fi
+  codesign --force --sign - "$p2p_dst"
+else
+  echo "build-app: libblood_p2p.dylib not found for darwin-$p2p_arch; skipping" >&2
+fi
 if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   cli_target=$([ "$target_triple" = "x86_64-apple-darwin" ] && echo darwin-x64 || echo darwin-arm64)
   bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \

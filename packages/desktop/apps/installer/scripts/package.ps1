@@ -242,6 +242,19 @@ if ($Payload) {
         & $js (Join-Path $root 'scripts/fetch-cli.mjs') --target "windows-$Arch" --dest $stage --channel $channel
         if ($LASTEXITCODE -ne 0) { throw 'fetching bundled opencode-cli failed' }
     }
+    $p2pCandidates = @(
+        $env:OPENCODE_P2P_LIB,
+        (Join-Path $root "../../node_modules/@anomaly/p2p-win32-$Arch/blood_p2p.dll"),
+        (Join-Path $root "../../node_modules/@anomaly/p2p-win32-$Arch/libblood_p2p.dll"),
+        (Join-Path $root "../../node_modules/.bun/node_modules/@anomaly/p2p-win32-$Arch/blood_p2p.dll"),
+        (Join-Path $root "../../node_modules/.bun/node_modules/@anomaly/p2p-win32-$Arch/libblood_p2p.dll")
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+    $p2pSrc = $p2pCandidates | Select-Object -First 1
+    if ($p2pSrc) {
+        Copy-Item -LiteralPath $p2pSrc -Destination (Join-Path $stage (Split-Path -Leaf $p2pSrc))
+    } else {
+        Write-Warning "package.ps1: blood_p2p.dll not found for win32-$Arch; skipping"
+    }
     $toastIcon = if ($channel -eq 'stable') { 'apps/desktop/assets/icon-prod/art-512.png' } else { 'apps/desktop/assets/icon-dev/art-512.png' }
     Copy-Item (Join-Path $root $toastIcon) (Join-Path $stage 'notification-icon.png')
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE')

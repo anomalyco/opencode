@@ -476,6 +476,7 @@ pub(crate) fn open_impl(s: &mut App, url: Option<String>, tx: &mut Tx) {
             worker_enabled: None,
             relays: None,
             p2p_device_id: None,
+            worker_server_pub: None,
         }),
         None => Target::Add,
     };

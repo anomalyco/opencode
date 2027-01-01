@@ -446,8 +446,13 @@ pub(super) async fn pair(
 ) -> (super::machine::Event, Option<(String, Pairing)>) {
     use super::machine::Event;
     #[cfg(not(target_arch = "wasm32"))]
+    let keep_http_origin = preferred
+        .as_deref()
+        .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(link) = pairing_link(value)
         && is_four_word_code(&link.code)
+        && !(keep_http_origin && !link.urls.is_empty())
     {
         match try_pair_p2p(attempt, &link).await {
             P2pPairOutcome::Done(ev) => return (ev, None),

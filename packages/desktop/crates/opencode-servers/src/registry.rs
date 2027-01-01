@@ -30,6 +30,7 @@ pub enum ServerConn {
         worker_enabled: Option<bool>,
         relays: Option<Vec<String>>,
         p2p_device_id: Option<String>,
+        worker_server_pub: Option<String>,
     },
     /// A server a plugin contributes (`ServerConnection.Plugin`, `registry.tsx:168-183`).
     Plugin { key: ServerKey, plugin: String, status: PluginStatus, managed: bool, display_name: Option<String>, label: Option<String> },
@@ -45,6 +46,7 @@ impl ServerConn {
             worker_enabled: None,
             relays: None,
             p2p_device_id: None,
+            worker_server_pub: None,
         })
     }
 
@@ -267,12 +269,25 @@ pub fn http_from_json(v: &Value) -> Option<ServerConn> {
         worker_enabled: v["workerEnabled"].as_bool(),
         relays,
         p2p_device_id: nonempty(&v["p2pDeviceId"]),
+        worker_server_pub: nonempty(&v["workerServerPub"]),
     })
 }
 
 /// The inverse of [`http_from_json`] for an HTTP or `p2p://` server; None for the others, which no file keeps.
 pub fn http_to_json(conn: &ServerConn) -> Option<Value> {
-    let ServerConn::Http { http, auth_token, display_name, label, worker_enabled, relays, p2p_device_id } = conn else { return None };
+    let ServerConn::Http {
+        http,
+        auth_token,
+        display_name,
+        label,
+        worker_enabled,
+        relays,
+        p2p_device_id,
+        worker_server_pub,
+    } = conn
+    else {
+        return None;
+    };
     Some(saved_http_json(
         &http.url,
         http.username.as_deref(),
@@ -283,6 +298,7 @@ pub fn http_to_json(conn: &ServerConn) -> Option<Value> {
         *worker_enabled,
         relays.as_deref(),
         p2p_device_id.as_deref(),
+        worker_server_pub.as_deref(),
     ))
 }
 
@@ -298,6 +314,7 @@ pub fn saved_http_json(
     worker_enabled: Option<bool>,
     relays: Option<&[String]>,
     p2p_device_id: Option<&str>,
+    worker_server_pub: Option<&str>,
 ) -> Value {
     let mut base = json!({ "url": url });
     if let Some(u) = username.map(str::trim).filter(|u| !u.is_empty()) {
@@ -324,6 +341,9 @@ pub fn saved_http_json(
     }
     if let Some(id) = p2p_device_id.map(str::trim).filter(|s| !s.is_empty()) {
         v["p2pDeviceId"] = json!(id);
+    }
+    if let Some(pub_hex) = worker_server_pub.map(str::trim).filter(|s| !s.is_empty()) {
+        v["workerServerPub"] = json!(pub_hex);
     }
     v
 }
@@ -421,6 +441,7 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                 let mut worker_enabled = None;
                 let mut relays = None;
                 let mut p2p_device_id = None;
+                let mut worker_server_pub = None;
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                     match &*key {
                         "http" => {
@@ -436,6 +457,7 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                         "workerEnabled" => worker_enabled = map.next_value::<StrictLenientBool>()?.0,
                         "relays" => relays = map.next_value::<StrictOptStringVec>()?.0,
                         "p2pDeviceId" => p2p_device_id = map.next_value::<StrictLenientString>()?.0,
+                        "workerServerPub" => worker_server_pub = map.next_value::<StrictLenientString>()?.0,
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }
@@ -463,6 +485,11 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                     .map(str::to_owned);
+                let worker_server_pub = worker_server_pub
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned);
                 let http = HttpBase { url, username, password: base.password };
                 Ok(WireHttpServer(Some(ServerConn::Http {
                     http,
@@ -472,6 +499,7 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                     worker_enabled,
                     relays,
                     p2p_device_id,
+                    worker_server_pub,
                 })))
             }
         }

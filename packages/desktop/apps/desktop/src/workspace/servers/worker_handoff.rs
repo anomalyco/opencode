@@ -1,13 +1,15 @@
 //! Automatic Desktop -> `opencode-worker` handoff (`POST/DELETE /api/experimental/device/self/worker`
 //! + `opencode-worker pubkey / add-server / remove-server / start`).
 //!
-//! Runs asynchronously on background threads so missing binaries or offline servers never block
-//! or disrupt the Desktop UI connection.
+//! All handoff operations run strictly in FIFO order on one dedicated background thread so
+//! rapid Remove -> Undo or Enable -> Disable sequences can never race out of order.
 
 #![forbid(unsafe_code)]
 
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Sender, channel};
 
 use opencode_kit::client::{Server, parse_p2p_url};
 use opencode_kit::servers::key::base64_url_decode;
@@ -18,6 +20,48 @@ use serde_json::{Value, json};
 const WORKER_BIN_NAME: &str = "opencode-worker.exe";
 #[cfg(not(windows))]
 const WORKER_BIN_NAME: &str = "opencode-worker";
+
+type EnableCallback = Box<dyn FnOnce(Result<String, String>) + Send + 'static>;
+
+enum HandoffOp {
+    Enable {
+        server: Server,
+        server_pub_hex: Option<String>,
+        relays: Vec<String>,
+        on_done: EnableCallback,
+    },
+    Disable {
+        server: Server,
+        server_pub_hex: Option<String>,
+    },
+}
+
+static QUEUE: OnceLock<Sender<HandoffOp>> = OnceLock::new();
+
+fn queue() -> &'static Sender<HandoffOp> {
+    QUEUE.get_or_init(|| {
+        let (tx, rx) = channel::<HandoffOp>();
+        let _ = std::thread::Builder::new()
+            .name("opencode-worker-handoff".to_owned())
+            .spawn(move || {
+                while let Ok(op) = rx.recv() {
+                    match op {
+                        HandoffOp::Enable { server, server_pub_hex, relays, on_done } => {
+                            let res = run_enable(server, server_pub_hex, relays);
+                            if let Err(ref err) = res {
+                                eprintln!("opencode-rune: worker handoff failed: {err}");
+                            }
+                            on_done(res);
+                        }
+                        HandoffOp::Disable { server, server_pub_hex } => {
+                            run_disable(server, server_pub_hex);
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
 
 /// Locates the `opencode-worker` binary (`OPENCODE_WORKER_BIN` -> executable dir ->
 /// `~/.local/bin/opencode-worker` -> `PATH`).
@@ -55,6 +99,11 @@ pub(crate) fn find_worker_binary() -> Option<PathBuf> {
     None
 }
 
+/// Whether `opencode-worker` is installed on this machine and available for automatic handoff.
+pub(crate) fn is_worker_available() -> bool {
+    find_worker_binary().is_some()
+}
+
 #[derive(Deserialize)]
 struct PubkeyOutput {
     pubkey: String,
@@ -87,9 +136,9 @@ fn decode_server_pub_hex(raw: Option<&str>) -> Option<String> {
     Some(opencode_p2p::hex_encode(&arr))
 }
 
-fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String>) -> Result<(), String> {
+fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String>) -> Result<String, String> {
     let Some(worker_bin) = find_worker_binary() else {
-        return Err("opencode-worker binary not found (install opencode-worker or set OPENCODE_WORKER_BIN)".to_owned());
+        return Err("opencode-worker is not installed on this computer.".to_owned());
     };
 
     // 1. Read worker's public key only (never touches worker's private key file).
@@ -194,44 +243,45 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
             return Err(format!("opencode-worker start failed ({}): {}", start_out.status, stderr.trim()));
         }
     }
-    Ok(())
+    Ok(resolved_pub)
 }
 
-/// Registers this computer's `opencode-worker` against `server` (`POST /api/experimental/device/self/worker`)
-/// and hands off server coordinates via `opencode-worker add-server --reload` (+ `start` if needed).
+fn run_disable(server: Server, server_pub_hex: Option<String>) {
+    let pub_hex = server_pub_hex
+        .as_deref()
+        .and_then(|s| decode_server_pub_hex(Some(s)))
+        .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)));
+    let _ = opencode_kit::async_task::block_on_fast(server.write(
+        "DELETE",
+        "/api/experimental/device/self/worker",
+        None,
+    ));
+    if let (Some(hex), Some(worker_bin)) = (pub_hex, find_worker_binary()) {
+        let _ = Command::new(&worker_bin)
+            .args(["remove-server", "--pub", &hex, "--reload", "--json"])
+            .output();
+    }
+}
+
+/// Enqueues serialized worker registration (`POST /api/experimental/device/self/worker` +
+/// `opencode-worker add-server --reload` + `start` if needed) and invokes `on_done` with the
+/// resolved 64-hex `serverPub` or an error description.
 pub(crate) fn enable_worker_for_server(
     server: Server,
     server_pub_hex: Option<String>,
     relays: Vec<String>,
+    on_done: impl FnOnce(Result<String, String>) + Send + 'static,
 ) {
-    let _ = std::thread::Builder::new()
-        .name("opencode-worker-handoff".to_owned())
-        .spawn(move || {
-            if let Err(err) = run_enable(server, server_pub_hex, relays) {
-                eprintln!("opencode-rune: worker handoff skipped: {err}");
-            }
-        });
+    let _ = queue().send(HandoffOp::Enable {
+        server,
+        server_pub_hex,
+        relays,
+        on_done: Box::new(on_done),
+    });
 }
 
-/// Unlinks this computer's worker from `server` (`DELETE /api/experimental/device/self/worker`)
-/// and removes it from `opencode-worker` (`remove-server --pub <hex> --reload`), best-effort.
+/// Enqueues serialized worker unlinking (`DELETE /api/experimental/device/self/worker` +
+/// `opencode-worker remove-server --pub <hex> --reload`), best-effort.
 pub(crate) fn disable_worker_for_server(server: Server, server_pub_hex: Option<String>) {
-    let _ = std::thread::Builder::new()
-        .name("opencode-worker-disable".to_owned())
-        .spawn(move || {
-            let pub_hex = server_pub_hex
-                .as_deref()
-                .and_then(|s| decode_server_pub_hex(Some(s)))
-                .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)));
-            let _ = opencode_kit::async_task::block_on_fast(server.write(
-                "DELETE",
-                "/api/experimental/device/self/worker",
-                None,
-            ));
-            if let (Some(hex), Some(worker_bin)) = (pub_hex, find_worker_binary()) {
-                let _ = Command::new(&worker_bin)
-                    .args(["remove-server", "--pub", &hex, "--reload", "--json"])
-                    .output();
-            }
-        });
+    let _ = queue().send(HandoffOp::Disable { server, server_pub_hex });
 }

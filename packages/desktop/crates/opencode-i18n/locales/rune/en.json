@@ -1004,6 +1004,7 @@
   "rune.dialog.server.linkPlaceholder": "amber-falcon-river-stone or https://…/auth/connect/…",
   "rune.dialog.server.wordCodePending": "Four-word pairing codes require peer-to-peer transport, which is unavailable in the browser. Paste a direct server pairing link instead.",
   "rune.dialog.server.p2pLibraryMissing": "Four-word pairing requires libblood_p2p, which is not installed in this build. Paste a direct server pairing link instead.",
+  "rune.dialog.server.workerHandoffFailed": "Couldn't enable tool execution on this computer",
   "rune.settings.tab.devices": "Devices",
   "rune.settings.devices.description": "Computers and phones paired with this server. Paired Desktop computers automatically let this server run commands and edit files on them.",
   "rune.settings.devices.pairedDevices": "Paired devices",

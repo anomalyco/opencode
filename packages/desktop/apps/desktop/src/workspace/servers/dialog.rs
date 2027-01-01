@@ -38,6 +38,9 @@ struct Open {
     redeemed: Option<(String, pairing::Pairing)>,
     /// Last `(servers::version, health::version, runtime::version)` synced into `state.target`.
     synced_stamp: (u64, u64, u64),
+    /// Whether `opencode-worker` was detected on this computer when the dialog opened.
+    #[cfg(not(target_arch = "wasm32"))]
+    worker_available: bool,
 }
 
 enum SessionEvent {
@@ -82,7 +85,13 @@ impl Session {
     fn step(&mut self, event: SessionEvent) -> Option<Vec<Effect>> {
         match (self, event) {
             (session, SessionEvent::Open(state)) => {
-                *session = Self::Open(Box::new(Open { state, redeemed: None, synced_stamp: sync_stamp() }));
+                *session = Self::Open(Box::new(Open {
+                    state,
+                    redeemed: None,
+                    synced_stamp: sync_stamp(),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    worker_available: super::worker_handoff::is_worker_available(),
+                }));
                 None
             }
             (Self::Open(open), SessionEvent::Step(ev)) => Some(open.state.step(ev)),
@@ -191,10 +200,13 @@ pub(crate) fn open_impl(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
         None => Target::Add,
     };
     let mut state = State::new(target);
-    // Desktop Add server displays the worker checkbox, so default it ON only here (never on
-    // ConnectServerScreen, which has no checkbox).
+    // Default worker ON only when the user manually opens Add server in pairing mode on a machine
+    // with `opencode-worker` installed (never on external deep links or password-only auth).
     #[cfg(not(target_arch = "wasm32"))]
-    if state.target == Target::Add {
+    if state.target == Target::Add
+        && state.method == Method::Link
+        && super::worker_handoff::is_worker_available()
+    {
         state.draft.allow_worker = true;
     }
     open_with_state(s, state);
@@ -218,14 +230,15 @@ pub(crate) fn open_page_server_impl(s: &mut App, tx: &mut Tx) {
     open_with_state(s, state);
 }
 
-/// Opens Add server pre-filled with a pairing link or four-word code (e.g. from `opencode://pair#<words>`),
-/// with the worker tool-execution toggle pre-checked.
+/// Opens Add server pre-filled with a pairing link or four-word code from an external deep link
+/// (`opencode://pair#<words>`). Always leaves worker tool-execution UNCHECKED so the user must
+/// explicitly opt in before granting command execution to an external deep-linked server.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_pair(s: &mut App, code: &str, tx: &mut Tx) {
     tx.instant();
     let mut state = State::new(Target::Add);
     state.draft.link = code.to_owned();
-    state.draft.allow_worker = true;
+    state.draft.allow_worker = false;
     open_with_state(s, state);
 }
 
@@ -256,6 +269,7 @@ fn original(server: &super::Server) -> Original {
         worker_enabled: server.worker_enabled,
         relays: server.relays.clone(),
         p2p_device_id: server.p2p_device_id.clone(),
+        worker_server_pub: server.worker_server_pub.clone(),
     }
 }
 
@@ -660,7 +674,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         ]));
     }
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if matches!(&d.session, Session::Open(o) if o.worker_available) && state.supports_worker_handoff() {
         let allow_worker = state.draft.allow_worker;
         body = body.child(
             row()

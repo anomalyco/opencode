@@ -174,6 +174,9 @@ check_macho() {
     if file -b "$f" | grep -q 'Mach-O'; then printf '%s\n' "${f#./}"; fi
   done | LC_ALL=C sort)
   if [ -n "$allow" ]; then
+    if [ -f "$root_dir/Contents/MacOS/libblood_p2p.dylib" ]; then
+      allow=$(printf '%s\n%s\n' "$allow" 'Contents/MacOS/libblood_p2p.dylib')
+    fi
     expected=$(printf '%s\n' "$allow" | sed '/^[[:space:]]*$/d' | LC_ALL=C sort)
     [ "$found" = "$expected" ] || die "Mach-O allowlist mismatch in $(basename "$root_dir"): expected=[$expected] found=[$found]"
   fi

@@ -165,6 +165,14 @@ pub(super) fn candidate_paths() -> Vec<PathBuf> {
         && let Some(exe_dir) = exe.parent()
     {
         push_dir_candidates(&mut out, exe_dir);
+        #[cfg(target_os = "macos")]
+        if let Some(contents_dir) = exe_dir.parent() {
+            push_dir_candidates(&mut out, &contents_dir.join("Frameworks"));
+        }
+        #[cfg(all(unix, not(target_os = "macos")))]
+        if let (Some(prefix_dir), Some(exe_name)) = (exe_dir.parent(), exe.file_name()) {
+            push_dir_candidates(&mut out, &prefix_dir.join("lib").join(exe_name));
+        }
     }
 
     #[cfg(target_os = "macos")]

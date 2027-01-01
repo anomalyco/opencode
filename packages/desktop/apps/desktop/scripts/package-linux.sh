@@ -132,6 +132,23 @@ office_out=$("$root/usr/bin/$slug" --office-check 2>&1) || {
   exit 1
 }
 echo "package-linux: $office_out" >&2
+p2p_rpm_files=""
+p2p_src=""
+for cand in \
+  "${OPENCODE_P2P_LIB:-}" \
+  "$repo_root/../../node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
+  "$repo_root/../../node_modules/.bun/node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so"; do
+  if [[ -n $cand && -f $cand ]]; then
+    p2p_src="$cand"
+    break
+  fi
+done
+if [[ -n $p2p_src ]]; then
+  install -Dm755 "$p2p_src" "$root/usr/lib/$slug/libblood_p2p.so"
+  p2p_rpm_files="/usr/lib/$slug/libblood_p2p.so"
+else
+  echo "package-linux: libblood_p2p.so not found for linux-$arch; skipping" >&2
+fi
 cli_rpm_files=""
 if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   bash "$repo_root/scripts/guardrails/run-js.sh" "$repo_root/scripts/fetch-cli.mjs" \
@@ -390,6 +407,9 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
   if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli.version" ]]; then
     printf 'usr/share/%s/opencode-cli.version -31000\n' "$slug"
   fi
+  if [[ -e "$work/AppDir/usr/lib/$slug/libblood_p2p.so" ]]; then
+    printf 'usr/lib/%s/libblood_p2p.so -10000\n' "$slug"
+  fi
   if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli" ]]; then
     printf 'usr/share/%s/opencode-cli -32000\n' "$slug"
   fi
@@ -423,8 +443,12 @@ fi
 # share/$slug/i18n, share/applications/..., share/icons/hicolor/...) for unpacked installs and ocpatch-v1 binary
 # deltas. Uses strict POSIX ustar + zstd -19 (8 MiB window) matching crates/tar-zst.
 if command -v zstd >/dev/null 2>&1; then
+  tar_dirs=(bin share)
+  if [[ -d "$root/usr/lib" ]]; then
+    tar_dirs=(bin lib share)
+  fi
   LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-    -C "$root/usr" -cf - bin share | zstd -f -T0 -"$zstd_level" -q -o "$stem.tar.zst"
+    -C "$root/usr" -cf - "${tar_dirs[@]}" | zstd -f -T0 -"$zstd_level" -q -o "$stem.tar.zst"
   tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
   grep -Eq "^-rwxr-xr-x 0/0 .* bin/$slug\$" <<< "$tar_listing"
   grep -Eq "^-rw-r--r-- 0/0 .* $desktop\$" <<< "$tar_listing"
@@ -479,6 +503,7 @@ $compat_rpm_files
 /usr/$doc/LICENSE
 /usr/$doc/THIRD_PARTY_NOTICES.md
 /usr/$apparmor_src
+$p2p_rpm_files
 $cli_rpm_files
 $i18n_rpm_files
 
