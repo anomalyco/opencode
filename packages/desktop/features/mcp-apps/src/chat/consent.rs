@@ -19,6 +19,14 @@ pub(super) struct PendingMessage {
     pub(super) resource_uri: String,
     pub(super) text: String,
     pub(super) images: Vec<MessageImage>,
+    /// One preview per image, decoded only once this request is the one being asked.
+    pub(super) thumbs: Vec<Option<Thumb>>,
+}
+
+/// A small decoded preview of an attached image and the image's own pixel size.
+pub(super) struct Thumb {
+    pub(super) image: rune::Image,
+    pub(super) size: [u32; 2],
 }
 
 #[cfg(feature = "perf-monitor")]
@@ -31,6 +39,7 @@ impl PendingMessage {
             + self.resource_uri.capacity()
             + self.text.capacity()
             + self.images.iter().map(|i| i.bytes.len()).sum::<usize>()
+            + self.thumbs.iter().flatten().map(|t| t.image.decoded_bytes()).sum::<usize>()
     }
 }
 

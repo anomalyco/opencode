@@ -1,8 +1,9 @@
 //! Host-side support for MCP Apps `ui/message` and `ui/update-model-context`.
 //!
 //! Stored in its own `Slot<McpAppChat>` (separate from `McpApps`) so composer chips and the
-//! confirmation modal subscribe only to chat/context changes, never to view loads or resizes.
+//! confirmation card subscribe only to chat/context changes, never to view loads or resizes.
 
+mod chips;
 mod consent;
 mod parse;
 mod view;
@@ -27,10 +28,11 @@ use super::host::McpAppsHost;
 use super::protocol::{RpcId, rpc_error, rpc_result};
 use super::server::McpAppHttpServer;
 use super::state::ViewKey;
-use consent::{ConsentEffect, ConsentEvent, ConsentState, PendingMessage, PurgeScope, step_consent};
+use consent::{ConsentEffect, ConsentEvent, ConsentState, PendingMessage, PurgeScope, Thumb, step_consent};
 use parse::{escape_attr, parse_message, parse_model_context, push_escaped_body, strip_bidi};
 
-pub use view::{composer_chips, render_dialog};
+pub use chips::composer_chips;
+pub use view::{render_dialog, render_dock};
 
 /// Overlay identifier registered on `ACTION_DIALOG` for `ui/message` consent.
 pub const OVERLAY_ID: &str = "dialog.mcp_app_message";
@@ -40,6 +42,7 @@ const MAX_PENDING_CONTEXTS: usize = 64;
 const MAX_ALLOWED_SERVERS: usize = 128;
 const MAX_INFLIGHT_SENDS: usize = 8;
 pub(super) const CANCEL_KEY: &str = "mcp-app-msg-cancel";
+const THUMB_DECODE_PT: f32 = 160.0;
 
 /// Latest pending `ui/update-model-context` snapshot retained for one view.
 #[derive(Clone, Debug)]
@@ -48,13 +51,14 @@ pub struct PendingContext {
     pub(super) resource_uri: String,
     pub(super) body: String,
     pub(super) summary: String,
+    pub(super) tip: String,
     seq: u64,
     hash: u64,
 }
 
 impl PendingContext {
     fn byte_len(&self) -> usize {
-        self.mcp_server.len() + self.resource_uri.len() + self.body.len() + self.summary.len()
+        self.mcp_server.len() + self.resource_uri.len() + self.body.len() + self.summary.len() + self.tip.len()
     }
 }
 
@@ -288,7 +292,7 @@ pub(super) fn handle_update_model_context(
         srv.push_rpc(token, &rpc_error(id, -32000, "View is no longer active"));
         return false;
     };
-    let parsed = match parse_model_context(params) {
+    let parsed = match parse_model_context(params, &mcp_server) {
         Ok(p) => p,
         Err(msg) => {
             srv.push_rpc(token, &rpc_error(id, -32602, msg));
@@ -314,7 +318,7 @@ pub(super) fn handle_update_model_context(
                 chat.next_seq = chat.next_seq.wrapping_add(1).max(1);
                 chat.insert_context(
                     key.clone(),
-                    PendingContext { mcp_server, resource_uri, body: ctx.body, summary: ctx.summary, seq, hash: ctx.hash },
+                    PendingContext { mcp_server, resource_uri, body: ctx.body, summary: ctx.summary, tip: ctx.tip, seq, hash: ctx.hash },
                 );
                 true
             }
@@ -368,6 +372,7 @@ pub(super) fn handle_message(
         resource_uri,
         text: parsed.text,
         images: parsed.images,
+        thumbs: Vec::new(),
     });
     if allowed {
         return dispatch_send(host, *msg);
@@ -381,12 +386,39 @@ pub(super) fn handle_message(
     opened
 }
 
+/// Starts decoding small previews for the request being asked. Bytes that aren't a raster
+/// image keep a plain attachment label.
+fn prepare_thumbs(host: &mut dyn McpAppsHost) {
+    let ConsentState::Asking { current, .. } = &host.mcp_app_chat_untracked().consent else { return };
+    if current.images.is_empty() || !current.thumbs.is_empty() {
+        return;
+    }
+    let cache = host.image_cache();
+    let scale = host.view_scale().max(1.0);
+    let thumbs = current
+        .images
+        .iter()
+        .map(|img| {
+            let info = rune::probe_raster(&img.bytes, rune::ImageLimits::new()).ok()?;
+            let image = cache.load_scaled(Arc::clone(&img.bytes), THUMB_DECODE_PT, scale);
+            Some(Thumb { image, size: info.upright_size.unwrap_or(info.encoded_size) })
+        })
+        .collect();
+    if let ConsentState::Asking { current, .. } = &mut host.mcp_app_chat_mut().consent {
+        current.thumbs = thumbs;
+    }
+}
+
 fn run_effects(host: &mut dyn McpAppsHost, effects: Vec<ConsentEffect>, mut tx: Option<&mut Tx>) {
     for effect in effects {
         match effect {
             ConsentEffect::FocusCancel => {
+                prepare_thumbs(host);
                 if let Some(tx) = tx.as_deref_mut() {
-                    tx.focus(CANCEL_KEY, false);
+                    if is_docked(host) {
+                        host.consent_dock_changed(true, tx);
+                    }
+                    tx.focus_when_shown(CANCEL_KEY, false);
                 }
             }
             ConsentEffect::Reject { token, id } => {
@@ -420,24 +452,21 @@ fn dispatch_send(host: &mut dyn McpAppsHost, msg: PendingMessage) -> bool {
     }
     let taken = take_session_contexts(host, &msg.key.server, &msg.key.session);
     let took_any = !taken.is_empty();
-    let mut text = msg.text.clone();
-    append_contexts(&mut text, &taken);
-    let mut comments = Vec::with_capacity(1 + taken.len());
-    comments.push(message_note(&msg.mcp_server, &msg.resource_uri));
-    comments.extend(taken.iter().map(context_note));
+    let comments = message_notes(&msg, &taken);
+    let text = opencode_kit::quote::model_text(&msg.text, &comments);
     let files: Vec<FileInput> = msg
         .images
         .iter()
         .enumerate()
         .map(|(i, img)| FileInput::inline(&format!("image-{}.{}", i + 1, img.ext), img.mime, Arc::clone(&img.bytes)))
         .collect();
-    // Queue behind an active turn so an app cannot steer/interrupt in-flight work.
-    let delivery = host.session_is_busy(&msg.key.server, &msg.key.session).then_some(Delivery::Queue);
+    // Always queue so an app cannot steer in-flight work (including on inactive servers or across
+    // a start-of-turn race); with `resume` omitted the server delivers immediately when idle.
     let prompt = Prompt {
         id: Some(message_id()),
         text,
         files,
-        delivery,
+        delivery: Some(Delivery::Queue),
         display_text: Some(msg.text),
         comments,
         ..Default::default()
@@ -517,45 +546,59 @@ pub fn restore_session_contexts(host: &mut dyn McpAppsHost, taken: Vec<TakenCont
     }
 }
 
-/// Appends provenance-labeled `<mcp-app-context>` blocks to a prompt's model-visible `text`.
+fn format_context_block(item: &TakenContext) -> String {
+    let mut out = String::with_capacity(item.entry.body.len() + 64);
+    out.push_str("<mcp-app-context server=\"");
+    out.push_str(&escape_attr(&item.entry.mcp_server));
+    out.push_str("\" uri=\"");
+    out.push_str(&escape_attr(&item.entry.resource_uri));
+    out.push_str("\">\n");
+    push_escaped_body(&mut out, &item.entry.body);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str("</mcp-app-context>");
+    out
+}
+
+/// Appends provenance-labeled `<mcp-app-context>` blocks to a prompt's model-visible `text`,
+/// matching `opencode_kit::quote::model_text`'s newline separator so queue edits rebuild identically.
 pub fn append_contexts(out: &mut String, contexts: &[TakenContext]) {
     for item in contexts {
         if !out.is_empty() {
-            out.push_str("\n\n");
-        }
-        out.push_str("<mcp-app-context server=\"");
-        out.push_str(&escape_attr(&item.entry.mcp_server));
-        out.push_str("\" uri=\"");
-        out.push_str(&escape_attr(&item.entry.resource_uri));
-        out.push_str("\">\n");
-        push_escaped_body(out, &item.entry.body);
-        if !out.ends_with('\n') {
             out.push('\n');
         }
-        out.push_str("</mcp-app-context>");
+        out.push_str(&format_context_block(item));
     }
 }
 
-/// Durable `metadata.comments` badge for an attached app context block.
-/// `comment` stays empty so `with_mentions` never scans app-supplied text for `@file` paths.
+/// Durable `metadata.comments` badge for an attached app context block. `subject` holds the
+/// formatted `<mcp-app-context>` block so queue edits/restores preserve it; `comment` stays empty
+/// so `with_mentions` never scans app-supplied text for `@file` paths.
 pub fn context_note(item: &TakenContext) -> PromptComment {
-    let server = strip_bidi(&item.entry.mcp_server, false);
-    PromptComment::Note(NoteComment {
-        origin: "mcp-app".to_owned(),
-        label: t!("rune.mcpApp.title", server = server.as_str()),
-        title: Some(format!("{server} · {}", item.entry.summary)),
-        subject: format!("MCP app {server} ({})", item.entry.resource_uri),
-        ..Default::default()
-    })
+    app_note(&item.entry.mcp_server, false, Some(item.entry.summary.clone()), format_context_block(item))
 }
 
-fn message_note(mcp_server: &str, resource_uri: &str) -> PromptComment {
+/// One badge for a sent message, carrying the first context from the same server, then one per
+/// remaining context.
+fn message_notes(msg: &PendingMessage, taken: &[TakenContext]) -> Vec<PromptComment> {
+    let own = taken.iter().position(|t| t.entry.mcp_server == msg.mcp_server);
+    let mut notes = Vec::with_capacity(1 + taken.len());
+    let own_block = own.map_or_else(String::new, |i| format_context_block(&taken[i]));
+    notes.push(app_note(&msg.mcp_server, true, own.map(|i| taken[i].entry.summary.clone()), own_block));
+    notes.extend(taken.iter().enumerate().filter(|(i, _)| Some(*i) != own).map(|(_, t)| context_note(t)));
+    notes
+}
+
+fn app_note(mcp_server: &str, sent: bool, summary: Option<String>, subject: String) -> PromptComment {
     let server = strip_bidi(mcp_server, false);
     PromptComment::Note(NoteComment {
         origin: "mcp-app".to_owned(),
-        label: t!("rune.mcpApp.title", server = server.as_str()),
-        title: Some(t!("rune.mcpApp.message.from", server = server.as_str())),
-        subject: format!("MCP app {server} ({resource_uri})"),
+        title: sent.then(|| t!("rune.mcpApp.message.from", server = server.as_str())),
+        subtitle: summary,
+        icon: Some("cube".to_owned()),
+        subject,
+        label: server,
         ..Default::default()
     })
 }
@@ -648,25 +691,54 @@ pub fn on_rest(host: &mut dyn McpAppsHost) {
     }
 }
 
-pub(super) fn approve(host: &mut dyn McpAppsHost, attempt: u64, allow_session: bool, tx: &mut Tx) {
+/// Whether the request being asked shows in the open session's composer dock rather than in
+/// the fallback dialog.
+pub fn is_docked(host: &dyn McpAppsHost) -> bool {
+    let Some(ConsentState::Asking { current, .. }) = host.try_mcp_app_chat_untracked().map(|c| &c.consent) else {
+        return false;
+    };
+    host.is_active_session(&current.key.server, &current.key.session) && host.consent_dock_available()
+}
+
+/// Non-zero while a docked request shows; changes whenever what it draws changes.
+pub fn dock_stamp(host: &dyn McpAppsHost) -> u64 {
+    if !is_docked(host) {
+        return 0;
+    }
+    let chat = host.mcp_app_chat_untracked();
+    let ConsentState::Asking { current, queued } = &chat.consent else { return 0 };
+    let mut h = DefaultHasher::new();
+    (current.attempt, queued.len(), chat.context_rev).hash(&mut h);
+    h.finish().max(1)
+}
+
+/// Moves keyboard focus to the safe answer of the request being asked.
+pub fn focus_cancel(tx: &mut Tx) {
+    tx.focus_when_shown(CANCEL_KEY, tx.focus_visible());
+}
+
+fn answer(host: &mut dyn McpAppsHost, event: ConsentEvent<'_>, tx: &mut Tx) {
     tx.animated();
-    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, ConsentEvent::Approve { attempt, allow_session });
+    let was_docked = is_docked(host);
+    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, event);
+    if was_docked && !is_docked(host) {
+        host.consent_dock_changed(false, tx);
+    }
     run_effects(host, effects, Some(tx));
+}
+
+pub(super) fn approve(host: &mut dyn McpAppsHost, attempt: u64, allow_session: bool, tx: &mut Tx) {
+    answer(host, ConsentEvent::Approve { attempt, allow_session }, tx);
 }
 
 pub(super) fn decline(host: &mut dyn McpAppsHost, attempt: u64, tx: &mut Tx) {
-    tx.animated();
-    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, ConsentEvent::Decline { attempt });
-    run_effects(host, effects, Some(tx));
+    answer(host, ConsentEvent::Decline { attempt }, tx);
 }
 
 pub fn decline_current(host: &mut dyn McpAppsHost, tx: &mut Tx) {
-    if !host.try_mcp_app_chat_untracked().is_some_and(McpAppChat::is_asking) {
-        return;
+    if host.try_mcp_app_chat_untracked().is_some_and(McpAppChat::is_asking) {
+        answer(host, ConsentEvent::DeclineCurrent, tx);
     }
-    tx.animated();
-    let effects = step_consent(&mut host.mcp_app_chat_mut().consent, ConsentEvent::DeclineCurrent);
-    run_effects(host, effects, Some(tx));
 }
 
 pub fn handle_key(host: &mut dyn McpAppsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {

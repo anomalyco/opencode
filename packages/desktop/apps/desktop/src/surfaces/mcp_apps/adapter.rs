@@ -57,7 +57,12 @@ mod native {
                         chat::render_dialog(s, &p, cx, s.effective_zoom())
                     })
                     .above(crate::deep_links::DEEP_LINK_OVERLAY_ID)
-                    .with_key(|s, ev, tx| chat::handle_key(s, ev, tx))
+                    .with_key(|s, ev, tx| {
+                        // A docked card yields Escape to any menu or dialog over it.
+                        ev.key == rune::Key::Escape
+                            && !(message_docked(s) && crate::keys::covers_input(s))
+                            && chat::handle_key(s, ev, tx)
+                    })
                     .with_dismiss(|s, tx| chat::decline_current(s, tx)),
             );
             builder
@@ -220,10 +225,6 @@ mod native {
             true
         }
 
-        fn session_is_busy(&self, server: &ServerKey, session: &str) -> bool {
-            crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
-                && (self.busy(session) || self.steers_waiting(session))
-        }
 
         fn is_active_session(&self, server: &ServerKey, session: &str) -> bool {
             matches!(
@@ -242,6 +243,42 @@ mod native {
 
         fn toast(&mut self, title: String, body: String) {
             crate::status_toast::say(self, title, body);
+        }
+
+        fn consent_dock_available(&self) -> bool {
+            let Route::Session { id, .. } = &*self.route else { return false };
+            let _paused = rune::tracked::Paused::new();
+            // `dock_face_str`, not `dock_shown` or `composer_mounted`: both ask this back.
+            self.dock_face_str().is_none()
+                && active_route_session(self).is_some()
+                && !self.window.is_settings()
+                && !self.settings_open()
+                && !crate::servers::connect_screen::should_show(self)
+                && (!self.narrow() || self.narrow_view() == crate::narrow::CONVERSATION)
+                && self.displayed_session(id) == Some(id.as_str())
+                && self.has_composer()
+                && crate::launch::saved::page_tab::root_of(self, id) == id
+                && crate::session_state::view(self, id) == crate::session_state::View::Session
+        }
+
+        fn consent_dock_changed(&mut self, open: bool, tx: &mut Tx) {
+            use session_view::TimelineHost as _;
+            tx.animated();
+            tx.motion_curve(session_view::dock::knobs::morph(self.knobs()));
+            tx.follow_edge();
+            if open {
+                crate::plugin_host::native::blur_composer_and_fields(self);
+                crate::panels::blur_side_focus(self);
+                return;
+            }
+            let in_dock = tx.focused().is_none_or(|k| k.starts_with("mcp-app-msg")) || tx.focus_within("composer");
+            if in_dock && self.has_composer() && crate::auto_focus_composer(tx) {
+                self.composer.focused = true;
+            }
+        }
+
+        fn image_cache(&self) -> std::sync::Arc<rune::ImageCache> {
+            Tracked::untracked(&self.composer_ext.attach.store).image_cache()
         }
 
         fn side_panel_open(&self) -> bool {
@@ -412,11 +449,35 @@ mod native {
         state::on_ime(app, ime)
     }
 
-    pub fn asking_message(app: &App) -> bool {
+    fn asking(app: &App) -> bool {
         app.kernel
             .slots
             .try_get(&MCP_APP_CHAT)
             .is_some_and(McpAppChat::is_asking)
+    }
+
+    /// Whether the fallback consent dialog is open.
+    pub fn asking_message(app: &App) -> bool {
+        asking(app) && !chat::is_docked(app)
+    }
+
+    /// Whether a consent card stands in the composer's place.
+    pub fn message_docked(app: &App) -> bool {
+        asking(app) && chat::is_docked(app)
+    }
+
+    pub fn focus_message_dock(app: &mut App, tx: &mut Tx) {
+        crate::plugin_host::native::blur_composer_and_fields(app);
+        chat::focus_cancel(tx);
+    }
+
+    pub fn message_dock(app: &App, p: &Pal) -> Option<Vec<El>> {
+        if !message_docked(app) {
+            return None;
+        }
+        let quiet = session_view::TimelineHost::reduced_motion(app) || opencode_ui::style::settled_software();
+        let fade = if quiet { rune::Transition::none() } else { crate::question::face_transition(app) };
+        chat::render_dock(app, p, fade)
     }
 
     fn active_route_session(app: &App) -> Option<(&ServerKey, &str)> {
@@ -427,10 +488,17 @@ mod native {
         crate::servers::runtime::same_peer_key(server, active).then_some((active, id.as_str()))
     }
 
+    /// Stamp of what MCP Apps draw in the composer: context chips or a docked consent card.
     pub fn context_stamp(app: &App) -> u64 {
         let Some(chat) = app.kernel.slots.try_untracked(&MCP_APP_CHAT) else {
             return 0;
         };
+        if chat.is_asking() {
+            let docked = chat::dock_stamp(app);
+            if docked != 0 {
+                return docked;
+            }
+        }
         if !chat.has_any_context() {
             return 0;
         }
@@ -440,17 +508,21 @@ mod native {
         chat.context_stamp(server, sid)
     }
 
-    pub fn extend_composer_chips(app: &App, p: &Pal, chips: &mut Vec<El>) {
-        let Some(chat) = app.kernel.slots.try_get(&MCP_APP_CHAT) else {
-            return;
-        };
-        if !chat.has_any_context() {
-            return;
+    /// Context chips above the prompt, followed by `below`. Shell mode sends no context.
+    pub fn composer_chips(app: &App, p: &Pal, below: Option<El>) -> Option<El> {
+        let chips = app
+            .kernel
+            .slots
+            .try_get(&MCP_APP_CHAT)
+            .filter(|c| c.has_any_context() && !app.kernel.slots.get(&crate::add_menu::ADD_MENU).shell())
+            .and_then(|c| {
+                let (server, sid) = active_route_session(app)?;
+                chat::composer_chips::<App>(c, p, server, sid)
+            });
+        match (chips, below) {
+            (Some(chips), Some(below)) => Some(rune::col().key("mcp-app-slot").w_full().child(chips).child(below)),
+            (chips, below) => chips.or(below),
         }
-        let Some((server, sid)) = active_route_session(app) else {
-            return;
-        };
-        chips.extend(chat::composer_chips::<App>(chat, p, server, sid));
     }
 
     pub fn take_for_prompt(
@@ -491,7 +563,7 @@ pub use native::MCP_APP_CHAT;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     MCP_APPS, McpAppsFeature, active_visible_tab_ids,
-    asking_message, close_all, context_stamp, extend_composer_chips, forget_session_on,
+    asking_message, close_all, context_stamp, composer_chips, focus_message_dock, message_dock, message_docked, forget_session_on,
     group_height, has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed,
     on_flag_disabled, on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
     panel_tab_on_active_server, panel_version, render, render_group, restore_for_prompt, stamp,
@@ -555,7 +627,19 @@ mod web {
         0
     }
 
-    pub fn extend_composer_chips(_app: &App, _p: &Pal, _chips: &mut Vec<El>) {}
+    pub const fn message_docked(_app: &App) -> bool {
+        false
+    }
+
+    pub fn focus_message_dock(_app: &mut App, _tx: &mut rune::Tx) {}
+
+    pub const fn message_dock(_app: &App, _p: &Pal) -> Option<Vec<El>> {
+        None
+    }
+
+    pub fn composer_chips(_app: &App, _p: &Pal, below: Option<El>) -> Option<El> {
+        below
+    }
 
     pub fn take_for_prompt(
         _app: &mut App,
@@ -571,6 +655,6 @@ mod web {
 #[cfg(target_arch = "wasm32")]
 pub use web::{
     MCP_APPS, McpAppsFeature, asking_message, context_stamp,
-    extend_composer_chips, has_pending_work, on_ime, on_rest, panel_version, restore_for_prompt,
+    composer_chips, focus_message_dock, message_dock, message_docked, has_pending_work, on_ime, on_rest, panel_version, restore_for_prompt,
     take_for_prompt,
 };

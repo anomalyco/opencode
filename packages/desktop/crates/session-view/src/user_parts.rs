@@ -332,13 +332,34 @@ pub fn comment_card(p: &Pal, c: &PromptComment, hint: bool, active: bool, wide: 
     }
 }
 
+/// A note an MCP app left on a prompt: `label` names its server, `title` is set when the app
+/// sent the message, and `subtitle` summarizes the context it carried.
+pub(crate) fn is_app_note(n: &opencode_kit::model::NoteComment) -> bool {
+    n.origin == "mcp-app" && n.comment.trim().is_empty()
+}
+
+/// An app note's source and its context summary.
+pub(crate) fn app_note_parts(n: &opencode_kit::model::NoteComment) -> (&str, Option<&str>) {
+    fn filled(s: &Option<String>) -> Option<&str> {
+        s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+    (filled(&n.title).unwrap_or(&n.label), filled(&n.subtitle))
+}
 /// A note's two-line card (`packages/session-ui/src/message/comment-card.tsx:57-88,140-147`,
 /// `opencode#67505`): when commented, shows the comment over the note's `title` (selector) or
 /// `label`; when uncommented, shows `title` (selector) or `label` over `subtitle` or `label`.
 fn note_card(p: &Pal, n: &opencode_kit::model::NoteComment, active: bool, wide: bool) -> El {
     let comment = n.comment.trim();
-    let title_trimmed = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty());
-    let subtitle_trimmed = n.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let app = is_app_note(n);
+    let (title_trimmed, subtitle_trimmed) = if app {
+        let (source, detail) = app_note_parts(n);
+        (Some(detail.unwrap_or(source)), Some(source))
+    } else {
+        (
+            n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()),
+            n.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+        )
+    };
     let heading_raw = if comment.is_empty() {
         title_trimmed.unwrap_or(&n.label)
     } else {
@@ -350,6 +371,7 @@ fn note_card(p: &Pal, n: &opencode_kit::model::NoteComment, active: bool, wide: 
         title_trimmed.unwrap_or(&n.label)
     };
     let glyph = match n.icon.as_deref() {
+        _ if app => &rune_theme_opencode::icons::CUBE,
         Some("select-element") => &rune_theme_opencode::icons::SELECT_ELEMENT,
         _ => &rune_theme_opencode::icons::GLOBE,
     };
