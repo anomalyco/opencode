@@ -358,7 +358,7 @@ describe("CodeModeRepl", () => {
         })
         .run()
 
-      // Swap runtime right before starting the suspendable cell so `seed` is staged in pending blobs.
+      // Swap runtime right before starting the suspendable cell (in-place tool-table swap).
       const rt2 = makeSuspendRuntime(true)
       const prog = repl.program({
         db,
@@ -1516,26 +1516,27 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("doesn't revive a REPL released while a runtime swap was unloading it", () =>
+  it.live("swaps an idle REPL runtime in place without restoring and doesn't revive it if released during save", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
       const sid = Session.ID.make("ses_repl_release_swap")
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", 'const s = "x".repeat(4096); s.length', { runtime: CodeMode.make({}) }).run()
+      const next = CodeMode.make({})
+      const restoreSpy = spyOn(next.experimental, "restore")
       const held = holdZstd("zstdCompress")
       const result = yield* Effect.gen(function* () {
         const running = yield* fx
-          .prog(sid, "swap", "s.length", { runtime: CodeMode.make({}) })
+          .prog(sid, "swap", "s.length", { runtime: next })
           .run()
-          .pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
+          .pipe(Effect.forkChild({ startImmediately: true }))
         yield* held.entered
         yield* fx.repl.releaseFrom(fx.db, sid, 0)
         held.release()
         return yield* Fiber.join(running)
       }).pipe(Effect.ensuring(held.restore))
-      expect(Result.isFailure(result) && result.failure.message).toContain(
-        "was reset while its saved state was loading",
-      )
+      expect(restoreSpy).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ ok: true, value: 4096 })
       expect(yield* fx.prog(sid, "after", "typeof s").run()).toMatchObject({ ok: true, value: "undefined" })
     }).pipe(Effect.scoped),
   )

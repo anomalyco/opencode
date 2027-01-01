@@ -762,15 +762,21 @@ export type Table<R = never> = {
   readonly unlisted?: ((path: string) => Unlisted<R> | undefined) | undefined
 }
 
+/** A run's default tool table and any per-cell overrides; `base` may be replaced in place on an idle session. */
+export type Binding<R = never> = {
+  base: Table<R>
+  readonly cells: Map<string, Table<R>>
+}
+
 /**
- * The `tools` and `search` globals of one run. `cells` holds only running session cells whose table differs from
- * `base`; when empty, every lookup goes straight to `base`. Otherwise each cell resolves and searches its own table by
- * `runId`. The run's budget and its admitted calls live in `run.metadata`, so a resumed run goes on counting where it
- * was saved. Arguments arrive as host values and are converted to JSON here; results leave as JSON.
+ * The `tools` and `search` globals of one run. `binding.cells` holds only running session cells whose table differs
+ * from `binding.base`; when empty, every lookup goes straight to `binding.base`. Otherwise each cell resolves and
+ * searches its own table by `runId`. The run's budget and its admitted calls live in `run.metadata`, so a resumed run
+ * goes on counting where it was saved. Arguments arrive as host values and are converted to JSON here; results leave as
+ * JSON.
  */
 export const globals = <R>(
-  base: Table<R>,
-  cells: ReadonlyMap<string, Table<R>>,
+  binding: Binding<R>,
   hooks: Hooks<R>,
   run: Run,
   maxToolCalls: number | undefined,
@@ -780,7 +786,7 @@ export const globals = <R>(
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
   const tableFor = (runId: string | undefined) =>
-    cells.size === 0 || runId === undefined ? base : (cells.get(runId) ?? base)
+    binding.cells.size === 0 || runId === undefined ? binding.base : (binding.cells.get(runId) ?? binding.base)
 
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
@@ -970,15 +976,13 @@ export const globals = <R>(
       cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
     })
 
-  // Each canonical path's host function, made once per table when first called; overrides stay weakly keyed.
-  const baseFunctions = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
-  const cellFunctions = new WeakMap<Table<R>, Map<string, Host.Fn<R> | Host.DurableFn<R>>>()
+  // Each canonical path's host function, made once per table when first called; weakly keyed so swapped tables drop.
+  const functionsByTable = new WeakMap<Table<R>, Map<string, Host.Fn<R> | Host.DurableFn<R>>>()
   const functionsFor = (table: Table<R>) => {
-    if (table === base) return baseFunctions
-    const known = cellFunctions.get(table)
+    const known = functionsByTable.get(table)
     if (known !== undefined) return known
     const made = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
-    cellFunctions.set(table, made)
+    functionsByTable.set(table, made)
     return made
   }
   const toolFunction = (
@@ -1016,7 +1020,7 @@ export const globals = <R>(
   // `search("notes")` is shorthand for `search({ query: "notes" })`.
   const searchTools = new WeakMap<Table<R>, Tool>()
   const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) => {
-    const table = cells.size === 0 ? base : tableFor(runOfKey(call.key))
+    const table = binding.cells.size === 0 ? binding.base : tableFor(runOfKey(call.key))
     const tool = searchTools.get(table) ?? makeSearchTool(table.prepared.searchIndex)
     searchTools.set(table, tool)
     return executeTool(
