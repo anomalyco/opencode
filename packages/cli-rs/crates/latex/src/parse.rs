@@ -148,10 +148,8 @@ pub fn parse_with(source: &str, mode: Mode) -> Result<Node> {
     let mut lines = vec![parser.row(&at_break)?];
     while at_break(&parser) {
         parser.position += 2;
-        // Only an attached bracket is spacing: `\\ [0,1]` starts the next line with an interval.
-        if parser.peek() == Some('[') {
-            parser.skip_optional_bracket();
-        }
+        // Only an attached length is spacing: `\\ [0,1]` and `\\[0,1]` start the next line with an interval.
+        parser.skip_line_spacing();
         lines.push(parser.row(&at_break)?);
     }
     parser.skip_whitespace();
@@ -601,6 +599,28 @@ impl Parser {
         }
         self.expect(close)?;
         Ok(row(body))
+    }
+
+    /// Skips a bracket at the position that holds a length, such as `[2pt]` or `[-0.5em]`.
+    fn skip_line_spacing(&mut self) {
+        if self.peek() != Some('[') {
+            return;
+        }
+        // A length holds no command, so the search ends at the next one.
+        let rest = &self.source[self.position..];
+        let Some(length) = rest.iter().position(|&char| char == ']' || char == '\\') else { return };
+        if rest[length] != ']' {
+            return;
+        }
+        let content: String = rest[1..length].iter().collect();
+        let content = content.trim();
+        let content = content.strip_prefix(['-', '+']).unwrap_or(content);
+        let units = ["pt", "pc", "in", "bp", "cm", "mm", "dd", "cc", "sp", "ex", "em", "px"];
+        let Some(number) = units.iter().find_map(|unit| content.strip_suffix(unit)) else { return };
+        let digits = number.trim().replacen('.', "", 1);
+        if !digits.is_empty() && digits.chars().all(|char| char.is_ascii_digit()) {
+            self.position += length + 1;
+        }
     }
 
     fn skip_optional_bracket(&mut self) {

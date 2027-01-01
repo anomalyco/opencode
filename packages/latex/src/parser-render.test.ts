@@ -14,6 +14,9 @@ describe("parser rendering regressions", () => {
     [String.raw`x = 1 \\ 2 = y`, "x = 1\n\n2 = y"],
     [String.raw`x = 1 \\[2pt] 2 = y`, "x = 1\n\n2 = y"],
     [String.raw`x = 1 \\ [0,1]`, "x = 1\n\n[0,1]"],
+    [String.raw`x = 1 \\[-0.5em] 2 = y`, "x = 1\n\n2 = y"],
+    [String.raw`x = 1 \\[0,1] + 2`, "  x = 1\n\n[0,1] + 2"],
+    [String.raw`x = 1 \\[0,1) + 2`, "  x = 1\n\n[0,1) + 2"],
     [String.raw`x = 1 \\`, "x = 1"],
     [String.raw`{x = 1 \\ 2 = y}`, "x = 1 2 = y"],
   ])("renders supported syntax without leaking or losing tokens: %s", (source, expected) => {

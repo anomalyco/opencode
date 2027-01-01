@@ -60,6 +60,8 @@ const variants: Readonly<Record<string, MathVariant>> = {
   mathfrak: "fraktur",
 }
 
+const lineSpacing = /^\[\s*[-+]?\s*(?:\d+\.?\d*|\.\d+)\s*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|px)\s*\]/
+
 export function parseLatex(source: string, options: ParseOptions = {}): MathNode {
   const expanded = expandLatexMacros(source, options)
   const maxDepth = resolvePositiveInteger(options.maxDepth, DEFAULT_MAX_NESTING_DEPTH, "maxDepth")
@@ -142,8 +144,8 @@ class Parser {
     const lines = [this.parseRow(atBreak)]
     while (atBreak()) {
       this.position += 2
-      // Only an attached bracket is spacing: `\\ [0,1]` starts the next line with an interval.
-      if (this.peek() === "[") this.consumeOptionalBracket()
+      // Only an attached length is spacing: `\\ [0,1]` and `\\[0,1]` start the next line with an interval.
+      this.position += lineSpacing.exec(this.source.slice(this.position))?.[0].length ?? 0
       lines.push(this.parseRow(atBreak))
     }
     this.skipMathWhitespace()
