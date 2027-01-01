@@ -251,6 +251,10 @@ fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String
             n => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
         },
         "subagent" | "task" => non_empty(sum.input.description())?.to_owned(),
+        "generate_text" | "generate_image" | "generate_video" | "generate_speech" => {
+            non_empty(sum.input.prompt_title_line())?.to_owned()
+        }
+        "classify" => super::generate::classify_subtitle(c)?,
         _ => return None,
     };
     Some(text).filter(|t| !t.is_empty())

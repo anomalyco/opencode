@@ -141,7 +141,6 @@ pub(crate) struct InputFields {
     pub(crate) query: Option<Box<str>>,
     pub(crate) namespace: Option<Box<str>>,
     pub(crate) prompt_title_line: Option<Box<str>>,
-    pub(crate) llm_subtitle: Option<Box<str>>,
     pub(crate) url: Option<Box<str>>,
     pub(crate) input_name: Option<Box<str>>,
     pub(crate) input_id: Option<Box<str>>,
@@ -178,8 +177,6 @@ enum InputDetail {
     Web { query: Option<Box<str>>, namespace: Option<Box<str>> },
     /// `webfetch`: `url`.
     Url(Box<str>),
-    /// `codemode_llm` / `llm`: `llm_subtitle` and/or `prompt_title_line`.
-    Llm { subtitle: Option<Box<str>>, prompt_title_line: Option<Box<str>> },
     /// `skill`: `input_name` and/or `input_id`.
     Skill { name: Option<Box<str>>, id: Option<Box<str>> },
     /// `question`: `questions_len`.

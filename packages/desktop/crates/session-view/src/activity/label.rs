@@ -270,7 +270,7 @@ impl<'s> Counts<'s> {
             Mode::Tool => {
                 self.set_flag(Self::FLAG_TOOL);
                 let name = rules::current_name(raw_name);
-                if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
+                if opencode_kit::model::is_model_tool(name) {
                     bump(&mut self.model_calls, 1);
                 } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
                     if self.seen_namespaces.insert(ns) {

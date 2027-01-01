@@ -57,6 +57,8 @@ import {
   executeCallSummary,
   fitExecuteCallSummary,
   finiteNumber,
+  modelToolChrome,
+  modelToolSummary,
   primitiveInputSummary,
   toolDisplayContent,
   toolDisplayMetadata,
@@ -3447,23 +3449,31 @@ type ToolProps = {
 }
 function GenericTool(props: ToolProps) {
   const theme = useTheme()
+  const data = useData()
   const output = createMemo(() => stripAnsi(props.output?.trim() ?? ""))
   const input = createMemo(() => Object.entries(props.input))
   const [expanded, setExpanded] = createSignal(false)
   const expandable = createMemo(() => input().length > 0 || output().length > 0)
   const loading = createMemo(() => props.part.state.status === "streaming" || props.part.state.status === "running")
+  const chrome = createMemo(() => modelToolChrome(props.tool))
+  const model = createMemo(() =>
+    chrome() ? subagentModelLabel(stringValue(props.input.model), data.location.model.list()) : undefined,
+  )
+  const summary = createMemo(
+    () => modelToolSummary(props.tool, props.input, loading(), model()) ?? genericToolSummary(props.tool, props.input),
+  )
 
   return (
     <>
       <InlineTool
-        icon={props.part.state.status === "error" ? "✗" : "✓"}
-        complete={props.part.state.status === "completed"}
-        pending={props.tool}
+        icon={props.part.state.status === "error" ? "✗" : (chrome()?.icon ?? "✓")}
+        complete={chrome() ? input().length > 0 || props.part.state.status === "completed" : props.part.state.status === "completed"}
+        pending={chrome()?.pending ?? props.tool}
         spinner={loading()}
         part={props.part}
         onClick={expandable() ? () => setExpanded((value) => !value) : undefined}
       >
-        {genericToolSummary(props.tool, props.input)}
+        {summary()}
       </InlineTool>
       <Show when={expanded()}>
         <box paddingLeft={3 + INLINE_TOOL_ICON_WIDTH}>
@@ -4077,12 +4087,16 @@ export function subagentModelLabel(
 
 export { executeCallSummary }
 
-export function ExecuteCallSummaryRow(props: { call: ExecuteCall; expanded?: boolean; color?: RGBA }) {
+export function ExecuteCallSummaryRow(props: { call: ExecuteCall; expanded?: boolean; color?: RGBA; model?: string }) {
   let measured: number | undefined
   const [width, setWidth] = createSignal<number>()
   const hasUrl = () =>
     Object.values(props.call.input ?? {}).some((value) => typeof value === "string" && /^\s*https?:\/\//i.test(value))
   const summary = () => {
+    const input = props.call.input ?? {}
+    const model = props.model ?? (typeof input.model === "string" ? input.model : undefined)
+    const formatted = modelToolSummary(props.call.tool, input, props.call.status === "running", model)
+    if (formatted) return formatted
     if (props.expanded) return props.call.tool
     if (!hasUrl()) return executeCallSummary(props.call)
     const limit = width() ?? measured
@@ -4109,7 +4123,13 @@ export function ExecuteCallSummaryRow(props: { call: ExecuteCall; expanded?: boo
 
 function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
   const theme = useTheme()
+  const data = useData()
   const renderer = useRenderer()
+  const model = createMemo(() =>
+    modelToolChrome(props.call().tool)
+      ? subagentModelLabel(stringValue(props.call().input?.model), data.location.model.list())
+      : undefined,
+  )
   const [expanded, setExpanded] = createSignal(false)
   const [hover, setHover] = createSignal(false)
   const input = createMemo(() => Object.entries(props.call().input ?? {}))
@@ -4131,7 +4151,7 @@ function ExecuteCallView(props: { call: Accessor<ExecuteCall> }) {
         setExpanded((value) => !value)
       }}
     >
-      <ExecuteCallSummaryRow call={props.call()} expanded={expanded()} color={color()} />
+      <ExecuteCallSummaryRow call={props.call()} expanded={expanded()} color={color()} model={model()} />
       <Show when={expanded()}>
         <box paddingLeft={1} border={["left"]} borderColor={expandedColor()}>
           <For each={input()}>

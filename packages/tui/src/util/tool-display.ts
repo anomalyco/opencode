@@ -44,8 +44,81 @@ export function executeCalls(value: unknown): ExecuteCall[] {
   })
 }
 
+const MODEL_TOOLS: Record<string, { title: string; running: string; icon: string; pending: string }> = {
+  generate_text: { title: "Generate text", running: "Generating text", icon: "✦", pending: "Generating text…" },
+  "generate.text": { title: "Generate text", running: "Generating text", icon: "✦", pending: "Generating text…" },
+  generate_image: { title: "Generate image", running: "Generating image", icon: "✦", pending: "Generating image…" },
+  "generate.image": { title: "Generate image", running: "Generating image", icon: "✦", pending: "Generating image…" },
+  generate_video: { title: "Generate video", running: "Generating video", icon: "✦", pending: "Generating video…" },
+  "generate.video": { title: "Generate video", running: "Generating video", icon: "✦", pending: "Generating video…" },
+  classify: { title: "Classify", running: "Classifying", icon: "◇", pending: "Classifying…" },
+}
+
+export function modelToolChrome(tool: string) {
+  return MODEL_TOOLS[tool]
+}
+
+function firstNonEmptyLine(value: string) {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0)
+}
+
+export function modelToolSummary(
+  tool: string,
+  input: Record<string, unknown>,
+  running: boolean,
+  model?: string,
+): string | undefined {
+  const chrome = MODEL_TOOLS[tool]
+  if (!chrome) return
+  const isClassify = tool === "classify"
+  const isVideo = tool === "generate_video" || tool === "generate.video"
+  const isMedia = isVideo || tool === "generate_image" || tool === "generate.image"
+  const rawSubject = isClassify
+    ? typeof input.input === "string"
+      ? firstNonEmptyLine(input.input)
+      : Array.isArray(input.input)
+        ? input.input
+            .map((part) => (typeof part === "string" ? part : isRecord(part) && typeof part.text === "string" ? part.text : ""))
+            .map(firstNonEmptyLine)
+            .find(Boolean)
+        : undefined
+    : typeof input.prompt === "string"
+      ? firstNonEmptyLine(input.prompt)
+      : undefined
+  const parts = [running ? chrome.running : chrome.title]
+  if (rawSubject) {
+    const collapsed = rawSubject.replace(/\s+/g, " ")
+    const shown = stringWidth(collapsed) > 64 ? Locale.truncateWidth(collapsed, 64) : collapsed
+    parts.push(`"${shown}"`)
+  }
+  if (isClassify && Array.isArray(input.questions)) {
+    const names = input.questions
+      .flatMap((q) => (isRecord(q) && typeof q.name === "string" ? [q.name.trim()] : []))
+      .filter(Boolean)
+    if (names.length > 0) {
+      const shown = names.length <= 4 ? names.join(", ") : `${names.slice(0, 3).join(", ")}, +${names.length - 3}`
+      parts.push(`(${shown})`)
+    }
+  }
+  const tail: string[] = []
+  if (isMedia && typeof input.aspect === "string" && input.aspect.trim()) tail.push(input.aspect.trim())
+  const duration = isVideo ? finiteNumber(input.duration) : undefined
+  if (duration !== undefined && duration > 0) {
+    tail.push(Number.isInteger(duration) ? `${duration}s` : `${duration.toFixed(1)}s`)
+  }
+  if (model?.trim()) tail.push(model.trim())
+  return [parts.join(" "), ...tail].join(" · ")
+}
+
 export function executeCallSummary(call: ExecuteCall) {
-  const args = primitiveInputSummary(call.input ?? {}).replace(/\s+/g, " ")
+  const input = call.input ?? {}
+  const rawModel = typeof input.model === "string" ? input.model : undefined
+  const modelSummary = modelToolSummary(call.tool, input, call.status === "running", rawModel)
+  if (modelSummary) return modelSummary
+  const args = primitiveInputSummary(input).replace(/\s+/g, " ")
   return `${call.tool}${args ? ` ${args}` : ""}`
 }
 
@@ -53,6 +126,7 @@ type HttpUrl = { head: string; rest: string }
 
 export function fitExecuteCallSummary(call: ExecuteCall, maxWidth: number) {
   const full = executeCallSummary(call)
+  if (modelToolChrome(call.tool)) return full
   if (!Number.isFinite(maxWidth) || maxWidth <= 0) return full
   let overflow = stringWidth(full) - maxWidth
   if (overflow <= 0) return full
