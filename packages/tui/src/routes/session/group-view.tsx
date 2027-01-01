@@ -14,7 +14,7 @@ import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./m
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
 import { useRichMedia } from "../../config/flag"
-import { rangeTimestamp } from "./timestamp"
+import { executionRange } from "./timestamp"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 
@@ -90,7 +90,7 @@ function GroupContent(props: GroupProps) {
   )
   const tools = createMemo(() => (props.node.kind !== "exploration" ? [] : toolRefs(refs(), props.message)))
   const timestamp = createMemo(() =>
-    ctx.config.session.timestamps ? groupTimestamp(props.node, props.message) : undefined,
+    ctx.config.session.timestamps ? groupTimestamp(entries(), props.message) : undefined,
   )
   const latest = createMemo((previous: string | null) => {
     const item = thoughts().at(-1)
@@ -211,7 +211,7 @@ function ActivityGroup(props: GroupProps) {
     summarizeActivity(props.node, props.message, props.pending, props.completed, props.running),
   )
   const timestamp = createMemo(() =>
-    ctx.config.session.timestamps ? groupTimestamp(props.node, props.message) : undefined,
+    ctx.config.session.timestamps ? groupTimestamp(entries(), props.message) : undefined,
   )
   const richMedia = useRichMedia()
   // A collapsed summary shows its tools' media; once expanded, each tool shows its own.
@@ -312,9 +312,9 @@ function toolRefs(refs: readonly PartRef[], message: Renderers["message"]) {
   })
 }
 
-function groupTimestamp(node: Extract<SessionNode, { type: "group" }>, message: Renderers["message"]) {
-  return rangeTimestamp(
-    descendants(node).flatMap((entry) => {
+function groupTimestamp(entries: readonly SessionEntry[], message: Renderers["message"]) {
+  return executionRange(
+    entries.flatMap((entry) => {
       if (entry.type !== "part") return []
       const item = message(entry.ref.messageID)
       if (item?.type !== "assistant") return []
