@@ -1311,6 +1311,9 @@ const layer = Layer.effect(
             : []
           const objectIds = [...new Set([...loose.map((item) => item.oid), ...combined.flatMap((item) => item.oids)])]
           if (!objectIds.length) return
+          const names = yield* objectNames(repository, objectIds).pipe(
+            Effect.orElseSucceed(() => new Map<string, string>()),
+          )
           const newPacks = (yield* repositoryOperation(
             "pack",
             repository,
@@ -1324,7 +1327,7 @@ const layer = Layer.effect(
               "--non-empty",
               path.join(packDirectory, "pack"),
             ],
-            { stdin: objectIds.join("\n") + "\n" },
+            { stdin: objectIds.map((oid) => `${oid} ${names.get(oid) ?? ""}\n`).join("") },
           )).text
             .split("\n")
             .map((line) => line.trim())
@@ -1365,6 +1368,34 @@ const layer = Layer.effect(
               )
             }),
           )
+        }),
+      )
+    })
+
+    /**
+     * pack-objects looks for similar objects by file name. Given bare ids it rarely compares two versions of the same
+     * file and stores both whole. Names are only a hint, so a missing one costs space but never an object.
+     */
+    const objectNames = Effect.fnUntraced(function* (repository: Repository, objectIds: string[]) {
+      const types = yield* repositoryOperation(
+        "pack",
+        repository,
+        ["cat-file", "--batch-check=%(objecttype) %(objectname)"],
+        { stdin: objectIds.join("\n") + "\n" },
+      )
+      const trees = types.text.split("\n").flatMap((line) => (line.startsWith("tree ") ? [line.slice(5)] : []))
+      if (!trees.length) return new Map<string, string>()
+      // Compared with the empty tree, every entry of a tree is listed as added.
+      const entries = yield* repositoryOperation(
+        "pack",
+        repository,
+        ["diff-tree", "--stdin", "--no-abbrev", "--no-renames"],
+        { stdin: trees.map((tree) => `${emptyTree(tree)} ${tree}\n`).join("") },
+      )
+      return new Map(
+        entries.text.split("\n").flatMap((line): [string, string][] => {
+          const entry = /^:\d+ \d+ \w+ (\w+) A\t(.+)$/.exec(line)
+          return entry ? [[entry[1]!, entry[2]!]] : []
         }),
       )
     })
@@ -1648,6 +1679,13 @@ function canBatchRestore(files: readonly string[]) {
     const parts = file.toLowerCase().split("/")
     return parts.slice(1).every((_, index) => !folded.has(parts.slice(0, index + 1).join("/")))
   })
+}
+
+/** The empty tree in the object format of `oid`. Git knows it without it being stored. */
+function emptyTree(oid: string) {
+  return oid.length === 64
+    ? "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    : "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 }
 
 /**

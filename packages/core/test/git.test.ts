@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { $ } from "bun"
+import { randomBytes } from "crypto"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Exit } from "effect"
@@ -532,6 +533,38 @@ describe("Git objects", () => {
         expect((yield* git.tree.files({ repository, from: trees[0]!, to: trees.at(-1)! })).length).toBe(
           looseFiles + packBatches,
         )
+      }),
+    { timeout: 60_000 },
+  )
+
+  it.live(
+    "stores versions of a file as differences from each other",
+    () =>
+      Effect.gen(function* () {
+        const { project, repository, service, capture } = yield* captureSetup
+        // Random content of equal size: only the file name tells which objects are versions of one file.
+        const files = Array.from({ length: 30 }, (_, index) => ({
+          file: path.join(project, `f${index}.txt`),
+          text: randomBytes(3_000).toString("hex"),
+        }))
+        const versions = 4
+        for (let version = 0; version < versions; version++) {
+          yield* Effect.promise(() => Promise.all(files.map((item) => Bun.write(item.file, `${version}${item.text}`))))
+          yield* capture()
+        }
+        const packs = path.join(repository.gitDirectory, "objects", "pack")
+        yield* service.objects.pack(repository, { looseObjectLimit: 1 })
+        const sizes = yield* Effect.promise(async () =>
+          Promise.all(
+            (await fs.readdir(packs))
+              .filter((file) => file.endsWith(".pack"))
+              .map(async (file) => (await fs.stat(path.join(packs, file))).size),
+          ),
+        )
+        // Hex halves when compressed, so storing each file once takes about this much.
+        const once = files.length * 3_000
+        expect(sizes.length).toBe(1)
+        expect(sizes[0]!).toBeLessThan(once * 1.5)
       }),
     { timeout: 60_000 },
   )
