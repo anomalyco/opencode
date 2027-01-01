@@ -1509,7 +1509,7 @@ it.effect("applies transferPolicy symmetrically for chunkBytes and read/write ga
                 },
                 send: () => {},
                 messages: Stream.fromQueue(replies),
-                describe: () => ({ type: "iroh", route: { path: routes.get(id) ?? "direct", rtt: 120 } }),
+                describe: () => ({ type: "blood-p2p", route: { path: routes.get(id) ?? "direct", rtt: 120 } }),
               }),
               { startImmediately: true },
             )

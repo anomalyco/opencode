@@ -40,7 +40,7 @@ export const make = Effect.gen(function* () {
 
   const resolve = Effect.fn("SessionCwd.current")(function* (sessionID: SessionSchema.ID) {
     if (!database || !flags || !environment) return undefined
-    if (!(yield* flags.enabled("machines"))) return undefined
+    if (!(yield* flags.enabled("devices"))) return undefined
     const cwd = yield* read(database.db, sessionID)
     if (!cwd) return undefined
     if (cwd.environment.id === environment.id) return { absolute: cwd.absolute, environment }

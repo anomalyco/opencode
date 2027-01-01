@@ -2,7 +2,7 @@ export * as McpConnection from "./connection.js"
 
 import type { AuthProvider } from "@modelcontextprotocol/client"
 import type { Mcp } from "@opencode/schema/mcp"
-import { absurd, Cause, Effect, Exit, Scope } from "effect"
+import { absurd, Cause, Effect, Exit, Result, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { Environment } from "../environment/index.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
@@ -98,15 +98,12 @@ export interface Catalog {
   readonly templates: ReadonlyArray<McpClient.ResourceTemplate>
 }
 
-export const readCatalog = (
-  client: McpClient.Connection,
-  options?: { readonly refresh?: boolean },
-): Effect.Effect<Catalog, Error> =>
+export const readCatalog = (client: McpClient.Connection): Effect.Effect<Catalog, Error> =>
   Effect.all(
     {
-      resources: client.resources(options),
+      resources: client.resources(),
       // Some servers declare resources without implementing template listing.
-      templates: client.resourceTemplates(options).pipe(Effect.orElseSucceed(() => [])),
+      templates: client.resourceTemplates().pipe(Effect.orElseSucceed(() => [])),
     },
     { concurrency: "unbounded" },
   )
@@ -173,14 +170,14 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
 
 export function make(input: Input): Connection & {
   /**
-   * Re-lists the live connection's catalogs and announces each change. Expects the caller to hold the lock.
-   * Returns the failure when the server refused the credential and the connection was closed.
+   * Re-lists the live connection's catalogs and announces each change. Takes the lock to commit the result.
    */
-  readonly refresh: Effect.Effect<Failure | undefined>
+  readonly refresh: Effect.Effect<void>
 } {
+  type Listed = "tools" | "prompts" | "skills"
   let state: State = { _tag: "Idle" }
-  // Set by an explicit refresh so the next resource listing bypasses a server-advertised SDK cache TTL.
-  let staleResources = false
+  // Order refreshes of the same catalog without holding the lifecycle lock over network I/O.
+  const listings = KeyedMutex.makeUnsafe<Listed>()
   const current = (): Connected | undefined => {
     switch (state._tag) {
       case "Connected":
@@ -192,40 +189,56 @@ export function make(input: Input): Connection & {
     }
   }
   // Replaces a catalog listed by `client`, unless another connection has replaced it since.
-  const update = (client: McpClient.Connection, catalogs: Partial<Pick<Connected, "tools" | "prompts" | "skills">>) => {
+  const update = (client: McpClient.Connection, catalogs: Partial<Pick<Connected, Listed>>) => {
     const live = current()
     if (live?.client === client) state = { ...live, ...catalogs }
   }
 
-  // Runs a connection callback under the lock, dropping it if the connection is no longer the live
-  // client, so late SDK callbacks cannot commit obsolete state.
-  const whenLive =
-    (client: McpClient.Connection) =>
-    <E>(effect: Effect.Effect<void, E>) =>
-      input.callbacks(
-        Effect.suspend(() => (current()?.client === client ? effect : Effect.void)).pipe(input.lock, Effect.ignore),
-      )
+  // Runs a state change under the lock, dropping it if another connection has replaced `client`.
+  const commit = (client: McpClient.Connection, effect: Effect.Effect<void>) =>
+    Effect.suspend(() => (current()?.client === client ? effect : Effect.void)).pipe(input.lock)
 
-  const refreshTools = (client: McpClient.Connection) =>
-    client.tools().pipe(Effect.map((tools) => update(client, { tools })))
+  // Lists a catalog outside the lifecycle lock so a slow server cannot stall `onClose`, `recover`, or a
+  // 401 from another holder, then takes the lock only to commit while `client` is still live.
+  const relist = <A>(
+    client: McpClient.Connection,
+    kind: Listed,
+    load: Effect.Effect<A, Error>,
+    apply: (value: A) => Partial<Pick<Connected, Listed>>,
+    after?: Effect.Effect<void>,
+  ): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if (current()?.client !== client) return
+      const result = yield* Effect.result(load)
+      yield* commit(
+        client,
+        Effect.gen(function* () {
+          if (Result.isFailure(result)) {
+            const error = result.failure
+            if (kind === "tools" && error instanceof McpError.NeedsAuthError) {
+              return yield* input.events.closed({ status: "needs_auth", error: error.message })
+            }
+            // A failed refresh keeps the last list, so other holders of a shared connection stay usable.
+            return yield* Effect.logWarning(`mcp ${kind} list failed`, {
+              server: input.spec.name,
+              error: error.message,
+            })
+          }
+          update(client, apply(result.success))
+          yield* input.events.changed(kind)
+          if (after) yield* after
+        }),
+      )
+    }).pipe(listings.withLock(kind))
+
+  const refreshTools = (client: McpClient.Connection, after?: Effect.Effect<void>) =>
+    relist(client, "tools", client.tools(), (tools) => ({ tools }), after)
 
   const refreshPrompts = (client: McpClient.Connection) =>
-    client.prompts().pipe(
-      Effect.map((prompts) => update(client, { prompts })),
-      Effect.andThen(input.events.changed("prompts")),
-    )
+    relist(client, "prompts", client.prompts(), (prompts) => ({ prompts }))
 
   const refreshSkills = (client: McpClient.Connection) =>
-    client.skills
-      ? client.skills.list().pipe(
-          Effect.map((skills) => update(client, { skills })),
-          Effect.andThen(input.events.changed("skills")),
-          // A failed refresh keeps the last list, or none yet.
-          Effect.catch((error) =>
-            Effect.logWarning("mcp skills list failed", { server: input.spec.name, error: error.message }),
-          ),
-        )
-      : Effect.void
+    client.skills ? relist(client, "skills", client.skills.list(), (skills) => ({ skills })) : Effect.void
 
   // Re-establishes a connection whose HTTP session the server dropped, unless another path already
   // replaced it while this one waited for the lock.
@@ -241,9 +254,7 @@ export function make(input: Input): Connection & {
   // A request the server refused for authorization ends the connection in needs_auth, as a refused connect does, so the
   // status says so and later calls stop refreshing a token the server will not take.
   const refused = (client: McpClient.Connection, message: string) =>
-    Effect.suspend(() =>
-      current()?.client === client ? input.events.closed({ status: "needs_auth", error: message }) : Effect.void,
-    ).pipe(input.lock)
+    commit(client, input.events.closed({ status: "needs_auth", error: message }))
 
   const recovering = <A, E extends Error>(
     client: McpClient.Connection,
@@ -271,15 +282,19 @@ export function make(input: Input): Connection & {
   }
 
   const watch = (client: McpClient.Connection) => {
-    const live = whenLive(client)
-    client.onClose((reason) => live(input.events.closed({ status: "failed", error: reason })))
+    client.onClose((reason) =>
+      input.callbacks(commit(client, input.events.closed({ status: "failed", error: reason }))),
+    )
     // Background refreshes (list-changed) can observe the expiry too; they do not retry, so
     // reconnect here for them. Foreground calls reconnect through `recovering`.
     client.onSessionExpired(() => input.fork(recover(client)))
-    client.onToolsChanged(() => live(refreshTools(client).pipe(Effect.andThen(input.events.changed("tools")))))
-    client.onPromptsChanged(() => live(refreshPrompts(client)))
+    client.onToolsChanged(() => input.callbacks(refreshTools(client)))
+    client.onPromptsChanged(() => input.callbacks(refreshPrompts(client)))
     // MCP Skills announces a changed skill list as a resource list change.
-    client.onResourcesChanged(() => live(input.events.changed("resources").pipe(Effect.andThen(refreshSkills(client)))))
+    client.onResourcesChanged(() => {
+      input.callbacks(commit(client, input.events.changed("resources")))
+      if (client.skills) input.callbacks(refreshSkills(client))
+    })
   }
 
   const start: Effect.Effect<void> = Effect.suspend(() =>
@@ -356,8 +371,8 @@ export function make(input: Input): Connection & {
           return yield* input.events.legacy?.(opened.client.protocolVersion) ?? Effect.void
         case "Listed":
           yield* input.events.connected
-          whenLive(opened.client)(refreshPrompts(opened.client))
-          whenLive(opened.client)(refreshSkills(opened.client))
+          input.callbacks(refreshPrompts(opened.client))
+          if (opened.client.skills) input.callbacks(refreshSkills(opened.client))
           return
         default:
           return absurd<void>(opened)
@@ -372,37 +387,24 @@ export function make(input: Input): Connection & {
     ),
   )
 
-  const refresh: Effect.Effect<Failure | undefined> = Effect.gen(function* () {
+  const refresh: Effect.Effect<void> = Effect.suspend(() => {
     const client = current()?.client
-    if (!client) return undefined
-    const failure = yield* refreshTools(client).pipe(
-      Effect.andThen(input.events.changed("tools")),
-      Effect.as(undefined),
-      Effect.catch((error) => {
-        // The caller already holds the lock, so close directly instead of going through `refused`.
-        if (error instanceof McpError.NeedsAuthError) {
-          const status: Failure = { status: "needs_auth", error: error.message }
-          return input.events.closed(status).pipe(Effect.as(status))
-        }
-        // A failed refresh keeps the last list, so other holders of a shared connection stay usable.
-        return Effect.logWarning("mcp tools list failed", { server: input.spec.name, error: error.message }).pipe(
-          Effect.as(undefined),
-        )
+    if (!client) return Effect.void
+    return refreshTools(
+      client,
+      Effect.gen(function* () {
+        client.invalidateResources()
+        yield* input.events.changed("resources")
+        input.callbacks(refreshPrompts(client))
+        if (client.skills) input.callbacks(refreshSkills(client))
       }),
     )
-    if (failure) return failure
-    staleResources = true
-    yield* input.events.changed("resources")
-    whenLive(client)(refreshPrompts(client))
-    whenLive(client)(refreshSkills(client))
-    return undefined
   })
 
   const stop = Effect.gen(function* () {
     const scope = current()?.scope
     if (!scope) return
     state = { _tag: "Idle" }
-    staleResources = false
     yield* Scope.close(scope, Exit.void)
     for (const kind of KINDS) yield* input.events.changed(kind)
   })
@@ -425,15 +427,6 @@ export function make(input: Input): Connection & {
     stop,
     refresh,
     recovering,
-    catalog: (client) => {
-      const refresh = staleResources
-      return recovering(client, (target) => readCatalog(target, refresh ? { refresh: true } : undefined)).pipe(
-        Effect.tap(() =>
-          Effect.sync(() => {
-            if (refresh) staleResources = false
-          }),
-        ),
-      )
-    },
+    catalog: (client) => recovering(client, readCatalog),
   }
 }

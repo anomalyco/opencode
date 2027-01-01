@@ -152,6 +152,7 @@ fn list_section_inner(
                             let offer = row_offer(pk, r.model, r.preset.speed.as_deref());
                             group = group.child(render_row(PresetRowData {
                                 r,
+                                model_id: pk.catalog.models.shares_name(r.model).then(|| r.model.id()),
                                 provider: (!heading.names_provider()).then(|| super::provider_name(pk, r.model)),
                                 number: (slot <= PRESET_SLOTS).then_some(slot),
                                 is_active,

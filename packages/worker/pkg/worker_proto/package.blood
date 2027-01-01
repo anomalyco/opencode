@@ -1,0 +1,17 @@
+/// Pure sans-IO protocol library for the OpenCode worker:
+/// Noise XX (`Noise_XX_25519_AESGCM_SHA256`), `opencode-link-v1` authenticated handshake,
+/// v3 framed Noise transport, v4 `mux-v1` binary channel multiplexer, JSON wire codecs,
+/// and four-word / legacy `ocjoin_` pairing helpers.
+Package {
+    name: "worker_proto"
+    caps: []
+    test_caps: [.Fs]
+    deps: [
+        Dep { name: "crypto", source: .Blood, caps: [] }
+        Dep { name: "p2p_pair", source: .Git { url: "https://github.com/anomalyco/blood-p2p.git", rev: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d", path: "pkg/p2p_pair" }, caps: [] }
+    ]
+    batches: [
+        Batch { name: "worker_proto", include: ["pkg/worker_proto/*.blood"], exclude: ["pkg/worker_proto/*_tests.blood"] }
+        Batch { name: "worker_proto-tests", marks: [.Test, .Leaf], include: ["pkg/worker_proto/*_tests.blood"] }
+    ]
+}

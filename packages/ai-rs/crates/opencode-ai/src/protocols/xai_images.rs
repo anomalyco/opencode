@@ -26,10 +26,24 @@ const ROUTE: MediaIdentity = MediaIdentity::new("xai-images", "xAI Images", "xai
 
 /// Typed native options for xAI Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct XaiImageOptions {
     /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+}
+
+impl XaiImageOptions {
+    /// Create a new `XaiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
 }
 
 impl From<XaiImageOptions> for NativeMap {

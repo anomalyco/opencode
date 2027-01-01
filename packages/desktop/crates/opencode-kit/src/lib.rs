@@ -8,6 +8,8 @@ extern crate ureq_web as ureq;
 pub mod async_task;
 pub mod client;
 #[cfg(not(target_arch = "wasm32"))]
+pub use opencode_p2p;
+#[cfg(not(target_arch = "wasm32"))]
 pub use client::browser_rpc;
 pub use client::mcp as client_mcp;
 pub mod integration;

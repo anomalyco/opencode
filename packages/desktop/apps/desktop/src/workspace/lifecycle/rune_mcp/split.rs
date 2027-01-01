@@ -21,11 +21,9 @@ mod wake;
 
 use std::sync::{Arc, Mutex};
 
-#[cfg(not(target_arch = "wasm32"))]
-use opencode_feature_workspace_tools::rune_mcp::RPC_ATTACHED_BROWSER_MCP_ERROR;
 use opencode_feature_workspace_tools::rune_mcp::{
-    McpRoute, McpTab, REMOTE_BROWSER_MCP_ERROR, REMOTE_HOST_CONTROL_MCP_ERROR, RuneMcpHost,
-    WindowMcp, is_host_control_tool, tools,
+    McpRoute, McpTab, REMOTE_HOST_CONTROL_MCP_ERROR, RuneMcpHost, WindowMcp, is_host_control_tool,
+    tools,
 };
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{McpCall, McpResult, McpTool};
@@ -99,7 +97,7 @@ impl RuneMcpHost for App {
     }
 
     fn is_launch_waiting(&self) -> bool {
-        crate::launch::waiting(self)
+        crate::launch::waiting(self) || crate::launch::offline(self)
     }
 
     fn is_stage(&self) -> bool {
@@ -111,6 +109,9 @@ impl RuneMcpHost for App {
     }
 
     fn live_server(&self) -> Option<(&Server, bool)> {
+        if crate::servers::runtime::signed_out(self.checkout.active_untracked()) {
+            return None;
+        }
         match &*self.source {
             Source::Live { server, allow_send, .. } => Some((server, *allow_send)),
             Source::Fixture => None,
@@ -206,24 +207,6 @@ impl RuneMcpHost for App {
 
     fn active_server(&self) -> &ServerKey {
         crate::servers::runtime::active(self)
-    }
-
-    fn browser_mcp_refusal(&self, session_id: &str) -> Option<&'static str> {
-        let server_key = crate::servers::runtime::active(self);
-        if !is_same_machine(self, server_key) {
-            return Some(REMOTE_BROWSER_MCP_ERROR);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-            self,
-            server_key,
-            Some(session_id),
-        ) {
-            return Some(RPC_ATTACHED_BROWSER_MCP_ERROR);
-        }
-        #[cfg(target_arch = "wasm32")]
-        let _session_id = session_id;
-        None
     }
 
     fn host_control_mcp_refusal(&self) -> Option<&'static str> {

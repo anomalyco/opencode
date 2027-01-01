@@ -296,8 +296,7 @@ impl<'de> RawInputState<'de> {
             RawInputField::Code => {
                 if let Some(code) = atom.as_str() {
                     self.scan.has_code = !code.trim_end().is_empty();
-                    self.scan.f.code_first_line =
-                        code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
+                    self.scan.f.code_first_line = first_code_line(code).map(Box::from);
                 } else {
                     self.scan.has_code = false;
                     self.scan.f.code_first_line = None;
@@ -607,4 +606,49 @@ impl<'de> de::DeserializeSeed<'de> for CallItemSeed<'_> {
         }
         Ok(())
     }
+}
+
+// Mirrors `OPENER` and `trimCloser` in `packages/core/src/codemode/input-blocks.ts`.
+fn first_code_line(code: &str) -> Option<&str> {
+    let mut lines = code.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(tag) = parse_input_block_tag(trimmed) {
+            lines.find(|next| next.trim_end_matches([' ', '\t']) == tag)?;
+            continue;
+        }
+        return Some(trimmed);
+    }
+    None
+}
+
+fn parse_input_block_tag(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("//")?.trim_start();
+    let rest = rest.strip_prefix("@input:")?.trim_start();
+    let (_, rest) = split_ident(rest)?;
+    let rest = rest.trim_start().strip_prefix("<<")?.trim_start();
+    let (quote, rest) = match rest.as_bytes().first().copied() {
+        Some(q @ (b'\'' | b'"')) => (Some(q as char), &rest[1..]),
+        _ => (None, rest),
+    };
+    let (tag, rest) = split_ident(rest)?;
+    let rest = match quote {
+        Some(q) => rest.strip_prefix(q)?,
+        None => rest,
+    };
+    rest.trim().is_empty().then_some(tag)
+}
+
+fn split_ident(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let first = *bytes.first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
+        return None;
+    }
+    let end =
+        bytes.iter().position(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$')).unwrap_or(bytes.len());
+    Some(s.split_at(end))
 }

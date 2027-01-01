@@ -576,10 +576,6 @@ impl PluginBootHost for App {
             BootAction::MarkEngineExplicit => engine::mark_explicit(self),
             BootAction::MarkPollDirty => poll_state::mark_dirty(self),
             #[cfg(not(target_arch = "wasm32"))]
-            BootAction::OnBrowserPluginChanged => {
-                crate::surfaces::browser::rpc::on_browser_plugin_changed(self);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
             BootAction::OnLaterDrained => {
                 poll_state::mark_dirty(self);
                 crate::purge_free_pages_soft();

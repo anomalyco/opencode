@@ -78,6 +78,8 @@ export const matchKind = <K extends Kind, R extends { readonly [P in Kind]: unkn
  */
 export interface HostSettings {
   readonly baseURL?: string
+  /** Request path appended to `baseURL`, replacing the API's default path (or submit path for queued APIs). */
+  readonly path?: string
   readonly query?: Readonly<Record<string, string>>
   readonly auth?: Auth.ApiKey
   /** `native` namespace this API's models emit and read. */
@@ -197,7 +199,7 @@ export type Public<A> =
  * `with` when its APIs differ, and fills the rest from its own settings when it builds a model. Internally the base
  * URL may depend on the model ID and auth may be any definition (signing, OAuth, ...).
  */
-export interface Connection extends Omit<HostSettings, "baseURL" | "auth"> {
+export interface Connection extends Omit<HostSettings, "baseURL" | "auth" | "path"> {
   readonly baseURL?: BaseURL | ((modelID: string) => BaseURL)
   readonly auth?: Auth.Authentication
 }
@@ -207,6 +209,7 @@ export type ByModel<A> = A | ((modelID: string) => A | undefined)
 
 /** What `with` sets on a language API. Options, capabilities and compatibility merge over the API's. */
 export interface LanguagePatch extends Connection {
+  readonly path?: string
   readonly options?: ByModel<RequestOptions>
   readonly capabilities?: ByModel<Capabilities>
   readonly compatibility?: ByModel<Compatibility>
@@ -222,7 +225,7 @@ export interface Http<
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
   Body = unknown,
   Options extends NativeOptions = NativeOptions,
-> extends LanguagePatch,
+> extends Omit<LanguagePatch, "path">,
     LanguageApi<Name, Options, CapabilityOf<Compact>> {
   readonly name: Name
   readonly kind: "language"
@@ -243,6 +246,7 @@ export type MediaKind = "image" | "speech" | "transcription" | "video"
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
 export interface MediaPatch extends Connection {
+  readonly path?: string
   readonly headers?: Record<string, string>
 }
 
@@ -251,7 +255,7 @@ export interface Media<
   Name extends string = string,
   K extends MediaKind = MediaKind,
   Request extends MediaRoute.MediaRequest = MediaRoute.MediaRequest,
-> extends MediaPatch,
+> extends Omit<MediaPatch, "path">,
     MediaApi<Name, K, NativeOptionsOf<Request["model"]>> {
   readonly name: Name
   readonly kind: K
@@ -275,7 +279,7 @@ export interface DecisionPatch extends MediaPatch {
 
 /** A built-in decision API: a JSON request and response on one path. */
 export interface Decision<Name extends string = string, Options extends DecisionOptions = DecisionOptions>
-  extends DecisionPatch,
+  extends Omit<DecisionPatch, "path">,
     DecisionApi<Name, Options> {
   readonly name: Name
   readonly kind: "decision"
@@ -298,7 +302,7 @@ export type MaxValues = number | ((modelID: string) => number | undefined)
 
 /** A built-in embedding API: a JSON request and response on one path. */
 export interface Embedding<Name extends string = string, Options extends EmbeddingOptions = EmbeddingOptions>
-  extends EmbeddingPatch,
+  extends Omit<EmbeddingPatch, "path">,
     EmbeddingApi<Name, Options> {
   readonly name: Name
   readonly kind: "embedding"

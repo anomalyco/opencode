@@ -99,6 +99,7 @@ pub struct Local {
     pub(crate) layers: RefCell<Vec<Disposer>>,
     pub(crate) go_memory: RefCell<crate::dialogs::go_upsell::Seen>,
     pub open_url: RefCell<OpenUrl>,
+    pub auto_open_browser: Cell<bool>,
     pub(crate) this: Weak<Local>,
 }
 
@@ -163,6 +164,7 @@ impl Local {
             layers: RefCell::new(Vec::new()),
             go_memory: RefCell::default(),
             open_url: RefCell::new(Rc::new(crate::features::links::open_url)),
+            auto_open_browser: Cell::new(crate::dialogs::integration::can_auto_open_browser()),
             this: this.clone(),
         })
     }
@@ -973,14 +975,18 @@ fn listed(data: Option<&LocationData>) -> impl Iterator<Item = &AgentInfo> + Clo
     primary(data).filter(|agent| !agent.hidden)
 }
 
-/// Any stored or detected connection, or a listed provider with models beyond the keyless OpenCode catalog, such as
-/// one declared only in config. Matches `hasConnectedProvider` in `packages/tui/src/util/connected-provider.ts`.
+/// Any healthy stored or detected non-MCP connection, or a listed provider with models beyond the keyless OpenCode
+/// catalog, such as one declared only in config. Matches `hasConnectedProvider` in
+/// `packages/tui/src/util/connected-provider.ts`.
 pub fn has_connected_provider(
     integrations: &[IntegrationInfo],
     providers: &[ProviderInfo],
     models: &[ModelInfo],
 ) -> bool {
-    if integrations.iter().any(|integration| !integration.connections.is_empty()) {
+    if integrations.iter().any(|integration| {
+        !crate::dialogs::integration::is_mcp(integration)
+            && integration.connections.iter().any(|connection| !crate::dialogs::integration::signed_out(connection))
+    }) {
         return true;
     }
     let providers: HashSet<&str> = providers.iter().map(|provider| provider.id.0.as_str()).collect();
@@ -1026,6 +1032,12 @@ mod tests {
         let ollama = model("ollama", "active");
         let deprecated = model("ollama", "deprecated");
         let providers = vec![provider("opencode"), provider("ollama")];
+        let bad = json!({ "status": "needs_auth", "message": "x" });
+        let ok = json!({ "type": "credential", "method": "key", "id": "c2", "label": "Work" });
+        let stale = json!({ "type": "credential", "method": "oauth", "id": "c1", "label": "Old", "status": bad });
+        let env = json!({ "type": "env", "name": "OPENAI_API_KEY", "status": bad });
+        let mut mcp = integration(json!([ok.clone()]));
+        mcp.metadata = Some([("source".into(), json!("mcp"))].into_iter().collect());
         let cases = [
             ("nothing listed", vec![], vec![], vec![], false),
             (
@@ -1054,6 +1066,9 @@ mod tests {
             ("a provider declared only in config", vec![], providers.clone(), vec![opencode, ollama.clone()], true),
             ("only deprecated models", vec![], providers, vec![deprecated], false),
             ("models of a provider that is not listed", vec![], vec![provider("opencode")], vec![ollama], false),
+            ("only an MCP connection", vec![mcp], vec![], vec![], false),
+            ("only unhealthy", vec![integration(json!([stale.clone(), env]))], vec![], vec![], false),
+            ("healthy beside unhealthy", vec![integration(json!([stale, ok]))], vec![], vec![], true),
         ];
         for (name, integrations, providers, models, expected) in cases {
             assert_eq!(has_connected_provider(&integrations, &providers, &models), expected, "{name}");

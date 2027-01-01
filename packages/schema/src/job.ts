@@ -79,7 +79,6 @@ export const Image = Schema.Struct({
   ...Base,
   path: Schema.String,
   model: Schema.String,
-  callID: optional(Schema.String),
 }).annotate({ identifier: "Job.Image" })
 
 export interface Video extends Schema.Schema.Type<typeof Video> {}
@@ -87,7 +86,6 @@ export const Video = Schema.Struct({
   kind: Schema.tag("video"),
   ...Base,
   path: Schema.String,
-  callID: optional(Schema.String),
 }).annotate({ identifier: "Job.Video" })
 
 export interface CodeMode extends Schema.Schema.Type<typeof CodeMode> {}

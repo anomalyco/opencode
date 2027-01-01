@@ -47,6 +47,20 @@ test("frames CRLF, blank lines, several messages per chunk and split UTF-8", asy
   }
 })
 
+test("salvages the id from a malformed reply with a large escaped string", async () => {
+  const payload = '{"jsonrpc":"2.0","result":"' + '\\"'.repeat(4_000_000) + '","id":7}x\n'
+  const output = await read([...chunks(encoder.encode(payload), 64 * 1024), after])
+
+  expect(output.messages).toEqual([
+    expect.objectContaining({
+      jsonrpc: "2.0",
+      id: 7,
+      error: expect.objectContaining({ code: -32700 }),
+    }),
+    { jsonrpc: "2.0", method: "after" },
+  ])
+})
+
 test("accepts a frame of exactly 16 MiB", async () => {
   // Frame sizes include the newline.
   const output = await read(chunks(frame(16 * MiB + 1), 64 * 1024))

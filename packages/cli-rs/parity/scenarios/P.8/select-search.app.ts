@@ -12,21 +12,23 @@ export default defineApp({
     // Typed at once, so the plugin loads while the list is open, and its command joins the open list. The Rust client
     // remounts the route as a plugin loads, which closed the list (js-followups); TS keeps it open.
     { type: "/find" },
-    { checkpoint: "slash", until: "Find a turn", deviation: [{ file: "X03-automations-dialog", cells: 70 }] },
+    {
+      checkpoint: "slash",
+      until: "Find a turn",
+      deviation: [
+        { file: "X03-automations-dialog", cells: 70 },
+        { file: "F03-btw-description", cells: 79 },
+      ],
+    },
     { keys: ["enter"] },
     { checkpoint: "listed", until: "red fish" },
     { type: "one" },
-    {
-      checkpoint: "searched",
-      until: "someone else",
-      // The list's dialog leaves the placeholder in view since #64983 dropped its empty footer row.
-      masks: [{ x: 26, y: 16, width: 90, height: 1, reason: "the placeholder example: random in TS and Rust" }],
-    },
+    { checkpoint: "searched", until: "someone else" },
     { keys: ["enter"] },
     {
       checkpoint: "picked",
       until: "picked t1",
-      masks: [{ x: 26, y: 16, width: 90, height: 1, reason: "the placeholder example: random in TS and Rust" }],
+      masks: [{ x: 26, y: 14, width: 90, height: 1, reason: "the placeholder example: random in TS and Rust" }],
     },
   ],
 })

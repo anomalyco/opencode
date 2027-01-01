@@ -67,6 +67,28 @@ test("standalone start fails when the server never reports readiness", async () 
   }
 })
 
+// Windows has no SIGUSR2.
+test.skipIf(process.platform === "win32")("server survives SIGUSR2", async () => {
+  await using root = await tmpdir("opencode-cli-standalone-")
+  const server = Bun.spawn([process.execPath, "run", "src/index.ts", "serve", "--stdio", "--port", "0"], {
+    cwd: path.join(import.meta.dir, ".."),
+    env: isolatedEnv(root.path),
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "ignore",
+  })
+  try {
+    expect(await readLine(server.stdout, "{")).toContain("http://127.0.0.1:")
+    server.kill("SIGUSR2")
+    // SIGTERM's own exit code shows that SIGUSR2 did not end the process first.
+    server.kill("SIGTERM")
+    expect(await server.exited).toBe(143)
+  } finally {
+    server.kill("SIGKILL")
+    await server.exited
+  }
+})
+
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
   const reader = stream.getReader()
   const decoder = new TextDecoder()

@@ -10,7 +10,6 @@ import { Global } from "@opencode/util/global"
 import { Duration, Effect, Result, Schema, Scope } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { toolFailure } from "../runtime.js"
-import { CodeModeTool } from "../../codemode/tool.js"
 import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
@@ -219,9 +218,13 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled() || imageGenerate(loaded.entries) === false) return
+        editor.namespace({
+          name: "generate",
+          description: "Generate or edit images and videos",
+        })
         editor.add({
-          name,
-          options: { codemode: { pinned: true } },
+          name: "image",
+          options: { namespace: "generate", codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,
@@ -377,14 +380,13 @@ export const Plugin = {
               )
               const id = `image_${Identifier.create(false)}`
               const notificationID = SessionMessage.ID.create()
-              const callID = (yield* CodeModeTool.Parent) ?? context.id
               yield* jobs.start({
                 id,
                 notificationID,
                 type: name,
                 title: input.prompt,
-                metadata: { sessionID: context.sessionID, path: stem, model: ref, callID },
-                recovery: { kind: "image", sessionID: context.sessionID, path: stem, model: ref, callID },
+                metadata: { sessionID: context.sessionID, path: stem, model: ref },
+                recovery: { kind: "image", sessionID: context.sessionID, path: stem, model: ref },
                 background: true,
                 run,
               })

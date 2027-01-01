@@ -385,7 +385,9 @@ const layer = Layer.effect(
     // counts as not leading, so two servers never poll at once; losing the lease stops this server's checks.
     const tick = Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis
-      const running = (yield* Effect.forEach(yield* KV.scanAll(kv, PREFIX, 500), (row) => {
+      // Runs every 5s even with zero jobs (~33% of daily OTLP bytes); keep removals, claims, and job checks traced.
+      const rows = yield* KV.scanAll(kv, PREFIX, 500).pipe(Effect.withTracerEnabled(false))
+      const running = (yield* Effect.forEach(rows, (row) => {
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))

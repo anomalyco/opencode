@@ -12,6 +12,12 @@
 //!   with raw JSON wire overrides routed through [`HttpOptions::body`].
 
 #![deny(missing_docs)]
+#![warn(
+    clippy::exhaustive_enums,
+    clippy::exhaustive_structs,
+    clippy::expect_used,
+    clippy::unwrap_used
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod agent_loop;
@@ -35,6 +41,7 @@ pub mod provider;
 pub mod providers;
 pub(crate) mod reasoning;
 pub(crate) mod response;
+pub mod retry;
 /// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.
@@ -42,13 +49,14 @@ pub mod secret;
 pub mod tool;
 pub mod transport;
 
-#[cfg(all(test, feature = "anthropic"))]
+#[cfg(test)]
+#[cfg(feature = "anthropic")]
 mod anthropic_threads_unit_tests;
 #[cfg(all(fuzzing, feature = "all-providers"))]
 #[doc(hidden)]
 pub mod fuzz_support;
+#[cfg(test)]
 #[cfg(all(
-    test,
     feature = "image",
     feature = "video",
     feature = "openai",
@@ -242,6 +250,7 @@ pub use media::video::{
     VideoClient, VideoEvent, VideoEventStream, VideoFinishEvent, VideoRequest, VideoResponse,
 };
 pub use provider::{AuthSource, Model, Provider, ProviderBuilder};
+pub use retry::{RetryEvent, RetryOptions, RetryPolicy};
 pub use schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     FinishEvent, MediaEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,

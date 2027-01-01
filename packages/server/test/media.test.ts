@@ -162,6 +162,20 @@ it.live("serves stored media as refs only to clients that opt in while experimen
         expect(await plain.session.message.get({ sessionID, messageID: "msg_media_user" })).toEqual(user)
         expect((await opted.experimental.session.export({ sessionID })).messages).toEqual([user, assistant])
 
+        // Every read that switches on X-OpenCode-Capabilities advertises it in Vary on both representations.
+        for (const pathname of [
+          `/api/session/${sessionID}/message`,
+          `/api/session/${sessionID}/message/msg_media_user`,
+          `/api/session/${sessionID}/inbox`,
+        ]) {
+          for (const headers of [undefined, { "X-OpenCode-Capabilities": "experimental-media-uri" }]) {
+            const response = await handler(new Request(`http://opencode.local${pathname}`, { headers }))
+            expect(response.status).toBe(200)
+            const vary = (response.headers.get("vary") ?? "").split(",").map((token) => token.trim().toLowerCase())
+            expect(vary).toContain("x-opencode-capabilities")
+          }
+        }
+
         // The route serves raw bytes as downloads, with immutable caching and a 304; image types stay usable by <img>.
         const image = await handler(new Request(route(png)))
         expect(image.status).toBe(200)

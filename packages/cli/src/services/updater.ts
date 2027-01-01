@@ -328,6 +328,9 @@ const make = Effect.gen(function* () {
             ? "https://formulae.brew.sh/api/formula/opencode.json"
             : `https://opencode.ai/update/api/${encodeURIComponent(channel)}/${encodeURIComponent(OPENCODE_ARTIFACT)}/${distribution}?current=${encodeURIComponent(OPENCODE_VERSION)}`,
           {
+            ...(core
+              ? {}
+              : { headers: { "User-Agent": `opencode/${channel}/${OPENCODE_VERSION}/${OPENCODE_ARTIFACT}` } }),
             signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
           },
         ),

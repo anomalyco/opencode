@@ -1,0 +1,805 @@
+/// Native differential cassette replay CLI (`namespace ai_replay`, entry `ai_replay.main`).
+///
+/// Replays every eligible (`OpenAiChat`, `OpenAiResponses`, `Anthropic`, `Google`) row from an
+/// `@opencode/http-recorder` v1 JSONL index in a single process across chunk sizes
+/// `[0, 1, 7, 64, 4096]` (`0` = whole body), verifies byte-for-byte canonical chunk invariance
+/// against the whole-body run, and writes one JSONL record per processed row to stdout.
+/// Corpus runs fail closed (exit 1) when zero eligible rows are processed, any row reports
+/// `LoadError` or chunk-invariance drift, or writing stdout fails (including `EPIPE`).
+namespace ai_replay
+
+priv const AIRO_ERR_MAX_BYTES: u64 = 512u64
+priv const AIRO_USAGE: str = "usage: ai-oracle --recordings-dir <dir> --index <jsonl>\n       ai-oracle --self-check\n       ai-oracle --replay-ws <file>\n       ai-oracle --replay-cohere <file>\n       ai-oracle --replay-interactions <file>\n       ai-oracle --replay-embed <openai|google|cohere|vertex> <file>\n       ai-oracle --replay-bedrock <file>\n       ai-oracle --replay-decision <file>\n       ai-oracle --replay-image <file>\n       ai-oracle --replay-speech <file>\n       ai-oracle --replay-transcription <file>\n       ai-oracle --replay-video <proto|auto> <file>\n       ai-oracle --replay-extraction <file>\n       ai-oracle --replay-compact <file>\n       ai-oracle --replay-chat-json <file>\n       ai-oracle --check-catalog <provider> <file>\n       ai-oracle --check-errors <file>\n\nReplay eligible @opencode/http-recorder v1 interactions across chunk sizes\n[0, 1, 7, 64, 4096] (0 = whole body) and emit one JSONL line per row,\nrun built-in negative-control checks across all four protocols,\nreplay a WebSocket cassette across chunk sizes [0, 7, 64] (0 = whole body),\nreplay Cohere, Google Interactions, or Bedrock Converse 2xx HTTP cassettes\nacross chunk sizes [0, 7] (0 = whole body), decode embedding, decision,\nimage, speech, transcription, video, extraction, compaction, or non-SSE\nchat completion responses, or check a provider catalog JSON file and print\nits entry count.\n"
+
+priv enum AiroCliOutcome {
+    Run { recordings_dir: str, index_path: str },
+    SelfCheck,
+    Replay { mode: AiroReplayMode, path: str },
+    CheckCatalog { provider: str, path: str },
+    CheckErrors { path: str },
+    Help,
+    Error { message: str },
+}
+
+priv fn airo_protocol_label(p: ai.Protocol) -> str {
+    match p {
+        .OpenAiChat => "OpenAiChat",
+        .OpenAiResponses => "OpenAiResponses",
+        .Anthropic => "Anthropic",
+        .Google => "Google",
+    }
+}
+
+priv fn airo_parse_protocol(name: str) -> Option<ai.Protocol> {
+    match name {
+        "OpenAiChat" => .Some(.OpenAiChat),
+        "OpenAiResponses" => .Some(.OpenAiResponses),
+        "Anthropic" => .Some(.Anthropic),
+        "Google" => .Some(.Google),
+        _ => .None,
+    }
+}
+
+priv fn airo_error_kind_name(k: ai.ErrorKind) -> str {
+    match k {
+        .RateLimit => "RateLimit",
+        .QuotaExceeded => "QuotaExceeded",
+        .ContextOverflow => "ContextOverflow",
+        .PayloadTooLarge => "PayloadTooLarge",
+        .MediaLimit => "MediaLimit",
+        .InvalidReasoning => "InvalidReasoning",
+        .InvalidRequest => "InvalidRequest",
+        .Authentication => "Authentication",
+        .ContentFilter => "ContentFilter",
+        .ProviderInternal => "ProviderInternal",
+        .IncompleteStream => "IncompleteStream",
+        .ProviderUnknown => "ProviderUnknown",
+        .InvalidOutput => "InvalidOutput",
+        .Timeout => "Timeout",
+        .Network => "Network",
+        .Cancelled => "Cancelled",
+        .Unsupported => "Unsupported",
+    }
+}
+
+priv fn airo_parse_embed_provider(name: str) -> Option<ai.EmbeddingProtocol> {
+    match name {
+        "openai" => .Some(.OpenAi),
+        "google" => .Some(.Google),
+        "cohere" => .Some(.Cohere),
+        "vertex" => .Some(.Vertex),
+        _ => .None,
+    }
+}
+
+@derive(Copy)
+priv enum AiroVideoProtoParse {
+    Auto,
+    Fixed { proto: ai.VideoProtocol },
+    Invalid,
+}
+
+priv fn airo_parse_video_proto(name: str) -> AiroVideoProtoParse {
+    let low: str = std.text.ascii_lower_str(name.trim())
+    if low == "auto" {
+        return AiroVideoProtoParse.Auto
+    }
+    match ai.video_protocol_from_name(low) {
+        .Some(proto) => AiroVideoProtoParse.Fixed { proto },
+        .None => AiroVideoProtoParse.Invalid,
+    }
+}
+
+priv struct AiroArgPair {
+    first: str,
+    second: str,
+}
+
+@derive(Copy, Eq)
+priv enum AiroReplayPairKind {
+    Embed,
+    Video,
+}
+
+priv enum AiroReplayArg {
+    Single { mode: AiroReplayMode, path: str },
+    Embed { pair: AiroArgPair },
+    Video { pair: AiroArgPair },
+}
+
+priv struct AiroParsedReplay {
+    priv rank: u64,
+    priv flag: str,
+    priv arg: AiroReplayArg,
+}
+
+priv struct AiroParsedArgs {
+    rec_dir: Option<str> = .None,
+    index_path: Option<str> = .None,
+    self_check: bool = false,
+    replays: Vec<AiroParsedReplay> = [],
+    check_catalog: Option<AiroArgPair> = .None,
+    check_errors: Option<str> = .None,
+}
+
+priv fn airo_take_opt_arg(
+    args: Vec<str>,
+    mut i: u64,
+    flag: str,
+    eq_prefix: str,
+    mut slot: Option<str>,
+    mut err: Option<str>,
+) -> bool {
+    let n: u64 = args.len()
+    if args[i] == flag {
+        if slot.is_some() {
+            err = .Some("duplicate ${flag}")
+            return true
+        }
+        if n - i < 2u64 {
+            err = .Some("missing value for ${flag}")
+            return true
+        }
+        slot = .Some(args[i + 1u64].clone())
+        i = i + 2u64
+        return true
+    }
+    let val: str = try {
+        std.text.strip_prefix(args[i], eq_prefix)?
+    } catch {
+        std.NotFound { .. } => return false,
+    }
+    if slot.is_some() {
+        err = .Some("duplicate ${flag}")
+        return true
+    }
+    slot = .Some(val)
+    i = i + 1u64
+    true
+}
+
+priv fn airo_take_pair_arg(
+    args: Vec<str>,
+    mut i: u64,
+    flag: str,
+    missing_desc: str,
+    mut slot: Option<AiroArgPair>,
+    mut err: Option<str>,
+) -> bool {
+    if args[i] != flag {
+        return false
+    }
+    if slot.is_some() {
+        err = .Some("duplicate ${flag}")
+        return true
+    }
+    if args.len() - i < 3u64 {
+        err = .Some("missing ${missing_desc} for ${flag}")
+        return true
+    }
+    slot = .Some(AiroArgPair { first: args[i + 1u64].clone(), second: args[i + 2u64].clone() })
+    i = i + 3u64
+    true
+}
+
+priv fn airo_has_replay_rank(replays: Vec<AiroParsedReplay>, rank: u64) -> bool {
+    for ri in 0u64..replays.len() {
+        if replays[ri].rank == rank { return true }
+    }
+    false
+}
+
+priv fn airo_take_replay_single(
+    args: Vec<str>,
+    mut i: u64,
+    rank: u64,
+    flag: str,
+    eq_prefix: str,
+    mode: AiroReplayMode,
+    mut replays: Vec<AiroParsedReplay>,
+    mut err: Option<str>,
+) -> bool {
+    let slot: Option<str> = if airo_has_replay_rank(replays, rank) { .Some("") } else { .None }
+    if !airo_take_opt_arg(args, mut i, flag, eq_prefix, mut slot, mut err) {
+        return false
+    }
+    if err.is_none() {
+        match move slot {
+            .Some(path) => replays.push(AiroParsedReplay { rank, flag: flag.clone(), arg: .Single { mode, path } }),
+            .None => (),
+        }
+    }
+    true
+}
+
+priv fn airo_take_replay_pair(
+    args: Vec<str>,
+    mut i: u64,
+    rank: u64,
+    flag: str,
+    missing_desc: str,
+    kind: AiroReplayPairKind,
+    mut replays: Vec<AiroParsedReplay>,
+    mut err: Option<str>,
+) -> bool {
+    let slot: Option<AiroArgPair> = if airo_has_replay_rank(replays, rank) {
+        .Some(AiroArgPair { first: "", second: "" })
+    } else {
+        .None
+    }
+    if !airo_take_pair_arg(args, mut i, flag, missing_desc, mut slot, mut err) {
+        return false
+    }
+    if err.is_none() {
+        match move slot {
+            .Some(pair) => {
+                let arg: AiroReplayArg = match kind {
+                    .Embed => .Embed { pair },
+                    .Video => .Video { pair },
+                }
+                replays.push(AiroParsedReplay { rank, flag: flag.clone(), arg })
+            },
+            .None => (),
+        }
+    }
+    true
+}
+
+priv fn airo_dispatch_opt(args: Vec<str>, mut i: u64, mut opts: AiroParsedArgs, mut err: Option<str>) -> bool {
+    if airo_take_replay_single(args, mut i, 0u64, "--replay-ws", "--replay-ws=", .Ws, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 1u64, "--replay-cohere", "--replay-cohere=", .Http { mode: .ExtraSse { proto: .Cohere } }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 2u64, "--replay-interactions", "--replay-interactions=", .Http { mode: .ExtraSse { proto: .GoogleInteractions } }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_pair(args, mut i, 3u64, "--replay-embed", "<provider> <file>", .Embed, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 4u64, "--replay-bedrock", "--replay-bedrock=", .Http { mode: .Bedrock }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 5u64, "--replay-decision", "--replay-decision=", .Http { mode: .Decision }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 6u64, "--replay-image", "--replay-image=", .Http { mode: .Image }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 7u64, "--replay-speech", "--replay-speech=", .Http { mode: .Speech }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 8u64, "--replay-transcription", "--replay-transcription=", .Http { mode: .Transcription }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_pair(args, mut i, 9u64, "--replay-video", "<proto|auto> <file>", .Video, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 10u64, "--replay-extraction", "--replay-extraction=", .Http { mode: .Count { mode: .Extraction } }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 11u64, "--replay-compact", "--replay-compact=", .Http { mode: .Count { mode: .Compact } }, mut opts.replays, mut err) { return true }
+    if airo_take_replay_single(args, mut i, 12u64, "--replay-chat-json", "--replay-chat-json=", .Http { mode: .Count { mode: .ChatJson } }, mut opts.replays, mut err) { return true }
+    if airo_take_pair_arg(args, mut i, "--check-catalog", "<provider> <file>", mut opts.check_catalog, mut err) { return true }
+    if airo_take_opt_arg(args, mut i, "--check-errors", "--check-errors=", mut opts.check_errors, mut err) { return true }
+    if airo_take_opt_arg(args, mut i, "--recordings-dir", "--recordings-dir=", mut opts.rec_dir, mut err) { return true }
+    if airo_take_opt_arg(args, mut i, "--index", "--index=", mut opts.index_path, mut err) { return true }
+    false
+}
+
+priv fn airo_count_cli_modes(opts: AiroParsedArgs) -> u64 {
+    let n: u64 = opts.replays.len()
+    if opts.rec_dir.is_some() || opts.index_path.is_some() { n = n + 1u64 }
+    if opts.self_check { n = n + 1u64 }
+    if opts.check_catalog.is_some() { n = n + 1u64 }
+    if opts.check_errors.is_some() { n = n + 1u64 }
+    n
+}
+
+priv fn airo_validate_pair_mode(
+    flag: str,
+    first_label: str,
+    mode_count: u64,
+    pair: AiroArgPair,
+) -> Option<AiroCliOutcome> {
+    if mode_count > 1u64 {
+        return .Some(AiroCliOutcome.Error { message: "${flag} cannot be combined with other mode flags" })
+    }
+    if pair.first.len() == 0u64 {
+        return .Some(AiroCliOutcome.Error { message: "${flag} ${first_label} must not be empty" })
+    }
+    if pair.second.len() == 0u64 {
+        return .Some(AiroCliOutcome.Error { message: "${flag} file must not be empty" })
+    }
+    .None
+}
+
+priv fn airo_resolve_replay_mode(move entry: AiroParsedReplay) -> AiroCliOutcome {
+    let AiroParsedReplay { flag, arg, .. } = entry
+    match move arg {
+        .Single { mode, path } => {
+            if path.len() == 0u64 {
+                return AiroCliOutcome.Error { message: "${flag} must not be empty" }
+            }
+            AiroCliOutcome.Replay { mode, path }
+        },
+        .Embed { pair } => {
+            if airo_validate_pair_mode(flag, "provider", 1u64, pair) is .Some(err) { return err }
+            let AiroArgPair { first, second } = pair
+            let .Some(provider) = airo_parse_embed_provider(first) else {
+                return AiroCliOutcome.Error { message: "invalid --replay-embed provider (expected openai, google, cohere, or vertex)" }
+            }
+            AiroCliOutcome.Replay { mode: .Http { mode: .Embed { proto: provider } }, path: second }
+        },
+        .Video { pair } => {
+            if airo_validate_pair_mode(flag, "protocol", 1u64, pair) is .Some(err) { return err }
+            let AiroArgPair { first, second } = pair
+            let video_proto: Option<ai.VideoProtocol> = match airo_parse_video_proto(first) {
+                .Auto => .None,
+                .Fixed { proto } => .Some(proto),
+                .Invalid => {
+                    return AiroCliOutcome.Error {
+                        message: "invalid --replay-video protocol (expected auto, xai, meta, minimax, openrouter, google-interactions, or seedance)",
+                    }
+                },
+            }
+            AiroCliOutcome.Replay { mode: .Video { proto: video_proto }, path: second }
+        },
+    }
+}
+
+priv fn airo_resolve_cli_mode(move opts: AiroParsedArgs) -> AiroCliOutcome {
+    let mode_count: u64 = airo_count_cli_modes(opts)
+    let AiroParsedArgs {
+        rec_dir,
+        index_path,
+        self_check,
+        replays,
+        check_catalog,
+        check_errors,
+    } = opts
+    if self_check {
+        if mode_count > 1u64 {
+            return AiroCliOutcome.Error { message: "--self-check cannot be combined with other mode flags" }
+        }
+        return AiroCliOutcome.SelfCheck
+    }
+    if replays.len() > 0u64 {
+        if mode_count > 1u64 {
+            let best: u64 = 0u64
+            for ri in 1u64..replays.len() {
+                if replays[ri].rank < replays[best].rank {
+                    best = ri
+                }
+            }
+            return AiroCliOutcome.Error { message: "${replays[best].flag} cannot be combined with other mode flags" }
+        }
+        let popped: Result<AiroParsedReplay, std.NotFound> = try replays.pop()
+        match move popped {
+            .Ok(entry) => return airo_resolve_replay_mode(move entry),
+            .Err(_) => (),
+        }
+    }
+    if check_catalog is .Some(pair) {
+        if airo_validate_pair_mode("--check-catalog", "provider", mode_count, pair) is .Some(err) { return err }
+        let AiroArgPair { first, second } = pair
+        return AiroCliOutcome.CheckCatalog { provider: first, path: second }
+    }
+    if check_errors is .Some(path) {
+        if mode_count > 1u64 {
+            return AiroCliOutcome.Error { message: "--check-errors cannot be combined with other mode flags" }
+        }
+        if path.len() == 0u64 {
+            return AiroCliOutcome.Error { message: "--check-errors must not be empty" }
+        }
+        return AiroCliOutcome.CheckErrors { path }
+    }
+    let .Some(rd) = rec_dir else {
+        return AiroCliOutcome.Error { message: "missing required --recordings-dir" }
+    }
+    let .Some(ip) = index_path else {
+        return AiroCliOutcome.Error { message: "missing required --index" }
+    }
+    if rd.len() == 0u64 {
+        return AiroCliOutcome.Error { message: "--recordings-dir must not be empty" }
+    }
+    if ip.len() == 0u64 {
+        return AiroCliOutcome.Error { message: "--index must not be empty" }
+    }
+    AiroCliOutcome.Run { recordings_dir: rd, index_path: ip }
+}
+
+priv fn airo_parse_args(args: Vec<str>) -> AiroCliOutcome {
+    let opts: AiroParsedArgs = AiroParsedArgs {}
+    let i: u64 = 0u64
+    let n: u64 = args.len()
+    while i < n {
+        if args[i] == "-h" || args[i] == "--help" {
+            return AiroCliOutcome.Help
+        } else if args[i] == "--self-check" {
+            if opts.self_check {
+                return AiroCliOutcome.Error { message: "duplicate --self-check" }
+            }
+            opts.self_check = true
+            i = i + 1u64
+        } else {
+            let err: Option<str> = .None
+            if !airo_dispatch_opt(args, mut i, mut opts, mut err) {
+                return AiroCliOutcome.Error { message: "unexpected argument: ${args[i]}" }
+            }
+            if err is .Some(message) {
+                return AiroCliOutcome.Error { message }
+            }
+        }
+    }
+    airo_resolve_cli_mode(move opts)
+}
+
+@derive(Copy, Eq)
+priv enum AiroBrokenPipe {
+    /// Single-shot display output (verdict already computed): exit 0 when a reader closes early.
+    Ignore,
+    /// Streamed corpus JSONL (`.Run`): fail closed so truncated output cannot mask later failures.
+    FailClosed,
+}
+
+priv fn airo_report_write_error(
+    kind: std.sys.IoKind,
+    path: str,
+    broken_pipe: AiroBrokenPipe,
+) -> u8 needs { std.sys.Stdio } {
+    if broken_pipe == .Ignore && (kind is .BrokenPipe) {
+        return 0u8
+    }
+    std.sys.Stdio.eprintln("ai-oracle: write ${path}: ${kind.message()}")
+    1u8
+}
+
+priv fn airo_write_stdout(text: str) -> u8 needs { std.sys.Stdio } {
+    try {
+        let ob: std.io.StdoutWriter = std.io.StdoutWriter.new()
+        ob.write_str(text)?
+        std.io.StdoutWriter.finish(move ob)?
+        0u8
+    } catch {
+        std.sys.IoError { kind, path } => airo_report_write_error(kind, path, .Ignore),
+    }
+}
+
+priv enum AiroCatalogOutcome {
+    Ok { count: u64 },
+    Invalid { message: str },
+}
+
+priv fn airo_check_catalog_text(provider: str, json_text: str) -> AiroCatalogOutcome {
+    let out: AiroCatalogOutcome = try {
+        let cat: ai.ProviderCatalog = ai.parse_provider_catalog(provider, json_text)?
+        AiroCatalogOutcome.Ok { count: cat.entries.len() }
+    } catch {
+        std.json.Bad { at, .. } => {
+            AiroCatalogOutcome.Invalid { message: "invalid catalog json at byte ${at}" }
+        }
+        ai.Error { kind, .. } => {
+            let kname: str = airo_error_kind_name(kind)
+            AiroCatalogOutcome.Invalid { message: "invalid catalog (${kname})" }
+        }
+    }
+    out
+}
+
+priv fn airo_write_check_catalog(provider: str, path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(text) = airo_read_text_or_report(path) else { return 1u8 }
+    match airo_check_catalog_text(provider, text) {
+        .Ok { count } => airo_write_stdout("${provider}: ${count} entries\n"),
+        .Invalid { message } => airo_report_invalid(message),
+    }
+}
+
+priv enum AiroErrorsOutcome {
+    Done { passed: u64, total: u64, failures: Vec<str> },
+    Invalid { message: str },
+}
+
+priv fn airo_expected_error_kind(reason: str, problem: Option<str>) -> str {
+    if reason == "Provider" {
+        return match problem {
+            .Some(p) => if p == "internal" {
+                "ProviderInternal"
+            } else if p == "unknown" {
+                "ProviderUnknown"
+            } else if p == "incomplete" {
+                "IncompleteStream"
+            } else {
+                "Provider:${p}"
+            },
+            .None => "Provider",
+        }
+    }
+    reason.clone()
+}
+
+priv fn airo_fmt_opt_u64(v: Option<u64>) -> str {
+    match v {
+        .Some(n) => "${n}",
+        .None => "none",
+    }
+}
+
+/// Evaluates an upstream `error-classification.json` conformance vector array against
+/// `ai.classify_http_response_at`. Compares `kind` (from `expected.reason`/`problem`),
+/// `retryable`, and `retry_after_ms` (`ai.Error` does not carry a `code` field).
+priv fn airo_check_errors_text(json_text: str) -> AiroErrorsOutcome {
+    let root: std.json.Value = try {
+        std.json.decode<std.json.Value>(json_text)?
+    } catch {
+        std.json.Bad { at, .. } => {
+            return AiroErrorsOutcome.Invalid { message: "invalid error-classification json at byte ${at}" }
+        }
+    }
+    let .List { items } = root else {
+        return AiroErrorsOutcome.Invalid { message: "error-classification fixture must be a JSON array" }
+    }
+    let total: u64 = items.len()
+    if total == 0u64 {
+        return AiroErrorsOutcome.Invalid { message: "error-classification fixture is empty" }
+    }
+    let passed: u64 = 0u64
+    let failures: Vec<str> = []
+    for i in 0u64..total {
+        let entry: std.json.Value = items.get(i)
+        if !entry.is_object() {
+            return AiroErrorsOutcome.Invalid { message: "case #${i} must be a JSON object" }
+        }
+        let .Some(name) = ai.internal.json_str(entry, "name") else {
+            return AiroErrorsOutcome.Invalid { message: "case #${i} missing string name" }
+        }
+        let status: u16 = match ai.internal.json_get(entry, "status") {
+            .None | .Some(.Null) => 0u16,
+            .Some(sv) => match sv.as_u64() {
+                .Some(n) => if n <= 65_535u64 {
+                    n.to_u16()
+                } else {
+                    return AiroErrorsOutcome.Invalid { message: "case #${i} status out of u16 range" }
+                },
+                .None => return AiroErrorsOutcome.Invalid { message: "case #${i} status must be an integer" },
+            },
+        }
+        let body: str = match ai.internal.json_get(entry, "body") {
+            .None | .Some(.Null) => "",
+            .Some(.Str { value }) => value.clone(),
+            .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => {
+                return AiroErrorsOutcome.Invalid { message: "case #${i} body must be a string" }
+            }
+        }
+        let now_ms: u64 = match ai.internal.json_get(entry, "nowEpochMs") {
+            .None | .Some(.Null) => 0u64,
+            .Some(nv) => match nv.as_u64() {
+                .Some(n) => n,
+                .None => return AiroErrorsOutcome.Invalid { message: "case #${i} nowEpochMs must be a u64" },
+            },
+        }
+        let headers: Vec<ai.Header> = []
+        match ai.internal.json_get(entry, "headers") {
+            .None | .Some(.Null) => (),
+            .Some(hv) => {
+                if hv is .Object { keys, .. } {
+                    for ki in 0u64..keys.len() {
+                        let k: str = keys.get(ki).clone()
+                        let .Some(val) = ai.internal.json_str(hv, k) else {
+                            return AiroErrorsOutcome.Invalid { message: "case #${i} header '${k}' must be a string" }
+                        }
+                        headers.push(ai.Header { name: k, value: val })
+                    }
+                } else {
+                    return AiroErrorsOutcome.Invalid { message: "case #${i} headers must be an object" }
+                }
+            }
+        }
+        let .Some(exp) = ai.internal.json_get(entry, "expected") else {
+            return AiroErrorsOutcome.Invalid { message: "case #${i} missing expected object" }
+        }
+        if !exp.is_object() {
+            return AiroErrorsOutcome.Invalid { message: "case #${i} expected must be an object" }
+        }
+        let .Some(reason) = ai.internal.json_str(exp, "reason") else {
+            return AiroErrorsOutcome.Invalid { message: "case #${i} expected.reason must be a string" }
+        }
+        let problem: Option<str> = ai.internal.json_str(exp, "problem")
+        let .Some(want_retryable) = ai.internal.json_bool(exp, "retryable") else {
+            return AiroErrorsOutcome.Invalid { message: "case #${i} expected.retryable must be a bool" }
+        }
+        let want_retry_after: Option<u64> = match ai.internal.json_get(exp, "retryAfterMs") {
+            .None | .Some(.Null) => .None,
+            .Some(rv) => match rv.as_u64() {
+                .Some(n) => .Some(n),
+                .None => return AiroErrorsOutcome.Invalid { message: "case #${i} expected.retryAfterMs must be a u64" },
+            },
+        }
+        let want_kind: str = airo_expected_error_kind(reason, problem)
+        let got: ai.Error = ai.classify_http_response_at(.OpenAiChat, status, headers, body, now_ms)
+        let got_kind: str = airo_error_kind_name(got.kind)
+        if got_kind == want_kind && got.retryable == want_retryable && got.retry_after_ms == want_retry_after {
+            passed = passed + 1u64
+        } else {
+            let wra: str = airo_fmt_opt_u64(want_retry_after)
+            let gra: str = airo_fmt_opt_u64(got.retry_after_ms)
+            failures.push("FAIL [${i}] ${name}: want kind=${want_kind} retryable=${want_retryable} retry_after_ms=${wra}, got kind=${got_kind} retryable=${got.retryable} retry_after_ms=${gra}")
+        }
+    }
+    AiroErrorsOutcome.Done { passed, total, failures }
+}
+
+priv fn airo_write_check_errors(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(text) = airo_read_text_or_report(path) else { return 1u8 }
+    match airo_check_errors_text(text) {
+        .Invalid { message } => airo_report_invalid(message),
+        .Done { passed, total, failures } => {
+            for i in 0u64..failures.len() {
+                std.sys.Stdio.eprintln(failures[i])
+            }
+            let rc: u8 = airo_write_stdout("errors: ${passed}/${total} passed\n")
+            if failures.len() > 0u64 { 1u8 } else { rc }
+        }
+    }
+}
+
+priv fn airo_read_text_or_report(path: str) -> Option<str> needs { std.sys.Fs, std.sys.Stdio } {
+    let text: str = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { kind, path: err_path } => {
+            std.sys.Stdio.eprintln("ai-oracle: read ${err_path}: ${kind.message()}")
+            return .None
+        }
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("ai-oracle: invalid utf-8 in ${path} at byte ${at}")
+            return .None
+        }
+    }
+    .Some(text)
+}
+
+priv fn airo_report_invalid(message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("ai-oracle: ${message}")
+    2u8
+}
+
+@derive(Copy, Eq)
+priv enum AiroSummaryMode {
+    Ws,
+    Http { mode: HttpReplayMode },
+}
+
+priv fn airo_replay_mode_label(mode: AiroSummaryMode) -> str {
+    match mode {
+        .Ws => "replay-ws",
+        .Http { mode: hm } => match hm {
+            .ExtraSse { proto } => match proto {
+                .Cohere => "replay-cohere",
+                .GoogleInteractions => "replay-interactions",
+            },
+            .Embed => "replay-embed",
+            .Bedrock => "replay-bedrock",
+            .Decision => "replay-decision",
+            .Image => "replay-image",
+            .Speech => "replay-speech",
+            .Transcription => "replay-transcription",
+            .Count { mode: cm } => match cm {
+                .Extraction => "replay-extraction",
+                .Compact => "replay-compact",
+                .ChatJson => "replay-chat-json",
+            },
+        },
+    }
+}
+
+priv fn airo_format_summary_line(
+    mode: AiroSummaryMode,
+    interactions: u64,
+    count: u64,
+    extra: u64,
+    errors: u64,
+    protocol: str,
+) -> str {
+    let label = airo_replay_mode_label(mode)
+    match mode {
+        .Ws => "ai-oracle: ${label} ok interactions=${interactions} turns=${count} events=${extra} errors=${errors}\n",
+        .Http { mode: hm } => match hm {
+            .ExtraSse => "ai-oracle: ${label} ok interactions=${interactions} events=${count}\n",
+            .Embed => "ai-oracle: ${label} ok interactions=${interactions} vectors=${count}\n",
+            .Bedrock => "ai-oracle: ${label} ok interactions=${interactions} frames=${count} events=${extra}\n",
+            .Decision => "ai-oracle: ${label} ok interactions=${interactions} answers=${count} protocol=${protocol}\n",
+            .Image => "ai-oracle: ${label} ok interactions=${interactions} images=${count} jobs=${extra} protocol=${protocol}\n",
+            .Speech | .Transcription => "ai-oracle: ${label} ok interactions=${interactions} bytes=${count} protocol=${protocol}\n",
+            .Count { mode: cm } => {
+                let metric = match cm {
+                    .Extraction => "answers",
+                    .Compact => "items",
+                    .ChatJson => "choices",
+                }
+                "ai-oracle: ${label} ok interactions=${interactions} ${metric}=${count}\n"
+            },
+        },
+    }
+}
+
+priv fn airo_write_summary_outcome(
+    mode: AiroSummaryMode,
+    move outcome: AiroOutcome,
+) -> u8 needs { std.sys.Stdio } {
+    match move outcome {
+        .Ok { interactions, count, extra, errors, protocol } => {
+            let line = airo_format_summary_line(mode, interactions, count, extra, errors, protocol)
+            airo_write_stdout(line)
+        },
+        .Failed { message } => {
+            let label = airo_replay_mode_label(mode)
+            std.sys.Stdio.eprintln("ai-oracle: ${label} failed: ${message}")
+            1u8
+        },
+        .Invalid { message } => airo_report_invalid(message),
+    }
+}
+
+priv fn airo_write_replay(
+    mode: AiroReplayMode,
+    path: str,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(text) = airo_read_text_or_report(path) else { return 1u8 }
+    match mode {
+        .Video { proto } => match airo_replay_video_text(proto, text) {
+            .Report { report, exit, .. } => {
+                let write_rc = airo_write_stdout(report)
+                if exit != 0u8 { exit } else { write_rc }
+            },
+            .Invalid { message } => airo_report_invalid(message),
+        },
+        .Ws => {
+            let outcome = airo_replay_ws_text(text)
+            airo_write_summary_outcome(.Ws, move outcome)
+        },
+        .Http { mode: hm } => {
+            let outcome = match hm {
+                .ExtraSse { proto } => airo_replay_extra_sse_text(proto, text),
+                .Embed { proto } => airo_replay_embed_text(proto, text),
+                .Bedrock => airo_replay_bedrock_text(text),
+                .Decision => airo_replay_decision_text(text),
+                .Image => airo_replay_image_text(text),
+                .Speech => airo_replay_speech_text(text),
+                .Transcription => airo_replay_transcription_text(text),
+                .Count { mode: cm } => airo_replay_count_text(cm, text),
+            }
+            airo_write_summary_outcome(.Http { mode: hm }, move outcome)
+        },
+    }
+}
+
+priv fn airo_cli_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    match airo_parse_args(args) {
+        .Help => airo_write_stdout(AIRO_USAGE),
+        .SelfCheck => airo_write_self_check(),
+        .Replay { mode, path } => airo_write_replay(mode, path),
+        .CheckCatalog { provider, path } => airo_write_check_catalog(provider, path),
+        .CheckErrors { path } => airo_write_check_errors(path),
+        .Error { message } => {
+            std.sys.Stdio.eprintln("ai-oracle: ${message}")
+            std.sys.Stdio.eprintln("ai-oracle: try --help for usage")
+            2u8
+        }
+        .Run { recordings_dir, index_path } => {
+            let .Some(index_text) = airo_read_text_or_report(index_path) else { return 1u8 }
+            match airo_parse_index(index_text) {
+                .Error { message } => airo_report_invalid(message),
+                .Rows { rows } => {
+                    let noncore_rows = match airo_parse_noncore_index(index_text) {
+                        .Error { message } => return airo_report_invalid(message),
+                        .Rows { rows: nc } => nc,
+                    }
+                    let counts: AiroRunCounts = try {
+                        let c = airo_stream_rows(recordings_dir, rows)?
+                        airo_stream_noncore_rows(recordings_dir, noncore_rows, mut c)?
+                        c
+                    } catch {
+                        std.sys.IoError { kind, path } => {
+                            return airo_report_write_error(kind, path, .FailClosed)
+                        }
+                    }
+                    match airo_run_failure(counts) {
+                        .None => 0u8,
+                        .Some(reason) => {
+                            std.sys.Stdio.eprintln("ai-oracle: run failed: ${reason}")
+                            1u8
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Entry point for the native differential cassette replay oracle (`blood build ai_replay.main`).
+pub fn main() -> u8 {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess } {
+        std.sys.Process.ignore_sigpipe()
+        airo_cli_run(std.os.args())
+    }
+}

@@ -36,11 +36,11 @@ fn compile_client() -> Client {
     impl Transport for NoopTransport {
         fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(futures_util::stream::empty()),
-                })
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::new(),
+                    Box::pin(futures_util::stream::empty()),
+                ))
             })
         }
     }
@@ -287,11 +287,11 @@ async fn enforces_azure_headers_timeout_deterministically() {
         fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
             Box::pin(async move {
                 futures_util::future::pending::<()>().await;
-                Ok(HttpResponse {
-                    status: 200,
-                    headers: BTreeMap::new(),
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::new())])),
-                })
+                Ok(HttpResponse::new(
+                    200,
+                    BTreeMap::new(),
+                    Box::pin(futures_util::stream::iter(vec![Ok(Bytes::new())])),
+                ))
             })
         }
     }
@@ -305,12 +305,11 @@ async fn enforces_azure_headers_timeout_deterministically() {
         .unwrap()
         .model("gpt-4.1-mini");
     let err = client
-        .generate(
-            TextRequest::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutOptions {
-                headers: Some(Timeout::Duration(Duration::from_millis(1))),
-                ..TimeoutOptions::default()
-            })),
-        )
+        .generate(TextRequest::prompt(model, "Hi").http(
+            HttpOptions::default().timeout(
+                TimeoutOptions::new().headers(Timeout::Duration(Duration::from_millis(1))),
+            ),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -431,10 +430,9 @@ fn azure_messages_uses_foundry_url_x_api_key_custom_base_url_and_provider_api_ke
         Some("2023-06-01")
     );
     let hour = client
-        .compile_request(&request.clone().cache(CachePolicy::Custom(CacheOptions {
-            ttl: Some(Duration::from_secs(3600)),
-            ..Default::default()
-        })))
+        .compile_request(&request.clone().cache(CachePolicy::Custom(
+            CacheOptions::new().ttl(Duration::from_secs(3600)),
+        )))
         .unwrap();
     for (body, marker) in [
         (&compiled.body, json!({"type":"ephemeral"})),
@@ -885,13 +883,13 @@ async fn azure_responses_websocket_keeps_unsupported_endpoints_on_http() {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             Box::pin(async move {
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::once(
+                    Box::pin(futures_util::stream::once(
                         async move { Ok(Bytes::from(sse)) },
                     )),
-                })
+                ))
             })
         }
     }

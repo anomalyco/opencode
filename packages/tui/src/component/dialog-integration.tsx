@@ -71,7 +71,11 @@ const CLAUDE_CHECK_TIMEOUT_MS = 65_000
 // that is where people look for a Claude subscription.
 const LISTED_UNDER: Record<string, string> = { [CLAUDE_AGENT]: "anthropic" }
 // Extra search terms for integrations people look up by a related product name, without changing the displayed label.
-const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy", "gemini"] }
+const SEARCH_TERMS: Record<string, string[]> = {
+  opencode: ["console", "go", "zen", "plus", "account"],
+  "google-ai-plan": ["antigravity", "agy", "gemini"],
+}
+const OPENCODE_CONSOLE_URL = "https://opencode.ai/console"
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
 type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
@@ -386,6 +390,7 @@ function selectMethod(
         options={choices.map((choice) => ({
           title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
           value: choice.method.type === "key" ? "key" : choice.method.id,
+          footer: choice.integration.id === "opencode" && choice.method.type === "oauth" ? "Recommended" : undefined,
           onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
         }))}
       />
@@ -876,7 +881,19 @@ function KeyMethod(props: {
           .catch((cause) => setError(errorMessage(cause)))
       }}
       description={() => (
-        <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+        <Show when={props.integration.id === "opencode" || error()}>
+          <box gap={1}>
+            <Show when={props.integration.id === "opencode"}>
+              <box flexDirection="row" flexWrap="wrap">
+                <text fg={theme.text.muted}>Create a key at </text>
+                <Link href={OPENCODE_CONSOLE_URL} fg={theme.markdown.link}>
+                  {OPENCODE_CONSOLE_URL}
+                </Link>
+              </box>
+            </Show>
+            <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+          </box>
+        </Show>
       )}
     />
   )
@@ -916,12 +933,18 @@ function OAuthStarting(props: {
   let handedOff = false
 
   onMount(() => {
+    const answer =
+      props.integration.id === "opencode" &&
+      props.method.id === "device" &&
+      props.method.form?.some((field) => field.key === "client_id")
+        ? { ...props.answer, client_id: "opencode-tui" }
+        : props.answer
     void client.api.integration.oauth
       .connect({
         integrationID: props.integration.id,
         location: locationQuery(props.location),
         methodID: props.method.id,
-        ...(props.answer ? { answer: props.answer } : {}),
+        ...(answer ? { answer } : {}),
       })
       .then((result) => {
         if (closed) {
@@ -1013,12 +1036,13 @@ function OAuthAuto(props: {
   let disposed = false
 
   const open = () => {
-    openUrl(props.attempt.url).catch(() =>
+    openUrl(props.attempt.url).catch(() => {
+      if (disposed) return
       toast.show({
         message: "Could not open the browser. Copy the URL and continue manually.",
         variant: "error",
-      }),
-    )
+      })
+    })
   }
 
   const copy = () => {
@@ -1090,6 +1114,7 @@ function OAuthAuto(props: {
 
   onMount(() => {
     dialog.setFit(true)
+    if (canAutoOpenBrowser()) open()
     poll()
   })
   onCleanup(() => {
@@ -1202,6 +1227,18 @@ function OAuthCode(props: {
       )}
     />
   )
+}
+
+function canAutoOpenBrowser() {
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) return false
+  if (
+    process.platform === "linux" &&
+    !process.env.DISPLAY &&
+    !process.env.WAYLAND_DISPLAY &&
+    !process.env.WSL_DISTRO_NAME
+  )
+    return false
+  return true
 }
 
 function OAuthView(props: {
@@ -1656,6 +1693,8 @@ function syncCatalog(location: LocationRef, data: ReturnType<typeof useData>) {
   data.location.integration.invalidate(location)
   data.location.model.invalidate(location)
   data.location.provider.invalidate(location)
+  data.location.usage.invalidate(location)
+  void data.location.usage.sync(location).catch(() => undefined)
   return Promise.all([
     data.location.integration.sync(location),
     data.location.model.sync(location),

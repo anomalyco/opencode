@@ -13,6 +13,7 @@ import type {
 import { MediaIO } from "./media-io.js"
 import { inlineRouteOf } from "./media-model.js"
 import type { Model } from "./model.js"
+import { isUnexecuted, retryEffect, type RetryOptions } from "./retry.js"
 import { RequestExecutor } from "./route/executor.js"
 import { AIError, mergeTransport, parseTimeouts, type Timeouts } from "./schema/index.js"
 
@@ -21,11 +22,12 @@ export type Execute = RequestExecutor.Interface["execute"]
 export interface Interface {
   readonly generate: <Options extends DecisionOptions, const Questions extends DecisionQuestions>(
     request: DecisionRequest<Model<"decision", Options>, Questions>,
+    options?: { readonly retry?: boolean | RetryOptions },
   ) => Effect.Effect<DecisionResponseFor<Questions>, AIError>
 }
 
 export const make = (execute: Execute, http: Context.Context<RequestExecutor.Http>): Interface => ({
-  generate: Effect.fnUntraced(function* (request) {
+  generate: Effect.fnUntraced(function* (request, options) {
     const api = internal(request.model.api)
     const route = inlineRouteOf<DecisionRequest, DecisionResponse>(request.model, api, request.apiKey)
     const timeout = mergeTransport(request.model.options, request).http?.timeout
@@ -44,7 +46,11 @@ export const make = (execute: Execute, http: Context.Context<RequestExecutor.Htt
     const input = api.protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) => materialize(part, http, timeouts))
       : request.input
-    const response = yield* route.generate(input === request.input ? request : { ...request, input }, execute)
+    const response = yield* retryEffect(
+      route.generate(input === request.input ? request : { ...request, input }, execute),
+      options?.retry,
+      isUnexecuted,
+    )
     if (answersMatch(request.questions, response.answers))
       return response as DecisionResponseFor<typeof request.questions>
     return yield* new AIError({

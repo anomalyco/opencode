@@ -1,0 +1,565 @@
+/// Pure text-token cost calculation and usage pricing (`namespace ai`, prefix `aic_`).
+/// Mirrors upstream `packages/ai/src/cost.ts` and `packages/ai/src/route/client.ts` (`priced`)
+/// over `Usage` in `src/schema.blood`, with zero dependencies and zero capabilities.
+/// Non-text modalities (image, audio, video, web search) are deferred until `Usage` carries
+/// those meters (`w3-non-text-modalities`).
+namespace ai
+
+priv const AIC_PER_MILLION: f64 = 1_000_000.0
+priv const AIC_F64_MAX: f64 = std.f64.from_bits(0x7fef_ffff_ffff_ffffu64)
+priv const AIC_F64_MIN_NORMAL: f64 = std.f64.from_bits(0x0010_0000_0000_0000u64)
+priv const AIC_F64_MANT_MASK: u64 = 0x000f_ffff_ffff_ffffu64
+priv const AIC_F64_ONE_BITS: u64 = 0x3ff0_0000_0000_0000u64
+priv const AIC_POW2_64: f64 = std.f64.from_bits(0x43f0_0000_0000_0000u64)
+priv const AIC_POW2_NEG64: f64 = std.f64.from_bits(0x3bf0_0000_0000_0000u64)
+
+/// Origin of a computed `CostBreakdown`.
+/// Matches upstream `Usage.cost.source` (`"provider"` or `"estimate"`), plus `Absent` when neither
+/// a valid reported charge nor valid pricing is present.
+@derive(Copy, Eq, Show)
+pub enum CostSource {
+    Absent,
+    Estimate,
+    Provider,
+}
+
+/// One per-lifetime cache write rate in USD per million tokens (for example `5m` or `1h`).
+@derive(Copy, Eq, Show)
+pub struct CacheWriteRate {
+    pub ttl: CacheTtl,
+    pub per_million: f64,
+}
+
+/// Long-context pricing override applied in order when `context_tokens > after_tokens`
+/// (strictly greater, matching upstream `when: { context: { gt: N } }`).
+/// Only `Some` fields replace earlier rates, mirroring upstream field-by-field merge.
+/// When `cache_write_rates` is non-empty, matching `ttl` entries merge over an existing lifetime
+/// list and new lifetimes append; otherwise `Some(cache_write_per_million)` replaces it with a
+/// single flat rate.
+@derive(Eq, Show)
+pub struct ContextTier {
+    pub after_tokens: u64,
+    pub input_per_million: Option<f64> = .None,
+    pub output_per_million: Option<f64> = .None,
+    pub reasoning_per_million: Option<f64> = .None,
+    pub cache_read_per_million: Option<f64> = .None,
+    pub cache_write_per_million: Option<f64> = .None,
+    pub cache_write_rates: Vec<CacheWriteRate> = [],
+}
+
+/// Per-bucket multiplicative scale factors applied by matching `CostMultiplier` rules.
+/// When a separate `reasoning_per_million` rate is set, `reasoning: None` resolves to `1.0`
+/// (matching upstream's `["output", "reasoning"]` lookup); when reasoning falls back to
+/// `output_per_million`, it inherits `output` (matching upstream's `["output", "price"]` lookup).
+@derive(Copy, Eq, Show)
+pub struct CostFactor {
+    pub input: f64 = 1.0,
+    pub cache_read: f64 = 1.0,
+    pub cache_write: f64 = 1.0,
+    pub output: f64 = 1.0,
+    pub reasoning: Option<f64> = .None,
+}
+
+/// Builds a `CostFactor` scaling every text token bucket by `scale`.
+pub fn CostFactor.all(scale: f64) -> CostFactor {
+    CostFactor {
+        input: scale,
+        cache_read: scale,
+        cache_write: scale,
+        output: scale,
+        reasoning: .Some(scale),
+    }
+}
+
+/// Condition gating a `CostMultiplier`, using upstream's three-valued semantics:
+/// every set field is combined with AND, and if any set field names a fact absent from
+/// `CostFacts` the result is unknown (even when `negated` is `true`) and the rule is skipped.
+@derive(Eq, Show)
+pub struct CostWhen {
+    pub service_tier: Option<str> = .None,
+    pub r#region: Option<str> = .None,
+    pub batch: Option<bool> = .None,
+    pub context_gt: Option<u64> = .None,
+    pub negated: bool = false,
+}
+
+/// Multiplicative pricing rule applied after matching `tiers` have merged.
+@derive(Eq, Show)
+pub struct CostMultiplier {
+    pub when: CostWhen = CostWhen {},
+    pub factor: CostFactor = CostFactor {},
+}
+
+/// Text-token pricing schedule in USD per million tokens.
+/// When `cache_read_per_million` or cache write pricing is omitted (`None` / empty), it falls
+/// back to the effective `input_per_million` (so an explicit `.Some(0.0)` stays free).
+/// When `reasoning_per_million` is `None`, it falls back to the effective `output_per_million`.
+/// When `cache_write_rates` is non-empty, it takes precedence over `cache_write_per_million`,
+/// picking the entry matching `CostFacts.cache_ttl` or falling back to the first listed entry.
+/// Negative or non-finite rates are clamped to `0.0`.
+@derive(Eq, Show)
+pub struct ModelPricing {
+    pub input_per_million: Option<f64> = .None,
+    pub output_per_million: Option<f64> = .None,
+    pub reasoning_per_million: Option<f64> = .None,
+    pub cache_read_per_million: Option<f64> = .None,
+    pub cache_write_per_million: Option<f64> = .None,
+    pub cache_write_rates: Vec<CacheWriteRate> = [],
+    pub tiers: Vec<ContextTier> = [],
+    pub multipliers: Vec<CostMultiplier> = [],
+}
+
+/// Request-level facts used to evaluate tiered overrides, cache write TTLs, and multipliers.
+@derive(Eq, Show)
+pub struct CostFacts {
+    /// Context size compared against `ContextTier.after_tokens`; defaults to `usage.input_tokens`.
+    pub context_tokens: Option<u64> = .None,
+    /// Requested cache write lifetime (for example `CACHE_TTL_5M` or `CACHE_TTL_1H`).
+    pub cache_ttl: Option<CacheTtl> = .None,
+    /// Explicit non-cached input token count; when `None`, computed as
+    /// `usage.input_tokens - cache_read_tokens - cache_write_tokens` clamped at zero.
+    pub non_cached_input_tokens: Option<u64> = .None,
+    /// Requested service tier (for example `"priority"` or `"fast"`).
+    pub service_tier: Option<str> = .None,
+    /// Processing region (for example `"us"` or `"global"`).
+    pub r#region: Option<str> = .None,
+    /// Whether the request executed in batch mode (`None` leaves batch rules unknown;
+    /// `compute_cost` defaults it to `.Some(false)`).
+    pub batch: Option<bool> = .None,
+}
+
+/// Itemized USD cost breakdown for one `Usage` snapshot.
+/// When `source` is `CostSource.Provider`, only `total_usd` is populated because upstream
+/// reported billing carries a single aggregate charge.
+@derive(Copy, Eq, Show)
+pub struct CostBreakdown {
+    pub input_usd: f64 = 0.0,
+    pub cache_read_usd: f64 = 0.0,
+    pub cache_write_usd: f64 = 0.0,
+    pub output_usd: f64 = 0.0,
+    pub reasoning_usd: f64 = 0.0,
+    pub total_usd: f64 = 0.0,
+    pub source: CostSource = .Absent,
+}
+
+@derive(Copy, Eq)
+priv enum AicTri {
+    True,
+    False,
+    Unknown,
+}
+
+@derive(Copy, Eq)
+priv enum AicWriteOrigin {
+    Scalar,
+    BaseMap,
+    TierMap { index: u64 },
+}
+
+/// Non-negative scale factor stored as `mant * 2^exp2` with either `mant == 0.0` (exact zero,
+/// `exp2 == 0`) or `1.0 <= mant < 2.0`, avoiding premature intermediate overflow or underflow.
+@derive(Copy)
+priv struct AicScale {
+    mant: f64,
+    exp2: i64,
+}
+
+priv fn aic_valid_rate(x: f64) -> bool {
+    std.f64.is_finite(x) && x >= 0.0
+}
+
+priv fn aic_opt_valid_rate(opt: Option<f64>) -> bool {
+    match opt {
+        .Some(v) => aic_valid_rate(v),
+        .None => false,
+    }
+}
+
+priv fn aic_any_opt_rate_valid(
+    inp: Option<f64>,
+    outp: Option<f64>,
+    reas: Option<f64>,
+    cache_r: Option<f64>,
+    cache_w: Option<f64>,
+) -> bool {
+    if aic_opt_valid_rate(inp) { return true }
+    if aic_opt_valid_rate(outp) { return true }
+    if aic_opt_valid_rate(reas) { return true }
+    if aic_opt_valid_rate(cache_r) { return true }
+    aic_opt_valid_rate(cache_w)
+}
+
+priv fn aic_rates_have_valid(rates: Vec<CacheWriteRate>) -> bool {
+    let n: u64 = rates.len()
+    for i in 0u64..n {
+        if aic_valid_rate(rates[i].per_million) { return true }
+    }
+    false
+}
+
+priv fn aic_clean_nonneg(x: f64) -> f64 {
+    if !std.f64.is_finite(x) || x <= 0.0 { 0.0 } else { x }
+}
+
+priv fn aic_clean_factor(x: f64) -> f64 {
+    if !std.f64.is_finite(x) || x < 0.0 {
+        1.0
+    } else if x == 0.0 {
+        0.0
+    } else {
+        x
+    }
+}
+
+priv fn aic_clamp_overflow(x: f64) -> f64 {
+    if std.f64.is_nan(x) || x <= 0.0 {
+        0.0
+    } else if !std.f64.is_finite(x) {
+        AIC_F64_MAX
+    } else {
+        x
+    }
+}
+
+priv fn aic_add_sat(a: f64, b: f64) -> f64 {
+    aic_clamp_overflow(aic_clean_nonneg(a) + aic_clean_nonneg(b))
+}
+
+priv fn aic_scale_one() -> AicScale {
+    AicScale { mant: 1.0, exp2: 0i64 }
+}
+
+priv fn aic_scale_from_pos(x: f64) -> AicScale {
+    let norm: f64 = if x < AIC_F64_MIN_NORMAL { x * AIC_POW2_64 } else { x }
+    let adj: i64 = if x < AIC_F64_MIN_NORMAL { -64i64 } else { 0i64 }
+    let bits: u64 = norm.to_bits()
+    let raw_exp: u64 = bits >> 52u64
+    let mant: f64 = std.f64.from_bits((bits & AIC_F64_MANT_MASK) | AIC_F64_ONE_BITS)
+    AicScale { mant, exp2: (raw_exp.to_i64() - 1023i64) + adj }
+}
+
+priv fn aic_scale_mul(a: AicScale, b: AicScale) -> AicScale {
+    if a.mant == 0.0 || b.mant == 0.0 {
+        return AicScale { mant: 0.0, exp2: 0i64 }
+    }
+    let m: f64 = a.mant * b.mant
+    let e: i64 = std.i64.saturating_add(a.exp2, b.exp2)
+    if m >= 2.0 {
+        AicScale { mant: m * 0.5, exp2: std.i64.saturating_add(e, 1i64) }
+    } else {
+        AicScale { mant: m, exp2: e }
+    }
+}
+
+priv fn aic_scale_mul_f64(acc: AicScale, x: f64) -> AicScale {
+    let cx: f64 = aic_clean_nonneg(x)
+    if acc.mant == 0.0 || cx == 0.0 {
+        return AicScale { mant: 0.0, exp2: 0i64 }
+    }
+    aic_scale_mul(acc, aic_scale_from_pos(cx))
+}
+
+priv fn aic_scale_to_f64(s: AicScale) -> f64 {
+    if s.mant == 0.0 || s.exp2 < -1075i64 {
+        return 0.0
+    }
+    if s.exp2 > 1023i64 {
+        return AIC_F64_MAX
+    }
+    let mb: u64 = s.mant.to_bits() & AIC_F64_MANT_MASK
+    if s.exp2 < -1022i64 {
+        let shifted: u64 = (s.exp2 + 1087i64).to_u64()
+        return std.f64.from_bits(mb | (shifted << 52u64)) * AIC_POW2_NEG64
+    }
+    let biased: u64 = (s.exp2 + 1023i64).to_u64()
+    std.f64.from_bits(mb | (biased << 52u64))
+}
+
+priv fn aic_resolve_rate(opt: Option<f64>, fallback: f64) -> f64 {
+    match opt {
+        .Some(v) => aic_clean_nonneg(v),
+        .None => fallback,
+    }
+}
+
+priv fn aic_scale_tokens(tokens: u64, per_million: f64, scale: AicScale) -> f64 {
+    if tokens == 0u64 || scale.mant == 0.0 { return 0.0 }
+    let rate: f64 = aic_clean_nonneg(per_million)
+    if rate == 0.0 { return 0.0 }
+    let amount: f64 = tokens.to_f64()
+    // Fast path matches upstream `(amount * rate * factor) / 1_000_000` when scale and numerator stay normal.
+    if scale.exp2 >= -1022i64 && scale.exp2 <= 1023i64 {
+        let num: f64 = (amount * rate) * aic_scale_to_f64(scale)
+        if std.f64.is_finite(num) && num >= AIC_F64_MIN_NORMAL {
+            return aic_clamp_overflow(num / AIC_PER_MILLION)
+        }
+    }
+    let prod: AicScale = aic_scale_mul(aic_scale_mul(aic_scale_from_pos(amount), aic_scale_from_pos(rate)), scale)
+    let quot: AicScale = aic_scale_from_pos(prod.mant / AIC_PER_MILLION)
+    aic_scale_to_f64(AicScale {
+        mant: quot.mant,
+        exp2: std.i64.saturating_add(prod.exp2, quot.exp2),
+    })
+}
+
+priv fn aic_tri_and(a: AicTri, b: AicTri) -> AicTri {
+    match a {
+        .Unknown => .Unknown,
+        .False => match b {
+            .Unknown => .Unknown,
+            .True | .False => .False,
+        },
+        .True => b,
+    }
+}
+
+priv fn aic_tri_not(a: AicTri) -> AicTri {
+    match a {
+        .True => .False,
+        .False => .True,
+        .Unknown => .Unknown,
+    }
+}
+
+priv fn aic_match_opt<T: Eq>(want: Option<T>, have: Option<T>) -> AicTri {
+    match want {
+        .None => .True,
+        .Some(w) => match have {
+            .None => .Unknown,
+            .Some(h) => if std.Eq.eq(h, w) { .True } else { .False },
+        },
+    }
+}
+
+priv fn aic_when_matches(when: CostWhen, facts: CostFacts, context_tokens: u64) -> bool {
+    let acc: AicTri = .True
+    acc = aic_tri_and(acc, aic_match_opt(when.service_tier, facts.service_tier))
+    acc = aic_tri_and(acc, aic_match_opt(when.r#region, facts.r#region))
+    acc = aic_tri_and(acc, aic_match_opt(when.batch, facts.batch))
+    if when.context_gt is .Some(limit) {
+        let cmp: AicTri = if context_tokens > limit { .True } else { .False }
+        acc = aic_tri_and(acc, cmp)
+    }
+    let resolved: AicTri = if when.negated { aic_tri_not(acc) } else { acc }
+    resolved == .True
+}
+
+priv fn aic_last_ttl_rate(
+    rates: Vec<CacheWriteRate>,
+    want: CacheTtl,
+    prev: Option<f64>,
+) -> Option<f64> {
+    let out: Option<f64> = prev
+    let n: u64 = rates.len()
+    for i in 0u64..n {
+        if rates[i].ttl == want {
+            out = .Some(rates[i].per_million)
+        }
+    }
+    out
+}
+
+priv fn aic_find_ttl_from(
+    pricing: ModelPricing,
+    context_tokens: u64,
+    origin: AicWriteOrigin,
+    want: CacheTtl,
+) -> Option<f64> {
+    let found: Option<f64> = .None
+    let start: u64 = match origin {
+        .Scalar => return .None,
+        .BaseMap => {
+            found = aic_last_ttl_rate(pricing.cache_write_rates, want, found)
+            0u64
+        },
+        .TierMap { index } => index,
+    }
+    let n: u64 = pricing.tiers.len()
+    for i in start..n {
+        if context_tokens > pricing.tiers[i].after_tokens {
+            found = aic_last_ttl_rate(pricing.tiers[i].cache_write_rates, want, found)
+        }
+    }
+    found
+}
+
+priv fn aic_resolve_cache_write(
+    pricing: ModelPricing,
+    context_tokens: u64,
+    cache_ttl: Option<CacheTtl>,
+) -> Option<f64> {
+    let origin: AicWriteOrigin = if pricing.cache_write_rates.len() > 0u64 {
+        .BaseMap
+    } else {
+        .Scalar
+    }
+    let scalar: Option<f64> = pricing.cache_write_per_million
+    let tier_count: u64 = pricing.tiers.len()
+    for i in 0u64..tier_count {
+        if context_tokens > pricing.tiers[i].after_tokens {
+            if pricing.tiers[i].cache_write_rates.len() > 0u64 {
+                if origin is .Scalar {
+                    origin = .TierMap { index: i }
+                    scalar = .None
+                }
+            } else if pricing.tiers[i].cache_write_per_million is .Some(v) {
+                origin = .Scalar
+                scalar = .Some(v)
+            }
+        }
+    }
+    match origin {
+        .Scalar => scalar,
+        .BaseMap => {
+            if cache_ttl is .Some(want) {
+                let hit: Option<f64> = aic_find_ttl_from(pricing, context_tokens, origin, want)
+                if hit.is_some() { return hit }
+            }
+            aic_find_ttl_from(pricing, context_tokens, origin, pricing.cache_write_rates[0u64].ttl)
+        },
+        .TierMap { index } => {
+            if cache_ttl is .Some(want) {
+                let hit: Option<f64> = aic_find_ttl_from(pricing, context_tokens, origin, want)
+                if hit.is_some() { return hit }
+            }
+            aic_find_ttl_from(pricing, context_tokens, origin, pricing.tiers[index].cache_write_rates[0u64].ttl)
+        },
+    }
+}
+
+/// Returns `true` when `pricing` specifies at least one finite, non-negative rate
+/// (including an explicit `0.0` rate for free tiers) at the base level or inside any tier.
+pub fn has_pricing(pricing: ModelPricing) -> bool {
+    if aic_any_opt_rate_valid(
+        pricing.input_per_million,
+        pricing.output_per_million,
+        pricing.reasoning_per_million,
+        pricing.cache_read_per_million,
+        pricing.cache_write_per_million,
+    ) {
+        return true
+    }
+    if aic_rates_have_valid(pricing.cache_write_rates) { return true }
+    let tier_count: u64 = pricing.tiers.len()
+    for i in 0u64..tier_count {
+        if aic_any_opt_rate_valid(
+            pricing.tiers[i].input_per_million,
+            pricing.tiers[i].output_per_million,
+            pricing.tiers[i].reasoning_per_million,
+            pricing.tiers[i].cache_read_per_million,
+            pricing.tiers[i].cache_write_per_million,
+        ) {
+            return true
+        }
+        if aic_rates_have_valid(pricing.tiers[i].cache_write_rates) { return true }
+    }
+    false
+}
+
+/// Computes `(tokens * per_million) / 1_000_000` in USD, clamping negative/non-finite rates and
+/// `-0.0` to `+0.0` and avoiding spurious intermediate overflow.
+pub fn cost_for_tokens(tokens: u64, per_million: f64) -> f64 {
+    aic_scale_tokens(tokens, per_million, aic_scale_one())
+}
+
+/// Computes the USD cost breakdown for `usage` under `pricing` with default `CostFacts`
+/// (`context_tokens = usage.input_tokens`, `batch = false`, first listed cache write TTL if a map is present).
+/// A valid provider-reported `usage.cost_usd` (`has_cost == true`, finite, `>= 0.0`, including
+/// `0.0`) always wins with `CostSource.Provider`.
+pub fn compute_cost(usage: Usage, pricing: ModelPricing) -> CostBreakdown {
+    compute_cost_with(usage, pricing, CostFacts { batch: .Some(false) })
+}
+
+/// Computes the USD cost breakdown for `usage` under `pricing` using explicit request `facts`.
+pub fn compute_cost_with(usage: Usage, pricing: ModelPricing, facts: CostFacts) -> CostBreakdown {
+    // A valid host-reported charge always wins (including 0.0 for free/subscription calls).
+    // Negative or non-finite reported values are ignored, matching upstream `ReportedBilling`.
+    if usage.has_cost && aic_valid_rate(usage.cost_usd) {
+        return CostBreakdown {
+            total_usd: aic_clean_nonneg(usage.cost_usd),
+            source: .Provider,
+        }
+    }
+    if !has_pricing(pricing) {
+        return CostBreakdown {}
+    }
+
+    let context_tokens: u64 = facts.context_tokens ?? usage.input_tokens
+    let input_opt: Option<f64> = pricing.input_per_million
+    let output_opt: Option<f64> = pricing.output_per_million
+    let reasoning_opt: Option<f64> = pricing.reasoning_per_million
+    let cache_read_opt: Option<f64> = pricing.cache_read_per_million
+
+    let tier_count: u64 = pricing.tiers.len()
+    for i in 0u64..tier_count {
+        if context_tokens > pricing.tiers[i].after_tokens {
+            if pricing.tiers[i].input_per_million is .Some(v) { input_opt = .Some(v) }
+            if pricing.tiers[i].output_per_million is .Some(v) { output_opt = .Some(v) }
+            if pricing.tiers[i].reasoning_per_million is .Some(v) { reasoning_opt = .Some(v) }
+            if pricing.tiers[i].cache_read_per_million is .Some(v) { cache_read_opt = .Some(v) }
+        }
+    }
+
+    let input_rate: f64 = aic_resolve_rate(input_opt, 0.0)
+    let output_rate: f64 = aic_resolve_rate(output_opt, 0.0)
+    let reasoning_rate: f64 = aic_resolve_rate(reasoning_opt, output_rate)
+    let cache_read_rate: f64 = aic_resolve_rate(cache_read_opt, input_rate)
+    let cache_write_opt: Option<f64> = aic_resolve_cache_write(pricing, context_tokens, facts.cache_ttl)
+    let cache_write_rate: f64 = aic_resolve_rate(cache_write_opt, input_rate)
+
+    let f_input: AicScale = aic_scale_one()
+    let f_cache_read: AicScale = aic_scale_one()
+    let f_cache_write: AicScale = aic_scale_one()
+    let f_output: AicScale = aic_scale_one()
+    let f_reasoning: AicScale = aic_scale_one()
+    let has_reasoning_rate: bool = reasoning_opt.is_some()
+    let mul_count: u64 = pricing.multipliers.len()
+    for i in 0u64..mul_count {
+        if aic_when_matches(pricing.multipliers[i].when, facts, context_tokens) {
+            let mf: CostFactor = pricing.multipliers[i].factor
+            let mf_out: f64 = aic_clean_factor(mf.output)
+            f_input = aic_scale_mul_f64(f_input, aic_clean_factor(mf.input))
+            f_cache_read = aic_scale_mul_f64(f_cache_read, aic_clean_factor(mf.cache_read))
+            f_cache_write = aic_scale_mul_f64(f_cache_write, aic_clean_factor(mf.cache_write))
+            f_output = aic_scale_mul_f64(f_output, mf_out)
+            let mf_reason: f64 = if has_reasoning_rate {
+                match mf.reasoning {
+                    .Some(r) => aic_clean_factor(r),
+                    .None => 1.0,
+                }
+            } else {
+                mf_out
+            }
+            f_reasoning = aic_scale_mul_f64(f_reasoning, mf_reason)
+        }
+    }
+
+    let fresh_input: u64 = match facts.non_cached_input_tokens {
+        .Some(n) => n,
+        .None => std.u64.saturating_sub(
+            std.u64.saturating_sub(usage.input_tokens, usage.cache_read_tokens),
+            usage.cache_write_tokens,
+        ),
+    }
+    let visible_output: u64 = std.u64.saturating_sub(usage.output_tokens, usage.reasoning_tokens)
+
+    let input_usd: f64 = aic_scale_tokens(fresh_input, input_rate, f_input)
+    let cache_read_usd: f64 = aic_scale_tokens(usage.cache_read_tokens, cache_read_rate, f_cache_read)
+    let cache_write_usd: f64 = aic_scale_tokens(usage.cache_write_tokens, cache_write_rate, f_cache_write)
+    let output_usd: f64 = aic_scale_tokens(visible_output, output_rate, f_output)
+    let reasoning_usd: f64 = aic_scale_tokens(usage.reasoning_tokens, reasoning_rate, f_reasoning)
+
+    let in_usd: f64 = aic_add_sat(aic_add_sat(input_usd, cache_read_usd), cache_write_usd)
+    let out_usd: f64 = aic_add_sat(output_usd, reasoning_usd)
+    let total_usd: f64 = aic_add_sat(in_usd, out_usd)
+
+    CostBreakdown {
+        input_usd,
+        cache_read_usd,
+        cache_write_usd,
+        output_usd,
+        reasoning_usd,
+        total_usd,
+        source: .Estimate,
+    }
+}

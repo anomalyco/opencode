@@ -11,7 +11,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde::de::{
     self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
@@ -28,10 +27,11 @@ use crate::protocols::shared::{
     tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage, UsageCost, UsageCostSource,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage, UsageCost, UsageCostSource,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::MediaAsset;
@@ -43,7 +43,7 @@ use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMeta
 use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
@@ -151,7 +151,11 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache().is_some())
+        || request
+            .model
+            .capabilities()
+            .effective_explicit_cache()
+            .is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(
@@ -237,110 +241,43 @@ pub fn encode_request_with_hooks(
     Ok(body)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
+impl JsonStreamMachine for ParserState {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        Some(self.step_str_into(raw_str, out))
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        self.finalize()
+    }
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
 pub fn decode_chat_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
-    let include_raw = request.include_raw;
-    let state = ParserState::from_request(request);
-    let sse = SseStream::new(
+    drive_json_sse(
         response.body,
         SseOptions {
             include_done: true,
             allowed_events: None,
         },
-    );
-
-    let stream = futures_util::stream::unfold(
-        (
-            sse,
-            state,
-            VecDeque::<StreamEvent>::new(),
-            DecodePhase::Reading,
-            include_raw,
-        ),
-        |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
-                }
-                if phase == DecodePhase::Done {
-                    return None;
-                }
-                match sse.next().await {
-                    Some(Ok(frame)) => {
-                        if frame.data == "[DONE]" {
-                            sse.drain_in_background();
-                            phase = DecodePhase::Done;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                            continue;
-                        }
-                        if include_raw {
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            };
-                            match state.step(&raw_json, &frame.data) {
-                                Ok(events) => {
-                                    pending
-                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        } else if let Err(err) = state.step_str_into(&frame.data, &mut pending) {
-                            pending.clear();
-                            phase = DecodePhase::Done;
-                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                        }
-                    }
-                    Some(Err(err)) => {
-                        phase = DecodePhase::Done;
-                        return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                    }
-                    None => {
-                        phase = DecodePhase::Done;
-                        match state.finalize() {
-                            Ok(events) => pending.extend(events),
-                            Err(err) => {
-                                return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    );
-
-    EventStream::new(stream)
+        ParserState::from_request(request),
+        request.include_raw,
+    )
 }
 
 impl LanguageProtocol for OpenAiChatProtocol {

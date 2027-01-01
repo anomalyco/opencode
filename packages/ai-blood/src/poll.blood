@@ -1,0 +1,174 @@
+/// Shared pure Sans-I/O media HTTP request descriptor, URL path-segment encoding, and async job
+/// polling schedule (`namespace ai`). Depends only on `std` and `src/schema.blood` (`caps: []`).
+namespace ai
+
+/// Outbound HTTP request descriptor produced by the Sans-I/O image and video request builders.
+/// `path` holds a relative endpoint path (such as `"/images/edits"` or `"/videos/generations"`),
+/// or the trimmed `polling_url` verbatim when supplied to a poll builder.
+@derive(Eq, Show)
+pub struct MediaHttpRequest {
+    pub method: str,
+    pub path: str,
+    pub content_type: str = "",
+    pub body: str = "",
+    /// Non-secret protocol headers required for this request (for example,
+    /// `("X-DashScope-Async", "enable")` on Alibaba video submit only).
+    pub headers: Vec<(str, str)> = [],
+}
+
+/// Pure Sans-I/O polling schedule for async image and video jobs.
+/// `max_attempts` caps the attempt count rather than wall-clock duration because this helper reads
+/// no clock; defaults (`2_000ms` interval, `10_000ms` cap, `60` attempts) differ from upstream
+/// `src/generation.ts` (`5s` interval, `10m` wall-clock timeout).
+///
+/// Backoff uses bounded O(log `attempt`) rational binary exponentiation. When intermediate
+/// numerator or denominator products exceed `u64`, each step normalizes the quotient to 64 bits
+/// of precision (`num / 2^k`); repeated 64-bit truncation is approximate for 1-ULP ratios at
+/// extreme attempt counts (e.g. `~2^62`).
+@derive(Copy, Eq, Show)
+pub struct PollPolicy {
+    pub interval_ms: u64 = 2_000u64,
+    pub max_interval_ms: u64 = 10_000u64,
+    pub max_attempts: u64 = 60u64,
+    pub backoff_num: u64 = 1u64,
+    pub backoff_den: u64 = 1u64,
+}
+
+/// Next step returned by `next_video_poll_action` and `next_image_poll_action`.
+@derive(Copy, Eq, Show)
+pub enum PollAction {
+    Wait { delay_ms: u64, next_attempt: u64 },
+    Done,
+    Failed,
+    Cancelled,
+    TimedOut,
+}
+
+/// Trims `raw`, rejects empty and standalone dot segments (`"."` and `".."`), and percent-encodes
+/// the result as a single URL path segment using RFC 3986 component rules (`PercentSet.Component`
+/// leaves `.` unencoded while encoding `/`, `\`, `%`, `?`, `#`, whitespace, and control bytes).
+priv fn encode_path_segment(raw: str, label: str, kind: ErrorKind) -> str fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail Error { kind, message: "${label} must not be empty" }
+    }
+    if trimmed == "." || trimmed == ".." {
+        fail Error { kind, message: "${label} must not be a dot path segment" }
+    }
+    let out = ""
+    std.enc.push_percent(mut out, trimmed, .Component)
+    out
+}
+
+@derive(Copy)
+priv struct RatioU64 {
+    priv num: u64,
+    priv den: u64,
+}
+
+priv fn gcd_u64(a: u64, b: u64) -> u64 {
+    let x = a
+    let y = b
+    while y != 0u64 {
+        let t = x % y
+        x = y
+        y = t
+    }
+    x
+}
+
+priv fn div_rem_wide_opt(num: std.u64.Wide, den: u64) -> Option<(u64, u64)> {
+    try {
+        let (q, r) = std.u64.div_rem_wide(num, den)?
+        .Some((q, r))
+    } catch {
+        std.DivByZero {} => .None,
+        std.Overflow {} => .None,
+    }
+}
+
+priv fn div_wide_capped(num: std.u64.Wide, den: u64, cap: u64) -> u64 {
+    match div_rem_wide_opt(num, den) {
+        .Some((q, _)) => if q >= cap { cap } else { q },
+        .None => cap,
+    }
+}
+
+priv fn mul_div_capped(val: u64, ratio: RatioU64, cap: u64) -> u64 {
+    div_wide_capped(std.u64.mul_wide(val, ratio.num), ratio.den, cap)
+}
+
+priv fn shr_wide(val: std.u64.Wide, shift: u64) -> std.u64.Wide {
+    if shift == 0u64 { return val }
+    if shift >= 64u64 {
+        return std.u64.Wide { hi: 0u64, lo: val.hi >> (shift - 64u64) }
+    }
+    let keep = std.u64.mask_below(shift)
+    std.u64.Wide {
+        hi: val.hi >> shift,
+        lo: ((val.hi & keep) << (64u64 - shift)) | (val.lo >> shift),
+    }
+}
+
+/// Multiplies two ratios `>= 1`, preserving exact `u64` terms when the cross-reduced product fits
+/// and otherwise normalizing the quotient `n / d` to a 64-bit `num / 2^k` ratio (avoiding
+/// denominator-truncation distortion when `d` is small relative to `n`). Returns `.None` when the
+/// resulting ratio is `>= 2^64` (saturates any `u64` cap for `delay >= 1`). Repeated 64-bit
+/// truncation is approximate for 1-ULP ratios at extreme attempt counts (e.g. `~2^62`).
+priv fn mul_ratio_u64(a: RatioU64, b: RatioU64) -> Option<RatioU64> {
+    let g1 = gcd_u64(a.num, b.den)
+    let g2 = gcd_u64(b.num, a.den)
+    let n = std.u64.mul_wide(a.num / g1, b.num / g2)
+    let d = std.u64.mul_wide(a.den / g2, b.den / g1)
+    if n.hi == 0u64 && d.hi == 0u64 {
+        return .Some(RatioU64 { num: n.lo, den: d.lo })
+    }
+    let ds = 64u64 - d.hi.leading_zeros()
+    let ns = shr_wide(n, ds)
+    let den = shr_wide(d, ds).lo
+    let .Some((q, rem)) = div_rem_wide_opt(ns, den) else { return .None }
+    let k = q.leading_zeros()
+    if k == 0u64 || rem == 0u64 {
+        return .Some(RatioU64 { num: q, den: 1u64 })
+    }
+    let scale = 1u64 << k
+    let frac = div_wide_capped(std.u64.mul_wide(rem, scale), den, scale - 1u64)
+    if frac == 0u64 {
+        return .Some(RatioU64 { num: q, den: 1u64 })
+    }
+    .Some(RatioU64 { num: (q << k) | frac, den: scale })
+}
+
+priv fn scaled_poll_delay(base_delay: u64, attempt: u64, policy: PollPolicy) -> u64 {
+    let cap = policy.max_interval_ms
+    if base_delay == 0u64 || base_delay >= cap || attempt == 0u64 { return base_delay }
+    if policy.backoff_den == 0u64 || policy.backoff_num <= policy.backoff_den { return base_delay }
+    let g = gcd_u64(policy.backoff_num, policy.backoff_den)
+    let base = RatioU64 { num: policy.backoff_num / g, den: policy.backoff_den / g }
+    let acc = RatioU64 { num: 1u64, den: 1u64 }
+    let exp = attempt
+    while exp > 0u64 {
+        if (exp & 1u64) == 1u64 {
+            let .Some(next) = mul_ratio_u64(acc, base) else { return cap }
+            acc = next
+            if mul_div_capped(base_delay, acc, cap) >= cap { return cap }
+        }
+        exp = exp >> 1u64
+        if exp > 0u64 {
+            let .Some(sq) = mul_ratio_u64(base, base) else { return cap }
+            base = sq
+            if mul_div_capped(base_delay, base, cap) >= cap { return cap }
+        }
+    }
+    mul_div_capped(base_delay, acc, cap)
+}
+
+priv fn next_poll_wait(attempt: u64, policy: PollPolicy) -> PollAction {
+    if attempt >= policy.max_attempts {
+        return .TimedOut
+    }
+    let cap = policy.max_interval_ms
+    let base_delay = if policy.interval_ms > cap { cap } else { policy.interval_ms }
+    let delay = scaled_poll_delay(base_delay, attempt, policy)
+    .Wait { delay_ms: delay, next_attempt: std.u64.saturating_add(attempt, 1u64) }
+}

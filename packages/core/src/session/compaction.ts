@@ -637,14 +637,14 @@ export const layer = Layer.effect(
           return Effect.gen(function* () {
             const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
             const response = yield* llm
-              .compact(request, { ...prepared.options, mechanism: "trigger" })
+              .compact(request, { ...prepared.options, mechanism: "trigger", retry: false })
               .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
             return yield* toResult([...retained, Message.assistant(response.checkpoint)], response.usage)
           })
         }
         if (ai.canCompact(request)) {
           return llm
-            .compact(request, { mechanism: "endpoint", http: prepared.options.http })
+            .compact(request, { mechanism: "endpoint", http: prepared.options.http, retry: false })
             .pipe(Effect.flatMap((response) => toResult(response.replacement, response.usage)))
         }
         return unsupported(`Native compaction is not supported for ${request.model.provider}/${request.model.api.name}`)
@@ -851,7 +851,7 @@ export const layer = Layer.effect(
       const sessionID = context.session.id
       const unusable = (error: SessionError.Error) => Effect.fail<Failure>({ error })
 
-      return llm.stream(request, prepared.options).pipe(
+      return llm.stream(request, { ...prepared.options, retry: false }).pipe(
         Stream.provideContext(prepared.context ?? Context.empty()),
         Stream.runFoldEffect(
           (): Streamed => ({ text: "" }),
@@ -1078,7 +1078,6 @@ const transcript = (context: SessionContext.Loaded, messages: ReadonlyArray<Sess
   SessionModelRequest.baseTranscript({
     agent: context.agent.info,
     model: context.model,
-    tools: context.tools,
     initial: context.initial,
     messages,
     attachmentPaths: context.attachmentPaths,

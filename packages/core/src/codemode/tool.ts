@@ -1342,22 +1342,27 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 // once per inventory and shared by its catalog and every execution.
 const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
 
+/** Pre-namespace flat paths kept callable (hidden from the catalog and search) for saved scripts and automations. */
+export const legacyPaths: ReadonlySet<string> = new Set(["generate_image", "generate_video"])
+
 function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Run> | undefined) | undefined {
   const registry = inventory.registry
-  if (registry === undefined) return undefined
+  const hasLegacy = Array.from(legacyPaths).some((path) => inventory.tools.has(path))
+  if (registry === undefined && !hasLegacy) return undefined
   const cache = new Map<string, CodeMode.Unlisted<Run>>()
   return (path) => {
     const id = path.replaceAll(".", "_")
-    const registration = registry.get(id)
-    if (!registration || inventory.tools.has(id)) return undefined
+    const legacy = legacyPaths.has(path) ? inventory.tools.get(path) : undefined
+    const registration = legacy ?? (inventory.tools.has(id) ? undefined : registry?.get(id))
+    if (!registration) return undefined
     if (path !== id && path !== qualifiedName(registration)) return undefined
-    let entry = cache.get(id)
+    let entry = cache.get(path)
     if (entry === undefined) {
       entry = {
         tool: adaptTool(inventory, id, registration),
-        offered: Run.use((run) => Effect.succeed(run.offers(id))),
+        offered: legacy ? Effect.succeed(true) : Run.use((run) => Effect.succeed(run.offers(id))),
       }
-      cache.set(id, entry)
+      cache.set(path, entry)
     }
     return entry
   }
@@ -1405,6 +1410,7 @@ export const check = (
   }
   return CodeMode.make({
     tools: inventoryTools(inventory),
+    unlisted: unlisted(inventory),
     extensions,
     hooks: runHooks,
     limits: input.limits,

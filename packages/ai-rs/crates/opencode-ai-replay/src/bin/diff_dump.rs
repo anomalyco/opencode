@@ -61,11 +61,11 @@ impl Transport for StubTransport {
         let (status, headers, body) = (self.status, self.headers.clone(), self.body.clone());
         Box::pin(async move {
             let chunks = (!body.is_empty()).then_some(Ok(body));
-            Ok(HttpResponse {
+            Ok(HttpResponse::new(
                 status,
                 headers,
-                body: Box::pin(futures_util::stream::iter(chunks)),
-            })
+                Box::pin(futures_util::stream::iter(chunks)),
+            ))
         })
     }
 }
@@ -517,7 +517,10 @@ async fn main() -> Result<(), AnyError> {
             cache.insert(spec.cassette.clone(), loaded);
         }
         let stub = stub_for(&cache[&spec.cassette], spec)?;
-        let client = Client::builder().transport(Arc::new(stub)).build()?;
+        let client = Client::builder()
+            .transport(Arc::new(stub))
+            .no_retry()
+            .build()?;
         let result = run_call(&client, spec)
             .await
             .map_err(|e| format!("{}: {e}", spec.id))?;

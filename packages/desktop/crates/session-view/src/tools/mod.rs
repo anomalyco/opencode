@@ -343,7 +343,7 @@ pub(crate) fn view_in<S: TimelineHost>(
     // shimmers while the command runs (`SessionShellMessage` passes its own status).
     let (cx, is_shell_msg) = ops::normalize_shell_ctx(cx, c);
     cached_with(s, p, cx, &[*c], after_changes, (0, inset.to_bits() as u64), || {
-        render_route(s, p, cx, c, ops::classify_tool(s, cx, c, is_shell_msg), (after_changes, inset))
+        render_route(s, p, cx, c, ops::classify_tool(s, c, is_shell_msg), (after_changes, inset))
     })
 }
 

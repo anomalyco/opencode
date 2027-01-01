@@ -32,6 +32,7 @@ const ROUTE: MediaIdentity = MediaIdentity::new(
 
 /// Typed native options for Google Interactions Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVideoOptions {
     /// Previous interaction ID.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -48,6 +49,43 @@ pub struct GoogleVideoOptions {
     /// Webhook config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webhook_config: Option<Value>,
+}
+
+impl GoogleVideoOptions {
+    /// Create a new `GoogleVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set previous interaction id.
+    pub fn previous_interaction_id(mut self, previous_interaction_id: impl Into<String>) -> Self {
+        self.previous_interaction_id = Some(previous_interaction_id.into());
+        self
+    }
+
+    /// Set generation config.
+    pub fn generation_config(mut self, generation_config: Value) -> Self {
+        self.generation_config = Some(generation_config);
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: Value) -> Self {
+        self.response_format = Some(response_format);
+        self
+    }
+
+    /// Set service tier.
+    pub fn service_tier(mut self, service_tier: impl Into<String>) -> Self {
+        self.service_tier = Some(service_tier.into());
+        self
+    }
+
+    /// Set webhook config.
+    pub fn webhook_config(mut self, webhook_config: Value) -> Self {
+        self.webhook_config = Some(webhook_config);
+        self
+    }
 }
 
 impl From<GoogleVideoOptions> for NativeMap {

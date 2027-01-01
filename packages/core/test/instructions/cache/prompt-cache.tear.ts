@@ -226,7 +226,7 @@ class Model {
         const session = this.sessions[action.session]!
         await this.app.switchAgent(session.id, action.agent)
         // Plan denies edit: a catalog update in Code Mode, a different set of direct tools without it.
-        for (const key of ["core/agent", "core/codemode"]) session.dirty.add(key)
+        for (const key of ["core/agent", "core/codemode", "core/tool-guidance"]) session.dirty.add(key)
         if (!world.codeMode) session.toolsChanged = true
         break
       }
