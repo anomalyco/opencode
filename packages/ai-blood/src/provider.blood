@@ -683,7 +683,7 @@ priv fn aipr_first_env_str(names: [str]) -> Option<str> needs { std.sys.Env } {
 /// project and location) from `std.sys.Env`. Leaves any explicit `Auth` (including `.Keyless`,
 /// `.ApiKey`, `.Bearer`, and `.Aws`) and any explicit non-empty region/project/location untouched.
 pub fn Provider.with_env(move provider: Provider) -> Provider needs { std.sys.Env } fails { Error } {
-    let vertex_explicit_scope = false
+    let vertex_needs_oauth = false
     let has_cf_gateway_key = false
     provider.kind = match move provider.kind {
         .Bedrock { aws_region, base_url, protocol } => {
@@ -695,7 +695,9 @@ pub fn Provider.with_env(move provider: Provider) -> Provider needs { std.sys.En
             .Bedrock { aws_region: reg, base_url, protocol }
         },
         .Vertex { project, location, base_url, protocol } => {
-            vertex_explicit_scope = project.trim().len() > 0u64 || location.trim().len() > 0u64
+            vertex_needs_oauth = project.trim().len() > 0u64
+                || location.trim().len() > 0u64
+                || (protocol != .Google && protocol != .GoogleInteractions)
             let proj = if project.trim().len() == 0u64 {
                 aipr_first_env_str([
                     "GOOGLE_VERTEX_PROJECT",
@@ -730,9 +732,9 @@ pub fn Provider.with_env(move provider: Provider) -> Provider needs { std.sys.En
         other => other,
     }
     if provider.auth is .Unset && !has_cf_gateway_key {
-        if vertex_explicit_scope {
-            // Matches google-vertex.ts: an explicit project or location selects Google credentials
-            // so an ambient GOOGLE_VERTEX_API_KEY cannot replace them.
+        if vertex_needs_oauth {
+            // Matches google-vertex.ts: an explicit project/location or an OAuth-only protocol
+            // selects Google credentials so an ambient GOOGLE_VERTEX_API_KEY cannot replace them.
             let .Some(t) = std.sys.Env.var_non_empty("GOOGLE_ACCESS_TOKEN") else {
                 fail aipr_missing_env("google-vertex", "GOOGLE_ACCESS_TOKEN")
             }

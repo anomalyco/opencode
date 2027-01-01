@@ -662,16 +662,22 @@ test "with_env fills Vertex project/location, Bedrock region, and preserves expl
         assert vx_exp_req.url.contains("/projects/proj-exp/locations/global/")
     }
 
-    // Explicit Vertex project ignores ambient GOOGLE_VERTEX_API_KEY (matches TS Express Mode rule).
+    // Explicit Vertex project or OAuth-only protocol ignores ambient GOOGLE_VERTEX_API_KEY.
     let env_vx = std.sys.EnvMap.from([
         ("GOOGLE_VERTEX_API_KEY", "express-key"),
         ("GOOGLE_ACCESS_TOKEN", "oauth-tok"),
+        ("GOOGLE_VERTEX_PROJECT", "proj-env"),
     ])?
     provide { std.sys.Env.Fixed(move env_vx) } {
         let vx = google_vertex(project: "proj-1").with_env()?
         let req = ai.codec.encode_request(vx.model("m"), [Message.user("hi")])?
         assert req.headers.get("Authorization") == .Some("Bearer oauth-tok")
         assert req.url.contains("/projects/proj-1/locations/global/")
+
+        let vx_ant = google_vertex(protocol: .Anthropic).with_env()?
+        let ant_req = ai.codec.encode_request(vx_ant.model("m"), [Message.user("hi")])?
+        assert ant_req.headers.get("Authorization") == .Some("Bearer oauth-tok")
+        assert ant_req.url.contains("/projects/proj-env/locations/global/publishers/anthropic/")
     }
 
     // Unset Bedrock region without with_env defaults to us-east-1.
@@ -718,4 +724,31 @@ test "cloudflare_ai_gateway accepts gateway_api_key alone and ai.codec.encode_re
     assert missing_ts is .Err(Error { kind: .InvalidRequest, .. })
     let signed = ai.codec.encode_request(br_aws, [Message.user("hi")], TextOptions {}, .Some(1_700_000_000i64))?
     assert signed.headers.get("x-amz-date") == .Some("20231114T221320Z")
+}
+
+test "generate and text retry mid-stream errors under one budget while stream does not" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let model = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let fail_sse = "event: message_start\n"
+        fail_sse.push("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n")
+        fail_sse.push("event: error\n")
+        fail_sse.push("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+
+        // text() (via generate()) retries the whole buffered call after message_start + overloaded_error.
+        AictSeqCtrl.push(aict_reply(200u16, fail_sse))
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("recovered")))
+        assert text(model, "hi")? == "recovered"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // stream() does NOT retry once message_start queued StepStart.
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aict_reply(200u16, fail_sse))
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("should not retry")))
+        let st = stream(model, [Message.user("hi")])?
+        let collected: Result<TextResponse, Error> = try st.collect()
+        assert collected is .Err(Error { kind: .ProviderInternal, .. })
+        assert http.ClientStubCtrl.request_count() == 1u64
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
 }

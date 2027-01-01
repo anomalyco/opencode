@@ -614,6 +614,20 @@ priv fn aic_open_stream_once(
     st
 }
 
+priv fn aic_retry_step(
+    move err: Error,
+    retry: RetryOptions,
+    mut attempt: u64,
+    mut timeouts: u64,
+) needs { std.sys.Clock } fails { Error } {
+    if !aic_should_retry(err, retry, attempt, timeouts) {
+        fail err
+    }
+    aic_wait_retry(err, retry, attempt)?
+    if err.kind == .Timeout { timeouts += 1u64 }
+    attempt += 1u64
+}
+
 /// Opens a streaming text call with AI-aware retries (including pre-first-event stream errors).
 /// Sends `Accept-Encoding: identity` unless the caller supplies an explicit `Accept-Encoding`.
 pub fn stream(
@@ -629,26 +643,33 @@ pub fn stream(
             try aic_open_stream_once(model, req, options.timeout, options.max_response_bytes)
         match move res {
             .Ok(st) => return st,
-            .Err(err) => {
-                if !aic_should_retry(err, options.retry, attempt, timeouts) {
-                    fail err
-                }
-                aic_wait_retry(err, options.retry, attempt)?
-                if err.kind == .Timeout { timeouts += 1u64 }
-                attempt += 1u64
-            },
+            .Err(err) => aic_retry_step(move err, options.retry, mut attempt, mut timeouts)?,
         }
     }
 }
 
 /// Runs a text call to completion and returns the folded `TextResponse`.
+///
+/// Unlike `stream`, partial output is never exposed, so retryable mid-stream errors retry the
+/// whole buffered call under a single `options.retry` budget (matching `@opencode/ai`).
 pub fn generate(
     model: Model,
     messages: Vec<Message>,
     options: TextOptions = TextOptions {},
 ) -> TextResponse needs { http.Client, std.sys.Clock } fails { Error } {
-    let st = stream(model, messages, options)?
-    st.collect()?
+    let req = aic_build_request(model, messages, options)?
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    loop {
+        let res: Result<TextResponse, Error> = try {
+            let st = aic_open_stream_once(model, req, options.timeout, options.max_response_bytes)?
+            st.collect()?
+        }
+        match move res {
+            .Ok(out) => return out,
+            .Err(err) => aic_retry_step(move err, options.retry, mut attempt, mut timeouts)?,
+        }
+    }
 }
 
 /// Sends a single user prompt and returns the assistant's concatenated text.
