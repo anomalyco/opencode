@@ -1032,9 +1032,6 @@ On Anthropic Messages, Bedrock Converse Claude, Google Interactions, and
 Responses APIs, `reasoning` also enables visible reasoning summaries. On
 Responses APIs, it requests `reasoning.encrypted_content`.
 
-See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
-for the full provider list, error handling, and API reference.
-
 </div>
 <div slot="effect">
 
@@ -1059,9 +1056,6 @@ export const program = send.pipe(
 )
 ```
 
-See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
-for the full provider list, error handling, and API reference.
-
 </div>
 <div slot="rust">
 
@@ -1078,9 +1072,6 @@ or any call builder.
 
 For AWS SSO, STS assume-role, `credential_process`, web identity, or ECS/IMDS,
 pass `AwsCredentialSource::provider(...)`.
-
-See [docs.rs](https://docs.rs/opencode-ai) for the full provider list, error
-handling, and API reference.
 
 </div>
 <div slot="blood">
@@ -1117,9 +1108,195 @@ reading a clock.
 let err = ai.classify_http_response_at(config.protocol, status, headers, body, now_ms)
 ```
 
-See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
-and [INTERFACE.md](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/INTERFACE.md)
-for the full contract.
+</div>
+</LangSwitch>
+
+## Experimental
+
+These APIs may change without compatibility guarantees.
+
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+Import experimental APIs from `@opencode/ai/experimental`. Both are Effect-only
+today: provide `AI.layerFetch` (or any Effect `HttpClient`) and run them with
+`Effect.runPromise`.
+
+| API | Behavior |
+| --- | --- |
+| `Extraction` | `Extraction.generate` and `Extraction.request` read typed fields (`text`, `number`, `date`, `time`, `datetime`, `duration`, `list`, `estimate`, `forecast`) from text. Answers include confidence, `nullProbability`, and `guess` (plus `span` for text, and `median`, `p10`, `p90` for estimates and forecasts). Served by Cloudflare Clairic (`@cf/cloudflare/clairic`) through `cloudflareWorkersAIExtractionModel`. |
+| `Realtime` | `Realtime.connect` negotiates a voice session and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. `Realtime.engines` lists `openai-live` (WebRTC), `openai-realtime` (WebRTC, WebSocket), `xai-realtime` (WebSocket), and `gemini-live` (WebSocket). |
+
+See the [Experimental section of the README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md#experimental)
+for a full extraction example.
+
+</div>
+<div slot="effect">
+
+Import experimental APIs from `@opencode/ai/experimental` and provide
+`AI.layerFetch` (or any Effect `HttpClient`).
+
+| API | Behavior |
+| --- | --- |
+| `Extraction` | `Extraction.generate` and `Extraction.request` read typed fields (`text`, `number`, `date`, `time`, `datetime`, `duration`, `list`, `estimate`, `forecast`) from text. Answers include confidence, `nullProbability`, and `guess` (plus `span` for text, and `median`, `p10`, `p90` for estimates and forecasts). Served by Cloudflare Clairic (`@cf/cloudflare/clairic`) through `cloudflareWorkersAIExtractionModel`. |
+| `Realtime` | `Realtime.connect` negotiates a voice session and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. `Realtime.engines` lists `openai-live` (WebRTC), `openai-realtime` (WebRTC, WebSocket), `xai-realtime` (WebSocket), and `gemini-live` (WebSocket). |
+
+See the [Experimental section of the README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md#experimental)
+for a full extraction example.
+
+</div>
+<div slot="rust">
+
+Enable the `experimental` Cargo feature (included in `full`) to unlock
+`opencode_ai::experimental`.
+
+| API | Behavior |
+| --- | --- |
+| `ai::extract` / `Client::extract` | Runs an `ExtractionRequest` (`ExtractionField`, `ExtractionResponse`) to read typed fields from text. Build the Cloudflare Clairic model with `experimental::cloudflare_workers_ai_extraction_model`. |
+| `ai::realtime_connect` / `Client::realtime_connect` | Negotiates a voice session from `RealtimeConnectInput` and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. `REALTIME_ENGINES` covers `OpenAiLive`, `OpenAiRealtime`, `XaiRealtime`, and `GeminiLive`. |
+
+</div>
+<div slot="blood">
+
+| API | Behavior |
+| --- | --- |
+| Extraction | `ai.build_extraction_request_body`, `ai.decode_extraction_response`, and `ai.validate_extraction_response` (with `ai.ExtractionRequest`, `ai.ExtractionFieldSpec`, and `ai.ExtractionResponse`) encode, decode, and validate extraction payloads without I/O. |
+| Realtime | Not supported in Blood yet. |
+
+</div>
+</LangSwitch>
+
+## Providers
+
+All 38 built-in providers are listed below, including the two generic
+compatible adapters.
+
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+Import any provider by ID from `@opencode/ai/providers/<id>`, or import its
+camelCase factory from `@opencode/ai/providers` (with uppercase `AI` on
+`cloudflareAIGateway`, `cloudflareWorkersAI`, `typesafeAI`, and
+`vercelAIGateway`). Pass `apiKey: false` for keyless endpoints, or build custom
+providers with `Provider.make`, `Api.make`, and `@opencode/ai/apis`.
+
+</div>
+<div slot="effect">
+
+Import any provider by ID from `@opencode/ai/providers/<id>`, or import its
+camelCase factory from `@opencode/ai/providers` (with uppercase `AI` on
+`cloudflareAIGateway`, `cloudflareWorkersAI`, `typesafeAI`, and
+`vercelAIGateway`). Pass `apiKey: false` for keyless endpoints, or build custom
+providers with `Provider.make`, `Api.make`, and `@opencode/ai/apis`.
+
+</div>
+<div slot="rust">
+
+Each ID below is also a Cargo feature in `opencode-ai` (or enable
+`all-providers` for all 38). Import the matching struct from
+`opencode_ai::providers` (for example `OpenAi`, `Anthropic`, `Google`,
+`AmazonBedrock`, `GoogleVertex`, `OpenCode`, `MiniMax`, `DeepSeek`,
+`DeepInfra`, `BytePlus`, `OpenRouter`, `OpenAiCompatible`).
+
+</div>
+<div slot="blood">
+
+Look up the 23 language providers with `ai.provider_preset("<id>")` (use
+`"moonshotai"` for Moonshot) and the 7 media-only providers with
+`ai.media_provider_preset("<id>")`. The 6 cloud providers use `AlibabaConfig`,
+`AzureConfig`, `BedrockConverseConfig` / `BedrockMantleConfig`,
+`CloudflareAiGatewayConfig`, `CloudflareWorkersAiConfig`, and `VertexConfig` in
+`cloud_providers.blood`, and the 2 generic adapters use
+`ai.provider_openai_compatible` and `ai.provider_anthropic_compatible`. Pass
+credentials explicitly; `ai` never reads environment variables. Alibaba video
+isn't supported yet.
+
+</div>
+</LangSwitch>
+
+| Provider | ID | Modalities | Env / auth |
+| --- | --- | --- | --- |
+| Alibaba | `alibaba` | Text, image, video, embeddings | `DASHSCOPE_API_KEY`, `ALIBABA_API_KEY` |
+| Amazon Bedrock | `amazon-bedrock` | Text | `AWS_BEARER_TOKEN_BEDROCK` or AWS SigV4 |
+| Anthropic | `anthropic` | Text | `ANTHROPIC_API_KEY` |
+| Anthropic-compatible | `anthropic-compatible` | Text | Explicit `baseURL`, optional API key |
+| AssemblyAI | `assemblyai` | Transcription | `ASSEMBLYAI_API_KEY` |
+| Azure OpenAI | `azure` | Text, image, embeddings, decisions | `AZURE_OPENAI_API_KEY` |
+| Baseten | `baseten` | Text, decisions | `BASETEN_API_KEY` |
+| BytePlus | `byteplus` | Video | `BYTEPLUS_API_KEY` |
+| Cartesia | `cartesia` | Speech | `CARTESIA_API_KEY` |
+| Cerebras | `cerebras` | Text | `CEREBRAS_API_KEY` |
+| Cloudflare AI Gateway | `cloudflare-ai-gateway` | Text, decisions | `CLOUDFLARE_API_TOKEN`, `CF_AIG_TOKEN` |
+| Cloudflare Workers AI | `cloudflare-workers-ai` | Text, image, decisions | `CLOUDFLARE_API_KEY`, `CLOUDFLARE_WORKERS_AI_TOKEN`, `CLOUDFLARE_API_TOKEN` |
+| Cohere | `cohere` | Text, embeddings | `COHERE_API_KEY` |
+| Deepgram | `deepgram` | Speech, transcription | `DEEPGRAM_API_KEY` |
+| DeepInfra | `deepinfra` | Text, image, embeddings | `DEEPINFRA_API_KEY` |
+| DeepSeek | `deepseek` | Text | `DEEPSEEK_API_KEY` |
+| DigitalOcean | `digitalocean` | Text, image, embeddings, decisions | `DIGITALOCEAN_ACCESS_TOKEN`, `DIGITALOCEAN_API_KEY`, `DO_INFERENCE_API_KEY` |
+| ElevenLabs | `elevenlabs` | Speech, transcription | `ELEVENLABS_API_KEY` |
+| Fireworks | `fireworks` | Text, embeddings | `FIREWORKS_API_KEY` |
+| Google | `google` | Text, image, video, speech, transcription, embeddings, decisions | `GOOGLE_GENERATIVE_AI_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_API_KEY` |
+| Google Vertex AI | `google-vertex` | Text, image, speech, transcription, embeddings, decisions | Google ADC, access token, or `GOOGLE_VERTEX_API_KEY` |
+| Groq | `groq` | Text | `GROQ_API_KEY` |
+| Meta | `meta` | Text, image, video | `META_API_KEY` |
+| MiniMax | `minimax` | Text, image, video | `MINIMAX_API_KEY` |
+| Mistral | `mistral` | Text | `MISTRAL_API_KEY` |
+| Moonshot | `moonshot` | Text | `MOONSHOT_API_KEY`, `MOONSHOTAI_API_KEY` |
+| OpenAI | `openai` | Text, image, speech, transcription, embeddings, decisions | `OPENAI_API_KEY` |
+| OpenAI-compatible | `openai-compatible` | Text, image, speech, transcription, embeddings, decisions | Explicit `baseURL`, optional API key |
+| OpenCode | `opencode` | Text, image, video, speech, transcription, embeddings, decisions | `OPENCODE_API_KEY` |
+| OpenRouter | `openrouter` | Text, image, video, embeddings, decisions | `OPENROUTER_API_KEY` |
+| Together AI | `togetherai` | Text | `TOGETHER_API_KEY`, `TOGETHER_AI_API_KEY` |
+| TypeSafe AI | `typesafe-ai` | Decisions | `TYPESAFE_API_KEY` |
+| Venice | `venice` | Text | `VENICE_API_KEY` |
+| Vercel AI Gateway | `vercel-ai-gateway` | Text, image, embeddings, decisions | `AI_GATEWAY_API_KEY`, `VERCEL_OIDC_TOKEN` |
+| Volcengine | `volcengine` | Video | `ARK_API_KEY` |
+| xAI | `xai` | Text, image, video, speech | `XAI_API_KEY` |
+| Z.ai | `zai` | Text, image | `ZAI_API_KEY` |
+| Z.ai Coding Plan | `zai-coding-plan` | Text | `ZAI_API_KEY` |
+
+## Further reference
+
+<LangSwitch syncKey="ai-lang">
+<div slot="typescript">
+
+For the rest of the API — `ai.generate`, `ai.request`, `AI.make`, `Media`,
+queued media jobs (`start`, `status`, `result`, `cancel`), prompt caching,
+provider compaction (`ai.compact`, `ai.canCompact`), WebSocket mode, timeouts,
+HTTP middleware and overlays, custom providers, error reasons, and testing with
+a fake `fetch` — see the
+[package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
+and [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples).
+
+</div>
+<div slot="effect">
+
+For the rest of the API — `AI` layers (`AI.layer`, `AI.layerWith`,
+`AI.layerMiddleware`, `AI.withMiddleware`, `AI.CurrentTls`), `ai.generate`,
+`ai.request`, `Media`, queued media jobs, prompt caching, provider compaction,
+WebSocket mode, timeouts, HTTP overlays, custom providers, error reasons, and
+testing — see the
+[package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
+and [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples).
+
+</div>
+<div slot="rust">
+
+For the rest of the API — `ClientBuilder`, queued media jobs, prompt caching,
+provider compaction, WebSocket pooling (`websocket` feature), timeouts, HTTP
+middleware and overlays, custom providers and APIs, error reasons, and testing
+with a fake transport — see [docs.rs](https://docs.rs/opencode-ai), the
+[crate README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-rs/README.md),
+and the [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs/crates/opencode-ai/examples).
+
+</div>
+<div slot="blood">
+
+For the full public surface — including compaction (`ai.build_compact_request_body`,
+`ai.decode_compact_response`), cache policy, cost calculation, polling helpers,
+and WebSocket/event-stream framing — see the
+[package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
+and [INTERFACE.md](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/INTERFACE.md).
 
 </div>
 </LangSwitch>
