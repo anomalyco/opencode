@@ -97,23 +97,37 @@ events shared across plugins or clients.
 
 When writing server plugins:
 
-- **Shared `system` or `tools` edits:** `ctx.session.hook("context", ...)` runs
-  only for the primary agent loop, not `compaction` (including background
+- **Shared request edits and hook parity:** `ctx.session.hook("context", ...)`
+  runs only for the primary agent loop, not `compaction` (including background
   summaries) or `generate` (including prompt-cache warming). When you want to
   preserve the prompt cache, prefer registering the same deterministic handler
-  on `"context"`, `"compaction"`, and `"generate"` unless a request kind
-  intentionally differs. Guard tool lookups (such as `if (event.tools.read)`)
-  since permissions or Code Mode can hide tools. Shared prefix edits usually
-  omit `"title"`, which uses a separate prompt with no `agent` or `tools`.
+  on `"context"`, `"compaction"`, and `"generate"` for `system`, `tools`,
+  shared `messages`, and cache-affecting `options` (such as `reasoningEffort`).
+  Options like `temperature` or `maxTokens`, plus primary-only side effects,
+  can usually stay on `"context"`. Guard tool lookups (such as
+  `if (event.tools.read)`) since permissions or Code Mode can hide tools. Shared
+  prefix edits usually omit `"title"`, which uses a separate prompt with no
+  `agent` or `tools`.
 - **Changing instructions:** when instructions can change during a session (such
   as session state or toggleable modes), prefer
   `ctx.session.instructions.entry.put` and `.remove` over mutating
   `event.system`. It keeps the system prefix frozen for the epoch, emits
   `<system-update>` notices at the next step boundary, persists across restarts
   and forks, and applies to `context`, `compaction`, and `generate`.
-- **Prefix stability:** when prompt caching matters, prefer keeping
-  `event.system` and earlier `event.messages` stable within an epoch rather than
-  adding request-varying values or rewriting earlier messages.
+- **Common prompt-cache hazards:** providers cache by exact prefix, so watch out
+  for edits that silently invalidate it: (1) editing `system`, `tools`,
+  `messages`, or cache-affecting `options` on `"context"` alone (compaction and
+  warming miss, and warming can rebuild the cache instead of keeping it warm);
+  (2) putting request-varying values (timestamps, counters, IDs, per-turn
+  recall) in `event.system` or toggling blocks on and off mid-session;
+  (3) inserting, rewriting, or removing earlier `event.messages` (including
+  ephemeral reminders that later disappear); (4) adding, removing, reordering,
+  or reloading tools mid-session on providers without in-place tool updates;
+  (5) switching models mid-turn in `experimental.model.resolve`; and
+  (6) rewriting request bodies for only `event.kind === "primary"` or altering
+  cache/affinity headers in `model.request` or `http.request`. Custom setups
+  (such as pruning, redaction, or routing) can still do any of these when the
+  trade-off is intentional; just keep the behavior explicit.
 - **Transform order:** built-in `pre` plugins register first, then user plugins,
   then built-in `post` plugins, so config overlays (such as provider and model
   overrides) apply after user plugin setup.

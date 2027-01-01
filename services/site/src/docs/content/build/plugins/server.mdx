@@ -1123,6 +1123,12 @@ snapshots, not the definitions, Code Mode namespace descriptions, or executors a
 over mutable plugin data still observe that data; capture a value inside the transform when it must remain tied to
 that definition.
 
+<Callout type="warning">
+  Adding, removing, reordering, or editing tool definitions mid-session (including via `ctx.tool.reload()`) can
+  invalidate the provider prompt cache on models without in-place tool updates. Prefer keeping tool definitions and
+  descriptions stable during a session unless a dynamic tool set is worth the cache miss.
+</Callout>
+
 #### Reference
 
 Schemas: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
@@ -1499,8 +1505,9 @@ differently:
 - `title` runs for title generation with a separate prompt. It has no `agent` or `tools`. Set `result` to supply the
   title yourself.
 
-For shared `system`, `tools`, or `messages` edits, prefer registering the same handler on `context`, `compaction`, and
-`generate` when you want those requests to share a cached prefix. Keep primary-only `options` or side effects on
+For shared `system`, `tools`, `messages`, or cache-affecting `options` (such as `reasoningEffort`), prefer registering
+the same handler on `context`, `compaction`, and `generate` when you want those requests to share a cached prefix.
+Cache-neutral options such as `temperature` or `maxTokens`, along with primary-only side effects, can usually stay on
 `context`.
 
 ```ts
@@ -1523,17 +1530,32 @@ await ctx.session.hook("compaction", async (event) => {
 ```
 
 Changes affect only the outgoing model call, not persisted history or configuration. Each hook is dispatched
-independently, so keep these guidelines in mind when prompt caching matters.
+independently, so custom setups can still shape each request kind differently when needed.
 
-- Prefer applying the same deterministic `system`, `tools`, and shared `messages` edits across `context`, `compaction`,
-  and `generate` unless a request kind intentionally differs. Editing only `context` can cause compaction and
-  prompt-cache warming requests to miss the cache.
-- Shared prefix edits usually omit `title` because it uses a separate prompt.
-- Guard tool lookups such as `if (event.tools.read)` because permissions or Code Mode can hide a tool.
-- Prefer keeping `event.system` and earlier `event.messages` stable within an epoch rather than adding request-varying
-  values or rewriting earlier messages.
-- Prefer `ctx.session.instructions.entry` (see [Sessions](#sessions)) over editing `event.system` for instructions that
-  change during a session.
+<Callout type="warning">
+  Providers cache prompts by exact prefix. Even a small mismatch between `context`, `compaction`, and `generate` (such
+  as one changed line in `event.system`, one edited tool description, or a different `reasoningEffort`) can cause
+  compaction and prompt-cache warming requests to miss the cache and re-process the full conversation.
+</Callout>
+
+Watch for these common prompt-cache pitfalls when cache reuse matters.
+
+- **Hook mismatch.** Prefer applying the same deterministic `system`, `tools`, shared `messages`, and cache-affecting
+  `options` across `context`, `compaction`, and `generate` unless a request kind intentionally differs. Editing only
+  `context` can also make prompt-cache warming rebuild the cache instead of keeping it warm.
+- **Cache-affecting options.** Changing top-level reasoning settings such as `reasoningEffort` can invalidate the prompt
+  cache even when `system` and `tools` stay identical. Options such as `temperature` or `maxTokens` are usually safe to
+  leave on `context` alone.
+- **Changing system text.** Putting request-varying values (timestamps, counters, random IDs, or per-turn retrieved
+  context) in `event.system`, or toggling a block on and off mid-session, invalidates everything after that point.
+  Prefer `ctx.session.instructions.entry` (see [Sessions](#sessions)) for instructions that change during a session.
+- **Editing earlier messages.** Inserting, rewriting, or dropping earlier `event.messages` (including ephemeral
+  reminders that later disappear) invalidates the cache from the first changed message onward. Custom setups such as
+  context pruning or redaction can still do this intentionally; mirroring the edit across `context`, `compaction`, and
+  `generate` lets those calls share the rewritten prefix.
+- **Tool changes and hidden tools.** Diverging `event.tools` or changing tool order between requests can invalidate the
+  cache. Guard tool lookups such as `if (event.tools.read)` because permissions or Code Mode can hide a tool.
+- **Title requests.** Shared prefix edits usually omit `title` because it uses a separate prompt.
 
 Messages in the `context`, `compaction`, and `generate` hooks carry their stored message's `metadata`, read-only
 (for example, what a `prompt` hook set). It is not sent to the model.
@@ -1558,14 +1580,22 @@ Provider options use the selected protocol's semantic option names, not raw HTTP
 settings to the matching provider. For example, OpenAI Responses uses `reasoningEffort`:
 
 ```ts
-await ctx.session.hook(
-  "context",
-  (event) => {
-    event.options.reasoningEffort = "high"
-  },
-  { providerID: "openai" },
-)
+for (const kind of ["context", "compaction", "generate"] as const) {
+  await ctx.session.hook(
+    kind,
+    (event) => {
+      event.options.reasoningEffort = "high"
+    },
+    { providerID: "openai" },
+  )
+}
 ```
+
+<Callout type="warning">
+  Changing top-level reasoning effort can invalidate the provider prompt cache. Prefer registering options like
+  `reasoningEffort` across `context`, `compaction`, and `generate` (and keeping them steady within a session) unless you
+  intentionally want a different effort for a specific request kind.
+</Callout>
 
 Generation options depend on the selected protocol and model:
 
@@ -1579,6 +1609,12 @@ as the selected model; change it to serve this request with another model from t
 from the model picker. The Session keeps its selected model; the request and the assistant message use the new one.
 `kind` says which request is resolving, so a router can skip titles or route again after compaction. A model from
 another provider fails as unavailable.
+
+<Callout type="warning">
+  Switching models mid-turn or routing `compaction` and `generate` to a different model starts a cold prompt cache on
+  the new model. Routers that care about cache reuse usually keep a chosen model sticky across tool continuations and
+  reconsider on a new user prompt or after compaction.
+</Callout>
 
 ```ts
 await ctx.session.hook(
@@ -1614,6 +1650,12 @@ it.
 Both hooks run for every request a session issues. `event.kind` says which flow issued it: `"primary"` for the agent
 loop, `"compaction"` for checkpoint summaries, `"title"` for title generation, and `"generate"` for transient
 `ctx.session.generate` calls. Use it instead of the agent ID to tell auxiliary requests apart.
+
+<Callout type="warning">
+  Rewriting serialized request bodies only when `event.kind === "primary"`, or changing session-affinity and
+  prompt-cache-key headers between requests, can cause compaction, warming, or follow-up steps to miss the provider
+  prompt cache. Apply prefix-affecting edits consistently unless the divergence is intentional.
+</Callout>
 
 ```ts
 await ctx.session.hook("http.request", (event) => {

@@ -1298,10 +1298,17 @@ Modify assembled system instructions, messages, or tools immediately before mode
 primary agent loop; `compaction` (including background summaries), `generate` (including prompt-cache warming), and
 `title` run separately. `compaction` and `title` accept a `result` that skips the model call.
 
+<Callout type="warning">
+  Providers cache prompts by exact prefix. Editing `system`, `tools`, shared `messages`, or cache-affecting `options`
+  (such as `reasoningEffort`) on `context` alone, adding request-varying text to `event.system`, or rewriting earlier
+  `event.messages` can invalidate the prompt cache on follow-up, compaction, and warming requests.
+</Callout>
+
 When you want compaction and warming to reuse the prompt cache, prefer registering the same deterministic `system`,
-`tools`, or shared `messages` edits on `context`, `compaction`, and `generate` unless a request kind intentionally
-differs. Shared prefix edits usually omit `title`, which uses a separate prompt. For instructions that change during a
-session, prefer `ctx.session.instructions.entry` (see [Sessions](#sessions)) over editing `event.system`.
+`tools`, shared `messages`, and cache-affecting `options` on `context`, `compaction`, and `generate` unless a request
+kind intentionally differs. Options such as `temperature` or `maxTokens` can usually stay on `context`, and shared
+prefix edits usually omit `title`, which uses a separate prompt. For instructions that change during a session, prefer
+`ctx.session.instructions.entry` (see [Sessions](#sessions)) over editing `event.system`.
 
 ```ts
 effect: (ctx) =>

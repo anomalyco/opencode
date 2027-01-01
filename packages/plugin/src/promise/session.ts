@@ -225,9 +225,11 @@ export interface SessionHooks {
   readonly prompt: SessionPrompt
   /**
    * Primary agent loop requests only; does not run for `compaction`, `generate`, or `title`.
-   * To preserve the prompt cache, prefer registering the same deterministic `system`, `tools`, and shared `messages`
-   * edits on `context`, `compaction`, and `generate` unless a request kind intentionally differs. For instructions
-   * that change during a session, prefer `ctx.session.instructions.entry` over mutating `event.system`.
+   * Editing `system`, `tools`, shared `messages`, or cache-affecting `options` (such as `reasoningEffort`) only here
+   * can cause `compaction` and `generate` (including prompt-cache warming) to miss the prompt cache; prefer mirroring
+   * those edits across all three hooks unless a request kind intentionally differs. Options such as `temperature` or
+   * `maxTokens` can usually stay on `context`. For instructions that change during a session, prefer
+   * `ctx.session.instructions.entry` over mutating `event.system`.
    */
   readonly context: SessionContext
   /** Checkpoint summary requests, including background summaries. Dispatched separately from `context`. */
