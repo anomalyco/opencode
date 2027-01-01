@@ -335,3 +335,42 @@ if (process.platform !== "win32")
       expect(count.trim().split("\n")).toHaveLength(1)
     }),
   )
+
+if (process.platform !== "win32")
+  it.live("reports exit code and stderr when opencode-pty exits before becoming ready", () =>
+    Effect.gen(function* () {
+      const root = yield* temporaryDirectory()
+      const runtime = path.join(root, "runtime")
+      const binary = path.join(root, "failing-opencode-pty")
+      yield* Effect.promise(() =>
+        writeFile(
+          binary,
+          ["#!/bin/sh", "echo \"opencode-pty: version 'GLIBC_2.28' not found\" >&2", "exit 127"].join("\n"),
+          { mode: 0o755 },
+        ),
+      )
+      const daemon = yield* makeDaemonTransport(runtime, "daemon", () => Promise.resolve(binary))
+      const error = yield* daemon.request({ op: "list", mode: "pipe" }, true).pipe(Effect.flip)
+      expect(error).toMatchObject({
+        kind: "connect",
+        message:
+          "opencode-pty exited with code 127 before becoming ready: opencode-pty: version 'GLIBC_2.28' not found",
+      })
+    }),
+  )
+
+if (process.platform !== "win32")
+  it.live("reports exit code without masking as service.json ENOENT when stderr is empty", () =>
+    Effect.gen(function* () {
+      const root = yield* temporaryDirectory()
+      const runtime = path.join(root, "runtime")
+      const binary = path.join(root, "silent-opencode-pty")
+      yield* Effect.promise(() => writeFile(binary, ["#!/bin/sh", "exit 42"].join("\n"), { mode: 0o755 }))
+      const daemon = yield* makeDaemonTransport(runtime, "daemon", () => Promise.resolve(binary))
+      const error = yield* daemon.request({ op: "list", mode: "pipe" }, true).pipe(Effect.flip)
+      expect(error).toMatchObject({
+        kind: "connect",
+        message: "opencode-pty exited with code 42 before becoming ready",
+      })
+    }),
+  )
