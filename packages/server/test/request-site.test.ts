@@ -59,7 +59,7 @@ it.live("rejects API navigations and calls from other sites while other clients 
       yield* status(read, { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "video" }),
     ).toBe(200)
 
-    // Pairing links and artifact pages are opened from elsewhere on purpose.
+    // Pairing links are opened from elsewhere on purpose.
     const pairRedirect = yield* Effect.promise(() =>
       fetch(new URL("/auth/connect/expired", server.base), {
         headers: { ...server.headers, ...navigate("cross-site"), accept: "text/html" },
@@ -69,22 +69,51 @@ it.live("rejects API navigations and calls from other sites while other clients 
     expect(pairRedirect.status).toBe(302)
     expect(pairRedirect.headers.get("location")).toBe("/#pair=expired")
     expect(yield* status("/auth/connect/expired", { ...navigate("cross-site"), accept: "application/json" })).toBe(401)
+
+    // Artifact views block cross-site navigations and foreign origins, while allowing sandboxed opaque-origin fetches.
     const artifact = new URL("/api/experimental/artifacts/art_missing/view/", server.base)
     artifact.searchParams.set("location[directory]", tmp.path)
-    const opened = yield* Effect.promise(() =>
-      fetch(artifact, { headers: { ...server.headers, ...navigate("cross-site") } }).then((response) =>
-        response.json(),
-      ),
+    const artifactMessage = (headers: Record<string, string>) =>
+      Effect.promise(() =>
+        fetch(artifact, { headers: { ...server.headers, ...headers } }).then(async (response) => ({
+          status: response.status,
+          body: (await response.json()) as { message?: string },
+        })),
+      )
+    expect(yield* artifactMessage(navigate("cross-site"))).toMatchObject({
+      status: 403,
+      body: { message: "Cross-site requests to the API are not allowed" },
+    })
+    expect(yield* artifactMessage(navigate("same-site"))).toMatchObject({
+      status: 403,
+      body: { message: "Cross-site requests to the API are not allowed" },
+    })
+    expect(yield* artifactMessage(cors("https://example.com"))).toMatchObject({
+      status: 403,
+      body: { message: "Cross-site requests to the API are not allowed" },
+    })
+    expect((yield* artifactMessage(cors("null"))).body.message).not.toBe(
+      "Cross-site requests to the API are not allowed",
     )
-    expect(opened.message).not.toBe("Cross-site requests to the API are not allowed")
+    expect((yield* artifactMessage(navigate("same-origin"))).body.message).not.toBe(
+      "Cross-site requests to the API are not allowed",
+    )
+    expect((yield* artifactMessage(navigate("none"))).body.message).not.toBe(
+      "Cross-site requests to the API are not allowed",
+    )
   }),
 )
 
-test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and traversal into artifact views without throwing", () => {
+test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and traversal around artifact views without throwing", () => {
   const crossSiteNav = {
     "sec-fetch-site": "cross-site",
     "sec-fetch-mode": "navigate",
     "sec-fetch-dest": "document",
+  }
+  const opaqueCors = {
+    "sec-fetch-site": "cross-site",
+    "sec-fetch-mode": "cors",
+    origin: "null",
   }
   const check = (url: string, headers: Record<string, string> = crossSiteNav) =>
     RequestSite.rejected({ url, headers } as unknown as HttpServerRequest.HttpServerRequest)
@@ -96,5 +125,10 @@ test("RequestSite rejects duplicate slashes, case/percent-encoding variants, and
   expect(check("/api;foo=1")).toBe(true)
   expect(check("/api/fs/read/../../../api/experimental/artifacts/art_1/view/")).toBe(true)
   expect(check("//a:b/api/info")).toBe(false)
-  expect(check("/api/experimental/artifacts/art_1/view/")).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/")).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/", opaqueCors)).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/assets/app.js", opaqueCors)).toBe(false)
+  expect(check("/api/experimental/artifacts/art_1/view/../../../../api/path", opaqueCors)).toBe(true)
+  expect(check("/api/fs/read/../../../api/experimental/artifacts/art_1/view/", opaqueCors)).toBe(true)
+  expect(check("/api/experimental/artifacts/art_1/view/", { ...opaqueCors, origin: "https://example.com" })).toBe(true)
 })
