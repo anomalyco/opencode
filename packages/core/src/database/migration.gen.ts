@@ -81,6 +81,7 @@ import m78 from "./migration/20261218030000_session_doorbell.js"
 import m79 from "./migration/20261220221803_clear_env_secret.js"
 import m80 from "./migration/20261228052453_tool_state.js"
 import m81 from "./migration/20261231175924_stiff_scarecrow.js"
+import m82 from "./migration/20261231235606_rehome_stranded_automations.js"
 
 export const migrations = [
   m00,
@@ -165,4 +166,5 @@ export const migrations = [
   m79,
   m80,
   m81,
+  m82,
 ] satisfies DatabaseMigration.Migration[]
