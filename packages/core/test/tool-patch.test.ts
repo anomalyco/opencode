@@ -499,6 +499,24 @@ describe("PatchTool", () => {
     ),
   )
 
+  it.live("keeps the original when a move names a file Windows cannot create", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        if (process.platform !== "win32") return
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "notes.md"), "before\n"))
+        const settled = yield* executeTool(
+          registry,
+          call(
+            "*** Begin Patch\n*** Update File: notes.md\n*** Move to: Meeting: notes.md\n@@\n-before\n+after\n*** End Patch",
+          ),
+        )
+        expect(settled.status).toBe("error")
+        expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual(["notes.md"])
+        expect(yield* Effect.promise(() => fs.readFile(path.join(directory, "notes.md"), "utf8"))).toBe("before\n")
+      }),
+    ),
+  )
+
   it.live("moves into a directory whose name differs only in case", () =>
     withTempTool((directory, registry) =>
       Effect.gen(function* () {

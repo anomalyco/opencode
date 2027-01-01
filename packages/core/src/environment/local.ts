@@ -66,13 +66,14 @@ export const localFiles: Files = {
       return entries.map((entry) => ({ name: entry.name, type: fileType(entry) }))
     }),
   write: (value, bytes) =>
-    attempt(value, () =>
-      fs.writeFile(value, bytes).catch(async (cause: unknown) => {
+    attempt(value, () => {
+      rejectStreamName(value)
+      return fs.writeFile(value, bytes).catch(async (cause: unknown) => {
         if (errorCode(cause) !== "ENOENT") throw cause
         await mkdir(path.dirname(value))
         await fs.writeFile(value, bytes)
-      }),
-    ),
+      })
+    }),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
   move: (from, to) =>
     Effect.gen(function* () {
@@ -87,7 +88,11 @@ export const localFiles: Files = {
       yield* attempt(from, () => fs.rename(from, destination))
     }),
   mkdir: (value) => attempt(value, () => mkdir(value)),
-  append: (value, bytes) => attempt(value, () => fs.appendFile(value, bytes)),
+  append: (value, bytes) =>
+    attempt(value, () => {
+      rejectStreamName(value)
+      return fs.appendFile(value, bytes)
+    }),
   realpath: (value) => attempt(value, () => fs.realpath(value), true),
   stream: (value, options) =>
     options?.bytesToRead !== undefined && options.bytesToRead <= 0
@@ -219,6 +224,14 @@ function attempt<A>(value: string, run: () => Promise<A>, missing = false) {
     catch: (cause) =>
       missing && isMissing(cause) ? new NotFound({ path: value }) : new Failed({ path: value, cause }),
   })
+}
+
+// Windows opens `name:rest` as a hidden NTFS stream of an empty file `name`. Writing it succeeds, but no listing, editor
+// or git shows the content, so refuse the name as other invalid ones (`a?b`) already are.
+const rejectStreamName = (value: string) => {
+  const name = path.basename(value)
+  if (process.platform === "win32" && name.includes(":"))
+    throw new Error(`Windows file names cannot contain ":": ${name}`)
 }
 
 const mkdir = (value: string): Promise<void> =>

@@ -168,6 +168,22 @@ describe("WriteTool", () => {
     }),
   )
 
+  // NTFS reads `name:rest` as a hidden stream of `name`: the text would be saved where no listing, editor or git sees it.
+  it.live("refuses a file name with a colon on Windows instead of hiding its content", () =>
+    withTempDir((tmp) => {
+      if (process.platform !== "win32") return Effect.void
+      const fixture = makeWriteFixture()
+      return withTool(tmp.path, fixture, (registry) =>
+        Effect.gen(function* () {
+          const settled = yield* executeTool(registry, call({ path: "Meeting: notes.md", content: "hidden" }))
+          expect(settled.status).toBe("error")
+          expect(JSON.stringify(settled)).toContain("cannot contain")
+          expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual([])
+        }),
+      )
+    }),
+  )
+
   it.live("formats the committed file", () =>
     withTempDir((tmp) => {
       const fixture = makeWriteFixture()
