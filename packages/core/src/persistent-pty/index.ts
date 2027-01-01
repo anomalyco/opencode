@@ -487,7 +487,13 @@ const makeLayer = (options: Options = {}) =>
       )
 
       const listPipes = Effect.fn("PersistentPty.listPipes")(function* () {
-        const response = yield* daemon.requestIfRunning({ op: "list", mode: "pipe" }).pipe(Effect.mapError(pipeError))
+        // Only treat a confirmed-missing daemon as empty; propagate other connect errors so shell recovery retries.
+        const response = yield* daemon.request({ op: "list", mode: "pipe" }).pipe(
+          Effect.catch((error) =>
+            error.kind === "connect" && error.absent === true ? Effect.succeed(undefined) : Effect.fail(error),
+          ),
+          Effect.mapError(pipeError),
+        )
         if (!response) return []
         if (response.type !== "processes") return yield* unexpectedPipe(response)
         return response.processes.map(toPipeInfo)

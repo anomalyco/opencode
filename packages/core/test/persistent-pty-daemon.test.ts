@@ -272,14 +272,18 @@ it.live("distinguishes a missing daemon socket from a connect failure against a 
     yield* Effect.promise(() => writeRegistration(directory, socketPath))
     const daemon = yield* makeDaemonTransport(root, "daemon")
 
-    // Registration exists, socket is absent (ENOENT): treated as not running.
+    // Registration exists, socket is absent (ENOENT): marked absent and treated as not running.
+    const missing = yield* Effect.flip(daemon.request({ op: "list" }))
+    expect(missing.kind).toBe("connect")
+    expect(missing.absent).toBe(true)
     expect(yield* daemon.requestIfRunning({ op: "list" })).toBeUndefined()
 
-    // Socket path exists but cannot accept a connection: propagated as a retryable connect error.
+    // Socket path exists but cannot accept a connection: not marked absent, while requestIfRunning still returns undefined.
     yield* Effect.promise(() => writeFile(socketPath, ""))
-    const error = yield* Effect.flip(daemon.requestIfRunning({ op: "list" }))
+    const error = yield* Effect.flip(daemon.request({ op: "list" }))
     expect(error.kind).toBe("connect")
     expect(error.absent).toBeUndefined()
+    expect(yield* daemon.requestIfRunning({ op: "list" })).toBeUndefined()
   }),
 )
 

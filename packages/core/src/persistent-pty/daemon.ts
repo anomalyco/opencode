@@ -401,9 +401,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
 
   const requestIfRunning = (value: object) =>
     request(value).pipe(
-      Effect.catch((error) =>
-        error.kind === "connect" && error.absent === true ? Effect.succeed(undefined) : Effect.fail(error),
-      ),
+      Effect.catch((error) => (error.kind === "connect" ? Effect.succeed(undefined) : Effect.fail(error))),
     )
 
   const wait = Effect.fn("PersistentPty.daemon.wait")(function* (processID: number) {
