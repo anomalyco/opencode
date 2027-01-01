@@ -25,7 +25,7 @@ pub struct MistralChatOptions {
 
 @derive(Copy, Eq)
 priv enum AimsActiveKind {
-    None,
+    Idle,
     Text,
     Reasoning,
 }
@@ -42,7 +42,7 @@ priv struct AimsToolSlot {
 /// Incremental decoder state for one Mistral `/chat/completions` SSE response stream.
 pub struct MistralChatState {
     priv step_started: bool = false,
-    priv active_kind: AimsActiveKind = .None,
+    priv active_kind: AimsActiveKind = .Idle,
     priv active_id: str = "",
     priv next_content: u64 = 0u64,
     priv tools: Vec<AimsToolSlot> = [],
@@ -815,15 +815,15 @@ priv fn aims_parse_usage(uv: std.json.Value) -> Usage fails { Error } {
 
 priv fn aims_close_active(mut st: MistralChatState, mut out: Vec<StreamEvent>) {
     match st.active_kind {
-        .None => (),
+        .Idle => (),
         .Text => {
             let id: str = std.mem.replace(mut st.active_id, "")
-            st.active_kind = .None
+            st.active_kind = .Idle
             out.push(StreamEvent.TextEnd { id, thought_signature: .None })
         }
         .Reasoning => {
             let id: str = std.mem.replace(mut st.active_id, "")
-            st.active_kind = .None
+            st.active_kind = .Idle
             out.push(StreamEvent.ReasoningEnd { id, signature: .None })
         }
     }

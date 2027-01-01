@@ -820,7 +820,7 @@ priv fn aigi_handle_error_frame(root: std.json.Value, trimmed: str) fails { Erro
     fail aigi_classify_failure(code_opt, final_msg, root, trimmed)
 }
 
-priv struct AigiInteractionErr {
+priv struct AigiInteractionError {
     code: Option<str>,
     message: str,
     coded_index: Option<u64>,
@@ -829,7 +829,7 @@ priv struct AigiInteractionErr {
 priv fn aigi_extract_interaction_error(
     interaction: std.json.Value,
     status: str,
-) -> AigiInteractionErr fails { Error } {
+) -> AigiInteractionError fails { Error } {
     let first_code: Option<str> = .None
     let first_coded_idx: Option<u64> = .None
     let msgs = std.bytes.Bytes.new()
@@ -871,7 +871,7 @@ priv fn aigi_extract_interaction_error(
     } else {
         "Google Interactions ${status}"
     }
-    AigiInteractionErr { code: first_code, message: final_msg, coded_index: first_coded_idx }
+    AigiInteractionError { code: first_code, message: final_msg, coded_index: first_coded_idx }
 }
 
 priv fn aigi_has_any_block(st: GoogleInteractionsState, idx: u64) -> bool {
@@ -1545,7 +1545,7 @@ priv fn aigi_handle_completed(
     }
     if status == "failed" || status == "cancelled" {
         let next_u: AigiUsageState = aigi_stage_usage(st.usage_state, usage_opt)?
-        let info: AigiInteractionErr = aigi_extract_interaction_error(interaction, status)?
+        let info: AigiInteractionError = aigi_extract_interaction_error(interaction, status)?
         aigi_enter_hop_frame(mut st)
         aigi_commit_continuation_fields(mut st, id_opt, tok_opt)
         st.usage_state = next_u

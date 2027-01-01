@@ -22,11 +22,9 @@ CAT_DIR="$AI_DIR/src/providers/catalog"
 REC_DIR="$AI_DIR/test/fixtures/recordings"
 TMP_BASE="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "${TMP_BASE%/}/ai-blood-verify.XXXXXX")"
-HAD_PKG=0; [[ -e "$PKG_ROOT/pkg" ]] && HAD_PKG=1
 HAD_BLOOD=0; [[ -e "$PKG_ROOT/.blood" ]] && HAD_BLOOD=1
 cleanup() {
   rm -rf "$WORK"
-  if [[ -n "${CI:-}" || "$HAD_PKG" -eq 0 ]]; then rm -rf "$PKG_ROOT/pkg"; fi
   if [[ -n "${CI:-}" || "$HAD_BLOOD" -eq 0 ]]; then rm -rf "$PKG_ROOT/.blood"; fi
 }
 trap cleanup EXIT
@@ -92,46 +90,22 @@ run_blood_test() {
   fi
 }
 
-echo "::group::Pure ai and bench (isolated zero-dependency workspace)"
-(
-  WS="$WORK/ws"
-  mkdir -p "$WS/bench"
-  cp package.blood "$WS/package.blood"
-  cp blood-lint.json "$WS/blood-lint.json"
-  cp -R src "$WS/src"
-  cp bench/package.blood "$WS/bench/package.blood"
-  cp -R bench/src "$WS/bench/src"
-  cat > "$WS/workspace.blood" <<'EOF'
-Workspace {
-    members: [".", "bench"]
-}
-EOF
-  cd "$WS"
-  blood load --stage-only .
-  blood --frozen --no-color check src/
-  blood --frozen --no-color check bench/src/
-  run_blood_lint "src, bench" "$WORK/lint-core.json" blood --frozen --no-color lint --json src/ bench/src/
-  run_blood_test "src/" env BLOOD_RT_SCRUB=1 blood --frozen --no-color test --all-reaching
-  run_blood_test "bench/src/" env BLOOD_RT_SCRUB=1 blood --frozen --no-color test --all-reaching
-)
+echo "::group::Fetch locked dependencies"
+blood pkg fetch </dev/null
 echo "::endgroup::"
 
-echo "::group::http_adapter and replay (staged upstream pkg/*)"
-BLOOD_GIT="$WORK/blood"
-git init -q "$BLOOD_GIT"
-git -C "$BLOOD_GIT" remote add origin "https://github.com/anomalyco/blood.git"
-git -C "$BLOOD_GIT" fetch -q --depth 1 --filter=blob:none origin "$BREF"
-BLOOD_REPO="$BLOOD_GIT" BLOOD_REF_OVERRIDE="$BREF" bash scripts/bootstrap.sh
+echo "::group::Check, lint, and test ai, bench, and replay"
 DB="$WORK/store"
-blood --db "$DB" load --stage-only .
-blood --db "$DB" --frozen --no-color check --all-errors http_adapter/src/ replay/src/
-run_blood_lint "http_adapter, replay" "$WORK/lint-ws.json" blood --db "$DB" --frozen --no-color lint --json http_adapter/src/ replay/src/
-run_blood_test "http_adapter/src/" env BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --db "$DB" --frozen --no-color test --all-reaching
+blood --db "$DB" load --stage-only . </dev/null
+blood --db "$DB" --frozen --no-color check --all-errors src/ bench/src/ replay/src/ </dev/null
+run_blood_lint "src, bench, replay" "$WORK/lint-ws.json" blood --db "$DB" --frozen --no-color lint --json src/ bench/src/ replay/src/
+run_blood_test "src/" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+run_blood_test "bench/src/" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
 run_blood_test "replay/src/oracle_main_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
 run_blood_test "replay/src/cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
 run_blood_test "replay/src/protocols_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
 run_blood_test "replay/src/ws_cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-blood --db "$DB" --frozen --no-color build ai_replay.main --dev -o "$WORK/ai_replay"
+blood --db "$DB" --frozen --no-color build ai_replay.main --dev -o "$WORK/ai_replay" </dev/null
 "$WORK/ai_replay" --self-check
 shopt -s nullglob
 cats=("$CAT_DIR"/*.json)
