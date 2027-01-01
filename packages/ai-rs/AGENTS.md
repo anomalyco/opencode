@@ -1,6 +1,6 @@
 # AI Rust Package Guide
 
-`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai/AGENTS.md` for the TypeScript side and full shared details.
+`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai/AGENTS.md` for the TypeScript side and full shared details, and `packages/ai-blood/AGENTS.md` for the pure Sans-I/O Blood port sharing the same catalogs and cassettes.
 
 ## Sync with `@opencode/ai` (`packages/ai`)
 

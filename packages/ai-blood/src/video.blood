@@ -1,0 +1,1533 @@
+/// Pure Sans-I/O video generation request/response codecs and URL protocol helpers
+/// (`namespace ai`, prefix `aiv_`). Depends only on `std`, `src/schema.blood`,
+/// `src/poll.blood`, and shared helpers (`AimDims`, `aim_parse_dim_pair`,
+/// `aim_minimax_status_error`) in `src/media_common.blood`
+/// (`caps: []`).
+///
+/// Protocol notes aligned with upstream `@opencode/ai` video codecs and recordings:
+/// - `Xai`: `POST <base>/videos/generations` (or `/videos/edits`, `/videos/extensions`
+///   when `extra_json` sets `mode`), `GET <base>/videos/<id>`, `DELETE <base>/videos/<id>`.
+///   Normalizes 0..100 `progress` to 0.0..1.0 and converts `usage.cost_in_usd_ticks`
+///   (`ticks / 1e10`) into `cost_usd`.
+/// - `Meta`: `POST <base>/videos`, `GET <base>/videos/<id>`, binary download at
+///   `GET <base>/videos/<id>/content`. Parses `WIDTHxHEIGHT` `size` and string/numeric
+///   `seconds`; normalizes 0..100 `progress` to 0.0..1.0.
+/// - `Minimax`: `POST <base>/v2/video_generation`, `GET <base>/v2/query/video_generation/<id>`,
+///   `DELETE <base>/v2/video_generation/<id>`. Uppercases `resolution` (`480p` -> `480P`),
+///   defaults text-only `ratio` to `"16:9"`, and decodes nested v2 (`task`), flat v2,
+///   legacy v1 (`task_id`/`file_id`/`base_resp`), and `/v1/files/retrieve` responses.
+/// - `OpenRouter`: `POST <base>/videos` (often 202 with leading whitespace padding),
+///   `GET <base>/videos/<id>` (or `polling_url`). Decodes `unsigned_urls` and `usage.cost`.
+/// - `GoogleInteractions`: `POST <base>/interactions`, `GET <base>/interactions/<id>`,
+///   `POST <base>/interactions/<id>/cancel`. Encodes `background: true`, `input`, and
+///   `response_format` (`duration` as `"<n>s"`); decodes `model_output` video items
+///   (inline `data` or `uri`) and `errors[]`.
+/// - `Seedance`: `POST <base>/contents/generations/tasks`,
+///   `GET/DELETE <base>/contents/generations/tasks/<id>` (Volcengine Ark / BytePlus ModelArk).
+///   Maps `auto` ratio to `"adaptive"`, derives duration from `frames / framespersecond`
+///   when set, and sets `video/quicktime` for `output_format == "mov"`.
+namespace ai
+
+/// Wire protocol family for an async video generation job.
+@derive(Copy, Eq, Show)
+pub enum VideoProtocol {
+    Xai,
+    Meta,
+    Minimax,
+    OpenRouter,
+    GoogleInteractions,
+    Seedance,
+}
+
+/// Parses a canonical video protocol name (ASCII case-insensitive, trimmed).
+pub fn video_protocol_from_name(name: str) -> Option<VideoProtocol> {
+    let low: str = std.text.ascii_lower_str(name.trim())
+    match low {
+        "xai" => .Some(.Xai),
+        "meta" => .Some(.Meta),
+        "minimax" => .Some(.Minimax),
+        "openrouter" => .Some(.OpenRouter),
+        "google-interactions" | "google_interactions" => .Some(.GoogleInteractions),
+        "seedance" => .Some(.Seedance),
+        _ => .None,
+    }
+}
+
+/// Normalized lifecycle state of a video generation job.
+@derive(Copy, Eq, Show)
+pub enum VideoJobStatus {
+    Queued,
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+/// Returns the canonical lowercase wire label for a `VideoJobStatus`.
+pub fn video_status_str(s: VideoJobStatus) -> str {
+    match s {
+        .Queued => "queued",
+        .InProgress => "in_progress",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Cancelled => "cancelled",
+    }
+}
+
+/// One video output produced by a completed generation or file retrieval.
+pub struct VideoAsset {
+    pub url: str = "",
+    pub media_type: str = "",
+    pub data_base64: str = "",
+    pub duration_sec: Option<f64> = .None,
+    pub width: Option<u64> = .None,
+    pub height: Option<u64> = .None,
+    pub fps: Option<f64> = .None,
+    pub file_id: str = "",
+    pub expires_at: str = "",
+}
+
+/// Normalized video generation request passed to `build_video_submit_request`.
+pub struct VideoRequest {
+    pub model: str,
+    pub prompt: str,
+    pub duration_sec: Option<u64> = .None,
+    pub aspect_ratio: str = "",
+    pub resolution: str = "",
+    pub size: str = "",
+    pub fps: Option<u64> = .None,
+    pub seed: Option<i64> = .None,
+    pub generate_audio: Option<bool> = .None,
+    pub image_url: str = "",
+    pub extra_json: str = "",
+}
+
+/// Creates a `VideoRequest` with only `model` and `prompt` populated.
+pub fn VideoRequest.new(model: str, prompt: str) -> VideoRequest {
+    VideoRequest { model: model.clone(), prompt: prompt.clone() }
+}
+
+/// Normalized snapshot decoded from a video submit, poll, or file-retrieve response.
+pub struct VideoJobSnapshot {
+    pub protocol: VideoProtocol,
+    pub id: str = "",
+    pub status: VideoJobStatus = .Queued,
+    pub raw_status: str = "",
+    pub polling_url: str = "",
+    pub progress: Option<f64> = .None,
+    pub model: str = "",
+    pub assets: Vec<VideoAsset> = [],
+    pub file_id: str = "",
+    pub error_message: str = "",
+    pub error_code: str = "",
+    pub usage_json: str = "",
+    pub cost_usd: Option<f64> = .None,
+    pub raw_json: str = "",
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers: errors, ASCII/URL utilities, numbers, and JSON I/O
+// ---------------------------------------------------------------------------
+
+priv const AIV_DEFAULT_VIDEO_MIME: str = "video/mp4"
+priv const AIV_META_RETENTION_SECS: u64 = 2_592_000u64
+priv const AIV_SEEDANCE_RETENTION_SECS: u64 = 86_400u64
+
+priv struct AivExtra {
+    keys: Vec<str>,
+    vals: Vec<str>,
+}
+
+priv struct AivErrPair {
+    code: str,
+    message: str,
+}
+
+priv fn aiv_dup_str(s: str) -> str {
+    s.clone()
+}
+
+priv fn aiv_or_opt_str(a: Option<str>, b: Option<str>) -> Option<str> {
+    match a {
+        .Some(v) => .Some(v.clone()),
+        .None => match b {
+            .Some(w) => .Some(w.clone()),
+            .None => .None,
+        },
+    }
+}
+
+priv fn aiv_or_opt_f64(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    match a {
+        .Some(v) => .Some(v),
+        .None => b,
+    }
+}
+
+priv fn aiv_fmt_u64(n: u64) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(24u64)
+    b.push_u64(n)
+    b.to_str() ?? "0"
+}
+
+priv fn aiv_parse_f64_opt(s: str) -> Option<f64> {
+    if s.len() == 0u64 { return .None }
+    let r: Option<f64> = try {
+        let v: f64 = std.num.parse_f64(s)?
+        if std.f64.is_finite(v) { .Some(v) } else { .None }
+    } catch {
+        Malformed { .. } => .None,
+    }
+    r
+}
+
+priv fn aiv_opt_str_or_num(v: std.json.Value, key: str) -> Option<str> {
+    match ai.internal.json_get(v, key) {
+        .Some(.Str { value }) => if value.len() > 0u64 { .Some(value.clone()) } else { .None },
+        .Some(.Number { value }) => if value.text.len() > 0u64 { .Some(value.text.clone()) } else { .None },
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
+    }
+}
+
+priv fn aiv_opt_f64_or_str(v: std.json.Value, key: str) -> Option<f64> {
+    match ai.internal.json_get(v, key) {
+        .Some(.Number { value }) => aiv_parse_f64_opt(value.text),
+        .Some(.Str { value }) => aiv_parse_f64_opt(value.trim()),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
+    }
+}
+
+priv fn aiv_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
+    match ai.internal.json_get(v, key) {
+        .Some(.Number { value }) => ais_parse_i64_opt(value.text),
+        .Some(.Str { value }) => ais_parse_i64_opt(value.trim()),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
+    }
+}
+
+priv fn aiv_opt_obj(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match ai.internal.json_get(v, key) {
+        .Some(.Object { keys, values }) => .Some(.Object { keys, values }),
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => .None,
+    }
+}
+
+priv fn aiv_encode_usage(root: std.json.Value) -> (str, Option<f64>) {
+    let .Some(u) = aiv_opt_obj(root, "usage") else { return ("", .None) }
+    let cost: Option<f64> = ais_opt_cost_f64(u, "cost")
+    let encoded: str = std.json.encode<std.json.Value>(u)
+    (encoded, cost)
+}
+
+priv fn aiv_pct_to_fraction(v: std.json.Value) -> Option<f64> {
+    let .Some(p) = ai.internal.json_f64(v, "progress") else { return .None }
+    if std.f64.is_finite(p) && p >= 0.0 && p <= 100.0 {
+        .Some(p / 100.0)
+    } else {
+        .None
+    }
+}
+
+priv fn aiv_extract_error_pair(v: std.json.Value) -> AivErrPair {
+    match ai.internal.json_get(v, "error") {
+        .Some(.Str { value }) => AivErrPair { code: "", message: value.trim() },
+        .Some(.Object { keys, values }) => {
+            let obj: std.json.Value = .Object { keys, values }
+            let code: str = aiv_opt_str_or_num(obj, "code") ?? ""
+            let message: str = match ais_opt_nonempty_str(obj, "message") {
+                .Some(m) => m,
+                .None => ais_opt_nonempty_str(obj, "detail") ?? "",
+            }
+            AivErrPair { code, message }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.List) => AivErrPair { code: "", message: "" },
+    }
+}
+
+priv fn aiv_push_kv_bool(mut b: std.bytes.Bytes, key: str, val: bool) {
+    ais_push_kv(mut b, key, if val { "true" } else { "false" })
+}
+
+priv fn aiv_parse_extra(extra_json: str) -> AivExtra {
+    let out_k: Vec<str> = []
+    let out_v: Vec<str> = []
+    let trimmed: str = extra_json.trim()
+    if trimmed.len() == 0u64 { return AivExtra { keys: out_k, vals: out_v } }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(trimmed)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match parsed {
+        .Some(.Object { keys, values }) => {
+            let n: u64 = keys.len()
+            let slots: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>()
+            for i: u64 in 0u64..n {
+                let k: str = aiv_dup_str(keys.get(i))
+                let v: str = std.json.encode<std.json.Value>(values.get(i))
+                let existing: Option<u64> = slots.get_cloned(k)
+                match existing {
+                    .Some(idx) => {
+                        out_v[idx] = v
+                    }
+                    .None => {
+                        let idx: u64 = out_k.len()
+                        slots.insert(k.clone(), idx)
+                        out_k.push(k)
+                        out_v.push(v)
+                    }
+                }
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => (),
+    }
+    AivExtra { keys: out_k, vals: out_v }
+}
+
+priv fn aiv_extra_has(extra: AivExtra, key: str) -> bool {
+    let n: u64 = extra.keys.len()
+    for i: u64 in 0u64..n {
+        if extra.keys[i] == key { return true }
+    }
+    false
+}
+
+priv fn aiv_extra_str(extra: AivExtra, key: str) -> str {
+    let n: u64 = extra.keys.len()
+    for i: u64 in 0u64..n {
+        if extra.keys[i] == key {
+            let parsed: Option<std.json.Value> = try {
+                .Some(std.json.decode<std.json.Value>(extra.vals[i])?)
+            } catch {
+                std.json.Bad { .. } => .None,
+            }
+            if parsed is .Some(.Str { value }) {
+                return aiv_dup_str(value)
+            }
+        }
+    }
+    ""
+}
+
+priv fn aiv_kv_raw(mut b: std.bytes.Bytes, extra: AivExtra, key: str, raw_val: str) {
+    if !aiv_extra_has(extra, key) {
+        ais_push_kv(mut b, key, raw_val)
+    }
+}
+
+priv fn aiv_kv_str(mut b: std.bytes.Bytes, extra: AivExtra, key: str, val: str) {
+    if !aiv_extra_has(extra, key) {
+        ais_push_kv_str(mut b, key, val)
+    }
+}
+
+priv fn aiv_kv_opt_u64(mut b: std.bytes.Bytes, extra: AivExtra, key: str, val: Option<u64>) {
+    if val is .Some(n) {
+        if !aiv_extra_has(extra, key) {
+            ais_push_kv_u64(mut b, key, n)
+        }
+    }
+}
+
+priv fn aiv_kv_opt_i64(mut b: std.bytes.Bytes, extra: AivExtra, key: str, val: Option<i64>) {
+    if val is .Some(n) {
+        if !aiv_extra_has(extra, key) {
+            ais_push_kv_i64(mut b, key, n)
+        }
+    }
+}
+
+priv fn aiv_kv_opt_bool(mut b: std.bytes.Bytes, extra: AivExtra, key: str, val: Option<bool>) {
+    if val is .Some(flag) {
+        if !aiv_extra_has(extra, key) {
+            aiv_push_kv_bool(mut b, key, flag)
+        }
+    }
+}
+
+priv fn aiv_finish_object(mut b: std.bytes.Bytes, extra: AivExtra, skip_key: str) -> str {
+    let n: u64 = extra.keys.len()
+    for i: u64 in 0u64..n {
+        if skip_key.len() == 0u64 || extra.keys[i] != skip_key {
+            ais_push_kv(mut b, extra.keys[i], extra.vals[i])
+        }
+    }
+    ais_wrap_object(mut b)
+}
+
+priv fn aiv_single_str_obj_json(key: str, val: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(key.len() + val.len() + 12u64)
+    ais_push_kv_str(mut b, key, val)
+    ais_wrap_object(mut b)
+}
+
+priv fn aiv_text_item_json(text: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(text.len() + 28u64)
+    ais_push_kv_str(mut b, "type", "text")
+    ais_push_kv_str(mut b, "text", text)
+    ais_wrap_object(mut b)
+}
+
+priv fn aiv_image_role_item_json(url: str, role_key: str, role_val: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(url.len() + 64u64)
+    ais_push_kv_str(mut b, "type", "image_url")
+    ais_push_kv(mut b, "image_url", aiv_single_str_obj_json("url", url))
+    ais_push_kv_str(mut b, role_key, role_val)
+    ais_wrap_object(mut b)
+}
+
+priv fn aiv_google_image_item_json(img_url: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(img_url.len() + 48u64)
+    ais_push_kv_str(mut b, "type", "image")
+    match ais_parse_data_url(img_url) {
+        .Some((mime, data, _)) => {
+            ais_push_kv_str(mut b, "data", data)
+            ais_push_kv_str(mut b, "mime_type", mime)
+        }
+        .None => ais_push_kv_str(mut b, "uri", img_url),
+    }
+    ais_wrap_object(mut b)
+}
+
+priv fn aiv_openrouter_resolution(res: str) -> str {
+    if res.len() == 2u64 && std.text.is_ascii_digit(res.byte(0u64)) && res.byte(1u64) == 'k' {
+        return std.text.ascii_upper_str(res)
+    }
+    res.clone()
+}
+
+priv fn aiv_has_id_after(path: str, prefix: str) -> bool {
+    let .Some(at) = ais_find_from(path, prefix, 0u64) else { return false }
+    let start: u64 = at + prefix.len()
+    if start >= path.len() { return false }
+    let seg: str = path[start..path.len()].clone()
+    seg != "generations" && seg != "edits" && seg != "extensions"
+}
+
+priv fn aiv_map_provider_status(proto: VideoProtocol, raw_low: str) -> Option<VideoJobStatus> {
+    match proto {
+        .Xai => match raw_low {
+            "pending" | "queued" => .Some(.Queued),
+            "running" | "processing" | "in_progress" => .Some(.InProgress),
+            "done" | "completed" => .Some(.Completed),
+            "cancelled" | "canceled" => .Some(.Cancelled),
+            "failed" | "expired" => .Some(.Failed),
+            _ => .None,
+        },
+        .Meta => match raw_low {
+            "queued" => .Some(.Queued),
+            "in_progress" => .Some(.InProgress),
+            "completed" => .Some(.Completed),
+            "failed" => .Some(.Failed),
+            _ => .None,
+        },
+        .Minimax => match raw_low {
+            "queued" | "queueing" | "preparing" => .Some(.Queued),
+            "running" | "processing" => .Some(.InProgress),
+            "succeeded" | "success" => .Some(.Completed),
+            "cancelled" => .Some(.Cancelled),
+            "failed" | "fail" | "expired" => .Some(.Failed),
+            _ => .None,
+        },
+        .OpenRouter => match raw_low {
+            "pending" => .Some(.Queued),
+            "in_progress" => .Some(.InProgress),
+            "completed" => .Some(.Completed),
+            "cancelled" => .Some(.Cancelled),
+            "failed" | "expired" => .Some(.Failed),
+            _ => .None,
+        },
+        .GoogleInteractions => match raw_low {
+            "queued" => .Some(.Queued),
+            "in_progress" | "requires_continuation" => .Some(.InProgress),
+            "completed" | "incomplete" | "idle" | "requires_action" | "budget_exceeded" => .Some(.Completed),
+            "cancelled" => .Some(.Cancelled),
+            "failed" => .Some(.Failed),
+            _ => .None,
+        },
+        .Seedance => match raw_low {
+            "queued" => .Some(.Queued),
+            "running" => .Some(.InProgress),
+            "succeeded" => .Some(.Completed),
+            "cancelled" => .Some(.Cancelled),
+            "failed" | "expired" => .Some(.Failed),
+            _ => .None,
+        },
+    }
+}
+
+priv fn aiv_resolve_status(
+    proto: VideoProtocol,
+    label: str,
+    status_opt: Option<str>,
+    is_poll: bool,
+    default_raw: str,
+) -> (str, VideoJobStatus) fails { Error } {
+    match status_opt {
+        .Some(raw) => {
+            let low: str = std.text.ascii_lower_str(raw.trim())
+            match aiv_map_provider_status(proto, low) {
+                .Some(st) => (raw.clone(), st),
+                .None => fail ais_invalid_out("${label} reported an unknown job status: ${raw}"),
+            }
+        }
+        .None => {
+            if is_poll {
+                fail ais_invalid_out("${label} poll response missing status")
+            }
+            (default_raw.clone(), .Queued)
+        }
+    }
+}
+
+priv fn aiv_has_valid_asset(assets: Vec<VideoAsset>) -> bool {
+    let n: u64 = assets.len()
+    for i: u64 in 0u64..n {
+        if assets[i].url.trim().len() > 0u64
+            || assets[i].data_base64.trim().len() > 0u64
+            || assets[i].file_id.trim().len() > 0u64
+        {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aiv_validate_base64(b64: str) -> str fails { Error } {
+    if b64.trim_view().len() == 0u64 {
+        fail ais_invalid_out("Google Interactions Video contains empty base64 data")
+    }
+    let .Some(norm) = ais_normalize_base64(b64) else {
+        fail ais_invalid_out("Google Interactions Video contains invalid base64 data")
+    }
+    norm
+}
+
+priv fn aiv_google_errors_blocked(root: std.json.Value) -> bool {
+    match ai.internal.json_get(root, "errors") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                if ais_opt_nonempty_str(items.get(i), "code") is .Some(code) {
+                    if ais_is_google_filter_reason(code) { return true }
+                }
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+    let top_err: AivErrPair = aiv_extract_error_pair(root)
+    top_err.code.len() > 0u64 && ais_is_google_filter_reason(top_err.code)
+}
+
+priv fn aiv_minimax_base_resp_error(root: std.json.Value) -> Option<(i64, str)> {
+    let .Some(br) = aiv_opt_obj(root, "base_resp") else { return .None }
+    let .Some(code) = aiv_opt_i64(br, "status_code") else { return .None }
+    if code == 0i64 { return .None }
+    let msg: str = ai.internal.json_str(br, "status_msg") ?? "unknown error"
+    .Some((code, msg))
+}
+
+/// Maps a non-zero MiniMax Video `base_resp.status_code` to an `Error`, layering video-only
+/// codes (`1027` output content filter, `1039` retryable rate limit) onto `aim_minimax_status_error`.
+priv fn aiv_minimax_status_error(code: i64, msg: str) -> Error {
+    let err: Error = aim_minimax_status_error("MiniMax Video", code, msg)
+    match code {
+        1027i64 => { err.kind = .ContentFilter }
+        1039i64 => {
+            err.kind = .RateLimit
+            err.retryable = true
+        }
+        _ => (),
+    }
+    err
+}
+
+priv fn aiv_push_openrouter_url(mut assets: Vec<VideoAsset>, item: std.json.Value, expires_at: str) {
+    match item {
+        .Str { value } => if value.len() > 0u64 {
+            assets.push(VideoAsset {
+                url: value.clone(),
+                media_type: AIV_DEFAULT_VIDEO_MIME,
+                expires_at: expires_at.clone(),
+            })
+        },
+        .Null | .Bool | .Number | .List | .Object => (),
+    }
+}
+
+priv fn aiv_collect_google_item(item: std.json.Value, mut assets: Vec<VideoAsset>) fails { Error } {
+    if !ais_is_object(item) { return }
+    if ai.internal.json_str(item, "type") != .Some("video") { return }
+    let mt: str = match ais_opt_nonempty_str(item, "mime_type") {
+        .Some(v) => v,
+        .None => ais_opt_nonempty_str(item, "mimeType") ?? AIV_DEFAULT_VIDEO_MIME,
+    }
+    match ais_opt_nonempty_str(item, "data") {
+        .Some(data) => {
+            let valid_b64: str = aiv_validate_base64(data)?
+            assets.push(VideoAsset { media_type: mt, data_base64: valid_b64 })
+        }
+        .None => match ais_opt_nonempty_str(item, "uri") {
+            .Some(raw_uri) => {
+                let uri: str = raw_uri.trim()
+                if uri.len() == 0u64 {
+                    fail ais_invalid_out("Google Interactions Video returned a video without data or a URI")
+                }
+                if ais_starts_with_ascii_ci(uri, "http://") || ais_starts_with_ascii_ci(uri, "https://") {
+                    assets.push(VideoAsset { url: uri, media_type: mt })
+                } else {
+                    assets.push(VideoAsset { media_type: mt, file_id: uri })
+                }
+            }
+            .None => fail ais_invalid_out("Google Interactions Video returned a video without data or a URI"),
+        },
+    }
+}
+
+priv fn aiv_collect_google_step(step: std.json.Value, mut assets: Vec<VideoAsset>) fails { Error } {
+    if !ais_is_object(step) { return }
+    if ai.internal.json_str(step, "type") != .Some("model_output") { return }
+    match ai.internal.json_get(step, "content") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aiv_collect_google_item(items.get(i), mut assets)?
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+}
+
+priv fn aiv_collect_google_errors(root: std.json.Value) -> AivErrPair {
+    let codes: std.bytes.Bytes = std.bytes.Bytes.new()
+    let msgs: std.bytes.Bytes = std.bytes.Bytes.new()
+    match ai.internal.json_get(root, "errors") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                let it: std.json.Value = items.get(i)
+                if aiv_opt_str_or_num(it, "code") is .Some(c) {
+                    if codes.len() > 0u64 { codes.push_str(", ") }
+                    codes.push_str(c)
+                }
+                if ais_opt_nonempty_str(it, "message") is .Some(m) {
+                    let mt: str = m.trim()
+                    if mt.len() > 0u64 {
+                        if msgs.len() > 0u64 { msgs.push_str("; ") }
+                        msgs.push_str(mt)
+                    }
+                }
+            }
+            let c_str: str = codes.to_str() ?? ""
+            let m_str: str = msgs.to_str() ?? ""
+            if c_str.len() > 0u64 || m_str.len() > 0u64 {
+                return AivErrPair { code: c_str, message: m_str }
+            }
+            aiv_extract_error_pair(root)
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            aiv_extract_error_pair(root)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Request builders
+// ---------------------------------------------------------------------------
+
+priv fn aiv_build_xai_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let mode: str = std.text.ascii_lower_str(aiv_extra_str(extra, "mode").trim())
+    let path: str = match mode {
+        "edit" => "/videos/edits",
+        "extend" => "/videos/extensions",
+        _ => "/videos/generations",
+    }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + 160u64)
+    let img: str = req.image_url.trim()
+    let has_img: bool = img.len() > 0u64
+    let aspect: str = req.aspect_ratio.trim()
+    let res: str = req.resolution.trim()
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_str(mut b, extra, "prompt", req.prompt)
+    if has_img {
+        aiv_kv_raw(mut b, extra, "image", aiv_single_str_obj_json("url", img))
+    }
+    aiv_kv_opt_u64(mut b, extra, "duration", req.duration_sec)
+    if aspect.len() > 0u64 && !(has_img && std.text.ascii_lower_str(aspect) == "auto") {
+        aiv_kv_str(mut b, extra, "aspect_ratio", aspect)
+    }
+    if res.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "resolution", res)
+    }
+    aiv_kv_opt_bool(mut b, extra, "generate_audio", req.generate_audio)
+    MediaHttpRequest {
+        method: "POST",
+        path,
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, "mode"),
+    }
+}
+
+priv fn aiv_build_meta_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + 160u64)
+    let img: str = req.image_url.trim()
+    let aspect: str = req.aspect_ratio.trim()
+    let res: str = req.resolution.trim()
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_str(mut b, extra, "prompt", req.prompt)
+    if img.len() > 0u64 {
+        let ref_obj: str = aiv_single_str_obj_json("image_url", img)
+        aiv_kv_raw(mut b, extra, "reference_images", "[${ref_obj}]")
+    }
+    aiv_kv_opt_u64(mut b, extra, "duration", req.duration_sec)
+    if aspect.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "ratio", aspect)
+    }
+    if res.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "resolution", res)
+    }
+    MediaHttpRequest {
+        method: "POST",
+        path: "/videos",
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, ""),
+    }
+}
+
+priv fn aiv_build_minimax_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + 192u64)
+    let img: str = req.image_url.trim()
+    let has_img: bool = img.len() > 0u64
+    let aspect: str = req.aspect_ratio.trim()
+    let aspect_low: str = std.text.ascii_lower_str(aspect)
+    let res: str = req.resolution.trim()
+    let text_item: str = aiv_text_item_json(req.prompt)
+    let content_json: str = if has_img {
+        let img_item: str = aiv_image_role_item_json(img, "role", "first_frame")
+        "[${text_item},${img_item}]"
+    } else {
+        "[${text_item}]"
+    }
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_raw(mut b, extra, "content", content_json)
+    if res.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "resolution", std.text.ascii_upper_str(res))
+    }
+    aiv_kv_opt_u64(mut b, extra, "duration", req.duration_sec)
+    let ratio: str = if !has_img && (aspect.len() == 0u64 || aspect_low == "auto") {
+        "16:9"
+    } else if aspect_low == "auto" {
+        "adaptive"
+    } else {
+        aspect
+    }
+    if ratio.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "ratio", ratio)
+    }
+    MediaHttpRequest {
+        method: "POST",
+        path: "/v2/video_generation",
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, ""),
+    }
+}
+
+priv fn aiv_build_openrouter_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + 192u64)
+    let img: str = req.image_url.trim()
+    let aspect: str = req.aspect_ratio.trim()
+    let res: str = req.resolution.trim()
+    let sz: str = req.size.trim()
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_str(mut b, extra, "prompt", req.prompt)
+    if img.len() > 0u64 {
+        let frame: str = aiv_image_role_item_json(img, "frame_type", "first_frame")
+        aiv_kv_raw(mut b, extra, "frame_images", "[${frame}]")
+    }
+    aiv_kv_opt_u64(mut b, extra, "duration", req.duration_sec)
+    if aspect.len() > 0u64 && std.text.ascii_lower_str(aspect) != "auto" {
+        aiv_kv_str(mut b, extra, "aspect_ratio", aspect)
+    }
+    if res.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "resolution", aiv_openrouter_resolution(res))
+    }
+    if sz.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "size", sz)
+    }
+    aiv_kv_opt_i64(mut b, extra, "seed", req.seed)
+    aiv_kv_opt_bool(mut b, extra, "generate_audio", req.generate_audio)
+    MediaHttpRequest {
+        method: "POST",
+        path: "/videos",
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, ""),
+    }
+}
+
+priv fn aiv_build_google_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + 224u64)
+    let img: str = req.image_url.trim()
+    let has_img: bool = img.len() > 0u64
+    let aspect: str = req.aspect_ratio.trim()
+    let has_aspect: bool = aspect.len() > 0u64 && std.text.ascii_lower_str(aspect) != "auto"
+    let res: str = req.resolution.trim()
+    let text_item: str = aiv_text_item_json(req.prompt)
+    let input_json: str = if has_img {
+        let img_item: str = aiv_google_image_item_json(img)
+        "[${img_item},${text_item}]"
+    } else {
+        "[${text_item}]"
+    }
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_raw(mut b, extra, "input", input_json)
+    aiv_kv_raw(mut b, extra, "background", "true")
+    if has_aspect || res.len() > 0u64 || req.duration_sec.is_some() {
+        let rf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+        ais_push_kv_str(mut rf, "type", "video")
+        if has_aspect { ais_push_kv_str(mut rf, "aspect_ratio", aspect) }
+        if res.len() > 0u64 { ais_push_kv_str(mut rf, "resolution", std.text.ascii_lower_str(res)) }
+        if req.duration_sec is .Some(d) {
+            ais_push_kv_str(mut rf, "duration", "${aiv_fmt_u64(d)}s")
+        }
+        aiv_kv_raw(mut b, extra, "response_format", ais_wrap_object(mut rf))
+    }
+    if has_img {
+        aiv_kv_raw(mut b, extra, "generation_config", "{\"video_config\":{\"task\":\"image_to_video\"}}")
+    }
+    MediaHttpRequest {
+        method: "POST",
+        path: "/interactions",
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, ""),
+    }
+}
+
+priv fn aiv_build_seedance_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + 192u64)
+    let img: str = req.image_url.trim()
+    let has_img: bool = img.len() > 0u64
+    let aspect: str = req.aspect_ratio.trim()
+    let res: str = req.resolution.trim()
+    let content: std.bytes.Bytes = std.bytes.Bytes.with_capacity(req.prompt.len() + img.len() + 96u64)
+    if req.prompt.len() > 0u64 {
+        content.push_byte('[')
+        content.push_str(aiv_text_item_json(req.prompt))
+    }
+    if has_img {
+        if content.len() == 0u64 { content.push_byte('[') } else { content.push_byte(',') }
+        content.push_str(aiv_image_role_item_json(img, "role", "first_frame"))
+    }
+    let content_json: str = if content.len() == 0u64 {
+        "[]"
+    } else {
+        content.push_byte(']')
+        content.to_str() ?? "[]"
+    }
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_raw(mut b, extra, "content", content_json)
+    aiv_kv_opt_u64(mut b, extra, "duration", req.duration_sec)
+    if aspect.len() > 0u64 {
+        let ratio: str = if std.text.ascii_lower_str(aspect) == "auto" { "adaptive" } else { aspect }
+        aiv_kv_str(mut b, extra, "ratio", ratio)
+    }
+    if res.len() > 0u64 {
+        aiv_kv_str(mut b, extra, "resolution", res)
+    }
+    aiv_kv_opt_bool(mut b, extra, "generate_audio", req.generate_audio)
+    aiv_kv_opt_i64(mut b, extra, "seed", req.seed)
+    MediaHttpRequest {
+        method: "POST",
+        path: "/contents/generations/tasks",
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, ""),
+    }
+}
+
+/// Builds the outbound HTTP submit request (method, relative path, JSON body) for `proto`.
+pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> MediaHttpRequest {
+    let extra: AivExtra = aiv_parse_extra(req.extra_json)
+    match proto {
+        .Xai => aiv_build_xai_submit(req, extra),
+        .Meta => aiv_build_meta_submit(req, extra),
+        .Minimax => aiv_build_minimax_submit(req, extra),
+        .OpenRouter => aiv_build_openrouter_submit(req, extra),
+        .GoogleInteractions => aiv_build_google_submit(req, extra),
+        .Seedance => aiv_build_seedance_submit(req, extra),
+    }
+}
+
+/// Builds the outbound HTTP poll request for `job_id`, preferring `polling_url` when non-empty.
+/// Fails with `.InvalidRequest` when `polling_url` is blank and the trimmed `job_id` is empty,
+/// `"."`, or `".."`.
+pub fn build_video_poll_request(
+    proto: VideoProtocol,
+    job_id: str,
+    polling_url: str,
+) -> MediaHttpRequest fails { Error } {
+    let poll_trim: str = polling_url.trim()
+    if poll_trim.len() > 0u64 {
+        return MediaHttpRequest {
+            method: "GET",
+            path: poll_trim,
+            content_type: "",
+            body: "",
+        }
+    }
+    let enc_id: str = encode_path_segment(job_id, "video job_id", .InvalidRequest)?
+    let path: str = match proto {
+        .Xai | .Meta | .OpenRouter => "/videos/${enc_id}",
+        .Minimax => "/v2/query/video_generation/${enc_id}",
+        .GoogleInteractions => "/interactions/${enc_id}",
+        .Seedance => "/contents/generations/tasks/${enc_id}",
+    }
+    MediaHttpRequest {
+        method: "GET",
+        path,
+        content_type: "",
+        body: "",
+    }
+}
+
+/// Builds the outbound HTTP cancel request for `job_id` as a relative path (matching
+/// `build_video_submit_request` and `build_video_poll_request`). For `Minimax`, callers resolve
+/// the `/v2/...` path against the versionless host (stripping any trailing `/v1`). Fails with
+/// `.InvalidRequest` when the trimmed `job_id` is empty, `"."`, or `".."`, and `.Unsupported` for
+/// protocols without a cancel endpoint (`Meta`, `OpenRouter`).
+pub fn build_video_cancel_request(
+    proto: VideoProtocol,
+    job_id: str,
+) -> MediaHttpRequest fails { Error } {
+    let enc_id = encode_path_segment(job_id, "video job_id", .InvalidRequest)?
+    let (method, path) = match proto {
+        .Xai => ("DELETE", "/videos/${enc_id}"),
+        .Minimax => ("DELETE", "/v2/video_generation/${enc_id}"),
+        .GoogleInteractions => ("POST", "/interactions/${enc_id}/cancel"),
+        .Seedance => ("DELETE", "/contents/generations/tasks/${enc_id}"),
+        .Meta => fail ais_unsupported("Meta Video does not support job cancellation"),
+        .OpenRouter => fail ais_unsupported("OpenRouter Video does not support job cancellation"),
+    }
+    MediaHttpRequest {
+        method,
+        path,
+        content_type: "",
+        body: "",
+    }
+}
+
+/// Computes the next pure Sans-I/O polling step for an async video job.
+pub fn next_video_poll_action(
+    status: VideoJobStatus,
+    attempt: u64,
+    policy: PollPolicy,
+) -> PollAction {
+    match status {
+        .Completed => .Done,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+        .Queued | .InProgress => next_poll_wait(attempt, policy),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Response decoders
+// ---------------------------------------------------------------------------
+
+priv fn aiv_decode_xai(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let id: str = aiv_or_opt_str(aiv_opt_str_or_num(root, "request_id"), aiv_opt_str_or_num(root, "id")) ?? ""
+    let status_opt: Option<str> = ais_opt_nonempty_str(root, "status")
+    if id.len() == 0u64 && status_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, trimmed, .None, .None)
+    }
+    if id.len() == 0u64 && status_opt.is_none() {
+        fail ais_invalid_out("xAI Video response missing request_id and status")
+    }
+    let (raw_status, base_status): (str, VideoJobStatus) = aiv_resolve_status(.Xai, "xAI Video", status_opt, is_poll, "pending")?
+    let phase_raw: str = ai.internal.json_str(root, "phase") ?? ""
+    let phase_low: str = std.text.ascii_lower_str(phase_raw.trim())
+    let job_status: VideoJobStatus = if std.text.ascii_lower_str(raw_status.trim()) == "expired"
+        && (phase_low == "cancelled" || phase_low == "canceled")
+    {
+        .Cancelled
+    } else {
+        base_status
+    }
+    let err_pair: AivErrPair = aiv_extract_error_pair(root)
+    let err_code: str = err_pair.code
+    let err_msg: str = err_pair.message
+    let (usage_json, base_cost): (str, Option<f64>) = aiv_encode_usage(root)
+    let tick_cost: Option<f64> = match aiv_opt_obj(root, "usage") {
+        .Some(u) => ais_opt_xai_tick_cost(u),
+        .None => .None,
+    }
+    let assets: Vec<VideoAsset> = []
+    let moderated: bool = false
+    if aiv_opt_obj(root, "video") is .Some(vid) {
+        // Matches upstream xai-video.ts: unlike xAI images, a delivered URL is kept.
+        let raw_url: str = ais_opt_nonempty_str(vid, "url") ?? ""
+        let url: str = raw_url.trim()
+        if url.len() > 0u64 {
+            assets.push(VideoAsset {
+                url,
+                media_type: AIV_DEFAULT_VIDEO_MIME,
+                duration_sec: aiv_opt_f64_or_str(vid, "duration"),
+                width: ai.internal.json_u64(vid, "width"),
+                height: ai.internal.json_u64(vid, "height"),
+            })
+        } else if ai.internal.json_bool(vid, "respect_moderation") == .Some(false) {
+            moderated = true
+        }
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) {
+        if moderated {
+            fail ais_content_filter("xAI Video withheld the video for moderation")
+        }
+        fail ais_invalid_out("xAI Video completed without a video URL")
+    }
+    VideoJobSnapshot {
+        protocol: .Xai,
+        id,
+        status: job_status,
+        raw_status,
+        progress: aiv_pct_to_fraction(root),
+        model: ais_opt_nonempty_str(root, "model") ?? "",
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd: aiv_or_opt_f64(tick_cost, base_cost),
+        raw_json: trimmed.clone(),
+    }
+}
+
+priv fn aiv_decode_meta(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let id: str = aiv_opt_str_or_num(root, "id") ?? ""
+    let status_opt: Option<str> = ais_opt_nonempty_str(root, "status")
+    if id.len() == 0u64 && status_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, trimmed, .None, .None)
+    }
+    if id.len() == 0u64 && status_opt.is_none() {
+        fail ais_invalid_out("Meta Video response missing id and status")
+    }
+    let (raw_status, job_status): (str, VideoJobStatus) = aiv_resolve_status(.Meta, "Meta Video", status_opt, is_poll, "queued")?
+    let err_pair: AivErrPair = aiv_extract_error_pair(root)
+    let err_code: str = err_pair.code
+    let err_msg: str = err_pair.message
+    let (usage_json, cost_usd): (str, Option<f64>) = aiv_encode_usage(root)
+    let dims: Option<AimDims> = match ais_opt_nonempty_str(root, "size") {
+        .Some(sz) => aim_parse_dim_pair(sz, 'x', 'X', '*'),
+        .None => .None,
+    }
+    let width: Option<u64> = match dims { .Some(d) => .Some(d.width), .None => .None }
+    let height: Option<u64> = match dims { .Some(d) => .Some(d.height), .None => .None }
+    let dur: Option<f64> = aiv_or_opt_f64(aiv_opt_f64_or_str(root, "seconds"), aiv_opt_f64_or_str(root, "duration"))
+    let expires_at: str = match aiv_opt_str_or_num(root, "expires_at") {
+        .Some(s) => s,
+        .None => match ai.internal.json_u64(root, "completed_at") {
+            .Some(ts) => aiv_fmt_u64(std.u64.saturating_add(ts, AIV_META_RETENTION_SECS)),
+            .None => "",
+        },
+    }
+    let assets: Vec<VideoAsset> = []
+    if job_status == .Completed {
+        let explicit_url: Option<str> = aiv_or_opt_str(
+            ais_opt_nonempty_str(root, "url"),
+            ais_opt_nonempty_str(root, "video_url"),
+        )
+        let url: str = match explicit_url {
+            .Some(u) => u,
+            .None => if id.trim().len() > 0u64 {
+                let enc_id = encode_path_segment(id, "Meta Video id", .InvalidOutput)?
+                "/videos/${enc_id}/content"
+            } else {
+                ""
+            },
+        }
+        if url.trim().len() > 0u64 {
+            assets.push(VideoAsset {
+                url,
+                media_type: AIV_DEFAULT_VIDEO_MIME,
+                duration_sec: dur,
+                width,
+                height,
+                expires_at,
+            })
+        }
+        if !aiv_has_valid_asset(assets) {
+            fail ais_invalid_out("Meta Video completed without a video URL or id")
+        }
+    }
+    VideoJobSnapshot {
+        protocol: .Meta,
+        id,
+        status: job_status,
+        raw_status,
+        progress: aiv_pct_to_fraction(root),
+        model: ais_opt_nonempty_str(root, "model") ?? "",
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
+priv fn aiv_decode_minimax(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let base_err: Option<(i64, str)> = aiv_minimax_base_resp_error(root)
+    if aiv_opt_obj(root, "file") is .Some(file_obj) {
+        if base_err is .Some((code, msg)) {
+            fail aiv_minimax_status_error(code, msg)
+        }
+        let fid: str = aiv_opt_str_or_num(file_obj, "file_id") ?? ""
+        let dl_url: str = ais_opt_nonempty_str(file_obj, "download_url") ?? ""
+        if fid.trim().len() == 0u64 && dl_url.trim().len() == 0u64 {
+            fail ais_invalid_out("MiniMax file response missing file_id and download_url")
+        }
+        let assets: Vec<VideoAsset> = []
+        if dl_url.len() > 0u64 {
+            assets.push(VideoAsset {
+                url: dl_url,
+                media_type: AIV_DEFAULT_VIDEO_MIME,
+                file_id: fid.clone(),
+            })
+        }
+        return VideoJobSnapshot {
+            protocol: .Minimax,
+            id: fid.clone(),
+            status: .Completed,
+            raw_status: "retrieved",
+            assets,
+            file_id: fid,
+            raw_json: trimmed.clone(),
+        }
+    }
+    let root_task_id: Option<str> = aiv_opt_str_or_num(root, "task_id")
+    let root_file_id: Option<str> = aiv_opt_str_or_num(root, "file_id")
+    let root_has_err: bool = ais_has_error_field(root)
+    let src: std.json.Value = match aiv_opt_obj(root, "task") {
+        .Some(t) => t,
+        .None => root,
+    }
+    let id: str = aiv_or_opt_str(
+        aiv_opt_str_or_num(src, "id"),
+        aiv_or_opt_str(aiv_opt_str_or_num(src, "task_id"), root_task_id),
+    ) ?? ""
+    let status_opt: Option<str> = ais_opt_nonempty_str(src, "status")
+    if status_opt.is_none() && (id.len() == 0u64 || is_poll) {
+        if base_err is .Some((code, msg)) {
+            fail aiv_minimax_status_error(code, msg)
+        }
+        if root_has_err {
+            fail classify_http_error(0u16, trimmed, .None, .None)
+        }
+        if is_poll {
+            fail ais_invalid_out("MiniMax Video poll response missing status")
+        }
+        fail ais_invalid_out("MiniMax Video response missing task_id and status")
+    }
+    let (raw_status, job_status): (str, VideoJobStatus) = aiv_resolve_status(.Minimax, "MiniMax Video", status_opt, is_poll, "queued")?
+    let err_pair: AivErrPair = aiv_extract_error_pair(src)
+    let err_code: str = err_pair.code
+    let err_msg: str = err_pair.message
+    if base_err is .Some((code, msg)) {
+        if job_status == .Failed {
+            if err_code.len() == 0u64 { err_code = ais_fmt_i64(code) }
+            if err_msg.len() == 0u64 { err_msg = msg }
+        } else {
+            fail aiv_minimax_status_error(code, msg)
+        }
+    }
+    let file_id: str = aiv_or_opt_str(aiv_opt_str_or_num(src, "file_id"), root_file_id) ?? ""
+    let (usage_json, cost_usd): (str, Option<f64>) = aiv_encode_usage(src)
+    let assets: Vec<VideoAsset> = []
+    if aiv_opt_obj(src, "content") is .Some(content) {
+        let url: str = aiv_or_opt_str(
+            ais_opt_nonempty_str(content, "url"),
+            ais_opt_nonempty_str(content, "video_url"),
+        ) ?? ""
+        if url.len() > 0u64 {
+            assets.push(VideoAsset {
+                url,
+                media_type: AIV_DEFAULT_VIDEO_MIME,
+                duration_sec: aiv_opt_f64_or_str(src, "duration"),
+                width: ai.internal.json_u64(src, "video_width"),
+                height: ai.internal.json_u64(src, "video_height"),
+                file_id: file_id.clone(),
+            })
+        }
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) && file_id.trim().len() == 0u64 {
+        fail ais_invalid_out("MiniMax Video completed without a video URL or file_id")
+    }
+    VideoJobSnapshot {
+        protocol: .Minimax,
+        id,
+        status: job_status,
+        raw_status,
+        model: ais_opt_nonempty_str(src, "model") ?? "",
+        assets,
+        file_id,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
+priv fn aiv_collect_openrouter_urls(root: std.json.Value, key: str, expires_at: str, mut assets: Vec<VideoAsset>) {
+    match ai.internal.json_get(root, key) {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aiv_push_openrouter_url(mut assets, items.get(i), expires_at)
+            }
+        }
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+    }
+}
+
+priv fn aiv_decode_openrouter(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let id: str = aiv_or_opt_str(
+        aiv_opt_str_or_num(root, "id"),
+        aiv_opt_str_or_num(root, "generation_id"),
+    ) ?? ""
+    let status_opt: Option<str> = ais_opt_nonempty_str(root, "status")
+    if id.len() == 0u64 && status_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, trimmed, .None, .None)
+    }
+    if id.len() == 0u64 && status_opt.is_none() {
+        fail ais_invalid_out("OpenRouter Video response missing id and status")
+    }
+    let (raw_status, job_status): (str, VideoJobStatus) = aiv_resolve_status(.OpenRouter, "OpenRouter Video", status_opt, is_poll, "pending")?
+    let poll_raw: str = ai.internal.json_str(root, "polling_url") ?? ""
+    let polling_url: str = poll_raw.trim()
+    let expires_at: str = aiv_opt_str_or_num(root, "expires_at") ?? ""
+    let err_pair: AivErrPair = aiv_extract_error_pair(root)
+    let err_code: str = err_pair.code
+    let err_msg: str = err_pair.message
+    let (usage_json, cost_usd): (str, Option<f64>) = aiv_encode_usage(root)
+    let assets: Vec<VideoAsset> = []
+    aiv_collect_openrouter_urls(root, "unsigned_urls", expires_at, mut assets)
+    if assets.len() == 0u64 {
+        aiv_collect_openrouter_urls(root, "urls", expires_at, mut assets)
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) {
+        fail ais_invalid_out("OpenRouter Video completed without a video URL")
+    }
+    VideoJobSnapshot {
+        protocol: .OpenRouter,
+        id,
+        status: job_status,
+        raw_status,
+        polling_url,
+        model: ais_opt_nonempty_str(root, "model") ?? "",
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
+priv fn aiv_decode_google(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let id: str = aiv_opt_str_or_num(root, "id") ?? ""
+    let status_opt: Option<str> = ais_opt_nonempty_str(root, "status")
+    if id.len() == 0u64 && status_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, trimmed, .None, .None)
+    }
+    if id.len() == 0u64 && status_opt.is_none() {
+        fail ais_invalid_out("Google Interactions Video response missing id and status")
+    }
+    let (raw_status, job_status): (str, VideoJobStatus) = aiv_resolve_status(.GoogleInteractions, "Google Interactions Video", status_opt, is_poll, "queued")?
+    let err_pair: AivErrPair = aiv_collect_google_errors(root)
+    let err_code: str = err_pair.code
+    let err_msg: str = err_pair.message
+    let (usage_json, cost_usd): (str, Option<f64>) = aiv_encode_usage(root)
+    let assets: Vec<VideoAsset> = []
+    match ai.internal.json_get(root, "steps") {
+        .Some(.List { items }) => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                aiv_collect_google_step(items.get(i), mut assets)?
+            }
+        }
+        .None | .Some(.Null) => (),
+        .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
+            fail ais_invalid_out("Google Interactions Video steps must be a JSON array")
+        }
+    }
+    if assets.len() == 0u64 {
+        match ai.internal.json_get(root, "outputs") {
+            .Some(.List { items }) => {
+                let n: u64 = items.len()
+                for i: u64 in 0u64..n {
+                    aiv_collect_google_item(items.get(i), mut assets)?
+                }
+            }
+            .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => (),
+        }
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) {
+        if aiv_google_errors_blocked(root) {
+            if err_msg.len() > 0u64 {
+                fail ais_content_filter("Google Interactions Video withheld the video: ${err_msg}")
+            }
+            fail ais_content_filter("Google Interactions Video withheld the video")
+        }
+        fail ais_invalid_out("Google Interactions Video ${raw_status} without a video")
+    }
+    VideoJobSnapshot {
+        protocol: .GoogleInteractions,
+        id,
+        status: job_status,
+        raw_status,
+        model: ais_opt_nonempty_str(root, "model") ?? "",
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
+priv fn aiv_decode_seedance(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let id: str = aiv_opt_str_or_num(root, "id") ?? ""
+    let status_opt: Option<str> = ais_opt_nonempty_str(root, "status")
+    if id.len() == 0u64 && status_opt.is_none() && ais_has_error_field(root) {
+        fail classify_http_error(0u16, trimmed, .None, .None)
+    }
+    if id.len() == 0u64 && status_opt.is_none() {
+        fail ais_invalid_out("Seedance Video response missing id and status")
+    }
+    let (raw_status, job_status): (str, VideoJobStatus) = aiv_resolve_status(.Seedance, "Seedance Video", status_opt, is_poll, "queued")?
+    let err_pair: AivErrPair = aiv_extract_error_pair(root)
+    let err_code: str = err_pair.code
+    let err_msg: str = err_pair.message
+    let (usage_json, cost_usd): (str, Option<f64>) = aiv_encode_usage(root)
+    let fps_opt: Option<f64> = aiv_opt_f64_or_str(root, "framespersecond")
+    let dur_opt: Option<f64> = match aiv_opt_f64_or_str(root, "frames") {
+        .Some(frames) => match fps_opt {
+            .Some(fps) => if fps > 0.0 { .Some(frames / fps) } else { aiv_opt_f64_or_str(root, "duration") },
+            .None => aiv_opt_f64_or_str(root, "duration"),
+        },
+        .None => aiv_opt_f64_or_str(root, "duration"),
+    }
+    let media_type: str = if ai.internal.json_str(root, "output_format") == .Some("mov") {
+        "video/quicktime"
+    } else {
+        AIV_DEFAULT_VIDEO_MIME
+    }
+    let expires_at: str = match aiv_opt_str_or_num(root, "expires_at") {
+        .Some(s) => s,
+        .None => match ai.internal.json_u64(root, "updated_at") {
+            .Some(ts) => aiv_fmt_u64(std.u64.saturating_add(ts, AIV_SEEDANCE_RETENTION_SECS)),
+            .None => "",
+        },
+    }
+    let assets: Vec<VideoAsset> = []
+    if aiv_opt_obj(root, "content") is .Some(content) {
+        let url: str = aiv_or_opt_str(
+            ais_opt_nonempty_str(content, "video_url"),
+            ais_opt_nonempty_str(content, "url"),
+        ) ?? ""
+        if url.len() > 0u64 {
+            assets.push(VideoAsset {
+                url,
+                media_type,
+                duration_sec: dur_opt,
+                fps: fps_opt,
+                expires_at,
+            })
+        }
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) {
+        fail ais_invalid_out("Seedance Video completed without a video URL")
+    }
+    VideoJobSnapshot {
+        protocol: .Seedance,
+        id,
+        status: job_status,
+        raw_status,
+        model: ais_opt_nonempty_str(root, "model") ?? "",
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
+/// Returns `true` when an HTTP 2xx response carries a raw binary video download rather than JSON.
+pub fn is_video_binary_response(status: u16, content_type: str, body: str) -> bool {
+    if status < 200u16 || status >= 300u16 { return false }
+    let base: str = ais_base_media_type(content_type)
+    if base.starts_with("video/") || base == "application/octet-stream" || base.starts_with("binary/") {
+        return true
+    }
+    if base == "application/json" || base.ends_with("+json") || base.starts_with("text/") {
+        return false
+    }
+    let trimmed: str = body.trim()
+    if trimmed.len() == 0u64 { return false }
+    let first: u8 = trimmed.byte(0u64)
+    first != '{' && first != '['
+}
+
+/// Strictly decodes a JSON video submit, poll, or file-retrieve response for `proto`.
+/// Non-2xx statuses are classified via `classify_http_error`; leading/trailing ASCII
+/// whitespace is trimmed before parsing so padded 202 JSON payloads decode cleanly.
+/// When `is_poll` is `true`, missing `status` fails with `InvalidOutput` (except MiniMax
+/// file-retrieve objects carrying `file`); unknown per-provider statuses always fail.
+pub fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    if status < 200u16 || status >= 300u16 {
+        fail classify_http_error(status, body, .None, .None)
+    }
+    let trimmed: str = body.trim()
+    let label: str = match proto {
+        .Xai => "xAI Video",
+        .Meta => "Meta Video",
+        .Minimax => "MiniMax Video",
+        .OpenRouter => "OpenRouter Video",
+        .GoogleInteractions => "Google Interactions Video",
+        .Seedance => "Seedance Video",
+    }
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_out("${label} returned an empty response body")
+    }
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "${label} response")?
+    match proto {
+        .Xai => aiv_decode_xai(root, trimmed, is_poll)?,
+        .Meta => aiv_decode_meta(root, trimmed, is_poll)?,
+        .Minimax => aiv_decode_minimax(root, trimmed, is_poll)?,
+        .OpenRouter => aiv_decode_openrouter(root, trimmed, is_poll)?,
+        .GoogleInteractions => aiv_decode_google(root, trimmed, is_poll)?,
+        .Seedance => aiv_decode_seedance(root, trimmed, is_poll)?,
+    }
+}
+
+/// Decodes a JSON video response with `is_poll = false` (allowing missing `status` only for
+/// submission acknowledgments, defaulting to `Queued`). Use `decode_video_response_kind(..., true)`
+/// when decoding poll responses so missing `status` is rejected with `InvalidOutput`.
+pub fn decode_video_response(proto: VideoProtocol, status: u16, body: str) -> VideoJobSnapshot fails { Error } {
+    decode_video_response_kind(proto, status, body, false)?
+}
+
+// ---------------------------------------------------------------------------
+// URL protocol and interaction-kind inference
+// ---------------------------------------------------------------------------
+
+/// Infers the `VideoProtocol` from an absolute endpoint URL or relative API path.
+pub fn infer_video_protocol_from_url(url: str) -> Option<VideoProtocol> {
+    let (host, path): (str, str) = ais_split_url_host_path(url)
+    if host.len() > 0u64 {
+        if ais_host_matches(host, "x.ai") { return .Some(.Xai) }
+        if ais_host_matches(host, "meta.ai") { return .Some(.Meta) }
+        if ais_host_matches(host, "minimax.io") || ais_host_matches(host, "minimaxi.com") {
+            return .Some(.Minimax)
+        }
+        if ais_host_matches(host, "openrouter.ai") { return .Some(.OpenRouter) }
+        if ais_host_matches(host, "googleapis.com") && (path.contains("/interactions") || path.contains("/video")) {
+            return .Some(.GoogleInteractions)
+        }
+        if ais_host_matches(host, "volces.com")
+            || ais_host_matches(host, "bytepluses.com")
+            || ais_host_matches(host, "byteplus.com")
+        {
+            return .Some(.Seedance)
+        }
+    }
+    if path.contains("/video_generation") || path.contains("/files/retrieve") {
+        return .Some(.Minimax)
+    }
+    if path.contains("/contents/generations/tasks") {
+        return .Some(.Seedance)
+    }
+    if path.contains("/interactions") {
+        return .Some(.GoogleInteractions)
+    }
+    if path.contains("/videos/generations")
+        || path.contains("/videos/edits")
+        || path.contains("/videos/extensions")
+        || (path.contains("/xai/") && path.contains("/videos"))
+    {
+        return .Some(.Xai)
+    }
+    if path.contains("/meta/") && path.contains("/videos") {
+        return .Some(.Meta)
+    }
+    if path.contains("/openrouter/") && path.contains("/videos") {
+        return .Some(.OpenRouter)
+    }
+    .None
+}
+
+/// Classifies a recorded HTTP exchange as `"submit"`, `"poll"`, `"file_retrieve"`,
+/// `"download"`, `"upload"`, `"cancel"`, or `"other"`.
+pub fn infer_video_interaction_kind(method: str, url: str, content_type: str) -> str {
+    let m: str = std.text.ascii_lower_str(method.trim())
+    let ct: str = ais_base_media_type(content_type)
+    let (host, path): (str, str) = ais_split_url_host_path(url)
+    if m == "delete" {
+        if aiv_has_id_after(path, "/videos/")
+            || aiv_has_id_after(path, "/video_generation/")
+            || aiv_has_id_after(path, "/contents/generations/tasks/")
+            || aiv_has_id_after(path, "/interactions/")
+        {
+            return "cancel"
+        }
+    }
+    if m == "post" && path.ends_with("/cancel") {
+        return "cancel"
+    }
+    if m == "get" || m.len() == 0u64 {
+        if ct.starts_with("video/") || ct == "application/octet-stream" || ct.starts_with("binary/") {
+            return "download"
+        }
+        if path.ends_with("/content")
+            || path.ends_with(":download")
+            || path.ends_with(".mp4")
+            || path.ends_with(".mov")
+            || path.ends_with(".webm")
+            || path.contains("/download")
+            || host.starts_with("vidgen.")
+            || host.contains(".cdn.")
+        {
+            return "download"
+        }
+    }
+    if m == "get" {
+        if path.contains("/files/retrieve") || path.contains("/files/") {
+            return "file_retrieve"
+        }
+        if path.contains("/query/video_generation")
+            || aiv_has_id_after(path, "/videos/")
+            || aiv_has_id_after(path, "/interactions/")
+            || aiv_has_id_after(path, "/contents/generations/tasks/")
+            || aiv_has_id_after(path, "/video_generation/")
+        {
+            return "poll"
+        }
+    }
+    if m == "post" || m == "put" {
+        if path.contains("/files/upload") || path.ends_with("/files") || path.contains("/upload") {
+            return "upload"
+        }
+    }
+    if m == "post" {
+        if path.ends_with("/videos/generations")
+            || path.ends_with("/videos/edits")
+            || path.ends_with("/videos/extensions")
+            || path.ends_with("/videos")
+            || path.ends_with("/video_generation")
+            || path.ends_with("/interactions")
+            || path.ends_with("/contents/generations/tasks")
+        {
+            return "submit"
+        }
+    }
+    "other"
+}

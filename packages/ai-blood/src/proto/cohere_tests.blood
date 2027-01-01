@@ -1,0 +1,1389 @@
+/// Regression tests for `proto_cohere` tool-call identity conflict checks (`prefix aicohrt_`).
+namespace ai
+
+priv fn aicohrt_feed_err(mut st: CohereState, event_type: str, data: str) -> Option<Error> {
+    let res: Option<Error> = try {
+        let _: Vec<StreamEvent> = cohere_feed_data(mut st, event_type, data)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    res
+}
+
+priv fn aicohrt_finish_err(mut st: CohereState, mode: FinishMode) -> Option<Error> {
+    let res: Option<Error> = try {
+        let _: Vec<StreamEvent> = match mode {
+            .RequireReason => cohere_finish(mut st)?,
+            .AllowPartial => cohere_finish_partial(mut st)?,
+        }
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    res
+}
+
+priv fn aicohrt_same_err(a: Error, b: Error) -> bool {
+    a.kind == b.kind
+        && a.status == b.status
+        && a.retryable == b.retryable
+        && a.retry_after_ms == b.retry_after_ms
+        && a.message == b.message
+}
+
+test "cohere rejects conflicting tool call id or name before appending arguments" {
+    // Conflicting id and name on the same open slot.
+    let st_both = cohere_state_new()
+    assert aicoh_feed_check(mut st_both, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"a\",\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}") == .Ok { count: 2u64 }
+    assert aicoh_feed_check(mut st_both, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"b\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"x\\\":1}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_both, "message-end", "{\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_both, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_both, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Conflicting id alone (name omitted).
+    let st_id = cohere_state_new()
+    let _ = cohere_feed_data(mut st_id, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"a\",\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}")?
+    assert aicoh_feed_check(mut st_id, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"b\",\"function\":{\"arguments\":\"{\\\"x\\\":1}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_id, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Conflicting name alone (id matching).
+    let st_name = cohere_state_new()
+    let _ = cohere_feed_data(mut st_name, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"a\",\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}")?
+    assert aicoh_feed_check(mut st_name, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"a\",\"function\":{\"name\":\"second\",\"arguments\":\"{\\\"x\\\":1}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_name, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Repeated matching id/name and empty metadata deltas remain valid.
+    let st_ok = cohere_state_new()
+    let _ = cohere_feed_data(mut st_ok, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"a\",\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}")?
+    let _ = cohere_feed_data(mut st_ok, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"a\",\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"x\\\":\"}}}}}")?
+    let _ = cohere_feed_data(mut st_ok, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"\",\"function\":{\"name\":\"\",\"arguments\":\"1}\"}}}}}")?
+    let _ = cohere_feed_data(mut st_ok, "tool-call-end", "{\"index\":0}")?
+    let _ = cohere_feed_data(mut st_ok, "message-end", "{\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}")?
+    let fin_evs: Vec<StreamEvent> = cohere_finish(mut st_ok)?
+    let matched: bool = false
+    for i: u64 in 0u64..fin_evs.len() {
+        if fin_evs[i] is .ToolCall { id, name, arguments_json, .. } {
+            if id == "a" && name == "first" && arguments_json == "{\"x\":1}" {
+                matched = true
+            }
+        }
+    }
+    assert matched
+}
+
+test "cohere rejects duplicate explicit tool ids across slots, deferred fills, and after close" {
+    // Two open named calls at indices 0 and 1 both using explicit id c fail before emitting the second lifecycle.
+    let st_dup = cohere_state_new()
+    assert aicoh_feed_check(mut st_dup, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"first\",\"arguments\":\"{}\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_dup, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"second\",\"arguments\":\"{}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_dup, "tool-call-end", "{\"index\":0}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_dup, "message-end", "{\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_dup, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_dup, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Deferred id claimed on unstarted slot 0 blocks slot 1 from claiming the same id.
+    let st_def_first = cohere_state_new()
+    assert aicoh_feed_check(mut st_def_first, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_def_first, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"arguments\":\"\"}}}}}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_def_first, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"second\",\"arguments\":\"{}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_def_first, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Slot 1 claims c first; earlier deferred slot 0 cannot later claim c.
+    let st_def_late = cohere_state_new()
+    assert aicoh_feed_check(mut st_def_late, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_def_late, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"second\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_def_late, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"arguments\":\"\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Two deferred slots claiming the same id via deltas.
+    let st_def_both = cohere_state_new()
+    assert aicoh_feed_check(mut st_def_both, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_def_both, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"second\",\"arguments\":\"\"}}}}}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_def_both, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_def_both, "tool-call-delta", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"arguments\":\"\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Post-close reuse on different index, same index, and via deferred id are all rejected.
+    let st_close_diff = cohere_state_new()
+    assert aicoh_feed_check(mut st_close_diff, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"first\",\"arguments\":\"{}\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_close_diff, "tool-call-end", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_close_diff, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"second\",\"arguments\":\"{}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_close_same = cohere_state_new()
+    assert aicoh_feed_check(mut st_close_same, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"first\",\"arguments\":\"{}\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_close_same, "tool-call-end", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_close_same, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"name\":\"second\",\"arguments\":\"{}\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_close_def = cohere_state_new()
+    assert aicoh_feed_check(mut st_close_def, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_close_def, "tool-call-end", "{\"index\":0}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_close_def, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"second\",\"arguments\":\"\"}}}}}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_close_def, "tool-call-delta", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c\",\"function\":{\"arguments\":\"\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Distinct explicit ids (including deferred fill and post-close index reuse) succeed.
+    let st_ok = cohere_state_new()
+    assert aicoh_feed_check(mut st_ok, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_ok, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"arguments\":\"{\\\"x\\\":1}\"}}}}}") == .Ok { count: 2u64 }
+    assert aicoh_feed_check(mut st_ok, "tool-call-end", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_ok, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c2\",\"function\":{\"name\":\"second\",\"arguments\":\"{}\"}}}}}") == .Ok { count: 2u64 }
+    assert aicoh_feed_check(mut st_ok, "tool-call-end", "{\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_ok, "message-end", "{\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Ok { count: 0u64 }
+    let fin_evs: Vec<StreamEvent> = cohere_finish(mut st_ok)?
+    let seen_c1: bool = false
+    let seen_c2: bool = false
+    let total: u64 = 0u64
+    for i: u64 in 0u64..fin_evs.len() {
+        if fin_evs[i] is .ToolCall { id, .. } {
+            total += 1u64
+            if id == "c1" { seen_c1 = true }
+            if id == "c2" { seen_c2 = true }
+        }
+    }
+    assert total == 2u64 && seen_c1 && seen_c2
+
+    // Empty IDs stay unrecorded; same-slot repeats succeed and cross-slot reuse fails.
+    let st_owner = cohere_state_new()
+    assert aicoh_feed_check(mut st_owner, "tool-call-start", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"\",\"function\":{\"name\":\"first\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_owner, "tool-call-start", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"\",\"function\":{\"name\":\"second\",\"arguments\":\"\"}}}}}") == .Ok { count: 0u64 }
+    assert st_owner.tool_id_owners.len() == 0u64
+    assert aicoh_feed_check(mut st_owner, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_owner, "tool-call-delta", "{\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"arguments\":\"{}\"}}}}}") == .Ok { count: 1u64 }
+    assert st_owner.tool_id_owners.len() == 1u64
+    assert aicoh_feed_check(mut st_owner, "tool-call-delta", "{\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"arguments\":\"\"}}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "cohere encodes tool result parts text alongside content" {
+    let req = Request {
+        model: "command-a-03-2025",
+        messages: [
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", parts: [.Text { text: "one" }] }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c2",
+                    content: "pre:",
+                    parts: [
+                        .Text { text: "a" },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+                        .Text { text: "b" },
+                    ],
+                }],
+            },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c3", content: "legacy" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c4",
+                    content: "pre:",
+                    parts: [.Text { text: "a" }, .Text { text: "b" }],
+                }],
+            },
+        ],
+    }
+    let body: str = cohere_encode_request(req)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body.contains("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"one\"}")
+    let want_c2 = "{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":[{\"type\":\"text\",\"text\":\"pre:\"},{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}},{\"type\":\"text\",\"text\":\"b\"}]}"
+    assert body.contains(want_c2)
+    assert body.contains("{\"role\":\"tool\",\"tool_call_id\":\"c3\",\"content\":\"legacy\"}")
+    assert body.contains("{\"role\":\"tool\",\"tool_call_id\":\"c4\",\"content\":\"pre:ab\"}")
+}
+
+test "cohere partial finish before any step emits Finish without StepFinish" {
+    let st = cohere_state_new()
+    let evs: Vec<StreamEvent> = cohere_finish_partial(mut st)?
+    assert aicoh_count_kind(evs, "step-start") == 0u64
+    assert aicoh_count_kind(evs, "step-finish") == 0u64
+    assert aicoh_count_kind(evs, "finish") == 1u64
+    assert cohere_finish_partial(mut st)?.len() == 0u64
+
+    // Ignoring [DONE] or unknown events before partial finish still omits StepFinish.
+    let st_ign = cohere_state_new()
+    let pre: Vec<StreamEvent> = cohere_feed_data(mut st_ign, "debug", "{\"type\":\"debug\",\"note\":\"skip\"}")?
+    assert pre.len() == 0u64
+    let ign_evs: Vec<StreamEvent> = cohere_finish_partial(mut st_ign)?
+    assert aicoh_count_kind(ign_evs, "step-finish") == 0u64
+    assert aicoh_count_kind(ign_evs, "finish") == 1u64
+}
+
+test "cohere rejects mistyped start and usage fields while a tool call is pending" {
+    let ev_types: Vec<str> = [
+        "content-start",
+        "content-start",
+        "content-start",
+        "content-start",
+        "content-start",
+        "content-start",
+        "tool-call-start",
+        "tool-call-start",
+        "tool-call-start",
+        "tool-call-start",
+        "tool-call-start",
+        "message-end",
+        "message-end",
+        "message-end",
+    ]
+    let bodies: Vec<str> = [
+        "{\"type\":\"content-start\",\"index\":1,\"delta\":123}",
+        "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":[]}}",
+        "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":{\"content\":\"bad\"}}}",
+        "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":123}}}}",
+        "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"type\":\"thinking\",\"thinking\":true}}}}",
+        "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"type\":42}}}}",
+        "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":123}",
+        "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":[]}}}",
+        "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"function\":\"bad\"}}}}",
+        "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":123,\"function\":{\"name\":\"w\",\"arguments\":\"{}\"}}}}}",
+        "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":false,\"arguments\":\"{}\"}}}}}",
+        "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\",\"usage\":\"bad\"}}",
+        "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\",\"usage\":{\"tokens\":{\"input_tokens\":-1}}}}",
+        "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\",\"usage\":{\"tokens\":{\"input_tokens\":18446744073709551616}}}}",
+    ]
+    let setup: str = "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c0\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}}}}"
+    for mode: u64 in 0u64..2u64 {
+        let close_tool: bool = mode == 1u64
+        for bi: u64 in 0u64..ev_types.len() {
+            let st = cohere_state_new()
+            let out: Vec<StreamEvent> = []
+            aicoh_push_all(mut out, cohere_feed_data(mut st, "tool-call-start", setup)?)
+            if close_tool {
+                aicoh_push_all(mut out, cohere_feed_data(mut st, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}")?)
+            }
+            let .Some(first_err) = aicohrt_feed_err(mut st, ev_types[bi], bodies[bi]) else { assert false; return }
+            assert first_err.kind == .InvalidOutput && !first_err.retryable
+            assert stream_is_sealed(st.lifecycle) && stream_is_finished(st.lifecycle) && st.blocks.len() == 0u64 && st.tools.len() == 0u64 && st.tool_id_owners.len() == 0u64
+            let .Some(late_err) = aicohrt_feed_err(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") else { assert false; return }
+            let .Some(strict_err) = aicohrt_finish_err(mut st, .RequireReason) else { assert false; return }
+            let .Some(partial_err) = aicohrt_finish_err(mut st, .AllowPartial) else { assert false; return }
+            assert aicohrt_same_err(first_err, late_err)
+                && aicohrt_same_err(first_err, strict_err)
+                && aicohrt_same_err(first_err, partial_err)
+            assert !ait_has_tool_call(out)
+        }
+    }
+
+    // Malformed JSON after starting a tool call with an explicit id seals, finishes, clears ownership, and replays identically.
+    let st_json = cohere_state_new()
+    let out_json: Vec<StreamEvent> = []
+    aicoh_push_all(mut out_json, cohere_feed_data(mut st_json, "tool-call-start", setup)?)
+    assert !stream_is_sealed(st_json.lifecycle) && !stream_is_finished(st_json.lifecycle) && st_json.tool_id_owners.len() == 1u64
+    let .Some(err_json) = aicohrt_feed_err(mut st_json, "tool-call-delta", "{not-json") else { assert false; return }
+    assert err_json.kind == .InvalidOutput && !err_json.retryable
+    assert stream_is_sealed(st_json.lifecycle) && stream_is_finished(st_json.lifecycle) && st_json.blocks.len() == 0u64 && st_json.tools.len() == 0u64 && st_json.tool_id_owners.len() == 0u64
+    let .Some(err_done) = aicohrt_feed_err(mut st_json, "", "[DONE]") else { assert false; return }
+    let .Some(err_strict) = aicohrt_finish_err(mut st_json, .RequireReason) else { assert false; return }
+    let .Some(err_partial) = aicohrt_finish_err(mut st_json, .AllowPartial) else { assert false; return }
+    assert aicohrt_same_err(err_json, err_done)
+        && aicohrt_same_err(err_json, err_strict)
+        && aicohrt_same_err(err_json, err_partial)
+    assert !ait_has_tool_call(out_json)
+}
+
+// --- Extracted from src/proto_cohere.blood ---
+
+// --- Unit tests (synthetic IDs only) ---
+
+@derive(Copy, Eq, Show)
+priv enum AicohErrCheck {
+    Ok { count: u64 },
+    Failed { kind: ErrorKind, retryable: bool },
+}
+
+priv fn aicoh_push_all(mut dst: Vec<StreamEvent>, src: Vec<StreamEvent>) {
+    for i: u64 in 0u64..src.len() {
+        dst.push(src[i].clone())
+    }
+}
+
+priv fn aicoh_feed_check(mut st: CohereState, event_type: str, data: str) -> AicohErrCheck {
+    let out: AicohErrCheck = try {
+        let evs: Vec<StreamEvent> = cohere_feed_data(mut st, event_type, data)?
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    out
+}
+
+priv fn aicoh_finish_check(mut st: CohereState, mode: FinishMode) -> AicohErrCheck {
+    let out: AicohErrCheck = try {
+        let evs: Vec<StreamEvent> = match mode {
+            .RequireReason => cohere_finish(mut st)?,
+            .AllowPartial => cohere_finish_partial(mut st)?,
+        }
+        .Ok { count: evs.len() }
+    } catch {
+        err => .Failed { kind: err.kind, retryable: err.retryable },
+    }
+    out
+}
+
+priv fn aicoh_join_text(evs: Vec<StreamEvent>) -> str {
+    let b = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextDelta { text, .. } {
+            b.push_str(text)
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn aicoh_join_reasoning(evs: Vec<StreamEvent>, want_field: str) -> str {
+    let b = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ReasoningDelta { text, field, .. } {
+            if field == want_field {
+                b.push_str(text)
+            }
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn aicoh_count_kind(evs: Vec<StreamEvent>, tag: str) -> u64 {
+    let n: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        let matched: bool = match evs[i] {
+            .StepStart => tag == "step-start",
+            .ReasoningStart => tag == "r-start",
+            .ReasoningDelta => tag == "r-delta",
+            .ReasoningEnd => tag == "r-end",
+            .TextStart => tag == "t-start",
+            .TextDelta => tag == "t-delta",
+            .TextEnd => tag == "t-end",
+            .ToolInputStart => tag == "ti-start",
+            .ToolInputDelta => tag == "ti-delta",
+            .ToolInputEnd => tag == "ti-end",
+            .ToolInputError => tag == "tool-input-error",
+            .ToolCall => tag == "tool-call",
+            .StepFinish => tag == "step-finish",
+            .ToolResult => tag == "tool-result",
+            .Compaction => tag == "compaction",
+            .Finish => tag == "finish",
+        }
+        if matched { n += 1u64 }
+    }
+    n
+}
+
+priv struct AicohToolSummary {
+    id: str = "",
+    name: str = "",
+    args: str = "",
+}
+
+priv struct AicohFinishSummary {
+    reason: Option<FinishReason> = .None,
+    raw: str = "",
+    usage: Usage = Usage {},
+}
+
+priv fn aicoh_nth_tool_call(evs: Vec<StreamEvent>, target: u64) -> AicohToolSummary {
+    let seen: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { id, name, arguments_json, .. } {
+            if seen == target {
+                return AicohToolSummary { id: id.clone(), name: name.clone(), args: arguments_json.clone() }
+            }
+            seen += 1u64
+        }
+    }
+    AicohToolSummary {}
+}
+
+priv fn aicoh_finish_info(evs: Vec<StreamEvent>) -> AicohFinishSummary {
+    let r: Option<FinishReason> = .None
+    let raw: str = ""
+    let u: Usage = Usage {}
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .Finish { reason, raw_reason, usage } {
+            r = .Some(reason)
+            raw = raw_reason.clone()
+            u = usage
+        }
+    }
+    AicohFinishSummary { reason: r, raw, usage: u }
+}
+
+priv fn aicoh_step_finish_ok(evs: Vec<StreamEvent>, want_index: u32, want_reason: FinishReason, want_usage: Usage) -> bool {
+    if aicoh_count_kind(evs, "step-start") != 1u64 { return false }
+    if aicoh_count_kind(evs, "step-finish") != 1u64 { return false }
+    if aicoh_count_kind(evs, "finish") != 1u64 { return false }
+    let n: u64 = evs.len()
+    if n < 3u64 { return false }
+    let start_pos: u64 = n
+    for i: u64 in 0u64..n {
+        if evs[i] is .StepStart { index } {
+            if index != want_index { return false }
+            start_pos = i
+        }
+    }
+    if start_pos >= n - 2u64 { return false }
+    let sf_raw: str = ""
+    if evs[n - 2u64] is .StepFinish { index, reason, raw_reason, usage } {
+        if index != want_index || reason != want_reason || usage != want_usage { return false }
+        sf_raw = raw_reason.clone()
+    } else {
+        return false
+    }
+    if evs[n - 1u64] is .Finish { reason, raw_reason, usage } {
+        reason == want_reason && raw_reason == sf_raw && usage == want_usage
+    } else {
+        false
+    }
+}
+
+test "cohere resolves endpoint URLs and Bearer auth headers" {
+    assert cohere_http_endpoint("") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("   ") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("///") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint(COHERE_DEFAULT_BASE_URL) == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("https://api.cohere.com/v2") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("https://api.cohere.com/v2/") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("https://api.cohere.com/v2/chat") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("https://api.cohere.com/v2/chat/") == "https://api.cohere.com/v2/chat"
+    assert cohere_http_endpoint("https://proxy.example/cohere/v2") == "https://proxy.example/cohere/v2/chat"
+    assert cohere_http_endpoint("https://proxy.example/mychat") == "https://proxy.example/mychat/chat"
+    assert cohere_http_endpoint("https://chat") == "https://chat/chat"
+    assert cohere_http_endpoint("http://chat") == "http://chat/chat"
+    assert cohere_http_endpoint("https://chat/") == "https://chat/chat"
+    assert cohere_http_endpoint("https://chat?foo=1") == "https://chat/chat?foo=1"
+    assert cohere_http_endpoint("https://chat/chat") == "https://chat/chat"
+    assert cohere_http_endpoint("https://chat/chat/") == "https://chat/chat"
+    assert cohere_http_endpoint("//chat") == "//chat/chat"
+    assert cohere_http_endpoint("https:///chat") == "https:///chat/chat"
+    assert cohere_http_endpoint("https:/chat") == "https:/chat/chat"
+    assert cohere_http_endpoint("///chat") == "///chat/chat"
+    assert cohere_http_endpoint("//proxy.example/http://chat") == "//proxy.example/http://chat"
+    assert cohere_http_endpoint("/a://chat") == "/a://chat"
+    assert cohere_http_endpoint("https://proxy.example/v2?foo=1") == "https://proxy.example/v2/chat?foo=1"
+    assert cohere_http_endpoint("https://proxy.example/v2///?foo=1&bar=2#frag") == "https://proxy.example/v2/chat?foo=1&bar=2#frag"
+    assert cohere_http_endpoint("https://proxy.example/v2/chat/?foo=1") == "https://proxy.example/v2/chat?foo=1"
+    assert cohere_http_endpoint("https://proxy.example/v2/#frag?x=1") == "https://proxy.example/v2/chat#frag?x=1"
+    assert cohere_http_endpoint("?foo=1") == "https://api.cohere.com/v2/chat?foo=1"
+
+    let with_key: Vec<Header> = cohere_http_headers("sk-test")
+    assert with_key.len() == 2u64
+    assert with_key[0u64].name == "Content-Type" && with_key[0u64].value == "application/json"
+    assert with_key[1u64].name == "Authorization" && with_key[1u64].value == "Bearer sk-test"
+
+    let no_key: Vec<Header> = cohere_http_headers("")
+    assert no_key.len() == 1u64
+    assert no_key[0u64].name == "Content-Type"
+}
+
+test "cohere encodes request messages, thinking, tool_plan, tools, and named tool_choice" {
+    let req = Request {
+        model: "test-cohere",
+        system: "Be concise.",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "Check Paris" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "Think first.", field: "reasoning_content" },
+                    .Reasoning { text: "Call weather.", field: "tool_plan" },
+                    .ToolCall { id: "c1", name: "weather", arguments_json: "{\"city\":\"Paris\"}" },
+                    .ToolCall { id: "c2", name: "ping", arguments_json: "   " },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", tool_name: "weather", content: "{\"temp\":20}" }],
+            },
+        ],
+        tools: [
+            ToolDef { name: "weather", description: "Lookup weather", parameters_json: "{\"type\":\"object\"}" },
+            ToolDef { name: "ping", description: "Ping", parameters_json: "" },
+        ],
+        tool_choice: .Some(.Named { name: "weather" }),
+        max_tokens: .Some(1024u64),
+        temperature_raw: .Some("0.25"),
+    }
+    let body: str = cohere_encode_request(req)?
+    let root: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert ai.internal.json_str(root, "model") == .Some("test-cohere")
+    assert ai.internal.json_bool(root, "stream") == .Some(true)
+    assert ai.internal.json_u64(root, "max_tokens") == .Some(1024u64)
+    assert ai.internal.json_f64(root, "temperature") == .Some(0.25)
+    assert ai.internal.json_str(root, "tool_choice") == .Some("REQUIRED")
+    assert ai.internal.json_get(root, "stream_options").is_none()
+
+    let tools_v: std.json.Value = root.get("tools")?
+    assert ais_opt_at(tools_v, 0u64).is_some()
+    assert ais_opt_at(tools_v, 1u64).is_none()
+    let t0_fn: std.json.Value = tools_v.at(0u64)?.get("function")?
+    assert ai.internal.json_str(t0_fn, "name") == .Some("weather")
+    assert ai.internal.json_get(t0_fn, "strict").is_none()
+
+    let msgs: std.json.Value = root.get("messages")?
+    assert ai.internal.json_str(msgs.at(0u64)?, "role") == .Some("system")
+    assert ai.internal.json_str(msgs.at(0u64)?, "content") == .Some("Be concise.")
+    assert ai.internal.json_str(msgs.at(1u64)?, "role") == .Some("user")
+    let u_c0: std.json.Value = msgs.at(1u64)?.get("content")?.at(0u64)?
+    assert ai.internal.json_str(u_c0, "type") == .Some("text")
+    assert ai.internal.json_str(u_c0, "text") == .Some("Check Paris")
+
+    let asst: std.json.Value = msgs.at(2u64)?
+    assert ai.internal.json_str(asst, "tool_plan") == .Some("Call weather.")
+    let a_c0: std.json.Value = asst.get("content")?.at(0u64)?
+    assert ai.internal.json_str(a_c0, "type") == .Some("thinking")
+    assert ai.internal.json_str(a_c0, "thinking") == .Some("Think first.")
+    let a_tc1: std.json.Value = asst.get("tool_calls")?.at(1u64)?
+    assert ai.internal.json_str(a_tc1.get("function")?, "arguments") == .Some("{}")
+
+    let tmsg: std.json.Value = msgs.at(3u64)?
+    assert ai.internal.json_str(tmsg, "role") == .Some("tool")
+    assert ai.internal.json_str(tmsg, "tool_call_id") == .Some("c1")
+    assert ai.internal.json_str(tmsg, "content") == .Some("{\"temp\":20}")
+
+    let req_auto = Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [ToolDef { name: "ping", description: "Ping", parameters_json: "" }],
+        tool_choice: .Some(.Auto),
+    }
+    let root_auto: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(req_auto)?)?
+    assert ai.internal.json_get(root_auto, "tool_choice").is_none()
+
+    let req_none = Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [ToolDef { name: "ping", description: "Ping", parameters_json: "" }],
+        tool_choice: .Some(.Disabled),
+    }
+    let root_none: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(req_none)?)?
+    assert ai.internal.json_str(root_none, "tool_choice") == .Some("NONE")
+}
+
+test "cohere streams native text and inclusive usage distinct from billed_units" {
+    let st = cohere_state_new()
+    let all: Vec<StreamEvent> = []
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-start", "{\"id\":\"m1\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[],\"tool_plan\":\"\",\"tool_calls\":[],\"citations\":[]}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"Hello \"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"world\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"billed_units\":{\"input_tokens\":4,\"output_tokens\":1},\"tokens\":{\"input_tokens\":499,\"output_tokens\":4},\"cached_tokens\":464}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "", "[DONE]")?)
+    aicoh_push_all(mut all, cohere_finish(mut st)?)
+
+    assert aicoh_join_text(all) == "Hello world"
+    assert aicoh_count_kind(all, "step-start") == 1u64
+    assert aicoh_count_kind(all, "t-start") == 1u64
+    assert aicoh_count_kind(all, "t-delta") == 2u64
+    assert aicoh_count_kind(all, "t-end") == 1u64
+    assert aicoh_count_kind(all, "finish") == 1u64
+
+    let fin: AicohFinishSummary = aicoh_finish_info(all)
+    assert fin.reason == .Some(.Stop)
+    assert fin.raw == "COMPLETE"
+    assert fin.usage.input_tokens == 499u64
+    assert fin.usage.output_tokens == 4u64
+    assert fin.usage.cache_read_tokens == 464u64
+    assert fin.usage.reasoning_tokens == 0u64
+    assert fin.usage.total_tokens == 503u64
+    assert aicoh_step_finish_ok(all, 0u32, .Stop, fin.usage)
+}
+
+test "cohere streams native thinking then text with reasoning tokens" {
+    let st = cohere_state_new()
+    let all: Vec<StreamEvent> = []
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-start", "{\"id\":\"m2\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[]}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"thinking\",\"thinking\":\"\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"thinking\":\"Step 1\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"text\":\"Answer\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":1}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"billed_units\":{\"input_tokens\":13,\"output_tokens\":210},\"tokens\":{\"input_tokens\":1399,\"output_tokens\":215,\"reasoning_tokens\":128},\"cached_tokens\":1360}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "", "[DONE]")?)
+    aicoh_push_all(mut all, cohere_finish(mut st)?)
+
+    assert aicoh_join_reasoning(all, "reasoning_content") == "Step 1"
+    assert aicoh_join_text(all) == "Answer"
+    assert aicoh_count_kind(all, "r-start") == 1u64
+    assert aicoh_count_kind(all, "r-end") == 1u64
+    assert aicoh_count_kind(all, "t-start") == 1u64
+    assert aicoh_count_kind(all, "t-end") == 1u64
+
+    let fin: AicohFinishSummary = aicoh_finish_info(all)
+    assert fin.usage.input_tokens == 1399u64
+    assert fin.usage.output_tokens == 215u64
+    assert fin.usage.reasoning_tokens == 128u64
+    assert fin.usage.cache_read_tokens == 1360u64
+    assert fin.usage.total_tokens == 1614u64
+    assert aicoh_step_finish_ok(all, 0u32, .Stop, fin.usage)
+}
+
+test "cohere streams tool call turn and continues tool loop ignoring citations" {
+    let st0 = cohere_state_new()
+    let ev0: Vec<StreamEvent> = []
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "message-start", "{\"id\":\"t0\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[]}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"thinking\",\"thinking\":\"\"}}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"thinking\":\"Need weather.\"}}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "tool-plan-delta", "{\"type\":\"tool-plan-delta\",\"delta\":{\"message\":{\"tool_plan\":\"Fetch \"}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "tool-plan-delta", "{\"type\":\"tool-plan-delta\",\"delta\":{\"message\":{\"tool_plan\":\"Paris.\"}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"call_w1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"\"}}}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "tool-call-delta", "{\"type\":\"tool-call-delta\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"{\\\"city\\\":\"}}}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "tool-call-delta", "{\"type\":\"tool-call-delta\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"\\\"Paris\\\"}\"}}}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}")?)
+    assert aicoh_count_kind(ev0, "tool-call") == 0u64
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\",\"usage\":{\"tokens\":{\"input_tokens\":265,\"output_tokens\":108,\"reasoning_tokens\":76},\"cached_tokens\":0}}}")?)
+    aicoh_push_all(mut ev0, cohere_feed_data(mut st0, "", "[DONE]")?)
+    aicoh_push_all(mut ev0, cohere_finish(mut st0)?)
+
+    assert aicoh_join_reasoning(ev0, "reasoning_content") == "Need weather."
+    assert aicoh_join_reasoning(ev0, "tool_plan") == "Fetch Paris."
+    assert aicoh_count_kind(ev0, "r-end") == 2u64
+    assert aicoh_count_kind(ev0, "ti-start") == 1u64
+    assert aicoh_count_kind(ev0, "ti-delta") == 2u64
+    assert aicoh_count_kind(ev0, "ti-end") == 1u64
+    assert aicoh_count_kind(ev0, "tool-call") == 1u64
+    let tc0: AicohToolSummary = aicoh_nth_tool_call(ev0, 0u64)
+    assert tc0.id == "call_w1" && tc0.name == "get_weather" && tc0.args == "{\"city\":\"Paris\"}"
+    let f0: AicohFinishSummary = aicoh_finish_info(ev0)
+    assert f0.reason == .Some(.ToolCalls) && f0.raw == "TOOL_CALL"
+
+    let st1 = cohere_state_new()
+    let ev1: Vec<StreamEvent> = []
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "message-start", "{\"id\":\"t1\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[]}}}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"thinking\",\"thinking\":\"\"}}}}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"thinking\":\"Sunny.\"}}}}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "content-start", "{\"type\":\"content-start\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"\"}}}}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "content-delta", "{\"type\":\"content-delta\",\"index\":1,\"delta\":{\"message\":{\"content\":{\"text\":\"It is sunny.\"}}}}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "citation-start", "{\"type\":\"citation-start\",\"index\":1,\"delta\":{\"message\":{\"citations\":{\"start\":0,\"end\":12,\"text\":\"It is sunny.\",\"sources\":[],\"type\":\"TEXT_CONTENT\",\"content_index\":1}}}}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "citation-end", "{\"type\":\"citation-end\",\"index\":1}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "content-end", "{\"type\":\"content-end\",\"index\":1}")?)
+    aicoh_push_all(mut ev1, cohere_feed_data(mut st1, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"tokens\":{\"input_tokens\":427,\"output_tokens\":79,\"reasoning_tokens\":42},\"cached_tokens\":0}}}")?)
+    aicoh_push_all(mut ev1, cohere_finish(mut st1)?)
+
+    assert aicoh_join_reasoning(ev1, "reasoning_content") == "Sunny."
+    assert aicoh_join_text(ev1) == "It is sunny."
+    let f1: AicohFinishSummary = aicoh_finish_info(ev1)
+    assert f1.reason == .Some(.Stop) && f1.raw == "COMPLETE" && f1.usage.total_tokens == 506u64
+}
+
+test "cohere maps all finish reasons and suppresses tools on non-clean finish" {
+    let st_stop = cohere_state_new()
+    assert aicoh_feed_check(mut st_stop, "", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"STOP_SEQUENCE\"}}") == .Ok { count: 1u64 }
+    let fs: AicohFinishSummary = aicoh_finish_info(cohere_finish(mut st_stop)?)
+    assert fs.reason == .Some(.Stop) && fs.raw == "STOP_SEQUENCE"
+
+    let st_max = cohere_state_new()
+    assert aicoh_feed_check(mut st_max, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_max, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_max, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"MAX_TOKENS\"}}") == .Ok { count: 0u64 }
+    let ev_max: Vec<StreamEvent> = cohere_finish(mut st_max)?
+    let fm: AicohFinishSummary = aicoh_finish_info(ev_max)
+    assert fm.reason == .Some(.Length) && fm.raw == "MAX_TOKENS"
+    assert aicoh_count_kind(ev_max, "tool-call") == 0u64
+
+    let st_unk = cohere_state_new()
+    assert aicoh_feed_check(mut st_unk, "", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"OTHER\"}}") == .Ok { count: 1u64 }
+    let fu: AicohFinishSummary = aicoh_finish_info(cohere_finish(mut st_unk)?)
+    assert fu.reason == .Some(.Unknown) && fu.raw == "OTHER"
+
+    let st_err = cohere_state_new()
+    assert aicoh_feed_check(mut st_err, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_err, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"ERROR\"}}") == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert st_err.finish_reason == .Some(.Error) && st_err.raw_finish == "ERROR"
+    assert aicoh_finish_check(mut st_err, .RequireReason) == .Failed { kind: .ProviderUnknown, retryable: true }
+    assert aicoh_finish_check(mut st_err, .AllowPartial) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_to = cohere_state_new()
+    assert aicoh_feed_check(mut st_to, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TIMEOUT\"}}") == .Failed { kind: .ProviderInternal, retryable: true }
+    assert aicoh_finish_check(mut st_to, .RequireReason) == .Failed { kind: .ProviderInternal, retryable: true }
+}
+
+test "cohere reserves supplied tool IDs and wraps fallback IDs with wrapping_add" {
+    let st = cohere_state_new()
+    let all: Vec<StreamEvent> = []
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"k\\\":1}\"}}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"call_0\",\"function\":{\"name\":\"second\",\"arguments\":\"\"}}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":1}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}")?)
+    aicoh_push_all(mut all, cohere_finish(mut st)?)
+
+    assert aicoh_count_kind(all, "ti-start") == 2u64
+    assert aicoh_count_kind(all, "ti-end") == 2u64
+    assert aicoh_count_kind(all, "tool-call") == 2u64
+    let t0: AicohToolSummary = aicoh_nth_tool_call(all, 0u64)
+    let t1: AicohToolSummary = aicoh_nth_tool_call(all, 1u64)
+    assert t0.id == "call_1" && t0.name == "first" && t0.args == "{\"k\":1}"
+    assert t1.id == "call_0" && t1.name == "second" && t1.args == "{}"
+
+    let st_wrap = cohere_state_new()
+    assert aicoh_feed_check(mut st_wrap, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":18446744073709551615,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"wrap_fn\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_wrap, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":18446744073709551615}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_wrap, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"call_18446744073709551615\",\"function\":{\"name\":\"max_fn\",\"arguments\":\"\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_wrap, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_wrap, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Ok { count: 0u64 }
+    let ev_wrap: Vec<StreamEvent> = cohere_finish(mut st_wrap)?
+    assert aicoh_nth_tool_call(ev_wrap, 0u64).id == "call_0"
+    assert aicoh_nth_tool_call(ev_wrap, 1u64).id == "call_18446744073709551615"
+
+    // An unclosed sibling's supplied ID stays reserved so a closed anonymous call cannot collide.
+    let st_open = cohere_state_new()
+    let open_evs = Vec.new<StreamEvent>()
+    let open_s0 = "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"k\\\":1}\"}}}}}"
+    let open_s1 = "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"call_0\",\"function\":{\"name\":\"second\",\"arguments\":\"\"}}}}}"
+    let open_end = "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}"
+    aicoh_push_all(mut open_evs, cohere_feed_data(mut st_open, "tool-call-start", open_s0)?)
+    aicoh_push_all(mut open_evs, cohere_feed_data(mut st_open, "tool-call-end", "{\"index\":0}")?)
+    aicoh_push_all(mut open_evs, cohere_feed_data(mut st_open, "tool-call-start", open_s1)?)
+    aicoh_push_all(mut open_evs, cohere_feed_data(mut st_open, "message-end", open_end)?)
+    aicoh_push_all(mut open_evs, cohere_finish(mut st_open)?)
+    assert aicoh_count_kind(open_evs, "ti-start") == 2u64
+    assert aicoh_count_kind(open_evs, "ti-end") == 1u64
+    assert aicoh_count_kind(open_evs, "tool-call") == 1u64
+    assert aicoh_nth_tool_call(open_evs, 0u64).id == "call_1"
+}
+
+test "cohere enforces terminal sealing after message-end" {
+    let st = cohere_state_new()
+    assert aicoh_feed_check(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"ok\"}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"tokens\":{\"input_tokens\":10,\"output_tokens\":5}}}}") == .Ok { count: 0u64 }
+
+    assert aicoh_feed_check(mut st, "", "[DONE]") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"late\"}}}}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"ERROR\",\"usage\":{\"tokens\":{\"input_tokens\":999,\"output_tokens\":999}}}}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st, "content-delta", "{not-json") == .Ok { count: 0u64 }
+
+    let fin_evs: Vec<StreamEvent> = cohere_finish(mut st)?
+    assert aicoh_count_kind(fin_evs, "t-end") == 1u64
+    assert aicoh_count_kind(fin_evs, "finish") == 1u64
+    let fin: AicohFinishSummary = aicoh_finish_info(fin_evs)
+    assert fin.reason == .Some(.Stop) && fin.raw == "COMPLETE" && fin.usage.total_tokens == 15u64
+    assert cohere_finish(mut st)?.len() == 0u64
+}
+
+test "cohere validates known events, checks usage overflow, and latches feed errors" {
+    let st_ok = cohere_state_new()
+    assert aicoh_feed_check(mut st_ok, "debug", "{\"type\":\"debug\",\"note\":\"ignored\"}") == .Ok { count: 0u64 }
+    let ev_hdr: Vec<StreamEvent> = cohere_feed_data(mut st_ok, "content-delta", "{\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"via-hdr\"}}}}")?
+    assert aicoh_join_text(ev_hdr) == "via-hdr"
+    assert aicoh_feed_check(mut st_ok, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}") == .Ok { count: 0u64 }
+    assert cohere_finish(mut st_ok)?.len() > 0u64
+
+    let st_bad = cohere_state_new()
+    assert aicoh_feed_check(mut st_bad, "content-delta", "{\"type\":\"content-delta\",\"delta\":{\"message\":{\"content\":{\"text\":\"no-idx\"}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_bad, "", "") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_bad, "", "[DONE]") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_bad, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_bad, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_bad, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_plan = cohere_state_new()
+    assert aicoh_feed_check(mut st_plan, "tool-plan-delta", "{\"type\":\"tool-plan-delta\",\"delta\":{\"message\":{}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    let st_fn = cohere_state_new()
+    assert aicoh_feed_check(mut st_fn, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    let st_end = cohere_state_new()
+    assert aicoh_feed_check(mut st_end, "message-end", "{\"type\":\"message-end\",\"delta\":{}}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_ovf = cohere_state_new()
+    assert aicoh_feed_check(mut st_ovf, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"tokens\":{\"input_tokens\":18446744073709551615,\"output_tokens\":1}}}}") == .Failed { kind: .InvalidOutput, retryable: false }
+    assert st_ovf.usage.input_tokens == 0u64 && st_ovf.usage.total_tokens == 0u64
+    assert aicoh_finish_check(mut st_ovf, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_compat = cohere_state_new()
+    assert aicoh_feed_check(mut st_compat, "", "{\"id\":\"x\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"r\"}}]}") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_sse = cohere_state_new()
+    assert aicoh_feed_check(mut st_sse, "error", "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}") == .Failed { kind: .ProviderInternal, retryable: true }
+    assert aicoh_finish_check(mut st_sse, .AllowPartial) == .Failed { kind: .ProviderInternal, retryable: true }
+}
+
+test "cohere distinguishes strict incomplete finish from partial finish" {
+    let st = cohere_state_new()
+    let all: Vec<StreamEvent> = []
+    let e0: Vec<StreamEvent> = cohere_feed_data(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"part\"}}}}")?
+    assert e0.len() == 3u64
+    aicoh_push_all(mut all, e0)
+    let e1: Vec<StreamEvent> = cohere_feed_data(mut st, "tool-plan-delta", "{\"type\":\"tool-plan-delta\",\"delta\":{\"message\":{\"tool_plan\":\"plan\"}}}")?
+    assert e1.len() == 2u64
+    aicoh_push_all(mut all, e1)
+    let e2: Vec<StreamEvent> = cohere_feed_data(mut st, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}}}}")?
+    assert e2.len() == 2u64
+    aicoh_push_all(mut all, e2)
+    assert aicoh_feed_check(mut st, "", "[DONE]") == .Ok { count: 0u64 }
+
+    assert aicoh_finish_check(mut st, .RequireReason) == .Failed { kind: .IncompleteStream, retryable: true }
+
+    let part_evs: Vec<StreamEvent> = cohere_finish_partial(mut st)?
+    assert aicoh_count_kind(part_evs, "t-end") == 1u64
+    assert aicoh_count_kind(part_evs, "r-end") == 1u64
+    assert aicoh_count_kind(part_evs, "ti-end") == 0u64
+    assert aicoh_count_kind(part_evs, "tool-call") == 0u64
+    assert aicoh_count_kind(part_evs, "step-finish") == 1u64
+    assert aicoh_count_kind(part_evs, "finish") == 1u64
+    assert aicoh_finish_info(part_evs).reason == .Some(.Stop)
+    aicoh_push_all(mut all, part_evs)
+    assert aicoh_step_finish_ok(all, 0u32, .Stop, Usage {})
+    assert aicoh_feed_check(mut st, "content-delta", "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"after\"}}}}") == .Ok { count: 0u64 }
+    assert cohere_finish_partial(mut st)?.len() == 0u64
+
+    let st_abort = cohere_state_new()
+    let abort_all: Vec<StreamEvent> = []
+    let a0: Vec<StreamEvent> = cohere_feed_data(mut st_abort, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}}}}")?
+    assert a0.len() == 3u64
+    aicoh_push_all(mut abort_all, a0)
+    let a1: Vec<StreamEvent> = cohere_feed_data(mut st_abort, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}")?
+    assert a1.len() == 1u64
+    aicoh_push_all(mut abort_all, a1)
+    assert aicoh_feed_check(mut st_abort, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Ok { count: 0u64 }
+    let abort_evs: Vec<StreamEvent> = cohere_finish_partial(mut st_abort)?
+    assert aicoh_count_kind(abort_evs, "ti-end") == 0u64
+    assert aicoh_count_kind(abort_evs, "tool-call") == 0u64
+    aicoh_push_all(mut abort_all, abort_evs)
+    assert aicoh_step_finish_ok(abort_all, 0u32, .ToolCalls, Usage {})
+}
+
+priv fn aicoh_encode_check(req: Request) -> Option<ErrorKind> {
+    let out: Option<ErrorKind> = try {
+        let body: str = cohere_encode_request(req)?
+        if body.len() == 0u64 { .Some(.InvalidOutput) } else { .None }
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    out
+}
+
+test "cohere rejects unmatched named tool choice, nameless calls, truncated JSON, and discards unclosed calls on MAX_TOKENS" {
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [ToolDef { name: "weather", description: "Lookup", parameters_json: "" }],
+        tool_choice: .Some(.Named { name: "missing" }),
+    }) == .Some(.InvalidRequest)
+
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [],
+        tool_choice: .Some(.Named { name: "weather" }),
+    }) == .Some(.InvalidRequest)
+
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [],
+        tool_choice: .Some(.Auto),
+    }).is_none()
+
+    // Closed nameless and truncated-JSON calls still fail strict finish and latch.
+    let st_nn = cohere_state_new()
+    assert aicoh_feed_check(mut st_nn, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"arguments\":\"{}\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_nn, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_nn, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Ok { count: 0u64 }
+    assert aicoh_finish_check(mut st_nn, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_nn, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+
+    let st_bad = cohere_state_new()
+    assert aicoh_feed_check(mut st_bad, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"partial\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_bad, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_bad, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Ok { count: 0u64 }
+    assert aicoh_finish_check(mut st_bad, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_bad, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_feed_check(mut st_bad, "", "[DONE]") == .Failed { kind: .InvalidOutput, retryable: false }
+
+    // Unclosed started and unstarted tools are discarded on MAX_TOKENS without ToolInputEnd.
+    let st_sup = cohere_state_new()
+    assert aicoh_feed_check(mut st_sup, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"a\",\"arguments\":\"{\"}}}}}") == .Ok { count: 3u64 }
+    assert aicoh_feed_check(mut st_sup, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"b\",\"arguments\":\"{\"}}}}}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_sup, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"MAX_TOKENS\"}}") == .Ok { count: 0u64 }
+    let sup_evs = cohere_finish(mut st_sup)?
+    assert aicoh_count_kind(sup_evs, "ti-end") == 0u64
+    assert aicoh_count_kind(sup_evs, "tool-call") == 0u64
+    assert aicoh_count_kind(sup_evs, "tool-input-error") == 0u64
+}
+
+test "cohere discards unclosed tool calls at message-end" {
+    let st = cohere_state_new()
+    let all = Vec.new<StreamEvent>()
+    let s0 = "{\"type\":\"message-start\"}"
+    let s1 = "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"call_1\",\"function\":{\"name\":\"lookup\",\"arguments\":\"\"}}}}}"
+    let s2 = "{\"type\":\"tool-call-delta\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"arguments\":\"{\\\"query\\\":\\\"wea\"}}}}}"
+    let s3 = "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"MAX_TOKENS\"}}"
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-start", s0)?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "tool-call-start", s1)?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "tool-call-delta", s2)?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-end", s3)?)
+    aicoh_push_all(mut all, cohere_finish(mut st)?)
+    assert aicoh_count_kind(all, "ti-end") == 0u64
+    assert aicoh_count_kind(all, "tool-call") == 0u64
+    assert aicoh_count_kind(all, "tool-input-error") == 0u64
+    let fin = aicoh_finish_info(all)
+    assert fin.reason == .Some(.Length) && fin.raw == "MAX_TOKENS"
+
+    // Unclosed nameless and partial-JSON calls do not fail strict finish on TOOL_CALL either.
+    let st_tc = cohere_state_new()
+    let tc_evs = Vec.new<StreamEvent>()
+    let nn = "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c_nn\",\"function\":{\"arguments\":\"{}\"}}}}}"
+    let bad = "{\"type\":\"tool-call-start\",\"index\":1,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c_bad\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"part\"}}}}}"
+    let ok = "{\"type\":\"tool-call-start\",\"index\":2,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c_ok\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}}}}"
+    let end_tc = "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}"
+    aicoh_push_all(mut tc_evs, cohere_feed_data(mut st_tc, "tool-call-start", nn)?)
+    aicoh_push_all(mut tc_evs, cohere_feed_data(mut st_tc, "tool-call-start", bad)?)
+    aicoh_push_all(mut tc_evs, cohere_feed_data(mut st_tc, "tool-call-start", ok)?)
+    aicoh_push_all(mut tc_evs, cohere_feed_data(mut st_tc, "tool-call-end", "{\"index\":2}")?)
+    aicoh_push_all(mut tc_evs, cohere_feed_data(mut st_tc, "message-end", end_tc)?)
+    aicoh_push_all(mut tc_evs, cohere_finish(mut st_tc)?)
+    assert aicoh_count_kind(tc_evs, "ti-end") == 1u64
+    assert aicoh_count_kind(tc_evs, "tool-call") == 1u64
+    assert aicoh_count_kind(tc_evs, "tool-input-error") == 0u64
+    assert aicoh_nth_tool_call(tc_evs, 0u64).id == "c_ok"
+}
+
+test "cohere encodes user image media and rejects unsupported or invalid user parts" {
+    let png_req = Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+        }],
+    }
+    let png_body = cohere_encode_request(png_req)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(png_body)?
+    assert png_body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]}")
+
+    let url_req = Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "image/png", url: "https://example.com/pic.png" } }],
+        }],
+    }
+    let url_body = cohere_encode_request(url_req)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(url_body)?
+    assert url_body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/pic.png\"}}]}")
+
+    let mixed_req = Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [
+                .Text { text: "Describe" },
+                .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+            ],
+        }],
+    }
+    let mixed_body = cohere_encode_request(mixed_req)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(mixed_body)?
+    assert mixed_body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Describe\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]}")
+
+    // Unsupported non-image media alone and beside text fail with InvalidRequest.
+    assert aicoh_encode_check(Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "application/pdf", data_base64: "JVBERg==" } }],
+        }],
+    }) == .Some(.InvalidRequest)
+
+    assert aicoh_encode_check(Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "audio/mpeg", url: "https://example.com/a.mp3" } }],
+        }],
+    }) == .Some(.InvalidRequest)
+
+    assert aicoh_encode_check(Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [
+                .Text { text: "Read this" },
+                .Media { media: MediaPart { media_type: "application/pdf", data_base64: "JVBERg==" } },
+            ],
+        }],
+    }) == .Some(.InvalidRequest)
+
+    // Malformed base64, non-http URL, and unsupported user parts fail with InvalidRequest.
+    assert aicoh_encode_check(Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "not!base64" } }],
+        }],
+    }) == .Some(.InvalidRequest)
+
+    assert aicoh_encode_check(Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "image/png", url: "ftp://example.com/pic.png" } }],
+        }],
+    }) == .Some(.InvalidRequest)
+
+    let data_url_req = Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Media { media: MediaPart { media_type: "", url: "data:image/png;base64,QUJD" } }],
+        }],
+    }
+    let data_url_body = cohere_encode_request(data_url_req)?
+    assert data_url_body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]}")
+
+    let bad_mime_err: Option<Error> = try {
+        let _ = cohere_encode_request(Request {
+            model: "command-a-03-2025",
+            messages: [Message {
+                role: .User,
+                parts: [.Media { media: MediaPart { media_type: "", data_base64: "QUJD" } }],
+            }],
+        })?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    assert bad_mime_err.is_some()
+    if bad_mime_err is .Some(err) {
+        assert err.kind == .InvalidRequest && err.message.contains("media type")
+    }
+
+    assert aicoh_encode_check(Request {
+        model: "command-a-03-2025",
+        messages: [Message {
+            role: .User,
+            parts: [.Reasoning { text: "nope" }],
+        }],
+    }) == .Some(.InvalidRequest)
+}
+
+test "cohere validates temperature_raw and parameters_json and rejects unsupported role parts" {
+    let bad_req = Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [
+            ToolDef { name: "empty", description: "e", parameters_json: "   " },
+            ToolDef { name: "broken", description: "b", parameters_json: "{bad" },
+            ToolDef { name: "arr", description: "a", parameters_json: "[1,2]" },
+            ToolDef { name: "ok", description: "o", parameters_json: " {\"type\":\"object\"} " },
+        ],
+        temperature_raw: .Some("0.5, \"injected\": true"),
+    }
+    let bad_root: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(bad_req)?)?
+    assert ai.internal.json_get(bad_root, "temperature").is_none()
+    assert ai.internal.json_get(bad_root, "injected").is_none()
+    let tools_v: std.json.Value = bad_root.get("tools")?
+    assert std.json.encode<std.json.Value>(tools_v.at(0u64)?.get("function")?.get("parameters")?) == "{}"
+    assert std.json.encode<std.json.Value>(tools_v.at(1u64)?.get("function")?.get("parameters")?) == "{}"
+    assert std.json.encode<std.json.Value>(tools_v.at(2u64)?.get("function")?.get("parameters")?) == "{}"
+    assert std.json.encode<std.json.Value>(tools_v.at(3u64)?.get("function")?.get("parameters")?) == "{\"type\":\"object\"}"
+
+    for raw_temp in ["NaN", "Infinity", "1e999", "abc"] {
+        let r: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(Request {
+            model: "test-cohere",
+            messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+            temperature_raw: .Some(raw_temp.clone()),
+        })?)?
+        assert ai.internal.json_get(r, "temperature").is_none()
+    }
+    let ok_temp: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        temperature_raw: .Some(" 0.5 "),
+    })?)?
+    assert ai.internal.json_f64(ok_temp, "temperature") == .Some(0.5)
+
+    // System messages only support text parts.
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .System, parts: [.Reasoning { text: "nope" }] }],
+    }) == .Some(.InvalidRequest)
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .System, parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }] }],
+    }) == .Some(.InvalidRequest)
+
+    // Assistant messages reject tool result and media parts.
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .Assistant, parts: [.ToolResult { call_id: "c1", content: "ok" }] }],
+    }) == .Some(.InvalidRequest)
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .Assistant, parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }] }],
+    }) == .Some(.InvalidRequest)
+
+    // Tool messages only support tool result parts.
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .Tool, parts: [.Text { text: "nope" }] }],
+    }) == .Some(.InvalidRequest)
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [Message { role: .Tool, parts: [.ToolCall { id: "c1", name: "fn", arguments_json: "{}" }] }],
+    }) == .Some(.InvalidRequest)
+}
+
+test "cohere assigns unique block ids when reopening a closed text or thinking index" {
+    let st = cohere_state_new()
+    let all: Vec<StreamEvent> = []
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"a\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"thinking\",\"thinking\":\"p\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"b\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"thinking\",\"thinking\":\"q\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "content-start", "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"c\"}}}}")?)
+    aicoh_push_all(mut all, cohere_feed_data(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}")?)
+    aicoh_push_all(mut all, cohere_finish(mut st)?)
+
+    let text_starts: Vec<str> = []
+    let text_ends: Vec<str> = []
+    let reason_starts: Vec<str> = []
+    let reason_ends: Vec<str> = []
+    for i: u64 in 0u64..all.len() {
+        if all[i] is .TextStart { id } {
+            text_starts.push(id.clone())
+        } else if all[i] is .TextEnd { id, .. } {
+            text_ends.push(id.clone())
+        } else if all[i] is .ReasoningStart { id, .. } {
+            reason_starts.push(id.clone())
+        } else if all[i] is .ReasoningEnd { id, .. } {
+            reason_ends.push(id.clone())
+        }
+    }
+    assert text_starts.len() == 3u64 && text_starts[0u64] == "t_0" && text_starts[1u64] == "t_0_1" && text_starts[2u64] == "t_0_2"
+    assert text_ends.len() == 3u64 && text_ends[0u64] == "t_0" && text_ends[1u64] == "t_0_1" && text_ends[2u64] == "t_0_2"
+    assert reason_starts.len() == 2u64 && reason_starts[0u64] == "r_0" && reason_starts[1u64] == "r_0_1"
+    assert reason_ends.len() == 2u64 && reason_ends[0u64] == "r_0" && reason_ends[1u64] == "r_0_1"
+}
+
+test "cohere encodes sampling parameters, stop_sequences, and ToolChoice.Required" {
+    let body: str = cohere_encode_request(Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        tools: [
+            ToolDef { name: "a", description: "A", parameters_json: "{}" },
+            ToolDef { name: "b", description: "B", parameters_json: "{}" },
+        ],
+        tool_choice: .Some(.Required),
+        top_p_raw: .Some(" 0.75 "),
+        top_k: .Some(40u64),
+        seed: .Some(42u64),
+        stop_sequences: ["END", "STOP"],
+        frequency_penalty_raw: .Some("0.25"),
+        presence_penalty_raw: .Some("0.5"),
+    })?
+    assert body.contains("\"p\":0.75")
+    assert body.contains("\"frequency_penalty\":0.25")
+    assert body.contains("\"presence_penalty\":0.5")
+    let root: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert ai.internal.json_str(root, "tool_choice") == .Some("REQUIRED")
+    let tools_v: std.json.Value = root.get("tools")?
+    assert ais_opt_at(tools_v, 1u64).is_some()
+    assert ai.internal.json_f64(root, "p") == .Some(0.75)
+    assert ai.internal.json_u64(root, "k") == .Some(40u64)
+    assert ai.internal.json_u64(root, "seed") == .Some(42u64)
+    assert ai.internal.json_f64(root, "frequency_penalty") == .Some(0.25)
+    assert ai.internal.json_f64(root, "presence_penalty") == .Some(0.5)
+    let stops_v: std.json.Value = root.get("stop_sequences")?
+    assert ais_opt_str_value(stops_v.at(0u64)?) == .Some("END")
+    assert ais_opt_str_value(stops_v.at(1u64)?) == .Some("STOP")
+    assert ais_opt_at(stops_v, 2u64).is_none()
+
+    let bad_root: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(Request {
+        model: "test-cohere",
+        messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
+        top_p_raw: .Some("NaN"),
+        frequency_penalty_raw: .Some("0.5, \"injected\": true"),
+        presence_penalty_raw: .Some("not-a-number"),
+    })?)?
+    assert ai.internal.json_get(bad_root, "p").is_none()
+    assert ai.internal.json_get(bad_root, "k").is_none()
+    assert ai.internal.json_get(bad_root, "seed").is_none()
+    assert ai.internal.json_get(bad_root, "stop_sequences").is_none()
+    assert ai.internal.json_get(bad_root, "frequency_penalty").is_none()
+    assert ai.internal.json_get(bad_root, "presence_penalty").is_none()
+    assert ai.internal.json_get(bad_root, "injected").is_none()
+}
+
+test "cohere treats whitespace-only tool names as unsupplied and rejects blank-named calls" {
+    let st_fill = cohere_state_new()
+    let evs: Vec<StreamEvent> = []
+    aicoh_push_all(mut evs, cohere_feed_data(mut st_fill, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"   \",\"arguments\":\"{\\\"x\\\":\"}}}}}")?)
+    assert aicoh_count_kind(evs, "ti-start") == 0u64
+    aicoh_push_all(mut evs, cohere_feed_data(mut st_fill, "tool-call-delta", "{\"type\":\"tool-call-delta\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\"read\",\"arguments\":\"1}\"}}}}}")?)
+    aicoh_push_all(mut evs, cohere_feed_data(mut st_fill, "tool-call-delta", "{\"type\":\"tool-call-delta\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"function\":{\"name\":\" \\t \",\"arguments\":\"\"}}}}}")?)
+    aicoh_push_all(mut evs, cohere_feed_data(mut st_fill, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}")?)
+    aicoh_push_all(mut evs, cohere_feed_data(mut st_fill, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}")?)
+    aicoh_push_all(mut evs, cohere_finish(mut st_fill)?)
+    assert aicoh_count_kind(evs, "tool-call") == 1u64
+    let tc: AicohToolSummary = aicoh_nth_tool_call(evs, 0u64)
+    assert tc.id == "c1" && tc.name == "read" && tc.args == "{\"x\":1}"
+
+    let st_blank = cohere_state_new()
+    assert aicoh_feed_check(mut st_blank, "tool-call-start", "{\"type\":\"tool-call-start\",\"index\":0,\"delta\":{\"message\":{\"tool_calls\":{\"id\":\"c1\",\"function\":{\"name\":\"  \\t \",\"arguments\":\"{}\"}}}}}") == .Ok { count: 1u64 }
+    assert aicoh_feed_check(mut st_blank, "tool-call-end", "{\"type\":\"tool-call-end\",\"index\":0}") == .Ok { count: 0u64 }
+    assert aicoh_feed_check(mut st_blank, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"TOOL_CALL\"}}") == .Ok { count: 0u64 }
+    assert aicoh_finish_check(mut st_blank, .RequireReason) == .Failed { kind: .InvalidOutput, retryable: false }
+    assert aicoh_finish_check(mut st_blank, .AllowPartial) == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "cohere fails and latches named error events with empty, blank, or [DONE] payloads" {
+    let st_empty = cohere_state_new()
+    let e1: Option<Error> = aicohrt_feed_err(mut st_empty, "error", "")
+    assert e1.is_some()
+    if e1 is .Some(err) {
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == "provider stream error"
+    }
+    assert aicoh_finish_check(mut st_empty, .RequireReason) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_ws = cohere_state_new()
+    let e2: Option<Error> = aicohrt_feed_err(mut st_ws, "  ERROR ", "   ")
+    assert e2.is_some()
+    if e2 is .Some(err) {
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == "provider stream error"
+    }
+    assert aicoh_finish_check(mut st_ws, .AllowPartial) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_done = cohere_state_new()
+    let e3: Option<Error> = aicohrt_feed_err(mut st_done, "error", "[DONE]")
+    assert e3.is_some()
+    if e3 is .Some(err) {
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == "[DONE]"
+    }
+    assert aicoh_feed_check(mut st_done, "message-start", "{\"type\":\"message-start\"}") == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_upper = cohere_state_new()
+    let e4: Option<Error> = aicohrt_feed_err(mut st_upper, "ERROR", "{\"message\":\"boom\"}")
+    assert e4.is_some()
+    if e4 is .Some(err) {
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == "boom"
+    }
+    assert aicoh_finish_check(mut st_upper, .RequireReason) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_typed = cohere_state_new()
+    let e5: Option<Error> = aicohrt_feed_err(mut st_typed, "error", "{\"type\":\"message-start\",\"message\":\"boom\"}")
+    assert e5.is_some()
+    if e5 is .Some(err) {
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == "boom"
+    }
+    assert aicoh_finish_check(mut st_typed, .AllowPartial) == .Failed { kind: .ProviderUnknown, retryable: true }
+
+    let st_num_typ = cohere_state_new()
+    let e6: Option<Error> = aicohrt_feed_err(mut st_num_typ, "error", "{\"type\":123,\"message\":\"boom\"}")
+    assert e6.is_some()
+    if e6 is .Some(err) {
+        assert err.kind == .ProviderUnknown && err.retryable && err.message == "boom"
+    }
+    let st_plain = cohere_state_new()
+    assert aicoh_feed_check(mut st_plain, "error", "plain failure") == .Failed { kind: .InvalidOutput, retryable: false }
+}
+
+test "cohere wraps Role.System messages as system-update user turns and handles tool-result media" {
+    let sys_body = cohere_encode_request(Request {
+        model: "test-cohere",
+        system: "Top system.",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Lead <tag> & 0" }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message { role: .User, parts: [.Text { text: "Hi" }] },
+            Message { role: .System, parts: [.Text { text: "Rule <1> & 2" }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+        ],
+    })?
+    let sys_root = std.json.decode<std.json.Value>(sys_body)?
+    let msgs = sys_root.get("messages")?
+    assert ai.internal.json_str(msgs.at(0u64)?, "role") == .Some("system")
+    assert ai.internal.json_str(msgs.at(0u64)?, "content") == .Some("Top system.")
+    assert ai.internal.json_str(msgs.at(1u64)?, "role") == .Some("system")
+    assert ai.internal.json_str(msgs.at(1u64)?, "content") == .Some("Lead <tag> & 0")
+    assert ai.internal.json_str(msgs.at(3u64)?, "role") == .Some("user")
+    assert ai.internal.json_str(msgs.at(3u64)?, "content") == .Some("<system-update>\nRule &lt;1&gt; &amp; 2\n</system-update>")
+    assert ais_opt_at(msgs, 4u64).is_none()
+
+    let lead_body = cohere_encode_request(Request {
+        model: "test-cohere",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Only <tag> & 1" }] },
+            Message { role: .User, parts: [.Text { text: "Hi" }] },
+        ],
+    })?
+    let lead_root = std.json.decode<std.json.Value>(lead_body)?
+    let lead_msgs = lead_root.get("messages")?
+    assert ai.internal.json_str(lead_msgs.at(0u64)?, "role") == .Some("system")
+    assert ai.internal.json_str(lead_msgs.at(0u64)?, "content") == .Some("Only <tag> & 1")
+    assert ai.internal.json_str(lead_msgs.at(1u64)?, "role") == .Some("user")
+    assert ais_opt_at(lead_msgs, 2u64).is_none()
+
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "ok" }, .Reasoning { text: "nope" }] },
+            Message { role: .User, parts: [.Text { text: "Hi" }] },
+        ],
+    }) == .Some(.InvalidRequest)
+
+    let img_body = cohere_encode_request(Request {
+        model: "test-cohere",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "img_url",
+                    parts: [.Media { media: MediaPart { media_type: "image/jpeg", url: "https://example.com/second.jpg" } }],
+                }],
+            },
+        ],
+    })?
+    assert img_body.contains("{\"role\":\"tool\",\"tool_call_id\":\"img_url\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/second.jpg\"}}]}")
+
+    assert aicoh_encode_check(Request {
+        model: "test-cohere",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "audio",
+                    parts: [.Media { media: MediaPart { media_type: "audio/wav", data_base64: "Zm9v" } }],
+                }],
+            },
+        ],
+    }) == .Some(.InvalidRequest)
+}
+
+test "cohere ignores unknown content-start type without opening a spurious text block" {
+    let st = cohere_state_new()
+    let _ = cohere_feed_data(mut st, "message-start", "{\"type\":\"message-start\"}")?
+    let ev_start = cohere_feed_data(
+        mut st,
+        "content-start",
+        "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"document\"}}}}",
+    )?
+    assert ev_start.len() == 0u64
+    let ev_end = cohere_feed_data(mut st, "content-end", "{\"type\":\"content-end\",\"index\":0}")?
+    assert ev_end.len() == 0u64
+
+    let ev_delta = cohere_feed_data(
+        mut st,
+        "content-delta",
+        "{\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"ok\"}}}}",
+    )?
+    assert ev_delta.len() == 2u64
+    assert (ev_delta[0u64] is .TextStart) && (ev_delta[1u64] is .TextDelta)
+    let _ = cohere_feed_data(mut st, "message-end", "{\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\"}}")?
+    let _ = cohere_finish(mut st)?
+
+    // Omitted or null content.type without text/thinking opens no block and emits no StepStart.
+    let empty_starts: Vec<str> = [
+        "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{}}}}",
+        "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":null}}}}",
+        "{\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"document\"}}}}",
+    ]
+    for i: u64 in 0u64..empty_starts.len() {
+        let st_e = cohere_state_new()
+        let ev_s = cohere_feed_data(mut st_e, "content-start", empty_starts[i])?
+        let ev_c = cohere_feed_data(mut st_e, "content-end", "{\"type\":\"content-end\",\"index\":0}")?
+        assert ev_s.len() == 0u64 && ev_c.len() == 0u64 && !st_e.step_started && st_e.blocks.len() == 0u64
+    }
+}

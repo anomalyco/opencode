@@ -1,0 +1,8 @@
+/// `ai`: streaming multi-provider LLM SDK (`namespace ai`).
+/// Zero dependencies and pure Sans-I/O codecs/types (Model B manifest, no `caps`/`test_caps`);
+/// callers execute HTTP/TLS transport externally via `ai.HttpPost` and `ai.StreamStop`.
+Package {
+    name: "ai"
+    src: "src"
+    deps: []
+}
