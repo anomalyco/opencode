@@ -474,6 +474,7 @@ const googleDate = "Tue, 01 Dec 2026 12:00:00 GMT"
 const googleTime = Date.parse(googleDate) / 1000
 const clockRejected = () =>
   Response.json({ error: "invalid_dpop_proof" }, { status: 400, headers: { Date: googleDate } })
+const needsAuth = { status: "needs_auth", message: "The sign-in expired" }
 const refreshed = () => Response.json({ access_token: "refreshed-access", expires_in: 3599, scope: quotaScope })
 
 it.effect("retries a refresh rejected for clock skew once, with Google's time", () =>
@@ -505,6 +506,40 @@ it.effect("asks to sign in again from /connect when Google ends the sign-in", ()
     expect(exit._tag).toBe("Failure")
     if (exit._tag === "Failure")
       expect(Cause.pretty(exit.cause)).toContain("Run /connect to sign in with Google again.")
+
+    expect((yield* test.integrations.get(integrationID))?.connections).toMatchObject([{ status: needsAuth }])
+    // The refused token is not sent again, and the error still says what to do.
+    const again = yield* resolve
+    expect(again._tag === "Failure" && Cause.pretty(again.cause)).toContain("Run /connect to sign in again.")
+    expect(test.requests).toHaveLength(1)
+  }),
+)
+
+it.effect("keeps the account signed in when a refresh fails for another reason", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    const resolve = yield* signedIn(test)
+    test.replies.push(new Response(null, { status: 503 }), refreshed())
+    expect((yield* resolve)._tag).toBe("Failure")
+    expect((yield* test.integrations.get(integrationID))?.connections[0]?.status).toBeUndefined()
+    expect(yield* resolve).toMatchObject({ _tag: "Success", value: { access: "refreshed-access" } })
+  }),
+)
+
+it.effect("asks to sign in again when Google refuses the refresh after a 401", () =>
+  Effect.gen(function* () {
+    const test = yield* fixture
+    yield* signedIn(test)
+    const hooks = yield* PluginHooks.Service
+    test.replies.push(Response.json({ error: "invalid_grant" }, { status: 400 }))
+    const event = yield* hooks.trigger("session", "retry", {
+      ...context,
+      error: { type: "provider.auth", message: "Unauthenticated", status: 401 },
+      attempt: 2,
+      decision: { retry: false },
+    })
+    expect(event.decision).toEqual({ retry: false })
+    expect((yield* test.integrations.get(integrationID))?.connections).toMatchObject([{ status: needsAuth }])
   }),
 )
 
