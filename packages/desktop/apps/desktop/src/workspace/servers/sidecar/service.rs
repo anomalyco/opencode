@@ -749,9 +749,7 @@ pub(super) fn ensure(opts: &EnsureOptions<'_>, disposed: &AtomicBool) -> Result<
 pub(super) fn stop(file: &Path, pty: PtyMode, timing: EnsureTiming) -> Result<(), String> {
     let info = read_info(file);
     match (pty, &info) {
-        (PtyMode::Handoff, Some(info)) => {
-            pty_handoff::prepare(file, info, timing.handoff_timeout);
-        }
+        (PtyMode::Handoff, Some(info)) => pty_handoff::prepare(file, info, timing.handoff_timeout),
         _ => pty_handoff::clear(file),
     }
     if let Some(info) = info {

@@ -141,7 +141,7 @@ export const stop = Effect.fn("service.stop")(function* (options: StopOptions = 
   // Terminal handoff is best-effort; it must never keep the old service running.
   yield* Effect.tryPromise(() =>
     options.pty === "handoff" && info !== undefined
-      ? PtyHandoff.prepare(options.file ?? fallback(), info, timing.handoffTimeout).then(() => undefined)
+      ? PtyHandoff.prepare(options.file ?? fallback(), info, timing.handoffTimeout)
       : PtyHandoff.clear(options.file ?? fallback()),
   ).pipe(Effect.catch((cause) => Effect.logWarning("Failed to prepare persistent terminals for replacement", cause)))
   if (info !== undefined) yield* terminate(info, options, timing)

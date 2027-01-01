@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -49,8 +49,6 @@ struct Sidecar {
     source: Source,
     handoff: Option<Handoff>,
     expires_at: i64,
-    #[serde(default)]
-    failed: bool,
 }
 
 #[derive(Serialize)]
@@ -59,12 +57,6 @@ struct SidecarRef<'a> {
     source: SourceRef<'a>,
     handoff: Option<&'a Handoff>,
     expires_at: i64,
-    #[serde(skip_serializing_if = "is_false")]
-    failed: bool,
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
 }
 
 fn handoff_path(file: &Path) -> PathBuf {
@@ -77,41 +69,14 @@ fn same_source(source: &Source, info: &Info) -> bool {
     source.id == info.id && source.pid == info.pid && source.url == info.url
 }
 
-enum ReadOutcome<T> {
-    Ok(T),
-    Absent,
-    Invalid,
-    Unreadable,
-}
-
-fn read_json_state<T: DeserializeOwned>(path: &Path) -> ReadOutcome<T> {
-    let file = match std::fs::File::open(path) {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return ReadOutcome::Absent,
-        Err(_) => return ReadOutcome::Unreadable,
-    };
-    let mut buf = Vec::new();
-    if file.take(MAX_JSON_FILE_BYTES + 1).read_to_end(&mut buf).is_err() {
-        return ReadOutcome::Unreadable;
-    }
-    if (buf.len() as u64) > MAX_JSON_FILE_BYTES {
-        return ReadOutcome::Invalid;
-    }
-    match serde_json::from_slice(&buf) {
-        Ok(value) => ReadOutcome::Ok(value),
-        Err(_) => ReadOutcome::Invalid,
-    }
-}
-
 fn read_json_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
-    match read_json_state(path) {
-        ReadOutcome::Ok(value) => Some(value),
-        ReadOutcome::Absent | ReadOutcome::Invalid | ReadOutcome::Unreadable => None,
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    file.take(MAX_JSON_FILE_BYTES + 1).read_to_string(&mut buf).ok()?;
+    if (buf.len() as u64) > MAX_JSON_FILE_BYTES {
+        return None;
     }
-}
-
-fn read_state(file: &Path) -> ReadOutcome<Sidecar> {
-    read_json_state(&handoff_path(file))
+    serde_json::from_str(&buf).ok()
 }
 
 fn read(file: &Path) -> Option<Sidecar> {
@@ -164,146 +129,29 @@ fn parse_handoff(body: &Value) -> Result<Option<Handoff>, String> {
     Ok(Some(handoff))
 }
 
-const LOCK_STALE: Duration = Duration::from_secs(5);
-const LOCK_RETRY: Duration = Duration::from_millis(10);
-const LOCK_TIMEOUT: Duration = Duration::from_millis(200);
-
-struct SidecarLock {
-    dir: PathBuf,
-    token: String,
-}
-
-impl Drop for SidecarLock {
-    fn drop(&mut self) {
-        std::fs::remove_file(self.dir.join(&self.token)).ok();
-        std::fs::remove_dir(&self.dir).ok();
-    }
-}
-
-fn random_hex() -> Option<String> {
+fn publish(file: &Path, info: &Info, handoff: Option<Handoff>) -> bool {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).ok()?;
-    let mut out = String::with_capacity(16);
-    for b in nonce {
-        out.push(HEX[(b >> 4) as usize] as char);
-        out.push(HEX[(b & 0x0f) as usize] as char);
+    getrandom::fill(&mut nonce).ok();
+    let mut suffix = *b".pty-handoff.0000000000000000.tmp";
+    for (i, &b) in nonce.iter().enumerate() {
+        suffix[13 + i * 2] = HEX[(b >> 4) as usize];
+        suffix[13 + i * 2 + 1] = HEX[(b & 0x0f) as usize];
     }
-    Some(out)
-}
-
-fn is_stale(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
-        .is_some_and(|age| age > LOCK_STALE)
-}
-
-fn reclaim_stale_lock(lock: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(lock) else {
-        return false;
-    };
-    let mut empty = true;
-    let mut removed = false;
-    for entry in entries {
-        empty = false;
-        let Ok(entry) = entry else { continue };
-        let entry_path = entry.path();
-        if !is_stale(&entry_path) {
-            continue;
-        }
-        match std::fs::remove_file(&entry_path) {
-            Ok(()) => removed = true,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => removed = true,
-            Err(_) => {}
-        }
-    }
-    if (empty && is_stale(lock)) || removed {
-        return std::fs::remove_dir(lock).is_ok();
-    }
-    false
-}
-
-fn acquire_lock(file: &Path) -> Option<SidecarLock> {
-    let mut name = file.as_os_str().to_os_string();
-    name.push(".pty-handoff.lock");
-    let path = PathBuf::from(name);
-    let token = random_hex()?;
-    let mut staging_name = path.as_os_str().to_os_string();
-    staging_name.push(".");
-    staging_name.push(&token);
-    let staging = PathBuf::from(staging_name);
-    std::fs::create_dir(&staging).ok()?;
-    let mut lock = SidecarLock { dir: staging, token };
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    opts.open(lock.dir.join(&lock.token)).ok()?;
-    let deadline = Instant::now() + LOCK_TIMEOUT;
-    loop {
-        match std::fs::rename(&lock.dir, &path) {
-            Ok(()) => {
-                lock.dir = path;
-                return Some(lock);
-            }
-            Err(err)
-                if matches!(
-                    err.kind(),
-                    std::io::ErrorKind::AlreadyExists
-                        | std::io::ErrorKind::DirectoryNotEmpty
-                        | std::io::ErrorKind::PermissionDenied
-                ) => {}
-            Err(_) => return None,
-        }
-        if reclaim_stale_lock(&path) && Instant::now() < deadline {
-            continue;
-        }
-        if Instant::now() >= deadline {
-            return None;
-        }
-        std::thread::sleep(LOCK_RETRY);
-    }
-}
-
-enum PublishOutcome {
-    Written,
-    Prepared,
-    Skipped,
-    Failed,
-}
-
-fn publish(file: &Path, info: &Info, handoff: Option<Handoff>, failed: bool) -> PublishOutcome {
-    if let Some(parent) = file.parent() {
-        std::fs::create_dir_all(parent).ok();
-    }
-    let Some(_lock) = acquire_lock(file) else { return PublishOutcome::Failed };
-    if failed {
-        match read_state(file) {
-            ReadOutcome::Unreadable => return PublishOutcome::Skipped,
-            ReadOutcome::Ok(existing) if should_keep(&existing, info) => {
-                return if is_prepared(&existing, info) { PublishOutcome::Prepared } else { PublishOutcome::Skipped };
-            }
-            ReadOutcome::Ok(_) | ReadOutcome::Absent | ReadOutcome::Invalid => {}
-        }
-    }
-    let Some(nonce) = random_hex() else { return PublishOutcome::Failed };
     let mut tmp_name = file.as_os_str().to_os_string();
-    tmp_name.push(".pty-handoff.");
-    tmp_name.push(&nonce);
-    tmp_name.push(".tmp");
+    if let Ok(s) = std::str::from_utf8(&suffix) {
+        tmp_name.push(s);
+    }
     let tmp = PathBuf::from(tmp_name);
     let expires_at = handoff.as_ref().map_or_else(|| now_ms() + 30_000, |h| h.expires_at);
     let sidecar = SidecarRef {
         source: SourceRef { id: info.id.as_deref(), pid: info.pid, url: &info.url },
         handoff: handoff.as_ref(),
         expires_at,
-        failed,
     };
+    if let Some(parent) = tmp.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -311,102 +159,51 @@ fn publish(file: &Path, info: &Info, handoff: Option<Handoff>, failed: bool) -> 
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let Ok(file_handle) = opts.open(&tmp) else { return PublishOutcome::Failed };
+    let Ok(file_handle) = opts.open(&tmp) else { return false };
     let write_ok = {
         let mut writer = std::io::BufWriter::new(file_handle);
         serde_json::to_writer(&mut writer, &sidecar).is_ok()
             && std::io::Write::flush(&mut writer).is_ok()
     };
-    let published = write_ok && std::fs::rename(&tmp, handoff_path(file)).is_ok();
-    if !published {
+    if !write_ok || std::fs::rename(&tmp, handoff_path(file)).is_err() {
         std::fs::remove_file(&tmp).ok();
-        return PublishOutcome::Failed;
+        return false;
     }
-    PublishOutcome::Written
-}
-
-fn is_prepared(record: &Sidecar, info: &Info) -> bool {
-    !record.failed && record.expires_at > now_ms() && same_source(&record.source, info)
-}
-
-fn should_keep(record: &Sidecar, info: &Info) -> bool {
-    !record.failed
-        && record.expires_at > now_ms()
-        && (record.handoff.is_some() || same_source(&record.source, info))
+    true
 }
 
 fn prepared(file: &Path, info: &Info) -> bool {
-    read(file).is_some_and(|existing| is_prepared(&existing, info))
+    read(file).is_some_and(|existing| existing.expires_at > now_ms() && same_source(&existing.source, info))
 }
 
-fn clear_if_unprepared(file: &Path, info: &Info) -> bool {
-    let sidecar = handoff_path(file);
-    if !sidecar.exists() {
-        return false;
-    }
-    // If another caller holds the lock (likely publishing), skip unlinking.
-    let Some(_lock) = acquire_lock(file) else {
-        return prepared(file, info);
-    };
-    match read_state(file) {
-        ReadOutcome::Absent | ReadOutcome::Unreadable => return false,
-        ReadOutcome::Ok(record) if is_prepared(&record, info) => return true,
-        ReadOutcome::Ok(record) if should_keep(&record, info) => return false,
-        ReadOutcome::Ok(_) | ReadOutcome::Invalid => {}
-    }
-    clear(file);
-    false
-}
-
-/// `PtyHandoff.prepare` (`packages/client/src/pty-handoff.ts`). Returns whether the server
-/// answered (or another caller had already prepared its ticket).
-pub(super) fn prepare(file: &Path, info: &Info, timeout: Duration) -> bool {
+/// `PtyHandoff.prepare` (`packages/client/src/pty-handoff.ts`).
+pub(super) fn prepare(file: &Path, info: &Info, timeout: Duration) {
     if prepared(file, info) {
-        return true;
+        return;
     }
-    let (ok, handoff) = match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout)
-        .and_then(|v| parse_handoff(&v))
-    {
-        Ok(handoff) => (true, handoff),
+    match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout).and_then(|v| parse_handoff(&v)) {
+        Ok(handoff) => {
+            publish(file, info, handoff);
+        }
         Err(_) => {
             if prepared(file, info) {
-                return true;
+                return;
             }
             post_pty(info, "/api/experimental/persistent-pty/shutdown", timeout).ok();
-            if prepared(file, info) {
-                return true;
-            }
-            (false, None)
         }
-    };
-    match publish(file, info, handoff, !ok) {
-        PublishOutcome::Written => ok,
-        PublishOutcome::Prepared => true,
-        PublishOutcome::Skipped | PublishOutcome::Failed => false,
     }
 }
 
 /// `PtyHandoff.tryPrepare` (`packages/client/src/pty-handoff.ts`): bounded recovery preparation
-/// for the unresponsive-eviction path. One handoff attempt, no `/shutdown` fallback, no failed
-/// marker, and on failure only clears a sidecar that is not a concurrent caller's fresh ticket.
+/// for the unresponsive-eviction path. One handoff attempt, no `/shutdown` fallback, and writes
+/// or removes nothing on failure.
 pub(super) fn prepare_for_recovery(file: &Path, info: &Info, timeout: Duration) -> bool {
     if prepared(file, info) {
         return true;
     }
-    match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout)
-        .and_then(|v| parse_handoff(&v))
-    {
-        Ok(handoff) => match publish(file, info, handoff, false) {
-            PublishOutcome::Written | PublishOutcome::Prepared => true,
-            PublishOutcome::Skipped => false,
-            PublishOutcome::Failed => clear_if_unprepared(file, info),
-        },
-        Err(_) => {
-            if prepared(file, info) {
-                return true;
-            }
-            clear_if_unprepared(file, info)
-        }
+    match post_pty(info, "/api/experimental/persistent-pty/handoff", timeout).and_then(|v| parse_handoff(&v)) {
+        Ok(handoff) => publish(file, info, handoff),
+        Err(_) => prepared(file, info),
     }
 }
 
@@ -419,9 +216,7 @@ pub(super) fn environment(file: &Path, base_env: &BTreeMap<String, String>) -> B
         return env;
     };
     let current: Option<Info> = read_json_file(file);
-    let valid = !record.failed
-        && record.expires_at > now_ms()
-        && current.as_ref().is_none_or(|c| same_source(&record.source, c));
+    let valid = record.expires_at > now_ms() && current.as_ref().is_none_or(|c| same_source(&record.source, c));
     if valid && let Some(handoff) = &record.handoff && let Ok(json) = serde_json::to_string(handoff) {
         env.insert("OPENCODE_PTY_HANDOFF".into(), json);
     } else {

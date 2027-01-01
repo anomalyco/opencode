@@ -165,9 +165,11 @@ test("stops the registered service even when terminal handoff fails", async () =
 
   expect(await fixture.signal()).toBe(stopSignal)
   expect(await Bun.file(registration).exists()).toBe(false)
-  const sidecar = await Bun.file(registration + ".pty-handoff").json()
-  expect(sidecar.handoff).toBeNull()
-  expect(sidecar.failed).toBe(true)
+  expect(await Bun.file(registration + ".pty-handoff").exists()).toBe(false)
+  expect((await Bun.file(registration + ".pty-requests").text()).trim().split("\n")).toEqual([
+    "/api/experimental/persistent-pty/handoff",
+    "/api/experimental/persistent-pty/shutdown",
+  ])
 })
 
 test("stop escalates when the registration disappears before the process exits", async () => {

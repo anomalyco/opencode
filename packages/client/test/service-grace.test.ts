@@ -1,8 +1,7 @@
 import { NodeFileSystem } from "@effect/platform-node"
 import { expect, test } from "bun:test"
 import { Effect } from "effect"
-import { chmod, mkdir, rename, rm, rmdir, stat, utimes, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { writeFile } from "node:fs/promises"
 import { Service } from "../src/effect/service"
 import { ensure } from "../src/promise/service"
 import { PtyHandoff } from "../src/pty-handoff"
@@ -102,32 +101,23 @@ for (const client of clients) {
     expect(endpoint.url).toBe(replacement.url)
   })
 
-  test(`${client.name} clears a stale handoff when an unresponsive service misses its prepare window`, async () => {
+  test(`${client.name} replaces without a handoff or failure sidecar when an unresponsive service misses its prepare window`, async () => {
     await using fixture = await serviceFixture()
     const registration = fixture.registration
     const existing = fixture.spawn("handoff-timeout")
     await fixture.waitForFile()
-    const original = await Bun.file(registration).json()
-    await writeFile(
-      registration + ".pty-handoff",
-      JSON.stringify({
-        source: { id: original.id, pid: original.pid, url: original.url },
-        handoff: null,
-        expiresAt: Date.now() - 1_000,
-      }),
-    )
-    expect(await Bun.file(registration + ".pty-handoff").exists()).toBe(true)
 
     const endpoint = await client.ensure(
       {
         file: registration,
         version: "test",
-        command: fixture.command("delayed", "10"),
+        command: fixture.command("environment"),
       },
       nineProbes,
     )
     const replacement = await Bun.file(registration).json()
     fixture.track(replacement.pid)
+    for (const pid of await fixture.starts()) fixture.track(pid)
 
     expect(await existing.exited).toBe(stoppedExitCode)
     expect(await fixture.signal()).toBe(stopSignal)
@@ -145,6 +135,7 @@ for (const client of clients) {
         .text()
         .catch(() => undefined),
     ).toBe(catchesSigterm ? "0" : undefined)
+    expect(await Bun.file(registration + `.handoff-${replacement.pid}`).text()).toBe("null")
     expect(await Bun.file(registration + ".pty-handoff").exists()).toBe(false)
     expect(endpoint.url).toBe(replacement.url)
   })
@@ -191,111 +182,48 @@ for (const client of clients) {
   })
 }
 
-test("tryPrepare and prepare preserve a ticket published concurrently under the sidecar lock", async () => {
+test("tryPrepare preserves a valid ticket and ignores an expired ticket on failure", async () => {
   await using fixture = await serviceFixture()
   const registration = fixture.registration
   const sidecar = registration + ".pty-handoff"
-  const lock = registration + ".pty-handoff.lock"
-  let handoffSeen = Promise.withResolvers<void>()
+  let requests = 0
+  let publishOnRequest: unknown
   const server = Bun.serve({
     port: 0,
-    fetch(request) {
-      if (new URL(request.url).pathname === "/api/experimental/persistent-pty/handoff") handoffSeen.resolve()
+    async fetch() {
+      requests += 1
+      if (publishOnRequest !== undefined) await writeFile(sidecar, JSON.stringify(publishOnRequest))
       return new Response(null, { status: 500 })
     },
   })
   const info: Info = { id: "owner", version: "test", url: server.url.toString(), pid: process.pid }
-  const fresh = {
+  const ticket = (expiresAt: number) => ({
     source: { id: info.id, pid: info.pid, url: info.url },
     handoff: {
       directory: registration + ".daemon",
       instanceID: "inst",
-      ticket: "fresh-ticket",
-      expiresAt: Date.now() + 30_000,
+      ticket: "ticket",
+      expiresAt,
     },
-    expiresAt: Date.now() + 30_000,
-  }
-  const stale = {
-    source: { id: info.id, pid: info.pid, url: info.url },
-    handoff: null,
-    expiresAt: Date.now() - 1_000,
-  }
-  const holdLock = async (token: string) => {
-    await mkdir(lock)
-    await writeFile(join(lock, token), "")
-  }
-  const releaseLock = async (token: string) => {
-    await rm(join(lock, token), { force: true })
-    await rmdir(lock)
-  }
+    expiresAt,
+  })
   try {
-    // While another caller holds the lock past the retry budget, tryPrepare skips unlinking.
-    await writeFile(sidecar, JSON.stringify(stale))
-    await holdLock("holder-1")
+    await writeFile(registration, JSON.stringify(info))
+    await writeFile(sidecar, JSON.stringify(ticket(Date.now() - 1_000)))
     expect(await PtyHandoff.tryPrepare(registration, info, 100)).toBe(false)
-    expect(await Bun.file(sidecar).exists()).toBe(true)
+    expect((await PtyHandoff.environment(registration)).OPENCODE_PTY_HANDOFF).toBeUndefined()
 
-    // When a concurrent publisher renames a fresh ticket and releases the lock, tryPrepare keeps it and returns true.
-    handoffSeen = Promise.withResolvers<void>()
-    const pendingRecovery = PtyHandoff.tryPrepare(registration, info, 100)
-    await handoffSeen.promise
-    await Bun.sleep(20)
-    await writeFile(sidecar + ".tmp", JSON.stringify(fresh))
-    await rename(sidecar + ".tmp", sidecar)
-    await releaseLock("holder-1")
-    expect(await pendingRecovery).toBe(true)
+    const fresh = ticket(Date.now() + 30_000)
+    publishOnRequest = fresh
+    expect(await PtyHandoff.tryPrepare(registration, info, 100)).toBe(true)
     expect(await Bun.file(sidecar).json()).toEqual(fresh)
 
-    // A failing prepare does not overwrite a fresh ticket published while it waited for the lock.
-    await writeFile(sidecar, JSON.stringify(stale))
-    await holdLock("holder-2")
-    handoffSeen = Promise.withResolvers<void>()
-    const pendingPrepare = PtyHandoff.prepare(registration, info, 100)
-    await handoffSeen.promise
-    await Bun.sleep(20)
-    await writeFile(sidecar + ".tmp", JSON.stringify(fresh))
-    await rename(sidecar + ".tmp", sidecar)
-    await releaseLock("holder-2")
-    expect(await pendingPrepare).toBe(true)
+    const before = requests
+    expect(await PtyHandoff.tryPrepare(registration, info, 100)).toBe(true)
+    expect(requests).toBe(before)
     expect(await Bun.file(sidecar).json()).toEqual(fresh)
-
-    // Reclaiming a stale token removes only that token and never steals a lock holding a fresh token.
-    const oldTime = new Date(Date.now() - 10_000)
-    await writeFile(sidecar, JSON.stringify(stale))
-    await holdLock("fresh-token")
-    await writeFile(join(lock, "stale-token"), "")
-    await utimes(join(lock, "stale-token"), oldTime, oldTime)
-    expect(await PtyHandoff.tryPrepare(registration, info, 100)).toBe(false)
-    expect(await Bun.file(join(lock, "stale-token")).exists()).toBe(false)
-    expect(await Bun.file(join(lock, "fresh-token")).exists()).toBe(true)
-    expect(await Bun.file(sidecar).exists()).toBe(true)
-    await releaseLock("fresh-token")
-
-    // A lock holding only a stale token is reclaimed and the stale sidecar is cleared.
-    await holdLock("only-stale")
-    await utimes(join(lock, "only-stale"), oldTime, oldTime)
-    expect(await PtyHandoff.tryPrepare(registration, info, 100)).toBe(false)
-    expect(await Bun.file(sidecar).exists()).toBe(false)
-    expect(await stat(lock).catch(() => undefined)).toBeUndefined()
-
-    // An unreadable sidecar is neither unlinked by tryPrepare nor overwritten by a failing prepare.
-    if (process.platform !== "win32" && process.getuid?.() !== 0) {
-      await writeFile(sidecar, JSON.stringify(fresh))
-      await chmod(sidecar, 0o000)
-      try {
-        expect(await PtyHandoff.tryPrepare(registration, info, 100)).toBe(false)
-        expect(await PtyHandoff.prepare(registration, info, 100)).toBe(false)
-      } finally {
-        await chmod(sidecar, 0o600).catch(() => {})
-      }
-      expect(await Bun.file(sidecar).json()).toEqual(fresh)
-    }
-
-    // Missing parent directory never rejects tryPrepare.
-    expect(await PtyHandoff.tryPrepare(registration + ".missing/service.json", info, 100)).toBe(false)
+    expect((await PtyHandoff.environment(registration)).OPENCODE_PTY_HANDOFF).toBe(JSON.stringify(fresh.handoff))
   } finally {
-    await chmod(sidecar, 0o600).catch(() => {})
-    await rm(lock, { recursive: true, force: true }).catch(() => {})
     server.stop(true)
   }
 })
