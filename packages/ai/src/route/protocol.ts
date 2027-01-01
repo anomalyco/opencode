@@ -8,6 +8,7 @@ import {
   type ProtocolID,
 } from "../schema/index.js"
 import { flattenRequest } from "../protocols/shared.js"
+import type { Media } from "../media.js"
 import type { ToolUpdateEncoding } from "../tool-updates.js"
 
 /**
@@ -56,6 +57,8 @@ export interface Protocol<Body, Frame, Event, State> {
   readonly asyncTools?: boolean
   /** Whether `body.from` sends tool namespaces natively; otherwise `make` hands it flattened requests. */
   readonly namespaces?: boolean
+  /** Media input kinds this protocol encodes. */
+  readonly media?: Media.Support
   /** Tool schema sanitizer for every model on this protocol unless the model's compatibility sets one. */
   readonly sanitizer?: LanguageModelSanitizerCompatibility
   /** The `native` keys this API types, which `body.from` maps or drops; `withNative` sends every other key as written. */
@@ -120,6 +123,7 @@ export const extend = <
   inner: Protocol<InnerBody, Frame, InnerEvent, InnerState>,
   patch: {
     readonly id?: ProtocolID
+    readonly media?: Media.Support
     readonly nativeKeys?: ReadonlyArray<string>
     readonly from?: (
       request: TextRequest,
@@ -133,6 +137,7 @@ export const extend = <
   return make({
     ...inner,
     id: patch.id ?? inner.id,
+    media: patch.media ?? inner.media,
     nativeKeys: patch.nativeKeys ? [...inner.nativeKeys, ...patch.nativeKeys] : inner.nativeKeys,
     body: { from },
     stream: (patch.stream ?? inner.stream) as ProtocolStream<Frame, Event, State>,

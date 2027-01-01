@@ -6,8 +6,9 @@ import { ProviderID } from "./schema/ids.js"
 import { AIError } from "./schema/errors.js"
 import { NativeMetadata } from "./schema/options.js"
 import { assetState, stateOf } from "./media-state.js"
+import type { Model } from "./model.js"
 import type { HttpMiddleware } from "./route/executor.js"
-import { detectMediaType } from "./utils/media-type.js"
+import { detectMediaType, mimeEssence } from "./utils/media-type.js"
 
 export { detectMediaType } from "./utils/media-type.js"
 
@@ -70,6 +71,78 @@ export const kindOf = (mediaType: string): Kind => {
   if (lower.startsWith("audio/")) return "audio"
   if (lower === "application/pdf" || lower.startsWith("text/")) return "document"
   return "other"
+}
+
+/** Media input kinds a language API can declare in `Support`. */
+export type SupportKind = Exclude<Kind, "other">
+
+/**
+ * Per-kind media input support on a language API: `true` for any subtype, or an exact lowercase MIME allowlist.
+ * Omitted kinds are unsupported.
+ */
+export type Support = Readonly<Partial<Record<SupportKind, true | ReadonlyArray<string>>>>
+
+const MIME_ALIASES = new Map<string, string>([
+  ["image/jpg", "image/jpeg"],
+  ["audio/x-wav", "audio/wav"],
+  ["audio/wave", "audio/wav"],
+  ["audio/vnd.wave", "audio/wav"],
+  ["audio/mp3", "audio/mpeg"],
+  ["audio/mpga", "audio/mpeg"],
+  ["audio/x-aac", "audio/aac"],
+  ["audio/x-flac", "audio/flac"],
+  ["audio/m4a", "audio/mp4"],
+  ["audio/x-m4a", "audio/mp4"],
+  ["audio/x-aiff", "audio/aiff"],
+  ["video/mov", "video/quicktime"],
+  ["video/avi", "video/x-msvideo"],
+  ["video/wmv", "video/x-ms-wmv"],
+  ["video/mpg", "video/mpeg"],
+  ["video/mpegs", "video/mpeg"],
+])
+
+const canonicalMime = (essence: string) => MIME_ALIASES.get(essence) ?? essence
+
+/**
+ * Whether `model` (its API's declared `media` support and its `modalities.input`, when present) accepts `mediaType`.
+ * Undeclared `api.media` or `modalities.input` are treated as permissive so custom APIs and unknown models are not
+ * rejected.
+ */
+export const supports = (model: Pick<Model, "api" | "modalities">, mediaType: string): boolean => {
+  const essence = mimeEssence(mediaType)
+  if (!essence.includes("/")) return false
+  const raw = kindOf(essence)
+  const kind: SupportKind = raw === "other" ? "document" : raw
+  const declared = model.api.media
+  if (declared !== undefined) {
+    const rule = declared[kind]
+    if (rule === undefined) return false
+    // Protocol allowlists match exact MIME keys as each encoder looks them up (e.g. Bedrock rejects `video/mov`).
+    if (rule !== true && !rule.includes(essence)) return false
+  }
+  const input = model.modalities?.input
+  if (input === undefined) return true
+  if (input.length === 0) return false
+  if (kind === "document") {
+    if (essence === "application/pdf")
+      return input.some((entry) => {
+        const normalized = mimeEssence(entry)
+        return normalized === "application/pdf" || normalized === "pdf" || normalized === "document"
+      })
+    if (essence.startsWith("text/"))
+      return input.some((entry) => {
+        const normalized = mimeEssence(entry)
+        return normalized === essence || normalized === "text" || normalized === "document"
+      })
+    // Catalogs only enumerate text, PDF, and image/audio/video modalities; other documents (e.g. Office files) are
+    // governed by `api.media.document`.
+    return true
+  }
+  const canonical = canonicalMime(essence)
+  return input.some((entry) => {
+    const normalized = canonicalMime(mimeEssence(entry))
+    return normalized === kind || normalized === canonical
+  })
 }
 
 /** Container-independent facts about the payload; raw PCM audio relies on these because it has no header. */

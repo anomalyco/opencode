@@ -917,6 +917,7 @@ export const nativeKeys = Object.keys(Options.fields)
 
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: { image: true, document: true, audio: true, video: true },
   body: {
     from: fromRequest,
   },

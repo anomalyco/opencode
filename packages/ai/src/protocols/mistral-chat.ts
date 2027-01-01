@@ -726,6 +726,7 @@ export const nativeKeys = Object.keys(MistralOptions.fields)
 
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: { image: true, document: ["application/pdf"], audio: true },
   body: { from: fromRequest },
   nativeKeys,
   stream: {

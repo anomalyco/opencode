@@ -740,6 +740,10 @@ impl LanguageProtocol for PlainAnthropicMessagesProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::MESSAGES)
+    }
+
     fn path(&self) -> &'static str {
         PATH
     }
@@ -785,6 +789,10 @@ pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -
 impl LanguageProtocol for AnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
+    }
+
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::MESSAGES)
     }
 
     fn path(&self) -> &'static str {

@@ -295,6 +295,7 @@ export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 
 export const protocol = Protocol.make({
   id: "venice-chat",
+  media: OpenAIChat.protocol.media,
   body: { from: fromRequest },
   nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields)],
   stream: {

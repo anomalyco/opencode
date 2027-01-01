@@ -271,6 +271,10 @@ impl LanguageProtocol for OpenResponsesProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::IMAGE_DOC_VIDEO)
+    }
+
     fn path(&self) -> &'static str {
         PATH
     }

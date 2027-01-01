@@ -118,6 +118,10 @@ impl LanguageProtocol for GroqChatProtocol {
         "groq-chat"
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::CHAT)
+    }
+
     fn path(&self) -> &'static str {
         "/chat/completions"
     }

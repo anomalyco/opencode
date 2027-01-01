@@ -947,6 +947,7 @@ const onHalt = (state: ParserState): ReadonlyArray<StreamEvent> => {
  */
 export const protocol = Protocol.make({
   id: ADAPTER,
+  media: BedrockMedia.support,
   body: {
     from: fromRequest,
   },
