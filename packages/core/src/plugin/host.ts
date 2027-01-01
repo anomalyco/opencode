@@ -249,6 +249,28 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         })
       },
     },
+    automation: {
+      // A plugin has no UI listener to answer an interactive ask, so asks settle unattended, as they do over HTTP.
+      // A JavaScript plugin can pass any shape, so validate it against the type-side schema before storing it.
+      create: (input) =>
+        Schema.decodeUnknownEffect(Schema.toType(Automation.CreateInput))(input).pipe(
+          Effect.mapError((error) => new Automation.InvalidError({ reason: error.message })),
+          Effect.flatMap((decoded) => automations.create(decoded)),
+          Effect.provideService(Permission.Unattended, []),
+        ),
+      list: (input) => automations.list(input),
+      get: (input) => automations.get(input.automationID),
+      update: (input) =>
+        Schema.decodeUnknownEffect(Schema.toType(Automation.Update))(input).pipe(
+          Effect.mapError((error) => new Automation.InvalidError({ reason: error.message })),
+          Effect.flatMap((decoded) => automations.update(input.automationID, decoded)),
+          Effect.provideService(Permission.Unattended, []),
+        ),
+      pause: (input) => automations.pause(input.automationID),
+      resume: (input) => automations.resume(input.automationID),
+      run: (input) => automations.runNow(input.automationID),
+      remove: (input) => automations.remove(input.automationID),
+    },
     provider: {
       list: (input) => fromLocation(input, Provider.Service, providers, (providers) => providers.available()),
       get: (input) =>

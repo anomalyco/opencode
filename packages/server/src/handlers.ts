@@ -13,6 +13,7 @@ import { SkillHandler } from "./handlers/skill"
 import { RpcHandler } from "./handlers/rpc"
 import { EventHandler } from "./handlers/event"
 import { AgentHandler } from "./handlers/agent"
+import { AutomationHandler } from "./handlers/automation"
 import { PluginHandler } from "./handlers/plugin"
 import { ServerHandler } from "./handlers/server"
 import { DebugHandler } from "./handlers/debug"
@@ -55,6 +56,7 @@ export const handlers = Layer.mergeAll(
   McpHandler,
   CredentialHandler,
   ProjectHandler,
+  AutomationHandler,
   FormHandler,
   PermissionHandler,
   FileSystemHandler,

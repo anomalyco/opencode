@@ -6,6 +6,7 @@ export type { RpcApi, RpcCallOptions, RpcClient, RpcEventPayload } from "./rpc.j
 export type { SelectedEvent, SubscribeOptions } from "../shared-events.js"
 
 export type AgentApi = Client["agent"]
+export type AutomationApi = Client["automation"]
 export type CommandApi = Client["command"]
 export type ConfigApi = Client["config"]
 export type CredentialApi = Client["credential"]

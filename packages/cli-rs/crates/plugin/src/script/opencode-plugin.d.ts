@@ -1121,14 +1121,235 @@ declare module "opencode:plugin" {
 
   export type ArtifactVisibility = "local" | "private" | "public"
 
+  export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
+
+  export type AutomationActionCode = {
+    type: "code"
+    code: string
+    args?: unknown
+    state: unknown
+    timeout?: number
+  }
+
+  export type AutomationActionInput = AutomationPromptActionInput | AutomationCodeActionInput | AutomationShellActionInput
+
+  export type AutomationActionPrompt = {
+    type: "prompt"
+    prompt: string
+    to: AutomationTarget
+  }
+
+  export type AutomationActionShell = {
+    type: "shell"
+    command: string
+    timeout?: number
+  }
+
+  export type AutomationActionUpdate = AutomationActionUpdatePrompt | AutomationActionUpdateCode | AutomationActionUpdateShell
+
+  export type AutomationActionUpdateCode = {
+    type: "code"
+    code?: string
+    args?: unknown
+    timeout?: number | null
+    state?: unknown
+  }
+
+  export type AutomationActionUpdatePrompt = {
+    type: "prompt"
+    prompt?: string
+    to?: AutomationTarget
+  }
+
+  export type AutomationActionUpdateShell = {
+    type: "shell"
+    command?: string
+    timeout?: number | null
+  }
+
+  export type AutomationCodeActionInput = {
+    type: "code"
+    code: unknown
+    args?: unknown
+    state?: unknown
+    timeout?: number
+  }
+
+  export type AutomationDoneReason = "finished" | "expired"
+
   /** A duration such as "90 seconds", "5 minutes" or "2 hours". */
   export type AutomationDuration = string
 
   export type AutomationID = string
 
+  export type AutomationInfo = {
+    id: AutomationID
+    name: string
+    projectID: ProjectID
+    sessionID?: SessionID
+    directory: AbsolutePath
+    schedule: AutomationSchedule
+    action: AutomationAction
+    running: boolean
+    runCount: number
+    last?: AutomationLastResult
+    time: AutomationTime
+  }
+
+  export type AutomationLastResult = AutomationLastResultFired | AutomationLastResultLate | AutomationLastResultSkipped | AutomationLastResultFailed | AutomationLastResultDisabled | AutomationLastResultExpired
+
+  export type AutomationLastResultDisabled = {
+    type: "disabled"
+    at?: number
+  }
+
+  export type AutomationLastResultExpired = {
+    type: "expired"
+    at?: number
+  }
+
+  export type AutomationLastResultFailed = {
+    type: "failed"
+    at?: number
+    output?: string
+  }
+
+  export type AutomationLastResultFired = {
+    type: "fired"
+    at?: number
+    output?: string
+    sessionID?: SessionID
+  }
+
+  export type AutomationLastResultLate = {
+    type: "late"
+    at?: number
+    output?: string
+    sessionID?: SessionID
+  }
+
+  export type AutomationLastResultSkipped = {
+    type: "skipped"
+    at?: number
+    output?: string
+  }
+
+  /** Opaque pagination cursor returned as cursor.next in the previous response. */
+  export type AutomationListCursor = string
+
+  export type AutomationListResponse = {
+    data: AutomationInfo[]
+    cursor: {
+      next?: AutomationListCursor | null
+    }
+  }
+
   export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
 
+  export type AutomationPromptActionInput = {
+    type: "prompt"
+    prompt: unknown
+    to?: AutomationTarget
+  }
+
+  export type AutomationSchedule = AutomationScheduleTimer | AutomationScheduleWatch
+
+  export type AutomationScheduleTimer = {
+    type: "timer"
+    trigger: AutomationTimerTrigger
+    state: AutomationTimerState
+  }
+
+  export type AutomationScheduleWatch = {
+    type: "watch"
+    trigger: AutomationTriggerEvent
+    state: AutomationWatchState
+  }
+
+  export type AutomationShellActionInput = {
+    type: "shell"
+    command: unknown
+    timeout?: number
+  }
+
   export type AutomationStatus = "active" | "paused" | "done"
+
+  export type AutomationTarget = AutomationTargetSession | AutomationTargetSubagent
+
+  export type AutomationTargetSession = {
+    type: "session"
+    sessionID: SessionID
+  }
+
+  export type AutomationTargetSubagent = {
+    type: "subagent"
+    agent: AgentID
+    model?: ModelRef
+  }
+
+  export type AutomationTime = {
+    created: number
+    updated: number
+    expires?: number
+    lastRun?: number
+  }
+
+  export type AutomationTimerState = AutomationTimerStateActive | AutomationTimerStatePaused | AutomationTimerStateDone
+
+  export type AutomationTimerStateActive = {
+    type: "active"
+    nextDue: number
+  }
+
+  export type AutomationTimerStateDone = {
+    type: "done"
+    reason: AutomationDoneReason
+  }
+
+  export type AutomationTimerStatePaused = {
+    type: "paused"
+    nextDue: number
+  }
+
+  export type AutomationTimerTrigger = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron
+
+  export type AutomationTriggerAt = {
+    type: "at"
+    at: number
+  }
+
+  export type AutomationTriggerCron = {
+    type: "cron"
+    cron: unknown
+    tz: unknown
+  }
+
+  export type AutomationTriggerEvent = {
+    type: "event"
+    server: string
+    event: string
+    args?: Record<string, unknown>
+  }
+
+  export type AutomationTriggerEvery = {
+    type: "every"
+    every: unknown
+  }
+
+  export type AutomationWatchState = AutomationWatchStateActive | AutomationWatchStatePaused | AutomationWatchStateDone
+
+  export type AutomationWatchStateActive = {
+    type: "active"
+  }
+
+  export type AutomationWatchStateDone = {
+    type: "done"
+    reason: AutomationDoneReason
+  }
+
+  export type AutomationWatchStatePaused = {
+    type: "paused"
+  }
 
   export type BlobAudio = {
     type: "audio"
@@ -4969,6 +5190,44 @@ declare module "opencode:plugin" {
         location: LocationPublicRef
         data: AgentInfo[]
       }>
+    }
+    automation: {
+      create: (input: {
+        sessionID: SessionID
+        name: unknown
+        trigger: AutomationTimerTrigger
+        action: AutomationActionInput
+        expires?: number
+      }) => Promise<AutomationInfo>
+      get: (input: {
+        automationID: string
+      }) => Promise<AutomationInfo>
+      list: (input?: {
+        projectID?: string
+        sessionID?: string
+        status?: "active" | "paused" | "done"
+        limit?: number
+        cursor?: string
+      }) => Promise<AutomationListResponse>
+      pause: (input: {
+        automationID: string
+      }) => Promise<AutomationInfo>
+      remove: (input: {
+        automationID: string
+      }) => Promise<void>
+      resume: (input: {
+        automationID: string
+      }) => Promise<AutomationInfo>
+      run: (input: {
+        automationID: string
+      }) => Promise<AutomationInfo>
+      update: (input: {
+        automationID: string
+        name?: string
+        trigger?: AutomationTimerTrigger
+        expires?: number | null
+        action?: AutomationActionUpdate
+      }) => Promise<AutomationInfo>
     }
     command: {
       list: (input?: {

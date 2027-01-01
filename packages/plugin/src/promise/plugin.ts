@@ -31,6 +31,7 @@ export interface Context {
   readonly options: PluginOptions
   readonly agent: AgentDomain
   readonly aisdk: AISDKDomain
+  readonly automation: OpenCodeClient["automation"]
   readonly command: CommandDomain
   readonly credential: Pick<CredentialApi, "activate">
   readonly event: EventDomain
@@ -42,7 +43,7 @@ export interface Context {
      */
     readonly generate: Omit<ExperimentalGenerateApi, "video" | "speech">
     readonly artifact: ExperimentalArtifactDomain
-    /** Create, list and delete automations. Creation fails while automations are off where they would run. */
+    /** @deprecated Use `ctx.automation`. Removed in the next minor. */
     readonly automation: Pick<OpenCodeClient["experimental"]["automation"], "create" | "list" | "delete">
     /** Send phone notifications, and edit or drop them before they are sent. */
     readonly push: ExperimentalPushDomain
