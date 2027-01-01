@@ -2,6 +2,7 @@ import { describe, expect, spyOn } from "bun:test"
 import { DateTime, Effect, Layer, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Automation } from "@opencode/core/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
@@ -43,13 +44,13 @@ const localEnvironment = Layer.succeed(
 
 /** An in-memory Automation service. The real one is covered in automation.test.ts; this exercises the tool layer. */
 const memory = () => {
-  const rows = new Map<Automation.ID, Automation.Info>()
+  const rows = new Map<Automation.ID, AutomationLegacy.Info>()
   const config = { enabled: true }
-  const find = (id: Automation.ID): Effect.Effect<Automation.Info, Automation.NotFoundError> => {
+  const find = (id: Automation.ID): Effect.Effect<AutomationLegacy.Info, Automation.NotFoundError> => {
     const info = rows.get(id)
     return info ? Effect.succeed(info) : Effect.fail(new Automation.NotFoundError({ automationID: id }))
   }
-  const update = (id: Automation.ID, status: Automation.Info["status"]) =>
+  const update = (id: Automation.ID, status: AutomationLegacy.Info["status"]) =>
     find(id).pipe(
       Effect.map((info) => {
         const next = { ...info, status }
@@ -57,10 +58,21 @@ const memory = () => {
         return next
       }),
     )
+  const unused = () => Effect.die("unused in tool-automation test")
   const service = Automation.Service.of({
+    stable: {
+      create: unused,
+      update: unused,
+      list: unused,
+      get: unused,
+      pause: unused,
+      resume: unused,
+      run: unused,
+      remove: unused,
+    },
     create: (input) =>
       Effect.sync(() => {
-        const info: Automation.Info = {
+        const info: AutomationLegacy.Info = {
           id: Automation.ID.make(`aut_${rows.size + 1}`),
           name: input.name,
           projectID: projects[input.sessionID!]!,
@@ -96,8 +108,8 @@ const memory = () => {
             ...changes,
             action: changes.action ? { ...info.action, ...changes.action } : info.action,
           }
-          rows.set(id, next as Automation.Info)
-          return next as Automation.Info
+          rows.set(id, next as AutomationLegacy.Info)
+          return next as AutomationLegacy.Info
         }),
       ),
     pause: (id) => update(id, "paused"),

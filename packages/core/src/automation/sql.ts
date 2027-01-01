@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm"
 import { index, integer, sqliteTable, text } from "drizzle-orm/sqlite-core"
 import type { Schema } from "effect"
 import type { Automation } from "@opencode/schema/automation"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import type { Agent } from "@opencode/schema/agent"
 import type { ProjectID } from "@opencode/schema/project-id"
 import { Timestamps } from "../database/schema.sql.js"
@@ -18,9 +19,9 @@ export const AutomationTable = sqliteTable(
     /** Where it runs, recorded at creation. */
     directory: text().notNull(),
     name: text().notNull(),
-    trigger: text({ mode: "json" }).$type<Automation.Trigger>().notNull(),
+    trigger: text({ mode: "json" }).$type<AutomationLegacy.Trigger>().notNull(),
     tz: text().notNull(),
-    action: text({ mode: "json" }).$type<Automation.Action>().notNull(),
+    action: text({ mode: "json" }).$type<AutomationLegacy.Action>().notNull(),
     status: text().$type<Automation.Status>().notNull().default("active"),
     next_due_at: integer(),
     expires_at: integer(),

@@ -313,6 +313,14 @@ const fetchOpencode = (url: string, init: Init) =>
     )
     const location = yield* Effect.serviceOption(Location.Service)
     if (directories.length > 0) yield* authorizeDirectories(directories, location, execution, canonical)
+    // Honor existing deny rules targeting the deprecated /api/experimental/automation path until the next minor.
+    if (target.pathname === "/api/automation" || target.pathname.startsWith("/api/automation/")) {
+      yield* permission.assertNotDenied({
+        action: "opencode_api",
+        resources: [`${method} /api/experimental${target.pathname.slice("/api".length)}`],
+        ...Permission.invocation(execution),
+      })
+    }
     const preview = bodyPreview(body)
     yield* ask(permission, canonical, {
       action: "opencode_api",

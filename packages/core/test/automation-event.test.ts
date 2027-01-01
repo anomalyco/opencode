@@ -4,6 +4,7 @@ import { ChatCompletions } from "@opencode/ai/apis"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { Automation } from "@opencode/core/automation"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { AutomationEvent } from "@opencode/core/automation/event"
 import { AutomationTable } from "@opencode/core/automation/sql"
 import { Agent } from "@opencode/core/agent"
@@ -224,11 +225,11 @@ const setup = Effect.fnUntraced(function* (
     automations,
     location,
     sessions,
-    create: (overrides?: Partial<Automation.Request>) =>
+    create: (overrides?: Partial<AutomationLegacy.Request>) =>
       automations.create({ ...request, ...overrides, sessionID }, invocation),
     start: automations.run.pipe(Effect.forkScoped({ startImmediately: true })),
     // Wait for durable results of a push without advancing the scheduler's clock.
-    settled: (id: Automation.ID, until: (row: Automation.Info) => boolean) =>
+    settled: (id: Automation.ID, until: (row: AutomationLegacy.Info) => boolean) =>
       automations
         .get(id)
         .pipe(
@@ -333,7 +334,7 @@ for (const terminal of ["success", "failure"]) {
   it.effect(`pushes pending then ${terminal} through one automation, with no timer or tool poll`, () =>
     Effect.gen(function* () {
       const { automations, methods, opened, cancelled, event, settled } = yield* setup()
-      const input = Schema.decodeUnknownSync(Automation.Request)(request)
+      const input = Schema.decodeUnknownSync(AutomationLegacy.Request)(request)
       const info = yield* automations.create({ ...input, sessionID }, invocation)
       yield* automations.run.pipe(Effect.forkScoped({ startImmediately: true }))
       const stream = yield* opened

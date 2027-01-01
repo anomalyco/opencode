@@ -18,6 +18,7 @@ test("exposes every standard HTTP API group", () => {
     "mcp",
     "credential",
     "project",
+    "automation",
     "form",
     "permission",
     "file",
@@ -100,6 +101,7 @@ test("exposes every standard HTTP API group", () => {
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
   expect(Object.keys(client.experimental.browser)).toEqual(["tunnel"])
   expect(Object.keys(client.experimental.browser.tunnel)).toEqual(["token", "grant"])
+  expect(Object.keys(client.automation)).toEqual(["create", "list", "get", "update", "pause", "resume", "run", "remove"])
   expect(Object.keys(client.experimental.automation)).toEqual([
     "create",
     "list",

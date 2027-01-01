@@ -47,6 +47,16 @@ export function host(overrides: Overrides = {}): Plugin.Context {
     aisdk: overrides.aisdk ?? {
       hook: () => Effect.die("unused aisdk.hook"),
     },
+    automation: overrides.automation ?? {
+      create: () => Effect.die("unused automation.create"),
+      list: () => Effect.die("unused automation.list"),
+      get: () => Effect.die("unused automation.get"),
+      update: () => Effect.die("unused automation.update"),
+      pause: () => Effect.die("unused automation.pause"),
+      resume: () => Effect.die("unused automation.resume"),
+      run: () => Effect.die("unused automation.run"),
+      remove: () => Effect.die("unused automation.remove"),
+    },
     provider: overrides.provider ?? {
       list: () => Effect.die("unused provider.list"),
       get: () => Effect.die("unused provider.get"),
