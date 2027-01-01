@@ -45,6 +45,31 @@ macro_rules! define_provider_handle {
 
         impl_provider_handle_methods!($Name);
     };
+    (
+        @without_api_key
+        $(#[$meta:meta])*
+        pub struct $Name:ident;
+    ) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone)]
+        pub struct $Name {
+            inner: crate::provider::Provider,
+        }
+
+        impl $Name {
+            pub(crate) fn from_provider(inner: crate::provider::Provider) -> Self {
+                Self { inner }
+            }
+
+            /// Return a modified copy overriding `base_url` across every API served by this provider.
+            pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+                self.inner = self.inner.base_url(base_url);
+                self
+            }
+        }
+
+        impl_provider_handle_methods!(@without_api_key $Name);
+    };
 }
 
 /// Implement the shared forwarding methods and `AsRef`/`From` conversions for a typed provider
@@ -53,6 +78,17 @@ macro_rules! define_provider_handle {
 #[cfg(any_provider)]
 macro_rules! impl_provider_handle_methods {
     ($Name:ident) => {
+        impl_provider_handle_methods!(@without_api_key $Name);
+
+        impl $Name {
+            /// Return a modified copy with an explicit API key (keeping auth header/prefix).
+            pub fn api_key(mut self, key: impl Into<crate::secret::Secret>) -> Self {
+                self.inner = self.inner.api_key(key);
+                self
+            }
+        }
+    };
+    (@without_api_key $Name:ident) => {
         impl $Name {
             /// Return ID.
             pub fn id(&self) -> &crate::schema::ids::ProviderId {
@@ -62,12 +98,6 @@ macro_rules! impl_provider_handle_methods {
             /// All model IDs bundled in this provider's models.dev catalog (empty if none).
             pub fn models(&self) -> Vec<&str> {
                 self.inner.models()
-            }
-
-            /// Return a modified copy with an explicit API key (keeping auth header/prefix).
-            pub fn api_key(mut self, key: impl Into<crate::secret::Secret>) -> Self {
-                self.inner = self.inner.api_key(key);
-                self
             }
 
             /// Return a modified copy that sends no authentication header.
