@@ -1,5 +1,6 @@
 export * as Shell from "./shell.js"
 
+import { rmdir } from "node:fs/promises"
 import path from "path"
 import {
   Cause,
@@ -212,6 +213,38 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
 
+// Guards local project output directories while a command is creating its file, so `cleanup` cannot `rmdir` a
+// directory between `ensureDir` and opening the output file.
+const activeOutputDirs = new Map<string, number>()
+const removingOutputDirs = new Map<string, Promise<void>>()
+
+const acquireOutputDir = (dir: string) =>
+  Effect.sync(() => {
+    activeOutputDirs.set(dir, (activeOutputDirs.get(dir) ?? 0) + 1)
+  })
+
+const releaseOutputDir = (dir: string) =>
+  Effect.sync(() => {
+    const next = (activeOutputDirs.get(dir) ?? 1) - 1
+    if (next <= 0) {
+      activeOutputDirs.delete(dir)
+      return
+    }
+    activeOutputDirs.set(dir, next)
+  })
+
+const removeEmptyOutputDir = (dir: string) =>
+  Effect.suspend(() => {
+    if (activeOutputDirs.has(dir) || removingOutputDirs.has(dir)) return Effect.void
+    const pending = rmdir(dir)
+      .catch(() => {})
+      .finally(() => {
+        if (removingOutputDirs.get(dir) === pending) removingOutputDirs.delete(dir)
+      })
+    removingOutputDirs.set(dir, pending)
+    return Effect.promise(() => pending)
+  })
+
 export const cleanup = Effect.fn("Shell.cleanup")(function* () {
   const fs = yield* FSUtil.Service
   const global = yield* Global.Service
@@ -245,6 +278,10 @@ export const cleanup = Effect.fn("Shell.cleanup")(function* () {
     files.flat().filter((file) => processes.get(file)?.lifecycle.status !== "running"),
     RETENTION,
   )
+  yield* Effect.forEach(projects, (project) => removeEmptyOutputDir(path.join(directory, project.name)), {
+    concurrency: 8,
+    discard: true,
+  })
   const cutoff = Date.now() - Duration.toMillis(RETENTION)
   yield* Effect.forEach(
     processes.values(),
@@ -921,7 +958,8 @@ const layer = () =>
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          const newlines = store.newlines() ?? (whole ? ToolOutput.newlinesIn(whole) : yield* countNewlines(store, size))
+          const newlines =
+            store.newlines() ?? (whole ? ToolOutput.newlinesIn(whole) : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
           const endsRead = whole
@@ -982,14 +1020,6 @@ const layer = () =>
         const storagePath = target.local
           ? path.join(outputDir, `${id}.out`)
           : yield* ShellCapture.remoteStoragePath(target, invocation.cwd, location.project.id, id)
-        // Created per command on local hosts: the directory can be removed while the Location stays open.
-        if (target.local) {
-          yield* fs
-            .ensureDir(outputDir)
-            .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })))
-          if (process.platform !== "win32") yield* fs.chmod(outputDir, 0o700).pipe(Effect.ignore)
-        }
-
         // Prefix output paths outside the Location's or session's current environment so `read` resolves them on the
         // environment that actually holds the file.
         const file =
@@ -1022,21 +1052,38 @@ const layer = () =>
           outputPath: storagePath,
         }
 
-        if (daemonRuns && target.local) {
-          return yield* daemonRuns.create(baseInput).pipe(
-            Effect.catchTags({
-              "PersistentPty.UnavailableError": (error) =>
-                Effect.logWarning("process daemon unavailable; spawning shell command instead", {
-                  error: error.message,
-                }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
-              // The daemon may have run it: never run it again here.
-              "PersistentPty.RequestError": (cause) =>
-                Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
-            }),
-          )
-        }
+        if (!target.local) return yield* spawned.runs.create({ ...baseInput, target })
 
-        return yield* spawned.runs.create({ ...baseInput, target })
+        return yield* Effect.acquireUseRelease(
+          acquireOutputDir(outputDir),
+          () =>
+            Effect.gen(function* () {
+              const removing = removingOutputDirs.get(outputDir)
+              if (removing) yield* Effect.promise(() => removing)
+              // Created per command on local hosts: the directory can be removed while the Location stays open.
+              yield* fs
+                .ensureDir(outputDir)
+                .pipe(
+                  Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                )
+              if (process.platform !== "win32") yield* fs.chmod(outputDir, 0o700).pipe(Effect.ignore)
+              if (daemonRuns) {
+                return yield* daemonRuns.create(baseInput).pipe(
+                  Effect.catchTags({
+                    "PersistentPty.UnavailableError": (error) =>
+                      Effect.logWarning("process daemon unavailable; spawning shell command instead", {
+                        error: error.message,
+                      }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
+                    // The daemon may have run it: never run it again here.
+                    "PersistentPty.RequestError": (cause) =>
+                      Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                  }),
+                )
+              }
+              return yield* spawned.runs.create({ ...baseInput, target })
+            }),
+          () => releaseOutputDir(outputDir),
+        )
       })
 
       return Service.of({
