@@ -3757,6 +3757,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "serde_json",
+ "unicode-normalization",
  "unicode-segmentation",
  "wasm-bindgen",
 ]

@@ -722,7 +722,7 @@ impl RowSpec {
             crate::turns::Calls::Files => true,
             crate::turns::Calls::Reads => self.get_disclosure(s.expanded()).is_some_and(Disclosure::is_open),
             crate::turns::Calls::One => steps.first().and_then(crate::turns::Step::tool_ref).is_some_and(|t| {
-                !t.files.is_empty() || {
+                crate::images::shows_tool(t.name, t.payload, t.files) || {
                     let cx = crate::tools::Ctx { session, live, sticky: 0.0 };
                     let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
                     s.shows_body_with(cx, &call, after_changes)

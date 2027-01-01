@@ -620,7 +620,7 @@ fn shape(t: &Transcript, shown: usize, mi: usize, detail: &crate::detail::Detail
                 Part::Tool(t) => {
                     let (id, name, status, payload, files) = (&*t.id, t.name.as_str(), &t.status, &t.payload, t.files());
                     let sum = payload.summary();
-                    (2u8, id, name, std::mem::discriminant(status), crate::detail::failed_summary(name, status, sum), sum.job_id_str(), crate::images::shows(files)).hash(h);
+                    (2u8, id, name, std::mem::discriminant(status), crate::detail::failed_summary(name, status, sum), sum.job_id_str(), crate::images::shows_tool(name, payload, files)).hash(h);
                     (sum.input.input_hash, sum.metadata_hash).hash(h);
                     if name == "execute" {
                         crate::turns::codemode::hash_execute_flattened_signature(id, status, payload, execute_block, h);
