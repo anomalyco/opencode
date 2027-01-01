@@ -173,6 +173,15 @@ fn set_current(key: &ServerKey) {
     opencode_kit::project::set_project_scope(key.as_str());
 }
 
+/// Seeds the local sidecar endpoint for a `--scene` without marking the runtime live.
+pub(super) fn seed_sidecar_for_story(url: &str) {
+    RUNTIME.with_borrow_mut(|r| {
+        r.sidecar = Some(Server::new(url).with_scope(ServerKey::SIDECAR));
+        r.sidecar_gen = r.sidecar_gen.wrapping_add(1);
+        r.registry_stamp = None;
+    });
+}
+
 /// The app's own server, as the first window's launch found it.
 pub fn set_sidecar(server: &Server) {
     RUNTIME.with_borrow_mut(|r| {

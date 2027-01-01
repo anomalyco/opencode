@@ -178,6 +178,42 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
     }
 }
 
+fn seed_devices_multi(s: &mut App) {
+    use opencode_kit::servers::{HttpBase, ServerKey};
+    use opencode_servers::ServerConn;
+    use opencode_servers::health::{Endpoint, ProbeResult, Slot};
+    let make_server = |url: &str, name: &str| crate::servers::Server {
+        url: url.to_owned(),
+        username: None,
+        password: None,
+        name: Some(name.to_owned()),
+        label: None,
+        auth_token: None,
+        worker_enabled: None,
+        relays: None,
+        p2p_device_id: None,
+        worker_server_pub: None,
+    };
+    let slot = |url: &str, result: ProbeResult| Slot::Settled {
+        endpoint: Endpoint { http: HttpBase::new(url), auth: String::new(), managed: false },
+        result,
+        attempt: rune::machine::Attempt(1),
+    };
+    let own_url = "http://127.0.0.1:4096";
+    let romulus_url = "https://romulus.example.com";
+    let staging_url = "https://staging.example.com";
+    let key_of = |url: &str| ServerConn::http_server(url).map_or_else(|| ServerKey::new(url), |c| c.key());
+    crate::servers::seed_for_story(
+        own_url,
+        vec![make_server(romulus_url, "romulus"), make_server(staging_url, "staging")],
+        vec![
+            (ServerKey::sidecar(), slot(own_url, ProbeResult::Healthy { version: Some("0.0.0-dev-1650".into()), hostname: None })),
+            (key_of(romulus_url), slot(romulus_url, ProbeResult::Healthy { version: Some("0.0.0-dev-1650".into()), hostname: Some("romulus".into()) })),
+            (key_of(staging_url), slot(staging_url, ProbeResult::Unauthorized)),
+        ],
+    );
+    seed_devices(s, None, false);
+}
 fn providers_with_accounts(s: &mut App) {
     use crate::connect::catalog::ProviderInfo;
     use opencode_kit::integration::{Connection, Integration};
@@ -298,8 +334,8 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-notifications", |s| on(s, Page::Notifications)),
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
-    ("settings-server", |s| on(s, Page::Servers)),
     ("settings-link", |s| seed_devices(s, None, false)),
+    ("settings-link-multi", seed_devices_multi),
     ("settings-link-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
     ("settings-link-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
     ("settings-link-headless", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Headless), false)),

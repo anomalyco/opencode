@@ -258,20 +258,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let st = &s.settings_pages().devices;
     let server = s.settings_pages().server.key.clone();
     let now_ms = s.now_minute_ms();
-    let enabled = matches!(st.load, LoadPhase::Ready { .. });
+    let server_ready = servers::inventory::selected(s).availability.pages_connection().is_some();
+    let enabled = server_ready && matches!(st.load, LoadPhase::Ready { .. });
 
-    let header_action = servers::switcher::view(s, p).unwrap_or_else(|| {
-        ghost_button::<H>(
-            p,
-            "settings-devices-join-server",
-            t!("rune.settings.devices.joinServer"),
-            Some(&ic::PLUS),
-            true,
-            true,
-            |s, tx| {
-                s.open_server_dialog(None, tx);
-            },
-        )
+    let servers_section = servers::section(s, p);
+    let header_action = servers::switcher::view(s, p).or_else(|| {
+        servers_section.is_none().then(|| {
+            servers::add_button(s, p, "settings-devices-join-server", t!("rune.settings.devices.joinServer"))
+        })
     });
 
     let srv_pair = server.clone();
@@ -298,73 +292,77 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .child(rune::spacer())
         .children(pair_action);
 
-    let list_card = match &st.load {
-        LoadPhase::Idle | LoadPhase::Loading { .. } => card(
-            p,
-            vec![
-                row()
-                    .w_full()
-                    .py(16.0)
-                    .gap(8.0)
-                    .center_y()
-                    .child(widgets::loader().size(14.0).build(&kit(p)))
-                    .child(text(t!("rune.settings.devices.loading")).font(META).color(p.muted)),
-            ],
-        ),
-        LoadPhase::Disabled { .. } => card(
-            p,
-            vec![
-                row()
-                    .w_full()
-                    .py(16.0)
-                    .child(text(t!("rune.settings.devices.disabled")).font(DESCRIPTION).color(p.muted).wrap()),
-            ],
-        ),
-        LoadPhase::PolicyDenied { message, .. } => card(
-            p,
-            vec![
-                row()
-                    .w_full()
-                    .py(16.0)
-                    .child(text(message.clone()).font(META).color(p.danger).wrap()),
-            ],
-        ),
-        LoadPhase::Error { message, .. } => {
-            let srv_retry = server.clone();
-            card(
+    let list_card = if !server_ready {
+        servers::unavailable::card(s, p)
+    } else {
+        match &st.load {
+            LoadPhase::Idle | LoadPhase::Loading { .. } => card(
                 p,
                 vec![
                     row()
                         .w_full()
                         .py(16.0)
-                        .gap(12.0)
+                        .gap(8.0)
                         .center_y()
-                        .child(text(message.clone()).font(META).color(p.danger).wrap().grow(1.0).min_w(0.0))
-                        .child(
-                            widgets::button(t!("common.retry"), ButtonVariant::Neutral)
-                                .control_size(ControlSize::Regular)
-                                .on_press(move |s: &mut H, tx: &mut Tx| {
-                                    super::dispatch(s, Event::RefreshRequested { server: srv_retry.clone() }, tx);
-                                })
-                                .build(&kit(p)),
-                        ),
+                        .child(widgets::loader().size(14.0).build(&kit(p)))
+                        .child(text(t!("rune.settings.devices.loading")).font(META).color(p.muted)),
                 ],
-            )
-        }
-        LoadPhase::Ready { devices, .. } => {
-            if devices.is_empty() {
+            ),
+            LoadPhase::Disabled { .. } => card(
+                p,
+                vec![
+                    row()
+                        .w_full()
+                        .py(16.0)
+                        .child(text(t!("rune.settings.devices.disabled")).font(DESCRIPTION).color(p.muted).wrap()),
+                ],
+            ),
+            LoadPhase::PolicyDenied { message, .. } => card(
+                p,
+                vec![
+                    row()
+                        .w_full()
+                        .py(16.0)
+                        .child(text(message.clone()).font(META).color(p.danger).wrap()),
+                ],
+            ),
+            LoadPhase::Error { message, .. } => {
+                let srv_retry = server.clone();
                 card(
                     p,
                     vec![
                         row()
                             .w_full()
                             .py(16.0)
-                            .child(text(t!("rune.settings.devices.empty")).font(DESCRIPTION).color(p.muted).wrap()),
+                            .gap(12.0)
+                            .center_y()
+                            .child(text(message.clone()).font(META).color(p.danger).wrap().grow(1.0).min_w(0.0))
+                            .child(
+                                widgets::button(t!("common.retry"), ButtonVariant::Neutral)
+                                    .control_size(ControlSize::Regular)
+                                    .on_press(move |s: &mut H, tx: &mut Tx| {
+                                        super::dispatch(s, Event::RefreshRequested { server: srv_retry.clone() }, tx);
+                                    })
+                                    .build(&kit(p)),
+                            ),
                     ],
                 )
-            } else {
-                let rows: Vec<El> = devices.iter().map(|d| device_row(s, p, d, now_ms)).collect();
-                card(p, rows)
+            }
+            LoadPhase::Ready { devices, .. } => {
+                if devices.is_empty() {
+                    card(
+                        p,
+                        vec![
+                            row()
+                                .w_full()
+                                .py(16.0)
+                                .child(text(t!("rune.settings.devices.empty")).font(DESCRIPTION).color(p.muted).wrap()),
+                        ],
+                    )
+                } else {
+                    let rows: Vec<El> = devices.iter().map(|d| device_row(s, p, d, now_ms)).collect();
+                    card(p, rows)
+                }
             }
         }
     };
@@ -374,16 +372,23 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .w_full()
         .gap(16.0)
         .child(section_header);
-    if let RemovePhase::Error { message } = &st.remove {
+    if server_ready && let RemovePhase::Error { message } = &st.remove {
         section = section.child(text(message.clone()).font(META).color(p.danger).wrap());
     }
     section = section.child(list_card);
 
+    let body = col()
+        .w_full()
+        .gap(32.0)
+        .child(section)
+        .children(servers_section)
+        .children(s.plugin_sections_for_page(p, "servers"));
+
     page_with(
         p,
         "settings-devices-page",
-        header_with(p, t!("rune.settings.tab.devices"), t!("rune.settings.devices.description"), Some(header_action)),
-        col().w_full().gap(24.0).child(section),
+        header_with(p, t!("rune.settings.tab.devices"), t!("rune.settings.devices.description"), header_action),
+        body,
         true,
     )
 }

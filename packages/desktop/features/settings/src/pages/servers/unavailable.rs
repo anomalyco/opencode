@@ -31,7 +31,7 @@ const RETRY_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0B00_0000_0000);
 fn edit_unavailable_server(s: &mut dyn SettingsHost, http: Option<&str>, tx: &mut Tx) {
     match http {
         Some(url) => s.open_server_dialog(Some(url), tx),
-        None => crate::pages::open_page(s, crate::pages::Page::Servers, tx),
+        None => crate::pages::open_page(s, crate::pages::Page::Link, tx),
     }
 }
 
@@ -66,24 +66,28 @@ fn run_unavailable_action(s: &mut dyn SettingsHost, action: &UnavailableAction, 
 
 /// The page `title` of a server that can't be reached (or is disabled), with its `description`.
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, title: &str, description: &str) -> El {
+    let header = crate::pages::header_with(p, title, description, super::switcher(s, p));
+    crate::pages::page(p, key, header, card(s, p))
+}
+
+/// The unavailable/signed-out status card alone, for embedding inside Settings › Link beside the
+/// `Servers` section so the user can still manage servers when the selected one can't be reached.
+pub(crate) fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let wire = |btn: Button, action: UnavailableAction| {
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_unavailable_action(s, &action, tx))
     };
-    view_inner(s, p, key, title, description, &wire, &|| super::switcher(s, p))
+    card_inner(s, p, &wire)
 }
 
 #[inline(never)]
-fn view_inner(
+fn card_inner(
     s: &dyn SettingsHost,
     p: &Pal,
-    key: &str,
-    title: &str,
-    description: &str,
     wire_button: &dyn Fn(Button, UnavailableAction) -> Button,
-    switcher: &dyn Fn() -> Option<El>,
 ) -> El {
     let server = inventory::selected(s);
     let local_disabled = server.key.is_sidecar() && s.local_server_disabled();
+    let on_link = s.settings_pages().page == crate::pages::Page::Link;
     let k = kit(p);
     let (glyph, heading, body, actions) = if local_disabled {
         let forced = s.local_server_forced_disabled();
@@ -122,15 +126,19 @@ fn view_inner(
             .build(&k)
             .key("settings-server-retry")
         };
-        let make_secondary = |http_url: Option<String>| {
+        let make_secondary = |http_url: Option<String>| -> Option<El> {
             let label = if http_url.is_some() {
                 t!("settings.server.unreachable.edit")
+            } else if on_link {
+                return None;
             } else {
                 t!("settings.server.switcher.manage")
             };
-            wire_button(widgets::button(label, ButtonVariant::GhostMuted), UnavailableAction::Edit(http_url))
-                .build(&k)
-                .key("settings-server-edit")
+            Some(
+                wire_button(widgets::button(label, ButtonVariant::GhostMuted), UnavailableAction::Edit(http_url))
+                    .build(&k)
+                    .key("settings-server-edit"),
+            )
         };
         let default_actions = |http_url: Option<String>| {
             row()
@@ -139,7 +147,7 @@ fn view_inner(
                 .gap(8.0)
                 .justify_center()
                 .child(make_retry(ButtonVariant::Neutral))
-                .child(make_secondary(http_url))
+                .children(make_secondary(http_url))
         };
         match &server.availability {
             Availability::Unauthorized { .. } => {
@@ -152,7 +160,7 @@ fn view_inner(
                 .build(&k)
                 .key("settings-server-sign-in");
                 let secondary = if http.is_some() {
-                    make_retry(ButtonVariant::GhostMuted)
+                    Some(make_retry(ButtonVariant::GhostMuted))
                 } else {
                     make_secondary(None)
                 };
@@ -166,7 +174,7 @@ fn view_inner(
                         .gap(8.0)
                         .justify_center()
                         .child(sign_in)
-                        .child(secondary),
+                        .children(secondary),
                 )
             }
             Availability::Unreachable { reason: Reason::Incompatible, .. } => {
@@ -210,8 +218,7 @@ fn view_inner(
         .child(text(heading).font(TITLE).color(p.text).align(rune::Align::Center))
         .child(text(body).font(DESCRIPTION).color(p.muted).align(rune::Align::Center).wrap().max_w(360.0))
         .child(actions);
-    let header = crate::pages::header_with(p, title, description, switcher());
-    crate::pages::page(p, key, header, crate::list(p, "settings-server-unavailable-list", vec![block]))
+    crate::list(p, "settings-server-unavailable-list", vec![block])
 }
 
 /// Steps the Retry (`transitionServerRetry`) and runs its effects.

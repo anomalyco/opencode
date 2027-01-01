@@ -174,6 +174,11 @@ impl Default for Runtime {
 static FRESH_HEALTHY_SEQ: AtomicU64 = AtomicU64::new(0);
 thread_local! { static HEALTH: RefCell<Runtime> = RefCell::default(); }
 
+/// Seeds settled probe entries for a `--scene` without probing the network.
+pub(super) fn seed_for_story(entries: Vec<(ServerKey, health::Slot)>) {
+    HEALTH.with_borrow_mut(|h| { h.state.entries = entries; h.version = h.version.wrapping_add(1); });
+}
+
 /// Server `key`'s health; None while nothing is known.
 pub fn get(key: &ServerKey) -> Option<Health> { HEALTH.with_borrow(|h| h.state.health(h.resolve(key))) }
 

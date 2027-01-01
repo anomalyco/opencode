@@ -45,10 +45,6 @@ impl FrameData {
         self.plugin_search.get_or_init(|| s.plugin_search_entries())
     }
 
-    fn multiple_servers(&self, s: &dyn SettingsHost) -> bool {
-        // `pages::servers::inventory::list` only appends a single fallback when empty.
-        self.servers(s).len() > 1
-    }
 
     fn search_snapshot(&self) -> search::Snapshot<'_> {
         search::Snapshot {
@@ -66,12 +62,9 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 }
 
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
-pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
+pub(crate) fn groups_with(_s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
     let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts];
-    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers];
-    if s.devices_enabled() {
-        workspace.push(Page::Link);
-    }
+    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Link];
     let mut tools = vec![Page::Terminal];
     let mut last = Vec::new();
     for p in plugin_pages {
@@ -88,24 +81,23 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
 }
 
 /// Whether a built-in Settings page is included in [`groups_with`].
-fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
-    match page {
-        Page::Link => s.devices_enabled(),
+fn is_builtin_page_visible(_s: &dyn SettingsHost, page: &Page) -> bool {
+    matches!(
+        page,
         Page::General
-        | Page::Appearance
-        | Page::Chat
-        | Page::Notifications
-        | Page::Shortcuts
-        | Page::Providers
-        | Page::Models
-        | Page::Extensions
-        | Page::Projects
-        | Page::Servers
-        | Page::Terminal
-        | Page::Experimental
-        | Page::About => true,
-        _ => false,
-    }
+            | Page::Appearance
+            | Page::Chat
+            | Page::Notifications
+            | Page::Shortcuts
+            | Page::Providers
+            | Page::Models
+            | Page::Extensions
+            | Page::Projects
+            | Page::Link
+            | Page::Terminal
+            | Page::Experimental
+            | Page::About
+    )
 }
 
 fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageMeta]) -> bool {
@@ -119,7 +111,6 @@ fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageM
 pub fn label(s: &dyn SettingsHost, page: &Page) -> String {
     match page {
         Page::Plugin(id) => s.plugin_pages().into_iter().find(|p| p.id == *id).map_or_else(|| id.clone(), |p| p.title),
-        Page::Servers if pages::servers::count(s) > 1 => t!("settings.tab.servers").to_owned(),
         other => other.tab_label().to_owned(),
     }
 }
@@ -127,7 +118,6 @@ pub fn label(s: &dyn SettingsHost, page: &Page) -> String {
 fn label_with(s: &dyn SettingsHost, page: &Page, frame: &FrameData) -> String {
     match page {
         Page::Plugin(id) => frame.plugin_pages(s).iter().find(|p| p.id == *id).map_or_else(|| id.clone(), |p| p.title.clone()),
-        Page::Servers if frame.multiple_servers(s) => t!("settings.tab.servers").to_owned(),
         other => other.tab_label().to_owned(),
     }
 }
@@ -391,8 +381,6 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
         s.is_settings_window(),
         &pages.page,
         s.settings().model_roles(),
-        s.devices_enabled(),
-        frame.multiple_servers(s),
     )
         .hash(&mut h);
     let plugin_tabs = frame.plugin_pages(s);

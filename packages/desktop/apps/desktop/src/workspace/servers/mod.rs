@@ -299,6 +299,21 @@ pub fn list() -> Vec<Server> {
     with(|r| r.list.clone())
 }
 
+/// Seeds in-memory servers and settled health for a `--scene` without touching storage or the network.
+pub(crate) fn seed_for_story(
+    own_url: &str,
+    servers: Vec<Server>,
+    probes: Vec<(opencode_kit::servers::ServerKey, opencode_servers::health::Slot)>,
+) {
+    runtime::seed_sidecar_for_story(own_url);
+    REGISTRY.with_borrow_mut(|r| {
+        r.loaded = true;
+        r.list = servers;
+    });
+    bump_version();
+    health::seed_for_story(probes);
+}
+
 /// Canonical [`ServerKey`](opencode_kit::servers::ServerKey) for a saved HTTP server `url`.
 pub(super) fn key_for_url(url: &str) -> opencode_kit::servers::ServerKey {
     opencode_servers::ServerConn::http_server(url)

@@ -23,11 +23,11 @@ use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, BODY_MED};
-use rune::{Align, El, Tx, col, el, icon, row, rule, text};
+use rune::{Align, El, Tx, col, el, icon, row, text};
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
-use super::{ghost_menu_button, header_with, page_with, select_cb};
+use super::{ghost_menu_button, select_cb};
 use crate::host::{HttpServer, SettingsHost};
 use crate::jobs::{SettingsJob, SettingsRequest};
 use crate::{list, setting};
@@ -261,64 +261,77 @@ fn build_add_server_menu(items: Vec<(String, String)>) -> Menu {
         .items(items.into_iter().map(|(key, title)| Item::new(key, title)))
 }
 
-#[inline(never)]
-fn servers_single_sections(p: &Pal, conn_row: El, shell_rows: Option<Vec<El>>) -> Vec<El> {
-    let mut out = vec![super::section(p, "settings-server-connection", Some(t!("settings.server.section.connection")), card(p, vec![conn_row]))];
-    if let Some(rows) = shell_rows {
-        out.push(super::section(p, "settings-server-preferences", Some(t!("settings.tab.preferences")), list(p, "settings-server-preferences-list", rows)));
+/// Whether the `Servers` section on Settings › Link should stay hidden because the only server is
+/// the healthy, enabled, visible local sidecar (`This computer`).
+fn is_healthy_local_sidecar(s: &dyn SettingsHost, server: &Server) -> bool {
+    let is_local_own = server.key.is_sidecar()
+        && matches!(server.kind, Kind::Own { .. })
+        && server.connection.as_ref().is_some_and(ServerConn::is_local_builtin);
+    if !is_local_own || s.local_server_disabled() || s.server_is_hidden(&server.key) || s.can_page_sign_out() {
+        return false;
     }
-    out
+    server.availability.pages_connection().is_some()
+        && matches!(
+            indicator(server.health.as_ref()),
+            Indicator::Healthy | Indicator::Unknown | Indicator::Connecting
+        )
 }
 
-#[inline(never)]
-fn servers_multi_card(s: &dyn SettingsHost, p: &Pal, server: &Server, ready: bool, row: El) -> El {
-    let selected = &s.settings_pages().server.key;
-    let row = if !ready {
-        row
-    } else if server.key == *selected {
-        super::revealable(s, p, "settings-shell", 20.0, row)
-    } else {
-        with_prefixed_key("settings-shell:", server.key.as_str(), |target| {
-            super::revealable(s, p, target, 20.0, row)
-        })
-    };
-    with_prefixed_key("settings-server-", server.key.as_str(), |k| col().key(k))
-        .role("region")
-        .label(server.name.clone())
-        .w_full()
-        .child(card(p, vec![row]))
-}
-
-#[inline(never)]
-fn servers_page_frame(s: &dyn SettingsHost, p: &Pal, single: bool, add: El, sections: Vec<El>) -> El {
-    let title = if single { t!("settings.section.server") } else { t!("settings.tab.servers") };
-    let body = col().w_full().gap(32.0).children(sections).children(s.plugin_sections_for_page(p, "servers"));
-    page_with(p, "settings-servers-page", header_with(p, title, t!("settings.servers.description"), Some(add)), body, true)
-}
-
-pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    let servers = inventory::list(s);
-    let open = s.popup().open_at("settings-add-server");
-    let add = ghost_menu_button(p, "settings-add-server", t!("dialog.server.add.button"), Some(&ic::PLUS), true, true, open, move |s: &mut H, tx: &mut Tx| {
+/// `+ Add server` / `+ Join a server` ghost button that opens the server dialog directly, or a
+/// menu including plugin-contributed `server.add` items (such as SSH and WSL) when any exist.
+pub(crate) fn add_button<H: SettingsHost + PopupHost + 'static>(
+    s: &H,
+    p: &Pal,
+    anchor: &'static str,
+    label: &'static str,
+) -> El {
+    let open = s.popup().open_at(anchor);
+    ghost_menu_button(p, anchor, label, Some(&ic::PLUS), true, true, open, move |s: &mut H, tx: &mut Tx| {
         let items = s.server_add_menu_items();
         if items.is_empty() {
             return s.open_server_dialog(None, tx);
         }
-        popup::open(s, build_add_server_menu(items), "settings-add-server", tx, |s: &mut H, picked, tx| handle_add_pick(s, picked, tx));
-    });
-    let single = servers.len() <= 1;
-    let sections = if single {
-        match servers.first() {
-            Some(own) => servers_single_sections(p, connection_row(s, p, own, false), None),
-            None => Vec::new(),
-        }
-    } else {
-        servers.iter().map(|server| {
+        popup::open(s, build_add_server_menu(items), anchor, tx, |s: &mut H, picked, tx| handle_add_pick(s, picked, tx));
+    })
+}
+
+#[inline(never)]
+fn servers_section_frame(p: &Pal, add: El, rows: Vec<El>) -> El {
+    let header = row()
+        .key("settings-servers-header")
+        .w_full()
+        .center_y()
+        .gap(12.0)
+        .child(text(t!("settings.tab.servers")).role("heading").level(2).font(super::NAME).color(p.text))
+        .child(rune::spacer())
+        .child(add);
+    col()
+        .key("settings-servers-section")
+        .w_full()
+        .gap(16.0)
+        .child(header)
+        .child(list(p, "settings-server-list", rows))
+}
+
+/// Saved-server management section folded into Settings › Link. Hidden when the only listed server
+/// is the healthy local sidecar so single-server setups stay uncluttered.
+pub(crate) fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<El> {
+    let servers = inventory::list(s);
+    if let [only] = servers.as_slice()
+        && is_healthy_local_sidecar(s, only)
+    {
+        return None;
+    }
+    let multi = servers.len() > 1;
+    let rows: Vec<El> = servers
+        .iter()
+        .map(|server| {
             let ready = server.availability.pages_connection().is_some();
-            servers_multi_card(s, p, server, ready, connection_row(s, p, server, ready))
-        }).collect()
-    };
-    servers_page_frame(s, p, single, add, sections)
+            connection_row(s, p, server, multi && ready)
+        })
+        .collect();
+    let add = add_button(s, p, "settings-add-server", t!("dialog.server.add.button"));
+    Some(servers_section_frame(p, add, rows))
 }
 
 /// Terminal shell row for the currently selected reachable server, rendered on Settings › Terminal.
@@ -338,13 +351,6 @@ pub(crate) fn selected_shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p
     Some(("settings-shell", setting(p, "settings-shell", t!("rune.settings.terminal.row.shell"), &desc, control)))
 }
 
-fn card(p: &Pal, rows: Vec<El>) -> El {
-    let n = rows.len();
-    rows.into_iter().enumerate().fold(
-        col().key("settings-server-list").w_full().px(20.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
-        |l, (at, r)| if at + 1 < n { l.child(r.pb(16.0)).child(rule(0.5, p.border)).child(el().h(16.0)) } else { l.child(r) },
-    )
-}
 
 fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
     row()
