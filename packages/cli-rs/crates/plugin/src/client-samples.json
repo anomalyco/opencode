@@ -189,6 +189,9 @@
 "experimental.space.subscribe":{"stream":"s0","spaces":[{"space":"s2","cursor":"s2"}]},
 "experimental.space.unsubscribe":{"stream":"s0","spaces":["s1"]},
 "experimental.space.reset":{},
+"experimental.secret.list":{"projectID":"s1","scope":"global"},
+"experimental.secret.set":{"name":"s0","value":"s0","scope":"global","projectID":"s0"},
+"experimental.secret.remove":{"name":"s0","scope":"global","projectID":"s1"},
 "shell.list":{"location":{"directory":"s3"}},
 "shell.create":{"location":{"directory":"s3"},"command":"s0","cwd":"s0","timeout":2,"metadata":{"key":"any"}},
 "shell.get":{"id":"s0","location":{"directory":"s3"}},
@@ -215,5 +218,5 @@
 "experimental.flag.get":{"location":{"directory":"s3"}},
 "config.get":{"location":{"directory":"s3"}},
 "config.shells":{},
-"experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"remote_gui_plugins":true}}
+"experimental.config.update":{"shell":"s1","agents":{"key":{"model":"s3"}},"experimental":{"mcp_apps":true,"remote_gui_plugins":true,"agent_automations":true}}
 }

@@ -257,6 +257,8 @@ function actionSummary(action: Automation.Action) {
     }
     case "shell":
       return `shell: ${JSON.stringify(clip(action.command))}`
+    case "ssh":
+      return `ssh ${action.target}: ${JSON.stringify(clip(action.command))}${action.secret ? ` (secret ${action.secret})` : ""}`
     case "code":
       return `code: ${JSON.stringify(
         clip(

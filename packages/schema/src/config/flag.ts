@@ -48,6 +48,8 @@ export const registry = {
     "Turn /btw into side threads: each question forks the session's current context into a thread you can follow up in, that can read, search and browse, blocks edit tools (shell follows the session's rules), can hand work to the main session, and stays listed under its session.",
   remote_gui_plugins:
     "Serve and load Psychoscript ./gui-experimental plugin bundles for remote servers and the web app. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=remote_gui_plugins or experimental.remote_gui_plugins: true.",
+  agent_automations:
+    "Enable named automation secrets and SSH automation actions. Off by default in every build, including local and dev; opt in with OPENCODE_FLAGS=agent_automations or experimental.agent_automations: true.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
@@ -64,7 +66,7 @@ export const ui: readonly Key[] = [
 /** Flags that default to on in every build, including releases. */
 export const defaultOn: ReadonlySet<Key> = new Set(["full_codemode"])
 
-export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds", "remote_gui_plugins"])
+export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds", "remote_gui_plugins", "agent_automations"])
 
 /** Flags that stay off outside local and dev builds, whatever `OPENCODE_FLAGS` or config say. */
 export const localOnly: ReadonlySet<Key> = new Set()

@@ -12201,6 +12201,17 @@ pub struct AutomationShellActionInput {
     pub command: String,
 }
 
+string_type!(CredentialSecretName, "`Credential.SecretName`");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AutomationSshActionInput {
+    pub r#type: tag::Ssh,
+    pub target: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<CredentialSecretName>,
+}
+
 /// `Automation.ActionInput`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -12208,6 +12219,7 @@ pub enum AutomationActionInput {
     Prompt(AutomationPromptActionInput),
     Code(AutomationCodeActionInput),
     Shell(AutomationShellActionInput),
+    Ssh(AutomationSshActionInput),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
@@ -12224,6 +12236,7 @@ impl AutomationActionInput {
             Some("prompt") => raw.variant().map(Self::Prompt),
             Some("code") => raw.variant().map(Self::Code),
             Some("shell") => raw.variant().map(Self::Shell),
+            Some("ssh") => raw.variant().map(Self::Ssh),
             _ => raw.unknown().map(Self::Unknown),
         }
     }
@@ -12236,7 +12249,17 @@ impl AutomationActionInput {
             Self::Prompt(value) => value.r#type.as_str(),
             Self::Code(value) => value.r#type.as_str(),
             Self::Shell(value) => value.r#type.as_str(),
+            Self::Ssh(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `command` field, of the members that have it.
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            Self::Shell(value) => Some(value.command.as_str()),
+            Self::Ssh(value) => Some(value.command.as_str()),
+            Self::Prompt(_) | Self::Code(_) | Self::Unknown(_) => None,
         }
     }
 }
@@ -12277,6 +12300,15 @@ pub struct AutomationActionShell {
     pub command: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct AutomationActionSsh {
+    pub r#type: tag::Ssh,
+    pub target: String,
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<CredentialSecretName>,
+}
+
 /// `Automation.Action`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -12284,6 +12316,7 @@ pub enum AutomationAction {
     Prompt(AutomationActionPrompt),
     Code(AutomationActionCode),
     Shell(AutomationActionShell),
+    Ssh(AutomationActionSsh),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
@@ -12300,6 +12333,7 @@ impl AutomationAction {
             Some("prompt") => raw.variant().map(Self::Prompt),
             Some("code") => raw.variant().map(Self::Code),
             Some("shell") => raw.variant().map(Self::Shell),
+            Some("ssh") => raw.variant().map(Self::Ssh),
             _ => raw.unknown().map(Self::Unknown),
         }
     }
@@ -12312,7 +12346,17 @@ impl AutomationAction {
             Self::Prompt(value) => value.r#type.as_str(),
             Self::Code(value) => value.r#type.as_str(),
             Self::Shell(value) => value.r#type.as_str(),
+            Self::Ssh(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `command` field, of the members that have it.
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            Self::Shell(value) => Some(value.command.as_str()),
+            Self::Ssh(value) => Some(value.command.as_str()),
+            Self::Prompt(_) | Self::Code(_) | Self::Unknown(_) => None,
         }
     }
 }
@@ -13478,6 +13522,57 @@ pub struct ExperimentalSpaceSubscribeInput {
 pub struct ExperimentalSpaceUnsubscribeInput {
     pub stream: String,
     pub spaces: Vec<SpaceName>,
+}
+
+literal_enum! {
+/// `Credential.SecretScope`
+CredentialSecretScope {
+    Global => "global",
+    Project => "project",
+}
+}
+
+/// Input of `Client::experimental_secret_list`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSecretListInput {
+    pub project_id: Option<ProjectID>,
+    pub scope: Option<CredentialSecretScope>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CredentialSecretSummary {
+    pub id: CredentialID,
+    pub name: CredentialSecretName,
+    pub scope: CredentialSecretScope,
+    #[serde(rename = "projectID", default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectID>,
+    #[serde(rename = "timeCreated")]
+    pub time_created: i64,
+    #[serde(rename = "timeUpdated")]
+    pub time_updated: i64,
+}
+
+/// Output of `Client::experimental_secret_list`.
+pub type ExperimentalSecretListOutput = Vec<CredentialSecretSummary>;
+
+/// Input of `Client::experimental_secret_set`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentalSecretSetInput {
+    pub name: CredentialSecretName,
+    pub value: String,
+    pub scope: CredentialSecretScope,
+    pub project_id: Option<ProjectID>,
+}
+
+/// Output of `Client::experimental_secret_set`.
+pub type ExperimentalSecretSetOutput = CredentialSecretSummary;
+
+/// Input of `Client::experimental_secret_remove`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExperimentalSecretRemoveInput {
+    pub name: CredentialSecretName,
+    pub scope: CredentialSecretScope,
+    pub project_id: Option<ProjectID>,
 }
 
 /// Input of `Client::shell_list`.
@@ -15197,6 +15292,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_gui_plugins: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_automations: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<ConfigEntryDocumentInfoExperimentalFullCodemode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
@@ -15358,6 +15455,8 @@ pub struct ExperimentalConfigUpdateInputExperimental {
     pub mcp_apps: Option<Option<bool>>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub remote_gui_plugins: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
+    pub agent_automations: Option<Option<bool>>,
 }
 
 /// Input of `Client::experimental_config_update`.
@@ -16244,9 +16343,9 @@ pub mod tag {
         SessionUsageRecorded = "session.usage.recorded", SessionUsageUpdated = "session.usage.updated",
         SessionViewed = "session.viewed", Shell = "shell", ShellCreated = "shell.created",
         ShellDeleted = "shell.deleted", ShellExited = "shell.exited", Skill = "skill", SkillUpdated = "skill.updated",
-        Snapshot = "snapshot", Streaming = "streaming", String = "string", Subagent = "subagent", Summary = "summary",
-        Synthetic = "synthetic", System = "system", Text = "text", Through = "through", Tool = "tool",
-        TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
+        Snapshot = "snapshot", Ssh = "ssh", Streaming = "streaming", String = "string", Subagent = "subagent",
+        Summary = "summary", Synthetic = "synthetic", System = "system", Text = "text", Through = "through",
+        Tool = "tool", TuiCommandExecute = "tui.command.execute", TuiPromptAppend = "tui.prompt.append",
         TuiSessionSelect = "tui.session.select", TuiToastShow = "tui.toast.show", Unpaired = "unpaired", Uri = "uri",
         User = "user", VcsBranchUpdated = "vcs.branch.updated", Video = "video", Webrtc = "webrtc",
         WebsearchUpdated = "websearch.updated", Websocket = "websocket", WorktreeResolved = "worktree.resolved",

@@ -54,11 +54,14 @@ import { AutomationCode } from "./automation/code.js"
 import { AutomationEvent } from "./automation/event.js"
 import { AutomationLifecycle } from "./automation/lifecycle.js"
 import { AutomationShell } from "./automation/shell.js"
+import { AutomationSsh } from "./automation/ssh.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
+import { Credential } from "./credential.js"
 import { Database } from "./database/database.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { FileSystem } from "./filesystem.js"
+import { Flag } from "./flag.js"
 import { Instance } from "./instance/service.js"
 import { LeaderLease } from "./kv/lease.js"
 import { Location } from "./location.js"
@@ -275,6 +278,13 @@ const sameAction = (next: ActionInput, previous: Action, owner?: SessionSchema.I
       return previous.type === "code" && next.code === previous.code && isDeepStrictEqual(next.args, previous.args)
     case "shell":
       return previous.type === "shell" && next.command === previous.command
+    case "ssh":
+      return (
+        previous.type === "ssh" &&
+        next.target === previous.target &&
+        next.command === previous.command &&
+        next.secret === previous.secret
+      )
     case "prompt": {
       if (previous.type !== "prompt" || next.prompt !== previous.prompt) return false
       const to = defaultTarget(next.to, owner)
@@ -342,6 +352,7 @@ const layer = Layer.effect(
     const fs = yield* FSUtil.Service
     const host = yield* EnvironmentHost.Service
     const sessions = yield* Session.Service
+    const credentials = yield* Credential.Service
     const projects = yield* Project.Service
     const locations = yield* LocationServiceMap.Service
     const instances = yield* Instance.Service
@@ -666,7 +677,7 @@ const layer = Layer.effect(
     const runShell = Effect.fnUntraced(function* (
       record: Record,
       run: Run,
-      action: Extract<Action, { type: "shell" }>,
+      action: Extract<Action, { type: "shell" | "ssh" }>,
       now: number,
     ) {
       const number = run.runCount + 1
@@ -693,13 +704,14 @@ const layer = Layer.effect(
 
       const admitted = yield* Deferred.make<void, FileSystem.DirectoryNotFoundError>()
       yield* Effect.gen(function* () {
+        if (action.type === "ssh" && !(yield* Flag.enabled("agent_automations")))
+          return yield* pauseWith(record.id, run.runCount, now, "SSH automations are disabled")
         // The timeout counts from the run's start, launch included, and stops the command.
         const fail = (timeout: string) => Effect.fail(new Error(timedOut(timeout)))
-        const started = yield* limited(
-          record.timeout,
-          now,
-          AutomationShell.start(owner, action, record.directory),
-          fail,
+        const started = yield* (
+          action.type === "shell"
+            ? limited(record.timeout, now, AutomationShell.start(owner, action, record.directory), fail)
+            : limited(record.timeout, now, AutomationSsh.start(owner, action, record.directory, credentials), fail)
         ).pipe(Effect.result)
 
         // Advance on launch, so the next timer slot or event can start before this command exits.
@@ -745,7 +757,7 @@ const layer = Layer.effect(
     const runAction = Effect.fnUntraced(
       function* (record: Record, run: Run, now: number, event?: AutomationEvent.Message) {
         const action = record.action
-        if (action.type === "shell") return yield* runShell(record, run, action, now)
+        if (action.type === "shell" || action.type === "ssh") return yield* runShell(record, run, action, now)
         const number = run.runCount + 1
         const dueAt = run.due ?? now
         const late = now - dueAt >= AutomationLifecycle.LATE_AFTER
@@ -975,7 +987,7 @@ const layer = Layer.effect(
       if (!record || !run) return
       const now = yield* Clock.currentTimeMillis
       const due = runDue(record, run, now)
-      // Prompt runs only enqueue, so `running` reflects code and shell runs only.
+      // Prompt runs only enqueue, so `running` reflects code, shell, and SSH runs only.
       yield* (record.action.type === "prompt" ? due : running(record.id, due)).pipe(
         Effect.catchCause((cause) => {
           if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
@@ -1475,6 +1487,24 @@ const layer = Layer.effect(
           }
           return action
         }
+        case "ssh": {
+          if (!owner) return yield* new InvalidError({ reason: "An SSH action needs a session" })
+          yield* Flag.enabled("agent_automations").pipe(
+            instances.provide(owner),
+            Effect.flatMap((enabled) =>
+              enabled
+                ? Effect.void
+                : Effect.fail(new InvalidError({ reason: "SSH automations are disabled; enable experimental.agent_automations." })),
+            ),
+          )
+          if (retained === undefined) {
+            yield* AutomationSsh.authorize(owner, input.name, trigger, action, invocation).pipe(
+              instances.provide(owner),
+              Effect.mapError((error) => (typeof error === "string" ? new InvalidError({ reason: error }) : error)),
+            )
+          }
+          return action
+        }
         case "code": {
           // Tool permissions are asked in, and checked against, the creating Session.
           if (owner === undefined) return yield* new InvalidError({ reason: "A code action needs a session" })
@@ -1621,8 +1651,8 @@ const layer = Layer.effect(
           return yield* new InvalidError({
             reason:
               input.timeout === undefined && previous !== undefined
-                ? "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt"
-                : "timeout is only allowed for code and shell actions",
+                ? "timeout is only allowed for code, shell, and SSH actions; pass timeout: false when switching to prompt"
+                : "timeout is only allowed for code, shell, and SSH actions",
           })
         if (typeof timeout !== "string" || Option.isNone(Option.filter(durationMillis(timeout), (value) => value > 0)))
           return yield* new InvalidError({
@@ -1721,7 +1751,7 @@ const layer = Layer.effect(
             return Effect.fail(
               new InvalidError({
                 reason:
-                  "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+                  "timeout is only allowed for code, shell, and SSH actions; pass timeout: false when switching to prompt",
               }),
             )
           const expiresAt = input.expires === undefined ? current.expiresAt : prepared.definition.expiresAt
@@ -1873,6 +1903,7 @@ export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.gl
   layer,
   deps: [
     Database.node,
+    Credential.node,
     EnvironmentHost.node,
     FSUtil.node,
     Session.node,

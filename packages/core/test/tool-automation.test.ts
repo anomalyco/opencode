@@ -201,7 +201,7 @@ describe("AutomationTools", () => {
       for (const description of [
         "When it runs:",
         "When it stops for good:",
-        "Max run duration for code and shell only",
+        "Max run duration for code, shell, and SSH only",
         "IANA time zone.",
         "Where the prompt goes:",
         "JSON passed to every run as input.args.",

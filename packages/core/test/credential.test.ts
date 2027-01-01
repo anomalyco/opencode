@@ -6,6 +6,8 @@ import { Credential } from "@opencode/core/credential"
 import { CredentialTable } from "@opencode/core/credential/sql"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
+import { Project } from "@opencode/core/project"
+import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Workspace } from "@opencode/core/workspace"
 import { Event } from "@opencode/schema/event"
@@ -295,6 +297,40 @@ describe("Credential", () => {
         { type: Credential.Event.Switched.type, data: { integrationID, credentialID: legacy.id } },
         { type: Credential.Event.Updated.type, data: { integrationID, credentialID: imported.id } },
       ])
+    }),
+  )
+
+  it.effect("stores write-only scoped secrets and resolves project overrides", () =>
+    Effect.gen(function* () {
+      const credentials = yield* Credential.Service
+      const database = yield* Database.Service
+      const projectID = Project.ID.make("prj_secret_test")
+      yield* database.db
+        .insert(ProjectTable)
+        .values({ id: projectID, worktree: AbsolutePath.make("/tmp/secret-project"), sandboxes: [] })
+        .run()
+        .pipe(Effect.orDie)
+      const name = Credential.SecretName.make("SSH_PASSWORD")
+      const global = yield* credentials.setSecret({ name, scope: "global", value: "global-secret" })
+      const project = yield* credentials.setSecret({ name, scope: "project", projectID, value: "project-secret" })
+
+      expect(global).not.toHaveProperty("value")
+      expect(project).not.toHaveProperty("value")
+      expect(yield* credentials.secrets({ projectID })).toEqual(expect.arrayContaining([global, project]))
+      expect((yield* credentials.resolveSecret(projectID, name))?.value).toBe("project-secret")
+      expect(yield* credentials.all()).toEqual([])
+
+      yield* credentials.setSecret({ name, scope: "global", value: "rotated-secret" })
+      expect((yield* credentials.resolveSecret(projectID, name))?.value).toBe("project-secret")
+      yield* credentials.removeSecret({ name, scope: "project", projectID })
+      expect((yield* credentials.resolveSecret(projectID, name))?.value).toBe("rotated-secret")
+      yield* credentials.removeSecret({ name, scope: "global" })
+      expect(yield* credentials.resolveSecret(projectID, name)).toBeUndefined()
+
+      yield* credentials.setSecret({ name, scope: "project", projectID, value: "cascade-secret" })
+      yield* database.db.delete(ProjectTable).where(eq(ProjectTable.id, projectID)).run().pipe(Effect.orDie)
+      expect(yield* credentials.resolveSecret(projectID, name)).toBeUndefined()
+      expect(yield* credentials.secrets()).toEqual([])
     }),
   )
 })

@@ -1121,7 +1121,7 @@ declare module "opencode:plugin" {
 
   export type ArtifactVisibility = "local" | "private" | "public"
 
-  export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
+  export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell | AutomationActionSsh
 
   export type AutomationActionCode = {
     type: "code"
@@ -1129,8 +1129,8 @@ declare module "opencode:plugin" {
     args?: unknown
   }
 
-  /** What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command. */
-  export type AutomationActionInput = AutomationPromptActionInput | AutomationCodeActionInput | AutomationShellActionInput
+  /** What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command; { type: "ssh", target, command, secret? } runs a remote command. */
+  export type AutomationActionInput = AutomationPromptActionInput | AutomationCodeActionInput | AutomationShellActionInput | AutomationSshActionInput
 
   export type AutomationActionPrompt = {
     type: "prompt"
@@ -1141,6 +1141,13 @@ declare module "opencode:plugin" {
   export type AutomationActionShell = {
     type: "shell"
     command: string
+  }
+
+  export type AutomationActionSsh = {
+    type: "ssh"
+    target: string
+    command: string
+    secret?: CredentialSecretName
   }
 
   export type AutomationCodeActionInput = {
@@ -1190,6 +1197,13 @@ declare module "opencode:plugin" {
   export type AutomationShellActionInput = {
     type: "shell"
     command: string
+  }
+
+  export type AutomationSshActionInput = {
+    type: "ssh"
+    target: string
+    command: string
+    secret?: CredentialSecretName
   }
 
   export type AutomationStatus = "active" | "paused" | "done"
@@ -1510,6 +1524,7 @@ declare module "opencode:plugin" {
       sidebar_multi_select?: boolean
       side_threads?: boolean
       remote_gui_plugins?: boolean
+      agent_automations?: boolean
       full_codemode?: boolean | Record<string, boolean>
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -1730,6 +1745,20 @@ declare module "opencode:plugin" {
     access: string
     expires: number
     metadata?: Record<string, unknown>
+  }
+
+  /** POSIX-style uppercase secret name (for example, SSH_PASSWORD). */
+  export type CredentialSecretName = string
+
+  export type CredentialSecretScope = "global" | "project"
+
+  export type CredentialSecretSummary = {
+    id: CredentialID
+    name: CredentialSecretName
+    scope: CredentialSecretScope
+    projectID?: ProjectID
+    timeCreated: number
+    timeUpdated: number
   }
 
   export type CredentialSwitched = _Event1<"credential.switched", {
@@ -5176,6 +5205,7 @@ declare module "opencode:plugin" {
           experimental?: {
             mcp_apps?: boolean | null
             remote_gui_plugins?: boolean | null
+            agent_automations?: boolean | null
           }
         }) => Promise<void>
       }
@@ -5499,6 +5529,23 @@ declare module "opencode:plugin" {
             until?: number
           }) => Promise<PushSettings>
         }
+      }
+      secret: {
+        list: (input?: {
+          projectID?: string
+          scope?: "global" | "project"
+        }) => Promise<CredentialSecretSummary[]>
+        remove: (input: {
+          name: string
+          scope: "global" | "project"
+          projectID?: string
+        }) => Promise<void>
+        set: (input: {
+          name: CredentialSecretName
+          value: string
+          scope: CredentialSecretScope
+          projectID?: ProjectID
+        }) => Promise<CredentialSecretSummary>
       }
       session: {
         asset: (input: {

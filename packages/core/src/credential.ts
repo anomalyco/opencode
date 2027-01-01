@@ -1,6 +1,6 @@
 export * as Credential from "./credential.js"
 
-import { asc, desc, eq, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, isNotNull, isNull, or, type SQL } from "drizzle-orm"
 import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
@@ -10,6 +10,8 @@ import { Bus } from "./bus.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { EffectFlock } from "@opencode/util/effect-flock"
 import { CredentialTable } from "./credential/sql.js"
+import type { ProjectSchema } from "./project/schema.js"
+import { ProjectTable } from "./project/sql.js"
 import { ErrorSummary } from "./util/error-summary.js"
 
 export const ID = Credential.ID
@@ -27,7 +29,33 @@ export type External = Credential.External
 export const Value = Credential.Value
 export type Value = Credential.Value
 
+export const StoredValue = Credential.StoredValue
+export type StoredValue = Credential.StoredValue
+
+export const SecretName = Credential.SecretName
+export type SecretName = Credential.SecretName
+
+export const SecretScope = Credential.SecretScope
+export type SecretScope = Credential.SecretScope
+
+export const SecretValue = Credential.SecretValue
+export type SecretValue = Credential.SecretValue
+
+export const SecretSummary = Credential.SecretSummary
+export type SecretSummary = Credential.SecretSummary
+
+export const SecretSetInput = Credential.SecretSetInput
+export type SecretSetInput = Credential.SecretSetInput
+
+export const SecretRemoveInput = Credential.SecretRemoveInput
+export type SecretRemoveInput = Credential.SecretRemoveInput
+
 export const Event = Credential.Event
+
+export class InvalidError extends Schema.TaggedError<InvalidError>()("Credential.InvalidError", {
+  message: Schema.String,
+  field: Schema.optionalKey(Schema.String),
+}) {}
 
 /** Whether an access token is due for a refresh. `expires` 0 means the issuer gave no lifetime. */
 export const expiring = (value: OAuth, now: number, margin: Duration.Input = Duration.minutes(5)) =>
@@ -93,6 +121,14 @@ export interface Interface {
   readonly update: (id: ID, updates: Partial<Pick<Info, "label" | "value">>) => Effect.Effect<void>
   /** Removes a stored credential. */
   readonly remove: (id: ID) => Effect.Effect<void>
+  /** Lists write-only automation secret metadata. */
+  readonly secrets: (input?: { readonly projectID?: ProjectSchema.ID; readonly scope?: SecretScope }) => Effect.Effect<SecretSummary[]>
+  /** Creates or rotates a named automation secret without returning its value. */
+  readonly setSecret: (input: SecretSetInput) => Effect.Effect<SecretSummary, InvalidError>
+  /** Removes a named automation secret. */
+  readonly removeSecret: (input: SecretRemoveInput) => Effect.Effect<void, InvalidError>
+  /** Resolves a secret at execution time, with project scope overriding global scope. */
+  readonly resolveSecret: (projectID: ProjectSchema.ID, name: SecretName) => Effect.Effect<SecretValue | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Credential") {}
@@ -106,14 +142,17 @@ const layer = Layer.effect(
     const scope = yield* Effect.scope
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
     // Rows written before v2.1 may carry the old key credential shape.
-    const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
+    const decode = Schema.decodeUnknownSync(CredentialLegacy.StoredValue)
+    const decodeSecret = Schema.decodeUnknownSync(Credential.SecretValue)
     const stored = (row: typeof CredentialTable.$inferSelect) => {
       if (!row.integration_id) return
+      const value = decode(row.value)
+      if (value.type === "secret") return
       return new Info({
         id: row.id,
         integrationID: row.integration_id,
         label: row.label,
-        value: decode(row.value),
+        value,
       })
     }
     const storedRows = (rows: ReadonlyArray<typeof CredentialTable.$inferSelect>) =>
@@ -174,7 +213,148 @@ const layer = Layer.effect(
         }),
       )
 
+    const scopeKey = (scope: SecretScope, projectID: ProjectSchema.ID | undefined) =>
+      scope === "global" ? "global" : `project:${projectID}`
+
+    const validateScope = (scope: SecretScope, projectID: ProjectSchema.ID | undefined) => {
+      if (scope === "project" && !projectID)
+        return Effect.fail(
+          new InvalidError({ field: "projectID", message: "projectID is required for project-scoped secrets" }),
+        )
+      if (scope === "global" && projectID !== undefined)
+        return Effect.fail(
+          new InvalidError({ field: "projectID", message: "projectID must be omitted for global secrets" }),
+        )
+      return Effect.void
+    }
+
+    const summary = (row: typeof CredentialTable.$inferSelect): SecretSummary => ({
+      id: row.id,
+      name: row.name!,
+      scope: row.scope!,
+      ...(row.project_id ? { projectID: row.project_id } : {}),
+      timeCreated: row.time_created,
+      timeUpdated: row.time_updated,
+    })
+
+    const listCondition = (input?: { readonly projectID?: ProjectSchema.ID; readonly scope?: SecretScope }) => {
+      if (input?.scope === "global")
+        return and(isNotNull(CredentialTable.name), eq(CredentialTable.scope, "global"))
+      if (input?.scope === "project" && input.projectID)
+        return and(
+          isNotNull(CredentialTable.name),
+          eq(CredentialTable.scope, "project"),
+          eq(CredentialTable.project_id, input.projectID),
+        )
+      if (input?.scope === "project")
+        return and(isNotNull(CredentialTable.name), eq(CredentialTable.scope, "project"))
+      if (input?.projectID)
+        return and(
+          isNotNull(CredentialTable.name),
+          or(
+            and(eq(CredentialTable.scope, "global"), isNull(CredentialTable.project_id)),
+            and(eq(CredentialTable.scope, "project"), eq(CredentialTable.project_id, input.projectID)),
+          ),
+        )
+      return isNotNull(CredentialTable.name)
+    }
+
+    const secrets = Effect.fn("Credential.secrets")(function* (
+      input?: { readonly projectID?: ProjectSchema.ID; readonly scope?: SecretScope },
+    ) {
+      const rows = yield* db
+        .select()
+        .from(CredentialTable)
+        .where(listCondition(input))
+        .orderBy(asc(CredentialTable.name), asc(CredentialTable.scope), asc(CredentialTable.time_created))
+        .all()
+        .pipe(Effect.orDie)
+      return rows.map(summary)
+    })
+
+    const setSecret = Effect.fn("Credential.setSecret")(function* (input: SecretSetInput) {
+      yield* validateScope(input.scope, input.projectID)
+      if (input.scope === "project" && input.projectID) {
+        const project = yield* db
+          .select({ id: ProjectTable.id })
+          .from(ProjectTable)
+          .where(eq(ProjectTable.id, input.projectID))
+          .get()
+          .pipe(Effect.orDie)
+        if (!project)
+          return yield* new InvalidError({ field: "projectID", message: `Unknown project: ${input.projectID}` })
+      }
+
+      const now = yield* Clock.currentTimeMillis
+      const projectID = input.scope === "project" ? (input.projectID ?? null) : null
+      const row = yield* db
+        .insert(CredentialTable)
+        .values({
+          id: ID.create(),
+          name: input.name,
+          scope: input.scope,
+          scope_key: scopeKey(input.scope, input.projectID),
+          project_id: projectID,
+          label: input.name,
+          value: { type: "secret", value: input.value },
+          time_created: now,
+          time_updated: now,
+        })
+        .onConflictDoUpdate({
+          target: [CredentialTable.scope_key, CredentialTable.name],
+          set: { value: { type: "secret", value: input.value }, time_updated: now },
+        })
+        .returning()
+        .get()
+        .pipe(Effect.orDie)
+      yield* Effect.logInfo("automation secret stored", {
+        name: row.name,
+        scope: row.scope,
+        ...(row.project_id ? { projectID: row.project_id } : {}),
+      })
+      return summary(row)
+    })
+
+    const removeSecret = Effect.fn("Credential.removeSecret")(function* (input: SecretRemoveInput) {
+      yield* validateScope(input.scope, input.projectID)
+      const deleted = yield* db
+        .delete(CredentialTable)
+        .where(and(eq(CredentialTable.scope_key, scopeKey(input.scope, input.projectID)), eq(CredentialTable.name, input.name)))
+        .returning({ name: CredentialTable.name, scope: CredentialTable.scope, project_id: CredentialTable.project_id })
+        .get()
+        .pipe(Effect.orDie)
+      if (!deleted) return
+      yield* Effect.logInfo("automation secret removed", {
+        name: deleted.name,
+        scope: deleted.scope,
+        ...(deleted.project_id ? { projectID: deleted.project_id } : {}),
+      })
+    })
+
+    const resolveSecret = Effect.fn("Credential.resolveSecret")(function* (projectID: ProjectSchema.ID, name: SecretName) {
+      const rows = yield* db
+        .select({ scope: CredentialTable.scope, value: CredentialTable.value })
+        .from(CredentialTable)
+        .where(
+          and(
+            eq(CredentialTable.name, name),
+            or(
+              and(eq(CredentialTable.scope, "global"), isNull(CredentialTable.project_id)),
+              and(eq(CredentialTable.scope, "project"), eq(CredentialTable.project_id, projectID)),
+            ),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+      const row = rows.find((row) => row.scope === "project") ?? rows.find((row) => row.scope === "global")
+      return row ? decodeSecret(row.value) : undefined
+    })
+
     const service: Interface = Service.of({
+      secrets,
+      setSecret,
+      removeSecret,
+      resolveSecret,
       refresh: Effect.fn("Credential.refresh")((id, input) =>
         lock(
           id,

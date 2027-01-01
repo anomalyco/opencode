@@ -58,6 +58,7 @@ export const allowed = [
   "GET /api/permission/request",
   // Scheduling and background jobs.
   "* /api/experimental/automation*",
+  "* /api/experimental/secret*",
   "GET /api/experimental/job",
   "POST /api/experimental/job/{id}/cancel",
   // Where the session is: location, projects, worktrees and version control.

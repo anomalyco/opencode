@@ -696,7 +696,7 @@ describe("Automation", () => {
         [{ trigger: every("30 seconds") }, "every must be at least 1 minute"],
         [{ trigger: { ...every("1 hour"), tz: "Mars/Olympus" } }, "Unknown time zone: Mars/Olympus"],
         [{ expires: "in 30 minutes" }, "The automation expires before it first runs"],
-        [{ timeout: "5 minutes" }, "timeout is only allowed for code and shell actions"],
+        [{ timeout: "5 minutes" }, "timeout is only allowed for code, shell, and SSH actions"],
         [{ action: code("tools.automation.update({})") }, "Tool automation.update cannot be used inside an automation"],
       ] as const)
         expect(yield* Effect.flip(automations.update({ id: automation.id, ...changes }))).toMatchObject({
@@ -2445,7 +2445,7 @@ describe("Automation", () => {
         expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 4 })
         // A prompt action takes no timeout, so switching to one removes it explicitly.
         expect(yield* Effect.flip(automations.update({ id: automation.id, action: prompt("check") }))).toMatchObject({
-          reason: "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+          reason: "timeout is only allowed for code, shell, and SSH actions; pass timeout: false when switching to prompt",
         })
         const switched = yield* automations.update({ id: automation.id, action: prompt("check"), timeout: false })
         expect(switched).toMatchObject({ action: { type: "prompt" }, runCount: 4 })
@@ -3413,7 +3413,7 @@ describe("Automation", () => {
               timeout: "5 minutes",
             }),
           ),
-        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions" })
+        ).toMatchObject({ reason: "timeout is only allowed for code, shell, and SSH actions" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service

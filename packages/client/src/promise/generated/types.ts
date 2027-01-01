@@ -467,6 +467,8 @@ export type AutomationActionCode = { type: "code"; code: string; args?: JsonValu
 
 export type AutomationActionShell = { type: "shell"; command: string }
 
+export type CredentialSecretName = string
+
 export type AutomationStatus = "active" | "paused" | "done"
 
 export type AutomationOutcome = "fired" | "late" | "skipped" | "disabled" | "failed" | "expired"
@@ -532,6 +534,8 @@ export type PushRegistered = { publicKey: string }
 export type SpaceCursor = string
 
 export type SpaceEpoch = string
+
+export type CredentialSecretScope = "global" | "project"
 
 export type ReferenceGitSource = { type: "git"; repository: string; branch?: string }
 
@@ -1331,6 +1335,8 @@ export type SpaceEntry = { key: SpaceKey; value: SpaceValue }
 
 export type AutomationTriggerEvery = { type: "every"; every: AutomationDuration; tz?: string }
 
+export type AutomationActionSsh = { type: "ssh"; target: string; command: string; secret?: CredentialSecretName }
+
 export type ArtifactProvider = {
   id: string
   name: string
@@ -1376,6 +1382,15 @@ export type DeviceUpdateResult = {
 export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
+
+export type CredentialSecretSummary = {
+  id: CredentialID
+  name: CredentialSecretName
+  scope: CredentialSecretScope
+  projectID?: ProjectID
+  timeCreated: number
+  timeUpdated: number
+}
 
 export type VcsInfo = { provider?: string; branch: VcsBranch }
 
@@ -3217,6 +3232,7 @@ export type ConfigEntry =
           sidebar_multi_select?: boolean
           side_threads?: boolean
           remote_gui_plugins?: boolean
+          agent_automations?: boolean
           full_codemode?: boolean | { [x: string]: boolean }
           video_generate?:
             | boolean
@@ -3249,7 +3265,11 @@ export type ConfigEntry =
     }
   | { type: "directory"; path: AbsolutePath }
 
-export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
+export type AutomationAction =
+  | AutomationActionPrompt
+  | AutomationActionCode
+  | AutomationActionShell
+  | AutomationActionSsh
 
 export type UsageLimitsInfo = {
   workspace: { id: string; name?: string; usageURL: string }
@@ -5568,6 +5588,7 @@ export type ExperimentalAutomationCreateInput = {
       }
     | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
     | { readonly type: "shell"; readonly command: string }
+    | { readonly type: "ssh"; readonly target: string; readonly command: string; readonly secret?: string }
   readonly expires?: string | undefined
   readonly timeout?: string | undefined
   readonly state?: JsonValue | undefined
@@ -5613,6 +5634,7 @@ export type ExperimentalAutomationUpdateInput = {
           }
         | { readonly type: "code"; readonly code: string; readonly args?: JsonValue }
         | { readonly type: "shell"; readonly command: string }
+        | { readonly type: "ssh"; readonly target: string; readonly command: string; readonly secret?: string }
       )
     | undefined
   readonly expires?: string | false | undefined
@@ -5840,6 +5862,30 @@ export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
 
+export type ExperimentalSecretListInput = {
+  readonly projectID?: string | undefined
+  readonly scope?: ("global" | "project") | undefined
+}
+
+export type ExperimentalSecretListOutput = { data: Array<CredentialSecretSummary> }["data"]
+
+export type ExperimentalSecretSetInput = {
+  readonly name: string
+  readonly value: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string | undefined
+}
+
+export type ExperimentalSecretSetOutput = { data: CredentialSecretSummary }["data"]
+
+export type ExperimentalSecretRemoveInput = {
+  readonly name: string
+  readonly scope: "global" | "project"
+  readonly projectID?: string | undefined
+}
+
+export type ExperimentalSecretRemoveOutput = void
+
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type ShellListOutput = { location: LocationPublicRef; data: Array<ShellInfo1> }
@@ -5997,7 +6043,11 @@ export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null } } | undefined
   readonly experimental?:
-    | { readonly mcp_apps?: boolean | null; readonly remote_gui_plugins?: boolean | null }
+    | {
+        readonly mcp_apps?: boolean | null
+        readonly remote_gui_plugins?: boolean | null
+        readonly agent_automations?: boolean | null
+      }
     | undefined
 }
 

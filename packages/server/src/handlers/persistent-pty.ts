@@ -43,6 +43,7 @@ import { makeDeviceLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
+import { makeSecret } from "./secret"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
 
@@ -81,6 +82,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const deviceLink = yield* makeDeviceLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const secret = yield* makeSecret
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -138,6 +140,9 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("automation.resume", (ctx) => automation.resume(ctx.params.automationID))
       .handle("automation.run", (ctx) => automation.run(ctx.params.automationID))
       .handle("automation.delete", (ctx) => automation.remove(ctx.params.automationID))
+      .handle("secret.list", (ctx) => secret.list(ctx.query, ctx.request))
+      .handle("secret.set", (ctx) => secret.set(ctx.payload, ctx.request))
+      .handle("secret.remove", (ctx) => secret.remove(ctx.query, ctx.request))
       .handle(
         "persistentPty.read",
         Effect.fnUntraced(function* (ctx) {

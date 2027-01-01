@@ -217,6 +217,10 @@ const memoryCredentials = (initial: Credential.Info[] = []) => {
         if (row) rows.set(key, new Credential.Info({ ...row, ...updates }))
       }),
     remove: (key) => Effect.sync(() => void rows.delete(key)),
+    secrets: unused,
+    setSecret: unused,
+    removeSecret: unused,
+    resolveSecret: unused,
   })
 }
 

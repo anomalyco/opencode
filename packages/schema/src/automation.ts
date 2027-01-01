@@ -2,6 +2,7 @@ export * as Automation from "./automation.js"
 
 import { Duration, Option, Schema } from "effect"
 import { Agent } from "./agent.js"
+import { Credential } from "./credential.js"
 import { ascending } from "./identifier.js"
 import { ProjectID } from "./project-id.js"
 import { DateTimeUtcFromMillis, NonNegativeInt, optional, statics } from "./schema.js"
@@ -122,7 +123,19 @@ const shellFields = { type: Schema.tag("shell"), command: Schema.NonEmptyString 
 export const ShellAction = Schema.Struct(shellFields).annotate({ identifier: "Automation.Action.Shell" })
 export interface ShellAction extends Schema.Schema.Type<typeof ShellAction> {}
 
-export const Action = Schema.Union([PromptAction, CodeAction, ShellAction]).pipe(
+export const SshAction = Schema.Struct({
+  type: Schema.tag("ssh"),
+  target: Schema.String.check(Schema.isMinLength(1)).annotate({
+    description: "SSH destination or host alias, such as user@example.com or a configured SSH host.",
+  }),
+  command: Schema.NonEmptyString.annotate({ description: "Command to run through the remote shell." }),
+  secret: Credential.SecretName.pipe(optional).annotate({
+    description: "Optional named password secret, supplied to sshpass through SSHPASS instead of the command line.",
+  }),
+}).annotate({ identifier: "Automation.Action.Ssh" })
+export interface SshAction extends Schema.Schema.Type<typeof SshAction> {}
+
+export const Action = Schema.Union([PromptAction, CodeAction, ShellAction, SshAction]).pipe(
   Schema.toTaggedUnion("type"),
   Schema.annotate({ identifier: "Automation.Action" }),
 )
@@ -200,7 +213,15 @@ export const ShellActionInput = Schema.Struct({
 }).annotate({ identifier: "Automation.ShellActionInput" })
 export interface ShellActionInput extends Schema.Schema.Type<typeof ShellActionInput> {}
 
-export const ActionInput = Schema.Union([PromptActionInput, CodeActionInput, ShellActionInput]).pipe(
+export const SshActionInput = Schema.Struct({
+  ...SshAction.fields,
+  command: SshAction.fields.command.annotate({
+    description: "The fixed remote command to run on each trigger without a model.",
+  }),
+}).annotate({ identifier: "Automation.SshActionInput" })
+export interface SshActionInput extends Schema.Schema.Type<typeof SshActionInput> {}
+
+export const ActionInput = Schema.Union([PromptActionInput, CodeActionInput, ShellActionInput, SshActionInput]).pipe(
   Schema.toTaggedUnion("type"),
   Schema.annotate({ identifier: "Automation.ActionInput" }),
 )
@@ -215,13 +236,13 @@ export const Request = Schema.Struct({
   }),
   action: ActionInput.annotate({
     description:
-      'What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command.',
+      'What it does: { type: "prompt", prompt, to? } sends a prompt; { type: "code", code, args? } runs Code Mode; { type: "shell", command } runs a fixed shell command; { type: "ssh", target, command, secret? } runs a remote command.',
   }),
   expires: Schema.String.annotate({
     description: 'When it stops for good: an instant, a wall-clock time in tz, or "in 8 hours".',
   }).pipe(optional),
   timeout: Schema.String.annotate({
-    description: 'Max run duration for code and shell only, like "10 minutes" (no limit if unset).',
+    description: 'Max run duration for code, shell, and SSH only, like "10 minutes" (no limit if unset).',
   }).pipe(optional),
   state: Schema.Json.annotate({
     description: "Initial JSON state (`input.state` for code actions). Defaults to `null`.",
@@ -250,7 +271,7 @@ export const Update = Schema.Struct({
     })
     .pipe(optional),
   timeout: Schema.Union([Schema.String, Schema.Literal(false)])
-    .annotate({ description: 'Max run duration for code and shell only, like "10 minutes", or false to remove.' })
+    .annotate({ description: 'Max run duration for code, shell, and SSH only, like "10 minutes", or false to remove.' })
     .pipe(optional),
   state: Schema.Json.pipe(optional).annotate({
     description: "Replace saved JSON state (`input.state` for code actions). Pass `null` to reset.",

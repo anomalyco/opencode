@@ -85,6 +85,7 @@ import m82 from "./migration/20261231235606_rehome_stranded_automations.js"
 import m83 from "./migration/20270101005304_automation_outcome_meta.js"
 import m84 from "./migration/20270101011822_device_linked_worker.js"
 import m85 from "./migration/20270101023548_session_v2_indexes.js"
+import m86 from "./migration/20270101212258_fair_the_captain.js"
 
 export const migrations = [
   m00,
@@ -173,4 +174,5 @@ export const migrations = [
   m83,
   m84,
   m85,
+  m86,
 ] satisfies DatabaseMigration.Migration[]

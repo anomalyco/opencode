@@ -25,5 +25,8 @@ const Key = Schema.Struct({ ...Credential.Key.fields, configuration: optional(Fo
 /** Decodes a stored or exported credential value of either shape into the current `Credential.Value`. */
 export const Value = Schema.Union([Credential.OAuth, Key, Credential.External])
 
+/** Decodes database rows, which can also contain write-only automation secrets. */
+export const StoredValue = Schema.Union([Credential.OAuth, Key, Credential.External, Credential.SecretValue])
+
 /** Decodes an `auth export` entry of either shape into the current `Credential.Entry`. */
 export const Entry = Schema.Struct({ ...Credential.Entry.fields, value: Value })

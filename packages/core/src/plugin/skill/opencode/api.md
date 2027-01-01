@@ -115,6 +115,12 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 - GET /api/reference: List references
 
+## api/secret.md
+
+- GET /api/experimental/secret (experimental): List automation secrets
+- PUT /api/experimental/secret (experimental): Set automation secret
+- DELETE /api/experimental/secret (experimental): Remove automation secret
+
 ## api/session/index.md
 
 - GET /api/session: List sessions

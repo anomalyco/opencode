@@ -3109,6 +3109,36 @@ export type ExperimentalSpaceUnsubscribeOperation<E = never> = (
 export type ExperimentalSpaceResetOutput = void
 export type ExperimentalSpaceResetOperation<E = never> = () => Effect.Effect<ExperimentalSpaceResetOutput, E>
 
+export type ExperimentalSecretListInput = {
+  readonly projectID?: Project.ID | undefined
+  readonly scope?: Credential.SecretScope | undefined
+}
+export type ExperimentalSecretListOutput = ReadonlyArray<Credential.SecretSummary>
+export type ExperimentalSecretListOperation<E = never> = (
+  input?: ExperimentalSecretListInput,
+) => Effect.Effect<ExperimentalSecretListOutput, E>
+
+export type ExperimentalSecretSetInput = {
+  readonly name: Credential.SecretName
+  readonly value: string
+  readonly scope: Credential.SecretScope
+  readonly projectID?: Project.ID | undefined
+}
+export type ExperimentalSecretSetOutput = Credential.SecretSummary
+export type ExperimentalSecretSetOperation<E = never> = (
+  input: ExperimentalSecretSetInput,
+) => Effect.Effect<ExperimentalSecretSetOutput, E>
+
+export type ExperimentalSecretRemoveInput = {
+  readonly name: Credential.SecretName
+  readonly scope: Credential.SecretScope
+  readonly projectID?: Project.ID | undefined
+}
+export type ExperimentalSecretRemoveOutput = void
+export type ExperimentalSecretRemoveOperation<E = never> = (
+  input: ExperimentalSecretRemoveInput,
+) => Effect.Effect<ExperimentalSecretRemoveOutput, E>
+
 export interface ExperimentalApi<E = never> {
   readonly persistentPty: {
     readonly read: ExperimentalPersistentPtyReadOperation<E>
@@ -3199,6 +3229,11 @@ export interface ExperimentalApi<E = never> {
     readonly subscribe: ExperimentalSpaceSubscribeOperation<E>
     readonly unsubscribe: ExperimentalSpaceUnsubscribeOperation<E>
     readonly reset: ExperimentalSpaceResetOperation<E>
+  }
+  readonly secret: {
+    readonly list: ExperimentalSecretListOperation<E>
+    readonly set: ExperimentalSecretSetOperation<E>
+    readonly remove: ExperimentalSecretRemoveOperation<E>
   }
 }
 
@@ -3468,7 +3503,11 @@ export type ExperimentalConfigUpdateInput = {
   readonly shell?: string | null | undefined
   readonly agents?: { readonly [x: string]: { readonly model?: string | null | undefined } } | undefined
   readonly experimental?:
-    | { readonly mcp_apps?: boolean | null | undefined; readonly remote_gui_plugins?: boolean | null | undefined }
+    | {
+        readonly mcp_apps?: boolean | null | undefined
+        readonly remote_gui_plugins?: boolean | null | undefined
+        readonly agent_automations?: boolean | null | undefined
+      }
     | undefined
 }
 export type ExperimentalConfigUpdateOutput = void

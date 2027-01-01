@@ -252,6 +252,9 @@ impl Client {
         empty,
         ()
     );
+    endpoint!(" `GET /api/experimental/secret` (`secret.list`)", experimental_secret_list, experimental_secret_list_call, data, ExperimentalSecretListOutput, input: ExperimentalSecretListInput);
+    endpoint!(" `PUT /api/experimental/secret` (`secret.set`)", experimental_secret_set, experimental_secret_set_call, data, ExperimentalSecretSetOutput, input: ExperimentalSecretSetInput);
+    endpoint!(" `DELETE /api/experimental/secret` (`secret.remove`)", experimental_secret_remove, experimental_secret_remove_call, empty, (), input: ExperimentalSecretRemoveInput);
     endpoint!(" `GET /api/shell` (`list`)", shell_list, shell_list_call, json, ShellListOutput, input: ShellListInput);
     endpoint!(" `POST /api/shell` (`create`)", shell_create, shell_create_call, json, ShellCreateOutput, input: ShellCreateInput);
     endpoint!(" `GET /api/shell/:id` (`get`)", shell_get, shell_get_call, json, ShellGetOutput, input: ShellGetInput);

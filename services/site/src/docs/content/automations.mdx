@@ -1,10 +1,10 @@
 ---
 title: "Automations"
-description: "Run prompts, Code Mode scripts, and shell commands on timers, cron schedules, or MCP server events."
+description: "Run prompts, Code Mode scripts, shell commands, and SSH commands on timers, cron schedules, or MCP server events."
 ---
 
-Automations run a prompt, a Code Mode script, or a fixed shell command on a
-schedule or when a connected MCP server sends an event.
+Automations run a prompt, a Code Mode script, a fixed shell command, or a remote
+SSH command on a schedule or when a connected MCP server sends an event.
 
 Ask OpenCode in a session to create, list, update, pause, resume, or delete
 automations:
@@ -46,7 +46,7 @@ evaluated in `tz`. The target time must be in the future.
 
 `every` repeats on a positive duration string such as `"90 seconds"`,
 `"5 minutes"`, or `"2 hours"`. The minimum interval is 15 seconds for `code`
-actions and 1 minute for `prompt` and `shell` actions.
+actions and 1 minute for `prompt`, `shell`, and `ssh` actions.
 
 ```json
 {
@@ -108,7 +108,7 @@ uses `timezone` from [Config](/config), then the server's local time zone.
 
 Any automation accepts an optional `expires` time (relative delay, ISO 8601
 timestamp with offset, or wall-clock time in `tz`). An automation cannot expire
-before its first run. `code` and `shell` actions also accept an optional
+before its first run. `code`, `shell`, and `ssh` actions also accept an optional
 `timeout` duration; when omitted, runs have no time limit.
 
 ```json
@@ -122,8 +122,8 @@ before its first run. `code` and `shell` actions also accept an optional
 ```
 
 When updating an automation, pass `expires: false` or `timeout: false` to
-remove the setting. Switching a timed `code` or `shell` automation to `prompt`
-requires passing `timeout: false`.
+remove the setting. Switching a timed `code`, `shell`, or `ssh` automation to
+`prompt` requires passing `timeout: false`.
 
 ## Actions
 
@@ -271,6 +271,46 @@ Shell action behavior:
   records `failed`. Exit code and output are stored in `lastOutput` (capped at
   32 KiB).
 
+### SSH
+
+An `ssh` action runs a fixed command on a remote host through the host's
+configured SSH connection. It uses the same scheduling, authorization, timeout,
+and result behavior as a `shell` action without waking a session.
+
+```json
+{
+  "type": "ssh",
+  "target": "deploy@example.com",
+  "command": "test -f /srv/app/ready && systemctl is-active app",
+  "secret": "SSH_PASSWORD"
+}
+```
+
+SSH actions are opt-in. Enable `experimental.agent_automations` in
+[Config](/config) or set `OPENCODE_FLAGS=agent_automations` before creating one.
+The target can be a user and host or an alias from your SSH configuration.
+
+Omit `secret` to use noninteractive key-based authentication. OpenCode then uses
+`BatchMode=yes`, so the command fails instead of waiting for a password prompt.
+To use a password, store it as a named secret and set `secret` to its name.
+OpenCode supplies that value to `sshpass` through `SSHPASS`, not in the stored
+command or automation metadata. The `sshpass` executable must be available on
+the machine running OpenCode. Password values are redacted from captured SSH
+output.
+
+Secrets can be global or scoped to a project. A project secret overrides a
+global secret with the same name when the automation runs. The write-only API
+under `/api/experimental/secret` lists metadata but never returns values:
+
+```text
+PUT /api/experimental/secret
+{"name":"SSH_PASSWORD","value":"your-password","scope":"project","projectID":"prj_example"}
+```
+
+Use `scope: "global"` without `projectID` for a secret shared by all projects.
+Remove a secret by sending `DELETE /api/experimental/secret` with its `name`,
+`scope`, and, for project scope, `projectID`.
+
 ## Lifecycle
 
 Each automation has a lifecycle `status`:
@@ -281,9 +321,9 @@ Each automation has a lifecycle `status`:
 | `paused` | Keeps its settings and does not run until resumed. |
 | `done` | Finished after an `at` run, an `expires` deadline, or `done: true` from a `code` action. |
 
-In-flight `code` and `shell` runs report `running: true` separately from
-`status`. Pausing lets an in-flight timer run (or launched `shell` command)
-finish, while pausing an `event` automation closes the watch and cancels an
+In-flight `code`, `shell`, and `ssh` runs report `running: true` separately from
+`status`. Pausing lets an in-flight timer run (or launched `shell` or `ssh`
+command) finish, while pausing an `event` automation closes the watch and cancels an
 in-progress `code` run before handoff with nothing recorded. On resume, the
 watch requests replay from its last saved cursor, so the script can run again
 for the same event.
@@ -292,7 +332,7 @@ Each run records `lastOutcome`:
 
 | Outcome | Meaning |
 | --- | --- |
-| `fired` | Ran on time (or a `shell` action exited with code `0`). |
+| `fired` | Ran on time (or a `shell` or `ssh` action exited with code `0`). |
 | `late` | A `prompt` or `code` timer started 1 minute or more past its due time. |
 | `skipped` | Skipped without failing (for example, a coalesced prompt, an event prompt over 32 KiB, an unavailable tool, or a run interrupted by a trigger edit). |
 | `disabled` | `automations` was `false` in the directory's config. The scheduler rechecks after 1 hour. |
@@ -317,24 +357,24 @@ environment do not expose the `automation` tools and
 cannot create or update automations.
 
 Deleting the creating session does not delete its automations, but `code`,
-`shell`, `event`, and `{ subagent }` automations rely on that session for
+`shell`, `ssh`, `event`, and `{ subagent }` automations rely on that session for
 authorization or child parentage. OpenCode pauses an automation and records the
 reason in `lastOutput` when:
 
 - Its working directory no longer exists.
-- Its creating session is deleted (for `code`, `shell`, `event`, and
+- Its creating session is deleted (for `code`, `shell`, `ssh`, `event`, and
   `{ subagent }` automations) or runs in a workspace environment (for `code`,
-  `shell`, and `event` automations).
+  `shell`, `ssh`, and `event` automations).
 - Its creating session moves to another project (for `code` and `{ subagent }`
-  automations; timer `shell` commands keep running in their original
+  automations; timer `shell` and `ssh` commands keep running in their original
   directory).
 - Its creating session moves to any other directory or switches away from the
   authorizing agent (for `event` automations).
 - The target session is deleted or moves to another project (for `prompt`
   automations targeting `to.session`).
 
-Only the creating session, with its current agent, can update a `code`,
-`shell`, `event`, or `{ subagent }` automation through the tools.
+Only the creating session, with its current agent, can update a `code`, `shell`,
+`ssh`, `event`, or `{ subagent }` automation through the tools.
 
 ## Configuration
 
@@ -351,8 +391,23 @@ zone when a trigger omits `tz`:
 }
 ```
 
+### Named secrets and SSH
+
+Named secrets and SSH actions are guarded by the opt-in `agent_automations`
+flag. It is off in every build until you enable it:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": {
+    "agent_automations": true,
+  },
+}
+```
+
 The server also exposes experimental automation endpoints under
 `/api/experimental/automation` (including a manual run endpoint for active
-timers). These endpoints may change without compatibility guarantees, and event
-automations still require creation and updates through the `automation` tools in
-a local session. See the [API reference](/build/api).
+timers) and secret endpoints under `/api/experimental/secret`. These endpoints
+may change without compatibility guarantees, and event automations still require
+creation and updates through the `automation` tools in a local session. See the
+[API reference](/build/api).

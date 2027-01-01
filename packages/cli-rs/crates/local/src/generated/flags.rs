@@ -23,6 +23,7 @@ pub const FLAGS: &[&str] = &[
     "sidebar_multi_select",
     "side_threads",
     "remote_gui_plugins",
+    "agent_automations",
 ];
 
 /// Flags that default to on in every build, including releases.
@@ -35,6 +36,7 @@ pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
     "model_speeds",
     "remote_gui_plugins",
+    "agent_automations",
 ];
 
 /// Flags that stay off outside local and dev builds, whatever turns them on.

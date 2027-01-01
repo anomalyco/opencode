@@ -18088,6 +18088,230 @@
         "summary": "Reset revisions"
       }
     },
+    "/api/experimental/secret": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.secret.list",
+        "parameters": [
+          {
+            "name": "projectID",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Project.ID"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Optional project ID to include project-scoped secrets alongside global secrets."
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Credential.SecretScope"
+                }
+              ]
+            },
+            "required": false,
+            "description": "Optional scope filter: global or project."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Credential.SecretSummary"
+                      }
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List write-only secret metadata. Secret values are never returned. Experimental: may change without compatibility guarantees.",
+        "summary": "List automation secrets"
+      },
+      "put": {
+        "tags": ["experimental"],
+        "operationId": "experimental.secret.set",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Credential.SecretSummary"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Create or rotate a named secret in global or project scope. Experimental: may change without compatibility guarantees.",
+        "summary": "Set automation secret",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credential.SecretSetInput"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": ["experimental"],
+        "operationId": "experimental.secret.remove",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Credential.SecretName"
+            },
+            "required": true
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Credential.SecretScope"
+            },
+            "required": true
+          },
+          {
+            "name": "projectID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Project.ID"
+            },
+            "required": false
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete a named secret by scope. Experimental: may change without compatibility guarantees.",
+        "summary": "Remove automation secret"
+      }
+    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],
@@ -20854,6 +21078,9 @@
           },
           {
             "$ref": "#/components/schemas/Automation.Action.Shell"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Action.Ssh"
           }
         ]
       },
@@ -20904,6 +21131,30 @@
         "required": ["type", "command"],
         "additionalProperties": false
       },
+      "Automation.Action.Ssh": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["ssh"]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "description": "SSH destination or host alias, such as user@example.com or a configured SSH host."
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Command to run through the remote shell."
+          },
+          "secret": {
+            "$ref": "#/components/schemas/Credential.SecretName"
+          }
+        },
+        "required": ["type", "target", "command"],
+        "additionalProperties": false
+      },
       "Automation.ActionInput": {
         "anyOf": [
           {
@@ -20914,9 +21165,12 @@
           },
           {
             "$ref": "#/components/schemas/Automation.ShellActionInput"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.SshActionInput"
           }
         ],
-        "description": "What it does: { type: \"prompt\", prompt, to? } sends a prompt; { type: \"code\", code, args? } runs Code Mode; { type: \"shell\", command } runs a fixed shell command."
+        "description": "What it does: { type: \"prompt\", prompt, to? } sends a prompt; { type: \"code\", code, args? } runs Code Mode; { type: \"shell\", command } runs a fixed shell command; { type: \"ssh\", target, command, secret? } runs a remote command."
       },
       "Automation.CodeActionInput": {
         "type": "object",
@@ -20964,7 +21218,7 @@
           },
           "timeout": {
             "type": "string",
-            "description": "Max run duration for code and shell only, like \"10 minutes\" (no limit if unset)."
+            "description": "Max run duration for code, shell, and SSH only, like \"10 minutes\" (no limit if unset)."
           },
           "state": {
             "description": "Initial JSON state (`input.state` for code actions). Defaults to `null`."
@@ -21099,6 +21353,30 @@
           }
         },
         "required": ["type", "command"],
+        "additionalProperties": false
+      },
+      "Automation.SshActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["ssh"]
+          },
+          "target": {
+            "type": "string",
+            "minLength": 1,
+            "description": "SSH destination or host alias, such as user@example.com or a configured SSH host."
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "description": "The fixed remote command to run on each trigger without a model."
+          },
+          "secret": {
+            "$ref": "#/components/schemas/Credential.SecretName"
+          }
+        },
+        "required": ["type", "target", "command"],
         "additionalProperties": false
       },
       "Automation.Status": {
@@ -21289,7 +21567,7 @@
                 "enum": [false]
               }
             ],
-            "description": "Max run duration for code and shell only, like \"10 minutes\", or false to remove."
+            "description": "Max run duration for code, shell, and SSH only, like \"10 minutes\", or false to remove."
           },
           "state": {}
         },
@@ -22547,6 +22825,9 @@
               "remote_gui_plugins": {
                 "type": "boolean"
               },
+              "agent_automations": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "anyOf": [
                   {
@@ -23093,6 +23374,16 @@
                     "type": "null"
                   }
                 ]
+              },
+              "agent_automations": {
+                "anyOf": [
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "additionalProperties": false
@@ -23559,6 +23850,66 @@
           }
         },
         "required": ["type", "methodID", "refresh", "access", "expires"],
+        "additionalProperties": false
+      },
+      "Credential.SecretName": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "description": "POSIX-style uppercase secret name (for example, SSH_PASSWORD)."
+      },
+      "Credential.SecretScope": {
+        "type": "string",
+        "enum": ["global", "project"]
+      },
+      "Credential.SecretSetInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Credential.SecretName"
+          },
+          "value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Credential.SecretScope"
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          }
+        },
+        "required": ["name", "value", "scope"],
+        "additionalProperties": false
+      },
+      "Credential.SecretSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Credential.ID"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Credential.SecretName"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Credential.SecretScope"
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "timeCreated": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "timeUpdated": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "name", "scope", "timeCreated", "timeUpdated"],
         "additionalProperties": false
       },
       "Credential.Value": {
