@@ -34,7 +34,7 @@ it.live("Effect plugins can create, list and delete automations", () =>
     expect(listed.map((item) => item.id)).toContain(created.id)
 
     yield* context.experimental.automation.delete({ automationID: created.id })
-    expect((yield* automations.list()).map((item) => item.id)).not.toContain(created.id)
+    expect((yield* automations.list()).data.map((item) => item.id)).not.toContain(created.id)
   }),
 )
 
@@ -56,7 +56,7 @@ it.live("Effect plugins cannot store an automation with an invalid target", () =
       .pipe(Effect.exit)
 
     expect(exit._tag).toBe("Failure")
-    expect((yield* automations.list()).map((item) => item.name)).not.toContain("empty target")
+    expect((yield* automations.list()).data.map((item) => item.name)).not.toContain("empty target")
   }),
 )
 
@@ -88,7 +88,7 @@ it.live("Promise plugins can create, list and delete automations", () =>
     }).effect(context)
 
     expect(ids).toHaveLength(1)
-    expect((yield* automations.list()).map((item) => item.id)).not.toContain(ids[0])
+    expect((yield* automations.list()).data.map((item) => item.id)).not.toContain(ids[0])
   }),
 )
 
@@ -119,6 +119,6 @@ it.live("Promise plugins cannot delete an automation with an aborted signal", ()
     }).effect(context)
 
     expect(ids).toHaveLength(1)
-    expect((yield* automations.list()).map((item): string => item.id)).toContain(ids[0])
+    expect((yield* automations.list()).data.map((item): string => item.id)).toContain(ids[0])
   }),
 )

@@ -8,6 +8,29 @@ import { Timestamps } from "../database/schema.sql.js"
 import type { SessionMessage } from "../session/message.js"
 import type { SessionSchema } from "../session/schema.js"
 
+/** On-disk JSON shape for `automation.trigger`, kept stable so older binaries can still read rows on downgrade. */
+export type StoredTrigger =
+  | { readonly type: "at"; readonly at: string; readonly tz?: string }
+  | { readonly type: "every"; readonly every: string; readonly tz?: string }
+  | { readonly type: "cron"; readonly cron: string; readonly tz?: string }
+  | {
+      readonly type: "event"
+      readonly server: string
+      readonly event: string
+      readonly args?: Readonly<Record<string, Schema.Json>>
+    }
+
+/** On-disk JSON shape for a prompt target, kept stable so older binaries can still read rows on downgrade. */
+export type StoredTarget =
+  | { readonly session: SessionSchema.ID; readonly subagent?: never; readonly model?: never }
+  | { readonly subagent: Agent.ID; readonly session?: never; readonly model?: string }
+
+/** On-disk JSON shape for `automation.action`, kept stable so older binaries can still read rows on downgrade. */
+export type StoredAction =
+  | { readonly type: "prompt"; readonly prompt: string; readonly to: StoredTarget }
+  | { readonly type: "code"; readonly code: string; readonly args?: Schema.Json }
+  | { readonly type: "shell"; readonly command: string }
+
 export const AutomationTable = sqliteTable(
   "automation",
   {
@@ -18,9 +41,9 @@ export const AutomationTable = sqliteTable(
     /** Where it runs, recorded at creation. */
     directory: text().notNull(),
     name: text().notNull(),
-    trigger: text({ mode: "json" }).$type<Automation.Trigger>().notNull(),
+    trigger: text({ mode: "json" }).$type<StoredTrigger>().notNull(),
     tz: text().notNull(),
-    action: text({ mode: "json" }).$type<Automation.Action>().notNull(),
+    action: text({ mode: "json" }).$type<StoredAction>().notNull(),
     status: text().$type<Automation.Status>().notNull().default("active"),
     next_due_at: integer(),
     expires_at: integer(),
@@ -32,7 +55,7 @@ export const AutomationTable = sqliteTable(
     last_outcome_at: integer(),
     last_output: text(),
     last_delivery_session_id: text().$type<SessionSchema.ID>(),
-    /** The run time limit as given, a duration string. Null means no limit. */
+    /** The run time limit as a duration string. Null means no limit. */
     timeout: text(),
     /** The loop leaves a due row alone until then, e.g. while its location has automations turned off. */
     retry_at: integer(),

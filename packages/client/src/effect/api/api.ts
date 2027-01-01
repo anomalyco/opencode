@@ -40,6 +40,7 @@ import type { Command } from "@opencode/schema/command"
 import type { OpenCodeEvent } from "@opencode/protocol/groups/event"
 import type { Pty } from "@opencode/schema/pty"
 import type { BlobStore } from "@opencode/schema/blob-store"
+import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
 import type { Job } from "@opencode/schema/job"
@@ -2693,13 +2694,13 @@ export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: Session.ID | undefined
   readonly directory?: string | undefined
   readonly name: string
-  readonly trigger: Automation.Trigger
-  readonly action: Automation.ActionInput
+  readonly trigger: AutomationLegacy.Trigger
+  readonly action: AutomationLegacy.ActionInput
   readonly expires?: string | undefined
   readonly timeout?: string | undefined
   readonly state?: Schema.Json | undefined
 }
-export type ExperimentalAutomationCreateOutput = Automation.Info
+export type ExperimentalAutomationCreateOutput = AutomationLegacy.Info
 export type ExperimentalAutomationCreateOperation<E = never> = (
   input: ExperimentalAutomationCreateInput,
 ) => Effect.Effect<ExperimentalAutomationCreateOutput, E>
@@ -2708,13 +2709,13 @@ export type ExperimentalAutomationListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly directory?: string | undefined
 }
-export type ExperimentalAutomationListOutput = ReadonlyArray<Automation.Info>
+export type ExperimentalAutomationListOutput = ReadonlyArray<AutomationLegacy.Info>
 export type ExperimentalAutomationListOperation<E = never> = (
   input?: ExperimentalAutomationListInput,
 ) => Effect.Effect<ExperimentalAutomationListOutput, E>
 
 export type ExperimentalAutomationGetInput = { readonly automationID: Automation.ID }
-export type ExperimentalAutomationGetOutput = Automation.Info
+export type ExperimentalAutomationGetOutput = AutomationLegacy.Info
 export type ExperimentalAutomationGetOperation<E = never> = (
   input: ExperimentalAutomationGetInput,
 ) => Effect.Effect<ExperimentalAutomationGetOutput, E>
@@ -2722,31 +2723,31 @@ export type ExperimentalAutomationGetOperation<E = never> = (
 export type ExperimentalAutomationUpdateInput = {
   readonly automationID: Automation.ID
   readonly name?: string | undefined
-  readonly trigger?: Automation.Trigger | undefined
-  readonly action?: Automation.ActionInput | undefined
+  readonly trigger?: AutomationLegacy.Trigger | undefined
+  readonly action?: AutomationLegacy.ActionInput | undefined
   readonly expires?: string | false | undefined
   readonly timeout?: string | false | undefined
   readonly state?: Schema.Json | undefined
 }
-export type ExperimentalAutomationUpdateOutput = Automation.Info
+export type ExperimentalAutomationUpdateOutput = AutomationLegacy.Info
 export type ExperimentalAutomationUpdateOperation<E = never> = (
   input: ExperimentalAutomationUpdateInput,
 ) => Effect.Effect<ExperimentalAutomationUpdateOutput, E>
 
 export type ExperimentalAutomationPauseInput = { readonly automationID: Automation.ID }
-export type ExperimentalAutomationPauseOutput = Automation.Info
+export type ExperimentalAutomationPauseOutput = AutomationLegacy.Info
 export type ExperimentalAutomationPauseOperation<E = never> = (
   input: ExperimentalAutomationPauseInput,
 ) => Effect.Effect<ExperimentalAutomationPauseOutput, E>
 
 export type ExperimentalAutomationResumeInput = { readonly automationID: Automation.ID }
-export type ExperimentalAutomationResumeOutput = Automation.Info
+export type ExperimentalAutomationResumeOutput = AutomationLegacy.Info
 export type ExperimentalAutomationResumeOperation<E = never> = (
   input: ExperimentalAutomationResumeInput,
 ) => Effect.Effect<ExperimentalAutomationResumeOutput, E>
 
 export type ExperimentalAutomationRunInput = { readonly automationID: Automation.ID }
-export type ExperimentalAutomationRunOutput = Automation.Info
+export type ExperimentalAutomationRunOutput = AutomationLegacy.Info
 export type ExperimentalAutomationRunOperation<E = never> = (
   input: ExperimentalAutomationRunInput,
 ) => Effect.Effect<ExperimentalAutomationRunOutput, E>

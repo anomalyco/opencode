@@ -42,7 +42,7 @@ const it = testEffect(appLayer)
 const noFullCodeModeIt = testEffect(appLayer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "-full_codemode"))))
 
 const command = "echo automation-output; exit 7"
-const trigger = { type: "every", every: "1 hour" } as const
+const trigger = { type: "every", every: 3_600_000 } as const
 
 it.live("approves the fixed command once and records a failed exit without waking a session", () =>
   Effect.gen(function* () {
@@ -96,14 +96,19 @@ it.live("approves the fixed command once and records a failed exit without wakin
     const ran = yield* automations
       .get(created.id)
       .pipe(
-        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.repeat({
+          until: (row) => row.last !== undefined && "output" in row.last && row.last.output !== undefined,
+          schedule: Schedule.spaced("10 millis"),
+        }),
         Effect.timeout("10 seconds"),
       )
     expect(ran).toMatchObject({
-      status: "active",
+      schedule: { state: { type: "active" } },
       runCount: 1,
-      lastOutcome: "failed",
-      lastOutput: expect.stringMatching(/^Exit code: 7\s+automation-output/),
+      last: {
+        type: "failed",
+        output: expect.stringMatching(/^Exit code: 7\s+automation-output/),
+      },
     })
     expect(yield* database.db.select().from(SessionInboxTable).all()).toEqual([])
   }),
@@ -125,41 +130,42 @@ it.live("reports a manual shell run as running until its command exits", () =>
       // `sleep 1` works in both POSIX shells and PowerShell.
       action: { type: "shell", command: "sleep 1; echo slow-done" },
     })
-    expect(created.running).toBeUndefined()
+    expect(created.running).toBe(false)
 
     // runNow returns once the command launches, while it still runs.
     expect(yield* automations.runNow(created.id)).toMatchObject({ runCount: 1, running: true })
-    expect((yield* automations.list()).find((row) => row.id === created.id)?.running).toBe(true)
+    expect((yield* automations.list()).data.find((row) => row.id === created.id)?.running).toBe(true)
 
     const finished = yield* automations
       .get(created.id)
       .pipe(
-        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.repeat({ until: (row) => !row.running, schedule: Schedule.spaced("20 millis") }),
         Effect.timeout("10 seconds"),
       )
-    expect(finished).toMatchObject({ lastOutcome: "fired", lastOutput: expect.stringContaining("slow-done") })
+    expect(finished).toMatchObject({ last: { type: "fired", output: expect.stringContaining("slow-done") } })
 
     // A command past the automation's timeout is stopped and fails the run; the next run still goes ahead.
     const limited = yield* automations.create({
       name: "limited",
       sessionID: session.id,
       trigger,
-      action: { type: "shell", command: "sleep 30; echo late" },
-      timeout: "1 second",
+      action: { type: "shell", command: "sleep 30; echo late", timeout: 1_000 },
     })
-    expect(limited.timeout).toBe("1 second")
+    expect(limited.action).toMatchObject({ type: "shell", timeout: 1_000 })
     yield* automations.runNow(limited.id)
     const stopped = yield* automations
       .get(limited.id)
       .pipe(
-        Effect.repeat({ until: (row) => row.running === undefined, schedule: Schedule.spaced("20 millis") }),
+        Effect.repeat({ until: (row) => !row.running, schedule: Schedule.spaced("20 millis") }),
         Effect.timeout("10 seconds"),
       )
     expect(stopped).toMatchObject({
-      status: "active",
+      schedule: { state: { type: "active" } },
       runCount: 1,
-      lastOutcome: "failed",
-      lastOutput: "Timed out after 1 second",
+      last: {
+        type: "failed",
+        output: "Timed out after 1 second",
+      },
     })
     expect(yield* automations.runNow(limited.id)).toMatchObject({ runCount: 2, running: true })
   }),
@@ -198,9 +204,12 @@ it.live("pauses a command whose session becomes confined to a workspace environm
       .run()
     yield* automations.tick
     expect(yield* automations.get(created.id)).toMatchObject({
-      status: "paused",
+      schedule: { state: { type: "paused" } },
       runCount: 0,
-      lastOutput: "The session that authorized this command runs in a workspace environment",
+      last: {
+        type: "failed",
+        output: "The session that authorized this command runs in a workspace environment",
+      },
     })
   }),
 )
@@ -255,18 +264,24 @@ it.live("uses the saved location after the creating session moves and pauses if 
     const ran = yield* automations
       .get(created.id)
       .pipe(
-        Effect.repeat({ until: (row) => row.lastOutput !== undefined, schedule: Schedule.spaced("10 millis") }),
+        Effect.repeat({
+          until: (row) => row.last !== undefined && "output" in row.last && row.last.output !== undefined,
+          schedule: Schedule.spaced("10 millis"),
+        }),
         Effect.timeout("10 seconds"),
       )
-    expect(ran).toMatchObject({ lastOutcome: "fired", lastOutput: expect.stringContaining("automation-output") })
+    expect(ran).toMatchObject({ last: { type: "fired", output: expect.stringContaining("automation-output") } })
     expect(directories).toEqual([directory])
 
     yield* Effect.promise(() => rm(directory, { recursive: true, force: true }))
     yield* tick
     expect(yield* automations.get(created.id)).toMatchObject({
-      status: "paused",
+      schedule: { state: { type: "paused" } },
       runCount: 1,
-      lastOutput: `Directory no longer exists: ${directory}`,
+      last: {
+        type: "failed",
+        output: `Directory no longer exists: ${directory}`,
+      },
     })
     expect(directories).toEqual([directory])
   }),
@@ -306,7 +321,7 @@ it.live("rejects a shell action that changes to a denied external directory", ()
       _tag: "Permission.BlockedError",
       permission: "external_directory",
     })
-    expect(yield* automations.list()).toEqual([])
+    expect((yield* automations.list()).data).toEqual([])
   }),
 )
 
@@ -385,9 +400,12 @@ it.live("scheduled code uses session capabilities after one-time approval", () =
       .run()
     yield* automations.tick
     expect(yield* automations.get(created.id)).toMatchObject({
-      status: "done",
-      lastOutcome: "fired",
-      state: { files: ["fixture.txt"], output: "automation-output", exitCode: 0, text: "ready" },
+      schedule: { state: { type: "done", reason: "finished" } },
+      last: { type: "fired" },
+      action: {
+        type: "code",
+        state: { files: ["fixture.txt"], output: "automation-output", exitCode: 0, text: "ready" },
+      },
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "result.txt")).text())).toBe("fixture contents")
   }),
@@ -435,9 +453,12 @@ noFullCodeModeIt.live("scheduled code enables full Code Mode file helpers with -
       .run()
     yield* automations.tick
     expect(yield* automations.get(created.id)).toMatchObject({
-      status: "done",
-      lastOutcome: "fired",
-      state: { fromBun: "fixture contents", fromFile: "fixture contents", hasAgent: false },
+      schedule: { state: { type: "done", reason: "finished" } },
+      last: { type: "fired" },
+      action: {
+        type: "code",
+        state: { fromBun: "fixture contents", fromFile: "fixture contents", hasAgent: false },
+      },
     })
   }),
 )
@@ -499,9 +520,9 @@ it.live("scheduled code using file() prompts at creation and runs unattended aft
       .run()
     yield* automations.tick
     expect(yield* automations.get(created.id)).toMatchObject({
-      status: "done",
-      lastOutcome: "fired",
-      state: { text: "fixture contents" },
+      schedule: { state: { type: "done", reason: "finished" } },
+      last: { type: "fired" },
+      action: { type: "code", state: { text: "fixture contents" } },
     })
   }),
 )

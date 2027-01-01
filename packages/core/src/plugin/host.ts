@@ -7,11 +7,14 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Clock, Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Option, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
+import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import { Automation } from "../automation.js"
+import { Project } from "../project.js"
+import { AutomationLegacyAdapter } from "./automation-legacy.js"
 import { Command } from "../command.js"
 import { Credential } from "../credential.js"
 import { Environment } from "../environment/index.js"
@@ -61,6 +64,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const agents = yield* Agent.Service
   const artifacts = yield* Artifact.Service
   const automations = yield* Automation.Service
+  const projects = Option.getOrUndefined(yield* Effect.serviceOption(Project.Service))
   const aisdk = yield* AISDK.Service
   const providers = yield* Provider.Service
   const models = yield* Model.Service
@@ -342,12 +346,12 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         // A plugin has no UI listener to answer an interactive ask, so asks settle unattended, as they do over HTTP.
         // A JavaScript plugin can pass any shape, so validate it against the type-side schema before storing it.
         create: (input) =>
-          Schema.decodeUnknownEffect(Schema.toType(Automation.CreateInput))(input).pipe(
+          Schema.decodeUnknownEffect(Schema.toType(AutomationLegacy.CreateInput))(input).pipe(
             Effect.mapError((error) => new Automation.InvalidError({ reason: error.message })),
-            Effect.flatMap((decoded) => automations.create(decoded)),
+            Effect.flatMap((decoded) => AutomationLegacyAdapter.create({ automations, sessions, locations }, decoded)),
             Effect.provideService(Permission.Unattended, []),
           ),
-        list: (input) => automations.list(input),
+        list: (input) => AutomationLegacyAdapter.list({ automations, projects, locations }, input),
         delete: (input) => automations.remove(input.automationID),
       },
       push: {
@@ -782,6 +786,7 @@ export const requirements = LayerNode.group([
   Artifact.node,
   AISDK.node,
   Automation.node,
+  Project.node,
   Provider.node,
   Model.node,
   Command.node,

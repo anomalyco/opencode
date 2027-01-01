@@ -1,7 +1,7 @@
 import { ArtifactEndpoints } from "./artifact.js"
 import { BlobEndpoints } from "./blob.js"
 import { BrowserTunnelEndpoints } from "./experimental/browser-tunnel.js"
-import { AutomationEndpoints } from "./automation.js"
+import { AutomationEndpoints } from "./experimental/automation.js"
 import { DeviceEndpoints } from "./device.js"
 import { JobEndpoints } from "./job.js"
 import { SpaceEndpoints } from "./space.js"

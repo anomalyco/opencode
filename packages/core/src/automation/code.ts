@@ -46,8 +46,6 @@ export interface RunInput {
   readonly state: Schema.Json
   readonly now: number
   readonly runs: number
-  /** The automation's `timeout`, a duration. No limit when unset. */
-  readonly timeout?: string
   readonly event?: ReturnType<typeof AutomationEvent.input>
 }
 
@@ -254,8 +252,7 @@ export const run = Effect.fnUntraced(function* (
     args: action.args ?? null,
     ...(input.event && { event: input.event }),
   }
-  const timeout = input.timeout
-  const limit = timeout === undefined ? Option.none() : Automation.durationMillis(timeout)
+  const timeout = action.timeout
   const executed = yield* resolved.success.tools
     .check({
       code: action.code,
@@ -274,9 +271,10 @@ export const run = Effect.fnUntraced(function* (
       },
     })
     .pipe(Effect.provideService(Permission.Unattended, unattended), (program) =>
-      Option.isSome(limit) ? Effect.timeoutOption(program, limit.value) : Effect.asSome(program),
+      timeout !== undefined ? Effect.timeoutOption(program, timeout) : Effect.asSome(program),
     )
-  if (Option.isNone(executed)) return { ok: false as const, error: `Timed out after ${timeout}` }
+  if (Option.isNone(executed))
+    return { ok: false as const, error: timeout === undefined ? "Timed out" : `Timed out after ${Automation.formatDuration(timeout)}` }
   const result = executed.value
 
   const output = result.logs?.length ? boundedOutput(result.logs.join("\n")) : undefined
