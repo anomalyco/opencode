@@ -259,6 +259,7 @@ priv fn airo_video_protocol_label(p: ai.VideoProtocol) -> str {
         .OpenRouter => "openrouter",
         .GoogleInteractions => "google-interactions",
         .Seedance => "seedance",
+        .Alibaba => "alibaba-video",
     }
 }
 

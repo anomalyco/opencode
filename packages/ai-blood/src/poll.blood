@@ -11,6 +11,9 @@ pub struct MediaHttpRequest {
     pub path: str,
     pub content_type: str = "",
     pub body: str = "",
+    /// Non-secret protocol headers required for this request (for example,
+    /// `("X-DashScope-Async", "enable")` on Alibaba video submit only).
+    pub headers: Vec<(str, str)> = [],
 }
 
 /// Pure Sans-I/O polling schedule for async image and video jobs.

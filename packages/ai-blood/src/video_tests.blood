@@ -631,3 +631,139 @@ test "next_video_poll_action handles backoff, cap, overflow, and large attempts"
     assert next_video_poll_action(.Queued, 1u64, zero_den)
         == .Wait { delay_ms: 500u64, next_attempt: 2u64 }
 }
+
+test "alibaba video protocol names, wire shapes, submit headers, poll, and cancel" {
+    assert video_protocol_from_name("alibaba") == .Some(.Alibaba)
+    assert video_protocol_from_name(" alibaba-video ") == .Some(.Alibaba)
+    assert video_protocol_from_name("ALIBABA_VIDEO") == .Some(.Alibaba)
+
+    // Legacy Wan version boundary (< 2.7).
+    assert aiv_is_legacy_wan("wan2.6-t2v")
+    assert aiv_is_legacy_wan("wanx2.1-i2v-turbo")
+    assert aiv_is_legacy_wan("wan1-t2v")
+    assert aiv_is_legacy_wan("wan2")
+    assert aiv_is_legacy_wan("wan2.foo")
+    assert !aiv_is_legacy_wan("wan2.7-t2v")
+    assert !aiv_is_legacy_wan("wan2.10-t2v")
+    assert !aiv_is_legacy_wan("wan3.0-video")
+    assert !aiv_is_legacy_wan("wan2x-t2v")
+    assert !aiv_is_legacy_wan("happyhorse-1.0-i2v")
+
+    // Modern all-in-one model: input.media + resolution/ratio, X-DashScope-Async on submit only.
+    let modern = VideoRequest {
+        model: "wan3.0-video",
+        prompt: "a red fox",
+        duration_sec: .Some(5u64),
+        aspect_ratio: "16:9",
+        resolution: "1080p",
+        seed: .Some(42i64),
+        generate_audio: .Some(true),
+        image_url: "https://example.com/start.png",
+    }
+    let sub = build_video_submit_request(.Alibaba, modern)
+    assert sub.method == "POST"
+    assert sub.path == "/api/v1/services/aigc/video-generation/video-synthesis"
+    assert sub.content_type == "application/json"
+    assert sub.headers == [("X-DashScope-Async", "enable")]
+    assert sub.body == "{\"model\":\"wan3.0-video\",\"input\":{\"prompt\":\"a red fox\",\"media\":[{\"type\":\"first_frame\",\"url\":\"https://example.com/start.png\"}]},\"parameters\":{\"resolution\":\"1080P\",\"ratio\":\"16:9\",\"duration\":5,\"audio\":true,\"seed\":42}}"
+
+    // `auto` ratio is omitted on resolution-ratio models; empty prompt/params stay minimal.
+    let auto_req = VideoRequest { model: "wan2.7-t2v", prompt: "", aspect_ratio: "auto", image_url: "https://example.com/ignored.png" }
+    let auto_sub = build_video_submit_request(.Alibaba, auto_req)
+    assert auto_sub.body == "{\"model\":\"wan2.7-t2v\",\"input\":{}}"
+
+    // Legacy i2v uses img_url and resolution-only (no ratio).
+    let li2v = VideoRequest { model: "wan2.6-i2v", prompt: "wave", resolution: "720p", aspect_ratio: "9:16", image_url: "https://example.com/a.png" }
+    let li2v_sub = build_video_submit_request(.Alibaba, li2v)
+    assert li2v_sub.body == "{\"model\":\"wan2.6-i2v\",\"input\":{\"prompt\":\"wave\",\"img_url\":\"https://example.com/a.png\"},\"parameters\":{\"resolution\":\"720P\"}}"
+
+    // Legacy t2v / r2v map tier+ratio to width*height size, defaulting to 1080P / 16:9, and normalize WxH.
+    let lt2v = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "sky", resolution: "720p", aspect_ratio: "4:3" })
+    assert lt2v.body == "{\"model\":\"wan2.6-t2v\",\"input\":{\"prompt\":\"sky\"},\"parameters\":{\"size\":\"1088*832\"}}"
+    let lt2v_def = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-r2v", prompt: "sky", aspect_ratio: "9:16" })
+    assert lt2v_def.body == "{\"model\":\"wan2.6-r2v\",\"input\":{\"prompt\":\"sky\"},\"parameters\":{\"size\":\"1080*1920\"}}"
+    let lt2v_dims = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "sky", resolution: "1280x720" })
+    assert lt2v_dims.body == "{\"model\":\"wan2.6-t2v\",\"input\":{\"prompt\":\"sky\"},\"parameters\":{\"size\":\"1280*720\"}}"
+
+    // wan2.7-i2v and happyhorse-*-i2v / happyhorse-*-video-edit use resolution-only; wan2.7-video-edit uses resolution+ratio.
+    let w27_i2v = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.7-i2v", prompt: "go", resolution: "4k", aspect_ratio: "16:9" })
+    assert w27_i2v.body == "{\"model\":\"wan2.7-i2v\",\"input\":{\"prompt\":\"go\"},\"parameters\":{\"resolution\":\"4K\"}}"
+    let hh_edit = build_video_submit_request(.Alibaba, VideoRequest { model: "happyhorse-1.0-video-edit", prompt: "go", resolution: "720p", aspect_ratio: "16:9" })
+    assert hh_edit.body == "{\"model\":\"happyhorse-1.0-video-edit\",\"input\":{\"prompt\":\"go\"},\"parameters\":{\"resolution\":\"720P\"}}"
+    let w27_edit = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.7-video-edit", prompt: "go", resolution: "720p", aspect_ratio: "16:9" })
+    assert w27_edit.body == "{\"model\":\"wan2.7-video-edit\",\"input\":{\"prompt\":\"go\"},\"parameters\":{\"resolution\":\"720P\",\"ratio\":\"16:9\"}}"
+
+    // Poll and cancel must NOT carry X-DashScope-Async (Token Plan hosts reject it on polls).
+    let poll = build_video_poll_request(.Alibaba, " task/1 ", "")?
+    assert poll.method == "GET"
+    assert poll.path == "/api/v1/tasks/task%2F1"
+    assert poll.headers.is_empty()
+    let cancel = build_video_cancel_request(.Alibaba, "task-1")?
+    assert cancel.method == "POST"
+    assert cancel.path == "/api/v1/tasks/task-1/cancel"
+    assert cancel.headers.is_empty()
+}
+
+test "alibaba video response decoding and URL inference" {
+    let started = decode_video_response(.Alibaba, 200u16, "{\"output\":{\"task_id\":\"t-1\"},\"request_id\":\"r-1\"}")?
+    assert started.protocol == .Alibaba
+    assert started.id == "t-1"
+    assert started.status == .Queued
+    assert started.raw_status == "PENDING"
+
+    let running = decode_video_response_kind(.Alibaba, 200u16, "{\"output\":{\"task_id\":\"t-1\",\"task_status\":\"RUNNING\"}}", true)?
+    assert running.status == .InProgress
+
+    let done = decode_video_response_kind(
+        .Alibaba,
+        200u16,
+        "{\"output\":{\"task_id\":\"t-1\",\"task_status\":\"SUCCEEDED\",\"video_url\":\"https://cdn.example.com/v.mov\",\"output_format\":\"mov\"},\"usage\":{\"input_video_duration\":3,\"output_video_duration\":5,\"video_duration\":8,\"duration\":9}}",
+        true,
+    )?
+    assert done.status == .Completed
+    assert done.assets.len() == 1u64
+    assert done.assets[0u64].url == "https://cdn.example.com/v.mov"
+    assert done.assets[0u64].media_type == "video/quicktime"
+    assert done.assets[0u64].duration_sec == .Some(5.0)
+
+    // Non-positive selected duration yields None (does not fall through to duration).
+    let zero_dur = decode_video_response_kind(
+        .Alibaba,
+        200u16,
+        "{\"output\":{\"task_id\":\"t-2\",\"task_status\":\"SUCCEEDED\",\"video_url\":\"https://cdn.example.com/v.mp4\"},\"usage\":{\"output_video_duration\":0,\"duration\":5}}",
+        true,
+    )?
+    assert zero_dur.assets[0u64].media_type == "video/mp4"
+    assert zero_dur.assets[0u64].duration_sec.is_none()
+
+    // Failed preserves output code/message and falls back to top-level code/message.
+    let failed = decode_video_response_kind(.Alibaba, 200u16, "{\"output\":{\"task_id\":\"t-3\",\"task_status\":\"FAILED\",\"code\":\"DataInspectionFailed\",\"message\":\"blocked\"}}", true)?
+    assert failed.status == .Failed
+    assert failed.error_code == "DataInspectionFailed"
+    assert failed.error_message == "blocked"
+    let failed_root = decode_video_response_kind(.Alibaba, 200u16, "{\"output\":{\"task_status\":\"FAILED\"},\"code\":\"InvalidParameter.Duration\",\"message\":\"bad\"}", true)?
+    assert failed_root.error_code == "InvalidParameter.Duration"
+    assert failed_root.error_message == "bad"
+
+    let canceled = decode_video_response_kind(.Alibaba, 200u16, "{\"output\":{\"task_id\":\"t-4\",\"task_status\":\"CANCELED\"}}", true)?
+    assert canceled.status == .Cancelled
+    let expired = decode_video_response_kind(.Alibaba, 200u16, "{\"output\":{\"task_id\":\"t-5\",\"task_status\":\"UNKNOWN\"}}", true)?
+    assert expired.status == .Failed
+    assert expired.raw_status == "UNKNOWN"
+
+    // Strict rejections.
+    assert aiv_test_decode_err_kind(.Alibaba, 200u16, "{}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Alibaba, 200u16, "{\"output\":{}}", false) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Alibaba, 200u16, "{\"output\":{\"task_id\":\"t-1\"}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Alibaba, 200u16, "{\"output\":{\"task_status\":\"BOGUS\"}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Alibaba, 200u16, "{\"output\":{\"task_status\":\"SUCCEEDED\"}}", true) == .Some(.InvalidOutput)
+
+    // URL and interaction-kind inference.
+    assert infer_video_protocol_from_url("https://dashscope-intl.aliyuncs.com/api/v1/services/aigc/video-generation/video-synthesis") == .Some(.Alibaba)
+    assert infer_video_protocol_from_url("https://token-plan.maas.qwencloudapi.com/api/v1/tasks/t-1") == .Some(.Alibaba)
+    assert infer_video_protocol_from_url("https://token-plan.maas.qianwenaiapi.com/api/v1/tasks/t-1/cancel") == .Some(.Alibaba)
+    assert infer_video_protocol_from_url("/api/v1/services/aigc/video-generation/video-synthesis") == .Some(.Alibaba)
+    assert infer_video_interaction_kind("POST", "/api/v1/services/aigc/video-generation/video-synthesis", "application/json") == "submit"
+    assert infer_video_interaction_kind("GET", "/api/v1/tasks/t-1", "application/json") == "poll"
+    assert infer_video_interaction_kind("POST", "/api/v1/tasks/t-1/cancel", "application/json") == "cancel"
+}
