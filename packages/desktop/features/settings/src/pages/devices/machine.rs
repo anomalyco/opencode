@@ -12,18 +12,10 @@ use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued, PairPollOutcome};
 
 pub const PAIR_POLL_INTERVAL_SECS: f64 = 2.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum PairTab {
-    #[default]
-    Mobile,
-    Desktop,
-    Headless,
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CopiedField {
+    MobileCode,
     Code,
-    Link,
     Command,
 }
 
@@ -54,11 +46,6 @@ pub enum PairPhase {
         seq: u64,
     },
     PairCode(Box<PairCodeData>),
-    Paired {
-        device_name: Option<String>,
-        capabilities: Vec<String>,
-        platform: Option<String>,
-    },
     Ended {
         reason: String,
     },
@@ -70,12 +57,8 @@ pub enum PairPhase {
 pub struct PairCodeData {
     pub id: Option<String>,
     pub code: String,
-    pub urls: Vec<String>,
-    pub hostname: Option<String>,
     pub version: Option<String>,
-    pub expires_in: u64,
     pub qr: Option<OwnedIcon>,
-    pub tab: PairTab,
     pub copied: Option<CopiedField>,
     pub poll: PollState,
 }
@@ -107,7 +90,6 @@ pub enum Event {
     PairSettled { server: ServerKey, seq: u64, result: Result<PairIssued, String>, now: f64 },
     PollTick { server: ServerKey, now: f64 },
     PairPolled { server: ServerKey, id: String, outcome: PairPollOutcome, now: f64 },
-    SelectPairTab(PairTab),
     CopyPairField { field: CopiedField, text: String },
     CancelPair { server: ServerKey },
     DismissPair,
@@ -248,12 +230,8 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     state.pair = PairPhase::PairCode(Box::new(PairCodeData {
                         id: issued.id,
                         code: issued.code,
-                        urls: issued.urls,
-                        hostname: issued.hostname,
                         version: issued.version,
-                        expires_in: issued.expires_in,
                         qr,
-                        tab: PairTab::Mobile,
                         copied: None,
                         poll,
                     }));
@@ -304,9 +282,9 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         effects.push(Effect::SchedulePoll { due });
                     }
                 }
-                PairPollOutcome::Paired { device_name, capabilities, platform } => {
+                PairPollOutcome::Paired { .. } => {
                     effects.push(Effect::CancelPoll);
-                    state.pair = PairPhase::Paired { device_name, capabilities, platform };
+                    state.pair = PairPhase::Idle;
                     let seq = state.bump();
                     state.latest_load_seq = seq;
                     effects.push(Effect::FetchDevices { server, seq });
@@ -317,15 +295,6 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     state.pair = PairPhase::Ended { reason };
                     state.touch();
                 }
-            }
-        }
-        Event::SelectPairTab(tab) => {
-            if let PairPhase::PairCode(data) = &mut state.pair
-                && data.tab != tab
-            {
-                data.tab = tab;
-                data.copied = None;
-                state.touch();
             }
         }
         Event::CopyPairField { field, text } => {

@@ -47,7 +47,13 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story { path: "Settings/Layout switch", scene: |_| {}, knobs: &[], keys: LAYOUT_KEYS, variants: &[] },
 ]);
 
-fn seed_link_page(s: &mut App, pair_tab: Option<crate::settings::pages::devices::machine::PairTab>, show_remove: bool) {
+enum LinkScene {
+    Page,
+    Pair,
+    Remove,
+}
+
+fn seed_link_page(s: &mut App, scene: LinkScene) {
     use crate::settings::pages::devices::{
         machine::{LoadPhase, PairCodeData, PairPhase, RemovePhase},
         qr::{build_qr_icon, qr_payload},
@@ -148,32 +154,26 @@ fn seed_link_page(s: &mut App, pair_tab: Option<crate::settings::pages::devices:
         },
     ];
     sp.devices.load = LoadPhase::Ready { server, devices };
-    sp.devices.pair = match pair_tab {
-        Some(tab) => {
-            let code = "k9Xm2pQ7vR4nL8wT3yB6cA".to_owned();
-            let urls = vec!["https://romulus.example.com".to_owned()];
-            let payload = qr_payload(&code, &urls, Some("romulus"));
-            PairPhase::PairCode(Box::new(PairCodeData {
-                id: Some("pair_demo123".into()),
-                code,
-                urls,
-                hostname: Some("romulus".into()),
-                version: Some("0.0.0-dev-1650".into()),
-                expires_in: 300,
-                qr: build_qr_icon(&payload),
-                tab,
-                copied: None,
-                poll: crate::settings::pages::devices::machine::PollState::Unarmed,
-            }))
-        }
-        None => PairPhase::Idle,
+    sp.devices.pair = if matches!(scene, LinkScene::Pair) {
+        let code = "k9Xm2pQ7vR4nL8wT3yB6cA".to_owned();
+        let payload = qr_payload(&code, &["https://romulus.example.com".to_owned()], Some("romulus"));
+        PairPhase::PairCode(Box::new(PairCodeData {
+            id: Some("pair_demo123".into()),
+            code,
+            version: Some("0.0.0-dev-1650".into()),
+            qr: build_qr_icon(&payload),
+            copied: None,
+            poll: crate::settings::pages::devices::machine::PollState::Unarmed,
+        }))
+    } else {
+        PairPhase::Idle
     };
-    sp.devices.remove = if show_remove {
+    sp.devices.remove = if matches!(scene, LinkScene::Remove) {
         RemovePhase::Confirming { device: Box::new(hailmary) }
     } else {
         RemovePhase::Idle
     };
-    if pair_tab.is_some() {
+    if matches!(scene, LinkScene::Pair) {
         opencode_kernel::AppOverlays::on_overlay_opened(s, crate::settings::DEVICE_PAIR_OVERLAY_ID, None);
     }
 }
@@ -213,27 +213,27 @@ fn seed_link_servers(multi: bool) {
     crate::servers::seed_for_story(own_url, servers, probes);
 }
 
-fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::machine::PairTab>, show_remove: bool) {
+fn seed_devices(s: &mut App, scene: LinkScene) {
     seed_link_servers(false);
-    seed_link_page(s, pair_tab, show_remove);
+    seed_link_page(s, scene);
 }
 
 fn seed_devices_multi(s: &mut App) {
     seed_link_servers(true);
-    seed_link_page(s, None, false);
+    seed_link_page(s, LinkScene::Page);
 }
 
 fn seed_link_phase(s: &mut App, phase: &str) {
     use crate::settings::pages::devices::machine::{LoadPhase, PairPhase};
     if phase == "signed-out" {
         seed_link_servers(true);
-        seed_link_page(s, None, false);
+        seed_link_page(s, LinkScene::Page);
         if let Some(key) = opencode_servers::ServerConn::http_server("https://staging.example.com").map(|c| c.key()) {
             s.kernel.slots.get_mut(&super::SETTINGS_PAGES).server.key = key;
         }
         return;
     }
-    seed_devices(s, None, false);
+    seed_devices(s, LinkScene::Page);
     let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
     let server = sp.server.key.clone();
     let pair = match phase {
@@ -241,7 +241,6 @@ fn seed_link_phase(s: &mut App, phase: &str) {
         "disabled" => { sp.devices.load = LoadPhase::Disabled { server }; return; }
         "loading" => return sp.devices.load = LoadPhase::Idle,
         "failed" => { sp.devices.load = LoadPhase::Error { server, message: "Connection refused".into() }; return; }
-        "paired" => PairPhase::Paired { device_name: Some("defiant".into()), capabilities: vec!["client".into(), "worker".into()], platform: None },
         "ended" => PairPhase::Ended { reason: "Code expired.".into() },
         _ => PairPhase::Error { message: "The server took too long to respond.".into() },
     };
@@ -368,21 +367,18 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-notifications", |s| on(s, Page::Notifications)),
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
-    ("settings-link", |s| seed_devices(s, None, false)),
+    ("settings-link", |s| seed_devices(s, LinkScene::Page)),
     ("settings-link-multi", seed_devices_multi),
-    ("settings-link-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
-    ("settings-link-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
-    ("settings-link-headless", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Headless), false)),
-    ("settings-link-unlink", |s| seed_devices(s, None, true)),
+    ("settings-link-mobile", |s| seed_devices(s, LinkScene::Pair)),
+    ("settings-link-unlink", |s| seed_devices(s, LinkScene::Remove)),
     ("settings-link-empty", |s| seed_link_phase(s, "empty")),
     ("settings-link-disabled", |s| seed_link_phase(s, "disabled")),
     ("settings-link-failed", |s| seed_link_phase(s, "failed")),
     ("settings-link-signed-out", |s| seed_link_phase(s, "signed-out")),
-    ("settings-link-paired", |s| seed_link_phase(s, "paired")),
     ("settings-link-ended", |s| seed_link_phase(s, "ended")),
     ("settings-link-error", |s| seed_link_phase(s, "error")),
     ("settings-server-add-pair", |s| {
-        seed_devices(s, None, false);
+        seed_devices(s, LinkScene::Page);
         #[cfg(not(target_arch = "wasm32"))]
         crate::servers::dialog::open_pair(s, "m4Zt8qW2xN6jK3vP9rF5dQ", &mut rune::Tx::default());
     }),

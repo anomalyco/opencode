@@ -129,11 +129,16 @@ pub fn on_pair_poll_reply(
     tx: &mut Tx,
 ) {
     let now = host.clock();
+    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
     let before = host.settings_pages().devices.stamp();
     let effects = machine::step(
         &mut host.settings_pages_mut().devices,
         Event::PairPolled { server, id, outcome, now },
     );
+    let now_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
+    if was_open && !now_open {
+        host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
+    }
     if host.settings_pages().devices.stamp() != before {
         tx.instant();
     }
