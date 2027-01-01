@@ -1803,4 +1803,50 @@ describe("CodeMode session cell tools", () => {
     ])
     await expect(Effect.runPromise(session.eval("1", undefined, { tools: { ...two } }))).rejects.toThrow(TypeError)
   })
+
+  test("replaces an idle session's default tools in place via setTools", async () => {
+    const one = CodeMode.make({
+      tools: { pick: named("pick", "one"), old: named("old") },
+      unlisted: (path) => (path === "secret" ? { tool: named("secret", "s1") } : undefined),
+    })
+    const two = CodeMode.make({
+      tools: { pick: named("pick", "two"), fresh: named("fresh") },
+      unlisted: (path) => (path === "secret" ? { tool: named("secret", "s2") } : undefined),
+    })
+    const session = one.experimental.session()
+    expect(
+      await Effect.runPromise(
+        session.eval("const kept = 42; const fn = tools.pick; [await fn({}), await tools.secret({})]"),
+      ),
+    ).toMatchObject({ ok: true, value: ["one", "s1"] })
+
+    session.setTools(two)
+    expect(
+      await Effect.runPromise(
+        session.eval(
+          `[kept, await fn({}), await tools.fresh({}), await tools.secret({}),
+            await tools.old({}).catch((e) => e.message), Object.keys(tools),
+            (await search("")).items.map((i) => i.path)]`,
+        ),
+      ),
+    ).toMatchObject({
+      ok: true,
+      value: [
+        42,
+        "two",
+        "fresh",
+        "s2",
+        expect.stringContaining("Unknown tool 'old'"),
+        ["pick", "fresh"],
+        ["tools.fresh", "tools.pick"],
+      ],
+    })
+    // Per-cell overrides still work and revert to the newly installed default table.
+    expect(await Effect.runPromise(session.eval("await tools.pick({})", undefined, { tools: one }))).toMatchObject({
+      ok: true,
+      value: "one",
+    })
+    expect(await Effect.runPromise(session.eval("await tools.pick({})"))).toMatchObject({ ok: true, value: "two" })
+    expect(() => session.setTools({ ...two })).toThrow(TypeError)
+  })
 })
