@@ -786,12 +786,20 @@ export function shellTarget(command: string, shell: typeof ShellOutput.Type) {
       /^To (?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/gm,
     ),
   )
+  // After a repository transfer GitHub prints the canonical location, and git still prints the old `To` line.
+  const moved = Array.from(
+    shell.output.matchAll(
+      /^remote: This repository moved\. Please use the new location:\r?\nremote:[ \t]+(?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\r?$/gm,
+    ),
+  )
   const branches = Array.from(
     shell.output.matchAll(/^\s*[+*]?\s*(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\])\s+\S+\s+->\s+(\S+)/gm),
   )
-  const repo = remotes[0]?.[1]
+  // The moved-repository notice names where the repository is now; the legacy line still names the old owner.
+  const targets = moved.length > 0 ? moved : remotes
+  const repo = targets[0]?.[1]
   const branch = branches[0]?.[1]
-  if (remotes.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
+  if (targets.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
   return { _tag: "GitHubBranch", repo: repo.toLowerCase(), branch }
 }
 
