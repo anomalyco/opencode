@@ -6,8 +6,8 @@ import { env, info, register, script } from "../C.8/fixture"
 export default defineCli({
   args: [],
   command: script([
-    ["device", "add", "Bad"],
-    ["device", "add", "other"],
+    ["link", "--name", "Bad"],
+    ["link", "--name", "other"],
   ]),
   env,
   server: {

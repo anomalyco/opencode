@@ -573,7 +573,7 @@ pub fn p2p_pair_join(
     let keys = try {
         p2p_pair.mp_derive_token_keys(canon_token)?
     } catch {
-        _ => { fail P2pWorkerError.PairingFailed { message: "invalid pairing token" } }
+        _ => { fail P2pWorkerError.PairingFailed { message: "invalid pairing code" } }
     }
     defer keys.wipe()
 
@@ -1362,7 +1362,7 @@ priv fn next_backoff_phase(backoff_ms: u64) -> (SlotPhase, u64) needs { std.sys.
     (SlotPhase.Backoff { next_retry_ns: now_mono_ns() + backoff_ms * 1000000u64 }, next_ms)
 }
 
-/// Runs the multi-server `opencode-worker` daemon loop.
+/// Runs the multi-server `opencode-link` daemon loop.
 ///
 /// Blocking relay dial + TLS + WS upgrade + UDP/STUN probe run off-thread in `std.tasks.PoolTasks`
 /// so an unresponsive relay NEVER blocks healthy servers, process output, live `SIGHUP` /

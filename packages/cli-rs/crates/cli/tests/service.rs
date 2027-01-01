@@ -302,7 +302,7 @@ fn set_remote_true_runs_the_typescript_command() {
 #[test]
 fn pair_remote_enables_remote_access_and_waits_for_the_tunnel() {
     let Some(sandbox) = Sandbox::new() else { return };
-    let pair = sandbox.run(&["pair", "--remote", "--yes"], &[("FAKE_URLS", "https://r0ute.t1.tunnel.test")]);
+    let pair = sandbox.run(&["link", "--remote", "--yes"], &[("FAKE_URLS", "https://r0ute.t1.tunnel.test")]);
     assert!(pair.status.success(), "{}", text(&pair.stderr));
     let stdout = text(&pair.stdout);
     // `--yes` still shows the warning, then the tunnel link with its QR code.

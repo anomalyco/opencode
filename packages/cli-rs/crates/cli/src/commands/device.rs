@@ -1,6 +1,6 @@
-//! `device add`, `device list`, `device remove` and `device update`: paired workers and clients through the
+//! `link --name`, `link list`, `link remove` and `link update`: linked workers and clients through the
 //! experimental device API of `--server` or the background service. Most failures print one line to stderr and exit 1,
-//! matching TS's `reportDeviceError`; `device remove` without `--yes` also prints warnings before its non-TTY error
+//! matching TS's `reportDeviceError`; `link remove` without `--yes` also prints warnings before its non-TTY error
 //! and exits 130 when the interactive prompt is cancelled.
 
 use std::collections::HashMap;
@@ -23,28 +23,42 @@ use super::auth::{js_length, pad_end};
 use super::client::{Connected, block_on, connect};
 use super::service::Local;
 use super::stats::js_round;
-use crate::args::{DeviceArgs, DeviceCommand, DeviceUpdateArgs};
+use crate::args::{DeviceUpdateArgs, LinkCommand};
 use crate::output::{Exit, print};
 use crate::prompt;
 
 const NOT_REMOVED: &str = "Device was not removed.";
 
-/// How many devices `device update --all` asks at once.
+/// How many devices `link update --all` asks at once.
 const UPDATE_CONCURRENCY: usize = 4;
 
-/// How `device update --wait` polls the device list: every two seconds, for at most 90.
+/// How `link update --wait` polls the device list: every two seconds, for at most 90.
 const WAIT_INTERVAL: Duration = Duration::from_secs(2);
 const WAIT_ATTEMPTS: usize = 45;
 
-pub fn run(context: &Context, args: &DeviceArgs) -> error::Result<()> {
-    let Some(command) = &args.command else { return crate::help::print(&["device"]) };
+pub fn add(context: &Context, name: &str) -> error::Result<()> {
+    let result = block_on(async {
+        let connected = client(context).await?;
+        let input = ExperimentalDeviceAddInput { name: name.to_owned() };
+        let added = connected.client.experimental_device_add(&input).await?;
+        print(&format!("{}\n", added.code))
+    })
+    .and_then(|result| result);
+    report(result, Some(name))
+}
+
+pub fn run(context: &Context, command: &LinkCommand) -> error::Result<()> {
     let id = match command {
-        DeviceCommand::Add(add) => Some(add.name.as_str()),
-        DeviceCommand::Remove(remove) => Some(remove.id.as_str()),
-        DeviceCommand::Update(update) => update.id.as_deref(),
-        DeviceCommand::List => None,
+        LinkCommand::Pair(args) => return super::pair::run(context, args),
+        LinkCommand::Remove(remove) => Some(remove.id.as_str()),
+        LinkCommand::Update(update) => update.id.as_deref(),
+        LinkCommand::List => None,
     };
-    let Err(error) = block_on(device(context, command)).and_then(|result| result) else { return Ok(()) };
+    report(block_on(device(context, command)).and_then(|result| result), id)
+}
+
+fn report(result: error::Result<()>, id: Option<&str>) -> error::Result<()> {
+    let Err(error) = result else { return Ok(()) };
     if error.is::<Exit>() {
         return Err(error);
     }
@@ -52,20 +66,16 @@ pub fn run(context: &Context, args: &DeviceArgs) -> error::Result<()> {
     Err(Exit(1).into())
 }
 
-async fn device(context: &Context, command: &DeviceCommand) -> error::Result<()> {
+async fn device(context: &Context, command: &LinkCommand) -> error::Result<()> {
     let connected = client(context).await?;
     let client = &connected.client;
     match command {
-        DeviceCommand::Add(args) => {
-            let input = ExperimentalDeviceAddInput { name: args.name.clone() };
-            let added = client.experimental_device_add(&input).await?;
-            print(&format!("{}\n", added.code))
-        }
-        DeviceCommand::List => {
+        LinkCommand::Pair(_) => unreachable!("handled in run"),
+        LinkCommand::List => {
             print(&format!("{}\n", list_text(&client.experimental_device_list().await?, time::now_ms())))
         }
-        DeviceCommand::Remove(args) => remove(client, &args.id, args.yes).await,
-        DeviceCommand::Update(args) => {
+        LinkCommand::Remove(args) => remove(client, &args.id, args.yes).await,
+        LinkCommand::Update(args) => {
             if update(client, args).await? {
                 return Err(Exit(1).into());
             }
@@ -397,13 +407,13 @@ fn details(status: &DeviceStatus) -> Option<String> {
                 reason.worker,
                 reason.server,
                 if reason.worker < reason.server {
-                    "update opencode-worker on that device"
+                    "update opencode-link on that device"
                 } else {
                     "update OpenCode on this server"
                 }
             )),
             MachineRefusal::ProtocolError(_) => {
-                Some("worker sent a first message this server can't read; update opencode-worker on that device".into())
+                Some("worker sent a first message this server can't read; update opencode-link on that device".into())
             }
             MachineRefusal::Unknown(_) => None,
         },
@@ -484,8 +494,8 @@ fn api_message(api: &ApiError, id: Option<&str>) -> String {
         let target = id.or(conflict.resource.as_deref());
         let label = target.map_or_else(|| "This device".to_string(), |target| format!("Device {}", quote(target)));
         let remove_cmd = target.map_or_else(
-            || "opencode device remove <id>".to_string(),
-            |target| format!("opencode device remove {target}"),
+            || "opencode link remove <id>".to_string(),
+            |target| format!("opencode link remove {target}"),
         );
         return format!("{label} is already paired. Run `{remove_cmd}` first, then add it again.");
     }
@@ -575,7 +585,7 @@ mod tests {
         let conflict = declared(409, json!({ "_tag": "ConflictError", "resource": "gpu", "message": "paired" }));
         assert_eq!(
             message(&conflict, None),
-            "Device \"gpu\" is already paired. Run `opencode device remove gpu` first, then add it again."
+            "Device \"gpu\" is already paired. Run `opencode link remove gpu` first, then add it again."
         );
     }
 }

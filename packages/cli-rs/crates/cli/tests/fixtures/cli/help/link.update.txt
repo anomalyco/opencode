@@ -1,14 +1,17 @@
 [1mDESCRIPTION[0m
-  Remove a paired device
+  Update a linked device running opencode-link
 
 [1mUSAGE[0m
-  [36mopencode device remove [flags] <id>[0m
+  [36mopencode link update [flags] [<name>][0m
 
 [1mARGUMENTS[0m
-  [32mid[0m [2mstring[0m    ID of the device to remove
+  [32mname[0m [2mstring[0m    Name of the worker device[2m (optional)[0m
 
 [1mFLAGS[0m
-  [32m--yes[0m, [32m-y[0m    Skip the confirmation prompt
+  [32m--all[0m          Update every online worker device
+  [32m--to[0m [2mstring[0m    Worker version to update to, such as 0.2.0 (default: the one this server recommends)
+  [32m--force[0m        Stop running commands and port forwards instead of waiting for them
+  [32m--wait[0m         Wait until each worker reconnects on the new version
 
 [1mGLOBAL FLAGS[0m
   [32m--help[0m, [32m-h[0m                                                          Show help information

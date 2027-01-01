@@ -18,11 +18,20 @@ use crate::args::PairArgs;
 use crate::output::{Exit, print};
 use crate::prompt;
 
-const NOT_ENABLED: &str = "Remote access was not enabled. To pair locally, run `opencode pair`.";
+const NOT_ENABLED: &str = "Remote access was not enabled. To pair locally, run `opencode link`.";
 
-pub const REMOTE_WARNING: &str = "This will expose your OpenCode server to the internet.\nTraffic is end-to-end encrypted, and access is limited to paired devices and your server password.\nTo pair locally instead, run `opencode pair` without the --remote flag.";
+pub const REMOTE_WARNING: &str = "This will expose your OpenCode server to the internet.\nTraffic is end-to-end encrypted, and access is limited to paired devices and your server password.\nTo pair locally instead, run `opencode link` without the --remote flag.";
 
-pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
+pub fn run(context: &Context, args: &PairArgs) -> error::Result<()> {
+    if let Some(name) = &args.name {
+        if args.remote {
+            bail!("--name cannot be combined with --remote");
+        }
+        if args.url.is_some() {
+            bail!("--name cannot be combined with --url");
+        }
+        return super::device::add(context, name);
+    }
     let local = Local::from_env()?;
     let config = local.config().read()?;
     if config.disabled == Some(true) {
@@ -207,7 +216,7 @@ async fn remote_url(local: &Local, client: &Client) -> error::Result<String> {
         .await
         .map_err(|_| {
             err!(
-                "Timed out waiting for the remote tunnel; run `opencode pair --remote` again to retry.\nBehind an HTTP proxy, give the background service its address with `opencode service set env HTTPS_PROXY <url>` (and `NO_PROXY` for hosts to reach directly)."
+                "Timed out waiting for the remote tunnel; run `opencode link --remote` again to retry.\nBehind an HTTP proxy, give the background service its address with `opencode service set env HTTPS_PROXY <url>` (and `NO_PROXY` for hosts to reach directly)."
             )
         })
 }

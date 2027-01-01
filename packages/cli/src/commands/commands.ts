@@ -70,6 +70,27 @@ const LoginParams = {
   ),
 }
 
+const LinkParams = {
+  name: Flag.String("name").pipe(
+    Flag.withDescription("Add a worker device with this name and print only its one-time code"),
+    Flag.optional,
+  ),
+  url: serverURLFlag("Use an external HTTP(S) server URL in pairing URLs"),
+  remote: Flag.Boolean("remote").pipe(
+    Flag.withDescription(
+      "Link through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
+    ),
+    Flag.withDefault(false),
+  ),
+  yes: Flag.Boolean("yes").pipe(
+    Flag.withAlias("y"),
+    Flag.withDescription(
+      "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
+    ),
+    Flag.withDefault(false),
+  ),
+}
+
 const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME : "opencode", {
   description: "OpenCode command line interface",
   params: {
@@ -564,21 +585,16 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       description: "Reload configuration",
       globalFlags: ServerFlags,
     }),
-    Spec.make("device", {
-      description: "Manage paired devices",
+    Spec.make("link", {
+      description: "Link a device or manage linked devices",
       globalFlags: ServerFlags,
+      params: LinkParams,
       commands: [
-        Spec.make("add", {
-          description: "Add a worker device and print a pairing code",
-          params: {
-            name: Argument.String("name").pipe(Argument.withDescription("Name of the worker device")),
-          },
-        }),
         Spec.make("list", {
-          description: "List paired devices",
+          description: "List linked devices",
         }),
         Spec.make("remove", {
-          description: "Remove a paired device",
+          description: "Remove a linked device",
           params: {
             id: Argument.String("id").pipe(Argument.withDescription("ID of the device to remove")),
             yes: Flag.Boolean("yes").pipe(
@@ -589,7 +605,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
           },
         }),
         Spec.make("update", {
-          description: "Update a worker device",
+          description: "Update a linked device running opencode-link",
           params: {
             name: Argument.String("name").pipe(Argument.withDescription("Name of the worker device"), Argument.optional),
             all: Flag.Boolean("all").pipe(
@@ -615,23 +631,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       ],
     }),
     Spec.make("pair", {
-      description: "Print one-time links to pair a device",
-      params: {
-        url: serverURLFlag("Use an external HTTP(S) server URL in pairing links"),
-        remote: Flag.Boolean("remote").pipe(
-          Flag.withDescription(
-            "Pair through the OpenTunnel remote address, enabling remote access if needed (exposes the server to the internet)",
-          ),
-          Flag.withDefault(false),
-        ),
-        yes: Flag.Boolean("yes").pipe(
-          Flag.withAlias("y"),
-          Flag.withDescription(
-            "Accept exposing the server to the internet when --remote enables remote access for the first time (required without an interactive terminal)",
-          ),
-          Flag.withDefault(false),
-        ),
-      },
+      description: "Link a device (deprecated alias for link)",
+      hidden: true,
+      globalFlags: ServerFlags,
+      params: LinkParams,
     }),
     Spec.make("serve", {
       description: "Start the v2 API and web server",

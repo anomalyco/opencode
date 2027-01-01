@@ -46,28 +46,36 @@ describe("service URL classification", () => {
   })
 })
 
-describe("device commands", () => {
-  test("accept the global --server flag in any position and have no --replace or machine alias", async () => {
+describe("link commands", () => {
+  test("accept the global --server flag in any position and hide the deprecated pair alias", async () => {
     const url = "http://127.0.0.1:4096"
     const cases: ReadonlyArray<readonly [ReadonlyArray<string>, string, Option.Option<string>]> = [
-      [["device", "list", "--server", url], "list", Option.some(url)],
-      [["device", "--server", url, "add", "gpu"], "add", Option.some(url)],
-      [["--server", url, "device", "remove", "dev_1", "--yes"], "remove", Option.some(url)],
-      [["device", "list"], "list", Option.none()],
-      [["device", "update", "--all", "--server", url], "update", Option.some(url)],
-      [["device", "update", "gpu", "--to", "0.3.0", "--force", "--wait"], "update", Option.none()],
+      [["link"], "link", Option.none()],
+      [["link", "--server", url, "--name", "gpu"], "link", Option.some(url)],
+      [["pair", "--server", url, "--name", "gpu"], "pair", Option.some(url)],
+      [["link", "list", "--server", url], "list", Option.some(url)],
+      [["--server", url, "link", "remove", "dev_1", "--yes"], "remove", Option.some(url)],
+      [["link", "list"], "list", Option.none()],
+      [["link", "update", "--all", "--server", url], "update", Option.some(url)],
+      [["link", "update", "gpu", "--to", "0.3.0", "--force", "--wait"], "update", Option.none()],
     ]
 
     for (const [args, command, server] of cases) {
-      const result = await runDevice(args)
+      const result = await runLink(args)
       expect(result.ran).toEqual([command])
       expect(result.servers).toEqual([server])
     }
 
     expect("machine" in Commands.commands).toBe(false)
-    const addHelp = await renderHelp(["device", "add", "--help"])
-    expect(addHelp.exitCode).toBe(0)
-    expect(addHelp.stdout).not.toContain("--replace")
+    expect("device" in Commands.commands).toBe(false)
+    const [rootHelp, linkHelp] = await Promise.all([renderHelp(["--help"]), renderHelp(["link", "--help"])])
+    expect(rootHelp.exitCode).toBe(0)
+    expect(rootHelp.stdout).toMatch(/^\s+link\s/m)
+    expect(rootHelp.stdout).not.toMatch(/^\s+pair\s/m)
+    expect(rootHelp.stdout).not.toMatch(/^\s+device\s/m)
+    expect(linkHelp.exitCode).toBe(0)
+    expect(linkHelp.stdout).toContain("--name")
+    expect(linkHelp.stdout).not.toContain("--replace")
   })
 })
 
@@ -215,7 +223,7 @@ describe("device output formatting", () => {
         "dev_9a8b7c  Client  client        last seen 5m ago    darwin/arm64  (current)",
         "dev_phone   iPhone  client        last seen just now",
         "old_abcdef  Client  older client  last seen 3d ago",
-        "pro         pro     worker        incompatible        worker speaks protocol 2, this server needs 3; update opencode-worker on that device",
+        "pro         pro     worker        incompatible        worker speaks protocol 2, this server needs 3; update opencode-link on that device",
       ].join(EOL),
     )
   })
@@ -250,7 +258,7 @@ describe("device output formatting", () => {
     )
     const conflict = formatDeviceError({ _tag: "ConflictError", resource: "gpu", message: "paired" }, "gpu")
     expect(conflict).not.toContain("--replace")
-    expect(conflict).toContain("opencode device remove gpu")
+    expect(conflict).toContain("opencode link remove gpu")
     expect(formatDeviceError({ _tag: "DeviceNotFoundError", device: "x", message: "missing" }, "x")).toBe(
       'No device "x".',
     )
@@ -477,7 +485,7 @@ describe("device update", () => {
     expect(result.stdout).toEqual([
       "Skipping laptop: offline.",
       "Skipping fresh: unpaired.",
-      "Skipping pro: incompatible, worker speaks protocol 2, this server needs 3; update opencode-worker on that device.",
+      "Skipping pro: incompatible, worker speaks protocol 2, this server needs 3; update opencode-link on that device.",
       "gpu has worker 0.2.0 ready and restarts once 2 running commands and 0 port forwards finish.",
     ])
     expect(result.stderr).toEqual(["cpu did not answer"])
@@ -587,7 +595,7 @@ async function failure(options: Parameters<typeof updateInput>[0]) {
   return error instanceof Error ? error.message : String(error)
 }
 
-async function runDevice(args: ReadonlyArray<string>) {
+async function runLink(args: ReadonlyArray<string>) {
   const ran: Array<string> = []
   const servers: Array<Option.Option<string>> = []
   const load = (name: string) => async () => ({
@@ -597,11 +605,11 @@ async function runDevice(args: ReadonlyArray<string>) {
         servers.push(yield* Effect.serviceOption(Server).pipe(Effect.map(Option.flatten)))
       }),
   })
-  const device = Commands.commands.device.commands
+  const link = Commands.commands.link
   await Effect.runPromise(
     Runtime.run(
       Commands,
-      [device.add, device.list, device.remove, device.update].map((node) => ({
+      [link, Commands.commands.pair, link.commands.list, link.commands.remove, link.commands.update].map((node) => ({
         spec: node.spec,
         load: load(node.name),
       })),

@@ -99,12 +99,12 @@ export const runDeviceRemove = Effect.fn("cli.device.remove.run")(function* (
 })
 
 const handler = Effect.fn("cli.device.remove")(function* (
-  input: Runtime.Input<typeof Commands.commands.device.commands.remove>,
+  input: Runtime.Input<typeof Commands.commands.link.commands.remove>,
 ) {
   const client = yield* ensureDeviceClient()
   yield* runDeviceRemove(client, input)
 })
 
-export default Runtime.handler(Commands.commands.device.commands.remove, (input) =>
+export default Runtime.handler(Commands.commands.link.commands.remove, (input) =>
   handler(input).pipe(Effect.catch((error) => reportDeviceError(error, input.id))),
 )

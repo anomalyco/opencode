@@ -1,14 +1,14 @@
 /**
- * Live cross-language end-to-end test: pure-Blood `opencode-worker` binary <-> Bun `@anomaly/p2p` host.
+ * Live cross-language end-to-end test: pure-Blood `opencode-link` binary <-> Bun `@anomaly/p2p` host.
  *
  * Exercises:
  * 1. 128-bit token link pairing (`opencode-pair-token/1`, HKDF-SHA256, relay `pair_lookup`, 1-RTT `TokenReq`/`TokenResp`)
  * 2. Persistent `home.json` + `identity.key`
- * 3. `opencode-worker run` connecting over `opencode-link/1` + Noise XX `msg1`
+ * 3. `opencode-link run` connecting over `opencode-link/1` + Noise XX `msg1`
  * 4. Wire `CloseReason.Revoked` delivery -> `refused` tombstone + clean process exit + `status` check
  *
  * Run:
- *   blood build worker_app.main --release -o ./opencode-worker-bin
+ *   blood build worker_app.main --release -o ./opencode-link-bin
  *   BLOOD_P2P_LIB=../blood-p2p/.build/libblood_p2p.so bun interop/blood-p2p-worker.test.ts
  */
 import { spawn } from "node:child_process"
@@ -20,7 +20,7 @@ import { deriveTokenLookupKey, generatePairToken, TokenPairTable, TOKEN_PAIR_PRO
 import { startMockRelay } from "../../blood-p2p/sdk/ts/src/testing.ts"
 
 const LIB = process.env.BLOOD_P2P_LIB ?? resolve(import.meta.dir, "../../blood-p2p/.build/libblood_p2p.so")
-const BIN = process.env.OPENCODE_WORKER_BIN ?? resolve(import.meta.dir, "../opencode-worker-bin")
+const BIN = process.env.OPENCODE_LINK_BIN ?? resolve(import.meta.dir, "../opencode-link-bin")
 
 const relay = startMockRelay()
 const stateDir = mkdtempSync(join(tmpdir(), "blood-worker-e2e-"))
@@ -97,7 +97,7 @@ try {
   if (!linkConnected || refused !== "removed" || !statusRes.stdout.includes("refused: removed")) {
     throw new Error(`link/revocation failed: code=${runRes.code} refused=${refused} status=${statusRes.stdout}`)
   }
-  console.log("OK: live Blood opencode-worker <-> Bun @anomaly/p2p E2E passed")
+  console.log("OK: live Blood opencode-link <-> Bun @anomaly/p2p E2E passed")
 } finally {
   lk.wipe()
   table.wipe()

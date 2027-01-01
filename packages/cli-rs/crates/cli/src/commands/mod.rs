@@ -51,8 +51,7 @@ pub fn run(context: &Context, cli: &Cli) -> error::Result<()> {
         Command::Session(args) => session::run(context, args),
         Command::Service(args) => service::run(context, args),
         Command::Reload => reload::run(context),
-        Command::Device(args) => device::run(context, args),
-        Command::Pair(args) => pair::run(context, args),
+        Command::Link(command) => device::run(context, command),
         Command::Serve(args) => serve::run(context, args),
     }
 }

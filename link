@@ -1,16 +1,17 @@
 #!/bin/sh
 set -eu
 
-# OpenCode Worker one-step installer (https://opencode.ai/worker)
+# OpenCode Link one-step installer (https://opencode.ai/link/install)
 #
 # Usage:
-#   curl -fsSL https://opencode.ai/worker | sh
-#   curl -fsSL https://opencode.ai/worker | sh -s -- join <pairing-code>
+#   curl -fsSL https://opencode.ai/link/install | sh
+#   curl -fsSL https://opencode.ai/link/install | sh -s -- <code>
+#   curl -fsSL https://opencode.ai/link/install | sh -s -- join [flags] <code>
 #
 # Environment variables:
-#   OPENCODE_WORKER_VERSION / VERSION   Install a specific version (e.g. 0.2.0)
+#   OPENCODE_LINK_VERSION / VERSION     Install a specific version (e.g. 0.2.0)
 #   CHANNEL                             Release channel: latest (default) or dev
-#   OPENCODE_WORKER_INSTALL_DIR         Install directory (default: $HOME/.local/bin)
+#   OPENCODE_LINK_INSTALL_DIR           Install directory (default: $HOME/.local/bin)
 #   NO_COLOR                            Disable ANSI colors when set
 
 if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
@@ -34,7 +35,7 @@ err() {
 }
 
 if ! command -v curl >/dev/null 2>&1; then
-    err "'curl' is required to install opencode-worker."
+    err "'curl' is required to install opencode-link."
     exit 1
 fi
 
@@ -85,10 +86,10 @@ case "$os" in
         ;;
 esac
 
-INSTALL_DIR="${OPENCODE_WORKER_INSTALL_DIR:-$HOME/.local/bin}"
-BIN_PATH="$INSTALL_DIR/opencode-worker"
+INSTALL_DIR="${OPENCODE_LINK_INSTALL_DIR:-$HOME/.local/bin}"
+BIN_PATH="$INSTALL_DIR/opencode-link"
 
-requested_version="${OPENCODE_WORKER_VERSION:-${VERSION:-}}"
+requested_version="${OPENCODE_LINK_VERSION:-${VERSION:-}}"
 if [ -n "$requested_version" ]; then
     specific_version="${requested_version#v}"
 else
@@ -102,11 +103,11 @@ else
             ;;
     esac
     # Never send CLI arguments or pairing codes over HTTP.
-    metadata=$(curl -fsSL --connect-timeout 10 "https://opencode.ai/update/api/${channel}/worker/opencode" || true)
+    metadata=$(curl -fsSL --connect-timeout 10 "https://opencode.ai/update/api/${channel}/link/opencode" || true)
     specific_version=$(printf '%s\n' "$metadata" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
     specific_version="${specific_version#v}"
     if [ -z "$specific_version" ]; then
-        err "Failed to resolve opencode-worker version from opencode.ai (channel: $channel)."
+        err "Failed to resolve opencode-link version from opencode.ai (channel: $channel)."
         exit 1
     fi
 fi
@@ -118,17 +119,17 @@ if [ -x "$BIN_PATH" ]; then
     installed_ver="${installed_ver#v}"
     if [ -n "$installed_ver" ] && [ "$installed_ver" = "$specific_version" ]; then
         need_download=false
-        info "opencode-worker ${specific_version} is already installed at ${BIN_PATH}."
+        info "opencode-link ${specific_version} is already installed at ${BIN_PATH}."
     fi
 fi
 
 if [ "$need_download" = "true" ]; then
     mkdir -p "$INSTALL_DIR"
-    download_url="https://opencode.ai/files/bin/${specific_version}/opencode-worker-${os}-${arch}"
+    download_url="https://opencode.ai/files/bin/${specific_version}/opencode-link-${os}-${arch}"
     tmp_file="${BIN_PATH}.tmp.$$"
     trap 'rm -f "$tmp_file"' EXIT INT TERM
 
-    printf '%bInstalling%b opencode-worker %b%s (%s-%s)...%b\n' "$MUTED" "$NC" "$ORANGE" "$specific_version" "$os" "$arch" "$NC" >&2
+    printf '%bInstalling%b opencode-link %b%s (%s-%s)...%b\n' "$MUTED" "$NC" "$ORANGE" "$specific_version" "$os" "$arch" "$NC" >&2
     if ! curl -fsSL --connect-timeout 10 "$download_url" > "$tmp_file"; then
         err "Failed to download ${download_url}"
         exit 1
@@ -136,6 +137,16 @@ if [ "$need_download" = "true" ]; then
     chmod 0755 "$tmp_file"
     mv "$tmp_file" "$BIN_PATH"
     trap - EXIT INT TERM
+fi
+
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        join|pubkey|add-server|remove-server|run|serve|start|stop|status|install|uninstall|stdio|version|help|-h|--help|-V|--version)
+            ;;
+        *)
+            exec "$BIN_PATH" join --install -- "$1"
+            ;;
+    esac
 fi
 
 if [ "$#" -gt 0 ]; then
@@ -176,12 +187,12 @@ if [ "$#" -gt 0 ]; then
     exec "$BIN_PATH" "$@"
 fi
 
-info "Installed opencode-worker ${specific_version} to ${BIN_PATH}"
+info "Installed opencode-link ${specific_version} to ${BIN_PATH}"
 case ":${PATH:-}:" in
     *":${INSTALL_DIR}:"*)
         ;;
     *)
         printf '%bAdd %s to your PATH, or run:%b\n' "$MUTED" "$INSTALL_DIR" "$NC" >&2
-        printf '  %s join <pairing-code>\n' "$BIN_PATH" >&2
+        printf '  %s join <code>\n' "$BIN_PATH" >&2
         ;;
 esac

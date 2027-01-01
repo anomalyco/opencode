@@ -1019,7 +1019,7 @@ describe("Shell worker-owned remote output files", () => {
 
         const res = yield* shell.result(info)
         expect(res.capture?.output).toContain(
-          `[output file ${info.file} stopped early: worker went offline before its output could be read: worker sent a first message this server can't read; update opencode-worker on that machine]`,
+          `[output file ${info.file} stopped early: worker went offline before its output could be read: worker sent a first message this server can't read; update opencode-link on that machine]`,
         )
       }).pipe(Effect.provide(shellLayer()))
     }),

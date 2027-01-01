@@ -1,6 +1,6 @@
 name: build-worker
 
-# Internal reusable workflow called by release.yml to build pure-Blood opencode-worker binaries for all 4
+# Internal reusable workflow called by release.yml to build pure-Blood opencode-link binaries for all 4
 # targets (linux-x86_64, linux-aarch64, darwin-arm64, darwin-x86_64), stamped with OPENCODE_VERSION.
 # Worker binaries are always version-synced with OpenCode releases (dev and latest) and never published standalone.
 on:
@@ -14,7 +14,7 @@ on:
         type: string
     outputs:
       digest:
-        description: "SHA-256 digest of the opencode-worker-binaries artifact manifest"
+        description: "SHA-256 digest of the opencode-link-binaries artifact manifest"
         value: ${{ jobs.package.outputs.digest }}
 
 permissions:
@@ -40,10 +40,10 @@ jobs:
       matrix:
         include:
           - key: linux_x86_64
-            binary: opencode-worker-linux-x86_64
+            binary: opencode-link-linux-x86_64
             runner: blacksmith-4vcpu-ubuntu-2404
           - key: linux_aarch64
-            binary: opencode-worker-linux-aarch64
+            binary: opencode-link-linux-aarch64
             runner: blacksmith-4vcpu-ubuntu-2404-arm
     outputs:
       digest_linux_x86_64: ${{ steps.digest.outputs.digest_linux_x86_64 }}
@@ -127,21 +127,21 @@ jobs:
           printf 'namespace worker_proto\npub const WORKER_VERSION: str = "%s"\n' "$OPENCODE_VERSION" > pkg/worker_proto/proto.blood
           mkdir -p .build/out
           blood --no-color build worker_app.main --release \
-            -o .build/out/opencode-worker-darwin-arm64
+            -o .build/out/opencode-link-darwin-arm64
           blood --no-color build worker_app.main --target x86_64-apple-darwin --release \
-            -o .build/out/opencode-worker-darwin-x86_64
-          chmod +x .build/out/opencode-worker-darwin-arm64 .build/out/opencode-worker-darwin-x86_64
-          ls -lh .build/out/opencode-worker-darwin-arm64 .build/out/opencode-worker-darwin-x86_64
+            -o .build/out/opencode-link-darwin-x86_64
+          chmod +x .build/out/opencode-link-darwin-arm64 .build/out/opencode-link-darwin-x86_64
+          ls -lh .build/out/opencode-link-darwin-arm64 .build/out/opencode-link-darwin-x86_64
 
-          lipo -info .build/out/opencode-worker-darwin-arm64 .build/out/opencode-worker-darwin-x86_64
-          lipo -info .build/out/opencode-worker-darwin-arm64 | grep -q 'arm64'
-          lipo -info .build/out/opencode-worker-darwin-x86_64 | grep -q 'x86_64'
+          lipo -info .build/out/opencode-link-darwin-arm64 .build/out/opencode-link-darwin-x86_64
+          lipo -info .build/out/opencode-link-darwin-arm64 | grep -q 'arm64'
+          lipo -info .build/out/opencode-link-darwin-x86_64 | grep -q 'x86_64'
 
-          ver_arm64=$(.build/out/opencode-worker-darwin-arm64 version --json)
+          ver_arm64=$(.build/out/opencode-link-darwin-arm64 version --json)
           echo "$ver_arm64"
           jq -e --arg v "$OPENCODE_VERSION" '.version == $v' <<< "$ver_arm64" >/dev/null
           if arch -x86_64 /usr/bin/true 2>/dev/null; then
-            ver_x64=$(.build/out/opencode-worker-darwin-x86_64 version --json)
+            ver_x64=$(.build/out/opencode-link-darwin-x86_64 version --json)
             echo "$ver_x64"
             jq -e --arg v "$OPENCODE_VERSION" '.version == $v' <<< "$ver_x64" >/dev/null
           else
@@ -156,7 +156,7 @@ jobs:
           path: packages/worker/.build/out
 
   package:
-    name: Package opencode-worker-binaries
+    name: Package opencode-link-binaries
     needs: [build-linux, build-macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -186,18 +186,18 @@ jobs:
       - name: Combine binaries
         run: |
           set -euo pipefail
-          out="$RUNNER_TEMP/opencode-worker-binaries"
+          out="$RUNNER_TEMP/opencode-link-binaries"
           mkdir -p "$out"
-          cp "$RUNNER_TEMP/in/worker-build-linux_x86_64/opencode-worker-linux-x86_64" "$out/"
-          cp "$RUNNER_TEMP/in/worker-build-linux_aarch64/opencode-worker-linux-aarch64" "$out/"
-          cp "$RUNNER_TEMP/in/worker-build-darwin/opencode-worker-darwin-arm64" "$out/"
-          cp "$RUNNER_TEMP/in/worker-build-darwin/opencode-worker-darwin-x86_64" "$out/"
-          chmod +x "$out"/opencode-worker-*
+          cp "$RUNNER_TEMP/in/worker-build-linux_x86_64/opencode-link-linux-x86_64" "$out/"
+          cp "$RUNNER_TEMP/in/worker-build-linux_aarch64/opencode-link-linux-aarch64" "$out/"
+          cp "$RUNNER_TEMP/in/worker-build-darwin/opencode-link-darwin-arm64" "$out/"
+          cp "$RUNNER_TEMP/in/worker-build-darwin/opencode-link-darwin-x86_64" "$out/"
+          chmod +x "$out"/opencode-link-*
           ls -lh "$out"
 
       - id: upload
-        name: Upload opencode-worker-binaries
+        name: Upload opencode-link-binaries
         uses: ./.github/release/upload
         with:
-          name: opencode-worker-binaries
-          path: ${{ runner.temp }}/opencode-worker-binaries
+          name: opencode-link-binaries
+          path: ${{ runner.temp }}/opencode-link-binaries

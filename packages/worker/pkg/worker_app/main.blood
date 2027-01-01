@@ -1,8 +1,8 @@
-/// Entry point for pure-Blood `opencode-worker`.
+/// Entry point for pure-Blood `opencode-link`.
 namespace worker_app
 
 priv fn read_stdin_line_prompt() -> Option<str> needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("Paste pairing link or code:")
+    std.sys.Stdio.eprintln("Paste pairing code:")
     let b = std.bytes.Bytes.with_capacity(256u64)
     let read_res: Result<u64, std.sys.IoError> = try {
         .Ok(std.sys.Stdio.read_in(mut b)?)
@@ -52,7 +52,7 @@ pub fn main() fails { std.sys.IoError } {
                     let s = if json {
                         "{\"version\":\"${worker_proto.WORKER_VERSION}\",\"transport\":\"blood-p2p\",\"protocol\":4}\n"
                     } else {
-                        "opencode-worker ${worker_proto.WORKER_VERSION}\n"
+                        "opencode-link ${worker_proto.WORKER_VERSION}\n"
                     }
                     std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
                 }
@@ -152,7 +152,7 @@ pub fn main() fails { std.sys.IoError } {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
                     match start_background(dir, no_udp, stun) {
-                        .Ok(pid) => std.sys.Stdio.eprintln("Started opencode-worker (pid ${pid})."),
+                        .Ok(pid) => std.sys.Stdio.eprintln("Started opencode-link (pid ${pid})."),
                         .Err(msg) => { std.sys.Stdio.eprintln("error: ${msg}"); std.sys.Process.exit(1u8) }
                     }
                 }
@@ -161,7 +161,7 @@ pub fn main() fails { std.sys.IoError } {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
                     match stop_background(dir) {
-                        .Ok(pid) => std.sys.Stdio.eprintln("Stopped opencode-worker (pid ${pid})."),
+                        .Ok(pid) => std.sys.Stdio.eprintln("Stopped opencode-link (pid ${pid})."),
                         .Err(msg) => { std.sys.Stdio.eprintln("error: ${msg}"); std.sys.Process.exit(1u8) }
                     }
                 }
@@ -191,7 +191,7 @@ pub fn main() fails { std.sys.IoError } {
                             Option.None
                         }
                         _ => {
-                            std.sys.Stdio.eprintln("error: invalid pairing code (expected a 22-character token or pairing link)")
+                            std.sys.Stdio.eprintln("error: invalid pairing code (expected a 22-character code)")
                             std.sys.Process.exit(1u8)
                             Option.None
                         }
@@ -199,7 +199,7 @@ pub fn main() fails { std.sys.IoError } {
                     let .Some(ji) = join_in else { return () }
                     match ji {
                         .LegacyOcJoin => {
-                            std.sys.Stdio.eprintln("error: legacy ocjoin_ links are no longer used; run `opencode pair` for a pairing code")
+                            std.sys.Stdio.eprintln("error: legacy ocjoin_ codes are no longer used; run `opencode link` for a pairing code")
                             std.sys.Process.exit(1u8)
                         }
                         .Token { canonical } => {
@@ -285,7 +285,7 @@ pub fn main() fails { std.sys.IoError } {
                         | worker_engine.StateError.Locked => Option.None
                     }
                     let .Some(lock) = move lock_opt else {
-                        std.sys.Stdio.eprintln("error: another opencode-worker is already running for ${dir}")
+                        std.sys.Stdio.eprintln("error: another opencode-link is already running for ${dir}")
                         if !running_under_service_manager() {
                             std.sys.Process.exit(1u8)
                         }

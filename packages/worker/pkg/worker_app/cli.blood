@@ -1,4 +1,4 @@
-/// CLI parsing and command dispatch for pure-Blood `opencode-worker`.
+/// CLI parsing and command dispatch for pure-Blood `opencode-link`.
 namespace worker_app
 
 @derive(std.Eq, std.Show)
@@ -198,7 +198,7 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         } else if pos.len() == 2u64 {
             .Some(pos[1].clone())
         } else {
-            fail CliError.BadArgs { message: "join accepts at most one pairing link or token" }
+            fail CliError.BadArgs { message: "join accepts at most one pairing code" }
         }
         return ParsedCli { state, cmd: CliCmd.Join { input, install, name, relay } }
     }
@@ -206,5 +206,5 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
 }
 
 pub fn help_text() -> str {
-    "opencode-worker ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-worker [--state <dir>] <command>\n\nCommands:\n  join [<link>|<token>] [--install|--no-install] [--name <name>] [--relay <url>]\n  pubkey      Print worker public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name>) [--reload|--no-reload]\n  run|serve   Run worker in foreground [--no-udp] [--stun <host:port>]\n  start       Start worker in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background worker\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  stdio       Run one session over stdin/stdout (length-prefixed JSON)\n  version     Print version (--json)\n"
+    "opencode-link ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-link [--state <dir>] <command>\n\nCommands:\n  join [<code>] [--install|--no-install] [--name <name>] [--relay <url>]\n  pubkey      Print public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name>) [--reload|--no-reload]\n  run|serve   Run daemon in foreground [--no-udp] [--stun <host:port>]\n  start       Start daemon in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background daemon\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  stdio       Run one session over stdin/stdout (length-prefixed JSON)\n  version     Print version (--json)\n"
 }

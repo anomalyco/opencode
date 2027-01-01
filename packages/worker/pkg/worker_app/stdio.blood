@@ -1,4 +1,4 @@
-/// `opencode-worker stdio`: one home over stdin/stdout (4-byte BE length-prefixed UTF-8 JSON).
+/// `opencode-link stdio`: one home over stdin/stdout (4-byte BE length-prefixed UTF-8 JSON).
 /// Sends `hello` immediately, polls stdin non-blockingly so running child output and exit frames
 /// stream in real time even while stdin is idle, and kills children cleanly on EOF.
 namespace worker_app

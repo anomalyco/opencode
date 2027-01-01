@@ -16,14 +16,14 @@ const online = {
 }
 export default registered(
   [
-    ["device", "update"],
-    ["device", "update", "gpu", "--all"],
-    ["device", "update", "refused", "--to", "0.3.0"],
-    ["device", "update", "offline"],
-    ["device", "update", "badver", "--to", "nope"],
-    ["device", "update", "missing"],
-    ["device", "update", "disabled"],
-    ["device", "update", "--all"],
+    ["link", "update"],
+    ["link", "update", "gpu", "--all"],
+    ["link", "update", "refused", "--to", "0.3.0"],
+    ["link", "update", "offline"],
+    ["link", "update", "badver", "--to", "nope"],
+    ["link", "update", "missing"],
+    ["link", "update", "disabled"],
+    ["link", "update", "--all"],
   ],
   [
     { path: "/api/experimental/device", json: { data: [online] } },

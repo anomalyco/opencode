@@ -577,7 +577,7 @@ jobs:
       engine_digest_linux_x64: ${{ needs.build-engines.outputs.digest_linux_x64 }}
       engine_digest_linux_arm64: ${{ needs.build-engines.outputs.digest_linux_arm64 }}
 
-  # Builds the 4 pure-Blood opencode-worker binaries (dev and latest), version-synced with OpenCode.
+  # Builds the 4 pure-Blood opencode-link binaries (dev and latest), version-synced with OpenCode.
   build-worker:
     needs: [plan, plan-engines, tag]
     if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}
@@ -1434,21 +1434,21 @@ jobs:
       - name: Download verified worker binaries
         uses: ./.github/release/download
         with:
-          pattern: opencode-worker-binaries
-          digests: opencode-worker-binaries=${{ needs.build-worker.outputs.digest }}
+          pattern: opencode-link-binaries
+          digests: opencode-link-binaries=${{ needs.build-worker.outputs.digest }}
           require-digests: "true"
       - name: Attest build provenance
         if: needs.plan.outputs.dry_run != 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: ${{ runner.temp }}/in/opencode-worker-binaries/opencode-worker-*
+          subject-path: ${{ runner.temp }}/in/opencode-link-binaries/opencode-link-*
       - *configure-release-role
       - *cloudflare-token
       - name: Publish worker binaries to R2
         env:
           CLOUDFLARE_ACCOUNT_ID: 15d29c8639fd3733b1b5486a2acfd968
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare-token.outputs.token }}
-        run: bash .github/release/publish-worker.sh "$RUNNER_TEMP/in/opencode-worker-binaries"
+        run: bash .github/release/publish-worker.sh "$RUNNER_TEMP/in/opencode-link-binaries"
 
   publish-homebrew:
     needs: [plan, build-cli, sign-macos, publish-cli]
@@ -1529,7 +1529,7 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*,opencode-worker-binaries}"
+          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*,opencode-link-binaries}"
           digests: >-
             build-archives=${{ needs.build-cli.outputs.archives_digest }}
             sign-macos=${{ needs.sign-macos.outputs.digest }}
@@ -1539,7 +1539,7 @@ jobs:
             sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
             build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
-            opencode-worker-binaries=${{ needs.build-worker.outputs.digest }}
+            opencode-link-binaries=${{ needs.build-worker.outputs.digest }}
           require-digests: "true"
       - name: Publish
         run: bash .github/release/publish-github-release.sh "$RUNNER_TEMP"/in/*

@@ -1,6 +1,6 @@
 name: check-worker
 
-# Checks packages/worker (pure-Blood opencode-worker) on Linux and macOS.
+# Checks packages/worker (pure-Blood opencode-link) on Linux and macOS.
 on:
   push:
     branches: [dev]
@@ -84,6 +84,6 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .build
-          blood --no-color build worker_app.main --release -o .build/opencode-worker
-          ls -lh .build/opencode-worker
-          .build/opencode-worker version --json
+          blood --no-color build worker_app.main --release -o .build/opencode-link
+          ls -lh .build/opencode-link
+          .build/opencode-link version --json
