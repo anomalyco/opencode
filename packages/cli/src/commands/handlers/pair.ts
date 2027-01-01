@@ -10,6 +10,48 @@ import { RemoteTunnel } from "../../services/remote-tunnel"
 import { ServiceConfig } from "../../services/service-config"
 import { isLoopback, serverURLs } from "../../services/service-urls"
 
+const FOUR_WORD_CODE = /^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/
+
+export function isFourWordCode(code: string) {
+  return FOUR_WORD_CODE.test(code)
+}
+
+export function formatPairOutput(input: {
+  readonly urls: ReadonlyArray<string>
+  readonly code: string
+  readonly expiresIn: number
+  readonly words?: boolean
+}) {
+  const devices = input.words === true || isFourWordCode(input.code)
+  const links = input.urls.map((url) => new URL(`/auth/connect/${input.code}`, url).href)
+  // Prefer reachable non-loopback URLs in the QR code so scanning devices do not dial themselves.
+  // With four-word pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
+  const remote = input.urls.filter((url) => !isLoopback(new URL(url).hostname))
+  const qrUrls = devices ? (remote.length > 0 ? remote : input.urls) : remote
+  return (
+    [
+      "",
+      `  Open a link to connect. Links work once and expire in ${Math.round(input.expiresIn / 60)} minutes.`,
+      "",
+      ...(links.length ? links.map((link) => `  ${link}`) : ["  (no server URLs)"]),
+      ...(qrUrls.length
+        ? [
+            "",
+            // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
+            renderUnicodeCompact(JSON.stringify({ code: input.code, urls: qrUrls }), {
+              border: 2,
+            })
+              .split("\n")
+              .map((line) => "  " + line)
+              .join(EOL),
+          ]
+        : []),
+      ...(devices ? ["", `  ${input.code}`] : []),
+      "",
+    ].join(EOL) + EOL
+  )
+}
+
 export default Runtime.handler(
   Commands.commands.pair,
   Effect.fn("cli.pair")(function* (input: Runtime.Input<typeof Commands.commands.pair>) {
@@ -32,32 +74,17 @@ export default Runtime.handler(
     if (input.remote) yield* ServiceConfig.assertRemoteAllowed(client)
     const urls = yield* pairingURLs(client, input)
     const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
-    const links = urls.map((url) => new URL(`/auth/connect/${pairing.code}`, url).href)
-    // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
-    const remote = urls.filter((url) => !isLoopback(new URL(url).hostname))
+    const words = ("words" in pairing && pairing.words === true) || isFourWordCode(pairing.code)
     process.stdout.write(
-      [
-        "",
-        `  Open a link to connect. Links work once and expire in ${Math.round(pairing.expires_in / 60)} minutes.`,
-        "",
-        ...(links.length ? links.map((link) => `  ${link}`) : ["  (no server URLs)"]),
-        ...(remote.length
-          ? [
-              "",
-              // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
-              renderUnicodeCompact(JSON.stringify({ code: pairing.code, urls: remote }), {
-                border: 2,
-              })
-                .split("\n")
-                .map((line) => "  " + line)
-                .join(EOL),
-            ]
-          : []),
-        "",
-      ].join(EOL) + EOL,
+      formatPairOutput({
+        urls,
+        code: pairing.code,
+        expiresIn: pairing.expires_in,
+        words,
+      }),
     )
 
-    if (input.remote || Option.isSome(input.url)) return
+    if (words || input.remote || Option.isSome(input.url)) return
     const url = new URL(endpoint.url)
     if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return
     process.stderr.write(
@@ -75,7 +102,7 @@ export default Runtime.handler(
 
 export const remoteWarning = [
   "This will expose your OpenCode server to the internet.",
-  "Traffic is end-to-end encrypted, and access requires your server password.",
+  "Traffic is end-to-end encrypted, and access is limited to paired devices and your server password.",
   "To pair locally instead, run `opencode pair` without the --remote flag.",
 ].join(EOL)
 

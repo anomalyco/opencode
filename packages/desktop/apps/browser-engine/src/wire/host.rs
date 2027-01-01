@@ -173,6 +173,9 @@ define_type_tagged_enum! {
         /// slots if `tab_id` is currently hidden.
         "drop_hidden_frame" => DropHiddenFrame { tab_id: u64 },
         "navigate" => Navigate { tab_id: u64, url: String },
+        /// Navigates an existing isolated preview tab in place within its current `oc-preview://`
+        /// grant so back/forward history is preserved. Replies via `EngineMsg::CdpResponse`.
+        "navigate_preview" => NavigatePreview { tab_id: u64, request_id: u64, spec: PreviewSpec },
         "back" => Back { tab_id: u64 },
         "forward" => Forward { tab_id: u64 },
         "reload" => Reload {

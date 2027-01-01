@@ -1,22 +1,6 @@
-//! Untracked O(1) quiet-settled predicate bridge for `browser_rpc.poll` and the explicit
-//! [`LineRevealQuiet`] settle state machine (`SKIP_BROWSER_RPC_QUIET`, `SKIP_LINE_REVEAL_QUIET`).
+//! Explicit [`LineRevealQuiet`] settle state machine (`SKIP_LINE_REVEAL_QUIET`).
 
 #![forbid(unsafe_code)]
-
-use super::host::TickCadenceHost;
-
-/// O(1) quiet-settled predicate for `"browser_rpc.poll"` (`SKIP_BROWSER_RPC_QUIET`).
-#[cfg(not(target_arch = "wasm32"))]
-#[inline]
-pub fn is_browser_rpc_quiet_settled(host: &dyn TickCadenceHost, browser_dormant: bool) -> bool {
-    host.is_browser_rpc_quiet_settled(browser_dormant)
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn is_browser_rpc_quiet_settled(_: &dyn TickCadenceHost, _: bool) -> bool {
-    false
-}
 
 /// FNV-1a hash of an ordered `(a, b)` string pair separated by `0xff`, always odd and non-zero.
 #[inline]

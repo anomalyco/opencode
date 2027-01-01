@@ -68,13 +68,35 @@ pub(crate) fn handle_typed_cdp_call(
         t.cdp_ledger.lock().unwrap().reach(&method, session_id.as_deref(), frame_id.as_deref(), &params)
     });
     let oopif_inherited_blocked = reach.as_ref().is_some_and(|r| granted_origin(t, permissions, r).is_some());
-    if method == "Page.handleJavaScriptDialog" && (t.prompts.has_leave_dialog() || t.prompts.is_covered()) {
-        return send_cdp_err(
-            out_tx,
-            tab_id,
-            request_id,
-            "The user is answering a prompt over this page. Wait for them, or use another tab.",
-        );
+    if method == "Page.handleJavaScriptDialog" {
+        if t.prompts.has_leave_dialog() || t.prompts.has_non_js_prompt() {
+            return send_cdp_err(
+                out_tx,
+                tab_id,
+                request_id,
+                "The user is answering a prompt over this page. Wait for them, or use another tab.",
+            );
+        }
+        if not_ready_reason.is_none()
+            && !oopif_inherited_blocked
+            && surface != crate::engine::Surface::WholeTab
+            && session_id.is_none()
+        {
+            let accept = params.get("accept").and_then(Value::as_bool).unwrap_or(false);
+            let prompt_text = params.get("promptText").and_then(Value::as_str).unwrap_or("");
+            if let Some(now_empty) = t.prompts.answer_next_js_dialog(accept, prompt_text) {
+                if now_empty {
+                    let _ = out_tx.send(EngineMsg::DialogsReset { tab_id });
+                }
+                let _ = out_tx.send(EngineMsg::CdpEvent {
+                    tab_id,
+                    method: "Page.javascriptDialogClosed".into(),
+                    params: json!({ "result": accept, "userInput": prompt_text }),
+                    session_id: None,
+                });
+                return send_cdp_reply(out_tx, tab_id, request_id, true, json!({}));
+            }
+        }
     }
     if method.starts_with("Input.") {
         let pre = if let Some(reason) = not_ready_reason {
@@ -187,12 +209,50 @@ pub(crate) fn handle_typed_cdp_call(
         reach,
         is_tracing_start: started_trace,
     };
+    if method == "Network.emulateNetworkConditionsByRule"
+        && params.get("offline").and_then(Value::as_bool) == Some(true)
+        && let Some(sid) = session_id.as_deref()
+    {
+        let enable = t.cdp_ledger.lock().unwrap().worker_network_enable(sid);
+        if let Some(enable) = enable {
+            t.host.send_dev_tools_message(Some(enable.as_bytes()));
+        }
+    }
     if !send_cdp_or_reject(tab_id, request_id, t, next_cdp_id, out_tx, pending, &method, params, session_id)
         && started_trace
     {
         t.prompts.trace_pid.store(0, Ordering::Release);
         prompt_shared.release_trace(tab_id);
     }
+}
+
+/// Navigates an existing isolated preview tab in place via CDP `Page.navigate` when `spec` stays
+/// inside its current `PreviewGrant`, keeping back/forward history intact.
+pub(crate) fn handle_navigate_preview(
+    tab_id: u64,
+    request_id: u64,
+    not_ready_reason: Option<&str>,
+    t: &crate::engine::ManagedTab,
+    next_cdp_id: &AtomicI32,
+    out_tx: &Output,
+    spec: &crate::wire::PreviewSpec,
+) {
+    if let Some(reason) = not_ready_reason {
+        return send_cdp_err(out_tx, tab_id, request_id, reason);
+    }
+    let Some(internal_url) = t.preview.as_ref().and_then(|g| g.same_grant_url(spec)) else {
+        return send_cdp_err(out_tx, tab_id, request_id, "Preview navigation is outside the tab's current grant.");
+    };
+    t.cdp_ledger.lock().unwrap().app_attached = true;
+    t.prompts.set_pending_top_url(Some(internal_url.clone()));
+    let pending = CdpPending::Raw {
+        request_id,
+        max_bytes: max_cdp_response_bytes("Page.navigate"),
+        typed: Some((Post::None, None)),
+        reach: None,
+        is_tracing_start: false,
+    };
+    send_cdp_or_reject(tab_id, request_id, t, next_cdp_id, out_tx, pending, "Page.navigate", json!({ "url": internal_url }), None);
 }
 
 pub(crate) fn handle_site_cookies(

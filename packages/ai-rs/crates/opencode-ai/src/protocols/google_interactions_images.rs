@@ -33,6 +33,7 @@ const ROUTE: MediaIdentity = MediaIdentity::new(
 
 /// Per-image annotation on an Interactions `image` input item (e.g. binary mask editing).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsImageAnnotation {
     /// Annotation type.
     #[serde(rename = "type")]
@@ -42,8 +43,25 @@ pub struct GoogleInteractionsImageAnnotation {
     pub reference_type: Option<String>,
 }
 
+impl GoogleInteractionsImageAnnotation {
+    /// Create a new `GoogleInteractionsImageAnnotation`.
+    pub fn new(annotation_type: impl Into<String>) -> Self {
+        Self {
+            annotation_type: annotation_type.into(),
+            reference_type: None,
+        }
+    }
+
+    /// Set the reference type.
+    pub fn reference_type(mut self, reference_type: impl Into<String>) -> Self {
+        self.reference_type = Some(reference_type.into());
+        self
+    }
+}
+
 /// `response_format` entry for image output on the Interactions API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsImageResponseFormat {
     /// Format type.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -68,8 +86,58 @@ pub struct GoogleInteractionsImageResponseFormat {
     pub gcs_uri: Option<String>,
 }
 
+impl GoogleInteractionsImageResponseFormat {
+    /// Create a new `GoogleInteractionsImageResponseFormat`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set format type.
+    pub fn format_type(mut self, format_type: impl Into<String>) -> Self {
+        self.format_type = Some(format_type.into());
+        self
+    }
+
+    /// Set mime type.
+    pub fn mime_type(mut self, mime_type: impl Into<String>) -> Self {
+        self.mime_type = Some(mime_type.into());
+        self
+    }
+
+    /// Set background.
+    pub fn background(mut self, background: impl Into<String>) -> Self {
+        self.background = Some(background.into());
+        self
+    }
+
+    /// Set delivery.
+    pub fn delivery(mut self, delivery: impl Into<String>) -> Self {
+        self.delivery = Some(delivery.into());
+        self
+    }
+
+    /// Set aspect ratio.
+    pub fn aspect_ratio(mut self, aspect_ratio: impl Into<String>) -> Self {
+        self.aspect_ratio = Some(aspect_ratio.into());
+        self
+    }
+
+    /// Set image size.
+    pub fn image_size(mut self, image_size: impl Into<String>) -> Self {
+        self.image_size = Some(image_size.into());
+        self
+    }
+
+    /// Set gcs uri.
+    pub fn gcs_uri(mut self, gcs_uri: impl Into<String>) -> Self {
+        self.gcs_uri = Some(gcs_uri.into());
+        self
+    }
+}
+
 /// Typed provider-native options for Google Interactions Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsImageOptions {
     /// Mask.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,6 +172,82 @@ pub struct GoogleInteractionsImageOptions {
     /// Optional hosted tool entries (e.g. `google_search`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<Value>>,
+}
+
+impl GoogleInteractionsImageOptions {
+    /// Create a new `GoogleInteractionsImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set mask.
+    pub fn mask(mut self, mask: MediaAsset) -> Self {
+        self.mask = Some(mask);
+        self
+    }
+
+    /// Set image annotations.
+    pub fn image_annotations(
+        mut self,
+        image_annotations: Vec<Option<Vec<GoogleInteractionsImageAnnotation>>>,
+    ) -> Self {
+        self.image_annotations = Some(image_annotations);
+        self
+    }
+
+    /// Set previous interaction id.
+    pub fn previous_interaction_id(mut self, previous_interaction_id: impl Into<String>) -> Self {
+        self.previous_interaction_id = Some(previous_interaction_id.into());
+        self
+    }
+
+    /// Set store.
+    pub fn store(mut self, store: bool) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Set background.
+    pub fn background(mut self, background: bool) -> Self {
+        self.background = Some(background);
+        self
+    }
+
+    /// Set system instruction.
+    pub fn system_instruction(mut self, system_instruction: impl Into<String>) -> Self {
+        self.system_instruction = Some(system_instruction.into());
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: Value) -> Self {
+        self.response_format = Some(response_format);
+        self
+    }
+
+    /// Set generation config.
+    pub fn generation_config(mut self, generation_config: Value) -> Self {
+        self.generation_config = Some(generation_config);
+        self
+    }
+
+    /// Set service tier.
+    pub fn service_tier(mut self, service_tier: impl Into<String>) -> Self {
+        self.service_tier = Some(service_tier.into());
+        self
+    }
+
+    /// Set webhook config.
+    pub fn webhook_config(mut self, webhook_config: Value) -> Self {
+        self.webhook_config = Some(webhook_config);
+        self
+    }
+
+    /// Set tools.
+    pub fn tools(mut self, tools: Vec<Value>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
 }
 
 impl From<GoogleInteractionsImageOptions> for NativeMap {

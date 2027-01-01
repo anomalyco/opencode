@@ -329,7 +329,7 @@ const layer = Layer.effect(
       if (input.action !== "read" && input.action !== "edit") return undefined
       if (assertOptions?.aliases !== undefined) return exactAliases(assertOptions.aliases)
       const directory = assertOptions?.directory ?? (yield* resolveDirectory)
-      const crossEnvironment = (yield* flags.enabled("machines")) && environment.id === Environment.localID
+      const crossEnvironment = (yield* flags.enabled("devices")) && environment.id === Environment.localID
       return pathAliases(environment.path, directory, crossEnvironment)
     })
 

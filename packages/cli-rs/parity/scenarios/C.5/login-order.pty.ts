@@ -1,4 +1,4 @@
-// `auth login` picker order: MCP first, then Popular (matching desktop and TUI priority), then Services.
+// `auth login` picker order: Popular first (OpenCode first), then MCP, then Services.
 import { definePty } from "../../pty/run"
 import { integrationRoutes, sink } from "./fixture"
 import { escape, first, press } from "./keys"

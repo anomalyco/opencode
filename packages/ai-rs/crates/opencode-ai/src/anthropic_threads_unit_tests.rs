@@ -479,6 +479,7 @@ async fn never_continues_a_reply_whose_response_failed_or_was_not_read_to_the_en
     ]);
     let client = Client::builder()
         .transport(Arc::new(transport))
+        .no_retry()
         .build()
         .unwrap();
     let continuation = Arc::new(MemoryContinuation::new());

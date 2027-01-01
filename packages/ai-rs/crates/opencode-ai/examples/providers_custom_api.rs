@@ -66,17 +66,12 @@ pub async fn run(transport: Arc<dyn Transport>, api_key: Option<&str>) -> Result
                 .unwrap_or_default()
                 .to_owned();
             Ok::<_, AiError>(vec![
-                Ok(StreamEvent::TextDelta(TextDeltaEvent {
-                    id: "text-0".into(),
-                    text: content,
-                    native: None,
-                })),
-                Ok(StreamEvent::Finish(FinishEvent {
-                    finish: FinishDetails::new(FinishReason::Stop),
-                    usage: None,
-                    message: None,
-                    native: None,
-                })),
+                Ok(StreamEvent::TextDelta(TextDeltaEvent::new(
+                    "text-0", content,
+                ))),
+                Ok(StreamEvent::Finish(FinishEvent::new(FinishDetails::new(
+                    FinishReason::Stop,
+                )))),
             ])
         });
         let flat = futures_util::StreamExt::flat_map(stream, |res| match res {

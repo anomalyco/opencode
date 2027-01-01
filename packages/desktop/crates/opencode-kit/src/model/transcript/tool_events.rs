@@ -9,7 +9,10 @@ use serde_json::Value;
 use super::Transcript;
 use super::super::tool::PreparedToolProgress;
 use super::super::turn::{is_agent_tool_name, subagent_call_child};
-use super::super::{Part, PreparedToolPayload, ToolPart, ToolPayload, ToolStatus, parse_attachments};
+use super::super::{
+    Assistant, Message, Part, PreparedToolPayload, ToolPart, ToolPayload, ToolStatus,
+    parse_attachments,
+};
 
 fn mutate_progress_tool(tool: &mut ToolPart, f: impl FnOnce(&mut ToolPart)) -> bool {
     if !is_agent_tool_name(tool.name.as_str()) {
@@ -301,4 +304,88 @@ impl Transcript {
         if invalidate { self.index.get_mut().clear_agent_calls(); }
         hit
     }
+
+    /// Copies missing inline attachment bytes from `fresh` into already-loaded matching
+    /// `Part::Tool` entries (such as `> INLINE_MAX` images omitted from a cached session preview)
+    /// without rewinding live message state. Returns the earliest modified hot message index, or
+    /// `usize::MAX` when nothing changed.
+    pub fn backfill_tool_files(&mut self, fresh: &[Message]) -> usize {
+        if fresh.is_empty() || (self.messages.is_empty() && !self.has_cold()) {
+            return usize::MAX;
+        }
+        let mut changed = usize::MAX;
+        if self.has_cold()
+            && let Some(idx) = fresh
+                .iter()
+                .filter(|m| !m.id().is_empty() && has_inline_tool_bytes(m))
+                .filter_map(|m| self.cold.chunk_index_of(m.id()))
+                .min()
+            && self.unpack_from(idx) > 0
+        {
+            changed = 0;
+        }
+        for src_msg in fresh {
+            let id = src_msg.id();
+            if id.is_empty() || !has_inline_tool_bytes(src_msg) {
+                continue;
+            }
+            let Some(src_step) = step_of(src_msg) else { continue };
+            let Some(at) = self.hot_index_of(id) else { continue };
+            let Some(dst_step) = step_of_mut(&mut self.messages[at]) else { continue };
+            let updated = dst_step.parts.update_each(|_, part| {
+                let Part::Tool(dst_tool) = part else { return false };
+                let Some(dst_files) = dst_tool.files.as_deref_mut() else { return false };
+                if !dst_files.iter().any(|f| f.bytes.is_empty()) {
+                    return false;
+                }
+                let Some(src_files) = src_step.parts.iter().find_map(|p| match p {
+                    Part::Tool(t) if t.id == dst_tool.id => t.files.as_deref(),
+                    _ => None,
+                }) else {
+                    return false;
+                };
+                let mut filled = false;
+                for (dst, src) in dst_files.iter_mut().zip(src_files.iter()) {
+                    if dst.bytes.is_empty()
+                        && !src.bytes.is_empty()
+                        && dst.mime == src.mime
+                        && dst.name == src.name
+                        && dst.media == src.media
+                    {
+                        dst.bytes = src.bytes.clone();
+                        filled = true;
+                    }
+                }
+                filled
+            });
+            if updated {
+                changed = changed.min(at);
+            }
+        }
+        changed
+    }
+}
+
+fn step_of(m: &Message) -> Option<&Assistant> {
+    match m {
+        Message::Assistant(a) => Some(a),
+        Message::Note { step, .. } => Some(step),
+        _ => None,
+    }
+}
+
+fn step_of_mut(m: &mut Message) -> Option<&mut Assistant> {
+    match m {
+        Message::Assistant(a) => Some(a),
+        Message::Note { step, .. } => Some(step),
+        _ => None,
+    }
+}
+
+fn has_inline_tool_bytes(m: &Message) -> bool {
+    step_of(m).is_some_and(|a| {
+        a.parts
+            .iter()
+            .any(|p| matches!(p, Part::Tool(t) if t.files().iter().any(|f| !f.bytes.is_empty())))
+    })
 }

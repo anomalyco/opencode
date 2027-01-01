@@ -15,15 +15,16 @@ use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
 use crate::cost::{body_service_tier, cost_facts_for_tier, estimate_cost};
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::job::Clock;
-#[cfg(any_queued_media)]
-use crate::media::job::SystemClock;
+use crate::media::job::{Clock, SystemClock};
 use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
-use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
+use crate::protocols::shared::{
+    apply_request_headers, build_request_url, flatten_request, project_tool_schemas,
+};
 use crate::provider::AuthSource;
+use crate::retry::{RetryKind, RetryOptions, retry_future, retry_stream};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     StreamEvent, TextResponse, UsageCost, UsageCostSource,
@@ -47,13 +48,14 @@ use crate::transport::{
     WebSocketOptions,
 };
 
-/// Per-call execution options (`middlewares`, `websocket`).
+/// Per-call execution options (`middlewares`, `websocket`, retry override).
 #[derive(Clone, Default)]
 pub struct RunOptions {
     /// Per-call HTTP middlewares applied inside any client-wide middlewares.
     pub middlewares: Vec<Arc<dyn HttpMiddleware>>,
     /// Optional WebSocket session routing options.
     pub websocket: Option<WebSocketOptions>,
+    pub(crate) retry: Option<RetryOptions>,
     pub(crate) continuation: Option<Arc<dyn Continuation>>,
 }
 
@@ -75,6 +77,18 @@ impl RunOptions {
         self
     }
 
+    /// Override the client's retry policy for this call.
+    pub fn retry(mut self, options: RetryOptions) -> Self {
+        self.retry = Some(options);
+        self
+    }
+
+    /// Disable automatic retries for this call, overriding the client's default.
+    pub fn no_retry(mut self) -> Self {
+        self.retry = Some(RetryOptions::disabled());
+        self
+    }
+
     #[cfg(all(test, feature = "anthropic"))]
     pub(crate) fn continuation(mut self, continuation: Arc<dyn Continuation>) -> Self {
         self.continuation = Some(continuation);
@@ -85,6 +99,9 @@ impl RunOptions {
         self.middlewares.extend(other.middlewares);
         if other.websocket.is_some() {
             self.websocket = other.websocket;
+        }
+        if other.retry.is_some() {
+            self.retry = other.retry;
         }
         if other.continuation.is_some() {
             self.continuation = other.continuation;
@@ -97,8 +114,8 @@ struct ClientInner {
     executor: RequestExecutor,
     websocket: Option<WebSocketSource>,
     owned_websocket_pool: Option<Arc<WebSocketPool>>,
-    #[cfg(any_queued_media)]
     clock: Arc<dyn Clock>,
+    retry: RetryOptions,
     disposed: AtomicBool,
 }
 
@@ -137,6 +154,7 @@ impl Client {
 
     /// Build a client over the default `reqwest` + `rustls` transport.
     #[cfg(feature = "reqwest-transport")]
+    #[allow(clippy::expect_used, reason = "one-time default HTTP client bootstrap")]
     pub fn default_http() -> Self {
         Self::builder()
             .transport(Arc::new(
@@ -166,9 +184,12 @@ impl Client {
         Ok(())
     }
 
-    #[cfg(any_queued_media)]
     pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
         &self.inner.clock
+    }
+
+    pub(crate) fn retry_for<'a>(&'a self, run: &'a RunOptions) -> &'a RetryOptions {
+        run.retry.as_ref().unwrap_or(&self.inner.retry)
     }
 
     /// Access image generation and editing verbs on this client.
@@ -225,11 +246,7 @@ impl Client {
                 resolved.http = merged_http;
                 validate_request(&resolved)?;
                 let pricing = PricingContext::from_request(&resolved, None);
-                let route = format!(
-                    "{}/{}",
-                    resolved.model.provider(),
-                    resolved.model.api().name()
-                );
+                let route = resolved.model.route_label();
                 let flat = match flatten_request(&resolved) {
                     std::borrow::Cow::Borrowed(_) => resolved,
                     std::borrow::Cow::Owned(flat) => flat,
@@ -254,11 +271,7 @@ impl Client {
                 let timeouts = merged_http.timeout.unwrap_or_default();
                 timeouts.validate()?;
                 let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
-                let route = format!(
-                    "{}/{}",
-                    resolved.model.provider(),
-                    resolved.model.api().name()
-                );
+                let route = resolved.model.route_label();
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -353,12 +366,34 @@ impl Client {
         }
     }
 
+    pub(crate) async fn retrying_raw_stream(
+        &self,
+        request: TextRequest,
+        options: RunOptions,
+    ) -> Result<EventStream> {
+        let client = self.clone();
+        let retry = self.retry_for(&options).clone();
+        let stream = retry_stream(
+            &retry,
+            RetryKind::Standard,
+            self.clock().clone(),
+            move || {
+                let client = client.clone();
+                let request = request.clone();
+                let options = options.clone();
+                async move { client.raw_stream_with(&request, options).await }
+            },
+        )
+        .await?;
+        Ok(EventStream::new(stream))
+    }
+
     pub(crate) async fn run_stream(
         &self,
         request: TextRequest,
         options: RunOptions,
     ) -> Result<EventStream> {
-        let raw = self.raw_stream_with(&request, options).await?;
+        let raw = self.retrying_raw_stream(request, options).await?;
         Ok(single_step_stream(raw))
     }
 
@@ -380,10 +415,22 @@ impl Client {
         options: RunOptions,
     ) -> Result<TextResponse> {
         self.ensure_not_disposed()?;
-        self.raw_stream_with(&request, options)
-            .await?
-            .collect_response()
-            .await
+        retry_future(
+            self.retry_for(&options),
+            RetryKind::Standard,
+            self.clock().as_ref(),
+            || {
+                let options = options.clone();
+                let request = &request;
+                async move {
+                    self.raw_stream_with(request, options)
+                        .await?
+                        .collect_response()
+                        .await
+                }
+            },
+        )
+        .await
     }
 
     /// Run one model call and return its answer text.
@@ -476,9 +523,13 @@ impl Client {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
-        compaction
-            .compact_endpoint(&prepared, executor, &options.middlewares)
-            .await
+        retry_future(
+            self.retry_for(&options),
+            RetryKind::Standard,
+            self.clock().as_ref(),
+            || compaction.compact_endpoint(&prepared, executor, &options.middlewares),
+        )
+        .await
     }
 
     /// Run trigger compaction (`compaction_trigger`), returning one encrypted checkpoint.
@@ -528,9 +579,13 @@ impl Client {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
         let prepared = prepare_request(&request, Some(protocol.as_ref()));
-        compaction
-            .compact_trigger(&prepared, executor, &options.middlewares, ws)
-            .await
+        retry_future(
+            self.retry_for(&options),
+            RetryKind::Standard,
+            self.clock().as_ref(),
+            || compaction.compact_trigger(&prepared, executor, &options.middlewares, ws),
+        )
+        .await
     }
 
     /// Embed one or more values with an embedding model, splitting automatically when needed.
@@ -550,7 +605,15 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::embedding::EmbeddingResponse> {
         self.ensure_not_disposed()?;
-        crate::media::embedding::execute_embedding(self.executor()?, request, options).await
+        let retry = self.retry_for(&options).clone();
+        crate::media::embedding::execute_embedding(
+            self.executor()?,
+            &retry,
+            self.clock(),
+            request,
+            options,
+        )
+        .await
     }
 
     /// Answer typed predicate, choice, and score questions with a decision model.
@@ -570,7 +633,15 @@ impl Client {
         options: RunOptions,
     ) -> Result<crate::media::decision::DecisionResponse> {
         self.ensure_not_disposed()?;
-        crate::media::decision::execute_decision(self.executor()?, request, options).await
+        let retry = self.retry_for(&options).clone();
+        crate::media::decision::execute_decision(
+            self.executor()?,
+            &retry,
+            self.clock().as_ref(),
+            request,
+            options,
+        )
+        .await
     }
 
     /// Experimental: extract typed fields from text using an extraction model.
@@ -612,55 +683,19 @@ impl Client {
 }
 
 macro_rules! define_request_call {
-    (
-        $(#[$meta:meta])*
-        pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
-            run = $run_method:ident;
-            websocket = true;
-        }
-    ) => {
-        $(#[$meta])*
-        #[must_use = "call builders do nothing unless you `.await` them"]
-        pub struct $Name<'a> {
-            client: &'a Client,
-            request: $Req,
-            options: RunOptions,
-        }
-
-        impl<'a> $Name<'a> {
-            /// Attach a per-call HTTP middleware (applied inside client-wide middlewares).
-            pub fn middleware(mut self, middleware: Arc<dyn HttpMiddleware>) -> Self {
-                self.options = self.options.middleware(middleware);
-                self
-            }
-
-            /// Route this call over a WebSocket session.
-            pub fn websocket(mut self, options: WebSocketOptions) -> Self {
-                self.options = self.options.websocket(options);
-                self
-            }
-
-            /// Merge an existing [`RunOptions`] value into this call.
-            pub fn run_options(mut self, options: RunOptions) -> Self {
-                self.options = self.options.merge(options);
-                self
-            }
-        }
-
-        impl<'a> std::future::IntoFuture for $Name<'a> {
-            type Output = Result<$Out>;
-            type IntoFuture = crate::transport::BoxFuture<'a, Self::Output>;
-
-            fn into_future(self) -> Self::IntoFuture {
-                Box::pin(self.client.$run_method(self.request, self.options))
-            }
+    (@websocket true) => {
+        /// Route this call over a WebSocket session.
+        pub fn websocket(mut self, options: WebSocketOptions) -> Self {
+            self.options = self.options.websocket(options);
+            self
         }
     };
+    (@websocket false) => {};
     (
         $(#[$meta:meta])*
         pub struct $Name:ident<'a>($Req:ty) -> $Out:ty {
             run = $run_method:ident;
-            websocket = false;
+            websocket = $ws:tt;
         }
     ) => {
         $(#[$meta])*
@@ -677,6 +712,8 @@ macro_rules! define_request_call {
                 self.options = self.options.middleware(middleware);
                 self
             }
+
+            define_request_call!(@websocket $ws);
 
             /// Merge an existing [`RunOptions`] value into this call.
             pub fn run_options(mut self, options: RunOptions) -> Self {
@@ -763,6 +800,39 @@ define_request_call! {
         websocket = false;
     }
 }
+
+macro_rules! impl_call_retry {
+    ($($Name:ident),* $(,)?) => {
+        $(
+            impl<'a> $Name<'a> {
+                /// Override the client's retry policy for this call.
+                pub fn retry(mut self, options: RetryOptions) -> Self {
+                    self.options = self.options.retry(options);
+                    self
+                }
+
+                /// Disable automatic retries for this call, overriding the client's default.
+                pub fn no_retry(mut self) -> Self {
+                    self.options = self.options.no_retry();
+                    self
+                }
+            }
+        )*
+    };
+}
+
+impl_call_retry!(
+    StreamCall,
+    GenerateCall,
+    TextCall,
+    CompactCall,
+    CompactCheckpointCall,
+    LoopCall,
+);
+#[cfg(feature = "embedding")]
+impl_call_retry!(EmbedCall);
+#[cfg(feature = "decision")]
+impl_call_retry!(DecideCall);
 
 /// Sub-client for [`MediaAsset`] I/O operations returned by [`Client::media`].
 #[derive(Clone, Copy)]
@@ -946,8 +1016,8 @@ pub struct ClientBuilder {
     middlewares: Vec<Arc<dyn HttpMiddleware>>,
     websocket: Option<WebSocketSource>,
     websocket_pool_settings: Option<WebSocketPoolSettings>,
-    #[cfg(any_queued_media)]
     clock: Option<Arc<dyn Clock>>,
+    retry: Option<RetryOptions>,
 }
 
 impl ClientBuilder {
@@ -1000,14 +1070,19 @@ impl ClientBuilder {
 
     /// Inject a custom [`Clock`] for deterministic polling, retry backoff, and URL expiry.
     pub fn clock(mut self, clock: Arc<dyn Clock>) -> Self {
-        #[cfg(any_queued_media)]
-        {
-            self.clock = Some(clock);
-        }
-        #[cfg(not(any_queued_media))]
-        {
-            let _ = (&mut self, clock);
-        }
+        self.clock = Some(clock);
+        self
+    }
+
+    /// Configure automatic retries for calls made through this client (defaults to `max_retries = 2`).
+    pub fn retry(mut self, options: RetryOptions) -> Self {
+        self.retry = Some(options);
+        self
+    }
+
+    /// Disable automatic retries for calls made through this client.
+    pub fn no_retry(mut self) -> Self {
+        self.retry = Some(RetryOptions::disabled());
         self
     }
 
@@ -1042,8 +1117,8 @@ impl ClientBuilder {
                 executor: RequestExecutor::new(transport, self.middlewares),
                 websocket,
                 owned_websocket_pool,
-                #[cfg(any_queued_media)]
                 clock: self.clock.unwrap_or_else(|| Arc::new(SystemClock)),
+                retry: self.retry.unwrap_or_default(),
                 disposed: AtomicBool::new(false),
             }),
         })
@@ -1218,12 +1293,20 @@ fn prepare_request(request: &TextRequest, protocol: Option<&dyn LanguageProtocol
     }
     let mut effective_native = request.model.native_defaults().clone();
     if let (Some(reasoning), Some(protocol)) = (&request.reasoning, protocol)
-        && let Some(lowered) = crate::reasoning::lower_reasoning(
+        && let Some(mut lowered) = crate::reasoning::lower_reasoning(
             reasoning,
             request.model.capabilities().reasoning.as_ref(),
             protocol.id(),
+            request.model.id(),
         )
     {
+        if let (Some(serde_json::Value::Array(base)), Some(serde_json::Value::Array(extra))) =
+            (effective_native.get("include"), lowered.get_mut("include"))
+        {
+            let mut merged = base.clone();
+            merged.extend(extra.drain(..).filter(|item| !base.contains(item)));
+            *extra = merged;
+        }
         deep_merge_json(&mut effective_native, lowered);
     }
     if let Some(opts) = &request.native {
@@ -1284,14 +1367,7 @@ fn compile_language_request(
 
     validate_request(&resolved)?;
 
-    let mut query = resolved.model.query().clone();
     let merged_http = resolved.model.http().merge(&resolved.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
 
     let mut body = if protocol.supports_namespaces() {
         protocol.encode_request(&resolved)?
@@ -1308,36 +1384,29 @@ fn compile_language_request(
         .path
         .clone()
         .unwrap_or_else(|| protocol.request_path(&resolved, &body));
-    let url = join_url(base_url, &path, &query)?;
+    let url = build_request_url(base_url, &path, &resolved.model, &merged_http)?;
 
     let bytes = serde_json::to_vec(&body).map_err(|err| {
         AiError::invalid_request(format!("Failed to serialize request body: {err}"))
     })?;
 
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    if let Some(resolve_headers) = &resolved.model.api().overrides.request_headers {
-        for (k, v) in resolve_headers(&resolved) {
-            http_request.set_header(k, v);
-        }
-    }
-    for (k, v) in resolved.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    if auth_mode == AuthResolution::Sync
-        && let Some((auth_header, auth_value)) = resolved
+    let auth_header = match auth_mode {
+        AuthResolution::Sync => resolved
             .model
             .auth()
-            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
+            .resolve(resolved.model.provider(), resolved.api_key.as_ref())?,
+        AuthResolution::Deferred => None,
+    };
+    let mut http_request = HttpRequest::new("POST", url);
+    http_request.set_header("content-type", "application/json");
+    apply_request_headers(
+        &mut http_request,
+        &resolved.model,
+        protocol.fixed_headers(),
+        Some(&resolved),
+        auth_header,
+        &merged_http,
+    );
     for (k, v) in protocol.extra_headers(&resolved, &body, &http_request.headers) {
         http_request.set_header(k, v);
     }
@@ -2416,6 +2485,7 @@ mod tests {
             .unwrap();
         let client = Client::builder()
             .transport(Arc::new(OkTransport))
+            .no_retry()
             .build()
             .unwrap();
         let resp = client
@@ -2490,7 +2560,7 @@ mod tests {
                 ),
             )
             .unwrap();
-        assert_eq!(model.default_top_p(), Some(0.95));
+        assert_eq!(model.generation().top_p, Some(0.95));
 
         let from_defaults =
             prepare_request(&TextRequest::prompt(model.clone(), "hi"), Some(&NoopProto));
@@ -2510,7 +2580,7 @@ mod tests {
                 ModelDefinition::default().generation(GenerationOptions::new().top_p(0.7)),
             )
             .unwrap();
-        assert_eq!(model_top_p.default_top_p(), Some(0.7));
+        assert_eq!(model_top_p.generation().top_p, Some(0.7));
 
         let req = TextRequest::prompt(model_top_p, "hi")
             .max_tokens(300)
@@ -2563,7 +2633,7 @@ mod tests {
     fn join_url_replaces_existing_query_param_without_duplicates() {
         let mut query = std::collections::BTreeMap::new();
         query.insert("deployment".to_owned(), "private".to_owned());
-        let url = join_url(
+        let url = crate::protocols::shared::join_url(
             "https://gateway.example/v1",
             "/chat/completions?deployment=old&keep=1",
             &query,
@@ -2886,6 +2956,7 @@ mod tests {
 
         let client = Client::builder()
             .transport(Arc::new(OkTransport))
+            .no_retry()
             .build()
             .unwrap();
 

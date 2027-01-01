@@ -6,6 +6,8 @@ use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
+use opencode_ui::style::Dot;
+
 use super::list::{Group, HomeStatusSnap};
 use super::*;
 use crate::session_menu::{Spot, Target};
@@ -150,7 +152,7 @@ pub(super) struct RowMeta<'a> {
     pub open: bool,
     pub busy: bool,
     pub background: bool,
-    pub unread: bool,
+    pub dot: Option<Dot>,
     pub show_location: bool,
     pub branch: Option<&'a str>,
     pub icons_ver: (u64, u64),
@@ -164,7 +166,15 @@ impl<'a> RowMeta<'a> {
         // `HomeSessionIndicators`: a busy session shows its activity ring instead of the dot.
         let marks = snap.marks(&ses.id);
         let busy = marks.busy;
-        let unread = marks.unread && !busy;
+        let dot = if busy {
+            None
+        } else if marks.attention {
+            Some(Dot::Attention)
+        } else if marks.unread {
+            Some(Dot::Unread)
+        } else {
+            None
+        };
         let open = snap.is_open(&ses.id) && !s.settings.new_navigation.recent_list();
         let show_location = !WEB
             && !stacked_row
@@ -180,7 +190,7 @@ impl<'a> RowMeta<'a> {
             rune::Tracked::id(&s.appearance_state.icons),
             rune::Tracked::version(&s.appearance_state.icons),
         );
-        Self { server, project, name, open, busy, background: marks.background, unread, show_location, branch, icons_ver }
+        Self { server, project, name, open, busy, background: marks.background, dot, show_location, branch, icons_ver }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -212,7 +222,7 @@ impl<'a> RowMeta<'a> {
             self.server.as_str(),
             (ses.id.as_str(), &*ses.title, ses.directory.as_str()),
             project_key,
-            (&*self.name, self.open, self.busy, self.background, self.unread, self.show_location, self.branch),
+            (&*self.name, self.open, self.busy, self.background, self.dot, self.show_location, self.branch),
             (show_project, labels_w.to_bits(), stacked, gap.to_bits()),
         )
             .hash(h);
@@ -358,7 +368,7 @@ impl Parts {
         stacked: bool,
         gap: f32,
     ) -> Parts {
-        let avatar = avatar(s, p, meta.project, &meta.name, meta.open, meta.unread);
+        let avatar = avatar(s, p, meta.project, &meta.name, meta.open, meta.dot);
         // `max-w-[min(70%,480px)] flex-[0_1_auto]` beside the project, else the whole room.
         // Each in its own direction (`view.tsx:908`, `:959`), so a Latin project name runs to the
         // row's far end right to left.
@@ -425,9 +435,9 @@ fn location(p: &Pal, ses: &SessionInfo, branch: Option<&str>, labels_w: f32) -> 
 }
 
 /// `HomeSessionLeading`: the 16 pt project avatar; the open-tab bar 4 before it (`h-3 w-0.5
-/// rounded-[2px] bg-layer-04`); and the unread dot on its corner (`project-avatar.css`: the
-/// avatar cut clear 4.5 around a 6 pt `bg-accent` dot), a real cutout, so it holds over the
-/// row's hover and selection.
-fn avatar(s: &App, p: &Pal, project: Option<&model::Project>, name: &str, open: bool, unread: bool) -> El {
-    crate::icons::session_avatar(s, p, project, name, open, unread).key("avatar")
+/// rounded-[2px] bg-layer-04`); and the status dot on its corner (`project-avatar.css`: the
+/// avatar cut clear 4.5 around a 6 pt dot), a real cutout, so it holds over the row's hover and
+/// selection.
+fn avatar(s: &App, p: &Pal, project: Option<&model::Project>, name: &str, open: bool, dot: Option<Dot>) -> El {
+    crate::icons::session_avatar(s, p, project, name, open, dot).key("avatar")
 }

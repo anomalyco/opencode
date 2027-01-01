@@ -112,7 +112,7 @@ test("pair --remote without a terminal fails before enabling anything, and help 
   expect(pair.output).toBe(
     [
       "This will expose your OpenCode server to the internet.",
-      "Traffic is end-to-end encrypted, and access requires your server password.",
+      "Traffic is end-to-end encrypted, and access is limited to paired devices and your server password.",
       "To pair locally instead, run `opencode pair` without the --remote flag.",
       "Run interactively or pass --yes to continue.",
       "",

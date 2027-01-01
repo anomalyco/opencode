@@ -68,7 +68,6 @@ mod ops {
 
     pub(super) trait UnmemoOps: 'static {
         fn timeline_detail(&self) -> Detail;
-        fn full_codemode(&self, session: &str) -> bool;
         fn flatten_code_mode(&self) -> bool;
         fn expanded(&self) -> &Disclosures;
         fn resolve_plan(&self, c: &UnmemoCall<'_>, group: &Rc<GroupLocs>, flags: [bool; 3]) -> Option<Rc<GroupPlan>>;
@@ -90,7 +89,6 @@ mod ops {
 
     impl<S: TimelineHost> UnmemoOps for S {
         fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
-        fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
         fn resolve_plan(&self, c: &UnmemoCall<'_>, group: &Rc<GroupLocs>, [live, after, mounted]: [bool; 3]) -> Option<Rc<GroupPlan>> {
@@ -149,11 +147,10 @@ fn build_turn_unmemoized_inner(
 ) -> El {
     let TurnSpan { start, end, .. } = c.span;
     let detail = s.timeline_detail();
-    let script_diffs = s.full_codemode(&c.t.session);
     let flatten_cm = s.flatten_code_mode();
     let (end, turn_live) = c.proj.turn_bounds(start, end, row.live);
     let live = turn_live && row.live;
-    let flat_exec = script_diffs && !flatten_cm;
+    let flat_exec = !flatten_cm;
     match &row.kind {
         TurnRowKind::Group { after_changes, group, fold } => {
             let expanded = s.expanded();
@@ -167,30 +164,30 @@ fn build_turn_unmemoized_inner(
                 let span = start..start + last.entry as usize + 1;
                 return s.build_planned(c, p, &plan, span, live);
             }
-            if let Some((grp_end, steps)) = steps_through_last(c.t, start, group, script_diffs) {
+            if let Some((grp_end, steps)) = steps_through_last(c.t, start, group) {
                 let extra_after = extra_after_for(&steps, flat_exec && *after_changes);
                 return s.build_group(c, p, &steps, group, start..grp_end, (&extra_after, live));
             }
         }
         TurnRowKind::Events { group } => {
-            if let Some((_, steps)) = steps_through_last(c.t, start, group, script_diffs) {
+            if let Some((_, steps)) = steps_through_last(c.t, start, group) {
                 return s.build_events(c, p, &steps);
             }
         }
         TurnRowKind::Subagent { loc: at } => {
-            if let Some(step) = at.step(&c.t.messages[start..end], script_diffs) {
+            if let Some(step) = at.step(&c.t.messages[start..end]) {
                 return s.build_subagent(c, p, &step);
             }
         }
         TurnRowKind::Question { loc: at } => {
             if let Some(Step::Tool { id, status, payload, .. }) =
-                at.step(&c.t.messages[start..end], script_diffs)
+                at.step(&c.t.messages[start..end])
             {
                 return s.build_question(c, p, id, status, payload);
             }
         }
         TurnRowKind::Thought { thinking, group } => {
-            if let Some((_, steps)) = steps_through_last(c.t, start, group, script_diffs) {
+            if let Some((_, steps)) = steps_through_last(c.t, start, group) {
                 let default_open = detail.expanded(Category::Thinking);
                 let expanded = s.expanded();
                 let (open, shutting, settled_open) = match steps.first() {
@@ -271,12 +268,11 @@ fn build_turn_unmemoized_inner(
             if let Some(last) = group.last() {
                 let hi_entry = script_loc.map_or(last.entry, |sl| sl.entry.max(last.entry));
                 let slice = &c.t.messages[start..start + hi_entry as usize + 1];
-                if let Some(steps) = steps_from_locs(group, slice, script_diffs) {
+                if let Some(steps) = steps_from_locs(group, slice) {
                     let after = flat_exec && *after_changes;
                     return with_calls_output_after(
                         script_loc.filter(|_| flat_exec),
                         slice,
-                        script_diffs,
                         &steps,
                         |out_after| s.build_calls(c, p, &steps, (*ckind, live, after), out_after),
                     );
@@ -291,7 +287,7 @@ fn build_turn_unmemoized_inner(
         visible,
         start..end,
         &detail,
-        [turn_live, s.session_stopped(&c.t.session), script_diffs, flatten_cm],
+        [turn_live, s.session_stopped(&c.t.session), flatten_cm],
     );
     match blocks.get(c.block) {
         Some(Block::Text { body, live, msg, part, .. }) => {

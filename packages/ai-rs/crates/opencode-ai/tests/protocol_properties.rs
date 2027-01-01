@@ -64,11 +64,7 @@ impl Transport for RechunkTransport {
         let headers = self.headers.clone();
         Box::pin(async move {
             let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body,
-            })
+            Ok(HttpResponse::new(200, headers, body))
         })
     }
 }

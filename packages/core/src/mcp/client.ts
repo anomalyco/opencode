@@ -1,11 +1,8 @@
 export * as McpClient from "./client.js"
 
-import { AsyncLocalStorage } from "node:async_hooks"
 import { pathToFileURL } from "node:url"
 import {
   type AuthProvider,
-  type CacheEntry,
-  type CacheKey,
   Client,
   InMemoryResponseCacheStore,
   InsufficientScopeError,
@@ -416,29 +413,6 @@ export interface ConnectOptions {
   readonly apps?: boolean
 }
 
-// The SDK guards against late writes on list_changed, but its public store.evict only deletes entries.
-// Carry the generation through each SDK list call so a response from before reconnect can't refill the cache.
-const resourceLists = ["resources/list", "resources/templates/list"]
-const listing = new AsyncLocalStorage<symbol>()
-
-class ResponseCache extends InMemoryResponseCacheStore {
-  private generation = Symbol()
-
-  invalidateResources() {
-    this.generation = Symbol()
-    for (const method of resourceLists) this.evict(method)
-  }
-
-  list<A>(run: () => Promise<A>) {
-    return listing.run(this.generation, run)
-  }
-
-  override set(key: CacheKey, entry: Omit<CacheEntry, "stamp">) {
-    if (resourceLists.includes(key.method) && listing.getStore() !== this.generation) return 0
-    return super.set(key, entry)
-  }
-}
-
 /**
  * Connects an MCP server; closing the calling scope tears down the transport and any spawned process.
  * A stdio server is spawned through the location's `Environment`, so it runs wherever the location's
@@ -500,7 +474,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       Schedule.max([Schedule.exponential("250 millis", 4), Schedule.recurs(2)]).pipe(
         Schedule.setInputType<E>(),
         Schedule.while(({ input, now, duration }) =>
-          !isTransient(input) || now + Duration.toMillis(duration) >= deadline
+          !isTransient(negotiated(input)) || now + Duration.toMillis(duration) >= deadline
             ? Effect.succeed(false)
             : Effect.logWarning(`retrying ${what}`, { server, error: describe(input) }).pipe(Effect.as(true)),
         ),
@@ -517,7 +491,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const context = yield* Effect.context()
     const runFork = Effect.runForkWith(context)
     const runPromise = Effect.runPromiseWith(context)
-    const cache = new ResponseCache()
+    const cache = new InMemoryResponseCacheStore()
     const client = new Client(options.clientInfo ?? { name: "opencode", version: "unknown" }, {
       responseCacheStore: cache,
       capabilities: {
@@ -535,10 +509,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             }
           : {}),
       },
-      versionNegotiation: negotiation(
-        protocol,
-        Math.min(yield* ProbeTimeout, timeout?.startup ?? DEFAULT_STARTUP_TIMEOUT),
-      ),
+      versionNegotiation: negotiation(protocol, Math.min(yield* ProbeTimeout, Math.max(1, Math.floor(startup / 2)))),
       listChanged: {
         tools: listChanged("tools"),
         prompts: listChanged("prompts"),
@@ -721,7 +692,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
             protocol === "auto" &&
             error instanceof SdkError &&
             (error.code === SdkErrorCode.RequestTimeout ||
-              (error instanceof SdkHttpError && error.code === SdkErrorCode.EraNegotiationFailed)),
+              (error instanceof SdkHttpError &&
+                error.code === SdkErrorCode.EraNegotiationFailed &&
+                error.status >= 500)),
           (error) =>
             Clock.currentTimeMillis.pipe(
               Effect.flatMap((now) => (now < deadline ? open(url, "legacy", deadline - now) : Effect.fail(error))),
@@ -933,9 +906,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                 name: input.name,
                 arguments: input.arguments,
                 cursor,
-                ...(initial && typeof input.cursor === "string"
-                  ? { maxAgeMs: input.maxAgeMs ?? REPLAY_LIMIT_MS }
-                  : {}),
+                ...(initial && typeof input.cursor === "string" ? { maxAgeMs: input.maxAgeMs ?? REPLAY_LIMIT_MS } : {}),
               }
               const request = Effect.tryPromise({
                 try: (signal) =>
@@ -998,8 +969,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               initial = false
               cursor = result.cursor
               yield* Effect.forEach(messages, (message) => Queue.offer(queue, message), { discard: true })
-              if (!result.hasMore || !progress)
-                yield* Effect.sleep(Math.max(POLL_INTERVAL_FLOOR_MS, result.nextPollMs))
+              if (!result.hasMore || !progress) yield* Effect.sleep(Math.max(POLL_INTERVAL_FLOOR_MS, result.nextPollMs))
             }
           }).pipe(
             Effect.tapError((error) =>
@@ -1151,17 +1121,20 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               client.listPrompts(undefined, { ...catalog, cacheMode: "bypass", signal }),
             ).pipe(Effect.map((r) => r.prompts))
           : Effect.succeed([]),
-      invalidateResources: () => cache.invalidateResources(),
+      invalidateResources: () => {
+        cache.evict("resources/list")
+        cache.evict("resources/templates/list")
+      },
       resources: () =>
         advertised("resources")
-          ? read("list MCP resources", (signal) =>
-              cache.list(() => client.listResources(undefined, { ...catalog, signal })),
-            ).pipe(Effect.map((r) => r.resources))
+          ? read("list MCP resources", (signal) => client.listResources(undefined, { ...catalog, signal })).pipe(
+              Effect.map((r) => r.resources),
+            )
           : Effect.succeed([]),
       resourceTemplates: () =>
         advertised("resources")
           ? read("list MCP resource templates", (signal) =>
-              cache.list(() => client.listResourceTemplates(undefined, { ...catalog, signal })),
+              client.listResourceTemplates(undefined, { ...catalog, signal }),
             ).pipe(Effect.map((r) => r.resourceTemplates))
           : Effect.succeed([]),
       readResource: (input) => {

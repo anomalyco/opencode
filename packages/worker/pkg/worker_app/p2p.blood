@@ -1,0 +1,1068 @@
+/// Native `blood-p2p` transport + four-word `opencode-pair/1` joiner & `opencode-link/1` runner.
+///
+/// Imports `p2p_pair`, `p2p_conn`, `p2p_relay`, `p2p_ice`, `p2p_stun`, and `p2p_core` directly
+/// in pure Blood. Connects to Anomaly's `p2p-relay` (`wss://p2p.anoma.ly/ws`) via `http.WsConn`
+/// and upgrades seamlessly to direct dual-stack UDP (ICE + STUN + DTLS + SCTP) when reachable.
+namespace worker_app
+
+@derive(std.Eq, std.Show)
+pub enum P2pWorkerError {
+    SignalConnect { message: str },
+    SignalAuth { message: str },
+    LookupNotFound,
+    LookupUsed,
+    LookupClosed,
+    BadLookupSig,
+    PairingFailed { message: str },
+    LinkRefused { reason: str },
+    Disconnected { message: str },
+}
+
+@derive(std.Eq, std.Show)
+pub struct P2pRunOptions {
+    pub enable_udp: bool,
+    pub stun_addr: str,
+}
+
+pub fn P2pRunOptions.default() -> P2pRunOptions {
+    P2pRunOptions {
+        enable_udp: true,
+        stun_addr: DEFAULT_STUN_ADDR,
+    }
+}
+
+@derive(std.Eq, std.Show)
+pub enum LinkOutcome {
+    Disconnected,
+    Interrupted,
+    Revoked { reason: str },
+}
+
+pub fn path_mode_label(mode: p2p_core.PathMode) -> str {
+    match mode {
+        .None => "none",
+        .Relay => "relayed",
+        .DirectV4 => "direct-v4",
+        .DirectV6 => "direct-v6",
+        .DirectLan => "direct-lan",
+    }
+}
+
+priv fn now_unix_secs() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0i64 { 0u64 } else { (ts.ns / 1000000000i64).to_u64() }
+}
+
+priv fn now_mono_ns() -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.now()
+}
+
+priv fn deadline_after_ms(ms: u64) -> u64 needs { std.sys.Clock } {
+    now_mono_ns() + ms * 1000000u64
+}
+
+priv fn random_32() -> [u8; 32] needs { std.sys.Random } {
+    let out: [u8; 32] = [0u8; 32]
+    let v = std.sys.Random.bytes(32u64) catch {
+        std.os.Errno { .. } => return out
+    }
+    if v.len() == 32u64 {
+        for i: u64 in 0u64..32u64 { out[i] = v[i] }
+    }
+    out
+}
+
+priv fn random_64() -> [u8; 64] needs { std.sys.Random } {
+    let out: [u8; 64] = [0u8; 64]
+    let v = std.sys.Random.bytes(64u64) catch {
+        std.os.Errno { .. } => return out
+    }
+    if v.len() == 64u64 {
+        for i: u64 in 0u64..64u64 { out[i] = v[i] }
+    }
+    out
+}
+
+priv fn ws_dial_config_for(url: str) -> http.WsDialConfig {
+    let is_plain = url.starts_with("ws://")
+    http.WsDialConfig {
+        allow_insecure: is_plain,
+        allow_private_ips: is_plain,
+        connect_timeout_ms: 10000u64,
+        client: http.WsClientConfig {},
+    }
+}
+
+priv fn decode_json_opt(txt: str) -> Option<std.json.Value> {
+    try {
+        .Some(std.json.decode<std.json.Value>(txt)?)
+    } catch {
+        std.json.Bad { .. } => .None
+    }
+}
+
+
+/// Polls the relay WebSocket for up to `slice_ms`. Returns `.Some(ev)` if an event arrived,
+/// `.None` if the poll slice timed out (connection still alive), or fails `Disconnected` on EOF/error.
+priv fn ws_poll_event(
+    mut ws: http.WsConn,
+    slice_ms: u64,
+) -> Option<http.WsEvent> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { P2pWorkerError } {
+    let res: Result<Option<http.WsEvent>, http.WsConnError> = try {
+        Result.Ok(ws.next_event(deadline_after_ms(slice_ms))?)
+    } catch {
+        e => Result.Err(e)
+    }
+    match res {
+        .Ok(.Some(ev)) => .Some(ev),
+        .Ok(.None) => fail P2pWorkerError.Disconnected { message: "relay closed" },
+        .Err(http.WsConnError.Transport(http.FetchError.Timeout {})) => .None,
+        .Err(http.WsConnError.Transport(http.FetchError.Network { err })) => {
+            if err.kind is .TimedOut || err.kind is .WouldBlock { .None } else { fail P2pWorkerError.Disconnected { message: "relay network error" } }
+        },
+        .Err(_) => fail P2pWorkerError.Disconnected { message: "relay transport error" },
+    }
+}
+
+/// Connects to a `p2p-relay` WebSocket and completes the Ed25519 challenge-auth handshake.
+pub fn signal_connect_and_auth(
+    relay_url: str,
+    identity_seed: [u8; 32],
+) -> http.WsConn needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    let cfg = ws_dial_config_for(relay_url)
+    let ws = try {
+        http.WsConn.connect(relay_url, [], .None, cfg)?
+    } catch {
+        _ => { fail P2pWorkerError.SignalConnect { message: "failed to connect to relay ${relay_url}" } }
+    }
+    // Wait for `challenge` JSON frame
+    let dl = deadline_after_ms(10000u64)
+    let nonce_hex = ""
+    while true {
+        let ev = try {
+            ws.next_event(dl)?
+        } catch {
+            _ => {
+                ws.abort()
+                fail P2pWorkerError.SignalAuth { message: "relay closed before challenge" }
+            }
+        }
+        let .Some(e) = ev else {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "timed out waiting for relay challenge" }
+        }
+        if e is .Message(msg) {
+            if msg is .Text(txt) {
+                let .Some(doc) = decode_json_opt(txt) else { continue }
+                if doc.get_view("type") is .Some(tv) {
+                    if tv.as_str() == .Some("challenge") {
+                        if doc.get_view("nonce_hex") is .Some(nv) {
+                            if nv.as_str() is .Some(ns) {
+                                nonce_hex = ns.clone()
+                                break
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if e is .Closed(_) {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "relay closed during challenge" }
+        }
+    }
+    let nonce = try { std.enc.hex_decode_vec(nonce_hex)? } catch {
+        std.Malformed { .. } => {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "malformed relay nonce" }
+        }
+    }
+    // Sign `"blood-p2p.v1.sig-auth" || nonce`
+    let pre = std.bytes.Bytes.with_capacity(21u64 + nonce.len())
+    pre.push_str("blood-p2p.v1.sig-auth")
+    pre.push_bytes(nonce.view_of())
+    let sig = try {
+        crypto.Crypto.ed25519_sign(identity_seed, pre.view_of())?
+    } catch {
+        _ => {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "ed25519 sign failed" }
+        }
+    }
+    let pub_key = try {
+        crypto.Crypto.ed25519_public_key(identity_seed)?
+    } catch {
+        _ => {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "ed25519 pubkey failed" }
+        }
+    }
+    let auth_json = "{\"type\":\"auth\",\"peer_key_hex\":\"${std.enc.hex_32(pub_key)}\",\"sig_hex\":\"${std.enc.hex_str(sig)}\"}"
+    try {
+        ws.send_text(auth_json, deadline_after_ms(5000u64))?
+    } catch {
+        _ => {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "failed to send auth" }
+        }
+    }
+    // Wait for `authed`
+    let dl2 = deadline_after_ms(10000u64)
+    while true {
+        let ev = try { ws.next_event(dl2)? } catch {
+            _ => {
+                ws.abort()
+                fail P2pWorkerError.SignalAuth { message: "relay closed during auth" }
+            }
+        }
+        let .Some(e) = ev else {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "relay auth timed out" }
+        }
+        if e is .Message(msg) {
+            if msg is .Text(txt) {
+                let .Some(doc) = decode_json_opt(txt) else { continue }
+                if doc.get_view("type") is .Some(tv) {
+                    if tv.as_str() == .Some("authed") { return ws }
+                    if tv.as_str() == .Some("error") {
+                        ws.abort()
+                        fail P2pWorkerError.SignalAuth { message: "relay rejected auth" }
+                    }
+                }
+            }
+        }
+        if e is .Closed(_) {
+            ws.abort()
+            fail P2pWorkerError.SignalAuth { message: "relay closed during auth" }
+        }
+    }
+    ws
+}
+
+@derive(Copy, std.Eq)
+pub struct LookupHit {
+    pub host_pub: [u8; 32],
+    pub lookup_pub: [u8; 32],
+}
+
+priv fn verify_pair_found_sig(
+    lookup_pub: [u8; 32],
+    seq: u64,
+    status_byte: u8,
+    host_pub: [u8; 32],
+    sig: [u8; 64],
+) -> bool needs { crypto.Crypto } {
+    let pre = std.bytes.Bytes.with_capacity(63u64)
+    pre.push_str("blood-p2p.v1.pair-pub")
+    pre.push_byte(0u8)
+    pre.push_u64_be(seq)
+    pre.push_byte(status_byte)
+    pre.push_bytes(host_pub)
+    crypto.Crypto.ed25519_verify(lookup_pub, pre.view_of(), sig)
+}
+
+/// Queries `pair_lookup` on an authenticated relay WebSocket across `[cur, prev, next]` buckets.
+pub fn signal_pair_lookup(
+    mut ws: http.WsConn,
+    canon_code: str,
+) -> LookupHit needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    let buckets = p2p_pair.mp_lookup_buckets(now_unix_secs())
+    let cfg = p2p_pair.mp_lookup_config_default()
+    let saw_used = false
+    let saw_closed = false
+    for bi: u64 in 0u64..3u64 {
+        let lk = try {
+            p2p_pair.mp_derive_lookup_key(canon_code, buckets[bi], cfg)?
+        } catch {
+            _ => { fail P2pWorkerError.PairingFailed { message: "argon2 lookup key derivation failed" } }
+        }
+        let lookup_pub = lk.pub_key
+        lk.wipe()
+        let req = "{\"type\":\"pair_lookup\",\"lookup_pub_hex\":\"${std.enc.hex_32(lookup_pub)}\"}"
+        let _ = try { ws.send_text(req, deadline_after_ms(5000u64))? } catch {
+            _ => { fail P2pWorkerError.Disconnected { message: "failed to send pair_lookup" } }
+        }
+        let dl = deadline_after_ms(10000u64)
+        while true {
+            let ev = try { ws.next_event(dl)? } catch {
+                _ => { fail P2pWorkerError.Disconnected { message: "relay closed during lookup" } }
+            }
+            let .Some(e) = ev else { break }
+            if e is .Message(msg) {
+                if msg is .Text(txt) {
+                    let .Some(doc) = decode_json_opt(txt) else { continue }
+                    let .Some(tv) = doc.get_view("type") else { continue }
+                    if tv.as_str() == .Some("error") { break }
+                    if tv.as_str() == .Some("pair_found") {
+                        let .Some(pk_v) = doc.get_view("peer_key_hex") else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(st_v) = doc.get_view("status") else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(sq_v) = doc.get_view("seq") else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(sg_v) = doc.get_view("sig_hex") else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(pk_s) = pk_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(st_s) = st_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(seq) = sq_v.as_u64() else { fail P2pWorkerError.BadLookupSig }
+                        let .Some(sg_s) = sg_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                        let host_pub: [u8; 32] = [0u8; 32]
+                        let sig: [u8; 64] = [0u8; 64]
+                        let ok1 = try { std.enc.hex_decode(pk_s, mut host_pub)? == 32u64 } catch { std.Malformed { .. } => false }
+                        let ok2 = try { std.enc.hex_decode(sg_s, mut sig)? == 64u64 } catch { std.Malformed { .. } => false }
+                        if !ok1 || !ok2 { fail P2pWorkerError.BadLookupSig }
+                        let sb: u8 = if st_s == "open" { 1u8 } else if st_s == "used" { 2u8 } else if st_s == "closed" { 3u8 } else { fail P2pWorkerError.BadLookupSig }
+                        if !verify_pair_found_sig(lookup_pub, seq, sb, host_pub, sig) { fail P2pWorkerError.BadLookupSig }
+                        if sb == 1u8 { return LookupHit { host_pub, lookup_pub } }
+                        if sb == 2u8 { saw_used = true; break }
+                        if sb == 3u8 { saw_closed = true; break }
+                    }
+                }
+            }
+            if e is .Closed(_) { fail P2pWorkerError.Disconnected { message: "relay closed" } }
+        }
+    }
+    if saw_used { fail P2pWorkerError.LookupUsed }
+    if saw_closed { fail P2pWorkerError.LookupClosed }
+    fail P2pWorkerError.LookupNotFound
+}
+
+priv fn send_relay_bin(
+    mut ws: http.WsConn,
+    dst_pub: [u8; 32],
+    payload: [u8],
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { P2pWorkerError } {
+    let frame = std.bytes.Bytes.with_capacity(33u64 + payload.len)
+    frame.push_byte(0x01u8)
+    frame.push_bytes(dst_pub)
+    frame.push_bytes(payload)
+    try {
+        ws.send_binary(frame.view_of(), deadline_after_ms(5000u64))?
+    } catch {
+        _ => { fail P2pWorkerError.Disconnected { message: "relay binary write failed" } }
+    }
+}
+
+priv fn json_esc_str(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+pub const PROTOCOL_PAIR: str = "opencode-pair/1"
+pub const PROTOCOL_LINK: str = "opencode-link/1"
+
+priv fn dispatch_p2p_actions(
+    actions: Vec<p2p_conn.P2pAction>,
+    mut ws: http.WsConn,
+    udp_opt: Option<WorkerUdp>,
+    peer_pub: [u8; 32],
+    protocol: str,
+    mut events_out: Vec<p2p_conn.ConnEvent>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } fails { P2pWorkerError } {
+    for i: u64 in 0u64..actions.len() {
+        match actions[i] {
+            .SendRelay { bytes } => {
+                send_relay_bin(mut ws, peer_pub, bytes.view_of())?
+            }
+            .SendSignal { kind, sdp_or_cand } => {
+                let to_hex = std.enc.hex_32(peer_pub)
+                let body = if kind == "offer" {
+                    "{\"type\":\"offer\",\"to\":\"${to_hex}\",\"protocol\":${json_esc_str(protocol)},\"sdp\":${json_esc_str(sdp_or_cand)}}"
+                } else if kind == "answer" {
+                    "{\"type\":\"answer\",\"to\":\"${to_hex}\",\"sdp\":${json_esc_str(sdp_or_cand)}}"
+                } else {
+                    "{\"type\":\"candidate\",\"to\":\"${to_hex}\",\"candidate\":${json_esc_str(sdp_or_cand)}}"
+                }
+                try {
+                    ws.send_text(body, deadline_after_ms(5000u64))?
+                } catch {
+                    _ => { fail P2pWorkerError.Disconnected { message: "relay signal write failed" } }
+                }
+            }
+            .SendUdp { to, bytes, .. } => {
+                if udp_opt is .Some(u) {
+                    let _ = u.send_to(to, bytes.view_of())
+                }
+            }
+            .Event { ev } => {
+                events_out.push(ev.clone())
+            }
+        }
+    }
+}
+
+priv fn drain_udp_into_conn(
+    mut conn: p2p_conn.P2pConn,
+    udp_opt: Option<WorkerUdp>,
+    mut rx: std.bytes.Bytes,
+    mut ws: http.WsConn,
+    peer_pub: [u8; 32],
+    protocol: str,
+    mut events_out: Vec<p2p_conn.ConnEvent>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    let .Some(u) = udp_opt else { return () }
+    for _ in 0u64..WORKER_MAX_UDP_DRAIN {
+        let got_res: Result<Option<(p2p_core.SocketAddr, u64)>, std.sys.IoError> = try {
+            .Ok(u.recv_v4(mut rx)?)
+        } catch {
+            e => .Err(e)
+        }
+        let .Ok(.Some((remote, n))) = got_res else { break }
+        let acts = p2p_conn.mn_on_udp(mut conn, u.v4_local, remote, rx.view_range(0u64, n), now_mono_ns())
+        dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut events_out)?
+    }
+    if u.v6_local is .Some(local6) {
+        for _ in 0u64..WORKER_MAX_UDP_DRAIN {
+            let got_res: Result<Option<(p2p_core.SocketAddr, u64)>, std.sys.IoError> = try {
+                .Ok(u.recv_v6(mut rx)?)
+            } catch {
+                e => .Err(e)
+            }
+            let .Ok(.Some((remote, n))) = got_res else { break }
+            let acts = p2p_conn.mn_on_udp(mut conn, local6, remote, rx.view_range(0u64, n), now_mono_ns())
+            dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut events_out)?
+        }
+    }
+}
+
+priv fn init_udp_and_candidates(
+    mut conn: p2p_conn.P2pConn,
+    opts: P2pRunOptions,
+    logger: WorkerLogger,
+) -> Option<WorkerUdp> needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Dns } {
+    if !opts.enable_udp {
+        return Option.None
+    }
+    let bind_res: Result<WorkerUdp, std.sys.IoError> = try {
+        .Ok(WorkerUdp.bind_dual_stack()?)
+    } catch {
+        e => .Err(e)
+    }
+    match move bind_res {
+        .Err(_) => {
+            logger.log("UDP bind unavailable; continuing in relay-only mode.")
+            Option.None
+        }
+        .Ok(u) => {
+            let stun_opt: Option<str> = if opts.stun_addr.is_empty() { .None } else { .Some(opts.stun_addr.clone()) }
+            let cands = gather_local_candidates(mut u, stun_opt, 1200u64)
+            register_local_candidates(mut conn, cands.view_of(), now_mono_ns())
+            for c in cands {
+                if c.kind == .Srflx {
+                    logger.log("STUN reflexive address: ${format_sockaddr(c.addr)}")
+                }
+            }
+            Option.Some(move u)
+        }
+    }
+}
+
+priv fn make_p2p_conn(identity_seed: [u8; 32], expected_peer: [u8; 32], protocol: str) -> p2p_conn.P2pConn needs { std.sys.Clock, std.sys.Random } {
+    let cid = p2p_core.ConnId { slot: 1u32, gen: 1u64 }
+    let r1 = random_32()
+    let ufrag = std.enc.hex_str(r1[0..4])
+    let pwd = std.enc.hex_str(r1[4..16])
+    let tie: u64 = (r1[16].to_u64() << 56) | (r1[17].to_u64() << 48) | (r1[18].to_u64() << 40) | (r1[19].to_u64() << 32)
+        | (r1[20].to_u64() << 24) | (r1[21].to_u64() << 16) | (r1[22].to_u64() << 8) | r1[23].to_u64()
+    let cfg = p2p_conn.mn_config(cid, identity_seed, true, ufrag, pwd, tie)
+    cfg.expected_peer_key = .Some(expected_peer)
+    cfg.protocol = protocol.clone()
+    p2p_conn.mn_new(cfg, random_32(), now_unix_secs(), now_mono_ns())
+}
+
+priv fn handle_signal_text(
+    txt: str,
+    mut conn: p2p_conn.P2pConn,
+    mut ws: http.WsConn,
+    udp_opt: Option<WorkerUdp>,
+    peer_pub: [u8; 32],
+    protocol: str,
+    mut evs: Vec<p2p_conn.ConnEvent>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    let .Some(doc) = decode_json_opt(txt) else { return () }
+    let .Some(tv) = doc.get_view("type") else { return () }
+    if tv.as_str() == .Some("answer") {
+        if doc.get_view("sdp") is .Some(sv) {
+            if sv.as_str() is .Some(sdp) {
+                if p2p_conn.mn_on_answer(mut conn, sdp, now_mono_ns()) is .Ok(a_acts) {
+                    dispatch_p2p_actions(a_acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+                }
+            }
+        }
+    } else if tv.as_str() == .Some("candidate") {
+        if doc.get_view("candidate") is .Some(cv) {
+            if cv.as_str() is .Some(cand) {
+                let c_acts = p2p_conn.mn_on_remote_candidate(mut conn, cand, now_mono_ns())
+                dispatch_p2p_actions(c_acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+            }
+        }
+    } else if tv.as_str() == .Some("reject") {
+        // Only honor unauthenticated signaling rejects pre-handshake so a relay cannot tear down live sessions.
+        let phase = p2p_conn.mn_phase(conn)
+        if phase != .Init && phase != .Connecting { return () }
+        if doc.get_view("from") is .Some(fv) {
+            if fv.as_str() is .Some(from_hex) {
+                let from_pub: [u8; 32] = [0u8; 32]
+                let ok_from = try { std.enc.hex_decode(from_hex, mut from_pub)? == 32u64 } catch { std.Malformed { .. } => false }
+                if !ok_from || from_pub != peer_pub { return () }
+            }
+        }
+        if doc.get_view("protocol") is .Some(pv) {
+            if pv.as_str() is .Some(p) {
+                if p != protocol { return () }
+            }
+        }
+        if doc.get_view("reason") is .Some(rv) {
+            if rv.as_u64() is .Some(code) {
+                if code <= 255u64 {
+                    let reason = match p2p_conn.mn_close_reason_from_code(code.to_u8()) {
+                        .Some(r) => r,
+                        .None => p2p_conn.CloseReason.Aborted,
+                    }
+                    let r_acts = p2p_conn.mn_abort(mut conn, reason)
+                    dispatch_p2p_actions(r_acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+                }
+            }
+        }
+    }
+}
+
+priv fn close_p2p_conn_best_effort(
+    mut conn: p2p_conn.P2pConn,
+    reason: p2p_conn.CloseReason,
+    mut ws: http.WsConn,
+    udp_opt: Option<WorkerUdp>,
+    peer_pub: [u8; 32],
+    protocol: str,
+    mut evs: Vec<p2p_conn.ConnEvent>,
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+    let acts = p2p_conn.mn_abort(mut conn, reason)
+    let close_res: Result<(), P2pWorkerError> = try {
+        dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    let _ = close_res
+}
+
+/// Complete four-word `opencode-pair/1` pairing over `blood-p2p` + `p2p-relay`, returning `SavedHome`.
+pub fn p2p_pair_join(
+    canon_code: str,
+    identity_seed: [u8; 32],
+    relay_url: str,
+    proposed_name: str,
+) -> worker_engine.SavedHome needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, http.HostLookup, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    std.sys.Stdio.eprintln("Looking up server...")
+    let ws = signal_connect_and_auth(relay_url, identity_seed)?
+    let hit = try {
+        signal_pair_lookup(mut ws, canon_code)?
+    } catch {
+        e => {
+            ws.abort()
+            fail e
+        }
+    }
+    std.sys.Stdio.eprintln("Verifying code...")
+    let conn = make_p2p_conn(identity_seed, hit.host_pub, PROTOCOL_PAIR)
+    let udp_opt = init_udp_and_candidates(mut conn, P2pRunOptions.default(), WorkerLogger.stderr())
+    defer close_worker_udp_opt(move udp_opt)
+
+    let evs = Vec.new<p2p_conn.ConnEvent>()
+    let rx_udp = std.bytes.Bytes.with_capacity(2048u64)
+    let (_, offer_acts) = p2p_conn.mn_create_offer(mut conn, now_mono_ns())
+    let init_acts = p2p_conn.mn_set_relay_ready(mut conn, true, now_mono_ns())
+    let ok_boot = try {
+        dispatch_p2p_actions(offer_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)?
+        dispatch_p2p_actions(init_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)?
+        true
+    } catch {
+        e => {
+            ws.abort()
+            fail e
+        }
+    }
+    let _ = ok_boot
+
+    let worker_pub = try { crypto.Crypto.ed25519_public_key(identity_seed)? } catch {
+        _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "ed25519 pubkey error" } }
+    }
+    let joiner_start = try {
+        p2p_pair.mp_joiner_start(
+            canon_code,
+            hit.lookup_pub,
+            worker_pub,
+            hit.host_pub,
+            random_64(),
+            random_32(),
+            p2p_pair.mp_pair_config_default(),
+        )?
+    } catch {
+        _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "failed to initialize SPAKE2 joiner" } }
+    }
+    let (joiner, hello_frame) = joiner_start
+    let stream_id: Option<u16> = .None
+    let stage: u8 = 0u8 // 0=connecting, 1=sent_hello, 2=sent_confirm, 3=sent_enroll
+    let overall_dl = deadline_after_ms(30000u64)
+
+    while now_mono_ns() < overall_dl {
+        // Process pending conn events
+        let ei: u64 = 0u64
+        while ei < evs.len() {
+            let ev = evs[ei].clone()
+            ei += 1u64
+            match ev {
+                .Connected { .. } => {
+                    if stage == 0u8 {
+                        let sid_res = p2p_conn.mn_open_stream(mut conn)
+                        let sid = match sid_res {
+                            .Ok(s) => s,
+                            .Err(_) => {
+                                joiner.wipe()
+                                ws.abort()
+                                fail P2pWorkerError.PairingFailed { message: "failed to open pairing stream" }
+                            }
+                        }
+                        stream_id = .Some(sid)
+                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, hello_frame.view_of(), now_mono_ns())
+                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+                            e => { joiner.wipe(); ws.abort(); fail e }
+                        }
+                        stage = 1u8
+                    }
+                }
+                .Frame { bytes, .. } => {
+                    let .Some(sid) = stream_id else { continue }
+                    if stage == 1u8 {
+                        let conf = try {
+                            p2p_pair.mp_joiner_recv_hello(mut joiner, hit.host_pub, bytes.view_of())?
+                        } catch {
+                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "code verification failed — check the four words" } }
+                        }
+                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, conf.view_of(), now_mono_ns())
+                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+                            e => { joiner.wipe(); ws.abort(); fail e }
+                        }
+                        stage = 2u8
+                    } else if stage == 2u8 {
+                        try {
+                            p2p_pair.mp_joiner_recv_confirm(mut joiner, hit.host_pub, bytes.view_of())?
+                        } catch {
+                            _ => {
+                                joiner.wipe()
+                                ws.abort()
+                                fail P2pWorkerError.PairingFailed { message: "server confirmation failed — check the four words" }
+                            }
+                        }
+                        let enr_req = try {
+                            p2p_pair.mp_joiner_send_enroll(mut joiner, p2p_pair.EnrollReq {
+                                ed25519_pub: worker_pub,
+                                role: "worker",
+                                name: proposed_name.clone(),
+                                platform: platform_name(),
+                            })?
+                        } catch {
+                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "enroll encode failed" } }
+                        }
+                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, enr_req.view_of(), now_mono_ns())
+                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+                            e => { joiner.wipe(); ws.abort(); fail e }
+                        }
+                        stage = 3u8
+                    } else if stage == 3u8 {
+                        let resp = try {
+                            p2p_pair.mp_joiner_recv_enroll_resp(mut joiner, hit.host_pub, bytes.view_of())?
+                        } catch {
+                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "enrollment rejected by server" } }
+                        }
+                        joiner.wipe()
+                        close_p2p_conn_best_effort(mut conn, p2p_conn.CloseReason.LocalClose, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)
+                        ws.close(http.WsClose.normal(), 1000u64)
+                        let relays: Vec<str> = if resp.relay_urls.is_empty() { [relay_url.clone()] } else { resp.relay_urls }
+                        return worker_engine.SavedHome {
+                            home_pub: resp.server_pub,
+                            relays,
+                            machine: resp.assigned_name,
+                            device_id: .Some(resp.device_id),
+                        }
+                    }
+                }
+                .Closed { reason, .. } => {
+                    joiner.wipe()
+                    ws.abort()
+                    fail P2pWorkerError.PairingFailed { message: "connection closed during pairing: ${reason}" }
+                }
+                _ => (),
+            }
+        }
+        evs.clear()
+
+        // Drain incoming UDP datagrams + pump P2P timer + next WS frame (50ms slice)
+        let _ = try { drain_udp_into_conn(mut conn, udp_opt, mut rx_udp, mut ws, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+            e => { joiner.wipe(); ws.abort(); fail e }
+        }
+        let t_acts = p2p_conn.mn_on_timer(mut conn, now_mono_ns())
+        let _ = try { dispatch_p2p_actions(t_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+            e => { joiner.wipe(); ws.abort(); fail e }
+        }
+        let ws_ev = try { ws_poll_event(mut ws, 25u64)? } catch {
+            e => { joiner.wipe(); ws.abort(); fail e }
+        }
+        if ws_ev is .Some(e) {
+            if e is .Message(msg) {
+                match msg {
+                    .Binary(raw) => {
+                        if raw.len() >= 33u64 && raw[0] == 0x01u8 {
+                            let r_acts = p2p_conn.mn_on_relay_data(mut conn, raw.view_of()[33..raw.len()], now_mono_ns())
+                            let _ = try { dispatch_p2p_actions(r_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+                                e => { joiner.wipe(); ws.abort(); fail e }
+                            }
+                        }
+                    }
+                    .Text(txt) => {
+                        let _ = try {
+                            handle_signal_text(txt, mut conn, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)?
+                        } catch {
+                            e => { joiner.wipe(); ws.abort(); fail e }
+                        }
+                    }
+                }
+            } else if e is .Closed(_) {
+                joiner.wipe()
+                ws.abort()
+                fail P2pWorkerError.Disconnected { message: "relay closed" }
+            }
+        }
+    }
+    joiner.wipe()
+    ws.abort()
+    fail P2pWorkerError.PairingFailed { message: "pairing timed out" }
+}
+
+priv fn send_raw_frames(
+    frames: Vec<Vec<u8>>,
+    mut conn: p2p_conn.P2pConn,
+    sid: u16,
+    mut ws: http.WsConn,
+    udp_opt: Option<WorkerUdp>,
+    peer_pub: [u8; 32],
+    protocol: str,
+    mut evs: Vec<p2p_conn.ConnEvent>,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+    for fi: u64 in 0u64..frames.len() {
+        let (_, acts) = p2p_conn.mn_send(mut conn, sid, frames[fi].view_of(), now_mono_ns())
+        let sent_res: Result<(), P2pWorkerError> = try {
+            dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if sent_res is .Err(_) { return false }
+    }
+    true
+}
+priv fn check_interrupted(sig_opt: Option<std.sys.SignalWatcher>) -> bool needs { std.sys.Signals } {
+    let .Some(w) = sig_opt else { return false }
+    let recv_res: Result<Option<std.sys.Signal>, std.sys.IoError> = try {
+        .Ok(std.sys.Signals.try_recv(w)?)
+    } catch {
+        e => .Err(e)
+    }
+    match recv_res {
+        .Ok(.Some(_)) => true,
+        .Ok(.None) | .Err(_) => false,
+    }
+}
+
+/// Runs one `opencode-link/1` worker session over `blood-p2p` (Noise XX + framed v3 / mux-v1 RPC loop)
+/// with dual-stack UDP + STUN ICE direct path upgrade and rotating log output.
+pub fn p2p_run_link_once(
+    saved: worker_engine.SavedHome,
+    identity_seed: [u8; 32],
+    mut pm: worker_engine.ProcessManager,
+    instance: str,
+    opts: P2pRunOptions,
+    logger: WorkerLogger,
+    sig_opt: Option<std.sys.SignalWatcher>,
+) -> LinkOutcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, http.HostLookup, tls.Tls, crypto.Crypto } {
+    let relay_url = if saved.relays.is_empty() { DEFAULT_RELAY_URL } else { saved.relays[0].clone() }
+    let ws_res: Result<http.WsConn, P2pWorkerError> = try {
+        .Ok(signal_connect_and_auth(relay_url, identity_seed)?)
+    } catch {
+        e => .Err(e)
+    }
+    let .Ok(ws) = move ws_res else {
+        logger.log("Could not connect to relay ${relay_url}; retrying...")
+        return .Disconnected
+    }
+
+    let conn = make_p2p_conn(identity_seed, saved.home_pub, PROTOCOL_LINK)
+    let udp_opt = init_udp_and_candidates(mut conn, opts, logger)
+    defer close_worker_udp_opt(move udp_opt)
+    let drv = MuxDriver.new(true)
+    defer MuxDriver.close(move drv)
+    let out_frames = Vec.new<Vec<u8>>()
+
+    let evs = Vec.new<p2p_conn.ConnEvent>()
+    let rx_udp = std.bytes.Bytes.with_capacity(2048u64)
+    let boot_res: Result<(), P2pWorkerError> = try {
+        let (_, offer_acts) = p2p_conn.mn_create_offer(mut conn, now_mono_ns())
+        dispatch_p2p_actions(offer_acts, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+        dispatch_p2p_actions(p2p_conn.mn_set_relay_ready(mut conn, true, now_mono_ns()), mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    if boot_res is .Err(_) {
+        ws.abort()
+        return .Disconnected
+    }
+
+    let stream_id: Option<u16> = .None
+    let dial_st: Option<worker_proto.DialState> = .None
+    let aw_st: Option<worker_proto.AwaitingWelcome> = .None
+    let sess_st: Option<worker_proto.FramedSession> = .None
+    let stage: u8 = 0u8 // 0=connecting, 1=sent_msg1, 2=sent_msg3, 3=live
+    let current_path: p2p_core.PathMode = .None
+
+    while true {
+        if check_interrupted(sig_opt) {
+            ws.abort()
+            return .Interrupted
+        }
+
+        let ei: u64 = 0u64
+        while ei < evs.len() {
+            let ev = evs[ei].clone()
+            ei += 1u64
+            match ev {
+                .Connected { mode, .. } => {
+                    current_path = mode
+                    logger.log("Transport connected (${path_mode_label(mode)})")
+                    if stage == 0u8 {
+                        if p2p_conn.mn_open_stream(mut conn) is .Ok(sid) {
+                            stream_id = .Some(sid)
+                            let started: Result<(worker_proto.DialState, Vec<u8>), worker_proto.HandshakeError> = try {
+                                .Ok(worker_proto.link_dial_start(
+                                    saved.home_pub,
+                                    identity_seed,
+                                    .None,
+                                    random_32(),
+                                    random_32(),
+                                    worker_proto.FRAME_REKEY_INTERVAL,
+                                    worker_proto.FRAME_MAX_PIECE_P2P,
+                                )?)
+                            } catch {
+                                e => .Err(e)
+                            }
+                            if started is .Ok((ds, msg1)) {
+                                dial_st = .Some(ds)
+                                let (_, acts) = p2p_conn.mn_send(mut conn, sid, msg1.view_of(), now_mono_ns())
+                                let sent: Result<(), P2pWorkerError> = try {
+                                    dispatch_p2p_actions(acts, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+                                    .Ok(())
+                                } catch {
+                                    e => .Err(e)
+                                }
+                                if sent is .Err(_) { ws.abort(); return .Disconnected }
+                                stage = 1u8
+                            } else {
+                                ws.abort()
+                                return .Disconnected
+                            }
+                        }
+                    }
+                }
+                .PathChanged { mode, rtt_ms } => {
+                    let prev = path_mode_label(current_path)
+                    let next = path_mode_label(mode)
+                    current_path = mode
+                    logger.log("Path changed: ${prev} -> ${next} (rtt=${rtt_ms}ms)")
+                }
+                .Frame { bytes, .. } => {
+                    let .Some(sid) = stream_id else { continue }
+                    if stage == 1u8 {
+                        if std.mem.take(mut dial_st) is .Some(ds) {
+                            let step2: Result<(worker_proto.AwaitingWelcome, Vec<u8>), worker_proto.HandshakeError> = try {
+                                .Ok(worker_proto.link_dial_read_msg2(move ds, bytes.view_of())?)
+                            } catch {
+                                e => .Err(e)
+                            }
+                            if step2 is .Ok((aw, msg3)) {
+                                aw_st = .Some(aw)
+                                let (_, acts) = p2p_conn.mn_send(mut conn, sid, msg3.view_of(), now_mono_ns())
+                                let sent: Result<(), P2pWorkerError> = try {
+                                    dispatch_p2p_actions(acts, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+                                    .Ok(())
+                                } catch {
+                                    e => .Err(e)
+                                }
+                                if sent is .Err(_) { ws.abort(); return .Disconnected }
+                                stage = 2u8
+                            } else {
+                                ws.abort()
+                                return .Disconnected
+                            }
+                        }
+                    } else if stage == 2u8 {
+                        if std.mem.take(mut aw_st) is .Some(aw) {
+                            let s_res: Result<worker_proto.FramedSession, worker_proto.HandshakeError> = try {
+                                .Ok(worker_proto.link_read_welcome(move aw, bytes.view_of())?)
+                            } catch {
+                                e => .Err(e)
+                            }
+                            if s_res is .Ok(sess) {
+                                logger.log("Connected to home as ${sess.machine} (blood-p2p, ${path_mode_label(current_path)}, v4 mux-v1)")
+                                let hello_msg = build_hello(pm, instance, worker_proto.WIRE_PROTOCOL_V4)
+                                out_frames.clear()
+                                let q_ok: bool = try {
+                                    // `hello` is always sent as a framed message before switching to wire-v4 mux-v1.
+                                    let hello_raw = worker_proto.encode_from_worker(hello_msg)
+                                    let hello_frames = sess.encode(hello_raw.view_of())?
+                                    for hi: u64 in 0u64..hello_frames.len() {
+                                        out_frames.push(hello_frames[hi].clone())
+                                    }
+                                    drv.flush_mux(mut sess, mut out_frames)?
+                                    true
+                                } catch {
+                                    worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
+                                    worker_proto.MuxError.BadFrame | worker_proto.MuxError.TooLong | worker_proto.MuxError.FlowControl | worker_proto.MuxError.GoingAway => false,
+                                }
+                                if !q_ok || !send_raw_frames(out_frames, mut conn, sid, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs) {
+                                    ws.abort()
+                                    return .Disconnected
+                                }
+                                sess_st = .Some(sess)
+                                stage = 3u8
+                            } else {
+                                ws.abort()
+                                return .Disconnected
+                            }
+                        }
+                    } else if stage == 3u8 {
+                        if std.mem.take(mut sess_st) is .Some(sess) {
+                            out_frames.clear()
+                            let step_ok: bool = try {
+                                drv.on_encrypted_frame(mut sess, mut pm, bytes.view_of(), mut out_frames)?
+                                true
+                            } catch {
+                                worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
+                                worker_proto.MuxError.BadFrame | worker_proto.MuxError.TooLong | worker_proto.MuxError.FlowControl | worker_proto.MuxError.GoingAway => false,
+                            }
+                            if !step_ok || !send_raw_frames(out_frames, mut conn, sid, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs) {
+                                ws.abort()
+                                return .Disconnected
+                            }
+                            sess_st = .Some(sess)
+                        }
+                    }
+                }
+                .Closed { reason, .. } => {
+                    ws.abort()
+                    if reason is .Revoked { return .Revoked { reason: "removed" } }
+                    if reason is .WrongRole { return .Revoked { reason: "wrong-role" } }
+                    if reason is .PolicyDenied {
+                        logger.log("Disconnected: policy-blocked by server")
+                    } else if reason is .Shutdown {
+                        logger.log("Disconnected: server restarting (will reconnect)")
+                    } else if reason is .Busy {
+                        logger.log("Disconnected: server busy (will retry)")
+                    } else {
+                        logger.log("Disconnected: ${reason}")
+                    }
+                    return .Disconnected
+                }
+                _ => (),
+            }
+        }
+        evs.clear()
+
+        // Poll running child processes + pump active bulk-read channels when live
+        if stage == 3u8 {
+            let pevs = pm.poll(5000000u64)
+            if stream_id is .Some(sid) {
+                if std.mem.take(mut sess_st) is .Some(sess) {
+                    out_frames.clear()
+                    let pump_ok: bool = try {
+                        for pi: u64 in 0u64..pevs.len() {
+                            drv.queue_from_worker(mut sess, pevs[pi], mut out_frames)?
+                        }
+                        drv.pump_bulk_reads(mut sess, mut out_frames)?
+                        true
+                    } catch {
+                        worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
+                        worker_proto.MuxError.BadFrame | worker_proto.MuxError.TooLong | worker_proto.MuxError.FlowControl | worker_proto.MuxError.GoingAway => false,
+                    }
+                    if !pump_ok || (!out_frames.is_empty() && !send_raw_frames(out_frames, mut conn, sid, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)) {
+                        ws.abort()
+                        return .Disconnected
+                    }
+                    sess_st = .Some(sess)
+                }
+            }
+        }
+
+        // Drain incoming UDP datagrams + pump P2P timer + WS events
+        let drain_res: Result<(), P2pWorkerError> = try {
+            drain_udp_into_conn(mut conn, udp_opt, mut rx_udp, mut ws, saved.home_pub, PROTOCOL_LINK, mut evs)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if drain_res is .Err(_) { ws.abort(); return .Disconnected }
+
+        let t_acts = p2p_conn.mn_on_timer(mut conn, now_mono_ns())
+        let timer_res: Result<(), P2pWorkerError> = try {
+            dispatch_p2p_actions(t_acts, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+            .Ok(())
+        } catch {
+            e => .Err(e)
+        }
+        if timer_res is .Err(_) { ws.abort(); return .Disconnected }
+
+        let ws_res2: Result<Option<http.WsEvent>, P2pWorkerError> = try {
+            .Ok(ws_poll_event(mut ws, 25u64)?)
+        } catch {
+            e => .Err(e)
+        }
+        let .Ok(ws_ev) = ws_res2 else { ws.abort(); return .Disconnected }
+        if ws_ev is .Some(e) {
+            if e is .Message(msg) {
+                match msg {
+                    .Binary(raw) => {
+                        if raw.len() >= 33u64 && raw[0] == 0x01u8 {
+                            let r_acts = p2p_conn.mn_on_relay_data(mut conn, raw.view_of()[33..raw.len()], now_mono_ns())
+                            let r_res: Result<(), P2pWorkerError> = try {
+                                dispatch_p2p_actions(r_acts, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+                                .Ok(())
+                            } catch {
+                                err => .Err(err)
+                            }
+                            if r_res is .Err(_) { ws.abort(); return .Disconnected }
+                        }
+                    }
+                    .Text(txt) => {
+                        let sig_res: Result<(), P2pWorkerError> = try {
+                            handle_signal_text(txt, mut conn, mut ws, udp_opt, saved.home_pub, PROTOCOL_LINK, mut evs)?
+                            .Ok(())
+                        } catch {
+                            err => .Err(err)
+                        }
+                        if sig_res is .Err(_) { ws.abort(); return .Disconnected }
+                    }
+                }
+            } else if e is .Closed(_) {
+                ws.abort()
+                return .Disconnected
+            }
+        }
+    }
+    ws.abort()
+    .Disconnected
+}

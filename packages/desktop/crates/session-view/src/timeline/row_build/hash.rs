@@ -14,11 +14,10 @@ use crate::turns::{self, Block, Step};
 pub(super) fn with_calls_output_after<'a, R>(
     script_loc: Option<turns::Loc>,
     slice: &'a [Message],
-    script_diffs: bool,
     steps: &[Step<'a>],
     f: impl FnOnce(&HashMap<String, crate::tools::script::ScriptOutputMeta<&str>>) -> R,
 ) -> R {
-    let script_step = script_loc.and_then(|sl| sl.step(slice, script_diffs));
+    let script_step = script_loc.and_then(|sl| sl.step(slice));
     let out_after = match &script_step {
         Some(st) => turns::output_after_from_script(st, steps),
         None => HashMap::new(),
@@ -30,15 +29,11 @@ pub(super) fn step_at<'a>(
     t: &'a Transcript,
     start: usize,
     at: turns::Loc,
-    script_diffs: bool,
 ) -> (usize, Option<Step<'a>>) {
     let mi = start + at.entry as usize;
     (
         mi,
-        at.step(
-            &t.messages[start..(mi + 1).min(t.messages.len())],
-            script_diffs,
-        ),
+        at.step(&t.messages[start..(mi + 1).min(t.messages.len())]),
     )
 }
 
@@ -46,10 +41,9 @@ pub(super) fn steps_through_last<'a>(
     t: &'a Transcript,
     start: usize,
     group: &[turns::Loc],
-    script_diffs: bool,
 ) -> Option<(usize, Vec<Step<'a>>)> {
     let end = start + group.last()?.entry as usize + 1;
-    steps_from_locs(group, &t.messages[start..end], script_diffs).map(|steps| (end, steps))
+    steps_from_locs(group, &t.messages[start..end]).map(|steps| (end, steps))
 }
 
 /// Prepend-stable identity for an open/shutting group's slice (falls back to raw range when empty).
@@ -233,9 +227,9 @@ pub(super) fn fold_span_inner<'a>(
     visible: &'a [Message],
     span: std::ops::Range<usize>,
     detail: &Detail,
-    flags: [bool; 4],
+    flags: [bool; 3],
 ) -> Vec<Block<'a>> {
-    let [live, stopped, full_codemode, flatten_code_mode] = flags;
+    let [live, stopped, flatten_code_mode] = flags;
     let entries = entries_in(visible, &t.messages[span.clone()], detail);
     let phase = turns::Phase::of(&entries, live, span.end == visible.len() && stopped);
     turns::fold_turn(
@@ -243,7 +237,6 @@ pub(super) fn fold_span_inner<'a>(
         &entries,
         phase,
         detail,
-        full_codemode,
         flatten_code_mode,
     )
 }

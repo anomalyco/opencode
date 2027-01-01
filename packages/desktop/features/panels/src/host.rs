@@ -96,9 +96,13 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn timeline_hidden(&self) -> bool {
         false
     }
-    /// Whether hovering the panel toggle opens the layout tray instead of the toggle switching the
-    /// side region on press (Experimental › Full panel).
+    /// Whether hovering the panel toggle also opens the 3-state layout tray (Experimental › Full panel).
     fn layout_tray(&self) -> bool {
+        false
+    }
+    /// Handles pressing the panel toggle when the host owns 3-state layout toggling. Returns `true`
+    /// when handled; otherwise the toggle falls back to opening/closing the side region.
+    fn toggle_panel_layout(&mut self, _from_toggle: bool, _tx: &mut Tx) -> bool {
         false
     }
     /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the

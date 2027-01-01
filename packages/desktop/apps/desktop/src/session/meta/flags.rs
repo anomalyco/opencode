@@ -160,13 +160,6 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
     apply(s, Event::ConnectionReplaced(server.clone()), None);
 }
 
-/// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
-pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
-    let server = crate::servers::runtime::active(s).clone();
-    s.kernel.slots.get_mut(&FLAGS).set_fixture(&server, directory.as_deref(), name, enabled);
-}
-
 /// Reads boolean flag `name` for `session`'s directory on the active server (`false` if unset).
 /// Before the session loads its tab's directory stands in; with neither known it reads `false`
 /// rather than the default location's flags.
@@ -195,11 +188,6 @@ pub(crate) fn mcp_apps_disabled(s: &App, session: &str) -> bool {
 
 pub(crate) fn set_cached_server_flag(s: &mut App, server: &ServerKey, name: &str, enabled: bool) {
     s.kernel.slots.get_mut(&FLAGS).set_cached_default(server, name, enabled);
-}
-
-/// The server's `full_codemode` flag (`packages/app/src/session/timeline/message-timeline.tsx:126`).
-pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
-    flag(s, session, "full_codemode")
 }
 
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,

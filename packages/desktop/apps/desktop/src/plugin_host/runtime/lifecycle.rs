@@ -695,8 +695,6 @@ fn toggle_host(host: &mut dyn PluginLifecycleHost, id: &str, tx: &mut Tx) {
         PluginLifeKind::Discovered | PluginLifeKind::Loading | PluginLifeKind::Refused => return,
     }
     host.run_ro(R::SaveRecord(id));
-    #[cfg(not(target_arch = "wasm32"))]
-    host.run(A::NotifyBrowserPluginChanged(id));
 }
 
 // ── Desktop facade (preserves concrete `&App` / `&mut App` signatures & `engine.rs` fn pointers) ──

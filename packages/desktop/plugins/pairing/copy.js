@@ -1,6 +1,6 @@
-// The Copy link button (Desktop's `copy-machine.ts`). Every phase but `idle` names the link it
-// copied, so a code that replaces the link never shows "Copied" or the copy error for it.
-// `attempt` is the last copy handed out.
+// The Copy link / Copy words button (Desktop's `copy-machine.ts`). Every phase but `idle` names
+// the text it copied, so a code that replaces the text never shows "Copied" or the copy error
+// for it. `attempt` is the last copy handed out.
 
 const copy = {};
 
@@ -49,14 +49,15 @@ copy.transition = function (state, e) {
     return [{ status: "idle", attempt: state.attempt }, [{ type: "cancel-timer" }]];
 };
 
-// What the copy button shows for the link on screen now (`viewCopy`).
-copy.view = function (state, url) {
+// What the copy button shows for the text on screen now (`viewCopy`).
+copy.view = function (state, url, idleLabel) {
+    const label = typeof idleLabel === "string" && idleLabel.length > 0 ? idleLabel : "copyLink";
     const phase =
         state.status !== "idle" && state.status !== "disposed" && state.url === url ? state.status : "idle";
     if (phase === "copied") {
         return { icon: "check", label: "common.copied", disabled: false, error: false };
     }
-    return { icon: "copy", label: "copyLink", disabled: phase === "copying", error: phase === "failed" };
+    return { icon: "copy", label, disabled: phase === "copying", error: phase === "failed" };
 };
 
 module.exports = copy;

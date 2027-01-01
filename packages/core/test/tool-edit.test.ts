@@ -131,7 +131,7 @@ const call = (input: typeof EditTool.Input.Type, id = "call-edit") => ({
   call: { type: "tool-call" as const, id, name: "edit", input },
 })
 
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 
 describe("EditTool", () => {
   it.live("registers and replaces relative exact text through FileMutation once", () =>
@@ -142,12 +142,13 @@ describe("EditTool", () => {
         Effect.andThen(
           withTool(tmp.path, edit, (registry) =>
             Effect.gen(function* () {
-              expect(yield* toolDefinitions(registry)).toMatchObject([
+              const direct = { tools: { direct: new Set(["edit"]) } }
+              expect(yield* toolDefinitions(registry, undefined, direct)).toMatchObject([
                 { name: "edit", outputSchema: { type: "string" } },
                 { name: "execute" },
               ])
               expect(
-                (yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }])).map(
+                (yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }], direct)).map(
                   (tool) => tool.name,
                 ),
               ).toEqual(["execute"])

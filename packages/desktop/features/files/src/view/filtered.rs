@@ -103,8 +103,9 @@ fn render_filtered_row(
     let id: Rc<str> = Rc::from(path.as_str());
     let t = tree_icons::file(name);
     // `file-tree-v2-row` (`packages/gui-plugins/src/file/list.tsx:201-206`): 28 tall,
-    // 8 in, 6 apart, 6 round; folder muted, filename `text-text-base` (v1 `--text-base`,
-    // `#6f6f6f` / `#a0a0a0`, selected or not), both `.text-12-medium`.
+    // 8 in, 6 apart, 6 round; folder muted, filename `pal.text`, both `.text-12-medium`.
+    // Intentionally diverges from the old v1 `--text-base` token (`#6f6f6f` / `#a0a0a0`),
+    // which sat dimmer than v2 `pal.muted` in both themes and inverted folder/filename contrast.
     // Single head-elided rich text keeps the filename whole and flush against `dir/`
     // instead of crushing `name` beside an un-shrunk directory prefix.
     let shown = opencode_ui::one_line::one_line(trimmed);
@@ -115,14 +116,14 @@ fn render_filtered_row(
         if dir_len < shown_len
             && let (Ok(start), Ok(end)) = (u32::try_from(dir_len), u32::try_from(shown_len))
         {
-            base.color_spans_shared(Rc::from([ColorSpan::new(start, end, pal.v1_text_base)]))
+            base.color_spans_shared(Rc::from([ColorSpan::new(start, end, pal.text)]))
         } else {
             base
         }
     } else {
         text(shown)
             .font(LIST_LABEL)
-            .color(if dir.is_empty() { pal.v1_text_base } else { pal.muted })
+            .color(if dir.is_empty() { pal.text } else { pal.muted })
             .truncate_fade()
     }
     .dir(Direction::Ltr)

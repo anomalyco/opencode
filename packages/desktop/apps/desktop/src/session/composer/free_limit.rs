@@ -23,6 +23,7 @@ use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 use session_view::composer::{RADIUS, composer_fill, submit_surface};
 
+use crate::connect::ConnectHost as _;
 use crate::servers::runtime::same_peer_key;
 use crate::{App, Route};
 
@@ -292,7 +293,9 @@ fn dispatch_go_dialog(s: &mut App, event: GoDialogEvent, tx: &mut Tx) {
         }
         GoDialogEffect::OpenCheckout { sign_in } => {
             AppOverlays::on_overlay_closed(s, GO_DIALOG_OVERLAY_ID);
-            crate::open_in::open_external(tx, GO_URL);
+            // Only the native build that owns the opencode:// scheme should offer a return to Desktop.
+            let url = if s.console_desktop_return() { format!("{GO_URL}&from=desktop") } else { GO_URL.to_owned() };
+            crate::open_in::open_external(tx, &url);
             if sign_in {
                 s.open_connect(Some("opencode"), false, tx);
             }

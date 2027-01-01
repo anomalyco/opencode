@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -12,12 +11,12 @@ use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::{merge_native_defaults, read_executed_body};
-use crate::protocols::shared::join_url;
+use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata};
 use crate::secret::Secret;
-use crate::transport::{HttpRequest, RequestExecutor};
+use crate::transport::RequestExecutor;
 
 /// `[start, end)` character offsets into `ExtractionRequest::input`.
 pub type Span = [i64; 2];
@@ -25,6 +24,7 @@ pub type Span = [i64; 2];
 /// An ISO date string for date estimates/forecasts, or a numeric value otherwise.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum NumberOrDate {
     /// Number variant.
     Number(f64),
@@ -35,6 +35,7 @@ pub enum NumberOrDate {
 /// One item in an extracted list value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ExtractionListItem {
     /// String variant.
     String(String),
@@ -47,6 +48,7 @@ pub enum ExtractionListItem {
 /// `value` is `None` (`null`) when the input does not determine it; `guess` is the most likely
 /// value either way. Decodes wire `p_null` into `null_probability`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionValueAnswer<T> {
     /// Extracted or configured value.
     pub value: Option<T>,
@@ -70,6 +72,7 @@ pub struct ExtractionValueAnswer<T> {
 
 /// Extracted list answer (`list` field type).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionListAnswer {
     /// Extracted or configured value.
     pub value: Option<Vec<ExtractionListItem>>,
@@ -86,6 +89,7 @@ pub struct ExtractionListAnswer {
 /// `value` is the most likely point; `p10`..`p90` is the 80% interval.
 /// Decodes wire `p_below`/`p_above` into `below_probability`/`above_probability`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionEstimateAnswer {
     /// Extracted or configured value.
     pub value: NumberOrDate,
@@ -119,11 +123,124 @@ pub struct ExtractionEstimateAnswer {
 
 /// Extracted multi-step forecast (`forecast` field type).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionForecastAnswer {
     /// Extracted or configured value.
     pub value: Vec<NumberOrDate>,
     /// Completed step responses in execution order.
     pub steps: Vec<ExtractionEstimateAnswer>,
+}
+
+impl<T> ExtractionValueAnswer<T> {
+    /// Create a new `ExtractionValueAnswer`.
+    pub fn new(value: Option<T>) -> Self {
+        Self {
+            value,
+            guess: None,
+            null_probability: None,
+            confidence: None,
+            span: None,
+        }
+    }
+
+    /// Set the best-effort guess.
+    pub fn guess(mut self, guess: T) -> Self {
+        self.guess = Some(guess);
+        self
+    }
+
+    /// Set the estimated probability that the field is absent from the input.
+    pub fn null_probability(mut self, null_probability: f64) -> Self {
+        self.null_probability = Some(null_probability);
+        self
+    }
+
+    /// Set the model confidence score.
+    pub fn confidence(mut self, confidence: f64) -> Self {
+        self.confidence = Some(confidence);
+        self
+    }
+
+    /// Set the character offset span `[start, end]` into the input text.
+    pub fn span(mut self, span: Span) -> Self {
+        self.span = Some(span);
+        self
+    }
+}
+
+impl ExtractionListAnswer {
+    /// Create a new `ExtractionListAnswer`.
+    pub fn new(value: Option<Vec<ExtractionListItem>>) -> Self {
+        Self {
+            value,
+            spans: None,
+            confidence: None,
+        }
+    }
+
+    /// Set the character offset spans for the extracted items.
+    pub fn spans(mut self, spans: impl IntoIterator<Item = Span>) -> Self {
+        self.spans = Some(spans.into_iter().collect());
+        self
+    }
+
+    /// Set the model confidence score.
+    pub fn confidence(mut self, confidence: f64) -> Self {
+        self.confidence = Some(confidence);
+        self
+    }
+}
+
+impl ExtractionEstimateAnswer {
+    /// Create a new `ExtractionEstimateAnswer`.
+    pub fn new(
+        value: NumberOrDate,
+        median: NumberOrDate,
+        p10: NumberOrDate,
+        p90: NumberOrDate,
+    ) -> Self {
+        Self {
+            value,
+            mean: None,
+            median,
+            p10,
+            p90,
+            below_probability: None,
+            above_probability: None,
+            quantiles: None,
+        }
+    }
+
+    /// Set the mean estimate.
+    pub fn mean(mut self, mean: NumberOrDate) -> Self {
+        self.mean = Some(mean);
+        self
+    }
+
+    /// Set the probability below the lower bound.
+    pub fn below_probability(mut self, below_probability: f64) -> Self {
+        self.below_probability = Some(below_probability);
+        self
+    }
+
+    /// Set the probability above the upper bound.
+    pub fn above_probability(mut self, above_probability: f64) -> Self {
+        self.above_probability = Some(above_probability);
+        self
+    }
+
+    /// Set the reported quantiles.
+    pub fn quantiles(mut self, quantiles: impl IntoIterator<Item = NumberOrDate>) -> Self {
+        self.quantiles = Some(quantiles.into_iter().collect());
+        self
+    }
+}
+
+impl ExtractionForecastAnswer {
+    /// Create a new `ExtractionForecastAnswer`.
+    pub fn new(value: Vec<NumberOrDate>, steps: Vec<ExtractionEstimateAnswer>) -> Self {
+        Self { value, steps }
+    }
 }
 
 /// Typed extraction answer decoded according to the requested field's `type`.
@@ -200,6 +317,7 @@ impl ExtractionAnswer {
 /// Specification of one field to extract. Extra properties (`unit`, `decimals`, `items`, `min`,
 /// `max`, `step`, `horizon`, `interval`, ...) pass through unchanged to the host.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionField {
     /// Field type.
     #[serde(rename = "type")]
@@ -347,6 +465,7 @@ impl ExtractionRequest {
 
 /// Extraction response mapping each requested field name to its decoded answer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExtractionResponse {
     /// Answers returned in question/field order.
     pub answers: BTreeMap<String, ExtractionAnswer>,
@@ -356,6 +475,29 @@ pub struct ExtractionResponse {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl ExtractionResponse {
+    /// Create a new `ExtractionResponse`.
+    pub fn new(answers: BTreeMap<String, ExtractionAnswer>) -> Self {
+        Self {
+            answers,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Validate and execute an [`ExtractionRequest`].
@@ -400,52 +542,25 @@ pub(crate) async fn execute_extraction(
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
-    let mut query = request.model.query().clone();
     let merged_http = request.model.http().merge(&request.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
     resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!(
-            "Failed to serialize extraction request body: {err}"
-        ))
-    })?;
-
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    for (k, v) in request.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    http_request.body = Some(Bytes::from(bytes));
-    http_request.apply_encoding(merged_http.encoding)?;
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_request, request.api_key.as_ref())?;
+    let http_request = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path: &path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers: protocol.fixed_headers(),
+        text_request: None,
+        body: &body,
+        body_label: "extraction request body",
+    })
+    .await?;
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor

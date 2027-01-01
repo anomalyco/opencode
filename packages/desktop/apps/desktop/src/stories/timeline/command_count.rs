@@ -1,7 +1,7 @@
 //! The storybook's Command count story (Timeline › Command count): a run whose tool group's
 //! "Ran N commands" grows one call at a time, so its count rolls (`opencode_ui::odometer`) and
 //! its noun's plural fades in rather than jumping. Variants: plain shells; Code Mode scripts whose
-//! nested shells arrive as progress (`full_codemode`); scripts counted one command each; and
+//! nested shells arrive as progress; scripts counted one command each; and
 //! shells with an edit landing in front ("Edited a.rs · Ran 3 commands"). R replays.
 
 use std::cell::Cell;
@@ -98,8 +98,6 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let v = *s.fixture_run.variant;
     s.settings.smooth_timeline = Some(true);
     let id = sid(s);
-    let dir = s.session(&id).map(|i| i.directory.clone()).filter(|d| !d.is_empty());
-    crate::session::meta::flags::set_fixture(s, dir, "full_codemode", v == 1);
     s.running.insert(id.clone());
     let mut evs = vec![(0.0, "session.execution.started", on(&msg(), json!({}))), (0.1, "session.step.started", on(&msg(), step_started("claude-opus-5-5")))];
     let end = match v {

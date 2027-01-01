@@ -51,6 +51,7 @@ const INSUFFICIENT_BALANCE: i64 = 1008;
 
 /// Typed native options for MiniMax Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MiniMaxVideoOptions {
     /// MiniMax `extra` wire configuration object.
     #[serde(rename = "extra", skip_serializing_if = "Option::is_none")]
@@ -61,6 +62,31 @@ pub struct MiniMaxVideoOptions {
     /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+}
+
+impl MiniMaxVideoOptions {
+    /// Create a new `MiniMaxVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set extra config.
+    pub fn extra_config(mut self, extra_config: Value) -> Self {
+        self.extra_config = Some(extra_config);
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
 }
 
 impl From<MiniMaxVideoOptions> for NativeMap {

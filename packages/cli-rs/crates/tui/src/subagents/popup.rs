@@ -1459,9 +1459,51 @@ fn find_execute_part<'a>(messages: &'a [SessionMessageInfo], job_id: &str) -> Op
 
 fn script_label<'a>(messages: &'a [SessionMessageInfo], job_id: &str, title: Option<&'a str>) -> &'a str {
     let code = find_execute_part(messages, job_id).and_then(|tool| ToolInput::of(&tool.state).get("code").non_empty());
-    code.and_then(|code| code.split('\n').map(str::trim).find(|line| !line.is_empty()))
-        .or_else(|| title.filter(|title| !title.trim().is_empty()))
-        .unwrap_or("Script")
+    code.and_then(first_code_line).or_else(|| title.filter(|title| !title.trim().is_empty())).unwrap_or("Script")
+}
+
+// Mirrors `OPENER` and `trimCloser` in `packages/core/src/codemode/input-blocks.ts`.
+fn first_code_line(code: &str) -> Option<&str> {
+    let mut lines = code.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+    while let Some(line) = lines.next() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(tag) = parse_input_block_tag(trimmed) {
+            lines.find(|next| next.trim_end_matches([' ', '\t']) == tag)?;
+            continue;
+        }
+        return Some(trimmed);
+    }
+    None
+}
+
+fn parse_input_block_tag(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix("//")?.trim_start();
+    let rest = rest.strip_prefix("@input:")?.trim_start();
+    let (_, rest) = split_ident(rest)?;
+    let rest = rest.trim_start().strip_prefix("<<")?.trim_start();
+    let (quote, rest) = match rest.as_bytes().first().copied() {
+        Some(q @ (b'\'' | b'"')) => (Some(q as char), &rest[1..]),
+        _ => (None, rest),
+    };
+    let (tag, rest) = split_ident(rest)?;
+    let rest = match quote {
+        Some(q) => rest.strip_prefix(q)?,
+        None => rest,
+    };
+    rest.trim().is_empty().then_some(tag)
+}
+
+fn split_ident(s: &str) -> Option<(&str, &str)> {
+    let bytes = s.as_bytes();
+    let first = *bytes.first()?;
+    if !(first.is_ascii_alphabetic() || first == b'_' || first == b'$') {
+        return None;
+    }
+    let end = bytes.iter().position(|&b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'$')).unwrap_or(bytes.len());
+    Some(s.split_at(end))
 }
 
 /// The path's final segment across `/` and `\\` separators, else the whole path (TS `jobLabel`).
@@ -1665,5 +1707,56 @@ mod tests {
         assert_eq!(Tab::named("scripts"), None);
         assert_eq!(Tab::Jobs.label(false), "Scripts");
         assert_eq!(Tab::Jobs.label(true), "Jobs");
+    }
+
+    #[test]
+    fn script_label_skips_leading_input_heredocs() {
+        use opencode_api::generated::{SessionMessageAssistant, SessionMessageToolStateCompleted};
+
+        let label = |code: &str, title: Option<&str>| {
+            let messages = [SessionMessageInfo::Assistant(SessionMessageAssistant {
+                content: vec![SessionMessageAssistantContentItem::Tool(SessionMessageAssistantTool {
+                    r#type: Default::default(),
+                    id: "part".into(),
+                    name: "execute".into(),
+                    executed: None,
+                    native: None,
+                    state: SessionMessageAssistantToolState::Completed(SessionMessageToolStateCompleted {
+                        input: [("code".into(), Value::String(code.into()))].into_iter().collect(),
+                        metadata: Some([("jobID".into(), Value::String("cm_1".into()))].into_iter().collect()),
+                        ..Default::default()
+                    }),
+                    time: Default::default(),
+                })],
+                ..Default::default()
+            })];
+            script_label(&messages, "cm_1", title).to_owned()
+        };
+
+        assert_eq!(
+            label("// @input: prompt <<'END'\nhello\nEND\n\n  await agent(inputs.prompt)", None),
+            "await agent(inputs.prompt)"
+        );
+        assert_eq!(
+            label(
+                "\n// @input: old <<'END_OLD'\na\nEND_OLD\n\n// @input: next <<\"END_NEXT\"\nb\nEND_NEXT\n\nawait tools.edit({})",
+                None,
+            ),
+            "await tools.edit({})"
+        );
+        assert_eq!(label("// @input: a <<END\nx\nEND\nreturn 1", None), "return 1");
+        assert_eq!(label("// @input: $a_1 <<'_END$2'\nx\n_END$2\nreturn 2", None), "return 2");
+        assert_eq!(label("// @input: a <<\"END\"\nx\nEND\nreturn 3", None), "return 3");
+        assert_eq!(label("// @input: a <<'END\"\nx\nEND\nreturn 4", None), "// @input: a <<'END\"");
+        assert_eq!(label("  //  @input:  a  <<  'END'  \nx\nEND\nreturn 5", None), "return 5");
+        assert_eq!(label("// @input: a <<'END'\n  END\n// END\nEND\nreturn 6", None), "return 6");
+        assert_eq!(label("// @input: a <<'END'\nx\nEND  \t \nreturn 7", None), "return 7");
+        assert_eq!(label("// @input: a <<'END'\r\nx\r\nEND\r\n\r\nreturn 8\r\n", None), "return 8");
+        assert_eq!(label("// @input: a <<'END'\nstill streaming", Some("Code Mode script")), "Code Mode script");
+        assert_eq!(label("// @input: a <<'END'\nstill streaming", None), "Script");
+        assert_eq!(label("// @input: a <<'END'\nx\nEND\n  \n", Some("Code Mode script")), "Code Mode script");
+        assert_eq!(label("// @input: a <<'END'\nx\nEND\n", None), "Script");
+        assert_eq!(label("// Build both\n// @input: a <<'END'\nx\nEND\nawait 1", None), "// Build both");
+        assert_eq!(label("const x = 1\n// @input: a <<'END'\nx\nEND", None), "const x = 1");
     }
 }
