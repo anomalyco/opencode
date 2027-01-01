@@ -625,7 +625,7 @@ let video = client.media().materialize(&response.videos[0]).await?;
 
 `ai.build_video_submit_request` and `ai.decode_video_response` handle job
 submission and status snapshots for xAI, Meta, MiniMax, OpenRouter, Google
-Interactions, and Seedance. Alibaba video isn't supported yet. Use
+Interactions, Seedance, and Alibaba (forward `submit.headers` when sending). Use
 `ai.build_video_poll_request` and `ai.next_video_poll_action` to drive your
 polling loop.
 
@@ -1208,8 +1208,7 @@ Look up the 23 language providers with `ai.provider_preset("<id>")` (use
 `CloudflareAiGatewayConfig`, `CloudflareWorkersAiConfig`, and `VertexConfig` in
 `cloud_providers.blood`, and the 2 generic adapters use
 `ai.provider_openai_compatible` and `ai.provider_anthropic_compatible`. Pass
-credentials explicitly; `ai` never reads environment variables. Alibaba video
-isn't supported yet.
+credentials explicitly; `ai` never reads environment variables.
 
 </div>
 </LangSwitch>
