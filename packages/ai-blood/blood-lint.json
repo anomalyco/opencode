@@ -1,8 +1,6 @@
 {
   "allow": [
-    "forwarding_twin",
-    "shared_core_fan_in",
-    "str_to_bytes_forwarder"
+    "shared_core_fan_in"
   ],
   "affine": [],
   "lexicon": true

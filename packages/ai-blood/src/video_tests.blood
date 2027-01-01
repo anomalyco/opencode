@@ -51,7 +51,7 @@ test "video_protocol_from_name and video_status_str cover canonical values" {
 }
 
 test "xai submit, poll, and response decoding match wire contract" {
-    let req: VideoRequest = VideoRequest.new("vid-x", "A drifting red balloon.")
+    let req: VideoRequest = video_request_new("vid-x", "A drifting red balloon.")
     req.duration_sec = .Some(2u64)
     req.aspect_ratio = "16:9"
     req.resolution = "480p"
@@ -59,7 +59,7 @@ test "xai submit, poll, and response decoding match wire contract" {
     assert sub.method == "POST" && sub.path == "/videos/generations"
     assert sub.body == "{\"model\":\"vid-x\",\"prompt\":\"A drifting red balloon.\",\"duration\":2,\"aspect_ratio\":\"16:9\",\"resolution\":\"480p\"}"
 
-    let edit_req: VideoRequest = VideoRequest.new("vid-x", "Make it glow.")
+    let edit_req: VideoRequest = video_request_new("vid-x", "Make it glow.")
     edit_req.extra_json = "{\"mode\":\"edit\",\"video\":{\"url\":\"https://example.com/in.mp4\"}}"
     let edit_sub: MediaHttpRequest = build_video_submit_request(.Xai, edit_req)?
     assert edit_sub.path == "/videos/edits"
@@ -93,7 +93,7 @@ test "xai submit, poll, and response decoding match wire contract" {
 }
 
 test "meta submit, poll, and completed asset decoding" {
-    let req: VideoRequest = VideoRequest.new("vid-m", "A drifting balloon.")
+    let req: VideoRequest = video_request_new("vid-m", "A drifting balloon.")
     req.duration_sec = .Some(4u64)
     req.aspect_ratio = "16:9"
     let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)?
@@ -116,7 +116,7 @@ test "meta submit, poll, and completed asset decoding" {
 }
 
 test "minimax v2 submit, poll, legacy v1, and file retrieval" {
-    let req: VideoRequest = VideoRequest.new("vid-mm", "A balloon.")
+    let req: VideoRequest = video_request_new("vid-mm", "A balloon.")
     req.resolution = "480p"
     req.duration_sec = .Some(4u64)
     let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)?
@@ -147,7 +147,7 @@ test "minimax v2 submit, poll, legacy v1, and file retrieval" {
 }
 
 test "openrouter submit, polling_url fallback, and whitespace-padded 202 decode" {
-    let req: VideoRequest = VideoRequest.new("vendor/vid", "Clouds.")
+    let req: VideoRequest = video_request_new("vendor/vid", "Clouds.")
     req.duration_sec = .Some(1u64)
     req.aspect_ratio = "auto"
     req.resolution = "4k"
@@ -179,7 +179,7 @@ test "openrouter submit, polling_url fallback, and whitespace-padded 202 decode"
 }
 
 test "google interactions submit, poll, inline and uri asset decode, and errors" {
-    let req: VideoRequest = VideoRequest.new("vid-g", "Ocean waves.")
+    let req: VideoRequest = video_request_new("vid-g", "Ocean waves.")
     req.aspect_ratio = "16:9"
     req.resolution = "360P"
     req.duration_sec = .Some(3u64)
@@ -187,7 +187,7 @@ test "google interactions submit, poll, inline and uri asset decode, and errors"
     assert sub.path == "/interactions"
     assert sub.body == "{\"model\":\"vid-g\",\"input\":[{\"type\":\"text\",\"text\":\"Ocean waves.\"}],\"background\":true,\"response_format\":{\"type\":\"video\",\"aspect_ratio\":\"16:9\",\"resolution\":\"360p\",\"duration\":\"3s\"}}"
 
-    let i2v: VideoRequest = VideoRequest.new("vid-g", "Animate.")
+    let i2v: VideoRequest = video_request_new("vid-g", "Animate.")
     i2v.image_url = "https://example.com/start.png"
     let i2v_sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, i2v)?
     assert i2v_sub.body.contains("\"uri\":\"https://example.com/start.png\"")
@@ -209,7 +209,7 @@ test "google interactions submit, poll, inline and uri asset decode, and errors"
 }
 
 test "seedance submit, poll, and mov/frames duration decoding" {
-    let req: VideoRequest = VideoRequest.new("vid-s", "Sunrise.")
+    let req: VideoRequest = video_request_new("vid-s", "Sunrise.")
     req.aspect_ratio = "auto"
     req.resolution = "720p"
     req.seed = .Some(42i64)
@@ -235,7 +235,7 @@ test "seedance submit, poll, and mov/frames duration decoding" {
 }
 
 test "seedance omits text item on empty prompt and percent-encodes poll id" {
-    let req: VideoRequest = VideoRequest.new("vid-s", "")
+    let req: VideoRequest = video_request_new("vid-s", "")
     req.image_url = "https://example.com/frame.png"
     let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)?
     assert !sub.body.contains("\"type\":\"text\"")
@@ -244,7 +244,7 @@ test "seedance omits text item on empty prompt and percent-encodes poll id" {
 }
 
 test "minimax image-to-video maps auto ratio to adaptive" {
-    let req: VideoRequest = VideoRequest.new("vid-mm", "Pan left.")
+    let req: VideoRequest = video_request_new("vid-mm", "Pan left.")
     req.aspect_ratio = "auto"
     req.image_url = "https://example.com/a.jpg"
     let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)?
@@ -253,7 +253,7 @@ test "minimax image-to-video maps auto ratio to adaptive" {
 }
 
 test "extra_json merges and overrides standard fields without duplicate keys" {
-    let req: VideoRequest = VideoRequest.new("vid-m", "Hi")
+    let req: VideoRequest = video_request_new("vid-m", "Hi")
     req.duration_sec = .Some(4u64)
     req.extra_json = "{\"duration\":8,\"moderation\":\"low\"}"
     let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)?
@@ -261,7 +261,7 @@ test "extra_json merges and overrides standard fields without duplicate keys" {
     assert sub.body.contains("\"duration\":8")
     assert sub.body.contains("\"moderation\":\"low\"")
 
-    let dup_req: VideoRequest = VideoRequest.new("vid-m", "Hi")
+    let dup_req: VideoRequest = video_request_new("vid-m", "Hi")
     dup_req.duration_sec = .Some(4u64)
     dup_req.extra_json = "{\"duration\":8,\"moderation\":\"low\",\"duration\":12}"
     let dup_sub: MediaHttpRequest = build_video_submit_request(.Meta, dup_req)?

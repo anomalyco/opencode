@@ -183,7 +183,7 @@ priv fn ais_finite_nonneg_cost(c: f64) -> Option<f64> {
 
 /// Reads an optional finite nonnegative `f64` field `key` from `v` (canonicalizing `-0.0` to `0.0`).
 priv fn ais_opt_cost_f64(v: std.json.Value, key: str) -> Option<f64> {
-    let .Some(c) = ai.internal.json_f64(v, key) else { return .None }
+    let .Some(c) = json_f64(v, key) else { return .None }
     ais_finite_nonneg_cost(c)
 }
 
@@ -214,7 +214,7 @@ priv fn ais_opt_xai_tick_cost(u: std.json.Value) -> Option<f64> {
 /// Reads an optional non-empty JSON string field `key` (`s.len() > 0`; unlike `ais_opt_nonblank_str`,
 /// whitespace-only strings are preserved).
 priv fn ais_opt_nonempty_str(v: std.json.Value, key: str) -> Option<str> {
-    match ai.internal.json_str(v, key) {
+    match json_str(v, key) {
         .Some(s) => if s.len() > 0u64 { .Some(s) } else { .None },
         .None => .None,
     }
@@ -614,7 +614,7 @@ priv fn ais_wrap_object(mut b: std.bytes.Bytes) -> str {
 }
 
 /// Parses and re-encodes `s` when its trimmed text decodes as a JSON object, returning `.None` for empty, malformed, or non-object input.
-pub fn canonical_json_object(s: str) -> Option<str> {
+priv fn canonical_json_object(s: str) -> Option<str> {
     let trimmed: str = s.trim()
     if trimmed.len() == 0 { return .None }
     let parsed: Option<std.json.Value> = try { .Some(std.json.decode<std.json.Value>(trimmed)?) } catch {
@@ -890,7 +890,7 @@ priv fn ais_normalize_base64(s: str) -> Option<str> {
 /// after `data:` and before `;base64,`. `payload_start` equals `marker_start + 8` and
 /// marks the start of the non-empty raw payload (`payload_start < raw.len()`).
 @derive(Copy, Eq, Show)
-pub struct DataUrlBounds {
+priv struct DataUrlBounds {
     pub header_start: u64,
     pub marker_start: u64,
     pub payload_start: u64,
@@ -954,7 +954,7 @@ priv fn find_unquoted_semi_or_end(s: str, start: u64, end: u64) -> u64 {
 /// unquoted `codecs=` extension is intentionally permissive and can interpret an RFC 2397
 /// non-base64 URL whose header ends in `codecs=<tok>` and whose payload starts with
 /// `<tok>;base64,...` as base64.
-pub fn find_base64_data_url_bounds(raw: str) -> Option<DataUrlBounds> {
+priv fn find_base64_data_url_bounds(raw: str) -> Option<DataUrlBounds> {
     if !ais_starts_with_ascii_ci(raw, "data:") { return .None }
     let header_start: u64 = 5u64
     let n: u64 = raw.len()
@@ -1081,7 +1081,7 @@ priv fn ais_parse_data_url(s: str) -> Option<(str, str, str)> {
 
 /// Parsed base64 `data:` URL components returned by `parse_data_url`.
 @derive(Eq, Show)
-pub struct DataUrl {
+priv struct DataUrl {
     pub media_type: str,
     pub charset: str,
     pub data_base64: str,
@@ -1091,7 +1091,7 @@ pub struct DataUrl {
 /// (empty when omitted), and normalized `data_base64` payload. Strips ASCII whitespace from the
 /// payload, validates a non-empty standard RFC 4648 base64 alphabet and length/padding layout, and
 /// restores omitted trailing `=` padding (without rejecting non-zero trailing pad bits).
-pub fn parse_data_url(raw: str) -> Option<DataUrl> {
+priv fn parse_data_url(raw: str) -> Option<DataUrl> {
     let .Some((media_type, data_base64, charset)) = ais_parse_data_url(raw) else { return .None }
     .Some(DataUrl { media_type, charset, data_base64 })
 }

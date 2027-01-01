@@ -2,7 +2,7 @@
 namespace ai
 
 priv fn gglrt_feed_all(frame: str) -> Vec<StreamEvent> fails { Error } {
-    let st = GoogleStreamState.new()
+    let st = google_stream_state_new()
     let out: Vec<StreamEvent> = []
     google_feed_data(mut st, frame, mut out)?
     google_finish(mut st, mut out, .RequireReason)?
@@ -578,12 +578,12 @@ test "ggl rejects non-object root JSON before STOP releases tools and preserves 
     let stop_frame: str = "{\"candidates\":[{\"finishReason\":\"STOP\"}]}"
     let bad_roots: Vec<str> = ["[]", "null", "42", "\"x\"", "true"]
     for bi: u64 in 0u64..bad_roots.len() {
-        let st0 = GoogleStreamState.new()
+        let st0 = google_stream_state_new()
         let out0: Vec<StreamEvent> = []
         assert gglt_err_matches(gglt_try_feed(mut st0, bad_roots[bi], mut out0), .InvalidOutput, false)
         assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64
 
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         assert gglt_try_feed(mut st, fc, mut out).is_none()
         assert gglt_err_matches(gglt_try_feed(mut st, bad_roots[bi], mut out), .InvalidOutput, false)
@@ -591,7 +591,7 @@ test "ggl rejects non-object root JSON before STOP releases tools and preserves 
         assert gglt_err_matches(gglt_try_finish(mut st, mut out, .RequireReason), .InvalidOutput, false)
         assert st.failed_error.is_some() && st.finish_reason.is_none() && gglt_tool_ids(out).len() == 0u64
 
-        let st_p = GoogleStreamState.new()
+        let st_p = google_stream_state_new()
         let out_p: Vec<StreamEvent> = []
         assert gglt_try_feed(mut st_p, fc, mut out_p).is_none()
         assert gglt_err_matches(gglt_try_feed(mut st_p, bad_roots[bi], mut out_p), .InvalidOutput, false)
@@ -601,7 +601,7 @@ test "ggl rejects non-object root JSON before STOP releases tools and preserves 
         assert gglrt_has_finish_reason(out_p, .Error)
     }
 
-    let st_ok = GoogleStreamState.new()
+    let st_ok = google_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     google_feed_data(mut st_ok, "{}", mut out_ok)?
     google_feed_data(mut st_ok, fc, mut out_ok)?
@@ -613,7 +613,7 @@ test "ggl rejects non-object root JSON before STOP releases tools and preserves 
     assert st_ok.usage.input_tokens == 12u64 && st_ok.usage.output_tokens == 5u64 && st_ok.usage.total_tokens == 17u64
     assert ids.len() == 1u64 && ids[0u64] == "g1"
 
-    let st_u = GoogleStreamState.new()
+    let st_u = google_stream_state_new()
     let out_u: Vec<StreamEvent> = []
     google_feed_data(mut st_u, "{\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":1,\"totalTokenCount\":5}}", mut out_u)?
     google_feed_data(mut st_u, stop_frame, mut out_u)?
@@ -659,7 +659,7 @@ test "ggl validates all candidate parts atomically before starting step, usage, 
         "{\"usageMetadata\":{\"promptTokenCount\":9},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"},{\"thoughtSignature\":99}]}}]}",
     ]
     for i: u64 in 0u64..bad_frames.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         assert gglt_err_matches(gglt_try_feed(mut st, bad_frames[i], mut out), .InvalidOutput, false)
         assert st.failed_error.is_some() && !st.step_started && !st.text_open && !st.reasoning_open
@@ -701,7 +701,7 @@ test "ggl handles partialArgs and willContinue atomically after valid text parts
         "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"ok\",\"args\":{}}},{\"functionCall\":{\"name\":\"bad\",\"willContinue\":false}}]}}]}",
     ]
     for i: u64 in 0u64..bad_frames.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         assert gglt_err_matches(gglt_try_feed(mut st, bad_frames[i], mut out), .InvalidOutput, false)
         assert st.failed_error.is_some() && !st.step_started && !st.text_open && !st.reasoning_open
@@ -714,7 +714,7 @@ test "ggl handles partialArgs and willContinue atomically after valid text parts
     }
 
     // Midstream rejection leaves prior events and usage unchanged and clears pending tools.
-    let st_mid = GoogleStreamState.new()
+    let st_mid = google_stream_state_new()
     let out_mid: Vec<StreamEvent> = []
     google_feed_data(mut st_mid, "{\"usageMetadata\":{\"promptTokenCount\":5,\"totalTokenCount\":5},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"prev\"}]}}]}", mut out_mid)?
     let before_mid: u64 = out_mid.len()
@@ -772,7 +772,7 @@ test "ggl rejects mistyped part and candidate index fields while a functionCall 
         "{\"candidates\":[{\"index\":\"0\",\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}",
     ]
     for bi: u64 in 0u64..bad.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         google_feed_data(mut st, setup, mut out)?
         assert gglt_err_matches(gglt_try_feed(mut st, bad[bi], mut out), .InvalidOutput, false)
@@ -784,7 +784,7 @@ test "ggl rejects mistyped part and candidate index fields while a functionCall 
 
 test "ggl decodes [functionCall, text, functionCall] in order and rejects later malformed parts atomically" {
     let frame: str = "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"first\",\"args\":{\"x\":1.50}}},{\"text\":\"mid\"},{\"functionCall\":{\"id\":\"c2\",\"name\":\"second\",\"args\":{\"y\":2.00}}}]}}]}"
-    let st = GoogleStreamState.new()
+    let st = google_stream_state_new()
     let out: Vec<StreamEvent> = []
     google_feed_data(mut st, frame, mut out)?
     assert out.len() == 4u64
@@ -815,7 +815,7 @@ test "ggl decodes [functionCall, text, functionCall] in order and rejects later 
         "{\"usageMetadata\":{\"promptTokenCount\":11,\"totalTokenCount\":11},\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"first\",\"args\":{}}},{\"text\":\"mid\"},{\"text\":123}]}}]}",
     ]
     for bi: u64 in 0u64..bad_frames.len() {
-        let st_bad = GoogleStreamState.new()
+        let st_bad = google_stream_state_new()
         let out_bad: Vec<StreamEvent> = []
         assert gglt_err_matches(gglt_try_feed(mut st_bad, bad_frames[bi], mut out_bad), .InvalidOutput, false)
         assert out_bad.len() == 0u64
@@ -939,14 +939,14 @@ priv fn gglt_err_matches(err_opt: Option<Error>, want_kind: ErrorKind, want_retr
 }
 
 test "ggl allocates unique fallback ids for repeated supplier call ids" {
-    let st_diff = GoogleStreamState.new()
+    let st_diff = google_stream_state_new()
     let out_diff: Vec<StreamEvent> = []
     google_feed_data(mut st_diff, "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}},{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}", mut out_diff)?
     google_finish(mut st_diff, mut out_diff, .RequireReason)?
     let diff_ids: Vec<str> = gglt_tool_ids(out_diff)
     assert diff_ids.len() == 2 && diff_ids[0] == "dup" && diff_ids[1] != "dup" && diff_ids[1].starts_with("tool_")
 
-    let st_same = GoogleStreamState.new()
+    let st_same = google_stream_state_new()
     let out_same: Vec<StreamEvent> = []
     google_feed_data(mut st_same, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}}]}}]}", mut out_same)?
     google_feed_data(mut st_same, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}}]}}]}", mut out_same)?
@@ -969,7 +969,7 @@ test "ggl rejects malformed candidates, content, and parts before STOP releases 
     ]
     let all_bad_ok: bool = true
     for bi in 0..bad_frames.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         let e0: Option<Error> = gglt_try_feed(mut st, fc, mut out)
         let e1: Option<Error> = gglt_try_feed(mut st, bad_frames[bi], mut out)
@@ -986,7 +986,7 @@ test "ggl rejects malformed candidates, content, and parts before STOP releases 
     }
     assert all_bad_ok
 
-    let st_ok = GoogleStreamState.new()
+    let st_ok = google_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     google_feed_data(mut st_ok, "{\"candidates\":null}", mut out_ok)?
     google_feed_data(mut st_ok, "{\"candidates\":[{\"content\":null}]}", mut out_ok)?
@@ -999,7 +999,7 @@ test "ggl marks recoverable malformed finish reasons retryable" {
     let rec: Vec<str> = ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"]
     let rec_ok: bool = true
     for i in 0..rec.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         let raw_r: str = rec[i]
         let frame: str = "{\"candidates\":[{\"finishReason\":\"${raw_r}\"}]}"
@@ -1012,7 +1012,7 @@ test "ggl marks recoverable malformed finish reasons retryable" {
     let perm: Vec<str> = ["NO_IMAGE", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE"]
     let perm_ok: bool = true
     for i in 0..perm.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         let raw_p: str = perm[i]
         let frame: str = "{\"candidates\":[{\"finishReason\":\"${raw_p}\"}]}"
@@ -1024,7 +1024,7 @@ test "ggl marks recoverable malformed finish reasons retryable" {
 }
 
 priv fn gglt_feed_all(frames: Vec<str>) -> Vec<StreamEvent> fails { Error } {
-    let st = GoogleStreamState.new()
+    let st = google_stream_state_new()
     let out: Vec<StreamEvent> = []
     for i in 0..frames.len() {
         google_feed_data(mut st, frames[i], mut out)?
@@ -1081,16 +1081,16 @@ priv fn gglt_roundtrip_summary(evs: Vec<StreamEvent>) -> str {
         std.json.Bad { .. } => .None,
     }
     let .Some(root) = root_opt else { return "BAD_JSON" }
-    let .Some(contents) = ai.internal.json_get(root, "contents") else { return "BAD_CONTENTS" }
+    let .Some(contents) = json_get(root, "contents") else { return "BAD_CONTENTS" }
     let .Some(m0) = ais_opt_at(contents, 0) else { return "BAD_M0" }
-    let .Some(.List { items }) = ai.internal.json_get(m0, "parts") else { return "BAD_PARTS" }
+    let .Some(.List { items }) = json_get(m0, "parts") else { return "BAD_PARTS" }
     let out = std.bytes.Bytes.new()
     for pi in 0..items.len() {
         if pi > 0 { out.push_byte('|') }
         let p: std.json.Value = items.get(pi).clone()
-        let is_t: bool = ai.internal.json_bool(p, "thought") ?? false
-        let txt: str = ai.internal.json_str(p, "text") ?? "!"
-        let sig: str = ai.internal.json_str(p, "thoughtSignature") ?? "-"
+        let is_t: bool = json_bool(p, "thought") ?? false
+        let txt: str = json_str(p, "text") ?? "!"
+        let sig: str = json_str(p, "thoughtSignature") ?? "-"
         if is_t { out.push_byte('R') } else { out.push_byte('T') }
         out.push_byte(':')
         out.push_str(txt)
@@ -1202,7 +1202,7 @@ test "ggl validates temperature_raw and tool parameters_json" {
         }
         let body = google_encode_request(req, config)
         let root = std.json.decode<std.json.Value>(body)?
-        assert ai.internal.json_get(root, "generationConfig").is_none()
+        assert json_get(root, "generationConfig").is_none()
     }
 
     let ok_req = Request {
@@ -1217,25 +1217,25 @@ test "ggl validates temperature_raw and tool parameters_json" {
     }
     let ok_body = google_encode_request(ok_req, config)
     let ok_root = std.json.decode<std.json.Value>(ok_body)?
-    let .Some(gen_v) = ai.internal.json_get(ok_root, "generationConfig") else { assert false; return }
-    let .Some(temp_v) = ai.internal.json_get(gen_v, "temperature") else { assert false; return }
+    let .Some(gen_v) = json_get(ok_root, "generationConfig") else { assert false; return }
+    let .Some(temp_v) = json_get(gen_v, "temperature") else { assert false; return }
     assert std.json.encode<std.json.Value>(temp_v) == "0.25"
-    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(tools_v) = json_get(ok_root, "tools") else { assert false; return }
     let .Some(entry0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
-    let .Some(decls) = ai.internal.json_get(entry0, "functionDeclarations") else { assert false; return }
+    let .Some(decls) = json_get(entry0, "functionDeclarations") else { assert false; return }
     let .Some(d0) = ais_opt_at(decls, 0u64) else { assert false; return }
     let .Some(d1) = ais_opt_at(decls, 1u64) else { assert false; return }
     let .Some(d2) = ais_opt_at(decls, 2u64) else { assert false; return }
-    let .Some(s0) = ai.internal.json_get(d0, "parametersJsonSchema") else { assert false; return }
-    let .Some(s1) = ai.internal.json_get(d1, "parametersJsonSchema") else { assert false; return }
-    let .Some(s2) = ai.internal.json_get(d2, "parametersJsonSchema") else { assert false; return }
+    let .Some(s0) = json_get(d0, "parametersJsonSchema") else { assert false; return }
+    let .Some(s1) = json_get(d1, "parametersJsonSchema") else { assert false; return }
+    let .Some(s2) = json_get(d2, "parametersJsonSchema") else { assert false; return }
     assert std.json.encode<std.json.Value>(s0) == "{}"
     assert std.json.encode<std.json.Value>(s1) == "{}"
     assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
 }
 
 test "ggl_apply_usage tracks cache, tool prompt, thoughts, cost precedence, and total recomputation" {
-    let st = GoogleStreamState.new()
+    let st = google_stream_state_new()
 
     // Explicit totalTokenCount wins; usageMetadata.cost beats frame_cost.
     let d1 = std.json.Doc.parse("{\"promptTokenCount\":100,\"toolUsePromptTokenCount\":25,\"cachedContentTokenCount\":40,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":15,\"totalTokenCount\":200,\"cost\":0.125}")?
@@ -1274,7 +1274,7 @@ test "ggl_apply_usage tracks cache, tool prompt, thoughts, cost precedence, and 
     assert st.usage.has_cost && st.usage.cost_usd == 0.75
 
     // Fresh state without totalTokenCount or cost computes total from input + output and leaves has_cost false.
-    let st_fresh = GoogleStreamState.new()
+    let st_fresh = google_stream_state_new()
     let d5 = std.json.Doc.parse("{\"promptTokenCount\":7,\"thoughtsTokenCount\":3}")?
     ggl_apply_usage(mut st_fresh, d5.root(), .None)
     assert st_fresh.usage.input_tokens == 7u64
@@ -1307,30 +1307,30 @@ test "google_encode_request maps all four tool choices and scopes allowedFunctio
         }
         let body = google_encode_request(req, config)
         let root = std.json.decode<std.json.Value>(body)?
-        let .Some(tc) = ai.internal.json_get(root, "toolConfig") else {
+        let .Some(tc) = json_get(root, "toolConfig") else {
             assert false
             return
         }
-        let .Some(fcc) = ai.internal.json_get(tc, "functionCallingConfig") else {
+        let .Some(fcc) = json_get(tc, "functionCallingConfig") else {
             assert false
             return
         }
-        assert ai.internal.json_str(fcc, "mode") == .Some(cases[i].want_mode.clone())
+        assert json_str(fcc, "mode") == .Some(cases[i].want_mode.clone())
         match cases[i].want_allowed {
             .Some(name) => {
-                let .Some(allowed) = ai.internal.json_get(fcc, "allowedFunctionNames") else {
+                let .Some(allowed) = json_get(fcc, "allowedFunctionNames") else {
                     assert false
                     return
                 }
                 assert std.json.encode<std.json.Value>(allowed) == "[\"${name}\"]"
             }
-            .None => assert ai.internal.json_get(fcc, "allowedFunctionNames").is_none(),
+            .None => assert json_get(fcc, "allowedFunctionNames").is_none(),
         }
     }
 }
 
 test "ggl latches promptFeedback.blockReason and ignores FINISH_REASON_UNSPECIFIED" {
-    let st_blk = GoogleStreamState.new()
+    let st_blk = google_stream_state_new()
     let out_blk: Vec<StreamEvent> = []
     google_feed_data(mut st_blk, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c0\",\"name\":\"read\",\"args\":{}}}]}}]}", mut out_blk)?
     let .Some(err) = gglt_try_feed(mut st_blk, "{\"promptFeedback\":{\"blockReason\":\" SAFETY \"}}", mut out_blk) else {
@@ -1341,7 +1341,7 @@ test "ggl latches promptFeedback.blockReason and ignores FINISH_REASON_UNSPECIFI
     assert st_blk.failed_error.is_some() && st_blk.pending_tools.len() == 0u64
     assert gglt_err_matches(gglt_try_finish(mut st_blk, mut out_blk, .RequireReason), .ContentFilter, false)
 
-    let st_u = GoogleStreamState.new()
+    let st_u = google_stream_state_new()
     let out_u: Vec<StreamEvent> = []
     google_feed_data(mut st_u, "{\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\",\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}", mut out_u)?
     assert st_u.finish_reason.is_none()
@@ -1359,19 +1359,19 @@ test "ggl rejects non-object usageMetadata before StepStart and skips empty erro
         "{\"usageMetadata\":[]}",
     ]
     for i: u64 in 0u64..bad_usage.len() {
-        let st = GoogleStreamState.new()
+        let st = google_stream_state_new()
         let out: Vec<StreamEvent> = []
         assert gglt_err_matches(gglt_try_feed(mut st, bad_usage[i], mut out), .InvalidOutput, false)
         assert st.failed_error.is_some() && !st.step_started && out.len() == 0u64
     }
 
-    let st_null = GoogleStreamState.new()
+    let st_null = google_stream_state_new()
     let out_null: Vec<StreamEvent> = []
     google_feed_data(mut st_null, "{\"usageMetadata\":null,\"candidates\":[{\"finishReason\":\"STOP\"}]}", mut out_null)?
     google_finish(mut st_null, mut out_null, .RequireReason)?
     assert st_null.failed_error.is_none() && st_null.finish_reason == .Some(.Stop)
 
-    let st_err = GoogleStreamState.new()
+    let st_err = google_stream_state_new()
     let out_err: Vec<StreamEvent> = []
     let .Some(err) = gglt_try_feed(mut st_err, "{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"\"}}", mut out_err) else {
         assert false
@@ -1383,29 +1383,29 @@ test "ggl rejects non-object usageMetadata before StepStart and skips empty erro
 test "ggl maps policy finish reasons, surfaces finishMessage, and gates cacheControl on google" {
     let reasons: Vec<str> = ["ESCALATION", "PUP_LIMITED_DISABLED"]
     for i in 0u64..reasons.len() {
-        let st = CodecState.new(.Google)
+        let st = codec_state_new(.Google)
         let out: Vec<StreamEvent> = []
         let frame = "{\"candidates\":[{\"finishReason\":\"${reasons[i]}\",\"finishMessage\":\"Blocked by policy.\"}]}"
-        st.feed(frame, mut out)?
-        st.finish(mut out, .RequireReason)?
-        assert st.finish_reason() == .Some(.ContentFilter)
-        assert st.raw_finish() == reasons[i]
-        assert st.finish_detail() == .Some("Blocked by policy.")
+        codec_state_feed(mut st, frame, mut out)?
+        codec_state_finish(mut st, mut out, .RequireReason)?
+        assert codec_state_finish_reason(st) == .Some(.ContentFilter)
+        assert codec_state_raw_finish(st) == reasons[i]
+        assert codec_state_finish_detail(st) == .Some("Blocked by policy.")
     }
 
-    let st_empty = GoogleStreamState.new()
+    let st_empty = google_stream_state_new()
     let out_empty: Vec<StreamEvent> = []
     google_feed_data(mut st_empty, "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"finishMessage\":\"\"}]}", mut out_empty)?
     google_finish(mut st_empty, mut out_empty, .RequireReason)?
-    assert st_empty.finish_detail().is_none()
+    assert google_stream_finish_detail(st_empty).is_none()
 
-    let st_null = GoogleStreamState.new()
+    let st_null = google_stream_state_new()
     let out_null: Vec<StreamEvent> = []
     google_feed_data(mut st_null, "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"finishMessage\":null}]}", mut out_null)?
     google_finish(mut st_null, mut out_null, .RequireReason)?
-    assert st_null.finish_detail().is_none()
+    assert google_stream_finish_detail(st_null).is_none()
 
-    let st_bad = GoogleStreamState.new()
+    let st_bad = google_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     assert gglt_err_matches(
         gglt_try_feed(mut st_bad, "{\"candidates\":[{\"finishReason\":\"STOP\",\"finishMessage\":42}]}", mut out_bad),

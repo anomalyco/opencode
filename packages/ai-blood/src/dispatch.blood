@@ -35,13 +35,13 @@ priv fn aid_codec_error_protocol(kind: AidCodecKind) -> Protocol {
     }
 }
 
-pub struct CodecState {
+priv struct CodecState {
     priv kind: AidCodecKind,
-    priv oac: ChatStreamState = ChatStreamState.new(),
+    priv oac: ChatStreamState = chat_stream_state_new(),
     priv mst: MistralChatState = mistral_chat_state_new(),
-    priv ant: AnthropicStreamState = AnthropicStreamState.new(),
-    priv oar: ResponsesStreamState = ResponsesStreamState.new(),
-    priv ggl: GoogleStreamState = GoogleStreamState.new(),
+    priv ant: AnthropicStreamState = anthropic_stream_state_new(),
+    priv oar: ResponsesStreamState = responses_stream_state_new(),
+    priv ggl: GoogleStreamState = google_stream_state_new(),
     priv gi: GoogleInteractionsState = google_interactions_state_new(),
     priv bdc: BedrockConverseState = bedrock_converse_state_new(),
     priv coh: CohereState = cohere_state_new(),
@@ -54,19 +54,19 @@ priv fn aid_codec_for_kind(kind: AidCodecKind, provider_id: str) -> CodecState {
         oar: if kind == .OpenAiResponses {
             oar_state_for_provider(provider_id)
         } else {
-            ResponsesStreamState.new()
+            responses_stream_state_new()
         },
     }
 }
 
-pub fn CodecState.new(protocol: Protocol) -> CodecState {
+priv fn codec_state_new(protocol: Protocol) -> CodecState {
     CodecState { kind: aid_codec_kind(protocol) }
 }
 
 /// Allocates a streaming decoder for `config`, selecting the native Mistral Chat codec when
 /// `config.protocol == .OpenAiChat && config.id == "mistral"` while keeping `Protocol` at the four
 /// core SSE variants.
-pub fn CodecState.for_config(config: ProviderConfig) -> CodecState {
+priv fn codec_state_for_config(config: ProviderConfig) -> CodecState {
     let kind: AidCodecKind = if config.protocol == .OpenAiChat && config.id == "mistral" {
         .MistralChat
     } else {
@@ -139,7 +139,7 @@ priv fn aid_encode_raw(req: Request, config: ProviderConfig) -> str fails { Erro
 /// Encodes `req` for `config`, lowering portable `req.reasoning_effort` when set (preserving
 /// explicit `req.reasoning` overrides) and propagating `InvalidRequest` from strict protocol
 /// encoders such as `mistral_chat_encode_request`.
-pub fn try_encode_request(req: Request, config: ProviderConfig) -> str fails { Error } {
+priv fn try_encode_request(req: Request, config: ProviderConfig) -> str fails { Error } {
     if req.reasoning_effort.len() > 0u64 {
         let pid: str = aid_reasoning_protocol_id(config)
         if lower_reasoning(req.reasoning_effort, req.reasoning_capabilities, pid, req.model) is .Some(lowered) {
@@ -184,7 +184,7 @@ priv fn aid_apply_native_reasoning(body: str, pid: str, native_json: str, max_to
     if pid == "alibaba-chat" || pid == "alibaba-responses" {
         let .Some(nv) = ais_decode_json_opt(native_json) else { return body.clone() }
         let extra = std.bytes.Bytes.new()
-        if ai.internal.json_bool(nv, "enableThinking") is .Some(en) {
+        if json_bool(nv, "enableThinking") is .Some(en) {
             extra.push_str(if en { "\"enable_thinking\":true" } else { "\"enable_thinking\":false" })
         }
         if pid == "alibaba-chat" {
@@ -213,7 +213,7 @@ priv fn aid_codec_feed_event(
     if st.failed_error is .Some(prev) {
         fail ais_copy_error(prev)
     }
-    let is_err_event: bool = event_type == "error"
+    let is_err_event: bool = std.text.eq_ignore_ascii_case(std.text.trim_view(event_type), "error")
     let err_opt: Option<Error> = try {
         match st.kind {
             .OpenAiChat => {
@@ -278,11 +278,11 @@ priv fn aid_codec_feed_frame(
     }
 }
 
-pub fn CodecState.feed(mut st: CodecState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn codec_state_feed(mut st: CodecState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     aid_codec_feed_event(mut st, "", data, mut out)?
 }
 
-pub fn CodecState.finish(mut st: CodecState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn codec_state_finish(mut st: CodecState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.failed_error is .Some(prev) {
         if mode is .RequireReason {
             fail ais_copy_error(prev)
@@ -299,10 +299,10 @@ pub fn CodecState.finish(mut st: CodecState, mut out: Vec<StreamEvent>, mode: Fi
     aid_finish_inner(mut st, mut out, mode)?
 }
 
-pub fn CodecState.finish_reason(st: CodecState) -> Option<FinishReason> {
+priv fn codec_state_finish_reason(st: CodecState) -> Option<FinishReason> {
     match st.kind {
         .OpenAiChat => st.oac.finish_reason
-        .MistralChat => st.mst.finish_reason()
+        .MistralChat => mistral_chat_finish_reason(st.mst)
         .OpenAiResponses => st.oar.finish_reason
         .Anthropic => st.ant.finish_reason
         .Google => st.ggl.finish_reason
@@ -312,10 +312,10 @@ pub fn CodecState.finish_reason(st: CodecState) -> Option<FinishReason> {
     }
 }
 
-pub fn CodecState.raw_finish(st: CodecState) -> str {
+priv fn codec_state_raw_finish(st: CodecState) -> str {
     match st.kind {
         .OpenAiChat => st.oac.raw_finish.clone()
-        .MistralChat => st.mst.raw_finish()
+        .MistralChat => mistral_chat_raw_finish(st.mst)
         .OpenAiResponses => st.oar.raw_finish.clone()
         .Anthropic => st.ant.raw_finish.clone()
         .Google => st.ggl.raw_finish.clone()
@@ -326,18 +326,18 @@ pub fn CodecState.raw_finish(st: CodecState) -> str {
 }
 
 /// Returns the provider-supplied finish detail (such as Gemini candidate `finishMessage`), if any.
-pub fn CodecState.finish_detail(st: CodecState) -> Option<str> {
+priv fn codec_state_finish_detail(st: CodecState) -> Option<str> {
     match st.kind {
-        .Google => st.ggl.finish_detail()
+        .Google => google_stream_finish_detail(st.ggl)
         .OpenAiChat | .MistralChat | .OpenAiResponses | .Anthropic
         | .GoogleInteractions | .BedrockConverse | .Cohere => .None
     }
 }
 
-pub fn CodecState.usage(st: CodecState) -> Usage {
+priv fn codec_state_usage(st: CodecState) -> Usage {
     match st.kind {
         .OpenAiChat => st.oac.usage
-        .MistralChat => st.mst.usage()
+        .MistralChat => mistral_chat_usage(st.mst)
         .OpenAiResponses => st.oar.usage
         .Anthropic => st.ant.usage
         .Google => st.ggl.usage

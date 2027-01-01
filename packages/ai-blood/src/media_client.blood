@@ -725,7 +725,7 @@ priv fn aimc_cf_workers_run_endpoint(p: Provider) -> AimcEndpoint fails { Error 
         account_id: account_id.clone(),
         base_url: base_url.clone(),
     }
-    let base = cfg.run_base_url()?
+    let base = cf_workers_run_base_url(cfg)?
     let headers = aimc_auth_headers(p.auth, "cloudflare-workers-ai", "Authorization", "Bearer ")?
     AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
 }
@@ -755,8 +755,8 @@ priv fn aimc_cf_gateway_run_endpoint(p: Provider) -> AimcEndpoint fails { Error 
         skip_cache,
         collect_log,
     }
-    let base = cfg.run_base_url()?
-    let headers = cfg.request_headers()?
+    let base = cf_gateway_run_base_url(cfg)?
+    let headers = cf_gateway_request_headers(cfg)?
     remove_header_ci(mut headers, "Content-Type")
     AimcEndpoint { base_url: base, headers, err_proto: .OpenAiChat }
 }

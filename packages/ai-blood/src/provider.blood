@@ -1003,7 +1003,7 @@ priv fn aipr_build_static_post(
         fail ais_unsupported("provider ${id} does not support protocol ${proto}")
     }
     let key = aipr_secret_str(auth, id)?
-    let cfg = preset.to_config(key, req.model)
+    let cfg = provider_preset_to_config(preset, key, req.model)
     if auth is .Bearer { .. } {
         cfg.auth_header = "Authorization"
         cfg.auth_prefix = "Bearer "
@@ -1015,7 +1015,7 @@ priv fn aipr_build_static_post(
     }
     let eff_req = req.clone()
     eff_req.headers = merged_req_headers
-    let post = cfg.build_post(eff_req)?
+    let post = provider_config_build_post(cfg, eff_req)?
     let kind = if id == "mistral" && core == .OpenAiChat {
         AidCodecKind.MistralChat
     } else {
@@ -1068,7 +1068,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             let eff = req.clone()
             eff.headers = merged_headers
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: provider_config_build_post(cfg, eff)?,
                 kind: aid_codec_kind(core),
                 provider_id: p.provider_id.clone(),
             }
@@ -1089,7 +1089,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             let eff = req.clone()
             eff.headers = merged_headers
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: provider_config_build_post(cfg, eff)?,
                 kind: .Anthropic,
                 provider_id: p.provider_id.clone(),
             }
@@ -1107,7 +1107,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             let eff = req.clone()
             eff.headers = merged_headers
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: alibaba_build_post(cfg, eff)?,
                 kind: aid_codec_kind(core),
                 provider_id: "alibaba",
             }
@@ -1121,7 +1121,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
                     base_url: base_url.clone(),
                     headers: merged_headers,
                 }
-                let post = cfg.build_post(req, BedrockConverseOptions {}, true)?
+                let post = bedrock_converse_build_post(cfg, req, BedrockConverseOptions {}, true)?
                 return AiprBuiltPost { post, kind: .BedrockConverse, provider_id: "amazon-bedrock" }
             }
             let core = aipr_require_core(protocol, "amazon-bedrock")?
@@ -1135,7 +1135,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             let eff = req.clone()
             eff.headers = []
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: bedrock_mantle_build_post(cfg, eff)?,
                 kind: aid_codec_kind(core),
                 provider_id: "amazon-bedrock",
             }
@@ -1165,7 +1165,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             }
             eff.headers = hdrs
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: azure_build_post(cfg, eff)?,
                 kind: aid_codec_kind(core),
                 provider_id: "azure",
             }
@@ -1199,14 +1199,14 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             if protocol is .Some(tp) {
                 let core = aipr_require_core(tp, "cloudflare-ai-gateway")?
                 return AiprBuiltPost {
-                    post: cfg.build_post(req)?,
+                    post: cf_gateway_build_post(cfg, req)?,
                     kind: aid_codec_kind(core),
                     provider_id: "cloudflare-ai-gateway",
                 }
             }
-            let route = cfg.route_model(req.model)
+            let route = cf_gateway_route_model(cfg, req.model)
             AiprBuiltPost {
-                post: cfg.build_routed_post(req)?,
+                post: cf_gateway_build_routed_post(cfg, req)?,
                 kind: aid_codec_kind(route.protocol),
                 provider_id: "cloudflare-ai-gateway",
             }
@@ -1223,7 +1223,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             let eff = req.clone()
             eff.headers = merged_headers
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: cf_workers_build_post(cfg, eff)?,
                 kind: aid_codec_kind(core),
                 provider_id: "cloudflare-workers-ai",
             }
@@ -1246,7 +1246,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             let eff = req.clone()
             eff.headers = merged_headers
             AiprBuiltPost {
-                post: cfg.build_post(eff)?,
+                post: vertex_build_post(cfg, eff)?,
                 kind: aid_codec_kind(core),
                 provider_id: "google-vertex",
             }
@@ -1271,7 +1271,7 @@ priv fn aipr_resolved_text_protocol(model: Model) -> Option<TextProtocol> {
             .Some(tp) => .Some(tp),
             .None => {
                 let cfg = CloudflareAiGatewayConfig {}
-                let route = cfg.route_model(model.model_id)
+                let route = cf_gateway_route_model(cfg, model.model_id)
                 match route.protocol {
                     .OpenAiResponses => .Some(.OpenAiResponses),
                     .OpenAiChat => .Some(.OpenAiChat),

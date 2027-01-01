@@ -76,30 +76,30 @@ test "aix_build_extraction_request_structured_and_raw" {
         ],
     })
     let root: std.json.Value = std.json.decode<std.json.Value>(body)?
-    assert ai.internal.json_str(root, "model") == .Some("@cf/cloudflare/clairic")
-    assert ai.internal.json_str(root, "state") == .Some("Invoice \"INV-1\"\\line\ntotal 1080 USD")
-    let .Some(fields) = ai.internal.json_get(root, "fields") else { assert false; return }
-    let .Some(inv) = ai.internal.json_get(fields, "invoiceNumber") else { assert false; return }
-    assert ai.internal.json_str(inv, "type") == .Some("text") && ai.internal.json_get(inv, "instructions").is_none() && ai.internal.json_get(inv, "nullable").is_none()
-    let .Some(due) = ai.internal.json_get(fields, "dueDate") else { assert false; return }
-    assert ai.internal.json_str(due, "instructions") == .Some("Issue date plus net days")
-    let .Some(tot) = ai.internal.json_get(fields, "total") else { assert false; return }
-    assert ai.internal.json_str(tot, "type") == .Some("number") && ai.internal.json_str(tot, "unit") == .Some("USD") && ai.internal.json_u64(tot, "decimals") == .Some(2u64)
-    let .Some(st) = ai.internal.json_get(fields, "status") else { assert false; return }
-    let .Some(ev) = ai.internal.json_get(st, "enum") else { assert false; return }
-    assert ai.internal.json_bool(st, "nullable") == .Some(true) && aix_test_str_at(ev, 0u64, "paid") && aix_test_str_at(ev, 1u64, "open")
-    let .Some(ov) = ai.internal.json_get(fields, "override") else { assert false; return }
-    assert ai.internal.json_str(ov, "type") == .Some("list") && ai.internal.json_str(ov, "items") == .Some("text")
+    assert json_str(root, "model") == .Some("@cf/cloudflare/clairic")
+    assert json_str(root, "state") == .Some("Invoice \"INV-1\"\\line\ntotal 1080 USD")
+    let .Some(fields) = json_get(root, "fields") else { assert false; return }
+    let .Some(inv) = json_get(fields, "invoiceNumber") else { assert false; return }
+    assert json_str(inv, "type") == .Some("text") && json_get(inv, "instructions").is_none() && json_get(inv, "nullable").is_none()
+    let .Some(due) = json_get(fields, "dueDate") else { assert false; return }
+    assert json_str(due, "instructions") == .Some("Issue date plus net days")
+    let .Some(tot) = json_get(fields, "total") else { assert false; return }
+    assert json_str(tot, "type") == .Some("number") && json_str(tot, "unit") == .Some("USD") && json_u64(tot, "decimals") == .Some(2u64)
+    let .Some(st) = json_get(fields, "status") else { assert false; return }
+    let .Some(ev) = json_get(st, "enum") else { assert false; return }
+    assert json_bool(st, "nullable") == .Some(true) && aix_test_str_at(ev, 0u64, "paid") && aix_test_str_at(ev, 1u64, "open")
+    let .Some(ov) = json_get(fields, "override") else { assert false; return }
+    assert json_str(ov, "type") == .Some("list") && json_str(ov, "items") == .Some("text")
 
     let raw_root: std.json.Value = std.json.decode<std.json.Value>(build_extraction_request_body(ExtractionRequest {
         model: "clairic", state: "hi", raw_fields_json: " { \"x\": { \"type\": \"number\" } } ",
     }))?
-    let .Some(raw_fields) = ai.internal.json_get(raw_root, "fields") else { assert false; return }
-    assert ai.internal.json_get(raw_fields, "x").is_some()
+    let .Some(raw_fields) = json_get(raw_root, "fields") else { assert false; return }
+    assert json_get(raw_fields, "x").is_some()
     let bad_root: std.json.Value = std.json.decode<std.json.Value>(build_extraction_request_body(ExtractionRequest {
         model: "clairic", state: "hi", raw_fields_json: "not-json",
     }))?
-    let .Some(bad_fields) = ai.internal.json_get(bad_root, "fields") else { assert false; return }
+    let .Some(bad_fields) = json_get(bad_root, "fields") else { assert false; return }
     assert std.json.encode<std.json.Value>(bad_fields) == "{}"
 }
 
@@ -117,7 +117,7 @@ test "aix_decode_extraction_cloudflare_envelope" {
     assert aix_test_str_at(contacts_val, 0u64, "Dana Ruiz") && aix_test_str_at(contacts_val, 1u64, "Priya Shah")
     assert resp.answers[3u64].name == "poNumber" && resp.answers[3u64].is_null && resp.answers[3u64].value_json == "null" && resp.answers[3u64].guess_json == "\"INV-2291\""
     let usage_val: std.json.Value = std.json.decode<std.json.Value>(resp.usage_json)?
-    assert ai.internal.json_u64(usage_val, "input_tokens") == .Some(591u64) && ai.internal.json_u64(usage_val, "passes") == .Some(3u64)
+    assert json_u64(usage_val, "input_tokens") == .Some(591u64) && json_u64(usage_val, "passes") == .Some(3u64)
 }
 
 test "aix_decode_extraction_bare_payload" {
@@ -192,16 +192,16 @@ test "aix_build_compact_request_omits_optional_and_normalizes_input" {
         model: "gpt-4.1-mini",
         input_json: "[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}]",
     }))?
-    assert ai.internal.json_str(min_root, "model") == .Some("gpt-4.1-mini") && ai.internal.json_get(min_root, "input").is_some()
-    assert ai.internal.json_get(min_root, "instructions").is_none() && ai.internal.json_get(min_root, "previous_response_id").is_none()
-    assert ai.internal.json_get(min_root, "stream").is_none() && ai.internal.json_get(min_root, "store").is_none()
+    assert json_str(min_root, "model") == .Some("gpt-4.1-mini") && json_get(min_root, "input").is_some()
+    assert json_get(min_root, "instructions").is_none() && json_get(min_root, "previous_response_id").is_none()
+    assert json_get(min_root, "stream").is_none() && json_get(min_root, "store").is_none()
 
     let full_root: std.json.Value = std.json.decode<std.json.Value>(build_compact_request_body(CompactRequest {
         model: "gpt-4.1-mini", input_json: "{}", instructions: "Keep facts concise.", previous_response_id: "resp_prev_1",
     }))?
-    assert ai.internal.json_str(full_root, "instructions") == .Some("Keep facts concise.")
-    assert ai.internal.json_str(full_root, "previous_response_id") == .Some("resp_prev_1")
-    let .Some(inp) = ai.internal.json_get(full_root, "input") else { assert false; return }
+    assert json_str(full_root, "instructions") == .Some("Keep facts concise.")
+    assert json_str(full_root, "previous_response_id") == .Some("resp_prev_1")
+    let .Some(inp) = json_get(full_root, "input") else { assert false; return }
     assert std.json.encode<std.json.Value>(inp) == "[]"
 }
 
@@ -212,7 +212,7 @@ test "aix_decode_compact_response_full_and_minimal" {
     assert resp.output.len() == 2u64
     assert resp.output[0u64].id == "msg_test_1" && resp.output[0u64].item_type == "message" && resp.output[0u64].role == "assistant" && resp.output[0u64].status == "completed"
     let item0_raw: std.json.Value = std.json.decode<std.json.Value>(resp.output[0u64].raw_json)?
-    assert ai.internal.json_str(item0_raw, "phase") == .Some("commentary")
+    assert json_str(item0_raw, "phase") == .Some("commentary")
     assert resp.output[1u64].id == "cmp_test_1" && resp.output[1u64].item_type == "compaction" && resp.output[1u64].encrypted_content == "opaque-blob"
     assert resp.usage.input_tokens == 68u64 && resp.usage.output_tokens == 106u64 && resp.usage.total_tokens == 174u64
     assert resp.usage.cache_read_tokens == 12u64 && resp.usage.cache_write_tokens == 4u64 && resp.usage.reasoning_tokens == 20u64

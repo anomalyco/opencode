@@ -174,12 +174,8 @@ pub fn append_step(
 /// Always close with `defer ai.TextStream.close(move stream)` or drain via `stream.collect()?`.
 pub linear struct TextStream {
     priv body: http.BodyHandle,
-    priv codec: CodecState,
+    priv decoder: ai.codec.Decoder,
     priv kind: AidCodecKind,
-    priv status: u16,
-    priv sse: http.SseParser,
-    priv raw: Vec<u8>,
-    priv raw_at: u64,
     priv queue: Vec<StreamEvent>,
     priv queue_at: u64,
     priv eof: bool,
@@ -473,55 +469,6 @@ priv fn aic_read_error_body(mut body: http.BodyHandle) -> str needs { http.Clien
     buf.to_str() ?? ""
 }
 
-priv fn aic_feed_sse_bytes(mut s: TextStream, bytes: [u8]) fails { Error } {
-    let at: u64 = 0u64
-    loop {
-        let step_res: Result<Option<http.SseEvent>, http.BadReply> =
-            try s.sse.step(bytes, mut at)
-        match move step_res {
-            .Err(bad) => fail Error {
-                kind: .InvalidOutput,
-                status: s.status,
-                message: "malformed or oversized SSE frame at byte ${bad.at}",
-                retryable: false,
-            },
-            .Ok(.None) => break,
-            .Ok(.Some(ev)) => {
-                if ev.event != "error" && is_sse_proxy_keepalive(ev.data) {
-                    continue
-                }
-                aid_codec_feed_event(mut s.codec, ev.event, ev.data, mut s.queue)?
-            },
-        }
-    }
-}
-
-priv fn aic_feed_event_stream_bytes(mut s: TextStream, bytes: [u8]) fails { Error } {
-    for i in 0u64..bytes.len() {
-        s.raw.push(bytes[i])
-    }
-    let at: u64 = s.raw_at
-    loop {
-        let .Some(frame) = aws_event_stream_decode_step(s.raw.view_of(), mut at)? else {
-            break
-        }
-        aid_codec_feed_frame(mut s.codec, frame, mut s.queue)?
-    }
-    s.raw_at = at
-    if s.raw_at == s.raw.len() {
-        s.raw.clear()
-        s.raw_at = 0u64
-    } else if s.raw_at >= AIC_RAW_COMPACT_BYTES {
-        let rem = s.raw.len() - s.raw_at
-        let tail: Vec<u8> = Vec.with_capacity(rem)
-        for i in s.raw_at..s.raw.len() {
-            tail.push(s.raw[i])
-        }
-        s.raw = move tail
-        s.raw_at = 0u64
-    }
-}
-
 /// Pumps `s` until at least one unread `StreamEvent` is queued or the stream finishes cleanly.
 priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
     let err_proto = aid_codec_error_protocol(s.kind)
@@ -532,17 +479,8 @@ priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
             s.queue_at = 0u64
         }
         if s.eof {
-            if aid_codec_is_event_stream(s.kind) && s.raw_at < s.raw.len() {
-                s.finished = true
-                fail Error {
-                    kind: .IncompleteStream,
-                    status: s.status,
-                    message: "truncated AWS event-stream frame at EOF",
-                    retryable: true,
-                }
-            }
             s.finished = true
-            s.codec.finish(mut s.queue, .RequireReason)?
+            s.decoder.finish(mut s.queue, .RequireReason)?
             return
         }
         aic_check_cancelled()?
@@ -556,11 +494,7 @@ priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
             s.eof = true
         }
         if chunk.data.len() > 0u64 {
-            if aid_codec_is_event_stream(s.kind) {
-                aic_feed_event_stream_bytes(mut s, chunk.data.view_of())?
-            } else {
-                aic_feed_sse_bytes(mut s, chunk.data.view_of())?
-            }
+            s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)?
         }
     }
 }
@@ -624,14 +558,18 @@ priv fn aic_open_stream_once(
         let hs = aic_from_client_headers(headers)
         fail classify_http_response_at(err_proto, status, hs, body_text, aic_wall_ms())
     }
+    let dec_res: Result<ai.codec.Decoder, Error> = try ai.codec.Decoder.for_model(model)
+    let decoder = match move dec_res {
+        .Ok(d) => d,
+        .Err(err) => {
+            http.Client.close_body_quiet(move body)
+            fail err
+        },
+    }
     let st = TextStream {
         body: move body,
-        codec: aid_codec_for_kind(built.kind, built.provider_id),
+        decoder: move decoder,
         kind: built.kind,
-        status,
-        sse: http.SseParser.new(),
-        raw: [],
-        raw_at: 0u64,
         queue: [],
         queue_at: 0u64,
         eof: false,

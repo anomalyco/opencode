@@ -193,15 +193,15 @@ test "applies multipliers with three-valued unknown-condition skipping" {
         multipliers: [
             CostMultiplier {
                 when: CostWhen { service_tier: .Some("priority") },
-                factor: CostFactor.all(2.0),
+                factor: cost_factor_all(2.0),
             },
             CostMultiplier {
                 when: CostWhen { r#region: .Some("global"), negated: true },
-                factor: CostFactor.all(1.1),
+                factor: cost_factor_all(1.1),
             },
             CostMultiplier {
                 when: CostWhen { batch: .Some(true) },
-                factor: CostFactor.all(0.5),
+                factor: cost_factor_all(0.5),
             },
         ],
     }
@@ -352,7 +352,7 @@ test "sanitizes negative, NaN, infinite, and overflowing rates safely" {
 
     let zero_mul = ModelPricing {
         input_per_million: .Some(2.0),
-        multipliers: [CostMultiplier { factor: CostFactor.all(0.0) }],
+        multipliers: [CostMultiplier { factor: cost_factor_all(0.0) }],
     }
     assert compute_cost(Usage { input_tokens: 1_000_000u64 }, zero_mul).total_usd == 0.0
 }
@@ -363,15 +363,15 @@ test "compute_cost defaults batch to false while CostFacts preserves unknown" {
         multipliers: [
             CostMultiplier {
                 when: CostWhen { batch: .Some(false) },
-                factor: CostFactor.all(1.5),
+                factor: cost_factor_all(1.5),
             },
             CostMultiplier {
                 when: CostWhen { batch: .Some(true), negated: true },
-                factor: CostFactor.all(2.0),
+                factor: cost_factor_all(2.0),
             },
             CostMultiplier {
                 when: CostWhen { batch: .Some(true) },
-                factor: CostFactor.all(0.5),
+                factor: cost_factor_all(0.5),
             },
         ],
     }
@@ -512,11 +512,11 @@ test "stacks multiple context tiers in order and evaluates context_gt multiplier
         multipliers: [
             CostMultiplier {
                 when: CostWhen { context_gt: .Some(10_000u64) },
-                factor: CostFactor.all(1.5),
+                factor: cost_factor_all(1.5),
             },
             CostMultiplier {
                 when: CostWhen { context_gt: .Some(1_000u64), negated: true },
-                factor: CostFactor.all(0.5),
+                factor: cost_factor_all(0.5),
             },
         ],
     }

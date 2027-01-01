@@ -15,7 +15,7 @@ priv enum OacArgsFrag {
     Text { value: str },
 }
 
-pub struct PendingTool {
+priv struct PendingTool {
     priv index: u64,
     priv id: str,
     priv name: str,
@@ -52,7 +52,7 @@ priv fn ToolIndexAlias.upsert(mut aliases: Vec<ToolIndexAlias>, next: ToolIndexA
     aliases.push(next)
 }
 
-pub struct ChatStreamState {
+priv struct ChatStreamState {
     priv step_started: bool = false,
     priv text_open: bool = false,
     priv reasoning_open: bool = false,
@@ -86,7 +86,7 @@ pub struct ChatStreamState {
     priv finished: bool = false,
 }
 
-pub fn ChatStreamState.new() -> ChatStreamState { ChatStreamState {} }
+priv fn chat_stream_state_new() -> ChatStreamState { ChatStreamState {} }
 
 @derive(std.Json)
 priv struct OacSimpleMsgJson {
@@ -788,7 +788,7 @@ priv fn oac_encode_tool_msg(call_id: str, content: str, parts: Vec<ToolResultPar
     })
 }
 
-pub fn openai_chat_encode_request(req: Request, config: ProviderConfig) -> str {
+priv fn openai_chat_encode_request(req: Request, config: ProviderConfig) -> str {
     let msgs = ChatMsgBuf {
         out: std.bytes.Bytes.with_capacity(256),
         strict: config.require_assistant_after_tool,
@@ -1998,7 +1998,7 @@ priv fn oac_feed_data_inner(mut st: ChatStreamState, root: std.json.DocNode, tri
     oac_feed_with_choice(mut st, root, .None, usage_opt, choice_idx, trimmed, mut out)?
 }
 
-pub fn openai_chat_feed_data(mut st: ChatStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn openai_chat_feed_data(mut st: ChatStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     let trimmed: view str = data.trim_view()
     if trimmed.len() == 0 { return }
     if st.failed_error is .Some(prev) {
@@ -2038,7 +2038,7 @@ pub fn openai_chat_feed_data(mut st: ChatStreamState, data: str, mut out: Vec<St
     }
 }
 
-pub fn openai_chat_finish(mut st: ChatStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn openai_chat_finish(mut st: ChatStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.finished { return }
     let require_reason: bool = mode is .RequireReason
     if require_reason {

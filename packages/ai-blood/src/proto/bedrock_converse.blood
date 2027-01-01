@@ -15,7 +15,7 @@ priv const AIBC_MIN_FRAME_LEN: u64 = 16u64
 /// and `error_message` (defaulting to `""` so callers can construct event/exception frames with
 /// only the five core fields).
 @derive(Eq, Show)
-pub struct AwsEventFrame {
+priv struct AwsEventFrame {
     pub message_type: str,
     pub event_type: str,
     pub exception_type: str,
@@ -32,7 +32,7 @@ priv enum AibcActiveSlot {
 }
 
 /// Incremental decoder state for one Amazon Bedrock Converse binary event-stream response.
-pub struct BedrockConverseState {
+priv struct BedrockConverseState {
     priv step_started: bool = false,
     priv blocks: Vec<StreamBlock> = [],
     priv tools: Vec<StreamToolSlot> = [],
@@ -49,7 +49,7 @@ pub struct BedrockConverseState {
 }
 
 /// Allocates a fresh Amazon Bedrock Converse streaming decoder state.
-pub fn bedrock_converse_state_new() -> BedrockConverseState {
+priv fn bedrock_converse_state_new() -> BedrockConverseState {
     BedrockConverseState {}
 }
 
@@ -58,7 +58,7 @@ pub fn bedrock_converse_state_new() -> BedrockConverseState {
 /// using RFC 3986 component encoding (e.g. `:` -> `%3A`, `/` -> `%2F`, and standalone `.` / `..`
 /// segments delimited by `/` or `\` as `%2E` / `%2E%2E`), and targets `/converse-stream` when
 /// `streaming` is `true` or `/converse` when `false`.
-pub fn bedrock_converse_endpoint(r#region: str, model_id: str, streaming: bool) -> str {
+priv fn bedrock_converse_endpoint(r#region: str, model_id: str, streaming: bool) -> str {
     let loc_trim: str = r#region.trim()
     let loc: str = if loc_trim.len() == 0u64 { "us-east-1" } else { loc_trim }
     let encoded_model: str = ait_encode_google_model(model_id)
@@ -125,7 +125,7 @@ priv fn aibc_fixed_header_skip(htype: u8) -> Option<u64> {
 /// streaming), then verifies the trailing message CRC32, parses all AWS EventStream typed headers
 /// (capturing UTF-8 string type 7 metadata headers), validates the UTF-8 payload, and advances
 /// `at` to the byte immediately past the frame.
-pub fn aws_event_stream_decode_step(buf: [u8], mut at: u64) -> Option<AwsEventFrame> fails { Error } {
+priv fn aws_event_stream_decode_step(buf: [u8], mut at: u64) -> Option<AwsEventFrame> fails { Error } {
     let total_buf: u64 = buf.len()
     if at >= total_buf { return .None }
     let start: u64 = at
@@ -705,7 +705,7 @@ priv fn aibc_feed_inner(
 /// `metadata` usage frames and `exception`/`error` frames until finalized), ignores all frames
 /// after `bedrock_converse_finish` / `bedrock_converse_finish_partial`, and latches any feed
 /// error so subsequent `feed` and `finish` calls replay it.
-pub fn bedrock_converse_feed_frame(mut st: BedrockConverseState, frame: AwsEventFrame) -> Vec<StreamEvent> fails { Error } {
+priv fn bedrock_converse_feed_frame(mut st: BedrockConverseState, frame: AwsEventFrame) -> Vec<StreamEvent> fails { Error } {
     stream_check_latched(st.lifecycle)?
     if stream_is_finished(st.lifecycle) { return [] }
     let out: Vec<StreamEvent> = []
@@ -754,14 +754,14 @@ priv fn aibc_finish_inner(mut st: BedrockConverseState, mode: FinishMode) -> Vec
 
 /// Finalizes a completed Bedrock Converse stream, failing with `IncompleteStream` if `messageStop`
 /// never arrived or replaying any latched feed error.
-pub fn bedrock_converse_finish(mut st: BedrockConverseState) -> Vec<StreamEvent> fails { Error } {
+priv fn bedrock_converse_finish(mut st: BedrockConverseState) -> Vec<StreamEvent> fails { Error } {
     aibc_finish_inner(mut st, .RequireReason)?
 }
 
 /// Finalizes a partial/cancelled Bedrock Converse stream without requiring `messageStop`.
 /// Closes open text/reasoning blocks, suppresses buffered `ToolCall` emission, and replays
 /// any latched feed error.
-pub fn bedrock_converse_finish_partial(mut st: BedrockConverseState) -> Vec<StreamEvent> fails { Error } {
+priv fn bedrock_converse_finish_partial(mut st: BedrockConverseState) -> Vec<StreamEvent> fails { Error } {
     aibc_finish_inner(mut st, .AllowPartial)?
 }
 
@@ -769,7 +769,7 @@ pub fn bedrock_converse_finish_partial(mut st: BedrockConverseState) -> Vec<Stre
 /// `include_model_id` defaults to `true` to match upstream `bedrock-converse.ts` and recorded
 /// Converse HTTP bodies, which include `modelId` alongside the URL path.
 @derive(Eq, Show)
-pub struct BedrockConverseOptions {
+priv struct BedrockConverseOptions {
     pub guardrail_config_json: str = "",
     pub output_config_json: str = "",
     pub request_metadata_json: str = "",
@@ -1437,7 +1437,7 @@ priv fn BedrockConverseEncoder.encode_tools(
         let wrap = std.bytes.Bytes.with_capacity(112u64)
         ais_push_kv(mut wrap, "toolSpec", ais_wrap_object(mut spec))
         ais_push_json_item(mut tools_b, ais_wrap_object(mut wrap))
-        if enc.budget.take_block(layout.tool_hint(ti)) is .Some(cp) {
+        if enc.budget.take_block(cache_layout_tool_hint(layout, ti)) is .Some(cp) {
             ais_push_json_item(mut tools_b, cp)
         }
     }
@@ -1467,12 +1467,12 @@ priv fn BedrockConverseEncoder.encode_system(
     leading_sys: u64,
 ) -> Option<str> fails { Error } {
     let blocks: Vec<str> = []
-    enc.push_text_with_cache(mut blocks, req.system, layout.system_hint(0u64))
+    enc.push_text_with_cache(mut blocks, req.system, cache_layout_system_hint(layout, 0u64))
     for mi in 0u64..leading_sys {
         for pi in 0u64..req.messages[mi].parts.len() {
             match req.messages[mi].parts[pi] {
                 .Text { text, .. } => {
-                    enc.push_text_with_cache(mut blocks, text, layout.part_hint(mi, pi))
+                    enc.push_text_with_cache(mut blocks, text, cache_layout_part_hint(layout, mi, pi))
                 },
                 .Reasoning | .ToolCall | .ToolResult | .Media => {
                     fail ais_invalid_req("Bedrock Converse system messages only support text content for now")
@@ -1513,7 +1513,7 @@ priv fn BedrockConverseEncoder.encode_messages(
                 }
                 let wrapped = ais_wrap_system_update(req.messages[mi].parts)
                 let hint = match last_text {
-                    .Some(pi) => layout.part_hint(mi, pi),
+                    .Some(pi) => cache_layout_part_hint(layout, mi, pi),
                     .None => req.messages[mi].cache,
                 }
                 let blocks: Vec<str> = []
@@ -1523,7 +1523,7 @@ priv fn BedrockConverseEncoder.encode_messages(
             .User => {
                 let blocks: Vec<str> = []
                 for pi in 0u64..plen {
-                    let hint = layout.part_hint(mi, pi)
+                    let hint = cache_layout_part_hint(layout, mi, pi)
                     match req.messages[mi].parts[pi] {
                         .Text { text, .. } => {
                             enc.push_text_with_cache(mut blocks, text, hint)
@@ -1545,7 +1545,7 @@ priv fn BedrockConverseEncoder.encode_messages(
             .Assistant => {
                 let blocks: Vec<str> = []
                 for pi in 0u64..plen {
-                    let hint = layout.part_hint(mi, pi)
+                    let hint = cache_layout_part_hint(layout, mi, pi)
                     match req.messages[mi].parts[pi] {
                         .Text { text, .. } => {
                             enc.push_text_with_cache(mut blocks, text, hint)
@@ -1575,7 +1575,7 @@ priv fn BedrockConverseEncoder.encode_messages(
             .Tool => {
                 let blocks: Vec<str> = []
                 for pi in 0u64..plen {
-                    let hint = layout.part_hint(mi, pi)
+                    let hint = cache_layout_part_hint(layout, mi, pi)
                     match req.messages[mi].parts[pi] {
                         .ToolResult { call_id, content, is_error, parts, .. } => {
                             let tr = enc.encode_tool_result(call_id, content, is_error, parts)?
@@ -1645,15 +1645,15 @@ priv fn BedrockConverseOptions.parse_string_map(
 
 priv fn BedrockConverseOptions.extra_disables_thinking(extra: Option<std.json.Value>) -> bool {
     let .Some(obj) = extra else { return false }
-    let .Some(th) = ai.internal.json_get(obj, "thinking") else { return false }
-    let .Some(kind) = ai.internal.json_str(th, "type") else { return false }
+    let .Some(th) = json_get(obj, "thinking") else { return false }
+    let .Some(kind) = json_str(th, "type") else { return false }
     kind == "disabled" || kind == "between_tools"
 }
 
 priv fn BedrockConverseOptions.extra_high_effort(extra: Option<std.json.Value>) -> bool {
     let .Some(obj) = extra else { return false }
-    let .Some(rc) = ai.internal.json_get(obj, "reasoningConfig") else { return false }
-    let .Some(eff) = ai.internal.json_str(rc, "maxReasoningEffort") else { return false }
+    let .Some(rc) = json_get(obj, "reasoningConfig") else { return false }
+    let .Some(eff) = json_str(rc, "maxReasoningEffort") else { return false }
     eff == "high"
 }
 
@@ -1770,13 +1770,13 @@ priv fn BedrockConverseOptions.sync_betas(fields: std.json.Value) -> std.json.Va
     let need_binding = false
     let need_titles = false
     let need_updates = false
-    if ai.internal.json_get(fields, "thinking") is .Some(th) {
-        let th_type = ai.internal.json_str(th, "type") ?? ""
+    if json_get(fields, "thinking") is .Some(th) {
+        let th_type = json_str(th, "type") ?? ""
         if th_type != "disabled" && th_type != "between_tools" {
-            if ai.internal.json_get(th, "block_binding") is .Some(bb) {
+            if json_get(th, "block_binding") is .Some(bb) {
                 need_binding = !(bb is .Null)
             }
-            let disp = ai.internal.json_str(th, "display")
+            let disp = json_str(th, "display")
             need_titles = disp == .Some("titles")
             need_updates = disp == .Some("updates")
         }
@@ -1784,7 +1784,7 @@ priv fn BedrockConverseOptions.sync_betas(fields: std.json.Value) -> std.json.Va
     if !need_binding && !need_titles && !need_updates { return fields.clone() }
     let items = std.buf.new<std.json.Value>()
     let seen = std.BTreeSet.new<str>()
-    match ai.internal.json_get(fields, "anthropic_beta") {
+    match json_get(fields, "anthropic_beta") {
         .Some(.List { items: existing }) => {
             for i in 0u64..existing.len() {
                 let it = existing.get(i)
@@ -1902,7 +1902,7 @@ priv fn BedrockConverseEncoder.encode_inference_config(
 
 /// Encodes a canonical `Request` and optional `BedrockConverseOptions` into an Amazon Bedrock
 /// Converse / ConverseStream JSON request body matching upstream `bedrock-converse.ts`.
-pub fn bedrock_converse_encode_request(
+priv fn bedrock_converse_encode_request(
     req: Request,
     options: BedrockConverseOptions,
 ) -> str fails { Error } {
@@ -1990,6 +1990,6 @@ pub fn bedrock_converse_encode_request(
 }
 
 /// Encodes a canonical `Request` into an Amazon Bedrock Converse JSON body with default options.
-pub fn bedrock_converse_encode(req: Request) -> str fails { Error } {
+priv fn bedrock_converse_encode(req: Request) -> str fails { Error } {
     bedrock_converse_encode_request(req, BedrockConverseOptions {})?
 }

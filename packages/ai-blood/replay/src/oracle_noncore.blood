@@ -66,12 +66,12 @@ priv fn airo_parse_noncore_index(text: str) -> AiroNoncoreIndexOutcome {
                 return .Error { message: "index line ${lineno}: invalid json at byte ${at}" }
             },
         }
-        let .Some(proto_str) = ai.internal.json_str(val, "protocol") else { continue }
+        let .Some(proto_str) = json_str(val, "protocol") else { continue }
         let .Some(proto) = airo_parse_noncore_proto(proto_str) else { continue }
-        let .Some(rel_path) = ai.internal.json_str(val, "path") else {
+        let .Some(rel_path) = json_str(val, "path") else {
             return .Error { message: "index line ${lineno}: missing or non-string path" }
         }
-        let .Some(interaction) = ai.internal.json_u64(val, "interaction") else {
+        let .Some(interaction) = json_u64(val, "interaction") else {
             return .Error { message: "index line ${lineno}: missing or invalid interaction" }
         }
         rows.push(AiroNoncoreRow { path: rel_path, protocol: proto, interaction })
@@ -207,7 +207,7 @@ priv fn airo_encode_embed_line(
 ) {
     let proto = airo_detect_embed_proto(row, url)
     try {
-        let resp = ai.embedding_decode_response(proto, status, body)?
+        let resp = airo_stub_embed(proto, status, body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"model\":")
         std.json.push_str(mut out, resp.model)
@@ -230,7 +230,6 @@ priv fn airo_encode_embed_line(
         }
         out.push_str("]}}\n")
     } catch {
-        std.json.Bad { at, .. } => airo_encode_payload_err(key, status, "InvalidOutput", "invalid json at byte ${at}", mut out),
         ai.Error { kind, message, .. } => airo_encode_payload_err(key, status, airo_error_kind_name(kind), message, mut out),
     }
 }
@@ -253,7 +252,7 @@ priv fn airo_encode_decision_line(
     mut out: std.bytes.Bytes,
 ) {
     try {
-        let resp = ai.decode_decision_auto(req_url, req_body, resp_body)?
+        let resp = airo_decode_decision_via_stub(req_url, status, req_body, resp_body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"usage\":")
         match resp.usage {
@@ -307,7 +306,7 @@ priv fn airo_encode_decision_line(
 
 priv fn airo_encode_compact_line(key: AiroRowKey, status: u16, body: str, mut out: std.bytes.Bytes) {
     try {
-        let resp = ai.decode_compact_response(status, body)?
+        let resp = airo_stub_compact(status, body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"id\":")
         std.json.push_str(mut out, resp.id)
@@ -339,7 +338,7 @@ priv fn airo_encode_compact_line(key: AiroRowKey, status: u16, body: str, mut ou
 
 priv fn airo_encode_extraction_line(key: AiroRowKey, status: u16, body: str, mut out: std.bytes.Bytes) {
     try {
-        let resp = ai.decode_extraction_response(status, body)?
+        let resp = airo_stub_extract(status, body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"model\":")
         std.json.push_str(mut out, resp.model)

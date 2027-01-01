@@ -5,29 +5,29 @@ priv const AIT_ANTHROPIC_VERSION: str = "2023-06-01"
 priv const AIT_ANTHROPIC_BETA: str = "interleaved-thinking-2025-05-14"
 
 /// Default `max_tokens` emitted by Anthropic Messages when `Request.max_tokens` is `.None`.
-pub const ANTHROPIC_DEFAULT_MAX_TOKENS: u64 = 32_000u64
+priv const ANTHROPIC_DEFAULT_MAX_TOKENS: u64 = 32_000u64
 
 /// Anthropic beta flag enabling `speed` fast-mode requests.
-pub const ANTHROPIC_FAST_MODE_BETA: str = "fast-mode-2026-02-01"
+priv const ANTHROPIC_FAST_MODE_BETA: str = "fast-mode-2026-02-01"
 
 /// Anthropic beta flag enabling thinking-block prefix-binding controls.
-pub const ANTHROPIC_THINKING_BINDING_BETA: str = "thinking-binding-controls-2026-08-01"
+priv const ANTHROPIC_THINKING_BINDING_BETA: str = "thinking-binding-controls-2026-08-01"
 
 /// Anthropic beta flag enabling `thinking.display = "titles"`.
-pub const ANTHROPIC_THINKING_TITLES_BETA: str = "thinking-display-titles-2026-12-01"
+priv const ANTHROPIC_THINKING_TITLES_BETA: str = "thinking-display-titles-2026-12-01"
 
 /// Anthropic beta flag enabling `thinking.display = "updates"`.
-pub const ANTHROPIC_THINKING_UPDATES_BETA: str = "thinking-display-updates-2026-08-18"
+priv const ANTHROPIC_THINKING_UPDATES_BETA: str = "thinking-display-updates-2026-08-18"
 
 @derive(Copy, Eq, Show)
-pub enum Protocol {
+priv enum Protocol {
     OpenAiChat,
     OpenAiResponses,
     Anthropic,
     Google,
 }
 
-pub fn Protocol.wire(p: Protocol) -> str {
+priv fn protocol_wire(p: Protocol) -> str {
     match p {
         .OpenAiChat => "openai-chat"
         .OpenAiResponses => "openai-responses"
@@ -36,7 +36,7 @@ pub fn Protocol.wire(p: Protocol) -> str {
     }
 }
 
-pub fn Protocol.parse(s: str) -> Option<Protocol> {
+priv fn protocol_parse(s: str) -> Option<Protocol> {
     match std.text.ascii_lower_str(s) {
         "openai-chat" | "openai" | "chat" => .Some(.OpenAiChat),
         "openai-responses" | "responses" => .Some(.OpenAiResponses),
@@ -51,7 +51,7 @@ pub struct Header {
     pub value: str,
 }
 
-pub struct HttpPost {
+priv struct HttpPost {
     pub url: str,
     pub headers: Vec<Header>,
     pub body: str,
@@ -59,13 +59,13 @@ pub struct HttpPost {
 }
 
 /// Terminal outcome of a streaming SSE HTTP POST.
-pub enum StreamStop {
+priv enum StreamStop {
     Done { status: u16 },
     Cancelled,
     Error { err: Error },
 }
 
-pub struct ProviderConfig {
+priv struct ProviderConfig {
     pub id: str,
     pub protocol: Protocol = .OpenAiChat,
     pub base_url: str,
@@ -86,11 +86,11 @@ pub struct ProviderConfig {
     pub require_assistant_after_tool: bool = false,
 }
 
-pub fn provider_opencode(api_key: str) -> ProviderConfig {
+priv fn provider_opencode(api_key: str) -> ProviderConfig {
     provider_opencode_for(.OpenAiChat, api_key)
 }
 
-pub fn provider_opencode_for(proto: Protocol, api_key: str) -> ProviderConfig {
+priv fn provider_opencode_for(proto: Protocol, api_key: str) -> ProviderConfig {
     let base_url: str = match proto {
         .OpenAiChat | .OpenAiResponses => AIP_URL_OPENCODE_OPENAI,
         .Anthropic => AIP_URL_OPENCODE_ANTHROPIC,
@@ -99,22 +99,22 @@ pub fn provider_opencode_for(proto: Protocol, api_key: str) -> ProviderConfig {
     provider_with_protocol("opencode", proto, base_url, api_key)
 }
 
-pub fn provider_anthropic(api_key: str) -> ProviderConfig {
+priv fn provider_anthropic(api_key: str) -> ProviderConfig {
     provider_with_protocol("anthropic", .Anthropic, AIP_URL_ANTHROPIC, api_key)
 }
 
-pub fn provider_openai_responses(api_key: str) -> ProviderConfig {
+priv fn provider_openai_responses(api_key: str) -> ProviderConfig {
     provider_with_protocol("openai", .OpenAiResponses, AIP_URL_OPENAI, api_key)
 }
 
-pub fn provider_google(api_key: str) -> ProviderConfig {
+priv fn provider_google(api_key: str) -> ProviderConfig {
     provider_with_protocol("google", .Google, AIP_URL_GOOGLE, api_key)
 }
 
 /// Builds a `ProviderConfig` with default authentication and header settings for `proto`.
 /// For `.Anthropic`, `id` selects `is_native_anthropic` (`id == "anthropic"`), which causes
 /// `ProviderConfig.endpoint_url` to append `?beta=true` to `/messages` for native Anthropic.
-pub fn provider_with_protocol(id: str, proto: Protocol, base_url: str, api_key: str) -> ProviderConfig {
+priv fn provider_with_protocol(id: str, proto: Protocol, base_url: str, api_key: str) -> ProviderConfig {
     match proto {
         .OpenAiChat => ProviderConfig {
             id: id.clone(),
@@ -204,7 +204,7 @@ priv fn ait_trim_leading_slashes(s: str) -> str {
     s[start..s.len()].clone()
 }
 
-pub fn ProviderConfig.endpoint_url(config: ProviderConfig, model: str) -> str {
+priv fn provider_config_endpoint_url(config: ProviderConfig, model: str) -> str {
     let base = ais_trim_trailing_slashes(config.base_url)
     if config.path.len() > 0u64 {
         let trimmed = ait_trim_leading_slashes(config.path)
@@ -287,7 +287,7 @@ priv fn parse_claude_version(model: str) -> Option<(u64, u64)> {
 
 /// Whether `model` identifies a Claude release at or above `major.minor`
 /// (mirrors upstream `claudeAtLeast`).
-pub fn claude_at_least(model: str, major: u64, minor: u64) -> bool {
+priv fn claude_at_least(model: str, major: u64, minor: u64) -> bool {
     let .Some(ver) = parse_claude_version(model) else { return false }
     let (maj, min) = ver
     maj > major || (maj == major && min >= minor)
@@ -295,13 +295,13 @@ pub fn claude_at_least(model: str, major: u64, minor: u64) -> bool {
 
 /// Whether `model` defaults to thinking-block prefix binding (Claude 5.1+, mirrors upstream
 /// `supportsThinkingBlockBinding` without capability override).
-pub fn claude_supports_block_binding(model: str) -> bool {
+priv fn claude_supports_block_binding(model: str) -> bool {
     claude_at_least(model, 5u64, 1u64)
 }
 
 /// Whether `model` pairs reasoning effort with adaptive thinking (Claude 4.6+, mirrors upstream
 /// `supportsAdaptiveThinking`).
-pub fn claude_supports_adaptive_thinking(model: str) -> bool {
+priv fn claude_supports_adaptive_thinking(model: str) -> bool {
     claude_at_least(model, 4u64, 6u64)
 }
 
@@ -333,7 +333,7 @@ priv fn push_beta_tokens(mut out: Vec<str>, raw: str) {
 
 /// Effective Anthropic Messages `thinking` mode resolved from a `Request`.
 @derive(Copy, Eq, Show)
-pub enum AnthropicThinkingMode {
+priv enum AnthropicThinkingMode {
     /// `thinking.type = "adaptive"`.
     Adaptive,
     /// `thinking.type = "enabled"` with a fitted `budget_tokens`.
@@ -343,7 +343,7 @@ pub enum AnthropicThinkingMode {
 /// Effective Anthropic Messages `thinking` configuration shared by request encoding and
 /// `anthropic_beta_header`.
 @derive(Eq, Show)
-pub struct AnthropicThinkingConfig {
+priv struct AnthropicThinkingConfig {
     pub mode: AnthropicThinkingMode,
     pub display: str = "",
     pub block_binding: bool = false,
@@ -352,7 +352,7 @@ pub struct AnthropicThinkingConfig {
 /// Resolves the effective Anthropic Messages `thinking` configuration for `req`, fitting explicit
 /// budgets against `req.max_tokens ?? ANTHROPIC_DEFAULT_MAX_TOKENS` via
 /// `fit_anthropic_thinking_budget`. Returns `.None` when thinking is omitted or disabled.
-pub fn resolve_anthropic_thinking(req: Request) -> Option<AnthropicThinkingConfig> {
+priv fn resolve_anthropic_thinking(req: Request) -> Option<AnthropicThinkingConfig> {
     match req.reasoning {
         .None => if claude_supports_block_binding(req.model) {
             .Some(AnthropicThinkingConfig {
@@ -393,7 +393,7 @@ pub fn resolve_anthropic_thinking(req: Request) -> Option<AnthropicThinkingConfi
 /// upstream `requiredBetaHeaders` order (`interleaved-thinking-2025-05-14`, `fast-mode-2026-02-01`
 /// when `req.anthropic.speed` is set, then thinking-binding and thinking-titles from
 /// `resolve_anthropic_thinking`).
-pub fn anthropic_beta_header(config: ProviderConfig, req: Request) -> str {
+priv fn anthropic_beta_header(config: ProviderConfig, req: Request) -> str {
     let tokens: Vec<str> = []
     push_beta_tokens(mut tokens, config.anthropic_beta)
     if tokens.len() == 0u64 { return "" }
@@ -487,7 +487,7 @@ priv fn ProviderConfig.headers_with_beta(cfg: ProviderConfig, beta: str) -> Vec<
     hs
 }
 
-pub fn ProviderConfig.build_headers(config: ProviderConfig) -> Vec<Header> {
+priv fn provider_config_build_headers(config: ProviderConfig) -> Vec<Header> {
     let beta = if config.protocol == .Anthropic {
         let tokens: Vec<str> = []
         push_beta_tokens(mut tokens, config.anthropic_beta)
@@ -508,13 +508,13 @@ priv fn ait_apply_header_overrides(mut hs: Vec<Header>, overrides: Vec<Header>) 
     }
 }
 
-pub fn ProviderConfig.build_post(config: ProviderConfig, req: Request) -> HttpPost fails { Error } {
+priv fn provider_config_build_post(config: ProviderConfig, req: Request) -> HttpPost fails { Error } {
     let body = try_encode_request(req, config)?
     let beta = if config.protocol == .Anthropic { anthropic_beta_header(config, req) } else { "" }
     let headers = config.headers_with_beta(beta)
     ait_apply_header_overrides(mut headers, req.headers)
     HttpPost {
-        url: config.endpoint_url(req.model),
+        url: provider_config_endpoint_url(config, req.model),
         headers,
         body,
     }

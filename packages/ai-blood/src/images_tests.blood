@@ -126,12 +126,12 @@ test "aii_encode_request_all_protocols" {
         response_format: .Some("b64_json"),
     })?
     let oai: std.json.Value = std.json.decode<std.json.Value>(oai_raw)?
-    assert ai.internal.json_str(oai, "model") == .Some("gpt-image-1")
-    assert ai.internal.json_str(oai, "prompt") == .Some("a red \"circle\"")
-    assert ai.internal.json_u64(oai, "n") == .Some(2u64)
-    assert ai.internal.json_str(oai, "size") == .Some("1536x1024")
-    assert ai.internal.json_str(oai, "quality") == .Some("high")
-    assert ai.internal.json_str(oai, "response_format") == .Some("b64_json")
+    assert json_str(oai, "model") == .Some("gpt-image-1")
+    assert json_str(oai, "prompt") == .Some("a red \"circle\"")
+    assert json_u64(oai, "n") == .Some(2u64)
+    assert json_str(oai, "size") == .Some("1536x1024")
+    assert json_str(oai, "quality") == .Some("high")
+    assert json_str(oai, "response_format") == .Some("b64_json")
 
     let g_raw: str = encode_image_request(.Google, ImageRequest {
         model: "gemini-image",
@@ -143,9 +143,9 @@ test "aii_encode_request_all_protocols" {
     let g: std.json.Value = std.json.decode<std.json.Value>(g_raw)?
     let gc: std.json.Value = g.get("generationConfig")?
     let ic: std.json.Value = gc.get("imageConfig")?
-    assert ai.internal.json_str(ic, "aspectRatio") == .Some("1:1")
-    assert ai.internal.json_str(ic, "imageSize") == .Some("512")
-    assert ai.internal.json_u64(gc, "seed") == .Some(42u64)
+    assert json_str(ic, "aspectRatio") == .Some("1:1")
+    assert json_str(ic, "imageSize") == .Some("512")
+    assert json_u64(gc, "seed") == .Some(42u64)
 
     let x_raw: str = encode_image_request(.Xai, ImageRequest {
         model: "grok-image",
@@ -154,9 +154,9 @@ test "aii_encode_request_all_protocols" {
         size: .Some("2K"),
     })?
     let x: std.json.Value = std.json.decode<std.json.Value>(x_raw)?
-    assert ai.internal.json_str(x, "resolution") == .Some("2k")
-    assert ai.internal.json_str(x, "response_format") == .Some("b64_json")
-    assert ai.internal.json_str(x, "aspect_ratio") == .Some("16:9")
+    assert json_str(x, "resolution") == .Some("2k")
+    assert json_str(x, "response_format") == .Some("b64_json")
+    assert json_str(x, "aspect_ratio") == .Some("16:9")
 
     let gi_raw: str = encode_image_request(.GoogleInteractions, ImageRequest {
         model: "gemini-image",
@@ -167,13 +167,13 @@ test "aii_encode_request_all_protocols" {
         seed: .Some(9i64),
     })?
     let gi: std.json.Value = std.json.decode<std.json.Value>(gi_raw)?
-    assert ai.internal.json_get(gi, "input").is_none()
-    assert ai.internal.json_bool(gi, "background") == .Some(true)
-    assert ai.internal.json_bool(gi, "store") == .Some(true)
+    assert json_get(gi, "input").is_none()
+    assert json_bool(gi, "background") == .Some(true)
+    assert json_bool(gi, "store") == .Some(true)
     let gi_rf: std.json.Value = gi.get("response_format")?
-    assert ai.internal.json_str(gi_rf, "type") == .Some("image")
-    assert ai.internal.json_str(gi_rf, "image_size") == .Some("1K")
-    assert ai.internal.json_str(gi_rf, "mime_type") == .Some("image/jpeg")
+    assert json_str(gi_rf, "type") == .Some("image")
+    assert json_str(gi_rf, "image_size") == .Some("1K")
+    assert json_str(gi_rf, "mime_type") == .Some("image/jpeg")
 
     let cf_raw: str = encode_image_request(.CloudflareWorkersAi, ImageRequest {
         model: "@cf/org/model",
@@ -182,9 +182,9 @@ test "aii_encode_request_all_protocols" {
         seed: .Some(3i64),
     })?
     let cf: std.json.Value = std.json.decode<std.json.Value>(cf_raw)?
-    assert ai.internal.json_u64(cf, "width") == .Some(256u64)
-    assert ai.internal.json_u64(cf, "height") == .Some(512u64)
-    assert ai.internal.json_u64(cf, "seed") == .Some(3u64)
+    assert json_u64(cf, "width") == .Some(256u64)
+    assert json_u64(cf, "height") == .Some(512u64)
+    assert json_u64(cf, "seed") == .Some(3u64)
 
     let ali_raw: str = encode_image_request(.Alibaba, ImageRequest {
         model: "qwen-image",
@@ -195,9 +195,9 @@ test "aii_encode_request_all_protocols" {
     })?
     let ali: std.json.Value = std.json.decode<std.json.Value>(ali_raw)?
     let ali_p: std.json.Value = ali.get("parameters")?
-    assert ai.internal.json_str(ali_p, "size") == .Some("512*512")
-    assert ai.internal.json_u64(ali_p, "n") == .Some(2u64)
-    assert ai.internal.json_u64(ali_p, "seed") == .Some(7u64)
+    assert json_str(ali_p, "size") == .Some("512*512")
+    assert json_u64(ali_p, "n") == .Some(2u64)
+    assert json_u64(ali_p, "seed") == .Some(7u64)
 
     let meta_raw: str = encode_image_request(.Meta, ImageRequest {
         model: "meta-image",
@@ -206,8 +206,8 @@ test "aii_encode_request_all_protocols" {
         response_format: .Some("png"),
     })?
     let meta: std.json.Value = std.json.decode<std.json.Value>(meta_raw)?
-    assert ai.internal.json_str(meta, "output_format") == .Some("png")
-    assert ai.internal.json_str(meta, "size") == .Some("256x256")
+    assert json_str(meta, "output_format") == .Some("png")
+    assert json_str(meta, "size") == .Some("256x256")
 
     let mm_raw: str = encode_image_request(.Minimax, ImageRequest {
         model: "image-01",
@@ -215,9 +215,9 @@ test "aii_encode_request_all_protocols" {
         size: .Some("512x512"),
     })?
     let mm: std.json.Value = std.json.decode<std.json.Value>(mm_raw)?
-    assert ai.internal.json_u64(mm, "width") == .Some(512u64)
-    assert ai.internal.json_u64(mm, "height") == .Some(512u64)
-    assert ai.internal.json_str(mm, "response_format") == .Some("base64")
+    assert json_u64(mm, "width") == .Some(512u64)
+    assert json_u64(mm, "height") == .Some(512u64)
+    assert json_str(mm, "response_format") == .Some("base64")
 
     let zai_raw: str = encode_image_request(.Zai, ImageRequest {
         model: "cogview-4",
@@ -226,8 +226,8 @@ test "aii_encode_request_all_protocols" {
         quality: .Some("standard"),
     })?
     let zai: std.json.Value = std.json.decode<std.json.Value>(zai_raw)?
-    assert ai.internal.json_str(zai, "size") == .Some("1024x1024")
-    assert ai.internal.json_str(zai, "quality") == .Some("standard")
+    assert json_str(zai, "size") == .Some("1024x1024")
+    assert json_str(zai, "quality") == .Some("standard")
 
     // Invalid and unsupported request inputs.
     assert aii_test_encode_err(.OpenAi, ImageRequest { model: "m", prompt: "p", n: 0u64 }) == .Some(.InvalidRequest)
@@ -590,29 +590,29 @@ priv fn image_poll_action_err(
 }
 
 test "ImageJobStatus parse, wire, is_terminal, and decoded responses" {
-    assert ImageJobStatus.parse(" queued ") == .Queued
-    assert ImageJobStatus.parse("PENDING") == .Queued
-    assert ImageJobStatus.parse("PRE-PROCESSING") == .Queued
-    assert ImageJobStatus.parse("in_progress") == .InProgress
-    assert ImageJobStatus.parse("RUNNING") == .InProgress
-    assert ImageJobStatus.parse("requires_continuation") == .InProgress
-    assert ImageJobStatus.parse("completed") == .Completed
-    assert ImageJobStatus.parse("SUCCEEDED") == .Completed
-    assert ImageJobStatus.parse("incomplete") == .Completed
-    assert ImageJobStatus.parse("failed") == .Failed
-    assert ImageJobStatus.parse("expired") == .Failed
-    assert ImageJobStatus.parse("EXPIRED") == .Failed
-    assert ImageJobStatus.parse("CANCELED") == .Cancelled
-    assert ImageJobStatus.parse("cancelled") == .Cancelled
-    assert ImageJobStatus.parse("suspended") == .Unknown
-    assert ImageJobStatus.parse("") == .Unknown
+    assert image_job_status_parse(" queued ") == .Queued
+    assert image_job_status_parse("PENDING") == .Queued
+    assert image_job_status_parse("PRE-PROCESSING") == .Queued
+    assert image_job_status_parse("in_progress") == .InProgress
+    assert image_job_status_parse("RUNNING") == .InProgress
+    assert image_job_status_parse("requires_continuation") == .InProgress
+    assert image_job_status_parse("completed") == .Completed
+    assert image_job_status_parse("SUCCEEDED") == .Completed
+    assert image_job_status_parse("incomplete") == .Completed
+    assert image_job_status_parse("failed") == .Failed
+    assert image_job_status_parse("expired") == .Failed
+    assert image_job_status_parse("EXPIRED") == .Failed
+    assert image_job_status_parse("CANCELED") == .Cancelled
+    assert image_job_status_parse("cancelled") == .Cancelled
+    assert image_job_status_parse("suspended") == .Unknown
+    assert image_job_status_parse("") == .Unknown
 
-    assert ImageJobStatus.wire(.Queued) == "queued"
-    assert ImageJobStatus.wire(.InProgress) == "in_progress"
-    assert ImageJobStatus.wire(.Completed) == "completed"
-    assert ImageJobStatus.wire(.Failed) == "failed"
-    assert ImageJobStatus.wire(.Cancelled) == "cancelled"
-    assert ImageJobStatus.wire(.Unknown) == "unknown"
+    assert image_job_status_wire(.Queued) == "queued"
+    assert image_job_status_wire(.InProgress) == "in_progress"
+    assert image_job_status_wire(.Completed) == "completed"
+    assert image_job_status_wire(.Failed) == "failed"
+    assert image_job_status_wire(.Cancelled) == "cancelled"
+    assert image_job_status_wire(.Unknown) == "unknown"
 
     assert !ImageJobStatus.is_terminal(.Queued)
     assert !ImageJobStatus.is_terminal(.InProgress)
@@ -696,10 +696,10 @@ test "image edit encoding and build_image_request across protocols" {
     let oai_imgs = oai.get("images")?
     let oai_0 = oai_imgs.at(0u64)?
     let oai_1 = oai_imgs.at(1u64)?
-    assert ai.internal.json_str(oai_0, "image_url") == .Some("data:image/jpeg;base64,${AII_TEST_JPEG_B64}")
-    assert ai.internal.json_str(oai_1, "file_id") == .Some("file_abc123")
+    assert json_str(oai_0, "image_url") == .Some("data:image/jpeg;base64,${AII_TEST_JPEG_B64}")
+    assert json_str(oai_1, "file_id") == .Some("file_abc123")
     let oai_mask = oai.get("mask")?
-    assert ai.internal.json_str(oai_mask, "image_url") == .Some("data:image/png;base64,${AII_TEST_PNG_B64}")
+    assert json_str(oai_mask, "image_url") == .Some("data:image/png;base64,${AII_TEST_PNG_B64}")
 
     // OpenAI .JsonEdits allows all-inline JSON edits on /images/edits.
     let oai_je = build_image_request(.OpenAi, ImageRequest {
@@ -719,10 +719,10 @@ test "image edit encoding and build_image_request across protocols" {
     })?
     assert oai_ref.path == "/images/generations"
     let oai_ref_json = std.json.decode<std.json.Value>(oai_ref.body)?
-    assert ai.internal.json_get(oai_ref_json, "images").is_none()
+    assert json_get(oai_ref_json, "images").is_none()
     let ref_0 = oai_ref_json.get("input_references")?.at(0u64)?
-    assert ai.internal.json_str(ref_0, "type") == .Some("image_url")
-    assert ai.internal.json_str(ref_0.get("image_url")?, "url") == .Some("https://example.com/ref.png")
+    assert json_str(ref_0, "type") == .Some("image_url")
+    assert json_str(ref_0.get("image_url")?, "url") == .Some("https://example.com/ref.png")
 
     // Google: text part first, then inlineData / fileData; also `models/`-prefixed ID.
     let g_http = build_image_request(.Google, ImageRequest {
@@ -736,12 +736,12 @@ test "image edit encoding and build_image_request across protocols" {
     assert g_http.path == "/models/gemini-image:generateContent"
     let g = std.json.decode<std.json.Value>(g_http.body)?
     let g_parts = g.get("contents")?.at(0u64)?.get("parts")?
-    assert ai.internal.json_str(g_parts.at(0u64)?, "text") == .Some("make it bright")
+    assert json_str(g_parts.at(0u64)?, "text") == .Some("make it bright")
     let g_in = g_parts.at(1u64)?.get("inlineData")?
-    assert ai.internal.json_str(g_in, "mimeType") == .Some("image/jpeg")
-    assert ai.internal.json_str(g_in, "data") == .Some(AII_TEST_JPEG_B64)
+    assert json_str(g_in, "mimeType") == .Some("image/jpeg")
+    assert json_str(g_in, "data") == .Some(AII_TEST_JPEG_B64)
     let g_fd = g_parts.at(2u64)?.get("fileData")?
-    assert ai.internal.json_str(g_fd, "fileUri") == .Some("gs://bucket/src.png")
+    assert json_str(g_fd, "fileUri") == .Some("gs://bucket/src.png")
 
     let g_pref = build_image_request(
         .Google,
@@ -765,24 +765,24 @@ test "image edit encoding and build_image_request across protocols" {
     })?
     assert gi_http.path == "/interactions"
     let gi = std.json.decode<std.json.Value>(gi_http.body)?
-    assert ai.internal.json_str(gi, "previous_interaction_id") == .Some("int-prev-1")
-    assert ai.internal.json_bool(gi, "background") == .Some(true)
-    assert ai.internal.json_bool(gi, "store") == .Some(true)
+    assert json_str(gi, "previous_interaction_id") == .Some("int-prev-1")
+    assert json_bool(gi, "background") == .Some(true)
+    assert json_bool(gi, "store") == .Some(true)
     let gi_inp = gi.get("input")?
     let gi_base = gi_inp.at(0u64)?
-    assert ai.internal.json_str(gi_base, "type") == .Some("image")
-    assert ai.internal.json_str(gi_base, "data") == .Some(AII_TEST_JPEG_B64)
-    assert ai.internal.json_str(gi_base, "mime_type") == .Some("image/jpeg")
+    assert json_str(gi_base, "type") == .Some("image")
+    assert json_str(gi_base, "data") == .Some(AII_TEST_JPEG_B64)
+    assert json_str(gi_base, "mime_type") == .Some("image/jpeg")
     let gi_base_ann = gi_base.get("annotations")?.at(0u64)?
-    assert ai.internal.json_str(gi_base_ann, "reference_type") == .Some("base_image")
+    assert json_str(gi_base_ann, "reference_type") == .Some("base_image")
     let gi_ref = gi_inp.at(1u64)?
-    assert ai.internal.json_str(gi_ref, "uri")
+    assert json_str(gi_ref, "uri")
         == .Some("https://generativelanguage.googleapis.com/v1beta/files/abc")
-    assert ai.internal.json_str(gi_ref, "mime_type") == .Some("image/png")
+    assert json_str(gi_ref, "mime_type") == .Some("image/png")
     let gi_mask_ann = gi_inp.at(2u64)?.get("annotations")?.at(0u64)?
-    assert ai.internal.json_str(gi_mask_ann, "reference_type") == .Some("mask")
-    assert ai.internal.json_str(gi_inp.at(3u64)?, "type") == .Some("text")
-    assert ai.internal.json_str(gi_inp.at(3u64)?, "text") == .Some("turn green")
+    assert json_str(gi_mask_ann, "reference_type") == .Some("mask")
+    assert json_str(gi_inp.at(3u64)?, "type") == .Some("text")
+    assert json_str(gi_inp.at(3u64)?, "text") == .Some("turn green")
 
     // xAI: single image uses `image`, multiple use `images`.
     let x1_http = build_image_request(.Xai, ImageRequest {
@@ -792,9 +792,9 @@ test "image edit encoding and build_image_request across protocols" {
     })?
     assert x1_http.path == "/images/edits"
     let x1 = std.json.decode<std.json.Value>(x1_http.body)?
-    assert ai.internal.json_str(x1.get("image")?, "url") == .Some("https://example.com/in.png")
-    assert ai.internal.json_str(x1.get("image")?, "type") == .Some("image_url")
-    assert ai.internal.json_get(x1, "images").is_none()
+    assert json_str(x1.get("image")?, "url") == .Some("https://example.com/in.png")
+    assert json_str(x1.get("image")?, "type") == .Some("image_url")
+    assert json_get(x1, "images").is_none()
 
     let x2_raw = encode_image_request(.Xai, ImageRequest {
         model: "grok-imagine-image",
@@ -805,8 +805,8 @@ test "image edit encoding and build_image_request across protocols" {
         ],
     })?
     let x2 = std.json.decode<std.json.Value>(x2_raw)?
-    assert ai.internal.json_get(x2, "image").is_none()
-    assert ai.internal.json_str(x2.get("images")?.at(1u64)?, "file_id") == .Some("file_x2")
+    assert json_get(x2, "image").is_none()
+    assert json_str(x2.get("images")?.at(1u64)?, "file_id") == .Some("file_x2")
 
     // Alibaba: image items precede text; relative path resolves against `.../api/v1`.
     let ali_http = build_image_request(.Alibaba, ImageRequest {
@@ -817,9 +817,9 @@ test "image edit encoding and build_image_request across protocols" {
     assert ali_http.path == "/services/aigc/multimodal-generation/generation"
     let ali = std.json.decode<std.json.Value>(ali_http.body)?
     let ali_c = ali.get("input")?.get("messages")?.at(0u64)?.get("content")?
-    assert ai.internal.json_str(ali_c.at(0u64)?, "image")
+    assert json_str(ali_c.at(0u64)?, "image")
         == .Some("data:image/jpeg;base64,${AII_TEST_JPEG_B64}")
-    assert ai.internal.json_str(ali_c.at(1u64)?, "text") == .Some("purple")
+    assert json_str(ali_c.at(1u64)?, "text") == .Some("purple")
 
     // Meta, MiniMax, Cloudflare (relative to Run API base URL), and Z.ai.
     let meta_http = build_image_request(.Meta, ImageRequest {
@@ -829,7 +829,7 @@ test "image edit encoding and build_image_request across protocols" {
     })?
     assert meta_http.path == "/images/edits"
     let meta = std.json.decode<std.json.Value>(meta_http.body)?
-    assert ai.internal.json_str(meta.get("images")?.at(0u64)?, "image_url")
+    assert json_str(meta.get("images")?.at(0u64)?, "image_url")
         == .Some("https://example.com/m.png")
 
     let mm_http = build_image_request(.Minimax, ImageRequest {
@@ -840,8 +840,8 @@ test "image edit encoding and build_image_request across protocols" {
     assert mm_http.path == "/image_generation"
     let mm = std.json.decode<std.json.Value>(mm_http.body)?
     let mm_ref = mm.get("subject_reference")?.at(0u64)?
-    assert ai.internal.json_str(mm_ref, "type") == .Some("character")
-    assert ai.internal.json_str(mm_ref, "image_file") == .Some("https://example.com/p.png")
+    assert json_str(mm_ref, "type") == .Some("character")
+    assert json_str(mm_ref, "image_file") == .Some("https://example.com/p.png")
 
     let cf_http = build_image_request(.CloudflareWorkersAi, ImageRequest {
         model: " @cf/org/img2img ",
@@ -850,7 +850,7 @@ test "image edit encoding and build_image_request across protocols" {
     })?
     assert cf_http.path == "/@cf/org/img2img"
     let cf = std.json.decode<std.json.Value>(cf_http.body)?
-    assert ai.internal.json_str(cf, "image_b64") == .Some(AII_TEST_PNG_B64)
+    assert json_str(cf, "image_b64") == .Some(AII_TEST_PNG_B64)
 
     let zai_http = build_image_request(.Zai, ImageRequest {
         model: "cogview-4",
@@ -1087,7 +1087,7 @@ test "fit_aspect scales both edges proportionally and rounds away from limits" {
         aspect_ratio: .Some("16:9"),
     })?
     let zai: std.json.Value = std.json.decode<std.json.Value>(zai_raw)?
-    assert ai.internal.json_str(zai, "size") == .Some("1824x1024")
+    assert json_str(zai, "size") == .Some("1824x1024")
 }
 
 test "responses image_generation_call classifies item.error instead of outer event" {
@@ -1186,8 +1186,8 @@ test "openai images maps svg output_format to image/svg+xml and preserves svg_us
     assert resp.usage.is_none()
     let .Some(su_raw) = resp.svg_usage_json else { assert false; return }
     let su = std.json.decode<std.json.Value>(su_raw)?
-    assert ai.internal.json_str(su, "model") == .Some("svg-1")
-    assert ai.internal.json_u64(su, "total_tokens") == .Some(50u64)
+    assert json_str(su, "model") == .Some("svg-1")
+    assert json_u64(su, "total_tokens") == .Some(50u64)
 
     let null_body = "{\"data\":[{\"b64_json\":\"${svg_b64}\"}],\"output_format\":\"SVG\",\"svg_usage\":null}"
     let null_resp = decode_image_response(.OpenAi, 200u16, "application/json", null_body)?

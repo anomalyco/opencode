@@ -46,7 +46,7 @@ priv fn aicp_check_placement(
     want_msgs: Vec<u64>,
     want_ttl: Option<CacheTtl>,
 ) -> bool {
-    let plan: CachePlan = plan_cache_policy(aicp_placement_layout(), .Some(ExplicitCache.all()), policy)
+    let plan: CachePlan = plan_cache_policy(aicp_placement_layout(), .Some(explicit_cache_all()), policy)
     if plan.tool_node.is_some() != want_tool { return false }
     if want_tool && !aicp_eq_u64s(plan.tool_path, [0u64]) { return false }
     if !aicp_eq_u64s(plan.system_indices, want_sys) { return false }
@@ -77,8 +77,8 @@ test "cache ttl parses strict upstream duration grammar and formats back" {
     assert CacheTtl.wire(CacheTtl { amount: 250u64, unit: .Ms }) == "250ms"
     assert CacheTtl.wire(CacheTtl { amount: 12u64, unit: .Sec }) == "12s"
     assert CacheTtl.wire(CacheTtl { amount: 2u64, unit: .Day }) == "2d"
-    assert CacheHintKind.wire(.Ephemeral) == "ephemeral"
-    assert CacheHintKind.wire(.Persistent) == "persistent"
+    assert cache_hint_kind_wire(.Ephemeral) == "ephemeral"
+    assert cache_hint_kind_wire(.Persistent) == "persistent"
 
     assert CacheTtl.parse("") is .None
     assert CacheTtl.parse("5") is .None
@@ -98,18 +98,18 @@ test "explicit_cache and gateway_cache classify upstream model prefixes and alia
     assert explicit_cache(.None) is .None
     assert explicit_cache(.Some(.Disabled)) is .None
     assert explicit_cache(.Some(.Enabled { explicit: .None })) is .None
-    assert explicit_cache(.Some(.Enabled { explicit: .Some(ExplicitCache.all()) })) == .Some(ExplicitCache.all())
-    assert explicit_cache(.Some(.Enabled { explicit: .Some(ExplicitCache.qwen()) })) == .Some(ExplicitCache.qwen())
+    assert explicit_cache(.Some(.Enabled { explicit: .Some(explicit_cache_all()) })) == .Some(explicit_cache_all())
+    assert explicit_cache(.Some(.Enabled { explicit: .Some(explicit_cache_qwen()) })) == .Some(explicit_cache_qwen())
 
-    assert gateway_cache("anthropic/claude-sonnet-4-5") == .Some(ExplicitCache.all())
-    assert gateway_cache("~anthropic/claude-sonnet-latest") == .Some(ExplicitCache.all())
+    assert gateway_cache("anthropic/claude-sonnet-4-5") == .Some(explicit_cache_all())
+    assert gateway_cache("~anthropic/claude-sonnet-latest") == .Some(explicit_cache_all())
     assert gateway_cache("~~anthropic/claude-sonnet-latest") is .None
     assert gateway_cache("Anthropic/claude-sonnet-4-5") is .None
 
-    assert gateway_cache("qwen/qwen3-coder-plus") == .Some(ExplicitCache.qwen())
-    assert gateway_cache("~qwen/qwen3-coder-plus") == .Some(ExplicitCache.qwen())
-    assert gateway_cache("alibaba/qwen-max") == .Some(ExplicitCache.qwen())
-    assert gateway_cache("~alibaba/qwen-max") == .Some(ExplicitCache.qwen())
+    assert gateway_cache("qwen/qwen3-coder-plus") == .Some(explicit_cache_qwen())
+    assert gateway_cache("~qwen/qwen3-coder-plus") == .Some(explicit_cache_qwen())
+    assert gateway_cache("alibaba/qwen-max") == .Some(explicit_cache_qwen())
+    assert gateway_cache("~alibaba/qwen-max") == .Some(explicit_cache_qwen())
 
     assert gateway_cache("google/gemini-2.5-flash") is .None
     assert gateway_cache("openai/gpt-4o-mini") is .None
@@ -124,7 +124,7 @@ test "default and auto policies deduplicate single system block and mark last to
         system: [.None],
         messages: [aicp_user_text()],
     }
-    let p_undef: CachePlan = plan_cache_policy(single, .Some(ExplicitCache.all()), .None)
+    let p_undef: CachePlan = plan_cache_policy(single, .Some(explicit_cache_all()), .None)
     assert p_undef.changed
     assert p_undef.hint == CacheHint.ephemeral(.None)
     assert p_undef.tool_node is .None
@@ -136,7 +136,7 @@ test "default and auto policies deduplicate single system block and mark last to
         system: [.None, .None, .None],
         messages: [aicp_user_text(), aicp_assistant_text(), aicp_user_text()],
     }
-    let p_auto: CachePlan = plan_cache_policy(multi, .Some(ExplicitCache.all()), .Some(.Auto))
+    let p_auto: CachePlan = plan_cache_policy(multi, .Some(explicit_cache_all()), .Some(.Auto))
     assert p_auto.changed
     assert p_auto.tool_node == .Some(1u64)
     assert aicp_eq_u64s(p_auto.tool_path, [1u64])
@@ -220,25 +220,25 @@ test "target restrictions, implicit caching, and places_markers match upstream" 
         messages: [aicp_user_text()],
     }
 
-    let qwen_plan: CachePlan = plan_cache_policy(layout, .Some(ExplicitCache.qwen()), .None)
+    let qwen_plan: CachePlan = plan_cache_policy(layout, .Some(explicit_cache_qwen()), .None)
     assert qwen_plan.changed
     assert qwen_plan.tool_node is .None
     assert aicp_eq_u64s(qwen_plan.system_indices, [0u64])
     assert aicp_eq_marks(qwen_plan.message_marks, [CacheMessageMark { message_index: 0u64, part_index: 0u64 }])
 
-    let qwen_none: CachePlan = plan_cache_policy(layout, .Some(ExplicitCache.qwen()), .Some(.Disabled))
+    let qwen_none: CachePlan = plan_cache_policy(layout, .Some(explicit_cache_qwen()), .Some(.Disabled))
     assert !qwen_none.changed
 
     let implicit_plan: CachePlan = plan_cache_policy(layout, .None, .Some(.Auto))
     assert !implicit_plan.changed
     assert !places_markers(.None, .Some(.Auto))
-    assert !places_markers(.Some(ExplicitCache.all()), .Some(.Disabled))
+    assert !places_markers(.Some(explicit_cache_all()), .Some(.Disabled))
     assert !places_markers(.Some(ExplicitCache { targets: .Some(CacheTargets {}) }), .Some(.Auto))
     assert !places_markers(
-        .Some(ExplicitCache.qwen()),
+        .Some(explicit_cache_qwen()),
         .Some(.Custom { config: CachePolicyConfig { system: .Some(false), messages: .Off } }),
     )
-    assert places_markers(.Some(ExplicitCache.qwen()), .Some(.Auto))
+    assert places_markers(.Some(explicit_cache_qwen()), .Some(.Auto))
 
     let tail_zero_policy: CachePolicy = .Custom {
         config: CachePolicyConfig {
@@ -248,8 +248,8 @@ test "target restrictions, implicit caching, and places_markers match upstream" 
             ttl: .Some(CACHE_TTL_5M),
         },
     }
-    assert places_markers(.Some(ExplicitCache.all()), .Some(tail_zero_policy))
-    assert !plan_cache_policy(layout, .Some(ExplicitCache.all()), .Some(tail_zero_policy)).changed
+    assert places_markers(.Some(explicit_cache_all()), .Some(tail_zero_policy))
+    assert !plan_cache_policy(layout, .Some(explicit_cache_all()), .Some(tail_zero_policy)).changed
     assert request_ttl(.Some(tail_zero_policy)) == .Some(CACHE_TTL_5M)
     assert request_ttl(.Some(.Auto)) is .None
     assert request_ttl(.Some(.Disabled)) is .None
@@ -264,7 +264,7 @@ test "preserves manual hints, enforces four-breakpoint cap, and is idempotent" {
         system: [.Some(h1), .None],
         messages: [aicp_user_text()],
     }
-    let p_kept: CachePlan = apply_cache_policy(mut kept, .Some(ExplicitCache.all()), .Some(.Auto))
+    let p_kept: CachePlan = apply_cache_policy(mut kept, .Some(explicit_cache_all()), .Some(.Auto))
     assert p_kept.changed
     assert kept.system[0u64] == .Some(h1)
     assert kept.system[1u64] == .Some(h_def)
@@ -275,7 +275,7 @@ test "preserves manual hints, enforces four-breakpoint cap, and is idempotent" {
         system: [.None, .Some(h1), .None],
         messages: [aicp_user_text()],
     }
-    let p1: CachePlan = apply_cache_policy(mut capped, .Some(ExplicitCache.all()), .Some(.Auto))
+    let p1: CachePlan = apply_cache_policy(mut capped, .Some(explicit_cache_all()), .Some(.Auto))
     assert p1.changed
     assert p1.tool_node == .Some(0u64)
     assert aicp_eq_u64s(p1.system_indices, [0u64, 2u64])
@@ -287,7 +287,7 @@ test "preserves manual hints, enforces four-breakpoint cap, and is idempotent" {
     assert capped.messages[0u64].parts[0u64].cache is .None
     assert count_cache_hints(capped) == 4u64
 
-    let p2: CachePlan = apply_cache_policy(mut capped, .Some(ExplicitCache.all()), .Some(.Auto))
+    let p2: CachePlan = apply_cache_policy(mut capped, .Some(explicit_cache_all()), .Some(.Auto))
     assert !p2.changed
     assert count_cache_hints(capped) == 4u64
 
@@ -303,13 +303,13 @@ test "preserves manual hints, enforces four-breakpoint cap, and is idempotent" {
         messages: [aicp_user_text()],
     }
     assert count_cache_hints(over_cap) == 5u64
-    assert !plan_cache_policy(over_cap, .Some(ExplicitCache.all()), .Some(.Auto)).changed
+    assert !plan_cache_policy(over_cap, .Some(explicit_cache_all()), .Some(.Auto)).changed
 
     let none_preserves = CacheLayout {
         system: [.Some(h1)],
         messages: [aicp_user_text()],
     }
-    assert !apply_cache_policy(mut none_preserves, .Some(ExplicitCache.all()), .Some(.Disabled)).changed
+    assert !apply_cache_policy(mut none_preserves, .Some(explicit_cache_all()), .Some(.Disabled)).changed
     assert none_preserves.system[0u64] == .Some(h1)
 }
 
@@ -329,7 +329,7 @@ test "tool namespaces descend into final leaf without backtracking and guard cyc
     let only_tools: Option<CachePolicy> = .Some(.Custom {
         config: CachePolicyConfig { tools: .Some(true), system: .Some(false), messages: .Off },
     })
-    let p_ns: CachePlan = apply_cache_policy(mut ns_layout, .Some(ExplicitCache.all()), only_tools)
+    let p_ns: CachePlan = apply_cache_policy(mut ns_layout, .Some(explicit_cache_all()), only_tools)
     assert p_ns.changed
     assert p_ns.tool_node == .Some(2u64)
     assert aicp_eq_u64s(p_ns.tool_path, [0u64, 1u64])
@@ -342,12 +342,12 @@ test "tool namespaces descend into final leaf without backtracking and guard cyc
             root_len: .Some(2u64),
         },
     }
-    assert !plan_cache_policy(empty_tail_ns, .Some(ExplicitCache.all()), only_tools).changed
+    assert !plan_cache_policy(empty_tail_ns, .Some(explicit_cache_all()), only_tools).changed
 
     let marked_last = CacheLayout {
         tools: CacheToolTree { nodes: [.Leaf {}, .Leaf { cache: .Some(h_def) }] },
     }
-    assert !plan_cache_policy(marked_last, .Some(ExplicitCache.all()), only_tools).changed
+    assert !plan_cache_policy(marked_last, .Some(explicit_cache_all()), only_tools).changed
 
     let nested_budget = CacheLayout {
         tools: CacheToolTree {
@@ -371,7 +371,7 @@ test "tool namespaces descend into final leaf without backtracking and guard cyc
         tools: CacheToolTree { nodes: [.Namespace { start: 0u64, len: 1u64 }], root_len: .Some(1u64) },
     }
     assert count_cache_hints(cyclic) == 0u64
-    assert !plan_cache_policy(cyclic, .Some(ExplicitCache.all()), only_tools).changed
+    assert !plan_cache_policy(cyclic, .Some(explicit_cache_all()), only_tools).changed
 }
 
 test "message strategies handle tail ordering, role lookup, and non-cacheable parts" {
@@ -381,7 +381,7 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
     let tail2: Option<CachePolicy> = .Some(.Custom {
         config: CachePolicyConfig { messages: .Tail { count: 2u64 } },
     })
-    let p_t2: CachePlan = plan_cache_policy(conv, .Some(ExplicitCache.all()), tail2)
+    let p_t2: CachePlan = plan_cache_policy(conv, .Some(explicit_cache_all()), tail2)
     assert aicp_eq_marks(
         p_t2.message_marks,
         [
@@ -399,7 +399,7 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
 
     let p_last_user: CachePlan = plan_cache_policy(
         conv,
-        .Some(ExplicitCache.all()),
+        .Some(explicit_cache_all()),
         .Some(.Custom { config: CachePolicyConfig { messages: .LatestUserMessage } }),
     )
     assert aicp_eq_marks(p_last_user.message_marks, [CacheMessageMark { message_index: 2u64, part_index: 0u64 }])
@@ -407,7 +407,7 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
     let no_asst = CacheLayout { messages: [aicp_user_text()] }
     assert !plan_cache_policy(
         no_asst,
-        .Some(ExplicitCache.all()),
+        .Some(explicit_cache_all()),
         .Some(.Custom { config: CachePolicyConfig { messages: .LatestAssistant } }),
     ).changed
 
@@ -417,7 +417,7 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
     }
     let p_mixed: CachePlan = plan_cache_policy(
         mixed,
-        .Some(ExplicitCache.all()),
+        .Some(explicit_cache_all()),
         .Some(.Custom { config: CachePolicyConfig { messages: .LatestAssistant } }),
     )
     assert aicp_eq_marks(p_mixed.message_marks, [CacheMessageMark { message_index: 0u64, part_index: 0u64 }])
@@ -428,7 +428,7 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
     assert count_cache_hints(comp_only) == 0u64
     assert !plan_cache_policy(
         comp_only,
-        .Some(ExplicitCache.all()),
+        .Some(explicit_cache_all()),
         .Some(.Custom { config: CachePolicyConfig { messages: .LatestAssistant } }),
     ).changed
 
@@ -436,14 +436,14 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
         messages: [aicp_msg(.Assistant, [CachePartSlot { kind: .Text }, CachePartSlot { kind: .Cacheable }])],
     }
     assert aicp_eq_marks(
-        plan_cache_policy(text_pref, .Some(ExplicitCache.all()), .Some(.Auto)).message_marks,
+        plan_cache_policy(text_pref, .Some(explicit_cache_all()), .Some(.Auto)).message_marks,
         [CacheMessageMark { message_index: 0u64, part_index: 0u64 }],
     )
 
     let text_already_marked = CacheLayout {
         messages: [aicp_msg(.Assistant, [CachePartSlot { kind: .Text, cache: .Some(h_def) }, CachePartSlot { kind: .Cacheable }])],
     }
-    assert !plan_cache_policy(text_already_marked, .Some(ExplicitCache.all()), .Some(.Auto)).changed
+    assert !plan_cache_policy(text_already_marked, .Some(explicit_cache_all()), .Some(.Auto)).changed
 
     let sys_cap1: CachePlan = plan_cache_policy(
         CacheLayout { system: [.None, .None, .None], messages: [aicp_user_text()] },
@@ -456,11 +456,11 @@ test "message strategies handle tail ordering, role lookup, and non-cacheable pa
     let tail_empty = CacheLayout {
         messages: [aicp_user_text(), aicp_msg(.User, [])],
     }
-    assert !plan_cache_policy(tail_empty, .Some(ExplicitCache.all()), .Some(.Auto)).changed
+    assert !plan_cache_policy(tail_empty, .Some(explicit_cache_all()), .Some(.Auto)).changed
     assert aicp_eq_marks(
         plan_cache_policy(
             tail_empty,
-            .Some(ExplicitCache.all()),
+            .Some(explicit_cache_all()),
             .Some(.Custom { config: CachePolicyConfig { messages: .Tail { count: 10u64 } } }),
         ).message_marks,
         [CacheMessageMark { message_index: 0u64, part_index: 0u64 }],
@@ -473,11 +473,11 @@ test "tail breakpoint skips trailing and interleaved effort and tools markers" {
             aicp_user_text(),
             aicp_assistant_text(),
             aicp_user_text(),
-            CacheMessageSlot.effort_update(),
+            cache_msg_slot_effort_update(),
         ],
     }
     assert aicp_eq_marks(
-        plan_cache_policy(trailing_effort, .Some(ExplicitCache.all()), .Some(.Auto)).message_marks,
+        plan_cache_policy(trailing_effort, .Some(explicit_cache_all()), .Some(.Auto)).message_marks,
         [CacheMessageMark { message_index: 2u64, part_index: 0u64 }],
     )
 
@@ -486,11 +486,11 @@ test "tail breakpoint skips trailing and interleaved effort and tools markers" {
             aicp_user_text(),
             aicp_assistant_text(),
             aicp_user_text(),
-            CacheMessageSlot.tools_update(),
+            cache_msg_slot_tools_update(),
         ],
     }
     assert aicp_eq_marks(
-        plan_cache_policy(trailing_tools, .Some(ExplicitCache.all()), .Some(.Auto)).message_marks,
+        plan_cache_policy(trailing_tools, .Some(explicit_cache_all()), .Some(.Auto)).message_marks,
         [CacheMessageMark { message_index: 2u64, part_index: 0u64 }],
     )
 
@@ -498,15 +498,15 @@ test "tail breakpoint skips trailing and interleaved effort and tools markers" {
         messages: [
             aicp_user_text(),
             aicp_assistant_text(),
-            CacheMessageSlot.effort_update(),
+            cache_msg_slot_effort_update(),
             aicp_user_text(),
-            CacheMessageSlot.tools_update(),
+            cache_msg_slot_tools_update(),
         ],
     }
     assert aicp_eq_marks(
         plan_cache_policy(
             interleaved,
-            .Some(ExplicitCache.all()),
+            .Some(explicit_cache_all()),
             .Some(.Custom { config: CachePolicyConfig { messages: .Tail { count: 2u64 } } }),
         ).message_marks,
         [
@@ -516,9 +516,9 @@ test "tail breakpoint skips trailing and interleaved effort and tools markers" {
     )
 
     let markers_only = CacheLayout {
-        messages: [CacheMessageSlot.effort_update(), CacheMessageSlot.tools_update()],
+        messages: [cache_msg_slot_effort_update(), cache_msg_slot_tools_update()],
     }
-    assert !plan_cache_policy(markers_only, .Some(ExplicitCache.all()), .Some(.Auto)).changed
+    assert !plan_cache_policy(markers_only, .Some(explicit_cache_all()), .Some(.Auto)).changed
 
     assert !is_cache_marker_slot(CacheMessageSlot {
         role: .User,
@@ -560,7 +560,7 @@ test "plan_cache_for_request projects canonical schema Request" {
     }
     let plan: CachePlan = plan_cache_for_request(
         req,
-        .Some(ExplicitCache.all()),
+        .Some(explicit_cache_all()),
         .Some(.Custom { config: CachePolicyConfig { ttl: .Some(CACHE_TTL_1H) } }),
     )
     assert plan.changed
@@ -574,8 +574,8 @@ test "plan_cache_for_request projects canonical schema Request" {
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
     }
     // Request-level planner treats absent policy as a no-op (matching resolve_request_cache).
-    assert !plan_cache_for_request(no_sys, .Some(ExplicitCache.all()), .None).changed
-    let p_no_sys = plan_cache_for_request(no_sys, .Some(ExplicitCache.all()), .Some(.Auto))
+    assert !plan_cache_for_request(no_sys, .Some(explicit_cache_all()), .None).changed
+    let p_no_sys = plan_cache_for_request(no_sys, .Some(explicit_cache_all()), .Some(.Auto))
     assert p_no_sys.changed
     assert p_no_sys.system_indices.len() == 0u64
     assert aicp_eq_marks(p_no_sys.message_marks, [CacheMessageMark { message_index: 0u64, part_index: 0u64 }])
@@ -595,15 +595,15 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         tools: [ToolDef { name: "t1", description: "d", parameters_json: "{}" }],
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
     }
-    let untouched = resolve_request_cache(plain, ExplicitCache.all())
+    let untouched = resolve_request_cache(plain, explicit_cache_all())
     assert count_cache_hints(untouched) == 0u64
-    assert untouched.tool_hint(0u64) is .None
-    assert untouched.system_hint(0u64) is .None
-    assert untouched.part_hint(0u64, 0u64) is .None
-    assert untouched.tool_hint(9u64) is .None
-    assert untouched.system_hint(9u64) is .None
-    assert untouched.part_hint(9u64, 0u64) is .None
-    assert untouched.part_hint(0u64, 9u64) is .None
+    assert cache_layout_tool_hint(untouched, 0u64) is .None
+    assert cache_layout_system_hint(untouched, 0u64) is .None
+    assert cache_layout_part_hint(untouched, 0u64, 0u64) is .None
+    assert cache_layout_tool_hint(untouched, 9u64) is .None
+    assert cache_layout_system_hint(untouched, 9u64) is .None
+    assert cache_layout_part_hint(untouched, 9u64, 0u64) is .None
+    assert cache_layout_part_hint(untouched, 0u64, 9u64) is .None
 
     let manual = Request {
         model: "test-model-1",
@@ -631,17 +631,17 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
     }
     let projected = cache_layout_for_request(manual)
     assert count_cache_hints(projected) == 3u64
-    assert projected.tool_hint(0u64) == .Some(h5)
-    assert projected.tool_hint(1u64) is .None
-    assert projected.system_hint(0u64) == .Some(h5)
-    assert projected.part_hint(0u64, 0u64) is .None
-    assert projected.part_hint(0u64, 1u64) == .Some(h1)
+    assert cache_layout_tool_hint(projected, 0u64) == .Some(h5)
+    assert cache_layout_tool_hint(projected, 1u64) is .None
+    assert cache_layout_system_hint(projected, 0u64) == .Some(h5)
+    assert cache_layout_part_hint(projected, 0u64, 0u64) is .None
+    assert cache_layout_part_hint(projected, 0u64, 1u64) == .Some(h1)
 
     // 3 manual hints leave 1 automatic slot under the 4-breakpoint cap (filled by last tool t1).
-    let resolved = resolve_request_cache(manual, ExplicitCache.all())
+    let resolved = resolve_request_cache(manual, explicit_cache_all())
     assert count_cache_hints(resolved) == CACHE_MAX_BREAKPOINTS
-    assert resolved.tool_hint(1u64) == .Some(h_def)
-    assert resolved.part_hint(2u64, 0u64) is .None
+    assert cache_layout_tool_hint(resolved, 1u64) == .Some(h_def)
+    assert cache_layout_part_hint(resolved, 2u64, 0u64) is .None
 
     // Explicit system_cache wins over legacy RequestCache.system_ephemeral.
     let sys_override = Request {
@@ -651,7 +651,7 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         system_cache: .Some(h1),
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
     }
-    assert cache_layout_for_request(sys_override).system_hint(0u64) == .Some(h1)
+    assert cache_layout_system_hint(cache_layout_for_request(sys_override), 0u64) == .Some(h1)
 
     // Message.cache lands on last part when not overridden by part_cache_hints.
     let msg_hint = Request {
@@ -664,8 +664,8 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         part_cache_hints: [PartCacheHint { message_index: 0u64, part_index: 0u64, hint: h1 }],
     }
     let mh_layout = cache_layout_for_request(msg_hint)
-    assert mh_layout.part_hint(0u64, 0u64) == .Some(h1)
-    assert mh_layout.part_hint(0u64, 1u64) == .Some(h5)
+    assert cache_layout_part_hint(mh_layout, 0u64, 0u64) == .Some(h1)
+    assert cache_layout_part_hint(mh_layout, 0u64, 1u64) == .Some(h5)
 
     // cache_explicit overrides default_explicit when cache_policy is set.
     let qwen_req = Request {
@@ -674,12 +674,12 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         tools: [ToolDef { name: "t0", description: "d", parameters_json: "{}" }],
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         cache_policy: .Some(.Auto),
-        cache_explicit: .Some(ExplicitCache.qwen()),
+        cache_explicit: .Some(explicit_cache_qwen()),
     }
-    let qwen_layout = resolve_request_cache(qwen_req, ExplicitCache.all())
-    assert qwen_layout.tool_hint(0u64) is .None
-    assert qwen_layout.system_hint(0u64) == .Some(h_def)
-    assert qwen_layout.part_hint(0u64, 0u64) == .Some(h_def)
+    let qwen_layout = resolve_request_cache(qwen_req, explicit_cache_all())
+    assert cache_layout_tool_hint(qwen_layout, 0u64) is .None
+    assert cache_layout_system_hint(qwen_layout, 0u64) == .Some(h_def)
+    assert cache_layout_part_hint(qwen_layout, 0u64, 0u64) == .Some(h_def)
 
     // effective_cache_budget honors stricter caps and clamps oversized overrides to 4.
     assert effective_cache_budget(plain) == CACHE_MAX_BREAKPOINTS
@@ -713,10 +713,10 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
         cache_policy: .Some(.Disabled),
     }
-    let lead_none_layout = resolve_request_cache(lead_none, ExplicitCache.all())
+    let lead_none_layout = resolve_request_cache(lead_none, explicit_cache_all())
     assert count_cache_hints(lead_none_layout) == 1u64
-    assert lead_none_layout.system_hint(0u64) is .None
-    assert lead_none_layout.part_hint(0u64, 0u64) == .Some(h5)
+    assert cache_layout_system_hint(lead_none_layout, 0u64) is .None
+    assert cache_layout_part_hint(lead_none_layout, 0u64, 0u64) == .Some(h5)
 
     let lead_sys_off = Request {
         model: "test-model-1",
@@ -728,10 +728,10 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
         cache_policy: .Some(.Custom { config: CachePolicyConfig { system: .Some(false) } }),
     }
-    let lead_sys_off_layout = resolve_request_cache(lead_sys_off, ExplicitCache.all())
-    assert lead_sys_off_layout.system_hint(0u64) is .None
-    assert lead_sys_off_layout.part_hint(0u64, 0u64) == .Some(h5)
-    assert lead_sys_off_layout.part_hint(1u64, 0u64) == .Some(h_def)
+    let lead_sys_off_layout = resolve_request_cache(lead_sys_off, explicit_cache_all())
+    assert cache_layout_system_hint(lead_sys_off_layout, 0u64) is .None
+    assert cache_layout_part_hint(lead_sys_off_layout, 0u64, 0u64) == .Some(h5)
+    assert cache_layout_part_hint(lead_sys_off_layout, 1u64, 0u64) == .Some(h_def)
 
     // With empty req.system + leading Role.System, Auto counts the injected hint in its budget.
     let lead_only_auto = Request {
@@ -745,11 +745,11 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache_policy: .Some(.Auto),
         cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(2u64) }),
     }
-    let lead_only_layout = resolve_request_cache(lead_only_auto, ExplicitCache.all())
+    let lead_only_layout = resolve_request_cache(lead_only_auto, explicit_cache_all())
     assert count_cache_hints(lead_only_layout) == 2u64
-    assert lead_only_layout.tool_hint(0u64) == .Some(h_def)
-    assert lead_only_layout.part_hint(0u64, 0u64) == .Some(h5)
-    assert lead_only_layout.part_hint(1u64, 0u64) is .None
+    assert cache_layout_tool_hint(lead_only_layout, 0u64) == .Some(h_def)
+    assert cache_layout_part_hint(lead_only_layout, 0u64, 0u64) == .Some(h5)
+    assert cache_layout_part_hint(lead_only_layout, 1u64, 0u64) is .None
 
     // Empty leading Role.System falls back to system[0]; existing manual hint on last part wins.
     let lead_empty = Request {
@@ -762,8 +762,8 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
     }
     let lead_empty_layout = cache_layout_for_request(lead_empty)
-    assert lead_empty_layout.system_hint(0u64) == .Some(h5)
-    assert lead_empty_layout.part_hint(0u64, 0u64) is .None
+    assert cache_layout_system_hint(lead_empty_layout, 0u64) == .Some(h5)
+    assert cache_layout_part_hint(lead_empty_layout, 0u64, 0u64) is .None
 
     let lead_blank = Request {
         model: "test-model-1",
@@ -775,8 +775,8 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
     }
     let lead_blank_layout = cache_layout_for_request(lead_blank)
-    assert lead_blank_layout.system_hint(0u64) == .Some(h5)
-    assert lead_blank_layout.part_hint(0u64, 0u64) is .None
+    assert cache_layout_system_hint(lead_blank_layout, 0u64) == .Some(h5)
+    assert cache_layout_part_hint(lead_blank_layout, 0u64, 0u64) is .None
 
     let lead_trailing_blank = Request {
         model: "test-model-1",
@@ -789,9 +789,9 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
     }
     let lead_trailing_blank_layout = cache_layout_for_request(lead_trailing_blank)
-    assert lead_trailing_blank_layout.system_hint(0u64) is .None
-    assert lead_trailing_blank_layout.part_hint(0u64, 0u64) == .Some(h5)
-    assert lead_trailing_blank_layout.part_hint(1u64, 0u64) is .None
+    assert cache_layout_system_hint(lead_trailing_blank_layout, 0u64) is .None
+    assert cache_layout_part_hint(lead_trailing_blank_layout, 0u64, 0u64) == .Some(h5)
+    assert cache_layout_part_hint(lead_trailing_blank_layout, 1u64, 0u64) is .None
 
     let lead_manual = Request {
         model: "test-model-1",
@@ -803,8 +803,8 @@ test "cache_layout_for_request projects manual hints and resolve_request_cache r
         cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
     }
     let lead_manual_layout = cache_layout_for_request(lead_manual)
-    assert lead_manual_layout.system_hint(0u64) is .None
-    assert lead_manual_layout.part_hint(0u64, 0u64) == .Some(h1)
+    assert cache_layout_system_hint(lead_manual_layout, 0u64) is .None
+    assert cache_layout_part_hint(lead_manual_layout, 0u64, 0u64) == .Some(h1)
 }
 
 test "bedrock cache and effort/ttl/thinking mapping helpers match upstream" {
@@ -820,9 +820,9 @@ test "bedrock cache and effort/ttl/thinking mapping helpers match upstream" {
     assert !bedrock_supports_cache(arn_id, .None)
     assert bedrock_supports_cache(
         arn_id,
-        .Some(ExplicitCache { targets: .Some(CacheTargets.all()) }),
+        .Some(ExplicitCache { targets: .Some(cache_targets_all()) }),
     )
-    assert !bedrock_supports_cache(arn_id, .Some(ExplicitCache.qwen()))
+    assert !bedrock_supports_cache(arn_id, .Some(explicit_cache_qwen()))
 
     assert bedrock_explicit_cache(modern_id).max_breakpoints == .Some(4u64)
     assert bedrock_explicit_cache(legacy_id).max_breakpoints == .Some(0u64)
@@ -881,13 +881,13 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
     }
     let budget = effective_cache_budget(req)
     assert budget == CACHE_MAX_BREAKPOINTS
-    let resolved = resolve_request_cache(req, ExplicitCache.all())
+    let resolved = resolve_request_cache(req, explicit_cache_all())
     assert count_cache_hints(resolved) == budget
     for i in 0u64..4u64 {
-        assert resolved.part_hint(i, 0u64) is .None
+        assert cache_layout_part_hint(resolved, i, 0u64) is .None
     }
     for i in 4u64..8u64 {
-        assert resolved.part_hint(i, 0u64) == .Some(h_def)
+        assert cache_layout_part_hint(resolved, i, 0u64) == .Some(h_def)
     }
     let plan = plan_cache_for_request(req, req.cache_explicit, req.cache_policy)
     assert plan.changed
@@ -913,15 +913,15 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
         cache_policy: .Some(tail8),
         cache_explicit: .Some(cap8),
     }
-    let mixed = resolve_request_cache(mixed_req, ExplicitCache.all())
+    let mixed = resolve_request_cache(mixed_req, explicit_cache_all())
     assert count_cache_hints(mixed) == effective_cache_budget(mixed_req)
-    assert mixed.tool_hint(0u64) == .Some(h_def)
-    assert mixed.system_hint(0u64) == .Some(h_def)
+    assert cache_layout_tool_hint(mixed, 0u64) == .Some(h_def)
+    assert cache_layout_system_hint(mixed, 0u64) == .Some(h_def)
     for i in 0u64..6u64 {
-        assert mixed.part_hint(i, 0u64) is .None
+        assert cache_layout_part_hint(mixed, i, 0u64) is .None
     }
-    assert mixed.part_hint(6u64, 0u64) == .Some(h_def)
-    assert mixed.part_hint(7u64, 0u64) == .Some(h_def)
+    assert cache_layout_part_hint(mixed, 6u64, 0u64) == .Some(h_def)
+    assert cache_layout_part_hint(mixed, 7u64, 0u64) == .Some(h_def)
     let mixed_plan = plan_cache_for_request(mixed_req, mixed_req.cache_explicit, mixed_req.cache_policy)
     assert mixed_plan.changed
     assert mixed_plan.tool_node == .Some(0u64)
@@ -941,14 +941,14 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
         cache_policy: .Some(tail8),
         cache_explicit: .Some(cap8),
     }
-    let manual = resolve_request_cache(manual_req, ExplicitCache.all())
+    let manual = resolve_request_cache(manual_req, explicit_cache_all())
     assert count_cache_hints(manual) == effective_cache_budget(manual_req)
-    assert manual.part_hint(0u64, 0u64) == .Some(h_5m)
+    assert cache_layout_part_hint(manual, 0u64, 0u64) == .Some(h_5m)
     for i in 1u64..5u64 {
-        assert manual.part_hint(i, 0u64) is .None
+        assert cache_layout_part_hint(manual, i, 0u64) is .None
     }
     for i in 5u64..8u64 {
-        assert manual.part_hint(i, 0u64) == .Some(h_def)
+        assert cache_layout_part_hint(manual, i, 0u64) == .Some(h_def)
     }
     let manual_plan = plan_cache_for_request(manual_req, manual_req.cache_explicit, manual_req.cache_policy)
     assert manual_plan.changed
@@ -967,13 +967,13 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
         cache_policy: .Some(tail8),
         cache_explicit: .Some(cap8),
     }
-    let empty_tail = resolve_request_cache(empty_tail_req, ExplicitCache.all())
+    let empty_tail = resolve_request_cache(empty_tail_req, explicit_cache_all())
     assert count_cache_hints(empty_tail) == CACHE_MAX_BREAKPOINTS
     for i in 0u64..3u64 {
-        assert empty_tail.part_hint(i, 0u64) is .None
+        assert cache_layout_part_hint(empty_tail, i, 0u64) is .None
     }
     for i in 3u64..7u64 {
-        assert empty_tail.part_hint(i, 0u64) == .Some(h_def)
+        assert cache_layout_part_hint(empty_tail, i, 0u64) == .Some(h_def)
     }
     let empty_tail_plan = plan_cache_for_request(
         empty_tail_req,
@@ -998,10 +998,10 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
             }),
             cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(1u64) }),
         },
-        ExplicitCache.all(),
+        explicit_cache_all(),
     )
     assert count_cache_hints(short_empty) == 1u64
-    assert short_empty.part_hint(0u64, 0u64) == .Some(h_def)
+    assert cache_layout_part_hint(short_empty, 0u64, 0u64) == .Some(h_def)
 
     // Below the wire cap, 1 remaining message slot consistently picks the newest message (m3).
     let tail2 = CachePolicy.Custom {
@@ -1014,9 +1014,9 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
         cache_policy: .Some(tail2),
         cache_explicit: .Some(cap1),
     }
-    let below_cap = resolve_request_cache(below_cap_req, ExplicitCache.all())
-    assert below_cap.part_hint(2u64, 0u64) is .None
-    assert below_cap.part_hint(3u64, 0u64) == .Some(h_def)
+    let below_cap = resolve_request_cache(below_cap_req, explicit_cache_all())
+    assert cache_layout_part_hint(below_cap, 2u64, 0u64) is .None
+    assert cache_layout_part_hint(below_cap, 3u64, 0u64) == .Some(h_def)
     let below_cap_plan = plan_cache_for_request(
         below_cap_req,
         below_cap_req.cache_explicit,
@@ -1042,10 +1042,10 @@ test "resolve_request_cache clamps Tail to remaining wire budget keeping most re
         cache_policy: .Some(tail2),
         cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(2u64) }),
     }
-    let below_cap_sys = resolve_request_cache(below_cap_sys_req, ExplicitCache.all())
-    assert below_cap_sys.system_hint(0u64) == .Some(h_def)
-    assert below_cap_sys.part_hint(2u64, 0u64) is .None
-    assert below_cap_sys.part_hint(3u64, 0u64) == .Some(h_def)
+    let below_cap_sys = resolve_request_cache(below_cap_sys_req, explicit_cache_all())
+    assert cache_layout_system_hint(below_cap_sys, 0u64) == .Some(h_def)
+    assert cache_layout_part_hint(below_cap_sys, 2u64, 0u64) is .None
+    assert cache_layout_part_hint(below_cap_sys, 3u64, 0u64) == .Some(h_def)
     let below_cap_sys_plan = plan_cache_for_request(
         below_cap_sys_req,
         below_cap_sys_req.cache_explicit,
@@ -1071,5 +1071,5 @@ test "CacheHint.persistent builds persistent hints and counts toward layout budg
     }
     let p_layout = cache_layout_for_request(p_req)
     assert count_cache_hints(p_layout) == 1u64
-    assert p_layout.part_hint(0u64, 0u64) == .Some(p_1h)
+    assert cache_layout_part_hint(p_layout, 0u64, 0u64) == .Some(p_1h)
 }

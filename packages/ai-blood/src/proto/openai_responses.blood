@@ -111,7 +111,7 @@ priv struct OarCallSlot {
     priv status: OarCallStatus = .Pending,
 }
 
-pub struct ResponsesStreamState {
+priv struct ResponsesStreamState {
     priv step_started: bool = false,
     priv text_open: bool = false,
     priv text_seq: u64 = 0,
@@ -139,7 +139,7 @@ pub struct ResponsesStreamState {
     priv finished: bool = false,
 }
 
-pub fn ResponsesStreamState.new() -> ResponsesStreamState { ResponsesStreamState {} }
+priv fn responses_stream_state_new() -> ResponsesStreamState { ResponsesStreamState {} }
 
 priv fn oar_state_for_provider(provider_id: str) -> ResponsesStreamState {
     ResponsesStreamState { omit_ci_container: provider_id == "alibaba" }
@@ -439,7 +439,7 @@ priv fn oar_encode_tool_output(
     })
 }
 
-pub fn openai_responses_encode_request(req: Request, config: ProviderConfig) -> str {
+priv fn openai_responses_encode_request(req: Request, config: ProviderConfig) -> str {
     let audio_urls: OarAudioUrlPolicy = if config.id == "meta" {
         .AllowRemote
     } else {
@@ -2810,7 +2810,7 @@ priv fn oar_feed_inner(mut st: ResponsesStreamState, trimmed: str, mut out: Vec<
     }
 }
 
-pub fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     let trimmed: view str = data.trim_view()
     if trimmed.len() == 0 { return }
     if st.failed_error is .Some(prev) {
@@ -2829,7 +2829,7 @@ pub fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut o
     }
 }
 
-pub fn openai_responses_finish(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn openai_responses_finish(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.finished { return }
     let require_reason: bool = mode is .RequireReason
     if require_reason {
