@@ -12,7 +12,7 @@ pub(super) use cache::flatten as shared_execute_parts;
 
 use std::rc::Rc;
 
-pub use opencode_kit::model::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, FLATTEN_THRESHOLD, split_tool_namespace};
+pub use opencode_kit::model::{CODEMODE_SEARCH_TOOL, FLATTEN_THRESHOLD, split_tool_namespace};
 use opencode_kit::model::{Attachment, CollapsedCallStatus, CollapsedCallSummary, ToolPayload, ToolStatus};
 use opencode_ui::virtual_key::format_u64;
 

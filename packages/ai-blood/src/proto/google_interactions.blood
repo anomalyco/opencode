@@ -9,10 +9,10 @@
 namespace ai
 
 /// Default Google Interactions API base URL (Google AI Studio).
-pub const GOOGLE_INTERACTIONS_DEFAULT_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
+priv const GOOGLE_INTERACTIONS_DEFAULT_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
 
 /// Default Google Interactions API endpoint URL without `?alt=sse`.
-pub const GOOGLE_INTERACTIONS_DEFAULT_ENDPOINT: str = "https://generativelanguage.googleapis.com/v1beta/interactions"
+priv const GOOGLE_INTERACTIONS_DEFAULT_ENDPOINT: str = "https://generativelanguage.googleapis.com/v1beta/interactions"
 
 @derive(Copy, Eq)
 priv enum AigiFrameStyle {
@@ -23,7 +23,7 @@ priv enum AigiFrameStyle {
 /// Pending continuation cursor returned after an `interaction.completed` frame with
 /// `status == "requires_continuation"`.
 @derive(Eq, Show)
-pub struct GoogleInteractionsContinuation {
+priv struct GoogleInteractionsContinuation {
     pub interaction_id: str,
     pub continuation_token: str,
 }
@@ -45,7 +45,7 @@ priv struct AigiUsageState {
 }
 
 /// Incremental decoder state for one Google Interactions SSE response stream.
-pub struct GoogleInteractionsState {
+priv struct GoogleInteractionsState {
     priv step_started: bool = false,
     priv interaction_id: Option<str> = .None,
     priv continuation_token: Option<str> = .None,
@@ -64,7 +64,7 @@ pub struct GoogleInteractionsState {
 }
 
 /// Allocates a fresh Google Interactions streaming decoder state.
-pub fn google_interactions_state_new() -> GoogleInteractionsState {
+priv fn google_interactions_state_new() -> GoogleInteractionsState {
     GoogleInteractionsState {}
 }
 
@@ -83,7 +83,7 @@ pub fn google_interactions_state_new() -> GoogleInteractionsState {
 /// or finishes via `google_interactions_finish_partial` (or a succeeding
 /// `google_interactions_finish`). Trailing blank/`[DONE]`/unknown frames and a non-latching
 /// `IncompleteStream` from strict `google_interactions_finish` preserve the cursor.
-pub fn GoogleInteractionsState.pending_continuation(
+priv fn aigi_pending_continuation(
     st: GoogleInteractionsState,
 ) -> Option<GoogleInteractionsContinuation> {
     if st.hop_phase != .PendingContinuation { return .None }
@@ -113,7 +113,7 @@ priv fn aigi_query_has_alt(query: str) -> bool {
 /// `https://generativelanguage.googleapis.com/v1beta/interactions`), preserving any trailing
 /// `?query` or `#fragment`. Google AI Studio sends `POST /v1beta/interactions` with JSON
 /// `"stream": true` (`streaming = false`), while Vertex AI appends `alt=sse` (`streaming = true`).
-pub fn google_interactions_endpoint(base_url: str, streaming: bool) -> str {
+priv fn google_interactions_endpoint(base_url: str, streaming: bool) -> str {
     let trimmed: str = base_url.trim()
     let before_frag: str = ""
     let frag: str = ""
@@ -156,7 +156,7 @@ pub fn google_interactions_endpoint(base_url: str, streaming: bool) -> str {
 
 /// Builds Google Interactions HTTP headers (`Content-Type: application/json` and `x-goog-api-key`).
 /// Vertex AI OAuth callers pass an empty `api_key` and attach their own `Authorization: Bearer ...` header.
-pub fn google_interactions_http_headers(api_key: str) -> Vec<Header> {
+priv fn google_interactions_http_headers(api_key: str) -> Vec<Header> {
     let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
     if api_key.len() > 0u64 {
         hs.push(Header { name: "x-goog-api-key", value: api_key.clone() })
@@ -166,13 +166,13 @@ pub fn google_interactions_http_headers(api_key: str) -> Vec<Header> {
 
 /// Safety filter rule for a Google Interactions request.
 @derive(Eq, Show)
-pub struct GoogleInteractionsSafetySetting {
+priv struct GoogleInteractionsSafetySetting {
     pub category: str,
     pub threshold: str,
 }
 
 /// Protocol-specific options for `google_interactions_encode_request`.
-pub struct GoogleInteractionsOptions {
+priv struct GoogleInteractionsOptions {
     pub previous_interaction_id: str = "",
     pub store: Option<bool> = .None,
     pub thinking_level: str = "",
@@ -618,7 +618,7 @@ priv fn InteractionEncoder.push_message(
 }
 
 /// Encodes a canonical `Request` as a Google Interactions `POST /v1beta/interactions` JSON body.
-pub fn google_interactions_encode_request(
+priv fn google_interactions_encode_request(
     req: Request,
     options: GoogleInteractionsOptions,
 ) -> str fails { Error } {
@@ -738,7 +738,7 @@ priv fn aigi_latch_err(mut st: GoogleInteractionsState, err: Error) -> Error {
 }
 
 priv fn aigi_opt_list(v: std.json.Value, key: str, label: str) -> Option<std.json.Value> fails { Error } {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .None | .Some(.Null) => .None,
         .Some(.List { items }) => .Some(.List { items }),
         .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) => {
@@ -789,7 +789,7 @@ priv fn aigi_classify_failure(
 priv fn aigi_handle_error_frame(root: std.json.Value, trimmed: str) fails { Error } {
     let code_opt: Option<str> = .None
     let err_msg: str = ""
-    if ai.internal.json_get(root, "error") is .Some(ev) {
+    if json_get(root, "error") is .Some(ev) {
         match ev {
             .Null => (),
             .Str { value } => {
@@ -820,7 +820,7 @@ priv fn aigi_handle_error_frame(root: std.json.Value, trimmed: str) fails { Erro
     fail aigi_classify_failure(code_opt, final_msg, root, trimmed)
 }
 
-priv struct AigiInteractionErr {
+priv struct AigiInteractionError {
     code: Option<str>,
     message: str,
     coded_index: Option<u64>,
@@ -829,7 +829,7 @@ priv struct AigiInteractionErr {
 priv fn aigi_extract_interaction_error(
     interaction: std.json.Value,
     status: str,
-) -> AigiInteractionErr fails { Error } {
+) -> AigiInteractionError fails { Error } {
     let first_code: Option<str> = .None
     let first_coded_idx: Option<u64> = .None
     let msgs = std.bytes.Bytes.new()
@@ -871,7 +871,7 @@ priv fn aigi_extract_interaction_error(
     } else {
         "Google Interactions ${status}"
     }
-    AigiInteractionErr { code: first_code, message: final_msg, coded_index: first_coded_idx }
+    AigiInteractionError { code: first_code, message: final_msg, coded_index: first_coded_idx }
 }
 
 priv fn aigi_has_any_block(st: GoogleInteractionsState, idx: u64) -> bool {
@@ -1079,7 +1079,7 @@ priv fn aigi_opt_args_init(
     obj: std.json.Value,
     allow_str: bool,
 ) -> Option<str> fails { Error } {
-    match ai.internal.json_get(obj, "arguments") {
+    match json_get(obj, "arguments") {
         .None | .Some(.Null) => .None,
         .Some(.Object { keys, values }) => {
             let enc: str = std.json.encode<std.json.Value>(.Object { keys, values })
@@ -1248,7 +1248,7 @@ priv fn aigi_handle_content_tool_delta(
         st.tools[at].signature = .Some(sig_s)
     }
     let chunk: str = ""
-    match ai.internal.json_get(delta, "arguments") {
+    match json_get(delta, "arguments") {
         .None | .Some(.Null) => (),
         .Some(.Object { keys, values }) => {
             let enc: str = std.json.encode<std.json.Value>(.Object { keys, values })
@@ -1545,7 +1545,7 @@ priv fn aigi_handle_completed(
     }
     if status == "failed" || status == "cancelled" {
         let next_u: AigiUsageState = aigi_stage_usage(st.usage_state, usage_opt)?
-        let info: AigiInteractionErr = aigi_extract_interaction_error(interaction, status)?
+        let info: AigiInteractionError = aigi_extract_interaction_error(interaction, status)?
         aigi_enter_hop_frame(mut st)
         aigi_commit_continuation_fields(mut st, id_opt, tok_opt)
         st.usage_state = next_u
@@ -1553,7 +1553,7 @@ priv fn aigi_handle_completed(
         st.finish_reason = .Some(.Error)
         st.lifecycle = .Sealed
         if info.coded_index is .Some(ci) {
-            if ai.internal.json_get(interaction, "errors") is .Some(errs_v) {
+            if json_get(interaction, "errors") is .Some(errs_v) {
                 if ais_opt_at(errs_v, ci) is .Some(err_node) {
                     fail aigi_classify_failure(info.code, info.message, err_node, trimmed)
                 }
@@ -1658,7 +1658,7 @@ priv fn aigi_feed_inner(
 /// Seals the stream once a terminal `interaction.completed` (or `interaction.complete`) succeeds,
 /// ignoring all trailing frames including `event: done` / `[DONE]`, and latches any feed error
 /// so subsequent `feed` and `finish` calls replay it.
-pub fn google_interactions_feed_data(
+priv fn google_interactions_feed_data(
     mut st: GoogleInteractionsState,
     event_type: str,
     data: str,
@@ -1718,13 +1718,13 @@ priv fn aigi_finish_inner(
 
 /// Finalizes a completed Google Interactions stream, failing with `IncompleteStream` if no
 /// terminal `interaction.completed` arrived or replaying any latched feed error.
-pub fn google_interactions_finish(mut st: GoogleInteractionsState) -> Vec<StreamEvent> fails { Error } {
+priv fn google_interactions_finish(mut st: GoogleInteractionsState) -> Vec<StreamEvent> fails { Error } {
     aigi_finish_inner(mut st, .RequireReason)?
 }
 
 /// Finalizes a partial/cancelled Google Interactions stream without requiring a terminal event.
 /// Closes open text/thought blocks, suppresses buffered `ToolCall` emission, and replays any
 /// latched feed error.
-pub fn google_interactions_finish_partial(mut st: GoogleInteractionsState) -> Vec<StreamEvent> fails { Error } {
+priv fn google_interactions_finish_partial(mut st: GoogleInteractionsState) -> Vec<StreamEvent> fails { Error } {
     aigi_finish_inner(mut st, .AllowPartial)?
 }

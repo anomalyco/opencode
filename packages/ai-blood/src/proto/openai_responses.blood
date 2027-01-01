@@ -111,7 +111,7 @@ priv struct OarCallSlot {
     priv status: OarCallStatus = .Pending,
 }
 
-pub struct ResponsesStreamState {
+priv struct ResponsesStreamState {
     priv step_started: bool = false,
     priv text_open: bool = false,
     priv text_seq: u64 = 0,
@@ -139,7 +139,7 @@ pub struct ResponsesStreamState {
     priv finished: bool = false,
 }
 
-pub fn ResponsesStreamState.new() -> ResponsesStreamState { ResponsesStreamState {} }
+priv fn responses_stream_state_new() -> ResponsesStreamState { ResponsesStreamState {} }
 
 priv fn oar_state_for_provider(provider_id: str) -> ResponsesStreamState {
     ResponsesStreamState { omit_ci_container: provider_id == "alibaba" }
@@ -439,7 +439,7 @@ priv fn oar_encode_tool_output(
     })
 }
 
-pub fn openai_responses_encode_request(req: Request, config: ProviderConfig) -> str {
+priv fn openai_responses_encode_request(req: Request, config: ProviderConfig) -> str {
     let audio_urls: OarAudioUrlPolicy = if config.id == "meta" {
         .AllowRemote
     } else {
@@ -922,6 +922,12 @@ priv fn oar_call_kind_str(is_custom: bool) -> str {
     if is_custom { "custom_tool_call" } else { "function_call" }
 }
 
+@derive(Copy, Eq)
+priv enum OarAliasPolicy {
+    Reject,
+    Allow,
+}
+
 priv fn oar_update_existing_call(
     mut st: ResponsesStreamState,
     ci: u64,
@@ -929,8 +935,9 @@ priv fn oar_update_existing_call(
     call_id: str,
     is_custom: bool,
     name: str,
-    allow_alias: bool,
+    alias_policy: OarAliasPolicy,
 ) fails { Error } {
+    let allow_alias: bool = alias_policy == .Allow
     if call_id.len() > 0 && st.calls[ci].call_id.len() > 0 && st.calls[ci].call_id != call_id {
         fail ais_invalid_out("contradictory call_id for tool call")
     }
@@ -995,7 +1002,7 @@ priv fn oar_resolve_streaming_call(
                     }
                 }
             }
-            oar_update_existing_call(mut st, ci, item_id, call_id, is_custom, name, oar_opt_u64_eq(by_oi, ci))?
+            oar_update_existing_call(mut st, ci, item_id, call_id, is_custom, name, if oar_opt_u64_eq(by_oi, ci) { .Allow } else { .Reject })?
             if oi is .Some(idx) {
                 if st.calls[ci].output_index.is_none() {
                     st.calls[ci].output_index = .Some(idx)
@@ -1032,7 +1039,7 @@ priv fn oar_resolve_terminal_call(
                     .Some(prev_idx) => prev_idx == oi,
                     .None => true,
                 })
-            oar_update_existing_call(mut st, ci, item_id, call_id, is_custom, name, allow_alias)?
+            oar_update_existing_call(mut st, ci, item_id, call_id, is_custom, name, if allow_alias { .Allow } else { .Reject })?
             if st.calls[ci].output_index.is_none() && !oar_output_slot_is_non_call(st, oi) {
                 st.calls[ci].output_index = .Some(oi)
                 let reg_iid: str = st.calls[ci].item_id.clone()
@@ -1305,6 +1312,12 @@ priv fn oar_sync_rpart(
     true
 }
 
+@derive(Copy, Eq)
+priv enum OarCloseAfter {
+    KeepOpen,
+    Close,
+}
+
 priv fn oar_sync_rpart_for_item(
     mut st: ResponsesStreamState,
     ri: u64,
@@ -1312,9 +1325,10 @@ priv fn oar_sync_rpart_for_item(
     is_raw: bool,
     idx: u64,
     snap: str,
-    close_after: bool,
+    close_mode: OarCloseAfter,
     mut out: Vec<StreamEvent>,
 ) {
+    let close_after: bool = close_mode == .Close
     if snap.len() == 0 { return }
     let pi: u64 = oar_find_or_add_rpart(mut st, item_id, is_raw, idx)
     let emitted: bool = oar_sync_rpart(mut st, pi, snap, mut out)
@@ -1344,7 +1358,7 @@ priv fn oar_apply_ritem_list(
         if oar_opt_str_present(entry, "text")? is .Some(txt) {
             if txt.len() > 0 {
                 had_nonempty = true
-                oar_sync_rpart_for_item(mut st, ri, item_id, is_raw, idx, txt, false, mut out)
+                oar_sync_rpart_for_item(mut st, ri, item_id, is_raw, idx, txt, .KeepOpen, mut out)
             }
         }
     }
@@ -1916,12 +1930,19 @@ priv fn oar_opt_inc_reason(resp: std.json.DocNode) -> (bool, Option<str>) fails 
     }
 }
 
+@derive(Copy, Eq)
+priv enum OarToolEligibility {
+    Absent,
+    Present,
+}
+
 priv fn ResponsesStreamState.map_finish_reason(
     st: ResponsesStreamState,
     is_completed: bool,
     inc_opt: Option<str>,
-    has_eligible: bool,
+    eligible: OarToolEligibility,
 ) -> FinishReason {
+    let has_eligible: bool = eligible == .Present
     if st.refused { return .ContentFilter }
     match inc_opt {
         .None => if is_completed {
@@ -1979,7 +2000,7 @@ priv fn oar_apply_first_terminal(
         oar_apply_usage(mut st, uv)
     }
     oar_apply_billing(mut st, uv_opt, root, .Some(resp))
-    let base_reason = st.map_finish_reason(is_completed, inc_opt, false)
+    let base_reason = st.map_finish_reason(is_completed, inc_opt, .Absent)
     let allow_tools = !st.refused
         && ais_reason_allows_tools(.Some(base_reason))
         && !ResponsesStreamState.output_has_refusal(out_opt)
@@ -2087,7 +2108,7 @@ priv fn oar_apply_first_terminal(
         }
     }
     let has_eligible: bool = oar_has_eligible_call(st)
-    let mapped = st.map_finish_reason(is_completed, inc_opt, has_eligible)
+    let mapped = st.map_finish_reason(is_completed, inc_opt, if has_eligible { .Present } else { .Absent })
     st.terminal_kind = if is_completed { .Completed } else { .Incomplete }
     st.finish_reason = .Some(mapped)
     st.raw_finish = if inc_opt is .Some(reason) && reason.len() > 0 {
@@ -2330,7 +2351,7 @@ priv fn oar_sync_rpart_done(
     let ri = oar_ensure_ritem(mut st, rid)
     let was_closed = st.ritems[ri].closed
     if text_opt is .Some(text) {
-        oar_sync_rpart_for_item(mut st, ri, rid, is_raw, si, text, was_closed, mut out)
+        oar_sync_rpart_for_item(mut st, ri, rid, is_raw, si, text, if was_closed { .Close } else { .KeepOpen }, mut out)
     }
     was_closed
 }
@@ -2789,7 +2810,7 @@ priv fn oar_feed_inner(mut st: ResponsesStreamState, trimmed: str, mut out: Vec<
     }
 }
 
-pub fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     let trimmed: view str = data.trim_view()
     if trimmed.len() == 0 { return }
     if st.failed_error is .Some(prev) {
@@ -2808,7 +2829,7 @@ pub fn openai_responses_feed_data(mut st: ResponsesStreamState, data: str, mut o
     }
 }
 
-pub fn openai_responses_finish(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn openai_responses_finish(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.finished { return }
     let require_reason: bool = mode is .RequireReason
     if require_reason {

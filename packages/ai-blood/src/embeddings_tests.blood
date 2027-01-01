@@ -60,14 +60,14 @@ priv fn aiemb_test_vec_near(got: Vec<f64>, want: Vec<f64>) -> bool {
 }
 
 priv fn aiemb_test_list_len(v: std.json.Value, key: str) -> Option<u64> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.List { items }) => .Some(items.len()),
         .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => .None,
     }
 }
 
 priv fn aiemb_test_eq_str_at(v: std.json.Value, key: str, idx: u64, want: str) -> bool {
-    let .Some(arr) = ai.internal.json_get(v, key) else { return false }
+    let .Some(arr) = json_get(v, key) else { return false }
     match ais_opt_at(arr, idx) {
         .Some(.Str { value }) => value == want,
         .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) | .None => false,
@@ -82,10 +82,10 @@ priv fn aiemb_test_opt_str_is(opt: Option<str>, want: str) -> bool {
 }
 
 priv fn aiemb_test_google_text_is(item: std.json.Value, want: str) -> bool {
-    let .Some(content) = ai.internal.json_get(item, "content") else { return false }
-    let .Some(parts) = ai.internal.json_get(content, "parts") else { return false }
+    let .Some(content) = json_get(item, "content") else { return false }
+    let .Some(parts) = json_get(content, "parts") else { return false }
     let .Some(part0) = ais_opt_at(parts, 0u64) else { return false }
-    aiemb_test_opt_str_is(ai.internal.json_str(part0, "text"), want)
+    aiemb_test_opt_str_is(json_str(part0, "text"), want)
 }
 
 priv fn aiemb_test_google_batch_item_matches(
@@ -96,12 +96,12 @@ priv fn aiemb_test_google_batch_item_matches(
     task_want: Option<str>,
     dims_want: Option<u64>,
 ) -> bool {
-    let .Some(reqs) = ai.internal.json_get(root, "requests") else { return false }
+    let .Some(reqs) = json_get(root, "requests") else { return false }
     let .Some(item) = ais_opt_at(reqs, idx) else { return false }
-    let model_ok: bool = aiemb_test_opt_str_is(ai.internal.json_str(item, "model"), model_want)
+    let model_ok: bool = aiemb_test_opt_str_is(json_str(item, "model"), model_want)
     let text_ok: bool = aiemb_test_google_text_is(item, text_want)
-    let task_ok: bool = ai.internal.json_str(item, "taskType") == task_want
-    let dims_ok: bool = ai.internal.json_u64(item, "outputDimensionality") == dims_want
+    let task_ok: bool = json_str(item, "taskType") == task_want
+    let dims_ok: bool = json_u64(item, "outputDimensionality") == dims_want
     model_ok && text_ok && task_ok && dims_ok
 }
 
@@ -113,13 +113,13 @@ test "encodes openai embedding requests with escaping and optional dimensions" {
         input_type: "query",
     })
     let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
-    assert ai.internal.json_str(sroot, "model") == .Some("test-embed")
-    assert ai.internal.json_str(sroot, "encoding_format") == .Some("float")
+    assert json_str(sroot, "model") == .Some("test-embed")
+    assert json_str(sroot, "encoding_format") == .Some("float")
     assert aiemb_test_list_len(sroot, "input") == .Some(1u64)
     assert aiemb_test_eq_str_at(sroot, "input", 0u64, tricky)
-    assert ai.internal.json_get(sroot, "dimensions").is_none()
-    assert ai.internal.json_get(sroot, "input_type").is_none()
-    assert ai.internal.json_get(sroot, "task_type").is_none()
+    assert json_get(sroot, "dimensions").is_none()
+    assert json_get(sroot, "input_type").is_none()
+    assert json_get(sroot, "task_type").is_none()
 
     let batch_json: str = embedding_encode_request(.OpenAi, EmbeddingRequest {
         model: "test-embed",
@@ -130,7 +130,7 @@ test "encodes openai embedding requests with escaping and optional dimensions" {
     assert aiemb_test_list_len(broot, "input") == .Some(2u64)
     assert aiemb_test_eq_str_at(broot, "input", 0u64, "first")
     assert aiemb_test_eq_str_at(broot, "input", 1u64, "second")
-    assert ai.internal.json_u64(broot, "dimensions") == .Some(256u64)
+    assert json_u64(broot, "dimensions") == .Some(256u64)
 }
 
 test "encodes google embedding requests for single, batch, task_type, and input_type" {
@@ -141,11 +141,11 @@ test "encodes google embedding requests for single, batch, task_type, and input_
         input_type: "query",
     })
     let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
-    assert ai.internal.json_get(sroot, "requests").is_none()
-    assert ai.internal.json_str(sroot, "model") == .Some("models/test-google")
+    assert json_get(sroot, "requests").is_none()
+    assert json_str(sroot, "model") == .Some("models/test-google")
     assert aiemb_test_google_text_is(sroot, "hello \"world\"")
-    assert ai.internal.json_str(sroot, "taskType") == .Some("RETRIEVAL_QUERY")
-    assert ai.internal.json_u64(sroot, "outputDimensionality") == .Some(128u64)
+    assert json_str(sroot, "taskType") == .Some("RETRIEVAL_QUERY")
+    assert json_u64(sroot, "outputDimensionality") == .Some(128u64)
 
     let batch_json: str = embedding_encode_request(.Google, EmbeddingRequest {
         model: "models/test-google",
@@ -164,21 +164,21 @@ test "encodes google embedding requests for single, batch, task_type, and input_
         input_type: "query",
     })
     let oroot: std.json.Value = std.json.decode<std.json.Value>(override_json)?
-    assert ai.internal.json_str(oroot, "taskType") == .Some("CODE_RETRIEVAL_QUERY")
-    assert ai.internal.json_get(oroot, "outputDimensionality").is_none()
+    assert json_str(oroot, "taskType") == .Some("CODE_RETRIEVAL_QUERY")
+    assert json_get(oroot, "outputDimensionality").is_none()
 
     let bare_json: str = embedding_encode_request(.Google, EmbeddingRequest {
         model: "test-google",
         inputs: ["plain"],
     })
     let bare_root: std.json.Value = std.json.decode<std.json.Value>(bare_json)?
-    assert ai.internal.json_get(bare_root, "taskType").is_none()
+    assert json_get(bare_root, "taskType").is_none()
 
     let empty_req = EmbeddingRequest {
         model: "test-google",
         inputs: [],
     }
-    assert empty_req.uses_batch()
+    assert embedding_req_uses_batch(empty_req)
     let empty_base: str = "https://generativelanguage.googleapis.com/v1beta"
     assert embedding_endpoint(.Google, empty_base, empty_req) == "${empty_base}/models/test-google:batchEmbedContents"
     let empty_json: str = embedding_encode_request(.Google, empty_req)
@@ -193,10 +193,10 @@ test "google embedding single-input respects batch flag and uses_batch" {
         inputs: ["only-one"],
         input_type: "query",
     }
-    assert !single_req.uses_batch()
+    assert !embedding_req_uses_batch(single_req)
     assert embedding_endpoint(.Google, base, single_req) == "${base}/models/test-google:embedContent"
     let single_root: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, single_req))?
-    assert ai.internal.json_get(single_root, "requests").is_none()
+    assert json_get(single_root, "requests").is_none()
     assert aiemb_test_google_text_is(single_root, "only-one")
 
     let batch_one_req = EmbeddingRequest {
@@ -205,7 +205,7 @@ test "google embedding single-input respects batch flag and uses_batch" {
         input_type: "query",
         batch: true,
     }
-    assert batch_one_req.uses_batch()
+    assert embedding_req_uses_batch(batch_one_req)
     assert embedding_endpoint(.Google, base, batch_one_req) == "${base}/models/test-google:batchEmbedContents"
     let batch_one_root: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, batch_one_req))?
     assert aiemb_test_list_len(batch_one_root, "requests") == .Some(1u64)
@@ -215,7 +215,7 @@ test "google embedding single-input respects batch flag and uses_batch" {
         model: "test-google",
         inputs: ["a", "b"],
     }
-    assert multi_req.uses_batch()
+    assert embedding_req_uses_batch(multi_req)
 
     let oai_a: str = embedding_encode_request(.OpenAi, EmbeddingRequest { model: "test-oai", inputs: ["x"] })
     let oai_b: str = embedding_encode_request(.OpenAi, EmbeddingRequest { model: "test-oai", inputs: ["x"], batch: true })
@@ -223,9 +223,9 @@ test "google embedding single-input respects batch flag and uses_batch" {
 }
 
 priv fn aiemb_test_google_batch_item_title(root: std.json.Value, idx: u64) -> Option<str> {
-    let .Some(reqs) = ai.internal.json_get(root, "requests") else { return .None }
+    let .Some(reqs) = json_get(root, "requests") else { return .None }
     let .Some(item) = ais_opt_at(reqs, idx) else { return .None }
-    ai.internal.json_str(item, "title")
+    json_str(item, "title")
 }
 
 test "encodes nonempty google embedding title on single and batch items" {
@@ -236,7 +236,7 @@ test "encodes nonempty google embedding title on single and batch items" {
         title: "Guide \"A\"",
     })
     let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
-    assert ai.internal.json_str(sroot, "title") == .Some("Guide \"A\"")
+    assert json_str(sroot, "title") == .Some("Guide \"A\"")
 
     let batch_json: str = embedding_encode_request(.Google, EmbeddingRequest {
         model: "test-google",
@@ -252,7 +252,7 @@ test "encodes nonempty google embedding title on single and batch items" {
         model: "test-google",
         inputs: ["plain"],
     }))?
-    assert ai.internal.json_get(empty_single, "title").is_none()
+    assert json_get(empty_single, "title").is_none()
 
     let empty_batch: std.json.Value = std.json.decode<std.json.Value>(embedding_encode_request(.Google, EmbeddingRequest {
         model: "test-google",
@@ -268,13 +268,13 @@ test "encodes cohere v2 embedding requests with optional input_type and output_d
         inputs: ["alpha"],
     })
     let mroot: std.json.Value = std.json.decode<std.json.Value>(min_json)?
-    assert ai.internal.json_str(mroot, "model") == .Some("test-cohere")
+    assert json_str(mroot, "model") == .Some("test-cohere")
     assert aiemb_test_list_len(mroot, "texts") == .Some(1u64)
     assert aiemb_test_eq_str_at(mroot, "texts", 0u64, "alpha")
     assert aiemb_test_list_len(mroot, "embedding_types") == .Some(1u64)
     assert aiemb_test_eq_str_at(mroot, "embedding_types", 0u64, "float")
-    assert ai.internal.json_get(mroot, "input_type").is_none()
-    assert ai.internal.json_get(mroot, "output_dimension").is_none()
+    assert json_get(mroot, "input_type").is_none()
+    assert json_get(mroot, "output_dimension").is_none()
 
     let full_json: str = embedding_encode_request(.Cohere, EmbeddingRequest {
         model: "test-cohere",
@@ -286,8 +286,8 @@ test "encodes cohere v2 embedding requests with optional input_type and output_d
     assert aiemb_test_list_len(froot, "texts") == .Some(2u64)
     assert aiemb_test_eq_str_at(froot, "texts", 0u64, "a\nb")
     assert aiemb_test_eq_str_at(froot, "texts", 1u64, "c")
-    assert ai.internal.json_str(froot, "input_type") == .Some("search_document")
-    assert ai.internal.json_u64(froot, "output_dimension") == .Some(512u64)
+    assert json_str(froot, "input_type") == .Some("search_document")
+    assert json_u64(froot, "output_dimension") == .Some(512u64)
 }
 
 test "decodes openai embedding responses, sorts by index, and parses usage" {
@@ -428,7 +428,7 @@ test "build_embedding_request pairs endpoint URL and JSON body across protocols"
     assert aiemb_test_has_json_ct(g_one)
     assert g_one.url == "https://generativelanguage.googleapis.com/v1beta/models/test-google:embedContent"
     let g_one_root: std.json.Value = std.json.decode<std.json.Value>(g_one.body)?
-    assert ai.internal.json_get(g_one_root, "requests").is_none()
+    assert json_get(g_one_root, "requests").is_none()
     assert aiemb_test_google_text_is(g_one_root, "only-one")
 
     let g_one_batch: HttpPost = build_embedding_request(.Google, g_base, EmbeddingRequest {
@@ -490,11 +490,11 @@ priv fn aiemb_test_vertex_instance_matches(
     task_want: Option<str>,
     title_want: Option<str>,
 ) -> bool {
-    let .Some(insts) = ai.internal.json_get(root, "instances") else { return false }
+    let .Some(insts) = json_get(root, "instances") else { return false }
     let .Some(item) = ais_opt_at(insts, idx) else { return false }
-    let content_ok: bool = aiemb_test_opt_str_is(ai.internal.json_str(item, "content"), content_want)
-    let task_ok: bool = ai.internal.json_str(item, "task_type") == task_want
-    let title_ok: bool = ai.internal.json_str(item, "title") == title_want
+    let content_ok: bool = aiemb_test_opt_str_is(json_str(item, "content"), content_want)
+    let task_ok: bool = json_str(item, "task_type") == task_want
+    let title_ok: bool = json_str(item, "title") == title_want
     content_ok && task_ok && title_ok
 }
 
@@ -503,9 +503,9 @@ priv fn aiemb_test_vertex_params_match(
     dims_want: Option<u64>,
     auto_truncate_want: Option<bool>,
 ) -> bool {
-    let .Some(params) = ai.internal.json_get(root, "parameters") else { return false }
-    ai.internal.json_u64(params, "outputDimensionality") == dims_want
-        && ai.internal.json_bool(params, "autoTruncate") == auto_truncate_want
+    let .Some(params) = json_get(root, "parameters") else { return false }
+    json_u64(params, "outputDimensionality") == dims_want
+        && json_bool(params, "autoTruncate") == auto_truncate_want
 }
 
 test "encodes vertex predict embedding requests with instances, task_type, title, and parameters" {
@@ -517,7 +517,7 @@ test "encodes vertex predict embedding requests with instances, task_type, title
     })
     assert single_json == "{\"instances\":[{\"content\":\"The invoice was charged twice.\",\"task_type\":\"RETRIEVAL_DOCUMENT\"}],\"parameters\":{\"outputDimensionality\":256}}"
     let sroot: std.json.Value = std.json.decode<std.json.Value>(single_json)?
-    assert ai.internal.json_get(sroot, "model").is_none()
+    assert json_get(sroot, "model").is_none()
     assert aiemb_test_list_len(sroot, "instances") == .Some(1u64)
     assert aiemb_test_vertex_instance_matches(sroot, 0u64, "The invoice was charged twice.", .Some("RETRIEVAL_DOCUMENT"), .None)
     assert aiemb_test_vertex_params_match(sroot, .Some(256u64), .None)
@@ -537,7 +537,7 @@ test "encodes vertex predict embedding requests with instances, task_type, title
     })
     let qroot: std.json.Value = std.json.decode<std.json.Value>(query_json)?
     assert aiemb_test_vertex_instance_matches(qroot, 0u64, "find invoice", .Some("RETRIEVAL_QUERY"), .None)
-    assert ai.internal.json_get(qroot, "parameters").is_none()
+    assert json_get(qroot, "parameters").is_none()
 
     let tricky: str = "line \"1\"\\path\nline\t2"
     let override_json: str = embedding_encode_request(.Vertex, EmbeddingRequest {

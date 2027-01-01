@@ -1,4 +1,4 @@
-// `machine add` with a name the server rejects (400 `invalid_name`), and another 400 that keeps the server's message.
+// `device add` with a name the server rejects (400 `invalid_name`), and another 400 that keeps the server's message.
 import { defineCli } from "../../cli/run"
 import type { Logged } from "../../lib/fake-server"
 import { env, info, register, script } from "../C.8/fixture"
@@ -6,8 +6,8 @@ import { env, info, register, script } from "../C.8/fixture"
 export default defineCli({
   args: [],
   command: script([
-    ["machine", "add", "Bad"],
-    ["machine", "add", "other"],
+    ["device", "add", "Bad"],
+    ["device", "add", "other"],
   ]),
   env,
   server: {
@@ -16,12 +16,12 @@ export default defineCli({
       info(["http://127.0.0.1:4096"]),
       {
         method: "POST",
-        path: "/api/experimental/machine",
+        path: "/api/experimental/device/add",
         status: 400,
         json: (entry: Logged) =>
           (entry.body as { name: string }).name === "Bad"
-            ? { _tag: "InvalidRequestError", kind: "invalid_name", message: "invalid machine name" }
-            : { _tag: "InvalidRequestError", message: "reach is empty" },
+            ? { _tag: "InvalidRequestError", kind: "invalid_name", message: "invalid device name" }
+            : { _tag: "InvalidRequestError", message: "bad request" },
       },
     ],
   },

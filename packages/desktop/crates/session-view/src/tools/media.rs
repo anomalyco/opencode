@@ -145,7 +145,8 @@ mod ops {
         fn knobs(&self) -> &Knobs;
         fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
         fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display;
-        fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El;
+        fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger, action: Option<El>) -> El;
+        fn model_name(&self, model: &opencode_kit::model::ModelRef) -> String;
         fn genui_width(&self) -> f32;
         fn wire_open_link(&self, btn: El, target: String) -> El;
         fn render_gallery(&self, p: &Pal, a: ToolGalleryArgs<'_>) -> Option<El>;
@@ -172,8 +173,11 @@ mod ops {
         }
 
         fn display_of(&self, cx: Ctx<'_>, c: &Call<'_>, opens: bool) -> Display { Display::of(self, cx, c, opens) }
-        fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger) -> El {
-            still(trigger(self, p, cx, c, d, t, Press::None, None))
+        fn trigger_still(&self, p: &Pal, cx: Ctx<'_>, c: &Call<'_>, d: Display, t: Trigger, action: Option<El>) -> El {
+            still(trigger(self, p, cx, c, d, t, Press::None, action))
+        }
+        fn model_name(&self, model: &opencode_kit::model::ModelRef) -> String {
+            <S as TimelineHost>::model_name(self, model)
         }
         fn genui_width(&self) -> f32 { crate::genui::width(self) }
         fn wire_open_link(&self, btn: El, target: String) -> El {
@@ -423,20 +427,37 @@ fn tool_inner(
     c: &Call<'_>,
     kind: MediaTag,
 ) -> El {
-    let title = match kind {
-        MediaTag::Image => opencode_i18n::t!("rune.mediaTool.image"),
-        MediaTag::Video => opencode_i18n::t!("rune.mediaTool.video"),
-        MediaTag::Audio => opencode_i18n::t!("rune.mediaTool.speech"),
-    };
     let meta = wire::media_meta_with_input(kind, c.payload);
+    let job = live_job(s, &meta);
     let d = s.display_of(cx, c, false);
+    let running = d.busy() || job.is_some();
+    let title = match (kind, running) {
+        (MediaTag::Image, true) => opencode_i18n::t!("rune.mediaTool.imageRunning"),
+        (MediaTag::Image, false) => opencode_i18n::t!("rune.mediaTool.image"),
+        (MediaTag::Video, true) => opencode_i18n::t!("rune.mediaTool.videoRunning"),
+        (MediaTag::Video, false) => opencode_i18n::t!("rune.mediaTool.video"),
+        (MediaTag::Audio, true) => opencode_i18n::t!("rune.mediaTool.speechRunning"),
+        (MediaTag::Audio, false) => opencode_i18n::t!("rune.mediaTool.speech"),
+    };
+    let mut tail = Vec::new();
+    if let Some(inp) = &meta.input {
+        if let Some(aspect) = inp.aspect.as_deref() {
+            tail.push(aspect.to_owned());
+        }
+        if let Some(dur) = inp.duration {
+            tail.push(if dur.fract() == 0.0 { format!("{}s", dur as u64) } else { format!("{dur:.1}s") });
+        }
+        if let Some(model) = super::generate::model_override_label(inp.model.as_deref(), &|m| s.model_name(m)) {
+            tail.push(model);
+        }
+    }
+    let trailing = super::generate::trailing_meta(p, (!tail.is_empty()).then(|| tail.join(" · ")));
     let t = Trigger {
         title: title.into(),
         subtitle: meta.input.as_ref().and_then(|i| i.prompt_preview.as_deref()).map(str::to_owned),
         ..Default::default()
     };
-    let card = s.trigger_still(p, cx, c, d, t);
-    let job = live_job(s, &meta);
+    let card = s.trigger_still(p, cx, c, d, t, trailing);
     if busy(c.status, cx.live) || job.is_some() {
         return card.child(running_body(s, p, c, kind, &meta, job.as_ref().and_then(|j| j.progress.as_ref())));
     }

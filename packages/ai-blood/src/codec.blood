@@ -1,0 +1,200 @@
+/// Minimal Sans-I/O codec escape hatch for custom transports (such as non-blocking reactors)
+/// and pure decode benchmarks (`namespace ai`, exported under `ai.codec.*`).
+///
+/// Most callers should use `ai.text`, `ai.generate`, or `ai.stream` over `http.Client`.
+namespace ai
+
+/// Pending multi-hop continuation returned by Google Interactions when a stream pauses with
+/// `status == "requires_continuation"`.
+@derive(Eq, Show)
+pub struct ai.codec.Continuation {
+    pub interaction_id: str,
+    pub continuation_token: str,
+}
+
+/// Stateful streaming decoder covering every `TextProtocol` (SSE and binary AWS event-stream).
+pub struct ai.codec.Decoder {
+    priv codec: CodecState,
+    priv kind: AidCodecKind,
+    priv sse: http.SseParser = http.SseParser.new(),
+    priv raw: Vec<u8> = [],
+    priv raw_at: u64 = 0u64,
+}
+
+/// Encodes a streaming text request for `model` into a ready-to-send `http.ClientRequest`.
+///
+/// Applies provider routing, auth headers, `anthropic-beta` flags, portable reasoning lowering,
+/// and `Accept-Encoding: identity` (unless overridden in `options.headers`). `now_unix_s` is
+/// required when signing AWS SigV4 requests for `amazon_bedrock` (`Auth.Aws`); omitting it fails
+/// with `ErrorKind.InvalidRequest`. Other providers ignore it.
+pub fn ai.codec.encode_request(
+    model: Model,
+    messages: Vec<Message>,
+    options: TextOptions = TextOptions {},
+    now_unix_s: Option<i64> = .None,
+) -> http.ClientRequest fails { Error } {
+    if model.provider.kind is .Bedrock { .. } && model.provider.auth is .Aws { .. } && now_unix_s.is_none() {
+        fail ais_invalid_req("ai.codec.encode_request requires now_unix_s when signing amazon-bedrock requests with Auth.Aws")
+    }
+    let req = aic_build_request(model, messages, options)?
+    let built = aipr_build_text_post(model, req, now_unix_s ?? 0i64)?
+    aic_to_client_request(built.post, options.timeout, options.max_response_bytes, true)?
+}
+
+/// Classifies an HTTP error response using `protocol`, HTTP `status`, response `headers`, UTF-8
+/// `body`, and current epoch milliseconds `now_ms` (for RFC 9110 `Retry-After` dates).
+pub fn ai.codec.classify_error(
+    protocol: TextProtocol,
+    status: u16,
+    headers: Vec<Header>,
+    body: str,
+    now_ms: u64 = 0u64,
+) -> Error {
+    let err_proto = aid_codec_error_protocol(aipr_to_codec_kind(protocol))
+    classify_http_response_at(err_proto, status, headers, body, now_ms)
+}
+
+/// Creates a streaming decoder for `protocol`.
+pub fn ai.codec.Decoder.new(protocol: TextProtocol) -> ai.codec.Decoder {
+    let kind = aipr_to_codec_kind(protocol)
+    ai.codec.Decoder { codec: aid_codec_for_kind(kind, ""), kind }
+}
+
+/// Creates a streaming decoder configured for `model` (including provider-specific quirks such as
+/// native Mistral Chat and Alibaba Responses). Fails with `ErrorKind.Unsupported` for non-text
+/// models or media-only providers.
+pub fn ai.codec.Decoder.for_model(model: Model) -> ai.codec.Decoder fails { Error } {
+    if model.api != .Default {
+        fail ais_unsupported("model ${model} is bound to a non-text modality")
+    }
+    let .Some(tp) = aipr_resolved_text_protocol(model) else {
+        fail ais_unsupported("provider ${model.provider.provider_id} does not support text generation")
+    }
+    let pid = model.provider.provider_id.clone()
+    let kind = if pid == "mistral" && tp == .OpenAiChat {
+        AidCodecKind.MistralChat
+    } else {
+        aipr_to_codec_kind(tp)
+    }
+    ai.codec.Decoder { codec: aid_codec_for_kind(kind, pid), kind }
+}
+
+/// Feeds one already-framed SSE event (`event` name and `data` payload) into `decoder`, appending
+/// decoded `StreamEvent`s to `out`.
+///
+/// Named `error` events are classified into `Error`. Does not strip HTTP proxy keepalive payloads
+/// (`"null"` or `": keepalive"`); callers reading raw HTTP SSE bytes can use `feed_bytes`, which
+/// filters them automatically.
+pub fn ai.codec.Decoder.feed_sse(
+    mut decoder: ai.codec.Decoder,
+    event: str,
+    data: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    aid_codec_feed_event(mut decoder.codec, event, data, mut out)?
+}
+
+/// Feeds raw HTTP response body bytes into `decoder` (SSE framing via `http.SseParser` with proxy
+/// keepalive filtering, or binary AWS event-stream framing for `BedrockConverse`), appending
+/// decoded `StreamEvent`s to `out`.
+pub fn ai.codec.Decoder.feed_bytes(
+    mut decoder: ai.codec.Decoder,
+    bytes: [u8],
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    if aid_codec_is_event_stream(decoder.kind) {
+        for i in 0u64..bytes.len() {
+            decoder.raw.push(bytes[i])
+        }
+        let at: u64 = decoder.raw_at
+        loop {
+            let .Some(frame) = aws_event_stream_decode_step(decoder.raw.view_of(), mut at)? else {
+                break
+            }
+            aid_codec_feed_frame(mut decoder.codec, frame, mut out)?
+        }
+        decoder.raw_at = at
+        if decoder.raw_at == decoder.raw.len() {
+            decoder.raw.clear()
+            decoder.raw_at = 0u64
+        } else if decoder.raw_at >= AIC_RAW_COMPACT_BYTES {
+            let rem = decoder.raw.len() - decoder.raw_at
+            let tail: Vec<u8> = Vec.with_capacity(rem)
+            for i in decoder.raw_at..decoder.raw.len() {
+                tail.push(decoder.raw[i])
+            }
+            decoder.raw = move tail
+            decoder.raw_at = 0u64
+        }
+        return
+    }
+    let at: u64 = 0u64
+    loop {
+        let step_res: Result<Option<http.SseEvent>, http.BadReply> =
+            try decoder.sse.step(bytes, mut at)
+        match move step_res {
+            .Err(bad) => fail Error {
+                kind: .InvalidOutput,
+                status: 0u16,
+                message: "malformed or oversized SSE frame at byte ${bad.at}",
+                retryable: false,
+            },
+            .Ok(.None) => break,
+            .Ok(.Some(ev)) => {
+                let is_err = std.text.eq_ignore_ascii_case(std.text.trim_view(ev.event), "error")
+                if !is_err && is_sse_proxy_keepalive(ev.data) {
+                    continue
+                }
+                aid_codec_feed_event(mut decoder.codec, ev.event, ev.data, mut out)?
+            },
+        }
+    }
+}
+
+/// Finalizes `decoder` at EOF, appending any trailing `StreamEvent`s to `out`.
+///
+/// With `.RequireReason`, fails with `ErrorKind.IncompleteStream` if a binary AWS event-stream
+/// frame was truncated or no terminal finish reason arrived.
+pub fn ai.codec.Decoder.finish(
+    mut decoder: ai.codec.Decoder,
+    mut out: Vec<StreamEvent>,
+    mode: FinishMode = .RequireReason,
+) fails { Error } {
+    if mode is .RequireReason && aid_codec_is_event_stream(decoder.kind) && decoder.raw_at < decoder.raw.len() {
+        fail Error {
+            kind: .IncompleteStream,
+            status: 0u16,
+            message: "truncated AWS event-stream frame at EOF",
+            retryable: true,
+        }
+    }
+    codec_state_finish(mut decoder.codec, mut out, mode)?
+}
+
+/// Returns the terminal `FinishReason` observed so far, if any.
+pub fn ai.codec.Decoder.finish_reason(decoder: ai.codec.Decoder) -> Option<FinishReason> {
+    codec_state_finish_reason(decoder.codec)
+}
+
+/// Returns the raw provider finish-reason string observed so far, or `""`.
+pub fn ai.codec.Decoder.raw_finish(decoder: ai.codec.Decoder) -> str {
+    codec_state_raw_finish(decoder.codec)
+}
+
+/// Returns the accumulated `Usage` observed so far.
+pub fn ai.codec.Decoder.usage(decoder: ai.codec.Decoder) -> Usage {
+    codec_state_usage(decoder.codec)
+}
+
+/// Returns the pending Google Interactions continuation token, if the stream paused awaiting
+/// another hop. Always `.None` for other protocols.
+pub fn ai.codec.Decoder.pending_continuation(decoder: ai.codec.Decoder) -> Option<ai.codec.Continuation> {
+    if decoder.kind != .GoogleInteractions { return .None }
+    match aigi_pending_continuation(decoder.codec.gi) {
+        .Some(c) => .Some(ai.codec.Continuation {
+            interaction_id: c.interaction_id,
+            continuation_token: c.continuation_token,
+        }),
+        .None => .None,
+    }
+}

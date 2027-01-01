@@ -244,7 +244,7 @@ test "oar replays latched retryable provider error on repeated feed and strict f
     ]
     let follow: str = "{\"type\":\"response.output_text.delta\",\"delta\":\"late\"}"
     for ci: u64 in 0u64..cases.len() {
-        let st = ResponsesStreamState.new()
+        let st = responses_stream_state_new()
         let out: Vec<StreamEvent> = []
         assert oarrt_err_is(oart_try_feed(mut st, cases[ci].frame, mut out), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
         let expected_term: OarTerminalKind = if ci == 0u64 { .Failed } else { .Pending }
@@ -254,7 +254,7 @@ test "oar replays latched retryable provider error on repeated feed and strict f
         assert oarrt_err_is(oart_try_feed(mut st, "[DONE]", mut out), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
         assert oarrt_err_is(oart_try_finish(mut st, mut out, .RequireReason), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
 
-        let cs = CodecState.new(.OpenAiResponses)
+        let cs = codec_state_new(.OpenAiResponses)
         let cout: Vec<StreamEvent> = []
         assert oarrt_err_is(ait_try_feed(mut cs, cases[ci].frame, mut cout), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
         assert oarrt_err_is(ait_try_feed(mut cs, follow, mut cout), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
@@ -264,7 +264,7 @@ test "oar replays latched retryable provider error on repeated feed and strict f
 }
 
 test "oar doc parity: escaped long event type, duplicate keys, and repeated terminal output" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_\\u0074ext.delta\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"drop\",\"delta\":\"kept\\n\"}", mut out)?
     assert oart_collect_text(out) == "kept\n"
@@ -278,24 +278,24 @@ test "oar doc parity: escaped long event type, duplicate keys, and repeated term
 
 test "oar validates nonterminal frames before emitting StepStart, closing blocks, or mutating state" {
     // Fresh stream: malformed delta or content_index must not set step_started, emit StepStart, or register slots.
-    let st0 = ResponsesStreamState.new()
+    let st0 = responses_stream_state_new()
     let out0: Vec<StreamEvent> = []
     assert oarrt_err_is(oart_try_feed(mut st0, "{\"type\":\"response.output_text.delta\",\"delta\":42}", mut out0), .InvalidOutput, 0u16, false, "invalid delta type")
     assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64 && st0.output_slots.len() == 0u64 && st0.tparts.len() == 0u64
 
-    let st1 = ResponsesStreamState.new()
+    let st1 = responses_stream_state_new()
     let out1: Vec<StreamEvent> = []
     assert oarrt_err_is(oart_try_feed(mut st1, "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":\"bad\",\"delta\":\"hi\"}", mut out1), .InvalidOutput, 0u16, false, "invalid content_index")
     assert st1.failed_error.is_some() && !st1.step_started && out1.len() == 0u64 && st1.output_slots.len() == 0u64 && st1.tparts.len() == 0u64
 
     // Fresh stream: valid first nonterminal emits StepStart before its own events.
-    let st_ok = ResponsesStreamState.new()
+    let st_ok = responses_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", mut out_ok)?
     assert st_ok.step_started && out_ok.len() == 3u64 && (out_ok[0u64] is .StepStart)
 
     // Midstream: invalid encrypted_content on reasoning item B must not close open reasoning item A or register B.
-    let st_r = ResponsesStreamState.new()
+    let st_r = responses_stream_state_new()
     let out_r: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_r, "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"item_id\":\"rs_a\",\"summary_index\":0,\"delta\":\"think\"}", mut out_r)?
     let before_r: u64 = out_r.len()
@@ -306,7 +306,7 @@ test "oar validates nonterminal frames before emitting StepStart, closing blocks
     assert st_r.ritems.len() == 1u64 && st_r.output_slots.len() == 1u64
 
     // Midstream: contradictory tool call name must not bind output_index or register an output slot.
-    let st_c = ResponsesStreamState.new()
+    let st_c = responses_stream_state_new()
     let out_c: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_c, "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"right\",\"arguments\":\"\"}}", mut out_c)?
     let before_c: u64 = out_c.len()
@@ -319,7 +319,7 @@ test "oar content_part.done registers output slot after validation and deduplica
     let part_done: str = "{\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"hello\"}}"
     let completed: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}"
 
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, part_done, mut out)?
     assert st.output_slots.len() == 1u64
@@ -330,16 +330,16 @@ test "oar content_part.done registers output slot after validation and deduplica
     openai_responses_finish(mut st, mut out, .RequireReason)?
     assert oart_collect_text(out) == "hello" && oart_text_delta_count(out) == 1u64
 
-    // Same sequence through CodecState.new(.OpenAiResponses).
-    let cs = CodecState.new(.OpenAiResponses)
+    // Same sequence through codec_state_new(.OpenAiResponses).
+    let cs = codec_state_new(.OpenAiResponses)
     let cs_out: Vec<StreamEvent> = []
-    cs.feed(part_done, mut cs_out)?
-    cs.feed(completed, mut cs_out)?
-    cs.finish(mut cs_out, .RequireReason)?
+    codec_state_feed(mut cs, part_done, mut cs_out)?
+    codec_state_feed(mut cs, completed, mut cs_out)?
+    codec_state_finish(mut cs, mut cs_out, .RequireReason)?
     assert oart_collect_text(cs_out) == "hello" && oart_text_delta_count(cs_out) == 1u64
 
     // Refusal content_part.done also registers slot 0 and deduplicates terminal refusal under a new id.
-    let st_ref = ResponsesStreamState.new()
+    let st_ref = responses_stream_state_new()
     let out_ref: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ref, "{\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"refusal\",\"refusal\":\"no\"}}", mut out_ref)?
     assert st_ref.output_slots.len() == 1u64 && st_ref.output_slots[0u64].item_id == "m1"
@@ -348,7 +348,7 @@ test "oar content_part.done registers output slot after validation and deduplica
     assert st_ref.refused && oart_collect_text(out_ref) == "no" && oart_text_delta_count(out_ref) == 1u64
 
     // Malformed content_part.done does not register an output slot.
-    let st_bad = ResponsesStreamState.new()
+    let st_bad = responses_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     let .Some(e_bad) = oart_try_feed(mut st_bad, "{\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":123}}", mut out_bad) else { assert false; return }
     assert e_bad.kind == .InvalidOutput && st_bad.output_slots.len() == 0u64 && out_bad.len() == 0u64
@@ -365,7 +365,7 @@ test "oar rejects mistyped output_item.added string fields while a tool call is 
         "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":[],\"name\":\"w\"}}",
     ]
     for bi: u64 in 0u64..bad.len() {
-        let st = ResponsesStreamState.new()
+        let st = responses_stream_state_new()
         let out: Vec<StreamEvent> = []
         openai_responses_feed_data(mut st, setup, mut out)?
         let .Some(e_bad) = oart_try_feed(mut st, bad[bi], mut out) else { assert false; return }
@@ -420,7 +420,7 @@ priv fn oart_text_open_close_counts(evs: Vec<StreamEvent>) -> (u64, u64) {
 
 test "oar reconciles terminal message text without duplication and rejects feeds after finish" {
     // Completed snapshot alone emits the full answer once and finishes cleanly with Stop.
-    let st_snap = ResponsesStreamState.new()
+    let st_snap = responses_stream_state_new()
     let out_snap: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_snap, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_snap\",\"output\":[{\"type\":\"message\",\"id\":\"m1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_snap)?
     openai_responses_finish(mut st_snap, mut out_snap, .RequireReason)?
@@ -431,7 +431,7 @@ test "oar reconciles terminal message text without duplication and rejects feeds
     assert ait_finish_reason(out_snap) == .Some(.Stop)
 
     // Completed snapshot after a matching delta emits no duplicate text (same id and adopted blank id).
-    let st_match = ResponsesStreamState.new()
+    let st_match = responses_stream_state_new()
     let out_match: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_match, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m2\",\"content_index\":0,\"delta\":\"hello world\"}", mut out_match)?
     openai_responses_feed_data(mut st_match, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_match\",\"output\":[{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_match)?
@@ -442,7 +442,7 @@ test "oar reconciles terminal message text without duplication and rejects feeds
     assert s_match == 1 && e_match == 1
     assert ait_finish_reason(out_match) == .Some(.Stop)
 
-    let st_adopt = ResponsesStreamState.new()
+    let st_adopt = responses_stream_state_new()
     let out_adopt: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_adopt, "{\"type\":\"response.output_text.delta\",\"delta\":\"hello world\"}", mut out_adopt)?
     openai_responses_feed_data(mut st_adopt, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_adopt\",\"output\":[{\"type\":\"message\",\"id\":\"m_adopt\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_adopt)?
@@ -451,7 +451,7 @@ test "oar reconciles terminal message text without duplication and rejects feeds
     assert oart_text_delta_count(out_adopt) == 1
 
     // Completed snapshot after a prefix delta emits only the missing suffix.
-    let st_pref = ResponsesStreamState.new()
+    let st_pref = responses_stream_state_new()
     let out_pref: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_pref, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m3\",\"content_index\":0,\"delta\":\"hello\"}", mut out_pref)?
     let before_done: u64 = out_pref.len()
@@ -466,7 +466,7 @@ test "oar reconciles terminal message text without duplication and rejects feeds
     assert ait_finish_reason(out_pref) == .Some(.Stop)
 
     // After finish(..., .AllowPartial), blank feeds are ignored and nonempty deltas fail InvalidOutput without mutating state or events.
-    let st_fin = ResponsesStreamState.new()
+    let st_fin = responses_stream_state_new()
     let out_fin: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_fin, "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", mut out_fin)?
     openai_responses_finish(mut st_fin, mut out_fin, .AllowPartial)?
@@ -521,7 +521,7 @@ priv fn oart_assert_divergent(
     expect_text: str,
     expect_reasoning: str,
 ) fails { Error } {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     if f0.len() > 0 { openai_responses_feed_data(mut st, f0, mut out)? }
     if f1.len() > 0 { openai_responses_feed_data(mut st, f1, mut out)? }
@@ -595,7 +595,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     let call_done: str = "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
 
     // Closed "cat" followed by completed "cats" + late signature emits one balanced continuation carrying both.
-    let st_ext = ResponsesStreamState.new()
+    let st_ext = responses_stream_state_new()
     let out_ext: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ext, done_cat, mut out_ext)?
     let before_comp: u64 = out_ext.len()
@@ -613,7 +613,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     assert ait_finish_reason(out_ext) == .Some(.Stop)
 
     // Identical completed repeat with matching signature emits nothing.
-    let st_rep = ResponsesStreamState.new()
+    let st_rep = responses_stream_state_new()
     let out_rep: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_rep, done_cat_sig1, mut out_rep)?
     let before_rep: u64 = out_rep.len()
@@ -627,7 +627,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     assert ait_finish_reason(out_rep) == .Some(.Stop)
 
     // Absent encrypted_content on completed after emitted signature also emits nothing.
-    let st_abs = ResponsesStreamState.new()
+    let st_abs = responses_stream_state_new()
     let out_abs: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_abs, done_cat_sig1, mut out_abs)?
     let before_abs: u64 = out_abs.len()
@@ -637,7 +637,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     assert ait_finish_reason(out_abs) == .Some(.Stop)
 
     // Late signature with identical summary emits a balanced start/end carrying the signature without a delta.
-    let st_sig = ResponsesStreamState.new()
+    let st_sig = responses_stream_state_new()
     let out_sig: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_sig, done_cat, mut out_sig)?
     let before_sig: u64 = out_sig.len()
@@ -650,7 +650,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     assert ait_finish_reason(out_sig) == .Some(.Stop)
 
     // Suffix extension with matching already-emitted signature emits only the suffix without duplicating the signature.
-    let st_dup = ResponsesStreamState.new()
+    let st_dup = responses_stream_state_new()
     let out_dup: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_dup, done_cat_sig1, mut out_dup)?
     openai_responses_feed_data(mut st_dup, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r5\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cats\"}]}]}}", mut out_dup)?
@@ -661,7 +661,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     assert ait_finish_reason(out_dup) == .Some(.Stop)
 
     // Late standalone reasoning_summary_text.done on a closed item emits a balanced suffix continuation.
-    let st_late = ResponsesStreamState.new()
+    let st_late = responses_stream_state_new()
     let out_late: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_late, done_cat, mut out_late)?
     let before_late: u64 = out_late.len()
@@ -675,14 +675,14 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
     let comp_sig2: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r6\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_2\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}"
     let comp_ext_sig2: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r7\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_2\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cats\"}]}]}}"
     let comp_sig_empty: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r8\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}"
-    let st_re = ResponsesStreamState.new()
+    let st_re = responses_stream_state_new()
     let out_re: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_re, done_cat_sig1, mut out_re)?
     openai_responses_feed_data(mut st_re, comp_sig2, mut out_re)?
     openai_responses_finish(mut st_re, mut out_re, .RequireReason)?
     let re_sigs: Vec<str> = oart_reasoning_signatures(out_re)
     assert re_sigs.len() == 1 && re_sigs[0] == "SIG_1" && oart_collect_reasoning(out_re) == "cat"
-    let st_re2 = ResponsesStreamState.new()
+    let st_re2 = responses_stream_state_new()
     let out_re2: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_re2, done_cat_sig1, mut out_re2)?
     openai_responses_feed_data(mut st_re2, comp_ext_sig2, mut out_re2)?
@@ -696,7 +696,7 @@ test "oar reconciles closed reasoning suffix extensions, late signatures, and co
 test "oar reconciles response.content_part.done for text and refusal parts" {
     let call_done: str = "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
     // Matching and extending output_text through content_part.done emits each byte once.
-    let st_ext = ResponsesStreamState.new()
+    let st_ext = responses_stream_state_new()
     let out_ext: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m2\",\"content_index\":0,\"delta\":\"ca\"}", mut out_ext)?
     openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_text.done\",\"item_id\":\"m2\",\"content_index\":0,\"text\":\"cat\"}", mut out_ext)?
@@ -712,7 +712,7 @@ test "oar reconciles response.content_part.done for text and refusal parts" {
     assert ts == 1 && te == 1 && ait_finish_reason(out_ext) == .Some(.Stop)
 
     // Snapshot-only refusal in content_part.done emits text, marks refused, vetoes subsequent tool calls, and finishes ContentFilter.
-    let st_ref = ResponsesStreamState.new()
+    let st_ref = responses_stream_state_new()
     let out_ref: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ref, "{\"type\":\"response.content_part.done\",\"item_id\":\"m3\",\"content_index\":0,\"part\":{\"type\":\"refusal\",\"refusal\":\"no\"}}", mut out_ref)?
     openai_responses_feed_data(mut st_ref, "{\"type\":\"response.content_part.done\",\"item_id\":\"m3\",\"content_index\":0,\"part\":{\"type\":\"refusal\",\"refusal\":\"nope\"}}", mut out_ref)?
@@ -723,14 +723,14 @@ test "oar reconciles response.content_part.done for text and refusal parts" {
     assert !ait_has_tool_call(out_ref) && ait_finish_reason(out_ref) == .Some(.ContentFilter)
 
     // Non-object non-null part fails InvalidOutput.
-    let st_bad = ResponsesStreamState.new()
+    let st_bad = responses_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     let .Some(e_bad) = oart_try_feed(mut st_bad, "{\"type\":\"response.content_part.done\",\"item_id\":\"m4\",\"content_index\":0,\"part\":123}", mut out_bad) else { assert false; return }
     assert e_bad.kind == .InvalidOutput && e_bad.message == "content part must be an object"
 }
 
 priv fn oart_assert_bad_refusal(bad_frame: str) fails { Error } {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m1\"}}", mut out)?
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"in_progress\"}}", mut out)?
@@ -744,7 +744,7 @@ priv fn oart_assert_bad_refusal(bad_frame: str) fails { Error } {
 }
 
 priv fn oart_assert_bad_tool_json(raw_args_json_literal: str, fragmented: bool) fails { Error } {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_ok\",\"call_id\":\"c_ok\",\"name\":\"read\",\"arguments\":\"{\\\"q\\\":\\\"ok\\\"}\",\"status\":\"completed\"}}", mut out)?
     if fragmented {
@@ -811,7 +811,7 @@ test "oar rejects malformed refusal events and latches InvalidOutput" {
     oart_assert_bad_refusal("{\"type\":\"response.refusal.done\",\"item_id\":\"m1\",\"refusal\":true}")?
 
     // Explicit empty string refusal delta with valid item_id is accepted without setting refused.
-    let st_ok = ResponsesStreamState.new()
+    let st_ok = responses_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ok, "{\"type\":\"response.refusal.delta\",\"item_id\":\"m1\",\"delta\":\"\"}", mut out_ok)?
     openai_responses_feed_data(mut st_ok, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_ok\",\"output\":[]}}", mut out_ok)?
@@ -826,7 +826,7 @@ test "oar validates finalized tool-call JSON and allows empty or custom calls" {
     oart_assert_bad_tool_json("\"NaN\"", false)?
 
     // Empty and whitespace-only function call arguments and freeform custom tool input succeed; incomplete call is dropped.
-    let st_ok = ResponsesStreamState.new()
+    let st_ok = responses_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_0\",\"call_id\":\"c_0\",\"name\":\"ping\",\"arguments\":\"\",\"status\":\"completed\"}}", mut out_ok)?
     openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct_1\",\"call_id\":\"c_1\",\"name\":\"patch\",\"input\":\"not json {\",\"status\":\"completed\"}}", mut out_ok)?
@@ -844,7 +844,7 @@ test "oar validates finalized tool-call JSON and allows empty or custom calls" {
 }
 
 test "oar reconciles sparse re-indexed message content parts without duplication" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"m1\",\"status\":\"in_progress\",\"content\":[]}}", mut out)?
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"m1\",\"content_index\":1,\"delta\":\"hello\"}", mut out)?
@@ -856,7 +856,7 @@ test "oar reconciles sparse re-indexed message content parts without duplication
     assert oart_collect_text(out) == "hello" && oart_text_delta_count(out) == 1
 
     // Shifted prefix plus trailing snapshot-only part emits each byte once across done and completed.
-    let st_ext = ResponsesStreamState.new()
+    let st_ext = responses_stream_state_new()
     let out_ext: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m2\",\"content_index\":1,\"delta\":\"hel\"}", mut out_ext)?
     openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"},{\"type\":\"output_text\",\"text\":\"!\"}]}}", mut out_ext)?
@@ -867,7 +867,7 @@ test "oar reconciles sparse re-indexed message content parts without duplication
 }
 
 test "oar prefers registered output_index slot id over changing supplier ids" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs-added\"}}", mut out)?
     openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_part.added\",\"output_index\":0,\"item_id\":\"rs-part\",\"summary_index\":0}", mut out)?
@@ -889,7 +889,7 @@ test "oar prefers registered output_index slot id over changing supplier ids" {
 }
 
 test "oar separates raw reasoning from summary index 0" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}", mut out)?
     openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"First\"}", mut out)?
@@ -902,7 +902,7 @@ test "oar separates raw reasoning from summary index 0" {
     assert ait_finish_reason(out) == .Some(.Stop)
 
     // Raw-only stream mirrored verbatim into output_item.done.summary[0] is emitted once without duplication.
-    let st_mir = ResponsesStreamState.new()
+    let st_mir = responses_stream_state_new()
     let out_mir: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st_mir, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_m\"}}", mut out_mir)?
     openai_responses_feed_data(mut st_mir, "{\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_m\",\"content_index\":0,\"delta\":\"Think\"}", mut out_mir)?
@@ -977,7 +977,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     let part_delta = "{\"type\":\"${dt}\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"q\\\":\"}"
 
     // max_output_tokens on response.completed skips recovery, suffix sync, and ToolCall emission.
-    let st_len = ResponsesStreamState.new()
+    let st_len = responses_stream_state_new()
     let out_len = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_len, added, mut out_len)?
     openai_responses_feed_data(mut st_len, part_delta, mut out_len)?
@@ -993,7 +993,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert st_len.raw_finish == "max_output_tokens"
 
     // Unknown incomplete_details.reason on response.completed also skips recovery and finalization.
-    let st_unk = ResponsesStreamState.new()
+    let st_unk = responses_stream_state_new()
     let out_unk = Vec.new<StreamEvent>()
     let inc_unk = "\"incomplete_details\":{\"reason\":\"paused\"}"
     let resp_unk = "{\"id\":\"resp_2\",${inc_unk},\"output\":[${fc1_full}]}"
@@ -1006,7 +1006,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert st_unk.raw_finish == "paused"
 
     // incomplete_details.reason: null still recovers and finalizes eligible tool calls.
-    let st_null = ResponsesStreamState.new()
+    let st_null = responses_stream_state_new()
     let out_null = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_null, added, mut out_null)?
     openai_responses_feed_data(mut st_null, part_delta, mut out_null)?
@@ -1020,7 +1020,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert ait_finish_reason(out_null) == .Some(.ToolCalls)
 
     // Same with output_item.done and no response.output when incomplete_details.reason is null.
-    let st_done = ResponsesStreamState.new()
+    let st_done = responses_stream_state_new()
     let out_done = Vec.new<StreamEvent>()
     let done_ev = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":${fc1_full}}"
     openai_responses_feed_data(mut st_done, done_ev, mut out_done)?
@@ -1032,7 +1032,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert ait_finish_reason(out_done) == .Some(.ToolCalls)
 
     // Gated-off recovery skips resolving existing slots even when terminal call_id differs.
-    let st_diff = ResponsesStreamState.new()
+    let st_diff = responses_stream_state_new()
     let out_diff = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_diff, added, mut out_diff)?
     let resp_diff = "{\"id\":\"resp_5\",${inc_len},\"output\":[${fc2_full}]}"
@@ -1044,7 +1044,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert ait_finish_reason(out_diff) == .Some(.Length)
 
     // Empty-string incomplete_details.reason stays distinct from null and maps to Unknown.
-    let st_emp = ResponsesStreamState.new()
+    let st_emp = responses_stream_state_new()
     let out_emp = Vec.new<StreamEvent>()
     let inc_emp = "\"incomplete_details\":{\"reason\":\"\"}"
     let resp_emp = "{\"id\":\"resp_6\",${inc_emp},\"output\":[${fc1_full}]}"
@@ -1056,7 +1056,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert ait_finish_reason(out_emp) == .Some(.Unknown)
 
     // Terminal [function_call, message(refusal)] skips tool sync for still-pending calls.
-    let st_trf = ResponsesStreamState.new()
+    let st_trf = responses_stream_state_new()
     let out_trf = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_trf, added, mut out_trf)?
     openai_responses_feed_data(mut st_trf, part_delta, mut out_trf)?
@@ -1081,7 +1081,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     let fc1_inc = "${fc1_head}\"name\":\"lookup\",\"status\":\"incomplete\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}"
     let fc1_comp_done = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":${fc1_comp}}"
     let inc_dl = "\"incomplete_details\":{\"reason\":\"reasoning_deadline_exceeded\"}"
-    let st_dl = ResponsesStreamState.new()
+    let st_dl = responses_stream_state_new()
     let out_dl = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_dl, fc1_comp_done, mut out_dl)?
     assert st_dl.calls[0u64].done
@@ -1092,7 +1092,7 @@ test "oar gates response.completed tool recovery on Stop or ToolCalls finish rea
     assert oart_count_tool_calls(out_dl) == 1u64
     assert ait_finish_reason(out_dl) == .Some(.ToolCalls)
 
-    let st_dld = ResponsesStreamState.new()
+    let st_dld = responses_stream_state_new()
     let out_dld = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_dld, fc1_comp_done, mut out_dld)?
     let fc2_inc = "${fc2_head}\"name\":\"lookup\",\"status\":\"incomplete\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}"
@@ -1114,7 +1114,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     let late_args_ext = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"{}x\"}"
 
     // Completed output_item.done seals arguments so late delta and arguments.done cannot corrupt it.
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st, done_ok, mut out)?
     assert st.calls[0u64].saw_args_done
@@ -1136,7 +1136,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     assert saw_empty && ait_finish_reason(out) == .Some(.ToolCalls)
 
     // Started call with duplicate output_item.done, late delta, and extending arguments.done emits no stray delta.
-    let st_dup = ResponsesStreamState.new()
+    let st_dup = responses_stream_state_new()
     let out_dup = Vec.new<StreamEvent>()
     let added = "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"\",\"status\":\"in_progress\"}}"
     openai_responses_feed_data(mut st_dup, added, mut out_dup)?
@@ -1158,7 +1158,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
         "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\"}}",
     ]
     for di in 0u64..no_args_dones.len() {
-        let st_na = ResponsesStreamState.new()
+        let st_na = responses_stream_state_new()
         let out_na = Vec.new<StreamEvent>()
         openai_responses_feed_data(mut st_na, added, mut out_na)?
         openai_responses_feed_data(mut st_na, seed_delta, mut out_na)?
@@ -1180,7 +1180,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     let empty_delta = "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"delta\":\"\"}"
     let args_done_a1 = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"{\\\"a\\\":1}\"}"
     for mode in 0u64..4u64 {
-        let st_sp = ResponsesStreamState.new()
+        let st_sp = responses_stream_state_new()
         let out_sp = Vec.new<StreamEvent>()
         if mode == 1u64 || mode == 3u64 {
             openai_responses_feed_data(mut st_sp, added, mut out_sp)?
@@ -1209,7 +1209,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     }
 
     // Explicit empty arguments snapshot on completed output_item.done is sealed against late arguments.done.
-    let st_emp = ResponsesStreamState.new()
+    let st_emp = responses_stream_state_new()
     let out_emp = Vec.new<StreamEvent>()
     let done_empty_str = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"\",\"status\":\"completed\"}}"
     openai_responses_feed_data(mut st_emp, added, mut out_emp)?
@@ -1230,7 +1230,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     assert oart_count_tool_calls(out_emp) == 1u64 && oart_count_tool_input_errors(out_emp) == 0u64 && saw_emp
 
     // Explicit empty arguments.done snapshot after an empty delta and sparse output_item.done also seals.
-    let st_emp_done = ResponsesStreamState.new()
+    let st_emp_done = responses_stream_state_new()
     let out_emp_done = Vec.new<StreamEvent>()
     let args_done_empty = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"\"}"
     openai_responses_feed_data(mut st_emp_done, added, mut out_emp_done)?
@@ -1254,7 +1254,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     assert oart_count_tool_calls(out_emp_done) == 1u64 && oart_count_tool_input_errors(out_emp_done) == 0u64 && saw_emp_done
 
     // Normal arguments.done -> output_item.done still reconciles to the item snapshot.
-    let st_ord = ResponsesStreamState.new()
+    let st_ord = responses_stream_state_new()
     let out_ord = Vec.new<StreamEvent>()
     let args_done_early = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"{}\"}"
     let done_a1 = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1}\",\"status\":\"completed\"}}"
@@ -1272,7 +1272,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     assert oart_count_tool_calls(out_ord) == 1u64 && saw_ord
 
     // Completed custom_tool_call output_item.done seals both input and field against late delta/done.
-    let st_ct = ResponsesStreamState.new()
+    let st_ct = responses_stream_state_new()
     let out_ct = Vec.new<StreamEvent>()
     let ct_done = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct1\",\"call_id\":\"cc1\",\"name\":\"patch\",\"input\":\"ok\",\"status\":\"completed\"}}"
     let ct_late = "{\"type\":\"response.custom_tool_call_input.delta\",\"output_index\":0,\"item_id\":\"ct1\",\"field\":\"other\",\"delta\":\"!\"}"
@@ -1296,7 +1296,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
 
     // Incomplete output_item.done does not seal arguments and is dropped if never completed.
     let done_inc = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":\",\"status\":\"incomplete\"}}"
-    let st_inc = ResponsesStreamState.new()
+    let st_inc = responses_stream_state_new()
     let out_inc = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_inc, done_inc, mut out_inc)?
     assert !st_inc.calls[0u64].saw_args_done
@@ -1308,7 +1308,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     assert ait_finish_reason(out_inc) == .Some(.Stop)
 
     // Incomplete output_item.done superseded by a completed output_item.done seals the final snapshot.
-    let st_rec = ResponsesStreamState.new()
+    let st_rec = responses_stream_state_new()
     let out_rec = Vec.new<StreamEvent>()
     openai_responses_feed_data(mut st_rec, done_inc, mut out_rec)?
     openai_responses_feed_data(mut st_rec, done_a1, mut out_rec)?
@@ -1335,7 +1335,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
         "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"name\":\"read\",\"delta\":\"x\"}",
     ]
     for ni in 0u64..late_named.len() {
-        let st_nm = ResponsesStreamState.new()
+        let st_nm = responses_stream_state_new()
         let out_nm = Vec.new<StreamEvent>()
         openai_responses_feed_data(mut st_nm, done_nameless, mut out_nm)?
         assert st_nm.calls[0u64].saw_args_done
@@ -1353,7 +1353,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
         }
         assert oart_count_tool_calls(out_nm) == 1u64 && oart_count_tool_input_errors(out_nm) == 0u64 && saw_nm
     }
-    let st_conflict = ResponsesStreamState.new()
+    let st_conflict = responses_stream_state_new()
     let out_conflict = Vec.new<StreamEvent>()
     let late_wrong_name = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"name\":\"write\",\"arguments\":\"{}\"}"
     openai_responses_feed_data(mut st_conflict, done_ok, mut out_conflict)?
@@ -1361,7 +1361,7 @@ test "oar seals completed output_item.done arguments against late deltas" {
     assert oarrt_err_is(e_conflict, .InvalidOutput, 0u16, false, "contradictory tool call name")
 
     // Sealed nameless custom_tool_call recovers its missing name without mutating input or field.
-    let st_ct_nm = ResponsesStreamState.new()
+    let st_ct_nm = responses_stream_state_new()
     let out_ct_nm = Vec.new<StreamEvent>()
     let ct_done_nameless = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct1\",\"call_id\":\"cc1\",\"input\":\"ok\",\"status\":\"completed\"}}"
     let ct_late_named = "{\"type\":\"response.custom_tool_call_input.done\",\"output_index\":0,\"item_id\":\"ct1\",\"name\":\"patch\",\"field\":\"other\",\"input\":\"stale\"}"
@@ -1393,7 +1393,7 @@ test "oar validates temperature_raw and tool parameters_json" {
         }
         let body = openai_responses_encode_request(req, config)
         let root = std.json.decode<std.json.Value>(body)?
-        assert ai.internal.json_get(root, "temperature").is_none()
+        assert json_get(root, "temperature").is_none()
     }
 
     let ok_req = Request {
@@ -1408,22 +1408,22 @@ test "oar validates temperature_raw and tool parameters_json" {
     }
     let ok_body = openai_responses_encode_request(ok_req, config)
     let ok_root = std.json.decode<std.json.Value>(ok_body)?
-    let .Some(temp_v) = ai.internal.json_get(ok_root, "temperature") else { assert false; return }
+    let .Some(temp_v) = json_get(ok_root, "temperature") else { assert false; return }
     assert std.json.encode<std.json.Value>(temp_v) == "0.25"
-    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(tools_v) = json_get(ok_root, "tools") else { assert false; return }
     let .Some(t0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
     let .Some(t1) = ais_opt_at(tools_v, 1u64) else { assert false; return }
     let .Some(t2) = ais_opt_at(tools_v, 2u64) else { assert false; return }
-    let .Some(s0) = ai.internal.json_get(t0, "parameters") else { assert false; return }
-    let .Some(s1) = ai.internal.json_get(t1, "parameters") else { assert false; return }
-    let .Some(s2) = ai.internal.json_get(t2, "parameters") else { assert false; return }
+    let .Some(s0) = json_get(t0, "parameters") else { assert false; return }
+    let .Some(s1) = json_get(t1, "parameters") else { assert false; return }
+    let .Some(s2) = json_get(t2, "parameters") else { assert false; return }
     assert std.json.encode<std.json.Value>(s0) == "{}"
     assert std.json.encode<std.json.Value>(s1) == "{}"
     assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
 }
 
 test "oar latched failure preserves every Error field across repeated feed and strict finish" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     let first = Error {
         kind: .RateLimit,
@@ -1458,7 +1458,7 @@ test "oar latched failure preserves every Error field across repeated feed and s
 }
 
 test "oar_assign_final_ids skips supplied and reserved IDs and wraps across u64 MAX" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     st.calls.push(OarCallSlot { output_index: .Some(0u64), name: "anon", args: std.bytes.Bytes.new(), status: .Completed })
     st.calls.push(OarCallSlot {
         output_index: .Some(1u64),
@@ -1475,7 +1475,7 @@ test "oar_assign_final_ids skips supplied and reserved IDs and wraps across u64 
     assert st.calls[1u64].published_id == "call_0" && !st.calls[1u64].id_is_synthetic
     assert st.calls[2u64].published_id == "call_3" && !st.calls[2u64].id_is_synthetic
 
-    let st_wrap = ResponsesStreamState.new()
+    let st_wrap = responses_stream_state_new()
     st_wrap.calls.push(OarCallSlot { output_index: .Some(std.u64.MAX), name: "wrap", args: std.bytes.Bytes.new(), status: .Completed })
     st_wrap.calls.push(OarCallSlot { output_index: .Some(0u64), call_id: "call_18446744073709551615", name: "max", args: std.bytes.Bytes.new(), status: .Completed })
     st_wrap.calls.push(OarCallSlot { output_index: .Some(1u64), item_id: "call_0", name: "zero", args: std.bytes.Bytes.new(), status: .Completed })
@@ -1503,7 +1503,7 @@ test "oar encodes ToolChoice Auto, Disabled, and Named and handles response.in_p
         assert openai_responses_encode_request(req, cfg).contains(wants[i])
     }
 
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.in_progress\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\",\"tools\":[{\"type\":\"custom\",\"name\":\"patch\",\"field\":\"code\"}]}}", mut out)?
     assert st.step_started && out.len() == 1u64 && (out[0u64] is .StepStart)
@@ -1522,7 +1522,7 @@ test "oar skips empty error message strings when selecting fallback message" {
     ]
     let wants: Vec<str> = ["from error", "from resp", "provider error"]
     for i: u64 in 0u64..frames.len() {
-        let st = ResponsesStreamState.new()
+        let st = responses_stream_state_new()
         let out: Vec<StreamEvent> = []
         let .Some(err) = oart_try_feed(mut st, frames[i], mut out) else {
             assert false
@@ -1542,7 +1542,7 @@ test "oar clamps prompt_cache_key to 64 code points and suppresses when cache_po
         prompt_cache_key: kb.to_str() ?? "",
     }
     let root = std.json.decode<std.json.Value>(openai_responses_encode_request(req, cfg))?
-    let .Some(pck) = ai.internal.json_str(root, "prompt_cache_key") else { assert false; return }
+    let .Some(pck) = json_str(root, "prompt_cache_key") else { assert false; return }
     assert pck.len() == 64u64 * 4u64
 
     let off = Request {
@@ -1555,7 +1555,7 @@ test "oar clamps prompt_cache_key to 64 code points and suppresses when cache_po
 }
 
 test "oar stops at first terminal event and ignores stale reasoning deltas and divergent snapshots" {
-    let st = ResponsesStreamState.new()
+    let st = responses_stream_state_new()
     let ev: Vec<StreamEvent> = []
     openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}", mut ev)?
     openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"think\"}", mut ev)?

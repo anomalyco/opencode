@@ -1578,17 +1578,17 @@ test "bedrock converse encodes basic text, system, merging, and inferenceConfig"
     let raw = bedrock_converse_encode(req)?
     assert !raw.contains("cachePoint")
     let root = decode_encoded_body(raw)?
-    assert ai.internal.json_str(root, "modelId") == .Some("us.anthropic.claude-test-4-5")
+    assert json_str(root, "modelId") == .Some("us.anthropic.claude-test-4-5")
     assert raw.contains("\"system\":[{\"text\":\"Be concise.\"}]")
     let ic_stops = "\"stopSequences\":[\"END\",\"STOP\"]"
     let want_ic = "{\"maxTokens\":256,\"temperature\":0.2,\"topP\":0.9,${ic_stops}}"
     assert raw.contains("\"inferenceConfig\":${want_ic}")
     // All three non-empty user/system-update turns merge into a single user message.
-    let msgs = ai.internal.json_get(root, "messages")
+    let msgs = json_get(root, "messages")
     assert msgs is .Some(.List)
     if msgs is .Some(.List { items }) {
         assert items.len() == 1u64
-        assert ai.internal.json_str(items[0u64], "role") == .Some("user")
+        assert json_str(items[0u64], "role") == .Some("user")
     }
     assert raw.contains("<system-update>\\nRule &lt;1&gt;\\n</system-update>")
 
@@ -1670,7 +1670,7 @@ test "bedrock converse encodes multi-turn toolUse, toolResult, reasoning, and to
 
     // Adjacent tool messages merge into one user turn (3 messages total: user, assistant, user).
     let root = decode_encoded_body(raw)?
-    let root_msgs = ai.internal.json_get(root, "messages")
+    let root_msgs = json_get(root, "messages")
     assert root_msgs is .Some(.List)
     if root_msgs is .Some(.List { items }) {
         assert items.len() == 3u64
@@ -1954,7 +1954,7 @@ test "bedrock converse encodes cachePoint policy, 4-breakpoint cap, and TTL rule
         system: "Sys",
         system_cache: .Some(CacheHint.ephemeral(.None)),
         messages: [user_text_message("Hi")],
-        cache_explicit: .Some(ExplicitCache { targets: .Some(CacheTargets.all()) }),
+        cache_explicit: .Some(ExplicitCache { targets: .Some(cache_targets_all()) }),
     }
     assert bedrock_converse_encode(opaque_on)?.contains("\"cachePoint\":{\"type\":\"default\"}")
 }
@@ -2309,12 +2309,12 @@ test "bedrock converse empty reasoning signature, system hoisting, protocol, tur
     assert !asst_raw.contains("s-oar")
     assert !asst_raw.contains("s-ant")
     let asst_root = decode_encoded_body(asst_raw)?
-    let asst_msgs = ai.internal.json_get(asst_root, "messages")
+    let asst_msgs = json_get(asst_root, "messages")
     assert asst_msgs is .Some(.List)
     if asst_msgs is .Some(.List { items }) {
         assert items.len() == 3u64
-        assert ai.internal.json_str(items.get(1u64), "role") == .Some("assistant")
-        assert ai.internal.json_str(items.get(2u64), "role") == .Some("assistant")
+        assert json_str(items.get(1u64), "role") == .Some("assistant")
+        assert json_str(items.get(2u64), "role") == .Some("assistant")
     }
 
     // Parameterized media_type honors data: URIs in file_uri and url; inline beats s3://.

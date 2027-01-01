@@ -92,14 +92,14 @@ priv fn require_secret(raw: str, label: str) -> str fails { Error } {
 
 /// Static AWS credentials for SigV4 signing.
 /// Intentionally omits `Copy` and `Show` because it carries secret material.
-pub struct AwsCredentials {
+priv struct AwsCredentials {
     pub access_key_id: str,
     pub secret_access_key: str,
     pub session_token: Option<str> = .None,
 }
 
 /// Inputs for signing a single HTTP request with AWS SigV4.
-pub struct SigV4Request {
+priv struct SigV4Request {
     pub method: str,
     pub url: str,
     pub headers: Vec<Header> = [],
@@ -112,7 +112,7 @@ pub struct SigV4Request {
 /// Output of `sigv4_sign`, including the header list ready to send on the wire (without `host`,
 /// which is returned separately in `host` because HTTP clients emit `Host` from the URL).
 /// Intentionally omits `Copy` and `Show` because `headers` may carry session tokens.
-pub struct SigV4Signed {
+priv struct SigV4Signed {
     pub headers: Vec<Header>,
     pub host: str,
     pub authorization: str,
@@ -129,7 +129,7 @@ priv struct SigV4Url {
 /// Formats a Unix timestamp in seconds as a UTC AWS SigV4 timestamp (`YYYYMMDDTHHMMSSZ`).
 /// Values outside `std.time.Timestamp`'s range (`1677`..`2262`) are clamped to its bounds;
 /// `sigv4_sign` rejects out-of-range timestamps with `ErrorKind.InvalidRequest`.
-pub fn sigv4_format_amz_date(unix_s: i64) -> str {
+priv fn sigv4_format_amz_date(unix_s: i64) -> str {
     let clamped = if unix_s < SIGV4_MIN_UNIX_S {
         SIGV4_MIN_UNIX_S
     } else if unix_s > SIGV4_MAX_UNIX_S {
@@ -365,7 +365,7 @@ priv fn merge_sigv4_header(mut merged: Vec<Header>, lower_name: str, norm_value:
 /// `headers` and are joined with `,` when forming `canonical_headers`. A single non-empty
 /// caller-supplied `x-amz-content-sha256` is honored as `payload_hash` (empty, whitespace-only, or
 /// duplicate values fail with `InvalidRequest`); otherwise `x-amz-content-sha256` is omitted.
-pub fn sigv4_sign(req: SigV4Request, creds: AwsCredentials) -> SigV4Signed fails { Error } {
+priv fn sigv4_sign(req: SigV4Request, creds: AwsCredentials) -> SigV4Signed fails { Error } {
     let valid_creds = validate_aws_credentials(creds, "sigv4")?
     let session_tok = match valid_creds.session_token {
         .Some(tok) => tok.clone(),

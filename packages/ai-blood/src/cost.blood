@@ -17,7 +17,7 @@ priv const AIC_POW2_NEG64: f64 = std.f64.from_bits(0x3bf0_0000_0000_0000u64)
 /// Matches upstream `Usage.cost.source` (`"provider"` or `"estimate"`), plus `Absent` when neither
 /// a valid reported charge nor valid pricing is present.
 @derive(Copy, Eq, Show)
-pub enum CostSource {
+priv enum CostSource {
     Absent,
     Estimate,
     Provider,
@@ -25,7 +25,7 @@ pub enum CostSource {
 
 /// One per-lifetime cache write rate in USD per million tokens (for example `5m` or `1h`).
 @derive(Copy, Eq, Show)
-pub struct CacheWriteRate {
+priv struct CacheWriteRate {
     pub ttl: CacheTtl,
     pub per_million: f64,
 }
@@ -37,7 +37,7 @@ pub struct CacheWriteRate {
 /// list and new lifetimes append; otherwise `Some(cache_write_per_million)` replaces it with a
 /// single flat rate.
 @derive(Eq, Show)
-pub struct ContextTier {
+priv struct ContextTier {
     pub after_tokens: u64,
     pub input_per_million: Option<f64> = .None,
     pub output_per_million: Option<f64> = .None,
@@ -52,7 +52,7 @@ pub struct ContextTier {
 /// (matching upstream's `["output", "reasoning"]` lookup); when reasoning falls back to
 /// `output_per_million`, it inherits `output` (matching upstream's `["output", "price"]` lookup).
 @derive(Copy, Eq, Show)
-pub struct CostFactor {
+priv struct CostFactor {
     pub input: f64 = 1.0,
     pub cache_read: f64 = 1.0,
     pub cache_write: f64 = 1.0,
@@ -61,7 +61,7 @@ pub struct CostFactor {
 }
 
 /// Builds a `CostFactor` scaling every text token bucket by `scale`.
-pub fn CostFactor.all(scale: f64) -> CostFactor {
+priv fn cost_factor_all(scale: f64) -> CostFactor {
     CostFactor {
         input: scale,
         cache_read: scale,
@@ -75,7 +75,7 @@ pub fn CostFactor.all(scale: f64) -> CostFactor {
 /// every set field is combined with AND, and if any set field names a fact absent from
 /// `CostFacts` the result is unknown (even when `negated` is `true`) and the rule is skipped.
 @derive(Eq, Show)
-pub struct CostWhen {
+priv struct CostWhen {
     pub service_tier: Option<str> = .None,
     pub r#region: Option<str> = .None,
     pub batch: Option<bool> = .None,
@@ -85,7 +85,7 @@ pub struct CostWhen {
 
 /// Multiplicative pricing rule applied after matching `tiers` have merged.
 @derive(Eq, Show)
-pub struct CostMultiplier {
+priv struct CostMultiplier {
     pub when: CostWhen = CostWhen {},
     pub factor: CostFactor = CostFactor {},
 }
@@ -98,7 +98,7 @@ pub struct CostMultiplier {
 /// picking the entry matching `CostFacts.cache_ttl` or falling back to the first listed entry.
 /// Negative or non-finite rates are clamped to `0.0`.
 @derive(Eq, Show)
-pub struct ModelPricing {
+priv struct ModelPricing {
     pub input_per_million: Option<f64> = .None,
     pub output_per_million: Option<f64> = .None,
     pub reasoning_per_million: Option<f64> = .None,
@@ -111,7 +111,7 @@ pub struct ModelPricing {
 
 /// Request-level facts used to evaluate tiered overrides, cache write TTLs, and multipliers.
 @derive(Eq, Show)
-pub struct CostFacts {
+priv struct CostFacts {
     /// Context size compared against `ContextTier.after_tokens`; defaults to `usage.input_tokens`.
     pub context_tokens: Option<u64> = .None,
     /// Requested cache write lifetime (for example `CACHE_TTL_5M` or `CACHE_TTL_1H`).
@@ -132,7 +132,7 @@ pub struct CostFacts {
 /// When `source` is `CostSource.Provider`, only `total_usd` is populated because upstream
 /// reported billing carries a single aggregate charge.
 @derive(Copy, Eq, Show)
-pub struct CostBreakdown {
+priv struct CostBreakdown {
     pub input_usd: f64 = 0.0,
     pub cache_read_usd: f64 = 0.0,
     pub cache_write_usd: f64 = 0.0,
@@ -429,7 +429,7 @@ priv fn aic_resolve_cache_write(
 
 /// Returns `true` when `pricing` specifies at least one finite, non-negative rate
 /// (including an explicit `0.0` rate for free tiers) at the base level or inside any tier.
-pub fn has_pricing(pricing: ModelPricing) -> bool {
+priv fn has_pricing(pricing: ModelPricing) -> bool {
     if aic_any_opt_rate_valid(
         pricing.input_per_million,
         pricing.output_per_million,
@@ -458,7 +458,7 @@ pub fn has_pricing(pricing: ModelPricing) -> bool {
 
 /// Computes `(tokens * per_million) / 1_000_000` in USD, clamping negative/non-finite rates and
 /// `-0.0` to `+0.0` and avoiding spurious intermediate overflow.
-pub fn cost_for_tokens(tokens: u64, per_million: f64) -> f64 {
+priv fn cost_for_tokens(tokens: u64, per_million: f64) -> f64 {
     aic_scale_tokens(tokens, per_million, aic_scale_one())
 }
 
@@ -466,12 +466,12 @@ pub fn cost_for_tokens(tokens: u64, per_million: f64) -> f64 {
 /// (`context_tokens = usage.input_tokens`, `batch = false`, first listed cache write TTL if a map is present).
 /// A valid provider-reported `usage.cost_usd` (`has_cost == true`, finite, `>= 0.0`, including
 /// `0.0`) always wins with `CostSource.Provider`.
-pub fn compute_cost(usage: Usage, pricing: ModelPricing) -> CostBreakdown {
+priv fn compute_cost(usage: Usage, pricing: ModelPricing) -> CostBreakdown {
     compute_cost_with(usage, pricing, CostFacts { batch: .Some(false) })
 }
 
 /// Computes the USD cost breakdown for `usage` under `pricing` using explicit request `facts`.
-pub fn compute_cost_with(usage: Usage, pricing: ModelPricing, facts: CostFacts) -> CostBreakdown {
+priv fn compute_cost_with(usage: Usage, pricing: ModelPricing, facts: CostFacts) -> CostBreakdown {
     // A valid host-reported charge always wins (including 0.0 for free/subscription calls).
     // Negative or non-finite reported values are ignored, matching upstream `ReportedBilling`.
     if usage.has_cost && aic_valid_rate(usage.cost_usd) {

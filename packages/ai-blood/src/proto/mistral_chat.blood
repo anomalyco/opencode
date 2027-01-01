@@ -4,16 +4,16 @@
 namespace ai
 
 /// Default Mistral API base URL.
-pub const MISTRAL_DEFAULT_BASE_URL: str = "https://api.mistral.ai/v1"
+priv const MISTRAL_DEFAULT_BASE_URL: str = "https://api.mistral.ai/v1"
 
 /// Default Mistral Chat Completions endpoint URL.
-pub const MISTRAL_DEFAULT_ENDPOINT: str = "https://api.mistral.ai/v1/chat/completions"
+priv const MISTRAL_DEFAULT_ENDPOINT: str = "https://api.mistral.ai/v1/chat/completions"
 
 priv const AIMS_BASE36: str = "0123456789abcdefghijklmnopqrstuvwxyz"
 
 /// Native per-request options for `mistral_chat_encode_request_with`.
 @derive(Eq, Show)
-pub struct MistralChatOptions {
+priv struct MistralChatOptions {
     pub safe_prompt: Option<bool> = .None,
     pub document_image_limit: Option<u64> = .None,
     pub document_page_limit: Option<u64> = .None,
@@ -25,7 +25,7 @@ pub struct MistralChatOptions {
 
 @derive(Copy, Eq)
 priv enum AimsActiveKind {
-    None,
+    Idle,
     Text,
     Reasoning,
 }
@@ -40,9 +40,9 @@ priv struct AimsToolSlot {
 }
 
 /// Incremental decoder state for one Mistral `/chat/completions` SSE response stream.
-pub struct MistralChatState {
+priv struct MistralChatState {
     priv step_started: bool = false,
-    priv active_kind: AimsActiveKind = .None,
+    priv active_kind: AimsActiveKind = .Idle,
     priv active_id: str = "",
     priv next_content: u64 = 0u64,
     priv tools: Vec<AimsToolSlot> = [],
@@ -60,27 +60,27 @@ pub struct MistralChatState {
 }
 
 /// Allocates a fresh Mistral Chat streaming decoder state.
-pub fn mistral_chat_state_new() -> MistralChatState {
+priv fn mistral_chat_state_new() -> MistralChatState {
     MistralChatState {}
 }
 
 /// Returns the decoded terminal finish reason, if received.
-pub fn MistralChatState.finish_reason(st: MistralChatState) -> Option<FinishReason> {
+priv fn mistral_chat_finish_reason(st: MistralChatState) -> Option<FinishReason> {
     st.finish_reason
 }
 
 /// Returns the raw provider `finish_reason` string, or `""` when absent.
-pub fn MistralChatState.raw_finish(st: MistralChatState) -> str {
+priv fn mistral_chat_raw_finish(st: MistralChatState) -> str {
     st.raw_finish.clone()
 }
 
 /// Returns the latest decoded token usage.
-pub fn MistralChatState.usage(st: MistralChatState) -> Usage {
+priv fn mistral_chat_usage(st: MistralChatState) -> Usage {
     st.usage
 }
 
 /// Returns `true` when `id` matches Mistral's required `/^[A-Za-z0-9]{9}$/` tool-call ID format.
-pub fn mistral_tool_id_is_valid(id: str) -> bool {
+priv fn mistral_tool_id_is_valid(id: str) -> bool {
     if id.len() != 9u64 { return false }
     for i: u64 in 0u64..9u64 {
         if !std.text.is_ascii_alnum(id.byte(i)) { return false }
@@ -144,7 +144,7 @@ priv fn aims_fnv1a_base36_pad7(value: str, seed: u64) -> str {
 
 /// Deterministically hashes an arbitrary tool-call ID into a 9-character `[0-9a-z]` Mistral ID,
 /// matching upstream `MistralToolID.hash` in `packages/ai/src/protocols/utils/mistral-tool-id.ts`.
-pub fn mistral_tool_id_hash(value: str) -> str {
+priv fn mistral_tool_id_hash(value: str) -> str {
     let a: str = aims_fnv1a_base36_pad7(value, 2_166_136_261u64)
     let b: str = aims_fnv1a_base36_pad7(value, 2_246_822_519u64)
     let tail_a: str = a[5u64..7u64].clone()
@@ -176,7 +176,7 @@ priv fn aims_normalize_tool_id(
 
 /// Resolves the Mistral Chat endpoint URL (defaults to `https://api.mistral.ai/v1/chat/completions`),
 /// preserving any trailing `?query` or `#fragment` suffix.
-pub fn mistral_chat_http_endpoint(base_url: str) -> str {
+priv fn mistral_chat_http_endpoint(base_url: str) -> str {
     let trimmed: str = base_url.trim()
     if trimmed.len() == 0u64 { return MISTRAL_DEFAULT_ENDPOINT }
     let qpos_opt: Option<u64> = ais_find_from(trimmed, "?", 0u64)
@@ -208,7 +208,7 @@ pub fn mistral_chat_http_endpoint(base_url: str) -> str {
 }
 
 /// Builds Mistral Chat HTTP headers (`Content-Type: application/json` and optional `Authorization: Bearer`).
-pub fn mistral_chat_http_headers(api_key: str) -> Vec<Header> {
+priv fn mistral_chat_http_headers(api_key: str) -> Vec<Header> {
     let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
     if api_key.len() > 0u64 {
         hs.push(Header { name: "Authorization", value: "Bearer ${api_key}" })
@@ -424,7 +424,7 @@ priv fn aims_is_native_thinking_json(sig: str) -> bool {
     }
     let .Some(obj) = parsed else { return false }
     if !obj.is_object() { return false }
-    let .Some(ty) = ai.internal.json_str(obj, "type") else { return false }
+    let .Some(ty) = json_str(obj, "type") else { return false }
     if ty != "thinking" { return false }
     let .Some(tv) = obj.get_view("thinking") else { return false }
     if !tv.is_array() { return false }
@@ -726,13 +726,13 @@ priv fn aims_encode_inner(req: Request, options: MistralChatOptions) -> str fail
 /// Encodes a canonical `Request` as a streaming Mistral Chat JSON body with native options,
 /// failing with `InvalidRequest` on invalid/unsupported media, unsupported message parts, or
 /// mutually exclusive `reasoning_effort` and `prompt_mode`.
-pub fn mistral_chat_encode_request_with(req: Request, options: MistralChatOptions) -> str fails { Error } {
+priv fn mistral_chat_encode_request_with(req: Request, options: MistralChatOptions) -> str fails { Error } {
     aims_encode_inner(req, options)?
 }
 
 /// Encodes a canonical `Request` as a streaming Mistral Chat JSON body with default options,
 /// failing with `InvalidRequest` on invalid/unsupported media or unsupported message parts.
-pub fn mistral_chat_encode_request(req: Request) -> str fails { Error } {
+priv fn mistral_chat_encode_request(req: Request) -> str fails { Error } {
     aims_encode_inner(req, MistralChatOptions {})?
 }
 
@@ -815,15 +815,15 @@ priv fn aims_parse_usage(uv: std.json.Value) -> Usage fails { Error } {
 
 priv fn aims_close_active(mut st: MistralChatState, mut out: Vec<StreamEvent>) {
     match st.active_kind {
-        .None => (),
+        .Idle => (),
         .Text => {
             let id: str = std.mem.replace(mut st.active_id, "")
-            st.active_kind = .None
+            st.active_kind = .Idle
             out.push(StreamEvent.TextEnd { id, thought_signature: .None })
         }
         .Reasoning => {
             let id: str = std.mem.replace(mut st.active_id, "")
-            st.active_kind = .None
+            st.active_kind = .Idle
             out.push(StreamEvent.ReasoningEnd { id, signature: .None })
         }
     }
@@ -852,7 +852,7 @@ priv fn aims_extract_thinking_text(part: std.json.Value) -> str {
     for i: u64 in 0u64..n {
         if tv.at_view(i) is .Some(unit) {
             if unit.is_object() {
-                if ai.internal.json_str(unit, "text") is .Some(t) {
+                if json_str(unit, "text") is .Some(t) {
                     b.push_str(t)
                 }
             }
@@ -892,7 +892,7 @@ priv fn aims_append_content(mut st: MistralChatState, cv: std.json.Value, mut ou
         if !part.is_object() {
             fail ais_invalid_out("Mistral Chat delta.content item must be an object")
         }
-        let .Some(ptype) = ai.internal.json_str(part, "type") else {
+        let .Some(ptype) = json_str(part, "type") else {
             fail ais_invalid_out("Mistral Chat delta.content item missing string type")
         }
         if ptype == "text" {
@@ -1032,11 +1032,11 @@ priv fn aims_has_late_content(root: std.json.Value) -> bool {
         if tcv.is_array() {
             for i: u64 in 0u64..tcv.len() {
                 if tcv.at_view(i) is .Some(tc) {
-                    if ai.internal.json_str(tc, "id") is .Some(id) {
+                    if json_str(tc, "id") is .Some(id) {
                         if id.len() > 0u64 { return true }
                     }
                     if tc.get_view("function") is .Some(fv) {
-                        if ai.internal.json_str(fv, "name") is .Some(nm) {
+                        if json_str(fv, "name") is .Some(nm) {
                             if nm.len() > 0u64 { return true }
                         }
                         if fv.get_view("arguments").is_some() { return true }
@@ -1060,7 +1060,7 @@ priv fn aims_feed_inner(mut st: MistralChatState, data: str, mut out: Vec<Stream
     if root.get_view("error") is .Some(ev) {
         if !ev.is_null() {
             if !ev.is_object() { fail ais_invalid_out("Mistral Chat error must be an object") }
-            let .Some(msg) = ai.internal.json_str(ev, "message") else {
+            let .Some(msg) = json_str(ev, "message") else {
                 fail ais_invalid_out("Mistral Chat error missing string message")
             }
             fail ais_classify_sse_error(root, trimmed, msg)
@@ -1117,7 +1117,7 @@ priv fn aims_feed_inner(mut st: MistralChatState, data: str, mut out: Vec<Stream
 
 /// Feeds one complete Mistral Chat SSE `data` payload into `st`, appending decoded events to `out`.
 /// Latches any error so subsequent `feed` and `.RequireReason` `finish` calls replay it.
-pub fn mistral_chat_feed_data(mut st: MistralChatState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn mistral_chat_feed_data(mut st: MistralChatState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     if st.failed_error is .Some(prev) {
         fail ais_copy_error(prev)
     }
@@ -1134,7 +1134,7 @@ pub fn mistral_chat_feed_data(mut st: MistralChatState, data: str, mut out: Vec<
 }
 
 /// Finalizes a Mistral Chat SSE stream according to `mode` (`.RequireReason` or `.AllowPartial`).
-pub fn mistral_chat_finish(mut st: MistralChatState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn mistral_chat_finish(mut st: MistralChatState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.finished { return }
     let require_reason: bool = mode is .RequireReason
     if require_reason {
