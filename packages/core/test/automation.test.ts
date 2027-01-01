@@ -1123,13 +1123,15 @@ describe("Automation", () => {
       const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
       yield* map.invalidate(ref)
       expect(yield* Effect.flip(create("helper"))).toMatchObject({
-        reason: "Cannot start subagent helper: Permission denied: subagent",
+        _tag: "Permission.BlockedError",
+        message: "Permission denied: subagent",
       })
 
       agentRules = [{ action: "subagent", resource: "helper", effect: "ask" }]
       yield* map.invalidate(ref)
       expect(yield* Effect.flip(create("helper"))).toMatchObject({
-        reason: expect.stringContaining("subagent helper: Permission subagent needs approval"),
+        _tag: "Permission.BlockedError",
+        message: expect.stringContaining("Permission subagent needs approval"),
       })
 
       // An agent that is gone by the time a run comes up pauses the automation.
