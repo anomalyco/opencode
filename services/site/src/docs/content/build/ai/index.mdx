@@ -36,10 +36,10 @@ Effects and Streams, and `AI.layerFetch` provides the HTTP client.
   label="Package manager"
   syncKey="package-manager"
   tabs={[
-    { label: "bun", code: "bun add @opencode/ai effect@4.1.0" },
-    { label: "npm", code: "npm install @opencode/ai effect@4.1.0" },
-    { label: "pnpm", code: "pnpm add @opencode/ai effect@4.1.0" },
-    { label: "yarn", code: "yarn add @opencode/ai effect@4.1.0" },
+    { label: "bun", code: "bun add @opencode/ai effect@4.1.0 @effect/platform-node@4.1.0" },
+    { label: "npm", code: "npm install @opencode/ai effect@4.1.0 @effect/platform-node@4.1.0" },
+    { label: "pnpm", code: "pnpm add @opencode/ai effect@4.1.0 @effect/platform-node@4.1.0" },
+    { label: "yarn", code: "yarn add @opencode/ai effect@4.1.0 @effect/platform-node@4.1.0" },
   ]}
 />
 
@@ -206,9 +206,10 @@ let result = ai_http.run_step(config, req, ai_http.AdapterConfig.default(), .Non
 ```
 
 Calls to `ai_http.run_step` require `http.Tls`, `http.HostLookup`, `std.sys.Net`,
-`std.sys.Poll`, `std.sys.Clock`, and `std.tasks.Tasks`. Wrap the call in
-`provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.tls.Live } { ... }`
-to supply them.
+`std.sys.Poll`, `std.sys.Clock`, and `std.tasks.Tasks`. In `main` or a `test`, wrap the call in
+`provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.tls.Live } { ... }`.
+Helper functions should list the services under `needs` instead, since only a
+program root can grant `std.sys.Host`.
 
 </div>
 </LangSwitch>
