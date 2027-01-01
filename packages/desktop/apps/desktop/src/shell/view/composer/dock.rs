@@ -251,7 +251,8 @@ fn composer_attachments_stamp(s: &App) -> u64 {
     let mut scoped_uploads = attach.upload_cards_for(server, draft).peekable();
     let has_own_attach = !attach.files.is_empty() || !attach.paths.is_empty() || !attach.context.is_empty();
     let quote_any = s.kernel.slots.untracked(&crate::quote::QUOTE).any();
-    if !has_own_attach && scoped_uploads.peek().is_none() && !quote_any {
+    let app_ctx = crate::surfaces::mcp_apps::context_stamp(s);
+    if !has_own_attach && scoped_uploads.peek().is_none() && !quote_any && app_ctx == 0 {
         return 0;
     }
     let mut h = DefaultHasher::new();
@@ -279,6 +280,7 @@ fn composer_attachments_stamp(s: &App) -> u64 {
     if quote_any {
         (true, s.kernel.slots.version(&crate::quote::QUOTE)).hash(&mut h);
     }
+    app_ctx.hash(&mut h);
     h.finish()
 }
 

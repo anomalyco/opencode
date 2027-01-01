@@ -23,6 +23,8 @@ pub struct Row {
     pub file_comments: usize,
     pub files: usize,
     pub comments: usize,
+    /// Where an app-sent prompt came from (`From canvas`).
+    pub source: Option<String>,
     pub pending: bool,
 }
 
@@ -55,6 +57,7 @@ pub struct RowLabel {
     pub file_comments: usize,
     pub files: usize,
     pub comments: usize,
+    pub source: Option<String>,
 }
 
 impl RowLabel {
@@ -67,6 +70,7 @@ impl RowLabel {
             file_comments: self.file_comments,
             files: self.files,
             comments: self.comments,
+            source: self.source,
             pending,
         }
     }
@@ -93,9 +97,31 @@ pub fn pending_label(item: &InboxItem) -> String {
     }
     let files = item.files.len() + opencode_kit::mention::user_path_attachments(&item.id).len();
     let comments = model::user_comments(&item.id);
-    let quotes = comments.iter().filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_))).count();
+    let quotes = comments.iter().filter(|c| counts_as_quote(c)).count();
     let file_comments = comments.iter().filter(|c| matches!(c, PromptComment::File(_))).count();
-    format_counts(None, quotes, file_comments, files)
+    let counts = format_counts(None, quotes, file_comments, files);
+    if !counts.is_empty() {
+        return counts;
+    }
+    comments.iter().find_map(app_note).map(app_note_line).unwrap_or_default()
+}
+
+/// An MCP app's provenance or context note, which is metadata on the prompt, not a quote.
+fn app_note(c: &PromptComment) -> Option<&model::NoteComment> {
+    c.note().filter(|n| n.origin == "mcp-app" && n.comment.trim().is_empty())
+}
+
+fn counts_as_quote(c: &PromptComment) -> bool {
+    matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)) && app_note(c).is_none()
+}
+
+fn filled(s: &Option<String>) -> Option<&str> {
+    s.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn app_note_line(n: &model::NoteComment) -> String {
+    let source = filled(&n.title).unwrap_or(&n.label);
+    collapse_ws(&filled(&n.subtitle).map_or_else(|| source.to_owned(), |d| format!("{source} · {d}")))
 }
 
 /// Extracts text, optional preview, remaining counts, and file attachment count for a queued prompt.
@@ -106,18 +132,20 @@ pub(crate) fn row_label(item: &InboxItem) -> RowLabel {
 
 pub(crate) fn row_label_from_parts(text: &str, comments: &[PromptComment], files: usize) -> RowLabel {
     let text = collapse_ws(text);
-    let quote_count = comments
-        .iter()
-        .filter(|c| matches!(c, PromptComment::Quote(_) | PromptComment::Note(_)))
-        .count();
+    let quote_count = comments.iter().filter(|c| counts_as_quote(c)).count();
     let file_comment_count = comments.iter().filter(|c| matches!(c, PromptComment::File(_))).count();
     let preview = if text.is_empty() { queue_preview(comments) } else { None };
-    let extra_quotes = quote_count.saturating_sub(usize::from(matches!(
-        preview,
-        Some(Preview::Quote { .. } | Preview::Note { .. })
-    )));
+    let previews_app = matches!(preview, Some(Preview::Note { .. }))
+        && comments.iter().find(|c| c.note().is_some()).and_then(app_note).is_some();
+    let extra_quotes = quote_count.saturating_sub(usize::from(
+        !previews_app && matches!(preview, Some(Preview::Quote { .. } | Preview::Note { .. })),
+    ));
+    let source = (!text.is_empty())
+        .then(|| comments.iter().filter_map(app_note).find_map(|n| filled(&n.title)))
+        .flatten()
+        .map(collapse_ws);
     let extra_file_comments = file_comment_count.saturating_sub(usize::from(matches!(preview, Some(Preview::File { .. }))));
-    RowLabel { text, preview, quotes: extra_quotes, file_comments: extra_file_comments, files, comments: comments.len() }
+    RowLabel { text, preview, quotes: extra_quotes, file_comments: extra_file_comments, files, comments: comments.len(), source }
 }
 
 fn queue_preview(comments: &[PromptComment]) -> Option<Preview> {
@@ -131,6 +159,9 @@ fn queue_preview(comments: &[PromptComment]) -> Option<Preview> {
         }
     }
     for c in comments {
+        if let Some(n) = app_note(c) {
+            return Some(Preview::Note { label: app_note_line(n), icon: Some("cube".to_owned()), comment: None });
+        }
         if let PromptComment::Note(n) = c {
             let label = n.title.as_deref().map(str::trim).filter(|t| !t.is_empty()).unwrap_or(&n.label);
             let comment = Some(collapse_ws(&n.comment)).filter(|s| !s.is_empty());

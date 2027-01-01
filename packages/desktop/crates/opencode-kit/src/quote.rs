@@ -195,6 +195,7 @@ impl NoteComment {
     /// `formatNoteComment` (`packages/app/src/composer/comment-note.ts:55-58`).
     pub fn prompt_text(&self) -> String { let mut out = String::new(); self.write_prompt_text(&mut out); out }
     fn write_prompt_text(&self, out: &mut String) {
+        if self.origin == "mcp-app" { out.push_str(&self.subject); return; }
         let subject = self.live_subject.as_deref().unwrap_or(&self.subject);
         let trimmed = self.comment.trim();
         if trimmed.is_empty() {
@@ -533,11 +534,10 @@ pub fn model_text(body: &str, comments: &[PromptComment]) -> String {
             has_line = true;
         }
         for comment in comments.iter().filter(|c| c.quote().is_none()) {
-            if has_line {
-                out.push('\n');
-            }
+            if has_line { out.push('\n'); }
+            let before = out.len();
             comment.write_prompt_text(&mut out);
-            has_line = true;
+            if out.len() > before { has_line = true; } else if has_line { out.pop(); }
         }
         if out.len() == before_body && has_block {
             out.truncate(before_body - 2);
@@ -567,14 +567,13 @@ pub fn typed_text<'a>(text: &'a str, refs: &[String], comments: &[PromptComment]
             has_item = true;
         }
         for c in comments {
-            if has_item {
-                buf.push('\n');
-            }
+            if has_item { buf.push('\n'); }
+            let before = buf.len();
             match c.quote() {
                 Some(q) => q.write_legacy_prompt_text(&mut buf),
                 None => c.write_prompt_text(&mut buf),
             }
-            has_item = true;
+            if buf.len() > before { has_item = true; } else if has_item { buf.pop(); }
         }
         return strip_tail(text, &buf);
     }
@@ -600,11 +599,10 @@ pub fn typed_text<'a>(text: &'a str, refs: &[String], comments: &[PromptComment]
         has_item = true;
     }
     for c in comments.iter().filter(|c| c.quote().is_none()) {
-        if has_item {
-            buf.push('\n');
-        }
+        if has_item { buf.push('\n'); }
+        let before = buf.len();
         c.write_prompt_text(&mut buf);
-        has_item = true;
+        if buf.len() > before { has_item = true; } else if has_item { buf.pop(); }
     }
     strip_tail(body, &buf)
 }
