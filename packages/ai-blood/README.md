@@ -49,8 +49,8 @@ On Blood `0.0.30`, `ai` declares `http`'s capability set (until upstream `pkg/ht
 ## TLS, Transport, and Crypto Notes
 
 - **Real applications:** provide `http.Client.Host, tls.awslc.Sys, tls.awslc.Live` (AWS-LC, requires `allow_ffi: true` on `tls.awslc`). `http.Client.Host` includes `std.sys.Clock`, `std.sys.Env`, and `std.sys.Stdio`.
-- **Tests:** provide `http.Client.Stub(move stub), std.sys.Clock.Fixed` for offline tests with zero sockets, TLS, or FFI, or `tls.Unaudited` when exercising TLS in tests.
-- **No TLS / local HTTP:** provide `tls.Disabled` (paired with `http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true })` for localhost/private-IP endpoints).
+- **Tests:** provide `http.Client.Stub(move stub), std.sys.Clock.Fixed` for offline tests with zero sockets, TLS, or FFI, or `tls.Unaudited` when exercising TLS in tests (add `Dep { name: "tls", source: .Blood, caps: [.Fs] }` and remove the `["http", "tls"]` grant).
+- **No TLS / local HTTP:** provide `std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }), tls.Disabled` (with `tls` added as a direct dep as above; swap `tls.Disabled` for `tls.awslc.Sys, tls.awslc.Live` if you also call HTTPS endpoints).
 - **Bedrock SigV4:** `amazon_bedrock` request signing uses Blood's unaudited `std.crypto` (`std.crypto.sha256` and `std.crypto.hmac_sha256`) directly rather than requiring a `crypto.Crypto` service on every caller.
 - **Streaming limits:** streaming calls send `Accept-Encoding: identity` by default (unless overridden in `headers`) to avoid gzip buffering latency. On Blood `0.0.30`, `http.SseParser` enforces a 1 MiB line limit and 4 MiB per-event data limit.
 

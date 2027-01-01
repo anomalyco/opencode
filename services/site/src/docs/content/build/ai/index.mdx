@@ -62,8 +62,9 @@ blood pkg add https://github.com/anomalyco/opencode.git \
 ```
 
 Requires Blood 0.0.30. Add the transitive grants to `package.blood` first.
-Provide `tls.awslc` for TLS in real apps, or `tls.Unaudited`, `tls.Disabled`,
-or `http.Client.Stub` in tests.
+Provide `tls.awslc` for TLS in real apps, or `http.Client.Stub` in tests. To use
+`tls.Unaudited` or `tls.Disabled`, add `Dep { name: "tls", source: .Blood, caps: [.Fs] }`
+and remove the `["http", "tls"]` grant.
 
 <details>
 <summary>Full package.blood</summary>
@@ -1013,8 +1014,21 @@ pass `AwsCredentialSource::provider(...)`.
 | `amazon_bedrock` | Bearer tokens and static AWS SigV4 credentials (signed with Blood's unaudited `std.crypto`). |
 | `google_vertex` | Supports Express Mode API keys, bearer access tokens, and keyless requests. |
 
-For local HTTP endpoints or custom connection pooling, provide
-`http.Client.Reactor` instead of `http.Client.Host`.
+For local HTTP endpoints or custom pooling, replace `http.Client.Host` with
+`http.Client.Reactor` and its sibling services:
+
+```blood
+provide {
+    std.sys.Host,
+    std.tasks.PoolTasks,
+    http.DnsLookup,
+    http.Client.Reactor(http.ClientReactorConfig { allow_http: true, allow_private_ips: true }),
+    tls.awslc.Sys,
+    tls.awslc.Live,
+} {
+    // ...
+}
+```
 
 </div>
 </LangSwitch>
