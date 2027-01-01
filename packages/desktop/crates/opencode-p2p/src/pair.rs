@@ -581,9 +581,14 @@ pub(crate) fn pair_on_endpoint(
     wipe_bytes(&mut raw_token);
     let keys = keys_res?;
 
-    ep.wait_signal_ready(CONNECT_TIMEOUT)?;
+    ep.wait_signal_ready(CONNECT_TIMEOUT)
+        .map_err(|err| P2pError::RelayUnavailable(err.to_string()))?;
 
-    let hit = match ep.pair_lookup(keys.lookup_pub, LOOKUP_TIMEOUT)? {
+    let lookup = ep.pair_lookup(keys.lookup_pub, LOOKUP_TIMEOUT).map_err(|err| match &err {
+        P2pError::Signal { code, .. } if code == "invalid_signature" || code == "invalid_format" => err,
+        _ => P2pError::RelayUnavailable(err.to_string()),
+    })?;
+    let hit = match lookup {
         Some(hit) if hit.status == PairStatus::Open => hit,
         Some(hit) => return Err(P2pError::CodeUnavailable(hit.status)),
         None => return Err(P2pError::NotFound),

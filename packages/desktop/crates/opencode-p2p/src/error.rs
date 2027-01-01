@@ -207,6 +207,8 @@ pub enum P2pError {
     InvalidCode(String),
     /// No active pairing invitation was found on the relay(s) for this code.
     NotFound,
+    /// Signaling relay could not be reached before a pairing record was resolved (nothing was sent to the host).
+    RelayUnavailable(String),
     /// Pairing code was already redeemed or cancelled on the host.
     CodeUnavailable(PairStatus),
     /// Token pairing or enrollment handshake failed.
@@ -258,6 +260,7 @@ impl fmt::Display for P2pError {
             Self::MissingSymbol(sym) => write!(f, "blood-p2p missing symbol: {sym}"),
             Self::InvalidCode(msg) => write!(f, "invalid pairing code: {msg}"),
             Self::NotFound => write!(f, "pairing code not found or expired"),
+            Self::RelayUnavailable(msg) => write!(f, "{msg}"),
             Self::CodeUnavailable(PairStatus::Used) => write!(f, "pairing code was already used"),
             Self::CodeUnavailable(PairStatus::Closed) => write!(f, "pairing code was cancelled or closed"),
             Self::CodeUnavailable(PairStatus::Open) => write!(f, "pairing code unavailable"),

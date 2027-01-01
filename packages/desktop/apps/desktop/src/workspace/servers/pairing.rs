@@ -279,10 +279,10 @@ fn format_p2p_error(err: &opencode_p2p::P2pError) -> String {
         }
         opencode_p2p::P2pError::NotFound => opencode_i18n::t!("server.connect.link.expired").to_owned(),
         opencode_p2p::P2pError::CodeUnavailable(opencode_p2p::PairStatus::Used) => {
-            "That pairing code was already used. Create a new one in Settings › Devices.".to_owned()
+            "That code was already used. Create a new one in Settings › Link.".to_owned()
         }
         opencode_p2p::P2pError::CodeUnavailable(opencode_p2p::PairStatus::Closed) => {
-            "That pairing code was cancelled or expired. Create a new one in Settings › Devices.".to_owned()
+            "That code was cancelled or expired. Create a new one in Settings › Link.".to_owned()
         }
         opencode_p2p::P2pError::InvalidCode(_) => opencode_i18n::t!("server.connect.link.invalid").to_owned(),
         other => format!("Peer-to-peer pairing failed: {other}"),
@@ -291,12 +291,16 @@ fn format_p2p_error(err: &opencode_p2p::P2pError) -> String {
 
 #[cfg(not(target_arch = "wasm32"))]
 /// Legacy flag-off servers also issue 22-char base64url codes without publishing to the P2P relay,
-/// so fall back to HTTP `/auth/connect` only when `libblood_p2p` is unavailable or `pair_lookup`
-/// returned `not_found` (never on `used`, `closed`, bad signature, or bad MAC).
+/// and LAN-only networks may not reach the relay. Fall back to HTTP `/auth/connect` when
+/// `libblood_p2p` is unavailable, the relay could not be reached before lookup resolved, or
+/// `pair_lookup` returned `not_found` (never on `used`, `closed`, bad signature, bad MAC, or
+/// post-lookup connection/handshake failures).
 fn p2p_error_allows_http_fallback(err: &opencode_p2p::P2pError) -> bool {
     matches!(
         err,
-        opencode_p2p::P2pError::LibraryUnavailable { .. } | opencode_p2p::P2pError::NotFound
+        opencode_p2p::P2pError::LibraryUnavailable { .. }
+            | opencode_p2p::P2pError::NotFound
+            | opencode_p2p::P2pError::RelayUnavailable(_)
     )
 }
 
@@ -312,9 +316,9 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     if !is_pair_token(&link.code) {
         return P2pPairOutcome::FallbackHttp;
     }
-    let has_reachable_http = link.urls.iter().any(|u| !is_loopback(u));
+    let has_http_urls = !link.urls.is_empty();
     if !opencode_p2p::is_library_available() {
-        return if has_reachable_http {
+        return if has_http_urls {
             P2pPairOutcome::FallbackHttp
         } else {
             P2pPairOutcome::Done(Event::SubmitFailed {
@@ -349,7 +353,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     let enrolled = match rx.recv() {
         Ok(Ok(e)) => e,
         Ok(Err(err)) => {
-            if has_reachable_http && p2p_error_allows_http_fallback(&err) {
+            if has_http_urls && p2p_error_allows_http_fallback(&err) {
                 return P2pPairOutcome::FallbackHttp;
             }
             return P2pPairOutcome::Done(Event::SubmitFailed {
