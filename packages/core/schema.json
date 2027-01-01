@@ -1,8 +1,8 @@
 {
   "version": "7",
   "dialect": "sqlite",
-  "id": "ff479494-b348-4e34-b026-b15cc2a1d78f",
-  "prevIds": ["31328d57-9368-4733-a5fb-37f9ae814dda"],
+  "id": "b22ffe98-e5c7-41f9-a5e6-af4f1e66a1bb",
+  "prevIds": ["ff479494-b348-4e34-b026-b15cc2a1d78f"],
   "ddl": [
     {
       "name": "account_state",
@@ -643,12 +643,32 @@
       "table": "automation"
     },
     {
+      "type": "integer",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "last_outcome_at",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
       "type": "text",
       "notNull": false,
       "autoincrement": false,
       "default": null,
       "generated": null,
       "name": "last_output",
+      "entityType": "columns",
+      "table": "automation"
+    },
+    {
+      "type": "text",
+      "notNull": false,
+      "autoincrement": false,
+      "default": null,
+      "generated": null,
+      "name": "last_delivery_session_id",
       "entityType": "columns",
       "table": "automation"
     },
