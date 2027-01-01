@@ -80,6 +80,112 @@ test "fs operations end to end" {
     }
 }
 
+priv fn set_path_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let err: Option<std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, mode)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if err is .Some(e) { fail e }
+}
+
+priv fn run_preserve_mode_case(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, worker_proto.FsError, std.Malformed } {
+    // 493 == 0o755, 509 == 0o775, 384 == 0o600, 511 == 0o777, 73 == 0o111.
+    let script = std.path.join(dir, "build.sh")
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("#!/bin/sh\necho v1\n") }, 65536u64)?
+    let created = std.sys.Fs.lstat(script)?
+    assert (created.mode & 73u16) == 0u16
+
+    set_path_mode(script, 493u32)?
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("#!/bin/sh\necho v2\n") }, 65536u64)?
+    assert (std.sys.Fs.lstat(script)?.mode & 511u16) == 493u16
+    assert std.sys.Fs.read_text(script)? == "#!/bin/sh\necho v2\n"
+
+    // Group-write bit must survive even under a 0o022 umask.
+    set_path_mode(script, 509u32)?
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("#!/bin/sh\necho v3\n") }, 65536u64)?
+    assert (std.sys.Fs.lstat(script)?.mode & 511u16) == 509u16
+
+    // Restricted files must not be widened to 0o644.
+    set_path_mode(script, 384u32)?
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("secret\n") }, 65536u64)?
+    assert (std.sys.Fs.lstat(script)?.mode & 511u16) == 384u16
+
+    // BulkWriter: new file stays 0o600, overwriting preserves 0o755 and 0o775.
+    let bulk_script = std.path.join(dir, "bulk.sh")
+    let bw1 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    let e1: Option<worker_proto.FsError> = try {
+        bw1.write_chunk(std.bytes.of_str("#!/bin/sh\necho b1\n").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if e1 is .Some(e) {
+        BulkWriter.abort(move bw1)
+        fail e
+    }
+    let _ = BulkWriter.commit(move bw1)?
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 384u16
+
+    set_path_mode(bulk_script, 493u32)?
+    let bw2 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    let e2: Option<worker_proto.FsError> = try {
+        bw2.write_chunk(std.bytes.of_str("#!/bin/sh\necho b2\n").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if e2 is .Some(e) {
+        BulkWriter.abort(move bw2)
+        fail e
+    }
+    let _ = BulkWriter.commit(move bw2)?
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 493u16
+    assert std.sys.Fs.read_text(bulk_script)? == "#!/bin/sh\necho b2\n"
+
+    set_path_mode(bulk_script, 509u32)?
+    let bw3 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    let e3: Option<worker_proto.FsError> = try {
+        bw3.write_chunk(std.bytes.of_str("#!/bin/sh\necho b3\n").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if e3 is .Some(e) {
+        BulkWriter.abort(move bw3)
+        fail e
+    }
+    let _ = BulkWriter.commit(move bw3)?
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 509u16
+
+    // Aborting an overwrite leaves the existing mode and content intact.
+    set_path_mode(bulk_script, 493u32)?
+    let bw4 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    BulkWriter.abort(move bw4)
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 493u16
+    assert std.sys.Fs.read_text(bulk_script)? == "#!/bin/sh\necho b3\n"
+}
+
+test "fs write and bulk writer preserve existing file mode" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-mode-")?
+        let dir = td.path().clone()
+        let ok = try {
+            run_preserve_mode_case(dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            worker_proto.FsError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+
 test "process manager spawn, stdin, output, attach, exit" {
     provide { std.sys.Host } {
         let pm = ProcessManager.new()
