@@ -105,7 +105,7 @@ For more info on how to configure OpenCode, [**head over to our docs**](https://
 
 ### Contributing
 
-If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before submitting a pull request.
+If you're interested in contributing to OpenCode, please read our [contributing docs](./CONTRIBUTING.md) before opening an issue.
 
 ### Building on OpenCode
 
