@@ -9,6 +9,7 @@ pub mod console_link;
 pub mod devices;
 pub mod experimental;
 pub mod extensions;
+pub mod font_suggest;
 pub mod general;
 pub mod go_usage;
 pub mod models;
@@ -142,6 +143,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if matches!(host.settings_pages().page, Page::Appearance | Page::Terminal) {
         appearance::commit_terminal_font_on_leave(host);
     }
+    font_suggest::dispose(host);
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
     let _ = host.settings_pages_mut().accounts.step(providers::Event::Close);
     if was_confirm {
