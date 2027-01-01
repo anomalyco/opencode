@@ -74,6 +74,8 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
     })
   })
 
+  // The binary the upgrade check below last saw probed
+  const probed = { stamp: current.catalog.stamp }
   const checked = new Set<string>()
   yield* status.updates.pipe(
     Stream.runForEach((state) =>
@@ -93,7 +95,10 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         if (state.type === "ready") {
           const baseURL = (yield* connection(ctx)).ANTHROPIC_BASE_URL ?? io.env().ANTHROPIC_BASE_URL
           // Only a full probe measures every model's context window for the current binary.
-          if (!state.fromChat) next.stamp = state.stamp
+          if (!state.fromChat) {
+            next.stamp = state.stamp
+            probed.stamp = state.stamp
+          }
           next.priceSource = priceSource(state.probe.account, baseURL)
           next.models = fromClaude(state.probe.models, previous.models)
         }
@@ -140,14 +145,14 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   }
 
   // Claude Code can also be upgraded while opencode runs. Probe each new binary once, so one that fails its check or is
-  // logged out is not started again on every interval.
-  const probed = { stamp: current.catalog.stamp }
+  // logged out is not started again on every interval. Rolling back to the saved list's binary counts as a change too,
+  // so its probe clears the problem the failed one left.
   yield* Effect.sleep(UPGRADE_CHECK_INTERVAL).pipe(
     Effect.andThen(
       Effect.gen(function* () {
         const executable = current.connection ? io.which() : undefined
         const stamp = executable ? yield* Effect.promise(() => io.stamp(executable)) : undefined
-        if (stamp === undefined || stamp === current.catalog.stamp || stamp === probed.stamp) return
+        if (stamp === undefined || stamp === probed.stamp) return
         probed.stamp = stamp
         yield* status.refresh()
       }),

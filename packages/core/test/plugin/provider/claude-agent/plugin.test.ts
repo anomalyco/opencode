@@ -29,6 +29,7 @@ import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
 import { Effect, Option, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import os from "node:os"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
@@ -242,6 +243,47 @@ describe("ClaudeAgentPlugin models", () => {
         expect(yield* store.get("models")).toMatchObject({ stamp: FakeIO.STAMP })
         claude.check()
       }
+    }),
+  )
+
+  it.effect("checks a claude binary swapped while running once, and again when it is rolled back", () =>
+    Effect.gen(function* () {
+      const onConnect = FakeClaude.expectStartup()
+      const broken = FakeClaude.expectStartup({ exitCode: 1 })
+      const restored = FakeClaude.expectStartup()
+      const upgraded = FakeClaude.expectStartup()
+      upgraded.reply.models = upgraded.reply.models.map((model) =>
+        model.value === "sonnet" ? { ...model, displayName: "Sonnet 9" } : model,
+      )
+      const claude = FakeClaude.make([onConnect, broken, restored, upgraded])
+      const binary = { stamp: FakeIO.STAMP }
+      yield* addPlugin({ ...FakeIO.make({ claude }), stamp: async () => binary.stamp })
+      yield* connect
+      yield* eventually(claudeModels, (models) => models.length > 0)
+      // Lets an unwanted check start before the run count is read
+      const unchanged = Effect.gen(function* () {
+        const runs = claude.runs.length
+        yield* TestClock.adjust("2 minutes")
+        yield* Effect.promise(() => Bun.sleep(50))
+        expect(claude.runs).toHaveLength(runs)
+      })
+      yield* unchanged
+
+      binary.stamp = `${FakeIO.EXECUTABLE}:broken`
+      yield* TestClock.adjust("30 seconds")
+      yield* eventually(connectionStatus, (status) => status?.status === "needs_auth")
+      yield* unchanged
+
+      binary.stamp = FakeIO.STAMP
+      yield* TestClock.adjust("30 seconds")
+      yield* eventually(connectionStatus, (status) => status === undefined)
+      yield* unchanged
+
+      binary.stamp = `${FakeIO.EXECUTABLE}:2`
+      yield* TestClock.adjust("30 seconds")
+      yield* eventually(claudeModels, (models) => find(models, "sonnet").name === "Claude Sonnet 9")
+      yield* unchanged
+      claude.check()
     }),
   )
 
