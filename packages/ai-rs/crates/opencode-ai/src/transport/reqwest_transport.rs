@@ -29,6 +29,10 @@ impl ReqwestTransport {
     /// downloads need, pass a matching client built with `redirect(reqwest::redirect::Policy::none())` to
     /// [`Self::with_manual_redirect_client`].
     pub fn new(client: reqwest::Client) -> Self {
+        #[allow(
+            clippy::expect_used,
+            reason = "one-time default reqwest client bootstrap"
+        )]
         static MANUAL_REDIRECT_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
             client_builder()
                 .redirect(reqwest::redirect::Policy::none())
@@ -49,6 +53,10 @@ impl ReqwestTransport {
 
     /// Build a `reqwest::Client` using the crate's configured TLS backend.
     pub fn default_client() -> reqwest::Client {
+        #[allow(
+            clippy::expect_used,
+            reason = "one-time default reqwest client bootstrap"
+        )]
         static CLIENT: LazyLock<reqwest::Client> =
             LazyLock::new(|| client_builder().build().expect("reqwest client builds"));
         CLIENT.clone()

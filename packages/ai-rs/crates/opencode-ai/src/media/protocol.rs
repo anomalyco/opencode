@@ -16,14 +16,19 @@ use crate::client::{Client, RunOptions};
 use crate::error::{
     AiError, AiErrorReason, HttpContext, JobIncompleteState, ProviderProblem, Result,
 };
-use crate::generation::{Clock, GenerationStatus};
-use crate::media::multipart::MultipartForm;
-pub(crate) use crate::media::{MediaMode, merge_native_defaults};
-use crate::protocols::shared::join_url;
-use crate::provider::Model;
-use crate::schema::events::{
-    AudioMeter, ImageMeter, Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
+use crate::generation::{Clock, GenerationRoute, GenerationStatus, JobOptions, StartedGeneration};
+pub(crate) use crate::media::{MediaBody, MediaMode, merge_native_defaults};
+use crate::media::{MediaHttpRequest, send_media_request};
+#[cfg(feature = "image")]
+pub(crate) use crate::protocols::shared::image_token_flow;
+#[cfg(feature = "video")]
+pub(crate) use crate::protocols::shared::video_token_flow;
+pub(crate) use crate::protocols::shared::{
+    MediaReference, is_gemini_content_filtered, media_reference, modality_usage, total_tokens,
 };
+use crate::protocols::shared::{apply_request_headers, join_url};
+use crate::provider::Model;
+use crate::schema::events::{Usage, UsageCost, UsageCostSource};
 use crate::schema::media::{MediaAsset, MediaInfo, MediaSource, decode_base64_str};
 use crate::schema::options::{HttpOptions, NativeMetadata};
 use crate::secret::Secret;
@@ -35,30 +40,6 @@ pub enum MediaProtocolKind {
     Inline,
     Stream,
     Queued,
-}
-
-/// Wire body produced by a media protocol's request encoder.
-#[derive(Debug, Clone)]
-pub enum MediaBody {
-    Json(Map<String, Value>),
-    Multipart(MultipartForm),
-}
-
-impl MediaBody {
-    pub fn json(value: Map<String, Value>) -> Self {
-        Self::Json(value)
-    }
-
-    pub fn multipart(form: MultipartForm) -> Self {
-        Self::Multipart(form)
-    }
-
-    pub fn json_object(&self) -> Option<&Map<String, Value>> {
-        match self {
-            Self::Json(value) => Some(value),
-            Self::Multipart(_) => None,
-        }
-    }
 }
 
 /// Reasons a provider can report for a failed queued generation.
@@ -319,8 +300,7 @@ pub struct PollContext {
     pub model: Model,
     pub clock: Arc<dyn Clock>,
     base_url: String,
-    exchange_headers: BTreeMap<String, String>,
-    http_headers: BTreeMap<String, String>,
+    http: HttpOptions,
     api_key: Option<Secret>,
     call_middlewares: Vec<Arc<dyn HttpMiddleware>>,
 }
@@ -336,30 +316,18 @@ impl PollContext {
         if base.origin() != target.origin() {
             return Ok(DownloadCredentials::default());
         }
-        let mut req = HttpRequest::new("GET", url);
-        for (k, v) in &self.exchange_headers {
-            req.set_header(k.clone(), v.clone());
-        }
-        for (k, v) in self
+        let auth_headers = self
             .model
             .auth()
             .resolve_async(self.model.provider(), self.api_key.as_ref())
-            .await?
-        {
-            if !self
-                .http_headers
-                .keys()
-                .any(|hk| hk.eq_ignore_ascii_case(&k))
-            {
-                req.set_header(k, v);
-            }
-        }
+            .await?;
+        let mut req = HttpRequest::new("GET", url);
+        apply_request_headers(&mut req, &self.model, &[], None, auth_headers, &self.http);
         self.model
             .auth()
             .apply_custom(&mut req, self.api_key.as_ref())?;
-        let headers = req.headers;
         Ok(DownloadCredentials {
-            headers,
+            headers: req.headers,
             middlewares: self.call_middlewares.clone(),
         })
     }
@@ -488,6 +456,11 @@ pub trait VideoRouteProtocol: Send + Sync {
 
     fn start_path(&self, request: &crate::media::video::VideoRequest) -> String;
 
+    /// Headers sent only on the submit POST, never on poll or cancel calls; caller headers win.
+    fn start_headers(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+
     fn encode_start(&self, request: &crate::media::video::VideoRequest) -> Result<MediaBody>;
 
     fn decode_start(
@@ -521,9 +494,364 @@ pub trait VideoRouteProtocol: Send + Sync {
 // Shared HTTP plumbing for media routes
 // ---------------------------------------------------------------------------
 
+/// Shared queued-generation contract implemented by image and video route protocols.
+///
+/// Mirrors the generic queued client in `packages/ai/src/media-client.ts`.
+pub(crate) trait QueuedProtocol: Send + Sync {
+    type Request: Clone + Send + Sync + 'static;
+    type Response: Send + 'static;
+    const MODALITY: &'static str;
+    const CANCEL_ARTICLE: &'static str;
+
+    fn kind(&self) -> MediaProtocolKind;
+    fn base_url_for(&self, model: &Model) -> Option<String>;
+    fn start_path(&self, request: &Self::Request) -> String;
+    fn start_headers(&self) -> &'static [(&'static str, &'static str)] {
+        &[]
+    }
+    fn encode_start(&self, request: &Self::Request) -> Result<MediaBody>;
+    fn decode_start(
+        &self,
+        response: ExecutedResponse,
+        context: DecodeContext<Self::Request>,
+    ) -> BoxFuture<'static, Result<StartedToken>>;
+    fn status_path(&self, token: &str) -> String;
+    fn decode_status(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<GenerationStatus>>;
+    fn result_path(&self, token: &str) -> String;
+    fn decode_result(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<Self::Response>>;
+    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)>;
+}
+
+#[cfg(feature = "image")]
+impl QueuedProtocol for dyn ImageRouteProtocol + '_ {
+    type Request = crate::media::image::ImageRequest;
+    type Response = crate::media::image::ImageResponse;
+    const MODALITY: &'static str = "image";
+    const CANCEL_ARTICLE: &'static str = "an";
+
+    fn kind(&self) -> MediaProtocolKind {
+        ImageRouteProtocol::kind(self)
+    }
+    fn base_url_for(&self, model: &Model) -> Option<String> {
+        ImageRouteProtocol::base_url_for(self, model)
+    }
+    fn start_path(&self, request: &Self::Request) -> String {
+        self.path(request, MediaMode::Generate)
+    }
+    fn encode_start(&self, request: &Self::Request) -> Result<MediaBody> {
+        self.encode_request(request, MediaMode::Generate)
+    }
+    fn decode_start(
+        &self,
+        response: ExecutedResponse,
+        context: DecodeContext<Self::Request>,
+    ) -> BoxFuture<'static, Result<StartedToken>> {
+        ImageRouteProtocol::decode_start(self, response, context)
+    }
+    fn status_path(&self, token: &str) -> String {
+        ImageRouteProtocol::status_path(self, token)
+    }
+    fn decode_status(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<GenerationStatus>> {
+        ImageRouteProtocol::decode_status(self, response, context)
+    }
+    fn result_path(&self, token: &str) -> String {
+        ImageRouteProtocol::result_path(self, token)
+    }
+    fn decode_result(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<Self::Response>> {
+        ImageRouteProtocol::decode_result(self, response, context)
+    }
+    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
+        ImageRouteProtocol::cancel_request(self, token)
+    }
+}
+
+#[cfg(feature = "video")]
+impl QueuedProtocol for dyn VideoRouteProtocol + '_ {
+    type Request = crate::media::video::VideoRequest;
+    type Response = crate::media::video::VideoResponse;
+    const MODALITY: &'static str = "video";
+    const CANCEL_ARTICLE: &'static str = "a";
+
+    fn kind(&self) -> MediaProtocolKind {
+        VideoRouteProtocol::kind(self)
+    }
+    fn base_url_for(&self, model: &Model) -> Option<String> {
+        VideoRouteProtocol::base_url_for(self, model)
+    }
+    fn start_path(&self, request: &Self::Request) -> String {
+        VideoRouteProtocol::start_path(self, request)
+    }
+    fn start_headers(&self) -> &'static [(&'static str, &'static str)] {
+        VideoRouteProtocol::start_headers(self)
+    }
+    fn encode_start(&self, request: &Self::Request) -> Result<MediaBody> {
+        VideoRouteProtocol::encode_start(self, request)
+    }
+    fn decode_start(
+        &self,
+        response: ExecutedResponse,
+        context: DecodeContext<Self::Request>,
+    ) -> BoxFuture<'static, Result<StartedToken>> {
+        VideoRouteProtocol::decode_start(self, response, context)
+    }
+    fn status_path(&self, token: &str) -> String {
+        VideoRouteProtocol::status_path(self, token)
+    }
+    fn decode_status(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<GenerationStatus>> {
+        VideoRouteProtocol::decode_status(self, response, context)
+    }
+    fn result_path(&self, token: &str) -> String {
+        VideoRouteProtocol::result_path(self, token)
+    }
+    fn decode_result(
+        &self,
+        response: ExecutedResponse,
+        context: PollContext,
+    ) -> BoxFuture<'static, Result<Self::Response>> {
+        VideoRouteProtocol::decode_result(self, response, context)
+    }
+    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
+        VideoRouteProtocol::cancel_request(self, token)
+    }
+}
+
+pub(crate) async fn start_queued<P: QueuedProtocol + ?Sized + 'static>(
+    client: &Client,
+    protocol: &Arc<P>,
+    request: P::Request,
+    model: &Model,
+    http: &HttpOptions,
+    api_key: Option<Secret>,
+    run_options: &RunOptions,
+) -> Result<StartedGeneration<P::Response>> {
+    let exchange = Arc::new(resolve_exchange(
+        model,
+        protocol.base_url_for(model),
+        Some(http),
+        api_key,
+        run_options,
+    )?);
+    let body = protocol.encode_start(&request)?;
+    let path = model
+        .api()
+        .overrides
+        .path
+        .clone()
+        .unwrap_or_else(|| protocol.start_path(&request));
+    let started = crate::retry::retry_future(
+        client.retry_for(run_options),
+        crate::retry::RetryKind::Unexecuted,
+        client.clock().as_ref(),
+        || async {
+            let url = join_url(&exchange.base_url, &path, &exchange.query)?;
+            let response = send_exchange(
+                client,
+                model,
+                &exchange,
+                "POST",
+                url,
+                Some(&body),
+                protocol.start_headers(),
+            )
+            .await?;
+            protocol
+                .decode_start(
+                    response,
+                    DecodeContext {
+                        request: request.clone(),
+                        body: body.clone(),
+                        mode: MediaMode::Generate,
+                        clock: client.clock().clone(),
+                    },
+                )
+                .await
+        },
+    )
+    .await?;
+    let route = build_generation_route(
+        client.clone(),
+        model.clone(),
+        protocol.clone(),
+        started.token.clone(),
+        exchange,
+    );
+    Ok(StartedGeneration {
+        id: started.token,
+        status: started.status,
+        route,
+    })
+}
+
+fn attach_queued<P: QueuedProtocol + ?Sized + 'static>(
+    client: &Client,
+    protocol: Result<Arc<P>>,
+    model: &Model,
+    id: &str,
+    operation: &str,
+    job_options: JobOptions,
+) -> Result<GenerationRoute<P::Response>> {
+    client.ensure_not_disposed()?;
+    let protocol = protocol?;
+    if protocol.kind() != MediaProtocolKind::Queued {
+        return Err(not_queued_error(P::MODALITY, model, operation));
+    }
+    let exchange = Arc::new(resolve_exchange(
+        model,
+        protocol.base_url_for(model),
+        None,
+        job_options.api_key,
+        &job_options.run,
+    )?);
+    Ok(build_generation_route(
+        client.clone(),
+        model.clone(),
+        protocol,
+        id.to_owned(),
+        exchange,
+    ))
+}
+
+pub(crate) async fn queued_status<P: QueuedProtocol + ?Sized + 'static>(
+    client: &Client,
+    protocol: Result<Arc<P>>,
+    model: &Model,
+    id: &str,
+    job_options: JobOptions,
+) -> Result<GenerationStatus> {
+    attach_queued(client, protocol, model, id, "status", job_options)?
+        .status()
+        .await
+}
+
+pub(crate) async fn queued_result<P: QueuedProtocol + ?Sized + 'static>(
+    client: &Client,
+    protocol: Result<Arc<P>>,
+    model: &Model,
+    id: &str,
+    job_options: JobOptions,
+) -> Result<P::Response> {
+    attach_queued(client, protocol, model, id, "result", job_options)?
+        .result()
+        .await
+}
+
+pub(crate) async fn queued_cancel<P: QueuedProtocol + ?Sized + 'static>(
+    client: &Client,
+    protocol: Result<Arc<P>>,
+    model: &Model,
+    id: &str,
+    job_options: JobOptions,
+) -> Result<()> {
+    let route = attach_queued(client, protocol, model, id, "cancel", job_options)?;
+    match route.cancel() {
+        Some(fut) => fut.await,
+        None => Err(AiError::new(
+            AiErrorReason::Unsupported {
+                operation: format!("{}.cancel", P::MODALITY),
+                provider: Some(model.provider().to_owned()),
+                route: Some(model.api().name().to_owned()),
+            },
+            format!(
+                "{}/{} has no way to cancel {} {} generation",
+                model.provider(),
+                model.api().name(),
+                P::CANCEL_ARTICLE,
+                P::MODALITY,
+            ),
+        )),
+    }
+}
+
+struct QueuedHandle<P: ?Sized> {
+    client: Client,
+    model: Model,
+    protocol: Arc<P>,
+    token: String,
+    exchange: Arc<ResolvedExchange>,
+}
+
+fn build_generation_route<P: QueuedProtocol + ?Sized + 'static>(
+    client: Client,
+    model: Model,
+    protocol: Arc<P>,
+    token: String,
+    exchange: Arc<ResolvedExchange>,
+) -> GenerationRoute<P::Response> {
+    let cancel_endpoint = protocol.cancel_request(&token);
+    let handle = Arc::new(QueuedHandle {
+        client,
+        model,
+        protocol,
+        token,
+        exchange,
+    });
+    let cancel_fn = cancel_endpoint.map(|(method, path)| {
+        let h = handle.clone();
+        Arc::new(move || -> BoxFuture<'static, Result<()>> {
+            let h = h.clone();
+            let path = path.clone();
+            Box::pin(async move {
+                let _ = call_followup(&h.client, &h.model, &h.exchange, method, &path).await?;
+                Ok(())
+            })
+        }) as Arc<dyn Fn() -> BoxFuture<'static, Result<()>> + Send + Sync>
+    });
+    let status_h = handle.clone();
+    GenerationRoute::new(
+        move || {
+            let h = status_h.clone();
+            Box::pin(async move {
+                let path = h.protocol.status_path(&h.token);
+                let resp = call_get_with_retry(&h.client, &h.model, &h.exchange, &path).await?;
+                let ctx = make_poll_context(
+                    h.token.clone(),
+                    &h.model,
+                    &h.exchange,
+                    h.client.clock().clone(),
+                );
+                h.protocol.decode_status(resp, ctx).await
+            })
+        },
+        move || {
+            let h = handle.clone();
+            Box::pin(async move {
+                let path = h.protocol.result_path(&h.token);
+                let resp = call_get_with_retry(&h.client, &h.model, &h.exchange, &path).await?;
+                let ctx = make_poll_context(
+                    h.token.clone(),
+                    &h.model,
+                    &h.exchange,
+                    h.client.clock().clone(),
+                );
+                h.protocol.decode_result(resp, ctx).await
+            })
+        },
+        cancel_fn,
+    )
+}
+
 pub(crate) struct ResolvedExchange {
     pub base_url: String,
-    pub headers: BTreeMap<String, String>,
     pub query: BTreeMap<String, String>,
     pub http: HttpOptions,
     pub api_key: Option<Secret>,
@@ -538,25 +866,19 @@ pub(crate) fn resolve_exchange(
     options: &RunOptions,
 ) -> Result<ResolvedExchange> {
     let base_url = base_url_override.ok_or_else(|| model.missing_base_url())?;
-
     let merged_http = match request_http {
         Some(h) => model.http().merge(h),
         None => model.http().clone(),
     };
-
-    let mut headers = model.headers().clone();
-    for (k, v) in &merged_http.headers {
-        headers.insert(k.to_ascii_lowercase(), v.clone());
-    }
-
     let mut query = model.query().clone();
-    for (k, v) in &merged_http.query {
-        query.insert(k.clone(), v.clone());
-    }
-
+    query.extend(
+        merged_http
+            .query
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone())),
+    );
     Ok(ResolvedExchange {
         base_url,
-        headers,
         query,
         http: merged_http,
         api_key,
@@ -572,30 +894,7 @@ pub(crate) async fn submit_media_body(
     body: &MediaBody,
 ) -> Result<ExecutedResponse> {
     let url = join_url(&exchange.base_url, path, &exchange.query)?;
-    let mut req = HttpRequest::new("POST", url);
-    for (k, v) in &exchange.headers {
-        req.set_header(k.clone(), v.clone());
-    }
-    match body {
-        MediaBody::Json(value) => {
-            let bytes = serde_json::to_vec(value).map_err(|err| {
-                AiError::invalid_request(format!("Failed to serialize request body: {err}"))
-            })?;
-            if !req.headers.contains_key("content-type") {
-                req.set_header("content-type", "application/json");
-            }
-            req.body = Some(Bytes::from(bytes));
-            req.apply_encoding(exchange.http.encoding)?;
-        }
-        MediaBody::Multipart(form) => {
-            // Remove any caller-supplied content-type so the multipart boundary is authoritative.
-            req.headers.remove("content-type");
-            let (content_type, bytes) = form.encode();
-            req.set_header("content-type", content_type);
-            req.body = Some(bytes);
-        }
-    }
-    send_exchange(client, model, exchange, req).await
+    send_exchange(client, model, exchange, "POST", url, Some(body), &[]).await
 }
 
 pub(crate) async fn call_followup(
@@ -606,41 +905,32 @@ pub(crate) async fn call_followup(
     path: &str,
 ) -> Result<ExecutedResponse> {
     let url = resolve_followup_url(&exchange.base_url, path, &exchange.query)?;
-    let mut req = HttpRequest::new(method, url);
-    for (k, v) in &exchange.headers {
-        req.set_header(k.clone(), v.clone());
-    }
-    send_exchange(client, model, exchange, req).await
+    send_exchange(client, model, exchange, method, url, None, &[]).await
 }
 
 async fn send_exchange(
     client: &Client,
     model: &Model,
     exchange: &ResolvedExchange,
-    mut req: HttpRequest,
+    method: &str,
+    url: String,
+    body: Option<&MediaBody>,
+    fixed_headers: &[(&str, &str)],
 ) -> Result<ExecutedResponse> {
-    for (k, v) in model
-        .auth()
-        .resolve_async(model.provider(), exchange.api_key.as_ref())
-        .await?
-    {
-        if !exchange
-            .http
-            .headers
-            .keys()
-            .any(|hk| hk.eq_ignore_ascii_case(&k))
-        {
-            req.set_header(k, v);
-        }
-    }
-    model
-        .auth()
-        .apply_custom(&mut req, exchange.api_key.as_ref())?;
-    let timeouts = exchange.http.timeout.unwrap_or_default();
-    client
-        .executor()?
-        .execute(req, timeouts, &exchange.call_middlewares)
-        .await
+    send_media_request(
+        client.executor()?,
+        MediaHttpRequest {
+            model,
+            method,
+            url,
+            body,
+            fixed_headers,
+            merged_http: &exchange.http,
+            api_key: exchange.api_key.as_ref(),
+            middlewares: &exchange.call_middlewares,
+        },
+    )
+    .await
 }
 
 /// Execute a follow-up GET with bounded exponential backoff on retryable errors.
@@ -670,8 +960,7 @@ pub(crate) fn make_poll_context(
         model: model.clone(),
         clock,
         base_url: exchange.base_url.clone(),
-        exchange_headers: exchange.headers.clone(),
-        http_headers: exchange.http.headers.clone(),
+        http: exchange.http.clone(),
         api_key: exchange.api_key.clone(),
         call_middlewares: exchange.call_middlewares.clone(),
     }
@@ -711,56 +1000,6 @@ fn resolve_followup_url(
 // ---------------------------------------------------------------------------
 
 pub(crate) use crate::protocols::shared::encode_uri_component;
-
-/// Resolved media reference for JSON provider payloads.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MediaReference {
-    DataUrl(String),
-    Url(String),
-    Ref(String),
-}
-
-impl MediaReference {
-    pub fn value(&self) -> &str {
-        match self {
-            Self::DataUrl(s) | Self::Url(s) | Self::Ref(s) => s,
-        }
-    }
-}
-
-/// Resolve an asset into a data URL, http(s) URL, or same-provider ref ID.
-///
-/// Foreign provider refs are always rejected with `InvalidRequest`.
-pub fn media_reference(
-    asset: &MediaAsset,
-    provider: Option<&str>,
-    label: &str,
-) -> Result<MediaReference> {
-    if let Some(inline) = asset.inline() {
-        return Ok(MediaReference::DataUrl(inline.data_url));
-    }
-    if let MediaSource::Url { url } = &asset.source
-        && !url.is_empty()
-    {
-        return Ok(MediaReference::Url(url.clone()));
-    }
-    if let (Some(expected), MediaSource::Ref { provider: p, id }) = (provider, &asset.source)
-        && p == expected
-    {
-        return Ok(MediaReference::Ref(id.clone()));
-    }
-    let accepted = match provider {
-        Some(p) => format!(", and {p} references"),
-        None => String::new(),
-    };
-    let got = match &asset.source {
-        MediaSource::Ref { provider: p, id } => format!("; got {p}:{id}"),
-        _ => String::new(),
-    };
-    Err(AiError::invalid_request(format!(
-        "{label} accepts inline bytes, data URLs, http(s) URLs{accepted}{got}"
-    )))
-}
 
 /// Extract owned bytes from an inline asset; rejects remote URLs and provider refs.
 pub fn inline_bytes(route: &str, asset: &MediaAsset) -> Result<Bytes> {
@@ -891,97 +1130,6 @@ pub fn xai_usage(usage: Option<&Map<String, Value>>) -> Option<Usage> {
     })
 }
 
-/// Build an image token flow when either input or output count is positive.
-pub fn image_token_flow(input: Option<u64>, output: Option<u64>) -> Option<UsageFlow<ImageMeter>> {
-    let input = input.filter(|v| *v > 0).map(|tokens| ImageMeter {
-        tokens: Some(tokens),
-        ..ImageMeter::default()
-    });
-    let output = output.filter(|v| *v > 0).map(|tokens| ImageMeter {
-        tokens: Some(tokens),
-        ..ImageMeter::default()
-    });
-    if input.is_none() && output.is_none() {
-        return None;
-    }
-    Some(UsageFlow { input, output })
-}
-
-/// Build an audio token flow when either input or output count is positive.
-pub fn audio_token_flow(input: Option<u64>, output: Option<u64>) -> Option<UsageFlow<AudioMeter>> {
-    let input = input.filter(|v| *v > 0).map(|tokens| AudioMeter {
-        tokens: Some(tokens),
-        ..AudioMeter::default()
-    });
-    let output = output.filter(|v| *v > 0).map(|tokens| AudioMeter {
-        tokens: Some(tokens),
-        ..AudioMeter::default()
-    });
-    if input.is_none() && output.is_none() {
-        return None;
-    }
-    Some(UsageFlow { input, output })
-}
-
-/// Build a video token flow when either input or output count is positive.
-pub fn video_token_flow(input: Option<u64>, output: Option<u64>) -> Option<UsageFlow<VideoMeter>> {
-    let input = input.filter(|v| *v > 0).map(|tokens| VideoMeter {
-        tokens: Some(tokens),
-        ..VideoMeter::default()
-    });
-    let output = output.filter(|v| *v > 0).map(|tokens| VideoMeter {
-        tokens: Some(tokens),
-        ..VideoMeter::default()
-    });
-    if input.is_none() && output.is_none() {
-        return None;
-    }
-    Some(UsageFlow { input, output })
-}
-
-/// Per-modality token flows derived from Gemini or Google Interactions usage metadata.
-#[derive(Debug, Clone, Default)]
-pub struct ModalityUsage {
-    pub image: Option<UsageFlow<ImageMeter>>,
-    pub audio: Option<UsageFlow<AudioMeter>>,
-    pub video: Option<UsageFlow<VideoMeter>>,
-}
-
-/// Modality token counts reported by Gemini and Google Interactions.
-pub fn modality_usage(
-    input: &[(String, Option<u64>)],
-    output: &[(String, Option<u64>)],
-) -> ModalityUsage {
-    let sum = |items: &[(String, Option<u64>)], target: &str| -> Option<u64> {
-        let total: u64 = items
-            .iter()
-            .filter(|(m, _)| m.eq_ignore_ascii_case(target))
-            .filter_map(|(_, t)| *t)
-            .fold(0u64, u64::saturating_add);
-        (total > 0).then_some(total)
-    };
-    ModalityUsage {
-        image: image_token_flow(sum(input, "image"), sum(output, "image")),
-        audio: audio_token_flow(sum(input, "audio"), sum(output, "audio")),
-        video: video_token_flow(sum(input, "video"), sum(output, "video")),
-    }
-}
-
-/// Shared total-tokens derivation (`total ?? (input + output)` when at least one is present).
-pub fn total_tokens(
-    input: Option<u64>,
-    output: Option<u64>,
-    reported_total: Option<u64>,
-) -> Option<u64> {
-    if reported_total.is_some() {
-        return reported_total;
-    }
-    if input.is_none() && output.is_none() {
-        return None;
-    }
-    Some(input.unwrap_or(0).saturating_add(output.unwrap_or(0)))
-}
-
 /// Build an `Unsupported` error when a job verb is called on a non-queued route.
 pub fn not_queued_error(modality: &str, model: &Model, operation: &str) -> AiError {
     AiError::new(
@@ -996,26 +1144,6 @@ pub fn not_queued_error(modality: &str, model: &Model, operation: &str) -> AiErr
             model.api().name()
         ),
     )
-}
-
-const GEMINI_CONTENT_FILTER_REASONS: &[&str] = &[
-    "IMAGE_SAFETY",
-    "RECITATION",
-    "SAFETY",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "MODEL_ARMOR",
-    "IMAGE_PROHIBITED_CONTENT",
-    "IMAGE_RECITATION",
-    "LANGUAGE",
-    "ESCALATION",
-    "PUP_LIMITED_DISABLED",
-];
-
-/// Whether a Gemini / Interactions finish reason or error code represents a content/safety block.
-pub fn is_gemini_content_filtered(reason: &str) -> bool {
-    GEMINI_CONTENT_FILTER_REASONS.contains(&reason)
 }
 
 /// Format a duration in seconds without trailing `.0` for whole numbers (e.g. `3.0` -> `"3s"`, `2.5` -> `"2.5s"`).

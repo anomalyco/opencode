@@ -80,15 +80,20 @@ export function scanProgram(
       if (!scope && globals.includes(node.name)) {
         const uses = referenced.get(node.name) ?? []
         referenced.set(node.name, uses)
-        const property = ancestors.at(-1)
-        const member =
-          property?.type === "MemberExpression" && property.object === node ? memberName(property) : undefined
-        const call = ancestors.at(-2)
-        if (member === undefined || call?.type !== "CallExpression" || call.callee !== property) {
+        const parent = ancestors.at(-1)
+        const member = parent?.type === "MemberExpression" && parent.object === node ? memberName(parent) : undefined
+        const direct = parent?.type === "CallExpression" && parent.callee === node
+        const callIndex = ancestors.length - (direct ? 1 : 2)
+        const call = ancestors[callIndex]
+        if (
+          (!direct && member === undefined) ||
+          call?.type !== "CallExpression" ||
+          call.callee !== (direct ? node : parent)
+        ) {
           uses.push({ member, resultMembers: [undefined] })
           return undefined
         }
-        const result = valueUse(call, ancestors, ancestors.length - 3)
+        const result = valueUse(call, ancestors, callIndex - 1)
         if (result.parent?.type === "ExpressionStatement") {
           uses.push({ member, resultMembers: [] })
           return undefined
@@ -206,7 +211,10 @@ function isReferencePosition(node: AnyNode, parent: AnyNode | undefined): boolea
     return false
   }
   if (
-    (parent.type === "FunctionDeclaration" || parent.type === "FunctionExpression" || parent.type === "ClassDeclaration" || parent.type === "ClassExpression") &&
+    (parent.type === "FunctionDeclaration" ||
+      parent.type === "FunctionExpression" ||
+      parent.type === "ClassDeclaration" ||
+      parent.type === "ClassExpression") &&
     parent.id === node
   ) {
     return false
@@ -274,7 +282,11 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
   }
   if (node.type === "BlockStatement") return collectScope(node.body, false)
   // All cases of a switch share one lexical scope; a static block is function-like, so its `var`s stay inside it.
-  if (node.type === "SwitchStatement") return collectScope(node.cases.flatMap((c) => c.consequent), false)
+  if (node.type === "SwitchStatement")
+    return collectScope(
+      node.cases.flatMap((c) => c.consequent),
+      false,
+    )
   if (node.type === "StaticBlock") return collectScope(node.body, true)
   if (node.type === "CatchClause") {
     const names = new Set<string>()

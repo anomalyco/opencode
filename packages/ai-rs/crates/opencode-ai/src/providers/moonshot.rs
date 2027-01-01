@@ -13,6 +13,7 @@ use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 pub use crate::schema::native_options::MoonshotChatOptions;
+use crate::schema::native_options::deserialize_options;
 use crate::schema::options::{
     Capabilities, Compatibility, ExplicitCacheCapability, MaxTokensField, ToolSchemaSanitizer,
 };
@@ -21,46 +22,6 @@ use crate::transport::ExecutedResponse;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://api.moonshot.ai/v1";
 pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://api.moonshot.ai/anthropic/v1";
-
-enum KeepOption<'a> {
-    Unset,
-    Null,
-    Value(&'a str),
-}
-
-struct MoonshotThinking<'a> {
-    kind: &'a str,
-    keep: KeepOption<'a>,
-}
-
-struct ParsedMoonshotChatOptions<'a> {
-    thinking: Option<MoonshotThinking<'a>>,
-}
-
-impl<'a> ParsedMoonshotChatOptions<'a> {
-    fn parse(native: &'a Map<String, Value>) -> Result<Self> {
-        let _effort = parse_opt_str(native, "reasoningEffort")?;
-        let thinking = parse_opt_obj(native, "thinking")?
-            .map(|obj| {
-                let kind = parse_opt_str(obj, "type")?.ok_or_else(|| {
-                    AiError::invalid_request("Invalid option `thinking.type`: expected string")
-                })?;
-                let keep = match obj.get("keep") {
-                    None => KeepOption::Unset,
-                    Some(Value::Null) => KeepOption::Null,
-                    Some(Value::String(s)) => KeepOption::Value(s.as_str()),
-                    Some(other) => {
-                        return Err(AiError::invalid_request(format!(
-                            "Invalid option `thinking.keep`: expected string or null, got {other}"
-                        )));
-                    }
-                };
-                Ok::<_, AiError>(MoonshotThinking { kind, keep })
-            })
-            .transpose()?;
-        Ok(Self { thinking })
-    }
-}
 
 struct MoonshotChatProtocol;
 
@@ -74,19 +35,33 @@ impl LanguageProtocol for MoonshotChatProtocol {
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
-        let opts = ParsedMoonshotChatOptions::parse(&request.native_raw)?;
+        let _opts: MoonshotChatOptions = deserialize_options(&request.native_raw, "Moonshot Chat")?;
+        let thinking = parse_opt_obj(&request.native_raw, "thinking")?
+            .map(|obj| {
+                let kind = parse_opt_str(obj, "type")?.ok_or_else(|| {
+                    AiError::invalid_request("Invalid option `thinking.type`: expected string")
+                })?;
+                let keep = match obj.get("keep") {
+                    None => None,
+                    Some(v @ (Value::Null | Value::String(_))) => {
+                        Some(("keep".to_owned(), v.clone()))
+                    }
+                    Some(other) => {
+                        return Err(AiError::invalid_request(format!(
+                            "Invalid option `thinking.keep`: expected string or null, got {other}"
+                        )));
+                    }
+                };
+                Ok::<_, AiError>(
+                    std::iter::once(("type".to_owned(), Value::String(kind.to_owned())))
+                        .chain(keep)
+                        .collect(),
+                )
+            })
+            .transpose()?;
         let mut body = openai_chat::encode_request(request)?;
-        if let Some(t) = opts.thinking {
-            let keep_entry = match t.keep {
-                KeepOption::Unset => None,
-                KeepOption::Null => Some(("keep".to_owned(), Value::Null)),
-                KeepOption::Value(s) => Some(("keep".to_owned(), Value::String(s.to_owned()))),
-            };
-            let map: Map<String, Value> =
-                std::iter::once(("type".to_owned(), Value::String(t.kind.to_owned())))
-                    .chain(keep_entry)
-                    .collect();
-            body.insert("thinking".into(), Value::Object(map));
+        if let Some(t) = thinking {
+            body.insert("thinking".into(), Value::Object(t));
         }
         Ok(body)
     }

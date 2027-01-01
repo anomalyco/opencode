@@ -119,6 +119,8 @@ export interface Interface {
       gitDirectory: AbsolutePath
       seed?: Repository
     }) => Effect.Effect<Repository, OperationError>
+    /** The repository's object format, `sha1` or `sha256`, from `extensions.objectFormat` (unset means `sha1`). */
+    readonly objectFormat: (repository: Repository) => Effect.Effect<string, OperationError>
   }
   readonly remote: {
     /** Undefined when the remote doesn't exist. */
@@ -452,23 +454,98 @@ const layer = Layer.effect(
         gitDirectory: input.gitDirectory,
         commonDirectory: input.gitDirectory,
       })
-      if (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD"))) {
-        yield* initRepository({ ...input, directory: input.gitDirectory })
-        return repository
-      }
-      const temporaryDirectory = AbsolutePath.make(`${input.gitDirectory}.init-${uniqueSuffix()}`)
-      yield* Effect.gen(function* () {
-        yield* initRepository({ ...input, directory: temporaryDirectory })
-        const renamed = yield* fs.rename(temporaryDirectory, input.gitDirectory).pipe(Effect.exit)
-        if (Exit.isSuccess(renamed) || (yield* fs.existsSafe(path.join(input.gitDirectory, "HEAD")))) return
-        return yield* new OperationError({
-          operation: "create",
-          directory: input.gitDirectory,
-          message: "Failed to move Git storage into place",
-          cause: Cause.squash(renamed.cause),
+      const expectedFormat = input.seed ? yield* objectFormat(input.seed) : "sha1"
+      return yield* locked(
+        repository,
+        Effect.gen(function* () {
+          const head = path.join(input.gitDirectory, "HEAD")
+          const exists = yield* fs.existsSafe(head)
+          // A store created before it followed the seed's object format (a SHA-1 store for a SHA-256 project) can't
+          // read the borrowed objects, and `git init` refuses to change a repository's format, so it is replaced.
+          const mismatched = exists && input.seed !== undefined && (yield* objectFormat(repository)) !== expectedFormat
+          if (exists && !mismatched) {
+            yield* initRepository({ ...input, directory: input.gitDirectory, format: expectedFormat })
+            return repository
+          }
+          const temporaryDirectory = AbsolutePath.make(`${input.gitDirectory}.init-${uniqueSuffix()}`)
+          const staleDirectory = AbsolutePath.make(`${input.gitDirectory}.stale-${uniqueSuffix()}`)
+          let movedStale = false
+          const clearCaches = () => {
+            lastCaptures.delete(input.gitDirectory)
+            preparedStores.delete(input.gitDirectory)
+            oversizedFiles.delete(input.gitDirectory)
+          }
+          yield* Effect.gen(function* () {
+            yield* initRepository({ ...input, directory: temporaryDirectory, format: expectedFormat })
+            yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                if (mismatched) {
+                  if ((yield* fs.existsSafe(head)) && (yield* objectFormat(repository)) === expectedFormat) {
+                    clearCaches()
+                    return
+                  }
+                  const aside = yield* fs.rename(input.gitDirectory, staleDirectory).pipe(Effect.exit)
+                  if (Exit.isSuccess(aside)) movedStale = true
+                }
+                const renamed = yield* fs.rename(temporaryDirectory, input.gitDirectory).pipe(Effect.exit)
+                if (Exit.isSuccess(renamed)) {
+                  clearCaches()
+                  return
+                }
+                if (movedStale && !(yield* fs.existsSafe(head))) {
+                  const restored = yield* fs.rename(staleDirectory, input.gitDirectory).pipe(Effect.exit)
+                  if (Exit.isSuccess(restored)) movedStale = false
+                }
+                if (
+                  (yield* fs.existsSafe(head)) &&
+                  (!input.seed || (yield* objectFormat(repository)) === expectedFormat)
+                ) {
+                  clearCaches()
+                  return
+                }
+                return yield* new OperationError({
+                  operation: "create",
+                  directory: input.gitDirectory,
+                  message: "Failed to move Git storage into place",
+                  cause: Cause.squash(renamed.cause),
+                })
+              }),
+            )
+          }).pipe(
+            Effect.ensuring(
+              Effect.all([
+                fs.remove(temporaryDirectory, { recursive: true, force: true }).pipe(Effect.ignore),
+                Effect.suspend(() =>
+                  movedStale
+                    ? fs.remove(staleDirectory, { recursive: true, force: true }).pipe(Effect.ignore)
+                    : Effect.void,
+                ),
+              ]),
+            ),
+          )
+          return repository
+        }),
+      )
+    })
+
+    const objectFormat = Effect.fn("Git.repo.objectFormat")(function* (repository: Repository) {
+      // Git records non-SHA-1 formats directly in the repository's own config, so skip spawning git when absent.
+      const config = yield* readText(path.join(repository.commonDirectory, "config"))
+      if (config !== undefined && !/objectformat/i.test(config)) return "sha1"
+      const result = yield* repositoryRun("create", repository, [
+        "config",
+        "--local",
+        "--get",
+        "extensions.objectFormat",
+      ])
+      if (result.exitCode === 1) return "sha1"
+      if (result.exitCode !== 0) {
+        return yield* commandFailure("create", repository.worktree, {
+          text: result.stdout.toString("utf8"),
+          stderr: result.stderr.toString("utf8"),
         })
-      }).pipe(Effect.ensuring(fs.remove(temporaryDirectory, { recursive: true, force: true }).pipe(Effect.ignore)))
-      return repository
+      }
+      return result.stdout.toString("utf8").trim().toLowerCase() || "sha1"
     })
 
     const initRepository = Effect.fnUntraced(function* (input: {
@@ -476,14 +553,21 @@ const layer = Layer.effect(
       gitDirectory: AbsolutePath
       directory: AbsolutePath
       seed?: Repository
+      format: string
     }) {
       const operationError = (message: string) => (cause: unknown) =>
         new OperationError({ operation: "create", directory: input.gitDirectory, message, cause })
       yield* fs.ensureDir(input.directory).pipe(Effect.mapError(operationError("Failed to create Git storage")))
+      // A store borrows the seed's objects through alternates, so it must use the same object format: a SHA-1 store
+      // cannot read a SHA-256 repository's packs or index. Force SHA-1 via env + config so GIT_DEFAULT_HASH=sha256
+      // or init.defaultObjectFormat=sha256 cannot override it while keeping compatibility with older Git.
       yield* repositoryOperation(
         "create",
         new Repository({ worktree: input.worktree, gitDirectory: input.directory, commonDirectory: input.directory }),
-        ["init"],
+        input.format === "sha1"
+          ? ["-c", "init.defaultObjectFormat=sha1", "init"]
+          : ["init", `--object-format=${input.format}`],
+        input.format === "sha1" ? { env: { GIT_DEFAULT_HASH: "sha1" } } : undefined,
       )
       yield* Effect.gen(function* () {
         yield* fs.writeFileString(path.join(input.directory, snapshotConfigFile), snapshotConfig)
@@ -532,7 +616,9 @@ const layer = Layer.effect(
         )
       const [tracked, untracked] = yield* Effect.all(
         [
-          list(["diff-files", "--name-only", "-z", "--", literalPathspec(scope)]),
+          // A gitlink only records its commit, so files changed inside a submodule cannot be captured; skipping them also
+          // keeps Git from running `git status` in every submodule. A moved submodule HEAD is still listed.
+          list(["diff-files", "--ignore-submodules=dirty", "--name-only", "-z", "--", literalPathspec(scope)]),
           list([
             "ls-files",
             "--others",
@@ -1454,7 +1540,7 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      repo: { discover, fingerprint, clone, create },
+      repo: { discover, fingerprint, clone, create, objectFormat },
       remote: { get: remote },
       history: { head, branch, defaultRemoteBranch: remoteHead, rootCommits: roots },
       sync: { fetchRemotes: fetch, fetchBranch, checkoutRemoteBranch: checkout, resetHard: reset },

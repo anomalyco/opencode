@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::api::{Api, DecisionProtocol};
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::decision::{DecisionPart, DecisionQuestion, DecisionRequest, DecisionResponse};
-use crate::protocols::shared::{ModalityTokens, merge_json_records, modality_usage, total_tokens};
+use crate::protocols::shared::{merge_json_records, modality_usage, total_tokens};
 use crate::protocols::system_one;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
@@ -23,11 +23,25 @@ pub const PATH: &str = "/decisions";
 
 /// Typed options for Google `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleDecisionOptions {
     /// Token budget for image and video inputs (`"low"`, `"medium"`, `"high"`, `"ultra_high"`).
     /// `"ultra_high"` applies to images only.
     #[serde(rename = "mediaResolution", skip_serializing_if = "Option::is_none")]
     pub media_resolution: Option<String>,
+}
+
+impl GoogleDecisionOptions {
+    /// Create a new `GoogleDecisionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set media resolution.
+    pub fn media_resolution(mut self, media_resolution: impl Into<String>) -> Self {
+        self.media_resolution = Some(media_resolution.into());
+        self
+    }
 }
 
 impl From<GoogleDecisionOptions> for NativeMap {
@@ -155,7 +169,7 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
             let input_tokens = u.get("total_input_tokens").and_then(Value::as_u64);
             let output_tokens = u.get("total_output_tokens").and_then(Value::as_u64);
             let reported_total = u.get("total_tokens").and_then(Value::as_u64);
-            let details: Vec<ModalityTokens> = u
+            let details: Vec<(String, Option<u64>)> = u
                 .get("input_tokens_by_modality")
                 .and_then(Value::as_array)
                 .map(|arr| {
@@ -164,13 +178,12 @@ impl DecisionProtocol for GoogleDecisionsProtocol {
                             let obj = item.as_object()?;
                             let modality = obj.get("modality")?.as_str()?.to_owned();
                             let tokens = obj.get("tokens").and_then(Value::as_u64);
-                            Some(ModalityTokens { modality, tokens })
+                            Some((modality, tokens))
                         })
                         .collect()
                 })
                 .unwrap_or_default();
-            let mod_usage =
-                modality_usage((!details.is_empty()).then_some(details.as_slice()), None);
+            let mod_usage = modality_usage(&details, &[]);
             Usage {
                 input_tokens,
                 output_tokens,

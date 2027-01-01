@@ -2,7 +2,6 @@
 //!
 //! Port of `packages/ai/src/providers/amazon-bedrock.ts` and `amazon-bedrock/mantle/*`.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -19,8 +18,7 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions, ToolUpdateKind,
-    deep_merge_json,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions, deep_merge_json,
 };
 use crate::schema::request::TextRequest;
 use crate::secret::Secret;
@@ -31,6 +29,10 @@ use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 struct MantleMessagesProtocol;
 
 impl LanguageProtocol for MantleMessagesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&AnthropicMessagesProtocol)
+    }
+
     fn id(&self) -> &'static str {
         AnthropicMessagesProtocol.id()
     }
@@ -39,40 +41,20 @@ impl LanguageProtocol for MantleMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn path_for(&self, _request: &TextRequest) -> Cow<'static, str> {
-        Cow::Borrowed(anthropic_messages::PATH)
-    }
-
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        AnthropicMessagesProtocol.fixed_headers()
-    }
-
-    fn extra_headers(
-        &self,
-        request: &TextRequest,
-        body: &Map<String, Value>,
-        existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        AnthropicMessagesProtocol.extra_headers(request, body, existing_headers)
-    }
-
     fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         if !AnthropicMessagesProtocol.supports_effort_updates(request) {
             return false;
         }
-        if request.model.capabilities().reasoning_updates().is_some() {
+        if request
+            .model
+            .capabilities()
+            .effective_reasoning_updates()
+            .is_some()
+        {
             return true;
         }
         claude_version(request.model.id())
             .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        AnthropicMessagesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &TextRequest, index: usize) -> bool {
-        AnthropicMessagesProtocol.tool_update_placeable(request, index)
     }
 
     fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {

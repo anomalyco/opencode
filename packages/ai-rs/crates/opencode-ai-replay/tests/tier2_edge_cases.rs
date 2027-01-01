@@ -37,11 +37,7 @@ impl Transport for FixedSseTransport {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             let stream = futures_util::stream::iter(vec![Ok(Bytes::from(body))]);
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body: Box::pin(stream),
-            })
+            Ok(HttpResponse::new(200, headers, Box::pin(stream)))
         })
     }
 }
@@ -51,6 +47,7 @@ fn client_with_sse(body: &str) -> Client {
         .transport(Arc::new(FixedSseTransport {
             body: body.to_owned(),
         }))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -313,15 +310,14 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
 
     let client = Client::builder()
         .transport(Arc::new(HangingHeaders))
+        .no_retry()
         .build()
         .unwrap();
     let model = zai::Zai::from_env().api_key("fixture").model("glm-5.3");
-    let req =
-        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutOptions {
-            headers: Some(Timeout::Duration(Duration::from_secs(2))),
-            chunk: None,
-            total: None,
-        }));
+    let req = TextRequest::prompt(model, "hi").http(
+        HttpOptions::default()
+            .timeout(TimeoutOptions::new().headers(Timeout::Duration(Duration::from_secs(2)))),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
     assert!(err.is_retryable());
@@ -348,28 +344,26 @@ async fn enforces_headers_and_chunk_timeouts_with_fake_clock() {
                         None
                     }
                 });
-                Ok(HttpResponse {
-                    status: 200,
-                    headers,
-                    body: Box::pin(stream),
-                })
+                Ok(HttpResponse::new(200, headers, Box::pin(stream)))
             })
         }
     }
 
     let client = Client::builder()
         .transport(Arc::new(HangingChunk))
+        .no_retry()
         .build()
         .unwrap();
     let model = minimax::MiniMax::from_env()
         .api_key("fixture")
         .model("MiniMax-M3");
-    let req =
-        TextRequest::prompt(model, "hi").http(HttpOptions::default().timeout(TimeoutOptions {
-            headers: Some(Timeout::Duration(Duration::from_secs(5))),
-            chunk: Some(Timeout::Duration(Duration::from_secs(3))),
-            total: None,
-        }));
+    let req = TextRequest::prompt(model, "hi").http(
+        HttpOptions::default().timeout(
+            TimeoutOptions::new()
+                .headers(Timeout::Duration(Duration::from_secs(5)))
+                .chunk(Timeout::Duration(Duration::from_secs(3))),
+        ),
+    );
     let err = client.generate(req).await.unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Timeout { .. }));
 }
@@ -404,11 +398,7 @@ async fn dropping_stream_cancels_underlying_body_stream() {
                         g,
                     ))
                 });
-                Ok(HttpResponse {
-                    status: 200,
-                    headers,
-                    body: Box::pin(stream),
-                })
+                Ok(HttpResponse::new(200, headers, Box::pin(stream)))
             })
         }
     }
@@ -962,7 +952,10 @@ async fn small_sse_chunks_replay_cleanly_across_all_three_wire_protocols() {
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .reasoning(opencode_ai::ReasoningEffort::Low)
+                .native(
+                    openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                )
                 .max_tokens(1024),
             )
             .await

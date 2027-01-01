@@ -498,7 +498,6 @@ fn find_synthetic_call(
         parent.payload,
         &[],
         false,
-        false,
     )?;
     parts.into_iter().find(|p| p.id == id)
 }

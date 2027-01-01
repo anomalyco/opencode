@@ -171,7 +171,7 @@ describe("Session cwd in a workspace environment", () => {
       const current = (id: Session.ID) =>
         SessionCwd.current(id).pipe(
           Effect.provideService(Environment.Service, sandbox),
-          Effect.provide(Flag.testLayer([], { overrides: "machines" })),
+          Effect.provide(Flag.testLayer([], { overrides: "devices" })),
         )
 
       expect(yield* current(fromLocal.id)).toBeUndefined()
@@ -350,7 +350,7 @@ const withSessionRow = (
 /** What the runner binds to a step: the cwd's place, or nothing when the Session has none or machines are off. */
 const currentCwd = (session: Session.Info) => SessionCwd.current(session.id)
 
-const on = testEffect(Layer.succeed(Flag.Overrides, "machines"))
+const on = testEffect(Layer.succeed(Flag.Overrides, "devices"))
 const off = testEffect(Layer.succeed(Flag.Overrides, "-machines"))
 
 on.live("resolves bare reads and writes inside a paired machine's cwd", () =>

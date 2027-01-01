@@ -534,13 +534,19 @@ fn collect_protected(
 
     let rewind = s.kernel.slots.try_untracked(&crate::rewind::REWIND);
     let mut aux_ids: Vec<&str> = Vec::new();
-    if let crate::submit::State::Held {
-        route: Route::Session { server: srv, id },
-        ..
-    } = &Tracked::untracked(&s.queue.submit).state
-        && srv == server
-    {
-        aux_ids.push(id);
+    match &Tracked::untracked(&s.queue.submit).state {
+        crate::submit::State::Held { route: Route::Session { server: srv, id }, .. }
+            if srv == server =>
+        {
+            aux_ids.push(id);
+        }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        crate::submit::State::Commands { route: Route::Session { server: srv, id }, .. }
+            if srv == server =>
+        {
+            aux_ids.push(id);
+        }
+        _ => {}
     }
     for sid in resident {
         if rewind.is_some_and(|r| r.busy(sid))

@@ -100,7 +100,7 @@ impl TabScope {
     /// - Every third-party plugin (`!self.is_builtin_browser`) — regardless of whether invoked
     ///   inside an MCP tool, via `task.delay`/`task.defer`/event handler, via another plugin's
     ///   `Contracts`, or outside MCP — AND every built-in MCP tool call is unconditionally gated
-    ///   on remote-server refusal and `experimental.browser` suppression.
+    ///   on remote-server refusal.
     pub(super) fn check_local_mcp_allowed(&self, app: &App) -> Result<(), String> {
         if self.is_builtin_browser && !self.is_builtin_mcp() {
             return Ok(());
@@ -112,44 +112,10 @@ impl TabScope {
                 crate::Source::Fixture => true,
             };
         if !same_machine {
-            return Err(crate::rune_mcp::REMOTE_BROWSER_MCP_ERROR.to_owned());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let suppressed = match &self.tool_caller {
-                Some(caller_opt) => crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                    app,
-                    server_key,
-                    caller_opt.as_deref(),
-                ),
-                // Built-in browser MCP handlers drop `state.active` on first `await` while
-                // retaining `state.in_flight`; check in-flight callers (failing closed on `None`)
-                // instead of the active parent session. Suppressed parent MCP calls are already
-                // rejected at `rune_mcp.rs:328` before `mcp_call`.
-                None if self.is_builtin_browser => self.in_flight.iter().any(|e| {
-                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                        app,
-                        server_key,
-                        e.caller.as_deref(),
-                    )
-                }),
-                None => {
-                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                        app,
-                        server_key,
-                        app.active_session_id(),
-                    ) || self.in_flight.iter().filter_map(|e| e.caller.as_deref()).any(|sid| {
-                        crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
-                            app,
-                            server_key,
-                            Some(sid),
-                        )
-                    })
-                }
-            };
-            if suppressed {
-                return Err(crate::rune_mcp::RPC_ATTACHED_BROWSER_MCP_ERROR.to_owned());
-            }
+            return Err(
+                "Local browser access is refused on remote servers to prevent access to the local machine network."
+                    .to_owned(),
+            );
         }
         Ok(())
     }

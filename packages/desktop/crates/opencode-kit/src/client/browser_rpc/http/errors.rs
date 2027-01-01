@@ -1,8 +1,6 @@
 use serde_json::Value;
 
-use super::super::types::{
-    AttachOutcome, RpcCallError, TunnelUpgradeError, TunnelUpgradeFailureKind,
-};
+use super::super::types::{RpcCallError, TunnelUpgradeError, TunnelUpgradeFailureKind};
 use crate::wire_error::{WireError, WireKind};
 
 fn parse_error_envelope(body: &[u8]) -> Option<Value> {
@@ -40,24 +38,6 @@ pub fn classify_error(method: &str, path: &str, status: u16, body: &[u8]) -> Rpc
         return RpcCallError::unsupported(format!("Server returned HTTP {status} for {method}."));
     }
     RpcCallError::transport(WireError::new("POST", path, WireKind::Status { status, tag: tag.map(str::to_owned), message: Some(msg) }))
-}
-
-/// Maps an `attach` HTTP error body into [`AttachOutcome`], distinguishing `rpc.unavailable`
-/// (browser plugin not registered yet -> `PRE-08` retry) from handler-level `"unavailable"`
-/// (missing session -> `Missing`; other -> backoff) and domain 404 `_tag` errors.
-pub fn classify_attach_error(status: u16, body: &[u8]) -> AttachOutcome {
-    if matches!(status, 401 | 403) {
-        return AttachOutcome::Unavailable;
-    }
-    let parsed = parse_error_envelope(body);
-    match (envelope_str(&parsed, "_tag"), envelope_str(&parsed, "type"), envelope_str(&parsed, "message")) {
-        (Some("SessionNotFoundError"), _, _) | (_, Some("unavailable"), Some("Session not found.")) => AttachOutcome::Missing,
-        (Some("LocationNotFoundError"), _, _) | (_, Some("unavailable"), _) => AttachOutcome::Closed,
-        (_, Some("rpc.unavailable"), _) => AttachOutcome::Unavailable,
-        (_, Some("rpc.not_found" | "rpc.method_not_found" | "rpc.invalid_input"), _) => AttachOutcome::Unsupported,
-        _ if matches!(status, 404 | 405 | 501) => AttachOutcome::Unsupported,
-        _ => AttachOutcome::Transport(format!("HTTP {status}")),
-    }
 }
 
 pub(super) fn classify_ticket_error(message: &str, status: Option<u16>) -> TunnelUpgradeError {

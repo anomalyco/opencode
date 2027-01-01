@@ -1,0 +1,12 @@
+Workspace {
+    toolchain: "0.0.28"
+    members: [
+        "pkg/worker_proto",
+        "pkg/worker_engine",
+        "pkg/worker_app",
+    ]
+    grants: [
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

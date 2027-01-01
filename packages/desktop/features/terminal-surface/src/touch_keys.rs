@@ -480,15 +480,26 @@ fn ctrl_pill_shell(p: &Pal, latch: CtrlLatch) -> El {
                 p.accent,
             )
         }
-        CtrlLatch::Locked => (
-            "Control locked",
-            p.accent,
-            1.0,
-            if p.forced { p.text } else { p.accent },
-            p.accent_hover,
-            p.accent_hover,
-            p.on_fill,
-        ),
+        CtrlLatch::Locked => {
+            // Use the filled-control accent instead of the text accent (pastel in dark mode).
+            // Light-mode `contrast_hover`/`contrast_pressed` are white overlays that drop white ink
+            // on `bg_accent` below 4.5:1 (including under `prefers-contrast: more`, where `p.forced`
+            // is true while normal theme colours stay), so darken with `hover`/`pressed` in light mode.
+            let (hover, press) = if p.dark {
+                (p.v2.contrast_hover, p.v2.contrast_pressed)
+            } else {
+                (p.hover, p.pressed)
+            };
+            (
+                "Control locked",
+                p.bg_accent,
+                1.0,
+                if p.forced { p.text } else { p.bg_accent },
+                hover,
+                press,
+                if p.forced { p.q.contrast_text } else { p.on_fill },
+            )
+        }
     };
     let lock_dot = latch.is_locked().then(|| {
         el().key("ctrl-lock-dot")

@@ -644,7 +644,7 @@ pub fn busy_ink(k: &rune_kit::Kit) -> Color {
 }
 
 /// A session state a navigation row marks with a dot.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dot {
     Unread,
     /// A permission or question waits.

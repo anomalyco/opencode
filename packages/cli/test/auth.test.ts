@@ -22,11 +22,11 @@ describe.concurrent("auth command", () => {
     expect(auth.stdout).toContain("list")
     expect(auth.stdout).toContain("login")
     expect(auth.stdout).toContain("logout")
-    expect(auth.stdout).toContain("manage integrations and credentials")
-    expect(auth.stdout).toContain("list integrations and credentials")
-    expect(auth.stdout).toContain("connect an integration")
-    expect(auth.stdout).toContain("log out of a saved account")
-    expect(auth.stdout).toContain("switch the active account for an integration")
+    expect(auth.stdout).toContain("Manage integrations and credentials")
+    expect(auth.stdout).toContain("List integrations and credentials")
+    expect(auth.stdout).toContain("Connect an integration")
+    expect(auth.stdout).toContain("Log out of a saved account")
+    expect(auth.stdout).toContain("Switch the active account for an integration")
     expect(auth.stdout).not.toMatch(/^  connect\s/m)
     expect(list.exitCode).toBe(0)
     expect(list.stdout).toContain("opencode auth list [flags]")
@@ -132,12 +132,23 @@ describe.concurrent("auth command", () => {
       if (url.pathname === "/api/integration/company/connect/command/con_test" && request.method === "DELETE") {
         return new Response(null, { status: 204 })
       }
+      if (url.pathname === "/api/integration/company" && request.method === "GET") {
+        return Response.json(
+          located({
+            id: "company",
+            name: "Company",
+            methods: [{ id: "login", type: "command", label: "Company login", command: ["company", "login"] }],
+            connections: [{ type: "credential", method: "key", id: "cred_company", label: "Company" }],
+          }),
+        )
+      }
       return new Response("Not found", { status: 404 })
     })
 
     const result = await cli(["auth", "login", "company", "--server", server.url.toString()])
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("Connected to Company")
+    expect(result.stdout).not.toContain("Connected to Company (Company)")
     expect(requests).toContainEqual({ method: "POST", path: "/api/integration/company/connect/command" })
     expect(requests).toContainEqual({ method: "GET", path: "/api/integration/company/connect/command/con_test" })
     expect(requests).toContainEqual({ method: "DELETE", path: "/api/integration/company/connect/command/con_test" })
@@ -333,6 +344,86 @@ describe.concurrent("auth command", () => {
     expect(result.stdout).toContain("Removed account from Anthropic")
     expect(removed).toEqual(["cred_test"])
     expect(steps).toEqual(["plugins: none", "plugins: loaded", "remove"])
+  })
+
+  test("resolves console alias on login and prints the connected workspace label", async () => {
+    using server = authServer((request, url) => {
+      if (url.pathname === "/api/integration") {
+        return Response.json(
+          located([
+            {
+              id: "opencode",
+              name: "OpenCode",
+              methods: [{ id: "device", type: "oauth", label: "OpenCode account" }],
+              connections: [],
+            },
+          ]),
+        )
+      }
+      if (url.pathname === "/api/integration/opencode/connect/oauth" && request.method === "POST") {
+        return Response.json(
+          located({
+            attemptID: "con_oc",
+            url: "https://example.com/authorize",
+            instructions: "Authorize OpenCode",
+            mode: "auto",
+            time: { created: 1, expires: 2 },
+          }),
+        )
+      }
+      if (url.pathname === "/api/integration/opencode/connect/oauth/con_oc" && request.method === "GET") {
+        return Response.json(located({ status: "complete", time: { created: 1, expires: 2 } }))
+      }
+      if (url.pathname === "/api/integration/opencode/connect/oauth/con_oc" && request.method === "DELETE") {
+        return new Response(null, { status: 204 })
+      }
+      if (url.pathname === "/api/integration/opencode" && request.method === "GET") {
+        return Response.json(
+          located({
+            id: "opencode",
+            name: "OpenCode",
+            methods: [{ id: "device", type: "oauth", label: "OpenCode account" }],
+            connections: [{ type: "credential", method: "oauth", id: "cred_acme", label: "Acme" }],
+          }),
+        )
+      }
+      return new Response("Not found", { status: 404 })
+    })
+
+    const result = await cli(["auth", "login", "console", "--server", server.url.toString()])
+    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    expect(result.stdout).toContain("Connected to OpenCode (Acme)")
+  })
+
+  test("prints the activated account label when switching accounts", async () => {
+    const activated: string[] = []
+    using server = authServer((request, url) => {
+      if (url.pathname === "/api/integration") {
+        return Response.json(
+          located([
+            {
+              id: "opencode",
+              name: "OpenCode",
+              methods: [],
+              connections: [
+                { type: "credential", method: "oauth", id: "cred_personal", label: "Personal" },
+                { type: "credential", method: "oauth", id: "cred_work", label: "Acme" },
+              ],
+            },
+          ]),
+        )
+      }
+      if (url.pathname === "/api/credential/cred_work/activate" && request.method === "POST") {
+        activated.push("cred_work")
+        return new Response(null, { status: 204 })
+      }
+      return new Response("Not found", { status: 404 })
+    })
+
+    const result = await cli(["auth", "switch", "opencode", "cred_work", "--server", server.url.toString()])
+    expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
+    expect(result.stdout).toContain("Switched OpenCode to Acme")
+    expect(activated).toEqual(["cred_work"])
   })
 
   test("requires a target outside an interactive terminal, including through acp --login", async () => {

@@ -76,6 +76,7 @@ const SourceReasoning = ConfigProvider.Reasoning.mapMembers(
 // entry this version doesn't understand is skipped instead of failing the model.
 const SourceApi = Schema.Struct({
   base_url: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
   capabilities: Schema.optional(
     Schema.Struct({
       // Format names this version doesn't know are skipped when the route is built.
@@ -230,6 +231,7 @@ type Route = {
   readonly package?: string
   readonly freeform?: Model.Capabilities["freeform"]
   readonly baseURL?: string
+  readonly path?: string
   readonly compatibility?: Model.Compatibility
 }
 
@@ -465,6 +467,7 @@ function route(
         protocol: "transcriptions",
         package: opencodeai,
         ...(api.base_url ? { baseURL: api.base_url } : {}),
+        ...(BUILDS_OWN_URL.has(opencodeai) || !api.path ? {} : { path: api.path }),
       }
     const [, chatApi, chatOpencodeai] =
       apis.find(([protocol, , opencodeai]) => protocol === "chat-completions" && opencodeai) ?? []
@@ -474,6 +477,7 @@ function route(
       protocol: "chat-completions",
       package: chatOpencodeai,
       ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.base_url ? {} : { baseURL: chatApi.base_url }),
+      ...(BUILDS_OWN_URL.has(chatOpencodeai) || !chatApi.path ? {} : { path: chatApi.path }),
       ...(compatibility ? { compatibility } : {}),
     }
   }
@@ -506,6 +510,7 @@ function route(
     freeform: api.capabilities?.tools?.freeform?.filter(knownFreeformFormat),
     // An empty base_url is how models.dev says it has no URL for the API.
     ...(BUILDS_OWN_URL.has(packageName) || !api.base_url ? {} : { baseURL: api.base_url }),
+    ...(BUILDS_OWN_URL.has(packageName) || !api.path ? {} : { path: api.path }),
     ...(compatibility ? { compatibility } : {}),
   }
 }
@@ -853,6 +858,7 @@ function modelInfo(
     ...(source.route.baseURL !== undefined && source.route.baseURL !== provider.baseURL
       ? { baseURL: source.route.baseURL }
       : {}),
+    ...(source.route.path !== undefined ? { path: source.route.path } : {}),
     ...(source.route.package && COMPATIBLE.has(source.route.package) ? { provider: providerID } : {}),
     ...input.request?.settings,
   }
@@ -946,19 +952,33 @@ const defaultSource = "https://models.opencode.ai"
 // The experimental v2 API, limited to the model types opencode keeps, with the hidden OpenAI subscription lists included.
 export const catalogPath = `/experimental/v2.0/api.json?type=${TYPES.join(",")}&include=${OPENAI_SUBSCRIPTIONS.join(",")}`
 
+// Memoized per snapshot and flag pair so cross-Location WeakMap caches keep reference identity.
+const views = new WeakMap<readonly Snapshot[], Map<number, readonly Snapshot[]>>()
+
 /**
  * One cached catalog serves every view: with `speeds`, a provider's models are the list that offers its service tiers
  * as speeds of a model; without `promotions`, no model says it is on offer.
  */
-export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] =>
-  snapshots.map(({ speeds: models, ...snapshot }) => {
+export const view = (snapshots: readonly Snapshot[], speeds: boolean, promotions = false): readonly Snapshot[] => {
+  const key = (speeds ? 1 : 0) | (promotions ? 2 : 0)
+  const entries = views.get(snapshots) ?? new Map<number, readonly Snapshot[]>()
+  const cached = entries.get(key)
+  if (cached) return cached
+  const result = snapshots.map(({ speeds: models, ...snapshot }) => {
     const listed = speeds && models ? models : snapshot.models
 
     return {
       ...snapshot,
-      models: promotions ? listed : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
+      models:
+        promotions || !listed.some((model) => model.experimental?.promotion)
+          ? listed
+          : listed.map((model) => (model.experimental?.promotion ? unpromoted(model) : model)),
     }
   })
+  entries.set(key, result)
+  views.set(snapshots, entries)
+  return result
+}
 
 const unpromoted = (model: Model.Info): Model.Info => {
   const experimental = promoted(model.experimental, undefined)

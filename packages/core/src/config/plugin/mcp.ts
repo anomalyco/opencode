@@ -20,6 +20,11 @@ function apply(mcp: Mcp.Interface, loaded: { readonly entries: readonly Entry[] 
     const servers = new Map<string, ServerConfig>()
     for (const document of documents) {
       for (const [name, server] of Object.entries(document.info.mcp?.servers ?? {})) {
+        if (!("type" in server)) {
+          const existing = servers.get(name)
+          if (existing) servers.set(name, { ...existing, disabled: true })
+          continue
+        }
         servers.set(name, server)
       }
     }
