@@ -69,6 +69,7 @@ pub struct ProviderConfig {
     pub id: str,
     pub protocol: Protocol = .OpenAiChat,
     pub base_url: str,
+    pub path: str = "",
     pub api_key: str,
     pub auth_header: str = "Authorization",
     pub auth_prefix: str = "Bearer ",
@@ -193,8 +194,23 @@ priv fn ait_encode_google_model(model: str) -> str {
     out.to_str() ?? ""
 }
 
+priv fn ait_trim_leading_slashes(s: str) -> str {
+    let start: u64 = 0u64
+    while start < s.len() && s.byte(start) == '/' {
+        start += 1u64
+    }
+    if start == 0u64 { return s.clone() }
+    if start == s.len() { return "" }
+    s[start..s.len()].clone()
+}
+
 pub fn ProviderConfig.endpoint_url(config: ProviderConfig, model: str) -> str {
     let base = ais_trim_trailing_slashes(config.base_url)
+    if config.path.len() > 0u64 {
+        let trimmed = ait_trim_leading_slashes(config.path)
+        if trimmed.len() == 0u64 { return base }
+        return "${base}/${trimmed}"
+    }
     match config.protocol {
         .OpenAiChat => "${base}/chat/completions"
         .OpenAiResponses => "${base}/responses"
