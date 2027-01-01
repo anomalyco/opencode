@@ -698,14 +698,14 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 }) as Apply);
             });
         }
-        Effect::ConnectLink { attempt, link, preferred } => {
+        Effect::ConnectLink { attempt, link, route } => {
             let retry_code = pairing::pairing_link(&link).map(|l| l.code);
             let last = retry_code
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&CONNECT_SCREEN).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let (event, redeemed) = super::pairing::pair(attempt, &link, preferred, last).await;
+                let (event, redeemed) = super::pairing::pair(attempt, &link, route, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&CONNECT_SCREEN).session;

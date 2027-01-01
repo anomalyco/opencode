@@ -444,16 +444,22 @@ fn finish_pair(
 pub(super) async fn pair(
     attempt: u64,
     value: &str,
-    preferred: Option<String>,
+    route: super::machine::PairRoute,
     last: Option<(String, Pairing)>,
 ) -> (super::machine::Event, Option<(String, Pairing)>) {
     use super::machine::Event;
+    use super::machine::PairRoute;
+    let (preferred, direct) = match route {
+        PairRoute::Automatic(preferred) => (preferred, None),
+        PairRoute::Direct(url) => (None, Some(url)),
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let keep_http_origin = preferred
         .as_deref()
         .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"));
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some(link) = pairing_link(value)
+    if direct.is_none()
+        && let Some(link) = pairing_link(value)
         && is_pair_token(&link.code)
         && !(keep_http_origin && link.urls.iter().any(|u| !is_loopback(u)))
     {
@@ -462,9 +468,18 @@ pub(super) async fn pair(
             P2pPairOutcome::FallbackHttp => {}
         }
     }
-    let plan = match prepare_pair(value, last) {
-        Ok(p) => p,
-        Err(error) => return (Event::SubmitFailed { attempt, error }, None),
+    let plan = if let Some(url) = direct {
+        // Explicit HTTP endpoints include local tunnels. Ignore all addresses in the pasted
+        // link and never reuse a token redeemed at a different endpoint.
+        match last.filter(|(c, p)| c == value && p.url == url) {
+            Some((code, paired)) => PairPlan::Reuse(code, paired),
+            None => PairPlan::Redeem(Link { code: value.to_owned(), urls: vec![url], name: None }),
+        }
+    } else {
+        match prepare_pair(value, last) {
+            Ok(p) => p,
+            Err(error) => return (Event::SubmitFailed { attempt, error }, None),
+        }
     };
     let (code, paired) = match plan {
         PairPlan::Reuse(code, paired) => (code, paired),

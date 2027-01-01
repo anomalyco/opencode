@@ -21,7 +21,7 @@ const WORKER_BIN_NAME: &str = "opencode-link.exe";
 #[cfg(not(windows))]
 const WORKER_BIN_NAME: &str = "opencode-link";
 
-type EnableCallback = Box<dyn FnOnce(Result<String, String>) + Send + 'static>;
+type EnableCallback = Box<dyn FnOnce(Result<Option<String>, String>) + Send + 'static>;
 
 enum HandoffOp {
     Enable {
@@ -53,7 +53,8 @@ fn queue() -> &'static Sender<HandoffOp> {
                         HandoffOp::Enable { server_key, server, server_pub_hex, relays, on_done } => {
                             let res = run_enable(server, server_pub_hex, relays);
                             match &res {
-                                Ok(resolved_pub) => {
+                                Ok(None) => {}
+                                Ok(Some(resolved_pub)) => {
                                     known_pubs.insert(server_key, resolved_pub.clone());
                                 }
                                 Err(err) => {
@@ -147,7 +148,7 @@ fn decode_server_pub_hex(raw: Option<&str>) -> Option<String> {
     Some(opencode_p2p::hex_encode(&arr))
 }
 
-fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String>) -> Result<String, String> {
+fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String>) -> Result<Option<String>, String> {
     let Some(worker_bin) = find_worker_binary() else {
         return Err("opencode-link is not installed on this computer.".to_owned());
     };
@@ -183,12 +184,19 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         "name": hostname,
         "platform": platform,
     });
-    let resp = opencode_kit::async_task::block_on_fast(server.write(
+    let resp = match opencode_kit::async_task::block_on_fast(server.write(
         "POST",
         "/api/experimental/device/self/worker",
         Some(body),
-    ))
-    .map_err(|e| format!("POST /api/experimental/device/self/worker failed: {e}"))?;
+    )) {
+        Ok(resp) => resp,
+        Err(e) if e.status() == Some(404)
+            || (e.status() == Some(403) && e.message().is_some_and(|m| m.starts_with("Devices are disabled"))) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(format!("POST /api/experimental/device/self/worker failed: {e}")),
+    };
 
     let data = resp.get("data").unwrap_or(&resp);
     let resolved_pub = decode_server_pub_hex(data.get("serverPub").and_then(Value::as_str))
@@ -271,7 +279,7 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
             return Err(format!("opencode-link start failed ({}): {}", start_out.status, stderr.trim()));
         }
     }
-    Ok(resolved_pub)
+    Ok(Some(resolved_pub))
 }
 
 fn rollback_enable(server: &Server, worker_bin: &Path, server_pub_hex: Option<&str>) {
@@ -306,13 +314,13 @@ fn run_disable(server: Server, server_pub_hex: Option<String>) {
 
 /// Enqueues serialized worker registration (`POST /api/experimental/device/self/worker` +
 /// `opencode-link add-server --reload` + `start` if needed) and invokes `on_done` with the
-/// resolved 64-hex `serverPub` or an error description.
+/// resolved 64-hex `serverPub`, None for unsupported servers, or an error description.
 pub(crate) fn enable_worker_for_server(
     server_key: String,
     server: Server,
     server_pub_hex: Option<String>,
     relays: Vec<String>,
-    on_done: impl FnOnce(Result<String, String>) + Send + 'static,
+    on_done: impl FnOnce(Result<Option<String>, String>) + Send + 'static,
 ) {
     let _ = queue().send(HandoffOp::Enable {
         server_key,

@@ -584,17 +584,6 @@ impl SettingsHost for App {
         App::set_disable_local_server(self, disabled, tx);
     }
 
-    fn server_add_menu_items(&self) -> Vec<(String, String)> {
-        crate::plugin_host::server_menu_items(self, "server.add")
-            .into_iter()
-            .map(|(k, t)| (k.to_owned(), t))
-            .collect()
-    }
-
-    fn run_server_add_menu_item(&mut self, key: &str, tx: &mut Tx) {
-        crate::plugin_host::run_menu_item(self, key, "", tx);
-    }
-
     fn server_row_menu_items(&self, server_key: &str) -> Vec<(String, String, bool)> {
         crate::plugin_host::commands::server_row_menu_items(self, server_key)
     }

@@ -41,6 +41,9 @@ fn run(s: &mut dyn SettingsHost, act: &Act, tx: &mut Tx) {
 }
 
 fn is_published_version(v: &str) -> bool {
+    if !v.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+')) {
+        return false;
+    }
     let mut parts = v.split('.');
     let Some(major) = parts.next() else { return false };
     let Some(minor) = parts.next() else { return false };
@@ -66,7 +69,7 @@ fn headless_join_command(version: Option<&str>, code: &str) -> (String, String, 
         let env = format!("CHANNEL=dev VERSION={ver}");
         return (format!("{INSTALL} {env} {sh}"), format!("{INSTALL}\n{env} \\\n{sh}"), desc);
     }
-    (format!("{INSTALL} {sh}"), format!("{INSTALL}\n{sh}"), desc)
+    (format!("{INSTALL} VERSION={ver} {sh}"), format!("{INSTALL}\nVERSION={ver} {sh}"), desc)
 }
 
 fn copy_icon(p: &Pal, wire: Wire, data: &PairCodeData, field: CopiedField, value: String) -> El {
@@ -96,16 +99,20 @@ fn copy_icon(p: &Pal, wire: Wire, data: &PairCodeData, field: CopiedField, value
         .on_press(wire(Act::Copy(field, value)))
 }
 
-fn qr_tile(qr: &OwnedIcon) -> El {
+fn qr_side(qr: &OwnedIcon) -> f32 {
     // The icon view includes the four-module quiet zone.
     let scale = opencode_ui::scroller::device_scale();
     let modules = qr.view();
-    let pixels = (100.0 * scale / modules).floor().max(1.0);
-    let side = (pixels * modules / scale).min(100.0);
+    let pixels = (100.0 * scale / modules).floor().max(2.0);
+    pixels * modules / scale
+}
+
+fn qr_tile(qr: &OwnedIcon, side: f32) -> El {
+    let tile = side.max(100.0);
     el().key("device-pair-qr")
         .role("img")
         .label_static(t!("rune.settings.devices.pair.qr"))
-        .size(side, side)
+        .size(tile, tile)
         .shrink_by(0.0)
         .radius(5.0)
         .center()
@@ -156,9 +163,10 @@ fn section(key: &'static str, summary: El, value: El) -> El {
 fn code_body(p: &Pal, wire: Wire, data: &PairCodeData, width: f32) -> El {
     let summary = description(p, t!("rune.settings.devices.pair.tabMobile"), t!("rune.settings.devices.pair.mobileDesc"));
     let code = code_field(p, wire, data, CopiedField::MobileCode);
-    let qr = data.qr.as_ref().map(qr_tile);
+    let side = data.qr.as_ref().map_or(0.0, qr_side).min(160.0).min((width - 156.0).max(0.0));
+    let qr = data.qr.as_ref().map(|qr| qr_tile(qr, side));
     // Keep the 22 characters together when the QR and copy control no longer fit beside them.
-    let mobile = if width < 352.0 {
+    let mobile = if width < 252.0 + side.max(100.0) {
         let top = row().w_full().gap(12.0).center_y().child(summary).children(qr);
         section("device-pair-mobile", top, code)
     } else {
@@ -178,28 +186,26 @@ fn code_body(p: &Pal, wire: Wire, data: &PairCodeData, width: f32) -> El {
         code_field(p, wire, data, CopiedField::Code),
     );
     let (command, display, desc) = headless_join_command(data.version.as_deref(), &data.code);
-    let cmd = row()
+    let line = |words: String| text(words)
+        .font(MONO_CMD)
+        .color(p.text)
+        .wrap_anywhere()
+        .min_w(0.0)
+        .dir(rune::Direction::Ltr);
+    // Only the first line shares space with the copy button.
+    let (first, rest) = display.split_once('\n').map_or((display.as_str(), None), |(a, b)| (a, Some(b)));
+    let cmd = col()
         .w_full()
         .pl(11.0)
         .pr(7.0)
         .py(10.0)
         .radius(6.0)
         .fill(p.bg_base)
-        .gap(8.0)
-        .items_start()
         .box_shadow(Pal::ring_in(p.border_muted))
-        .child(
-            text(display)
-                .key("device-pair-command")
-                .font(MONO_CMD)
-                .grow(1.0)
-                .color(p.text)
-                .wrap_anywhere()
-                .shrink()
-                .min_w(0.0)
-                .dir(rune::Direction::Ltr),
-        )
-        .child(copy_icon(p, wire, data, CopiedField::Command, command).mt(-3.0));
+        .child(row().w_full().gap(8.0).items_start()
+            .child(line(first.to_owned()).key("device-pair-command").grow(1.0).shrink())
+            .child(copy_icon(p, wire, data, CopiedField::Command, command).mt(-3.0).mb(-3.0)))
+        .children(rest.map(|words| line(words.to_owned()).w_full()));
     let headless = section("device-pair-headless", description(p, t!("rune.settings.devices.pair.tabHeadless"), desc), cmd);
 
     let header = row()

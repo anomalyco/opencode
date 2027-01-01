@@ -478,7 +478,7 @@ fn bump_handoff_gen(r: &mut Registry, url: &str) -> u64 {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn apply_worker_handoff_result(url: &str, seq: u64, res: Result<String, String>, s: &mut crate::App) {
+fn apply_worker_handoff_result(url: &str, seq: u64, res: Result<Option<String>, String>, s: &mut crate::App) {
     match res {
         Ok(pub_hex) => {
             let applied = with(|r| {
@@ -489,8 +489,10 @@ fn apply_worker_handoff_result(url: &str, seq: u64, res: Result<String, String>,
                 let Some(entry) = r.list.iter_mut().find(|x| x.url == url) else {
                     return false;
                 };
-                entry.worker_enabled = Some(true);
-                entry.worker_server_pub = Some(pub_hex);
+                entry.worker_enabled = Some(pub_hex.is_some());
+                if pub_hex.is_some() {
+                    entry.worker_server_pub = pub_hex;
+                }
                 bump_version();
                 save(&r.list);
                 true

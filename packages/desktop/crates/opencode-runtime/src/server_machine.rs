@@ -31,6 +31,7 @@ pub fn wipe_string(s: &mut String) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Link,
+    Direct,
     Password,
 }
 
@@ -180,8 +181,6 @@ pub struct State {
 pub enum Event {
     MethodChanged(Method),
     FieldChanged(Field, String),
-    /// Toggle for allowing this server to run tools on this computer.
-    WorkerToggled(bool),
     /// The host's secure password field was edited; clears any error without cloning the secret.
     PasswordChanged,
     SubmitSucceeded { attempt: u64, http: Http },
@@ -193,10 +192,16 @@ pub enum Event {
 }
 
 #[derive(PartialEq, Eq)]
+pub enum PairRoute {
+    Automatic(Option<String>),
+    Direct(String),
+}
+
+#[derive(PartialEq, Eq)]
 pub enum Effect {
     /// Redeem the link, then check the server: the edited address first, since the token works on
     /// every address of its server.
-    ConnectLink { attempt: u64, link: String, preferred: Option<String> },
+    ConnectLink { attempt: u64, link: String, route: PairRoute },
     ConnectHttp { attempt: u64, http: Http },
     TimerStart { attempt: u64 },
     TimerStop,
@@ -291,13 +296,6 @@ impl State {
                 }
                 Vec::new()
             }
-            Event::WorkerToggled(enabled) => {
-                if self.draft.allow_worker != enabled || self.error().is_some() {
-                    self.draft.allow_worker = enabled;
-                    self.status = Status::Editing { error: None };
-                }
-                Vec::new()
-            }
             Event::PasswordChanged => {
                 if self.error().is_some() {
                     self.status = Status::Editing { error: None };
@@ -308,23 +306,20 @@ impl State {
         }
     }
 
-    /// Where the form points: a pasted pairing link wins, in either field; else the address and
-    /// password. Reads `password` by borrow (from `SecretInput::expose_secret`) and allocates a
+    /// Direct HTTP uses only the explicit address. Reads `password` by borrow (from `SecretInput::expose_secret`) and allocates a
     /// non-`Clone`, capacity-zeroizing `SecretString` only when starting an HTTP check.
     pub fn submit(&mut self, password: &str) -> Vec<Effect> {
         if self.status == Status::Closed || matches!(self.status, Status::Submitting { .. }) {
             return Vec::new();
         }
         let value = if self.method == Method::Link { self.draft.link.clone() } else { self.draft.url.clone() };
-        if pairing::pairing_link(&value).is_some() {
+        let direct = self.method == Method::Direct;
+        if !direct && pairing::pairing_link(&value).is_some() {
             let preferred = match &self.target {
                 Target::Edit(o) => Some(o.url.clone()),
                 Target::Add => None,
             };
-            let attempt = next_attempt();
-            self.attempt = attempt;
-            self.status = Status::Submitting { attempt };
-            return vec![Effect::ConnectLink { attempt, link: value, preferred }, Effect::TimerStart { attempt }];
+            return self.connect_link(value, PairRoute::Automatic(preferred));
         }
         if pairing::legacy_pairing_link(&value) {
             self.status = Status::Editing { error: Some(Error::LinkLegacy) };
@@ -342,12 +337,19 @@ impl State {
             self.status = Status::Editing { error: None };
             return Vec::new();
         }
-        let is_p2p = opencode_kit::client::parse_p2p_url(value.trim()).is_some();
+        let is_p2p = !direct && opencode_kit::client::parse_p2p_url(value.trim()).is_some();
         let Some(url) = (if is_p2p { pairing::normalize(&value) } else { pairing::server_address(&value) }) else {
             self.status = Status::Editing { error: Some(Error::AddressInvalid) };
             return Vec::new();
         };
-        let password = (!is_p2p && !password.is_empty()).then_some(password);
+        if direct && !self.draft.link.trim().is_empty() {
+            let Some(link) = pairing::pairing_link(&self.draft.link).filter(|l| pairing::is_pair_token(&l.code)) else {
+                self.status = Status::Editing { error: Some(Error::LinkInvalid) };
+                return Vec::new();
+            };
+            return self.connect_link(link.code, PairRoute::Direct(url));
+        }
+        let password = (!direct && !is_p2p && !password.is_empty()).then_some(password);
         let name = Some(self.draft.name.trim().to_owned()).filter(|n| !n.is_empty());
         // Nothing changed: close, unless the server rejects these credentials, so saving checks them.
         if let Target::Edit(o) = &self.target
@@ -391,22 +393,11 @@ impl State {
         ]
     }
 
-    /// Whether the current form can submit to a paired device principal (pairing link/code,
-    /// `p2p://` server, or an already paired server with a linked worker). Password-only auth
-    /// receives HTTP 403 on `/api/experimental/device/self/worker`.
-    pub fn supports_worker_handoff(&self) -> bool {
-        if self.method == Method::Link {
-            return true;
-        }
-        if pairing::pairing_link(&self.draft.url).is_some()
-            || opencode_kit::client::parse_p2p_url(self.draft.url.trim()).is_some()
-        {
-            return true;
-        }
-        matches!(
-            &self.target,
-            Target::Edit(o) if o.worker_enabled == Some(true) || o.worker_server_pub.is_some()
-        )
+    fn connect_link(&mut self, link: String, route: PairRoute) -> Vec<Effect> {
+        let attempt = next_attempt();
+        self.attempt = attempt;
+        self.status = Status::Submitting { attempt };
+        vec![Effect::ConnectLink { attempt, link, route }, Effect::TimerStart { attempt }]
     }
 
     fn saved(&mut self, http: Http) -> Vec<Effect> {
@@ -415,8 +406,15 @@ impl State {
             .filter(|n| !n.is_empty())
             .or_else(|| http.server_name.clone().filter(|n| !n.trim().is_empty()))
             .or_else(|| pairing::pairing_link(value).and_then(|link| link.name));
-        let allow_worker = self.draft.allow_worker && self.supports_worker_handoff();
-        let server = Saved { http, name, worker_enabled: Some(allow_worker) };
+        let worker_enabled = match &self.target {
+            Target::Edit(o) => o.worker_enabled,
+            Target::Add => Some(self.draft.allow_worker && match self.method {
+                Method::Link => true,
+                Method::Direct => !self.draft.link.trim().is_empty(),
+                Method::Password => false,
+            }),
+        };
+        let server = Saved { http, name, worker_enabled };
         let save = match &self.target {
             Target::Edit(o) if o.url != server.http.url => Save::Replace { original: o.url.clone(), server },
             _ => Save::Add(server),

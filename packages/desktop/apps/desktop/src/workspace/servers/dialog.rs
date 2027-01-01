@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use rune::{El, SecretInput, TextEdit, Tx, col, el, icon, row, secret_input, text};
-use rune_kit::{ButtonVariant, Checkbox, TextInput};
+use rune_kit::{ButtonVariant, TextInput};
 use session_view::palette::Elevate;
 
 use super::machine::{
@@ -38,9 +38,6 @@ struct Open {
     redeemed: Option<(String, pairing::Pairing)>,
     /// Last `(servers::version, health::version, runtime::version)` synced into `state.target`.
     synced_stamp: (u64, u64, u64),
-    /// Whether `opencode-link` was detected on this computer when the dialog opened.
-    #[cfg(not(target_arch = "wasm32"))]
-    worker_available: bool,
 }
 
 enum SessionEvent {
@@ -89,8 +86,6 @@ impl Session {
                     state,
                     redeemed: None,
                     synced_stamp: sync_stamp(),
-                    #[cfg(not(target_arch = "wasm32"))]
-                    worker_available: super::worker_handoff::is_worker_available(),
                 }));
                 None
             }
@@ -231,8 +226,7 @@ pub(crate) fn open_page_server_impl(s: &mut App, tx: &mut Tx) {
 }
 
 /// Opens Add server pre-filled with a pairing link or pairing code from an external deep link
-/// (`opencode://link#<token>`). Always leaves worker tool-execution UNCHECKED so the user must
-/// explicitly opt in before granting command execution to an external deep-linked server.
+/// (`opencode://link#<token>`). External links must never grant tool execution.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_pair(s: &mut App, code: &str, tx: &mut Tx) {
     tx.instant();
@@ -275,7 +269,7 @@ fn original(server: &super::Server) -> Original {
 
 fn focus_primary(d: &mut Dialog, method: Method) {
     d.link.focused = method == Method::Link;
-    d.url.focused = method == Method::Password;
+    d.url.focused = method != Method::Link;
     d.name.focused = false;
     d.password.set_focused(false);
 }
@@ -393,14 +387,14 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
                 }) as Apply);
             });
         }
-        Effect::ConnectLink { attempt, link, preferred } => {
+        Effect::ConnectLink { attempt, link, route } => {
             let retry_code = pairing::pairing_link(&link).map(|l| l.code);
             let last = retry_code
                 .as_deref()
                 .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let (event, redeemed) = pairing::pair(attempt, &link, preferred, last).await;
+                let (event, redeemed) = pairing::pair(attempt, &link, route, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&DIALOG).session;
@@ -589,9 +583,8 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let k = &kit(p);
     let token = |name: &str, fallback| session_view::palette::token(p.dark, name).unwrap_or(fallback);
     let label = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
-    let hint = |words: &str| text(words.to_owned()).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.muted).wrap();
     let error_text = v.error.as_ref().map(error_words);
-    let error = error_text.as_deref().map(|words| {
+    let mut error = error_text.as_deref().map(|words| {
         text(words.to_owned())
             .font(rune::TextStyle::new(11.0, 440.0).lh(16.0))
             .color(token("state-fg-danger", p.danger))
@@ -642,18 +635,19 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let invalid = v.error.is_some();
     let pairing_in_url = state.method == Method::Password && pairing::pairing_link(&state.draft.url).is_some();
     let p2p_in_url = state.method == Method::Password && opencode_kit::client::parse_p2p_url(&state.draft.url).is_some();
-    if state.method == Method::Password {
-        let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
-        g.extend(error);
+    let url_error = state.method == Method::Password || matches!(v.error, Some(Error::AddressInvalid));
+    if state.method != Method::Link {
+        let mut g = vec![label(t!("rune.dialog.server.url")), field("dialog-server-url", &d.url, t!("rune.dialog.server.url"), t!("rune.dialog.server.urlPlaceholder"), invalid && url_error, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
+        if url_error { g.extend(error.take()); }
         body = body.child(group(g));
-    } else {
-        let link_label = t!("rune.dialog.server.linkLabel");
+    }
+    if state.method != Method::Password {
+        let link_label = if state.method == Method::Direct { t!("rune.dialog.server.optionalCode") } else { t!("rune.dialog.server.linkLabel") };
         let link_placeholder = t!("rune.dialog.server.linkPlaceholder");
-        let mut g = vec![label(link_label), field("dialog-server-link", &d.link, link_label, link_placeholder, invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+        let mut g = vec![label(link_label), field("dialog-server-link", &d.link, link_label, link_placeholder, invalid && !url_error, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
         body = body.child(group(g));
     }
-    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
     if state.method == Method::Password && !pairing_in_url && !p2p_in_url {
         let password_field = secret_field(
             k,
@@ -670,38 +664,49 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         body = body.child(group(vec![
             label(t!("dialog.server.add.password")),
             password_field,
-            hint(t!("server.connect.password.hint")),
         ]));
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if matches!(&d.session, Session::Open(o) if o.worker_available) && state.supports_worker_handoff() {
-        let allow_worker = state.draft.allow_worker;
-        body = body.child(
-            row()
-                .key("dialog-server-allow-worker-row")
-                .w_full()
-                .mt(-8.0)
-                .child(
-                    Checkbox::new(allow_worker)
-                        .label(t!("rune.dialog.server.allowWorker"))
-                        .disabled(v.disabled)
-                        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
-                            dispatch(s, Event::WorkerToggled(!allow_worker), tx);
-                        })
-                        .build(k)
-                        .key("dialog-server-allow-worker"),
-                ),
-        );
-    }
-    // `ConnectMethodSwitch`: quiet, as a pairing link is the way in and the password the fallback.
-    let (prompt, other, next) = match state.method {
-        Method::Link => (t!("server.connect.password.prompt"), t!("server.connect.password.use"), Method::Password),
-        Method::Password => (t!("server.connect.link.prompt"), t!("server.connect.link.use"), Method::Link),
+    body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("rune.dialog.server.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
+    let adding = state.target == Target::Add;
+    let switch = if adding && state.method == Method::Link {
+        use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+        const KEY: &str = "dialog-server-advanced";
+        let advanced = t!("rune.dialog.server.advanced");
+        crate::widgets::button(advanced, ButtonVariant::GhostMuted)
+            .label_with(move |font, ink| row().gap(6.0).center_y()
+                .child(text(advanced).font(font).color(ink))
+                .child(icon(&rune_theme_opencode::icons::CHEVRON_DOWN, 14.0).color(ink)))
+            .expanded(s.popup().open_at(KEY))
+            .disabled(v.disabled)
+            .build(k)
+            .menu_button(KEY, |s: &mut App, tx| {
+                let menu = Menu::new(t!("rune.dialog.server.advanced")).gap(4.0).min_width(190.0)
+                    .item(Item::new("direct", format!("{}…", t!("rune.dialog.server.direct"))))
+                    .items(crate::plugin_host::server_menu_items(s, "server.add").into_iter().map(|(key, title)| Item::new(key, title)));
+                popup::open_drawn(s, menu, KEY, tx, |s, picked, tx| match picked {
+                    Some("direct") => dispatch(s, Event::MethodChanged(Method::Direct), tx),
+                    Some(key) => {
+                        close(s, tx);
+                        crate::plugin_host::run_menu_item(s, key, "", tx);
+                    }
+                    None => {}
+                });
+            }).key(KEY)
+    } else {
+        let (other, next) = match state.method {
+            Method::Link | Method::Direct => (t!("server.connect.password.use"), Method::Password),
+            Method::Password => (t!("rune.dialog.server.useCode"), if adding { Method::Direct } else { Method::Link }),
+        };
+        crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled)
+            .on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx))
+            .build(k).key("dialog-server-method")
     };
-    let switch = crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled).on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx)).build(k).key("dialog-server-method");
-    // `ConnectMethodSwitch class="-mt-4"` (`servers/connect/dialog.tsx:205-209`): 8 under the fields, not 24.
-    body = body.child(row().key("server-connect-method").w_full().min_h(28.0).mt(-12.0).gap(4.0).center_y().wrap().child(text(prompt).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.faint)).child(switch));
+    let back = (adding && state.method != Method::Link).then(|| {
+        opencode_ui::dialog::dialog_back_button(p, "dialog-server-back")
+            .on_press(|s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(Method::Link), tx))
+    });
     let title = match state.target {
+        Target::Add if state.method != Method::Link => t!("rune.dialog.server.direct"),
         Target::Add => t!("dialog.server.add.title"),
         Target::Edit(_) => t!("dialog.server.edit.title"),
     };
@@ -716,11 +721,11 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     let submit = crate::widgets::button(submit_label, ButtonVariant::Contrast).disabled(v.disabled).on_press(|s: &mut App, tx: &mut Tx| submit_form(s, tx)).build(k).key("dialog-server-submit");
     // The clip goes on a child: on the card it would clip the card's own shadow too.
     let card = col().w_full().clip_rounded(12.0)
-        .child(row().key("dialog-server-header").w_full().padding(16.0).center_y().child(text(title).role("heading").level(2).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
+        .child(row().key("dialog-server-header").w_full().px(16.0).h(48.0).gap(8.0).center_y().children(back).child(text(title).role("heading").level(2).font(rune::TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04)).color(p.text)))
         // `divider-v2`: a 1 point rule drawn at half its height (`scaleY(0.5)`).
         .child(rune::hairline(p.q.border_strong).w_full())
         .child(col().key("dialog-server-body").w_full().min_w(0.0).px(16.0).pt(16.0).pb(8.0).child(body))
-        .child(row().key("dialog-server-footer").w_full().padding(16.0).gap(8.0).child(rune::spacer()).child(cancel).child(submit));
+        .child(row().key("dialog-server-footer").w_full().padding(16.0).gap(8.0).child(switch).child(rune::spacer()).child(cancel).child(submit));
     // `<Dialog fit class="settings-server-dialog">` (`servers/connect/dialog.tsx`): the normal size.
     // A normal-size dialog sits on `bg-layer-01` (`overlays/dialog/dialog.css:27`).
     let card = col().radius(12.0).fill(p.layer1).elevate(p.overlay).child(card);

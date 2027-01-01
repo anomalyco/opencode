@@ -20,7 +20,7 @@ use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
 use opencode_ui::widgets::{self, BODY_MED};
 use rune::{Align, El, Tx, col, el, icon, row, text};
@@ -246,37 +246,12 @@ pub fn status_mark(p: &Pal, ind: Indicator) -> El {
     }
 }
 
-fn handle_add_pick(s: &mut dyn SettingsHost, picked: Option<&str>, tx: &mut Tx) {
-    match picked {
-        Some("add") => s.open_server_dialog(None, tx),
-        Some(key) => s.run_server_add_menu_item(key, tx),
-        None => {}
-    }
-}
-
-#[inline(never)]
-fn build_add_server_menu(items: Vec<(String, String)>) -> Menu {
-    Menu::new(t!("dialog.server.add.button")).align(Align::End).gap(4.0).min_width(160.0)
-        .item(Item::new("add", t!("dialog.server.add.button")))
-        .items(items.into_iter().map(|(key, title)| Item::new(key, title)))
-}
-
-/// `+ Add server`: opens the server dialog directly, or a menu including plugin-contributed
-/// `server.add` items (such as SSH and WSL) when any exist.
-pub(crate) fn add_button<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    const ANCHOR: &str = "settings-add-server";
+pub(crate) fn add_button<H: SettingsHost + 'static>(_: &H, p: &Pal) -> El {
     widgets::button(t!("dialog.server.add.button"), ButtonVariant::Neutral)
         .icon(&ic::PLUS)
-        .expanded(s.popup().open_at(ANCHOR))
+        .on_press(|s: &mut H, tx: &mut Tx| s.open_server_dialog(None, tx))
         .build(&kit(p))
-        .menu_button(ANCHOR, |s: &mut H, tx: &mut Tx| {
-            let items = s.server_add_menu_items();
-            if items.is_empty() {
-                return s.open_server_dialog(None, tx);
-            }
-            popup::open(s, build_add_server_menu(items), ANCHOR, tx, |s: &mut H, picked, tx| handle_add_pick(s, picked, tx));
-        })
-        .key(ANCHOR)
+        .key("settings-add-server")
 }
 
 /// How a server's row sits on Settings › Link.
