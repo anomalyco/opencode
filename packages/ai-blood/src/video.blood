@@ -978,7 +978,23 @@ priv fn aiv_alibaba_norm_dims(raw: str) -> str {
     "${w}*${h}"
 }
 
-priv fn aiv_build_alibaba_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+/// Returns the parsed nested JSON object for `key` in `extra` when present and an object,
+/// or `.None` when absent or not a JSON object (so non-object overrides replace verbatim).
+priv fn aiv_extra_object(extra: AivExtra, key: str) -> Option<AivExtra> {
+    let n = extra.keys.len()
+    for i in 0u64..n {
+        if extra.keys[i] == key {
+            let raw = extra.vals[i].trim()
+            if raw.starts_with("{") {
+                return .Some(aiv_parse_extra(raw))
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn aiv_build_alibaba_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest fails { Error } {
     let (in_shape, sizing) = aiv_alibaba_wire_shape(req.model)
     let img = req.image_url.trim()
     let aspect = req.aspect_ratio.trim()
@@ -986,37 +1002,51 @@ priv fn aiv_build_alibaba_submit(req: VideoRequest, extra: AivExtra) -> MediaHtt
     let res = req.resolution.trim()
     let sz_in = req.size.trim()
 
+    let inp_extra_opt = aiv_extra_object(extra, "input")
+    let merge_inp = inp_extra_opt.is_some()
+    let inp_extra = match move inp_extra_opt {
+        .Some(e) => e,
+        .None => AivExtra { keys: [], vals: [] },
+    }
     let inp = std.bytes.Bytes.with_capacity(req.prompt.len() + img.len() + 64u64)
     if req.prompt.len() > 0u64 {
-        ais_push_kv_str(mut inp, "prompt", req.prompt)
+        aiv_kv_str(mut inp, inp_extra, "prompt", req.prompt)
     }
     if img.len() > 0u64 {
         match in_shape {
-            .LegacyI2v => ais_push_kv_str(mut inp, "img_url", img),
+            .LegacyI2v => aiv_kv_str(mut inp, inp_extra, "img_url", img),
             .Media => {
                 let item = std.bytes.Bytes.with_capacity(img.len() + 40u64)
                 ais_push_kv_str(mut item, "type", "first_frame")
                 ais_push_kv_str(mut item, "url", img)
                 let item_json = ais_wrap_object(mut item)
-                ais_push_kv(mut inp, "media", "[${item_json}]")
+                aiv_kv_raw(mut inp, inp_extra, "media", "[${item_json}]")
             }
-            .AudioUrl | .LegacyR2v => (),
+            .AudioUrl | .LegacyR2v => {
+                fail ais_unsupported("${req.model} does not support a start frame")
+            }
         }
     }
 
+    let params_extra_opt = aiv_extra_object(extra, "parameters")
+    let merge_params = params_extra_opt.is_some()
+    let params_extra = match move params_extra_opt {
+        .Some(e) => e,
+        .None => AivExtra { keys: [], vals: [] },
+    }
     let params = std.bytes.Bytes.with_capacity(128u64)
     match sizing {
         .Resolution => {
             if res.len() > 0u64 {
-                ais_push_kv_str(mut params, "resolution", std.text.ascii_upper_str(res))
+                aiv_kv_str(mut params, params_extra, "resolution", std.text.ascii_upper_str(res))
             }
         }
         .ResolutionRatio => {
             if res.len() > 0u64 {
-                ais_push_kv_str(mut params, "resolution", std.text.ascii_upper_str(res))
+                aiv_kv_str(mut params, params_extra, "resolution", std.text.ascii_upper_str(res))
             }
             if ratio.len() > 0u64 {
-                ais_push_kv_str(mut params, "ratio", ratio)
+                aiv_kv_str(mut params, params_extra, "ratio", ratio)
             }
         }
         .Size => {
@@ -1030,43 +1060,54 @@ priv fn aiv_build_alibaba_submit(req: VideoRequest, extra: AivExtra) -> MediaHtt
                 } else {
                     let tier = if res.len() > 0u64 { std.text.ascii_upper_str(res) } else { "1080P" }
                     let target_ratio = if ratio.len() > 0u64 { ratio } else { "16:9" }
-                    aiv_alibaba_legacy_size(tier, target_ratio)
+                    let mapped = aiv_alibaba_legacy_size(tier, target_ratio)
+                    if mapped.len() == 0u64 {
+                        fail ais_unsupported("Alibaba Video has no legacy size for ${tier} at ${target_ratio}")
+                    }
+                    mapped
                 }
             } else {
                 ""
             }
             if size_val.len() > 0u64 {
-                ais_push_kv_str(mut params, "size", size_val)
+                aiv_kv_str(mut params, params_extra, "size", size_val)
             }
         }
     }
-    if req.duration_sec is .Some(d) {
-        ais_push_kv_u64(mut params, "duration", d)
-    }
-    if req.generate_audio is .Some(audio) {
-        aiv_push_kv_bool(mut params, "audio", audio)
-    }
-    if req.seed is .Some(seed) {
-        ais_push_kv_i64(mut params, "seed", seed)
-    }
+    aiv_kv_opt_u64(mut params, params_extra, "duration", req.duration_sec)
+    aiv_kv_opt_bool(mut params, params_extra, "audio", req.generate_audio)
+    aiv_kv_opt_i64(mut params, params_extra, "seed", req.seed)
 
     let b = std.bytes.Bytes.with_capacity(req.prompt.len() + 256u64)
     aiv_kv_str(mut b, extra, "model", req.model)
-    aiv_kv_raw(mut b, extra, "input", ais_wrap_object(mut inp))
-    if params.len() > 0u64 {
-        aiv_kv_raw(mut b, extra, "parameters", ais_wrap_object(mut params))
+    if merge_inp || !aiv_extra_has(extra, "input") {
+        ais_push_kv(mut b, "input", aiv_finish_object(mut inp, inp_extra, ""))
+    }
+    if merge_params || (params.len() > 0u64 && !aiv_extra_has(extra, "parameters")) {
+        ais_push_kv(mut b, "parameters", aiv_finish_object(mut params, params_extra, ""))
+    }
+    let n = extra.keys.len()
+    for i in 0u64..n {
+        let k = extra.keys[i]
+        if (merge_inp && k == "input") || (merge_params && k == "parameters") {
+            continue
+        }
+        ais_push_kv(mut b, k, extra.vals[i])
     }
     MediaHttpRequest {
         method: "POST",
         path: "/api/v1/services/aigc/video-generation/video-synthesis",
         content_type: "application/json",
-        body: aiv_finish_object(mut b, extra, ""),
+        body: ais_wrap_object(mut b),
         headers: [("X-DashScope-Async", "enable")],
     }
 }
 
-/// Builds the outbound HTTP submit request (method, relative path, JSON body) for `proto`.
-pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> MediaHttpRequest {
+/// Builds the outbound HTTP submit request (method, relative path, JSON body, and any required
+/// non-secret protocol headers) for `proto`. Fails with `.Unsupported` when `proto` cannot
+/// represent a requested input (such as a start frame on an Alibaba text-to-video or legacy
+/// reference-to-video model, or an unmapped legacy Alibaba resolution/aspect-ratio pair).
+pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> MediaHttpRequest fails { Error } {
     let extra: AivExtra = aiv_parse_extra(req.extra_json)
     match proto {
         .Xai => aiv_build_xai_submit(req, extra),
@@ -1075,7 +1116,7 @@ pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> Me
         .OpenRouter => aiv_build_openrouter_submit(req, extra),
         .GoogleInteractions => aiv_build_google_submit(req, extra),
         .Seedance => aiv_build_seedance_submit(req, extra),
-        .Alibaba => aiv_build_alibaba_submit(req, extra),
+        .Alibaba => aiv_build_alibaba_submit(req, extra)?,
     }
 }
 
