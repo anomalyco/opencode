@@ -169,6 +169,7 @@ opencode
 | `OTEL_EXPORTER_OTLP_COMPRESSION`                                         | `none` (default) or `gzip` (for bodies of at least 1 KB). Override per signal with `OTEL_EXPORTER_OTLP_TRACES_COMPRESSION` or `OTEL_EXPORTER_OTLP_LOGS_COMPRESSION`.                                          |
 | `OTEL_SERVICE_NAME`, `OTEL_SERVICE_VERSION`                              | Overrides `service.name` (default `opencode`) and `service.version` on exported records.                                                                                                                      |
 | `OTEL_RESOURCE_ATTRIBUTES`                                               | Comma-separated, URL-encoded `key=value` attributes added to every record. One malformed entry drops them all.                                                                                                |
+| `OTEL_LOG_TOOL_DETAILS`                                                  | Set to `1` or `true` to include truncated shell commands (`opencode.shell.command`) on spans. Off by default.                                                                                                 |
 
 Every record also carries `service.name` (`opencode`), `service.version`, `deployment.environment.name` (the release
 channel), `opencode.client`, and `opencode.run`, the same run ID as in the log file.
