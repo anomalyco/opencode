@@ -1,0 +1,633 @@
+/// Unit tests for `video.blood`.
+namespace ai
+
+// ---------------------------------------------------------------------------
+// Inline tests
+// ---------------------------------------------------------------------------
+
+priv fn aiv_test_decode_err_kind(proto: VideoProtocol, status: u16, body: str, is_poll: bool) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: VideoJobSnapshot = decode_video_response_kind(proto, status, body, is_poll)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+    r
+}
+
+priv fn aiv_test_decode_err(proto: VideoProtocol, status: u16, body: str) -> Option<ErrorKind> {
+    aiv_test_decode_err_kind(proto, status, body, false)
+}
+
+priv fn aiv_test_near(actual: Option<f64>, want: f64) -> bool {
+    let .Some(v) = actual else { return false }
+    let diff: f64 = if v >= want { v - want } else { want - v }
+    diff < 0.0001
+}
+
+test "video_protocol_from_name and video_status_str cover canonical values" {
+    assert video_protocol_from_name("xai") == .Some(.Xai)
+    assert video_protocol_from_name(" META ") == .Some(.Meta)
+    assert video_protocol_from_name("minimax") == .Some(.Minimax)
+    assert video_protocol_from_name("OpenRouter") == .Some(.OpenRouter)
+    assert video_protocol_from_name("google-interactions") == .Some(.GoogleInteractions)
+    assert video_protocol_from_name("google_interactions") == .Some(.GoogleInteractions)
+    assert video_protocol_from_name("seedance") == .Some(.Seedance)
+    assert video_protocol_from_name("unknown") == .None
+    assert video_status_str(.Queued) == "queued"
+    assert video_status_str(.InProgress) == "in_progress"
+    assert video_status_str(.Completed) == "completed"
+    assert video_status_str(.Failed) == "failed"
+    assert video_status_str(.Cancelled) == "cancelled"
+}
+
+test "xai submit, poll, and response decoding match wire contract" {
+    let req: VideoRequest = VideoRequest.new("vid-x", "A drifting red balloon.")
+    req.duration_sec = .Some(2u64)
+    req.aspect_ratio = "16:9"
+    req.resolution = "480p"
+    let sub: MediaHttpRequest = build_video_submit_request(.Xai, req)
+    assert sub.method == "POST" && sub.path == "/videos/generations"
+    assert sub.body == "{\"model\":\"vid-x\",\"prompt\":\"A drifting red balloon.\",\"duration\":2,\"aspect_ratio\":\"16:9\",\"resolution\":\"480p\"}"
+
+    let edit_req: VideoRequest = VideoRequest.new("vid-x", "Make it glow.")
+    edit_req.extra_json = "{\"mode\":\"edit\",\"video\":{\"url\":\"https://example.com/in.mp4\"}}"
+    let edit_sub: MediaHttpRequest = build_video_submit_request(.Xai, edit_req)
+    assert edit_sub.path == "/videos/edits"
+    assert !edit_sub.body.contains("\"mode\"") && edit_sub.body.contains("\"video\"")
+
+    let poll: MediaHttpRequest = build_video_poll_request(.Xai, "req-123", "")?
+    assert poll.method == "GET" && poll.path == "/videos/req-123"
+
+    let s0: VideoJobSnapshot = decode_video_response(.Xai, 200u16, "{\"request_id\":\"req-123\"}")?
+    assert s0.protocol == .Xai && s0.id == "req-123" && s0.status == .Queued
+
+    let s1: VideoJobSnapshot = decode_video_response(.Xai, 202u16, "{\"status\":\"pending\",\"progress\":37}")?
+    assert s1.status == .Queued && aiv_test_near(s1.progress, 0.37)
+
+    let done_body: str = "{\"status\":\"done\",\"video\":{\"url\":\"https://vidgen.x.ai/out.mp4\",\"duration\":2,\"respect_moderation\":true},\"model\":\"vid-x\",\"usage\":{\"cost_in_usd_ticks\":1600000000},\"progress\":100}"
+    let s2: VideoJobSnapshot = decode_video_response(.Xai, 200u16, done_body)?
+    assert s2.status == .Completed && s2.assets.len() == 1u64
+    assert s2.assets[0u64].url == "https://vidgen.x.ai/out.mp4"
+    assert aiv_test_near(s2.cost_usd, 0.16)
+
+    let mod_body: str = "{\"status\":\"done\",\"video\":{\"respect_moderation\":false}}"
+    assert aiv_test_decode_err(.Xai, 200u16, mod_body) == .Some(.ContentFilter)
+
+    let mod_with_url: str = "{\"status\":\"done\",\"video\":{\"url\":\"https://vidgen.x.ai/out.mp4\",\"respect_moderation\":false}}"
+    let s_mod: VideoJobSnapshot = decode_video_response(.Xai, 200u16, mod_with_url)?
+    assert s_mod.status == .Completed && s_mod.assets.len() == 1u64 && s_mod.assets[0u64].url == "https://vidgen.x.ai/out.mp4"
+    assert aiv_test_decode_err(.Xai, 200u16, "{\"status\":\"done\",\"video\":{\"url\":\"  \",\"respect_moderation\":false}}") == .Some(.ContentFilter)
+
+    let can_body: str = "{\"status\":\"expired\",\"phase\":\"cancelled\"}"
+    assert decode_video_response(.Xai, 200u16, can_body)?.status == .Cancelled
+}
+
+test "meta submit, poll, and completed asset decoding" {
+    let req: VideoRequest = VideoRequest.new("vid-m", "A drifting balloon.")
+    req.duration_sec = .Some(4u64)
+    req.aspect_ratio = "16:9"
+    let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)
+    assert sub.method == "POST" && sub.path == "/videos"
+    assert sub.body == "{\"model\":\"vid-m\",\"prompt\":\"A drifting balloon.\",\"duration\":4,\"ratio\":\"16:9\"}"
+    assert build_video_poll_request(.Meta, "video_abc", "")?.path == "/videos/video_abc"
+
+    let queued: VideoJobSnapshot = decode_video_response(.Meta, 200u16, "{\"id\":\"video_abc\",\"model\":\"vid-m\",\"status\":\"queued\",\"progress\":0,\"size\":\"1280x720\",\"seconds\":\"4\"}")?
+    assert queued.protocol == .Meta && queued.status == .Queued && aiv_test_near(queued.progress, 0.0)
+
+    let running: VideoJobSnapshot = decode_video_response(.Meta, 200u16, "{\"id\":\"video_abc\",\"status\":\"in_progress\",\"progress\":50}")?
+    assert running.status == .InProgress && aiv_test_near(running.progress, 0.5)
+
+    let done: VideoJobSnapshot = decode_video_response(.Meta, 200u16, "{\"id\":\"video_abc\",\"model\":\"vid-m\",\"status\":\"completed\",\"progress\":100,\"completed_at\":1700000000,\"size\":\"1280x720\",\"seconds\":\"4\",\"usage\":{\"output_video_seconds\":4}}")?
+    assert done.status == .Completed && done.assets.len() == 1u64
+    assert done.assets[0u64].url == "/videos/video_abc/content"
+    assert done.assets[0u64].width == .Some(1280u64) && done.assets[0u64].height == .Some(720u64)
+    assert aiv_test_near(done.assets[0u64].duration_sec, 4.0)
+    assert done.assets[0u64].expires_at == "1702592000"
+}
+
+test "minimax v2 submit, poll, legacy v1, and file retrieval" {
+    let req: VideoRequest = VideoRequest.new("vid-mm", "A balloon.")
+    req.resolution = "480p"
+    req.duration_sec = .Some(4u64)
+    let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)
+    assert sub.path == "/v2/video_generation"
+    assert sub.body == "{\"model\":\"vid-mm\",\"content\":[{\"type\":\"text\",\"text\":\"A balloon.\"}],\"resolution\":\"480P\",\"duration\":4,\"ratio\":\"16:9\"}"
+    assert build_video_poll_request(.Minimax, "462821", "")?.path == "/v2/query/video_generation/462821"
+
+    let s0: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"task_id\":\"462821\"}")?
+    assert s0.id == "462821" && s0.status == .Queued
+
+    let s1: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"task\":{\"id\":\"462821\",\"model\":\"vid-mm\",\"status\":\"running\"}}")?
+    assert s1.status == .InProgress
+
+    let s2: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"task\":{\"id\":\"462821\",\"model\":\"vid-mm\",\"status\":\"succeeded\",\"duration\":4,\"content\":{\"url\":\"https://video-product.cdn.minimax.io/out.mp4\"},\"usage\":{\"total_tokens\":41664}}}")?
+    assert s2.status == .Completed && s2.assets.len() == 1u64
+    assert s2.assets[0u64].url == "https://video-product.cdn.minimax.io/out.mp4"
+    assert s2.usage_json.contains("41664")
+
+    let v1_poll: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"task_id\":\"t-1\",\"status\":\"Success\",\"file_id\":\"f-99\",\"base_resp\":{\"status_code\":0,\"status_msg\":\"success\"}}")?
+    assert v1_poll.status == .Completed && v1_poll.file_id == "f-99"
+
+    let file_ret: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"file\":{\"file_id\":99,\"download_url\":\"https://video-product.cdn.minimax.io/f99.mp4\"},\"base_resp\":{\"status_code\":0,\"status_msg\":\"success\"}}")?
+    assert file_ret.status == .Completed && file_ret.file_id == "99" && file_ret.assets.len() == 1u64
+    assert file_ret.assets[0u64].url == "https://video-product.cdn.minimax.io/f99.mp4"
+
+    let failed: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"task\":{\"id\":\"462821\",\"status\":\"failed\",\"error\":{\"code\":1026,\"message\":\"blocked\"}}}")?
+    assert failed.status == .Failed && failed.error_code == "1026" && failed.error_message == "blocked"
+}
+
+test "openrouter submit, polling_url fallback, and whitespace-padded 202 decode" {
+    let req: VideoRequest = VideoRequest.new("vendor/vid", "Clouds.")
+    req.duration_sec = .Some(1u64)
+    req.aspect_ratio = "auto"
+    req.resolution = "4k"
+    req.generate_audio = .Some(true)
+    let sub: MediaHttpRequest = build_video_submit_request(.OpenRouter, req)
+    assert sub.path == "/videos"
+    assert !sub.body.contains("aspect_ratio")
+    assert sub.body.contains("\"resolution\":\"4K\"")
+    assert sub.body.contains("\"generate_audio\":true")
+
+    let p_custom: MediaHttpRequest = build_video_poll_request(.OpenRouter, "gen-1", "https://openrouter.ai/api/v1/videos/gen-1")?
+    assert p_custom.path == "https://openrouter.ai/api/v1/videos/gen-1"
+    let p_fallback: MediaHttpRequest = build_video_poll_request(.OpenRouter, "gen-1", "")?
+    assert p_fallback.path == "/videos/gen-1"
+
+    let padded: str = "\n         \n\n         \n{\"id\":\"gen-1\",\"polling_url\":\"https://openrouter.ai/api/v1/videos/gen-1\",\"status\":\"pending\"}  \n"
+    let s0: VideoJobSnapshot = decode_video_response(.OpenRouter, 202u16, padded)?
+    assert s0.id == "gen-1" && s0.status == .Queued
+    assert s0.polling_url == "https://openrouter.ai/api/v1/videos/gen-1"
+    assert s0.raw_json.starts_with("{")
+
+    let done: VideoJobSnapshot = decode_video_response(.OpenRouter, 200u16, "{\"id\":\"gen-1\",\"status\":\"completed\",\"unsigned_urls\":[\"https://openrouter.ai/api/v1/videos/gen-1/content?index=0\"],\"usage\":{\"cost\":0.02,\"is_byok\":false},\"expires_at\":1794633707}")?
+    assert done.status == .Completed && done.assets.len() == 1u64
+    assert done.assets[0u64].expires_at == "1794633707"
+    assert aiv_test_near(done.cost_usd, 0.02)
+
+    let failed: VideoJobSnapshot = decode_video_response(.OpenRouter, 200u16, "{\"id\":\"gen-1\",\"status\":\"failed\",\"error\":\"content policy violation\"}")?
+    assert failed.status == .Failed && failed.error_message == "content policy violation"
+}
+
+test "google interactions submit, poll, inline and uri asset decode, and errors" {
+    let req: VideoRequest = VideoRequest.new("vid-g", "Ocean waves.")
+    req.aspect_ratio = "16:9"
+    req.resolution = "360P"
+    req.duration_sec = .Some(3u64)
+    let sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, req)
+    assert sub.path == "/interactions"
+    assert sub.body == "{\"model\":\"vid-g\",\"input\":[{\"type\":\"text\",\"text\":\"Ocean waves.\"}],\"background\":true,\"response_format\":{\"type\":\"video\",\"aspect_ratio\":\"16:9\",\"resolution\":\"360p\",\"duration\":\"3s\"}}"
+
+    let i2v: VideoRequest = VideoRequest.new("vid-g", "Animate.")
+    i2v.image_url = "https://example.com/start.png"
+    let i2v_sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, i2v)
+    assert i2v_sub.body.contains("\"uri\":\"https://example.com/start.png\"")
+    assert i2v_sub.body.contains("\"task\":\"image_to_video\"")
+
+    assert build_video_poll_request(.GoogleInteractions, "int-001", "")?.path == "/interactions/int-001"
+
+    let running: VideoJobSnapshot = decode_video_response(.GoogleInteractions, 200u16, "{\"id\":\"int-001\",\"status\":\"in_progress\",\"model\":\"vid-g\"}")?
+    assert running.status == .InProgress && running.model == "vid-g"
+
+    let done_body: str = "{\"id\":\"int-001\",\"status\":\"completed\",\"steps\":[{\"type\":\"user_input\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]},{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"data\":\"AQID\",\"mime_type\":\"video/mp4\"},{\"type\":\"video\",\"uri\":\"gs://bucket/v.mp4\"}]}],\"usage\":{\"total_tokens\":6171}}"
+    let done: VideoJobSnapshot = decode_video_response(.GoogleInteractions, 200u16, done_body)?
+    assert done.status == .Completed && done.assets.len() == 2u64
+    assert done.assets[0u64].data_base64 == "AQID" && done.assets[0u64].media_type == "video/mp4"
+    assert done.assets[1u64].file_id == "gs://bucket/v.mp4" && done.assets[1u64].url == ""
+
+    let failed: VideoJobSnapshot = decode_video_response(.GoogleInteractions, 200u16, "{\"id\":\"int-001\",\"status\":\"failed\",\"errors\":[{\"code\":\"CONTENT_BLOCKED\",\"message\":\"filtered\"}]}")?
+    assert failed.status == .Failed && failed.error_code == "CONTENT_BLOCKED" && failed.error_message == "filtered"
+}
+
+test "seedance submit, poll, and mov/frames duration decoding" {
+    let req: VideoRequest = VideoRequest.new("vid-s", "Sunrise.")
+    req.aspect_ratio = "auto"
+    req.resolution = "720p"
+    req.seed = .Some(42i64)
+    req.image_url = "https://example.com/frame.png"
+    let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)
+    assert sub.path == "/contents/generations/tasks"
+    assert sub.body.contains("\"ratio\":\"adaptive\"")
+    assert sub.body.contains("\"role\":\"first_frame\"")
+    assert sub.body.contains("\"seed\":42")
+
+    assert build_video_poll_request(.Seedance, "cgt-1", "")?.path == "/contents/generations/tasks/cgt-1"
+
+    let s0: VideoJobSnapshot = decode_video_response(.Seedance, 200u16, "{\"id\":\"cgt-1\"}")?
+    assert s0.status == .Queued
+
+    let done_body: str = "{\"id\":\"cgt-1\",\"model\":\"vid-s\",\"status\":\"succeeded\",\"content\":{\"video_url\":\"https://cdn.example.com/v.mov\"},\"frames\":120,\"framespersecond\":24,\"output_format\":\"mov\",\"updated_at\":1700000000,\"usage\":{\"total_tokens\":500}}"
+    let done: VideoJobSnapshot = decode_video_response(.Seedance, 200u16, done_body)?
+    assert done.status == .Completed && done.assets.len() == 1u64
+    assert done.assets[0u64].media_type == "video/quicktime"
+    assert aiv_test_near(done.assets[0u64].duration_sec, 5.0)
+    assert aiv_test_near(done.assets[0u64].fps, 24.0)
+    assert done.assets[0u64].expires_at == "1700086400"
+}
+
+test "seedance omits text item on empty prompt and percent-encodes poll id" {
+    let req: VideoRequest = VideoRequest.new("vid-s", "")
+    req.image_url = "https://example.com/frame.png"
+    let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)
+    assert !sub.body.contains("\"type\":\"text\"")
+    assert sub.body.contains("\"type\":\"image_url\"")
+    assert build_video_poll_request(.Xai, "a/b c", "")?.path == "/videos/a%2Fb%20c"
+}
+
+test "minimax image-to-video maps auto ratio to adaptive" {
+    let req: VideoRequest = VideoRequest.new("vid-mm", "Pan left.")
+    req.aspect_ratio = "auto"
+    req.image_url = "https://example.com/a.jpg"
+    let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)
+    assert sub.body.contains("\"ratio\":\"adaptive\"")
+    assert sub.body.contains("\"role\":\"first_frame\"")
+}
+
+test "extra_json merges and overrides standard fields without duplicate keys" {
+    let req: VideoRequest = VideoRequest.new("vid-m", "Hi")
+    req.duration_sec = .Some(4u64)
+    req.extra_json = "{\"duration\":8,\"moderation\":\"low\"}"
+    let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)
+    assert !sub.body.contains("\"duration\":4")
+    assert sub.body.contains("\"duration\":8")
+    assert sub.body.contains("\"moderation\":\"low\"")
+
+    let dup_req: VideoRequest = VideoRequest.new("vid-m", "Hi")
+    dup_req.duration_sec = .Some(4u64)
+    dup_req.extra_json = "{\"duration\":8,\"moderation\":\"low\",\"duration\":12}"
+    let dup_sub: MediaHttpRequest = build_video_submit_request(.Meta, dup_req)
+    assert !dup_sub.body.contains("\"duration\":4")
+    assert !dup_sub.body.contains("\"duration\":8")
+    assert dup_sub.body.contains("\"duration\":12")
+    assert dup_sub.body.contains("\"moderation\":\"low\"")
+    let first_dur: Option<u64> = ais_find_from(dup_sub.body, "\"duration\"", 0u64)
+    assert first_dur.is_some()
+    if first_dur is .Some(pos) {
+        assert ais_find_from(dup_sub.body, "\"duration\"", pos + 1u64).is_none()
+    }
+}
+
+test "is_video_binary_response distinguishes raw downloads from json" {
+    assert is_video_binary_response(200u16, "video/mp4", "")
+    assert is_video_binary_response(200u16, "application/octet-stream", "raw")
+    assert is_video_binary_response(200u16, "", "ftypmp42")
+    assert !is_video_binary_response(200u16, "application/json", "   {\"id\":\"1\"}")
+    assert !is_video_binary_response(200u16, "", "   {\"id\":\"1\"}")
+    assert !is_video_binary_response(404u16, "video/mp4", "")
+}
+
+test "decode_video_response rejects non-2xx, empty, malformed json, and non-objects" {
+    assert aiv_test_decode_err(.Xai, 401u16, "{\"error\":{\"message\":\"bad key\"}}") == .Some(.Authentication)
+    assert aiv_test_decode_err(.OpenRouter, 429u16, "rate_limit_exceeded") == .Some(.RateLimit)
+    assert aiv_test_decode_err(.Meta, 500u16, "internal error") == .Some(.ProviderInternal)
+    assert aiv_test_decode_err(.Xai, 200u16, "   ") == .Some(.InvalidOutput)
+    assert aiv_test_decode_err(.Xai, 200u16, "{not json") == .Some(.InvalidOutput)
+    assert aiv_test_decode_err(.Meta, 200u16, "[]") == .Some(.InvalidOutput)
+    assert aiv_test_decode_err(.Seedance, 200u16, "{}") == .Some(.InvalidOutput)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1026,\"status_msg\":\"blocked\"}}") == .Some(.ContentFilter)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1027,\"status_msg\":\"output blocked\"}}") == .Some(.ContentFilter)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1008,\"status_msg\":\"no balance\"}}") == .Some(.QuotaExceeded)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1002,\"status_msg\":\"rpm\"}}") == .Some(.RateLimit)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1039,\"status_msg\":\"tpm\"}}") == .Some(.RateLimit)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"auth\"}}") == .Some(.Authentication)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":2049,\"status_msg\":\"bad key\"}}") == .Some(.Authentication)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":2013,\"status_msg\":\"bad param\"}}") == .Some(.InvalidRequest)
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":9999,\"status_msg\":\"other\"}}") == .Some(.ProviderUnknown)
+    let mm_rl_ok: bool = try {
+        let _: VideoJobSnapshot = decode_video_response(.Minimax, 200u16, "{\"base_resp\":{\"status_code\":1039,\"status_msg\":\"tpm\"}}")?
+        false
+    } catch {
+        Error { kind, retryable, message, .. } => kind == .RateLimit && retryable && message == "MiniMax Video failed (1039): tpm",
+    }
+    assert mm_rl_ok
+    assert aiv_test_decode_err(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":123}") == .Some(.InvalidOutput)
+}
+
+test "decode_video_response_kind rejects unknown/missing poll statuses, empty completions, and bad google media" {
+    assert aiv_test_decode_err_kind(.Xai, 200u16, "{\"status\":\"warming_up\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Meta, 200u16, "{\"id\":\"v1\",\"status\":\"done\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.OpenRouter, 200u16, "{\"id\":\"g1\",\"status\":\"queued\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Xai, 200u16, "{\"request_id\":\"r1\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Minimax, 200u16, "{\"task_id\":\"t1\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Minimax, 200u16, "{\"task\":{\"id\":\"t1\"}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Minimax, 200u16, "{\"task\":{\"id\":\"t1\",\"status\":\"warming_up\"}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err(.Xai, 200u16, "{\"status\":\"warming_up\"}") == .Some(.InvalidOutput)
+    assert aiv_test_decode_err(.Xai, 200u16, "{\"request_id\":\"r1\"}") == .None
+    assert aiv_test_decode_err(.Minimax, 200u16, "{\"task_id\":\"t1\"}") == .None
+
+    assert aiv_test_decode_err_kind(.Xai, 200u16, "{\"status\":\"done\",\"video\":{}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Xai, 200u16, "{\"status\":\"done\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Meta, 200u16, "{\"status\":\"completed\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Meta, 200u16, "{\"id\":\"   \",\"status\":\"completed\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Meta, 200u16, "{\"id\":\".\",\"status\":\"completed\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Meta, 200u16, "{\"id\":\"..\",\"status\":\"completed\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Meta, 200u16, "{\"id\":\" .. \",\"status\":\"completed\"}", true) == .Some(.InvalidOutput)
+    let meta_slash = decode_video_response(.Meta, 200u16, "{\"id\":\"a/b\",\"status\":\"completed\"}")?
+    assert meta_slash.assets[0u64].url == "/videos/a%2Fb/content"
+    let meta_explicit = decode_video_response(
+        .Meta,
+        200u16,
+        "{\"id\":\"..\",\"status\":\"completed\",\"url\":\"https://cdn.example.com/v.mp4\"}",
+    )?
+    assert meta_explicit.assets[0u64].url == "https://cdn.example.com/v.mp4"
+    assert aiv_test_decode_err_kind(.Minimax, 200u16, "{\"task\":{\"id\":\"t1\",\"status\":\"succeeded\"}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Minimax, 200u16, "{\"task_id\":\"t1\",\"status\":\"Success\",\"file_id\":\"f1\"}", true) == .None
+    assert aiv_test_decode_err_kind(.OpenRouter, 200u16, "{\"id\":\"g1\",\"status\":\"completed\",\"unsigned_urls\":[]}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.Seedance, 200u16, "{\"id\":\"s1\",\"status\":\"succeeded\",\"content\":{}}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\"}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"incomplete\",\"errors\":[{\"code\":\"google.rpc.Code/CONTENT_BLOCKED\",\"message\":\"blocked\"}]}", true) == .Some(.ContentFilter)
+
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"video\"}]}]}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"data\":\"not!base64\"}]}]}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"outputs\":[{\"type\":\"video\",\"uri\":\"   \"}]}", true) == .Some(.InvalidOutput)
+}
+
+test "infer_video_protocol_from_url and infer_video_interaction_kind cover all providers" {
+    assert infer_video_protocol_from_url("https://api.x.ai/v1/videos/generations") == .Some(.Xai)
+    assert infer_video_protocol_from_url("HTTPS://API.X.AI:443/V1/Videos/Generations/?alt=json#top") == .Some(.Xai)
+    assert infer_video_protocol_from_url("https://api.meta.ai/v1/videos/video_1") == .Some(.Meta)
+    assert infer_video_protocol_from_url("https://api.minimax.io/v2/video_generation") == .Some(.Minimax)
+    assert infer_video_protocol_from_url("https://openrouter.ai/api/v1/videos") == .Some(.OpenRouter)
+    assert infer_video_protocol_from_url("https://generativelanguage.googleapis.com/v1beta/interactions/v1_x") == .Some(.GoogleInteractions)
+    assert infer_video_protocol_from_url("https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks") == .Some(.Seedance)
+    assert infer_video_protocol_from_url("https://ark.ap-southeast.bytepluses.com/api/v3/contents/generations/tasks/t1") == .Some(.Seedance)
+    assert infer_video_protocol_from_url("https://example.com/unknown") == .None
+
+    assert infer_video_interaction_kind("POST", "https://api.x.ai/v1/videos/generations", "application/json") == "submit"
+    assert infer_video_interaction_kind("GET", "https://api.x.ai/v1/videos/req-1", "application/json") == "poll"
+    assert infer_video_interaction_kind("DELETE", "https://api.x.ai/v1/videos/req-1", "") == "cancel"
+    assert infer_video_interaction_kind("POST", "https://generativelanguage.googleapis.com/v1beta/interactions/i1/cancel", "") == "cancel"
+    assert infer_video_interaction_kind("GET", "https://api.meta.ai/v1/videos/video_1/content", "video/mp4") == "download"
+    assert infer_video_interaction_kind("GET", "https://vidgen.x.ai/bucket/out.mp4", "video/mp4") == "download"
+    assert infer_video_interaction_kind("GET", "https://api.minimax.io/v1/files/retrieve?file_id=1", "application/json") == "file_retrieve"
+    assert infer_video_interaction_kind("POST", "https://api.minimax.io/v1/files/upload", "multipart/form-data") == "upload"
+    assert infer_video_interaction_kind("GET", "https://example.com/health", "text/plain") == "other"
+}
+
+test "video data url and base64 normalization handle edge cases" {
+    // Uppercase MIME, internal whitespace, and omitted padding normalize into inline data + mime_type.
+    assert aiv_google_image_item_json("data:IMAGE/PNG;base64, YQ\n") == "{\"type\":\"image\",\"data\":\"YQ==\",\"mime_type\":\"image/png\"}"
+    assert aiv_google_image_item_json("data:image/jpeg;base64, AQ\r\nID ") == "{\"type\":\"image\",\"data\":\"AQID\",\"mime_type\":\"image/jpeg\"}"
+
+    // Invalid MIME, whitespace-only payload, bad padding, non-base64, and missing comma stay on uri fallback.
+    let bad_urls: Vec<str> = [
+        "data:image;base64,AQID",
+        "data:image/png ;base64,AQID",
+        "data:data:image/png;base64,AQID",
+        "data:;base64,AQID",
+        "data:image/png,raw",
+        "data:image/png;base64,not!b64!",
+        "data:image/png;base64,YQ=",
+        "data:image/png;base64,   ",
+        "data:image/png;base64",
+    ]
+    for u in bad_urls {
+        assert aiv_google_image_item_json(u) == "{\"type\":\"image\",\"uri\":\"${u}\"}"
+    }
+
+    // Google Interactions inline video data strips whitespace, restores padding, and rejects empty/malformed payloads.
+    let norm: VideoJobSnapshot = decode_video_response(
+        .GoogleInteractions,
+        200u16,
+        "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"data\":\" YQ\\n \",\"mime_type\":\"video/mp4\"}]}]}",
+    )?
+    assert norm.assets.len() == 1u64 && norm.assets[0u64].data_base64 == "YQ=="
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"data\":\"   \"}]}]}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"data\":\"YQ=\"}]}]}", true) == .Some(.InvalidOutput)
+    assert aiv_test_decode_err_kind(.GoogleInteractions, 200u16, "{\"id\":\"i1\",\"status\":\"completed\",\"steps\":[{\"type\":\"model_output\",\"content\":[{\"type\":\"video\",\"data\":\"====\"}]}]}", true) == .Some(.InvalidOutput)
+}
+
+priv fn video_poll_err(proto: VideoProtocol, job_id: str, polling_url: str) -> Option<ErrorKind> {
+    try {
+        let _ = build_video_poll_request(proto, job_id, polling_url)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+test "build_video_poll_request trims job_id, rejects blank, and honors polling_url override" {
+    assert video_poll_err(.Xai, "", "") == .Some(.InvalidRequest)
+    assert video_poll_err(.Xai, "   ", "") == .Some(.InvalidRequest)
+    assert video_poll_err(.Minimax, "   ", "   ") == .Some(.InvalidRequest)
+    assert video_poll_err(.Xai, ".", "") == .Some(.InvalidRequest)
+    assert video_poll_err(.Meta, "..", "") == .Some(.InvalidRequest)
+    assert video_poll_err(.GoogleInteractions, " .. ", "") == .Some(.InvalidRequest)
+    assert build_video_poll_request(.Xai, "%2e%2e", "")?.path == "/videos/%252e%252e"
+
+    let padded: MediaHttpRequest = build_video_poll_request(.Xai, "  job_1  ", "")?
+    assert padded.method == "GET" && padded.path == "/videos/job_1"
+
+    let override_req: MediaHttpRequest = build_video_poll_request(
+        .OpenRouter,
+        "",
+        "  https://openrouter.ai/api/v1/videos/gen-9  ",
+    )?
+    assert override_req.method == "GET"
+    assert override_req.path == "https://openrouter.ai/api/v1/videos/gen-9"
+}
+
+priv fn video_cancel_err(proto: VideoProtocol, job_id: str) -> Option<ErrorKind> {
+    try {
+        let _ = build_video_cancel_request(proto, job_id)?
+        .None
+    } catch {
+        Error { kind, .. } => .Some(kind),
+    }
+}
+
+test "build_video_cancel_request matches upstream relative endpoints" {
+    let xai = build_video_cancel_request(.Xai, "req/1 2")?
+    assert xai.method == "DELETE"
+    assert xai.path == "/videos/req%2F1%202"
+    assert xai.body == ""
+
+    let mm = build_video_cancel_request(.Minimax, "task-7")?
+    assert mm.method == "DELETE"
+    assert mm.path == "/v2/video_generation/task-7"
+
+    let gi = build_video_cancel_request(.GoogleInteractions, "int-3")?
+    assert gi.method == "POST"
+    assert gi.path == "/interactions/int-3/cancel"
+
+    let sd = build_video_cancel_request(.Seedance, "cgt-9")?
+    assert sd.method == "DELETE"
+    assert sd.path == "/contents/generations/tasks/cgt-9"
+
+    assert video_cancel_err(.Meta, "vid-1") == .Some(.Unsupported)
+    assert video_cancel_err(.OpenRouter, "gen-1") == .Some(.Unsupported)
+    assert video_cancel_err(.Xai, "  ") == .Some(.InvalidRequest)
+    assert video_cancel_err(.Xai, ".") == .Some(.InvalidRequest)
+    assert video_cancel_err(.GoogleInteractions, "..") == .Some(.InvalidRequest)
+    assert video_cancel_err(.Seedance, " .. ") == .Some(.InvalidRequest)
+}
+
+test "next_video_poll_action handles backoff, cap, overflow, and large attempts" {
+    let fixed = PollPolicy {}
+    assert next_video_poll_action(.Queued, 0u64, fixed)
+        == .Wait { delay_ms: 2_000u64, next_attempt: 1u64 }
+    assert next_video_poll_action(.InProgress, 5u64, fixed)
+        == .Wait { delay_ms: 2_000u64, next_attempt: 6u64 }
+    assert next_video_poll_action(.InProgress, 60u64, fixed) == .TimedOut
+    // Terminal states win even when attempt reaches max_attempts.
+    assert next_video_poll_action(.Completed, 60u64, fixed) == .Done
+    assert next_video_poll_action(.Failed, 60u64, fixed) == .Failed
+    assert next_video_poll_action(.Cancelled, 60u64, fixed) == .Cancelled
+
+    // Exponential backoff including non-overflow clamp at max_interval_ms.
+    let exp = PollPolicy {
+        interval_ms: 1_000u64,
+        max_interval_ms: 5_000u64,
+        max_attempts: 5u64,
+        backoff_num: 3u64,
+        backoff_den: 2u64,
+    }
+    assert next_video_poll_action(.Queued, 0u64, exp)
+        == .Wait { delay_ms: 1_000u64, next_attempt: 1u64 }
+    assert next_video_poll_action(.InProgress, 1u64, exp)
+        == .Wait { delay_ms: 1_500u64, next_attempt: 2u64 }
+    assert next_video_poll_action(.InProgress, 2u64, exp)
+        == .Wait { delay_ms: 2_250u64, next_attempt: 3u64 }
+    assert next_video_poll_action(.InProgress, 3u64, exp)
+        == .Wait { delay_ms: 3_375u64, next_attempt: 4u64 }
+    assert next_video_poll_action(.InProgress, 4u64, exp)
+        == .Wait { delay_ms: 5_000u64, next_attempt: 5u64 }
+    assert next_video_poll_action(.InProgress, 5u64, exp) == .TimedOut
+
+    // Initial interval_ms > max_interval_ms clamps immediately.
+    let init_cap = PollPolicy {
+        interval_ms: 9_000u64,
+        max_interval_ms: 5_000u64,
+        max_attempts: 3u64,
+        backoff_num: 2u64,
+        backoff_den: 1u64,
+    }
+    assert next_video_poll_action(.Queued, 0u64, init_cap)
+        == .Wait { delay_ms: 5_000u64, next_attempt: 1u64 }
+
+    // Small interval_ms does not stall permanently under fractional growth.
+    let small = PollPolicy {
+        interval_ms: 1u64,
+        max_interval_ms: 100u64,
+        max_attempts: 10u64,
+        backoff_num: 3u64,
+        backoff_den: 2u64,
+    }
+    assert next_video_poll_action(.InProgress, 2u64, small)
+        == .Wait { delay_ms: 2u64, next_attempt: 3u64 }
+    assert next_video_poll_action(.InProgress, 4u64, small)
+        == .Wait { delay_ms: 5u64, next_attempt: 5u64 }
+
+    // Intermediate multiplication overflow must not prematurely clamp when quotient fits.
+    let big_ratio = PollPolicy {
+        interval_ms: 1_000u64,
+        max_interval_ms: 10_000u64,
+        max_attempts: 5u64,
+        backoff_num: 15_000_000_000_000_000_000u64,
+        backoff_den: 10_000_000_000_000_000_000u64,
+    }
+    assert next_video_poll_action(.InProgress, 1u64, big_ratio)
+        == .Wait { delay_ms: 1_500u64, next_attempt: 2u64 }
+
+    let near_one = PollPolicy {
+        interval_ms: 1_000u64,
+        max_interval_ms: 10_000u64,
+        max_attempts: 5u64,
+        backoff_num: std.u64.MAX,
+        backoff_den: std.u64.MAX - 1u64,
+    }
+    assert next_video_poll_action(.InProgress, 1u64, near_one)
+        == .Wait { delay_ms: 1_000u64, next_attempt: 2u64 }
+
+    let big_delay = PollPolicy {
+        interval_ms: 1u64 << 60u64,
+        max_interval_ms: 1u64 << 62u64,
+        max_attempts: 5u64,
+        backoff_num: 30u64,
+        backoff_den: 20u64,
+    }
+    assert next_video_poll_action(.InProgress, 1u64, big_delay)
+        == .Wait { delay_ms: 1_729_382_256_910_270_464u64, next_attempt: 2u64 }
+
+    // Bounded O(log attempt) computation for huge attempts with ratio barely above 1.
+    let slow_e = PollPolicy {
+        interval_ms: 2_147_483_648u64,
+        max_interval_ms: 8_589_934_592u64,
+        max_attempts: 4_294_967_296u64,
+        backoff_num: 2_147_483_649u64,
+        backoff_den: 2_147_483_648u64,
+    }
+    assert next_video_poll_action(.InProgress, 2_147_483_648u64, slow_e)
+        == .Wait { delay_ms: 5_837_465_775u64, next_attempt: 2_147_483_649u64 }
+
+    let slow_cap = PollPolicy {
+        interval_ms: 1_000_000_000u64,
+        max_interval_ms: 10_000_000_000u64,
+        max_attempts: std.u64.MAX,
+        backoff_num: 1_000_000_001u64,
+        backoff_den: 1_000_000_000u64,
+    }
+    assert next_video_poll_action(.InProgress, std.u64.MAX - 1u64, slow_cap)
+        == .Wait { delay_ms: 10_000_000_000u64, next_attempt: std.u64.MAX }
+
+    // Overflowing ratio products preserve quotient precision instead of truncating small denominators.
+    let small_den_sq = PollPolicy {
+        interval_ms: 1u64,
+        max_interval_ms: std.u64.MAX,
+        max_attempts: 5u64,
+        backoff_num: 4_294_967_296u64,
+        backoff_den: 3u64,
+    }
+    assert next_video_poll_action(.InProgress, 2u64, small_den_sq)
+        == .Wait { delay_ms: 2_049_638_230_412_172_401u64, next_attempt: 3u64 }
+
+    let wide_ratio_a = PollPolicy {
+        interval_ms: 1u64,
+        max_interval_ms: std.u64.MAX,
+        max_attempts: 5u64,
+        backoff_num: 1u64 << 63u64,
+        backoff_den: (1u64 << 32u64) - 1u64,
+    }
+    let wide_ratio_b = PollPolicy {
+        interval_ms: 1u64,
+        max_interval_ms: std.u64.MAX,
+        max_attempts: 5u64,
+        backoff_num: (1u64 << 63u64) + 1u64,
+        backoff_den: (1u64 << 32u64) - 1u64,
+    }
+    assert next_video_poll_action(.InProgress, 2u64, wide_ratio_a)
+        == .Wait { delay_ms: 4_611_686_020_574_871_552u64, next_attempt: 3u64 }
+    assert next_video_poll_action(.InProgress, 2u64, wide_ratio_b)
+        == .Wait { delay_ms: 4_611_686_020_574_871_553u64, next_attempt: 3u64 }
+
+    let wide_den_hi = PollPolicy {
+        interval_ms: 1u64,
+        max_interval_ms: std.u64.MAX,
+        max_attempts: 5u64,
+        backoff_num: (1u64 << 63u64) + 7u64,
+        backoff_den: (1u64 << 40u64) + 3u64,
+    }
+    assert next_video_poll_action(.InProgress, 2u64, wide_den_hi)
+        == .Wait { delay_ms: 70_368_744_177_280u64, next_attempt: 3u64 }
+
+    // Overflow and cap saturation, plus zero denominator safety.
+    let huge = PollPolicy {
+        interval_ms: std.u64.MAX - 10u64,
+        max_interval_ms: std.u64.MAX,
+        max_attempts: 5u64,
+        backoff_num: 2u64,
+        backoff_den: 1u64,
+    }
+    assert next_video_poll_action(.InProgress, 2u64, huge)
+        == .Wait { delay_ms: std.u64.MAX, next_attempt: 3u64 }
+
+    let zero_den = PollPolicy {
+        interval_ms: 500u64,
+        max_interval_ms: 1_000u64,
+        max_attempts: 2u64,
+        backoff_num: 2u64,
+        backoff_den: 0u64,
+    }
+    assert next_video_poll_action(.Queued, 1u64, zero_den)
+        == .Wait { delay_ms: 500u64, next_attempt: 2u64 }
+}

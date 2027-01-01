@@ -1,0 +1,1482 @@
+/// Unit tests for `oracle_main.blood`.
+namespace ai_replay
+
+priv fn airo_test_is_replay(args: Vec<str>, want_mode: AiroReplayMode, want_path: str) -> bool {
+    match airo_parse_args(args) {
+        .Replay { mode, path } => mode == want_mode && path == want_path,
+        .Run | .Help | .SelfCheck | .CheckCatalog | .CheckErrors | .Error => false,
+    }
+}
+
+test "oracle CLI parses required flags and rejects invalid invocations" {
+    let ok_sp: bool = match airo_parse_args(["--recordings-dir", "rec", "--index", "idx.jsonl"]) {
+        .Run { recordings_dir, index_path } => recordings_dir == "rec" && index_path == "idx.jsonl",
+        .Help | .SelfCheck | .Replay | .CheckCatalog | .CheckErrors | .Error => false,
+    }
+    assert ok_sp
+
+    let ok_eq: bool = match airo_parse_args(["--index=a.jsonl", "--recordings-dir=b/c/"]) {
+        .Run { recordings_dir, index_path } => recordings_dir == "b/c/" && index_path == "a.jsonl",
+        .Help | .SelfCheck | .Replay | .CheckCatalog | .CheckErrors | .Error => false,
+    }
+    assert ok_eq
+
+    assert airo_test_is_replay(["--replay-ws", "ws.json"], .Ws, "ws.json")
+    assert airo_test_is_replay(["--replay-ws=dir/ws.json"], .Ws, "dir/ws.json")
+    assert airo_test_is_replay(["--replay-cohere", "co.json"], .Http { mode: .ExtraSse { proto: .Cohere } }, "co.json")
+    assert airo_test_is_replay(["--replay-cohere=dir/co.json"], .Http { mode: .ExtraSse { proto: .Cohere } }, "dir/co.json")
+    assert airo_test_is_replay(["--replay-interactions", "gi.json"], .Http { mode: .ExtraSse { proto: .GoogleInteractions } }, "gi.json")
+    assert airo_test_is_replay(["--replay-interactions=dir/gi.json"], .Http { mode: .ExtraSse { proto: .GoogleInteractions } }, "dir/gi.json")
+    assert airo_test_is_replay(["--replay-embed", "openai", "e.json"], .Http { mode: .Embed { proto: .OpenAi } }, "e.json")
+    assert airo_test_is_replay(["--replay-embed", "google", "e.json"], .Http { mode: .Embed { proto: .Google } }, "e.json")
+    assert airo_test_is_replay(["--replay-embed", "cohere", "e.json"], .Http { mode: .Embed { proto: .Cohere } }, "e.json")
+    assert airo_test_is_replay(["--replay-embed", "vertex", "e.json"], .Http { mode: .Embed { proto: .Vertex } }, "e.json")
+    assert airo_test_is_replay(["--replay-bedrock", "br.json"], .Http { mode: .Bedrock }, "br.json")
+    assert airo_test_is_replay(["--replay-bedrock=dir/br.json"], .Http { mode: .Bedrock }, "dir/br.json")
+    assert airo_test_is_replay(["--replay-decision", "dec.json"], .Http { mode: .Decision }, "dec.json")
+    assert airo_test_is_replay(["--replay-decision=dir/dec.json"], .Http { mode: .Decision }, "dir/dec.json")
+    assert airo_test_is_replay(["--replay-image", "img.json"], .Http { mode: .Image }, "img.json")
+    assert airo_test_is_replay(["--replay-image=dir/img.json"], .Http { mode: .Image }, "dir/img.json")
+    assert airo_test_is_replay(["--replay-speech", "sp.json"], .Http { mode: .Speech }, "sp.json")
+    assert airo_test_is_replay(["--replay-speech=dir/sp.json"], .Http { mode: .Speech }, "dir/sp.json")
+    assert airo_test_is_replay(["--replay-transcription", "tr.json"], .Http { mode: .Transcription }, "tr.json")
+    assert airo_test_is_replay(["--replay-transcription=dir/tr.json"], .Http { mode: .Transcription }, "dir/tr.json")
+    assert airo_test_is_replay(["--replay-video", "auto", "v.json"], .Video { proto: .None }, "v.json")
+    assert airo_test_is_replay(["--replay-video", "xai", "v.json"], .Video { proto: .Some(.Xai) }, "v.json")
+    assert airo_test_is_replay(["--replay-video", "google-interactions", "v.json"], .Video { proto: .Some(.GoogleInteractions) }, "v.json")
+    assert airo_test_is_replay(["--replay-extraction", "ex.json"], .Http { mode: .Count { mode: .Extraction } }, "ex.json")
+    assert airo_test_is_replay(["--replay-extraction=dir/ex.json"], .Http { mode: .Count { mode: .Extraction } }, "dir/ex.json")
+    assert airo_test_is_replay(["--replay-compact", "cp.json"], .Http { mode: .Count { mode: .Compact } }, "cp.json")
+    assert airo_test_is_replay(["--replay-compact=dir/cp.json"], .Http { mode: .Count { mode: .Compact } }, "dir/cp.json")
+    assert airo_test_is_replay(["--replay-chat-json", "cj.json"], .Http { mode: .Count { mode: .ChatJson } }, "cj.json")
+    assert airo_test_is_replay(["--replay-chat-json=dir/cj.json"], .Http { mode: .Count { mode: .ChatJson } }, "dir/cj.json")
+
+    let ok_cat: bool = match airo_parse_args(["--check-catalog", "sample-provider", "cat.json"]) {
+        .CheckCatalog { provider, path } => provider == "sample-provider" && path == "cat.json",
+        .Run | .Help | .SelfCheck | .Replay | .CheckErrors | .Error => false,
+    }
+    assert ok_cat
+
+    assert airo_parse_args(["--replay-cohere"]) is .Error
+    assert airo_parse_args(["--replay-cohere", ""]) is .Error
+    assert airo_parse_args(["--replay-cohere="]) is .Error
+    assert airo_parse_args(["--replay-cohere", "a.json", "--replay-cohere", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-cohere", "a.json", "--replay-bedrock", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-interactions"]) is .Error
+    assert airo_parse_args(["--replay-interactions", ""]) is .Error
+    assert airo_parse_args(["--replay-interactions="]) is .Error
+    assert airo_parse_args(["--replay-interactions", "a.json", "--replay-interactions", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-interactions", "a.json", "--self-check"]) is .Error
+    assert airo_parse_args(["--replay-embed"]) is .Error
+    assert airo_parse_args(["--replay-embed", "openai"]) is .Error
+    assert airo_parse_args(["--replay-embed", "", "e.json"]) is .Error
+    assert airo_parse_args(["--replay-embed", "openai", ""]) is .Error
+    assert airo_parse_args(["--replay-embed", "other", "e.json"]) is .Error
+    assert airo_parse_args(["--replay-embed", "openai", "a.json", "--replay-embed", "google", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-embed", "openai", "a.json", "--replay-ws", "w.json"]) is .Error
+    assert airo_parse_args(["--replay-bedrock"]) is .Error
+    assert airo_parse_args(["--replay-bedrock", ""]) is .Error
+    assert airo_parse_args(["--replay-bedrock="]) is .Error
+    assert airo_parse_args(["--replay-bedrock", "a.json", "--replay-bedrock", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-bedrock", "a.json", "--check-catalog", "p", "c.json"]) is .Error
+    assert airo_parse_args(["--replay-bedrock", "a.json", "--index", "idx.jsonl"]) is .Error
+    assert airo_parse_args(["--replay-decision"]) is .Error
+    assert airo_parse_args(["--replay-decision", ""]) is .Error
+    assert airo_parse_args(["--replay-decision="]) is .Error
+    assert airo_parse_args(["--replay-decision", "a.json", "--replay-decision", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-decision", "a.json", "--replay-decision=b.json"]) is .Error
+    assert airo_parse_args(["--replay-decision", "a.json", "--self-check"]) is .Error
+    assert airo_parse_args(["--replay-decision", "a.json", "--replay-embed", "vertex", "e.json"]) is .Error
+    assert airo_parse_args(["--replay-decision", "a.json", "--recordings-dir", "rec"]) is .Error
+    assert airo_parse_args(["--replay-image"]) is .Error
+    assert airo_parse_args(["--replay-image", ""]) is .Error
+    assert airo_parse_args(["--replay-image="]) is .Error
+    assert airo_parse_args(["--replay-image", "a.json", "--replay-image", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-image", "a.json", "--replay-image=b.json"]) is .Error
+    assert airo_parse_args(["--replay-image", "a.json", "--replay-speech", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-image", "a.json", "--self-check"]) is .Error
+    assert airo_parse_args(["--replay-speech"]) is .Error
+    assert airo_parse_args(["--replay-speech", ""]) is .Error
+    assert airo_parse_args(["--replay-speech="]) is .Error
+    assert airo_parse_args(["--replay-speech", "a.json", "--replay-speech", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-speech", "a.json", "--replay-speech=b.json"]) is .Error
+    assert airo_parse_args(["--replay-speech", "a.json", "--replay-transcription", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-speech", "a.json", "--recordings-dir", "rec"]) is .Error
+    assert airo_parse_args(["--replay-transcription"]) is .Error
+    assert airo_parse_args(["--replay-transcription", ""]) is .Error
+    assert airo_parse_args(["--replay-transcription="]) is .Error
+    assert airo_parse_args(["--replay-transcription", "a.json", "--replay-transcription", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-transcription", "a.json", "--replay-transcription=b.json"]) is .Error
+    assert airo_parse_args(["--replay-transcription", "a.json", "--replay-image", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-transcription", "a.json", "--replay-decision", "b.json"]) is .Error
+    assert AIRO_USAGE.contains("--replay-image")
+    assert AIRO_USAGE.contains("--replay-speech")
+    assert AIRO_USAGE.contains("--replay-transcription")
+    assert airo_parse_args(["--replay-video"]) is .Error
+    assert airo_parse_args(["--replay-video", "auto"]) is .Error
+    assert airo_parse_args(["--replay-video", "", "v.json"]) is .Error
+    assert airo_parse_args(["--replay-video", "auto", ""]) is .Error
+    assert airo_parse_args(["--replay-video", "bogus", "v.json"]) is .Error
+    assert airo_parse_args(["--replay-video", "auto", "a.json", "--replay-video", "xai", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-video", "auto", "a.json", "--self-check"]) is .Error
+    assert airo_parse_args(["--replay-extraction"]) is .Error
+    assert airo_parse_args(["--replay-extraction", ""]) is .Error
+    assert airo_parse_args(["--replay-extraction="]) is .Error
+    assert airo_parse_args(["--replay-extraction", "a.json", "--replay-extraction=b.json"]) is .Error
+    assert airo_parse_args(["--replay-extraction", "a.json", "--replay-compact", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-compact"]) is .Error
+    assert airo_parse_args(["--replay-compact", ""]) is .Error
+    assert airo_parse_args(["--replay-compact="]) is .Error
+    assert airo_parse_args(["--replay-compact", "a.json", "--replay-compact=b.json"]) is .Error
+    assert airo_parse_args(["--replay-compact", "a.json", "--replay-chat-json", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-chat-json"]) is .Error
+    assert airo_parse_args(["--replay-chat-json", ""]) is .Error
+    assert airo_parse_args(["--replay-chat-json="]) is .Error
+    assert airo_parse_args(["--replay-chat-json", "a.json", "--replay-chat-json=b.json"]) is .Error
+    assert airo_parse_args(["--replay-chat-json", "a.json", "--recordings-dir", "rec"]) is .Error
+    assert AIRO_USAGE.contains("--replay-video")
+    assert AIRO_USAGE.contains("--replay-extraction")
+    assert AIRO_USAGE.contains("--replay-compact")
+    assert AIRO_USAGE.contains("--replay-chat-json")
+
+    assert airo_parse_args(["--help"]) is .Help
+    assert airo_parse_args(["-h"]) is .Help
+    assert airo_parse_args(["--self-check"]) is .SelfCheck
+    assert airo_parse_args(["--self-check", "--self-check"]) is .Error
+    assert airo_parse_args(["--self-check", "--recordings-dir", "rec"]) is .Error
+    assert airo_parse_args(["--replay-ws"]) is .Error
+    assert airo_parse_args(["--replay-ws", ""]) is .Error
+    assert airo_parse_args(["--replay-ws="]) is .Error
+    assert airo_parse_args(["--replay-ws", "a.json", "--replay-ws", "b.json"]) is .Error
+    assert airo_parse_args(["--replay-ws", "a.json", "--self-check"]) is .Error
+    assert airo_parse_args(["--replay-ws", "a.json", "--recordings-dir", "rec"]) is .Error
+    assert airo_parse_args(["--replay-ws", "a.json", "--check-catalog", "p", "c.json"]) is .Error
+    assert airo_parse_args(["--check-catalog"]) is .Error
+    assert airo_parse_args(["--check-catalog", "p"]) is .Error
+    assert airo_parse_args(["--check-catalog", "", "c.json"]) is .Error
+    assert airo_parse_args(["--check-catalog", "p", ""]) is .Error
+    assert airo_parse_args(["--check-catalog", "p", "c.json", "--check-catalog", "q", "d.json"]) is .Error
+    assert airo_parse_args(["--check-catalog", "p", "c.json", "--index", "idx.jsonl"]) is .Error
+    assert airo_parse_args([]) is .Error
+    assert airo_parse_args(["--recordings-dir", "rec"]) is .Error
+    assert airo_parse_args(["--index", "idx.jsonl"]) is .Error
+    assert airo_parse_args(["--recordings-dir", "", "--index", "idx.jsonl"]) is .Error
+    assert airo_parse_args(["--recordings-dir", "rec", "--recordings-dir", "rec2", "--index", "idx.jsonl"]) is .Error
+    assert airo_parse_args(["--recordings-dir", "rec", "--index", "idx.jsonl", "--bogus"]) is .Error
+    assert air_join_rel_path_in(.Posix, "rec", "a/b.json") == "rec/a/b.json"
+    assert air_join_rel_path_in(.Posix, "rec/", "a/b.json") == "rec/a/b.json"
+    assert air_join_rel_path_in(.Windows, "C:\\rec\\", "a/b.json") == "C:\\rec\\a\\b.json"
+    assert airo_is_safe_rel_path("a/b.json")
+    assert !airo_is_safe_rel_path("/abs/path.json")
+    assert !airo_is_safe_rel_path("../escape.json")
+    assert !airo_is_safe_rel_path("a\\b.json")
+    assert !airo_is_safe_rel_path("C:/abs/path.json")
+    assert !airo_is_safe_rel_path("C:rel.json")
+    assert !airo_is_safe_rel_path("a/b.json:stream")
+}
+
+priv fn airo_test_err_msg(outcome: AiroCliOutcome) -> str {
+    match outcome {
+        .Error { message } => message.clone(),
+        .Run | .SelfCheck | .Replay | .CheckCatalog | .CheckErrors | .Help => "",
+    }
+}
+
+test "oracle CLI preserves exact error messages and precedence across flag forms" {
+    assert airo_test_err_msg(airo_parse_args(["--recordings-dir"])) == "missing value for --recordings-dir"
+    assert airo_test_err_msg(airo_parse_args(["--index"])) == "missing value for --index"
+    assert airo_test_err_msg(airo_parse_args(["--replay-ws"])) == "missing value for --replay-ws"
+    assert airo_test_err_msg(airo_parse_args(["--replay-ws", "a.json", "--replay-ws"])) == "duplicate --replay-ws"
+    assert airo_test_err_msg(airo_parse_args(["--replay-ws=a.json", "--replay-ws", "b.json"])) == "duplicate --replay-ws"
+    assert airo_test_err_msg(airo_parse_args(["--recordings-dir", "rec", "--recordings-dir=rec2"])) == "duplicate --recordings-dir"
+    assert airo_test_err_msg(airo_parse_args(["--index=a.jsonl", "--index", "b.jsonl"])) == "duplicate --index"
+    assert airo_test_err_msg(airo_parse_args(["--self-check", "--self-check"])) == "duplicate --self-check"
+    assert airo_test_err_msg(airo_parse_args(["--replay-ws="])) == "--replay-ws must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--recordings-dir=", "--index=idx.jsonl"])) == "--recordings-dir must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--recordings-dir=rec", "--index="])) == "--index must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--replay-ws", "a.json", "--self-check"])) == "--self-check cannot be combined with other mode flags"
+    assert airo_test_err_msg(airo_parse_args(["--replay-cohere", "a.json", "--replay-ws", "b.json"])) == "--replay-ws cannot be combined with other mode flags"
+    assert airo_test_err_msg(airo_parse_args(["--replay-embed"])) == "missing <provider> <file> for --replay-embed"
+    assert airo_test_err_msg(airo_parse_args(["--replay-embed", "openai"])) == "missing <provider> <file> for --replay-embed"
+    assert airo_test_err_msg(airo_parse_args(["--replay-embed", "openai", "a.json", "--replay-embed"])) == "duplicate --replay-embed"
+    assert airo_test_err_msg(airo_parse_args(["--replay-embed=openai"])) == "unexpected argument: --replay-embed=openai"
+    assert airo_test_err_msg(airo_parse_args(["--replay-embed", "", ""])) == "--replay-embed provider must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--replay-embed", "bad", ""])) == "--replay-embed file must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--replay-video", "auto"])) == "missing <proto|auto> <file> for --replay-video"
+    assert airo_test_err_msg(airo_parse_args(["--replay-video", "", "v.json"])) == "--replay-video protocol must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--replay-video", "bad", ""])) == "--replay-video file must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--check-catalog", "p"])) == "missing <provider> <file> for --check-catalog"
+    assert airo_test_err_msg(airo_parse_args(["--check-catalog", "", "c.json"])) == "--check-catalog provider must not be empty"
+    assert airo_test_err_msg(airo_parse_args(["--check-catalog", "p", ""])) == "--check-catalog file must not be empty"
+    assert airo_test_err_msg(airo_parse_args([])) == "missing required --recordings-dir"
+    assert airo_test_err_msg(airo_parse_args(["--recordings-dir", "rec"])) == "missing required --index"
+    assert airo_parse_args(["--replay-ws=", "--help"]) is .Help
+}
+
+test "oracle index parser keeps four core protocols and skips unsupported rows" {
+    let raw: str = "\n{\"path\":\"a/one.json\",\"protocol\":\"OpenAiChat\",\"interaction\":0,\"chunks\":[1,7,64,4096]}\n{\"path\":\"a/skip.json\",\"protocol\":\"unsupported:images\",\"interaction\":0,\"chunks\":[1,7,64,4096]}\n{\"path\":\"b/two.json\",\"protocol\":\"OpenAiResponses\",\"interaction\":1}\n{\"path\":\"c/three.json\",\"protocol\":\"Anthropic\",\"interaction\":0}\n{\"path\":\"d/four.json\",\"protocol\":\"Google\",\"interaction\":2}\n"
+    let parsed_ok: bool = match airo_parse_index(raw) {
+        .Rows { rows } => rows.len() == 4u64
+            && rows[0].path == "a/one.json"
+            && rows[0].protocol == .OpenAiChat
+            && rows[1].protocol == .OpenAiResponses
+            && rows[1].interaction == 1u64
+            && rows[2].protocol == .Anthropic
+            && rows[3].protocol == .Google
+            && rows[3].interaction == 2u64,
+        .Error => false,
+    }
+    assert parsed_ok
+    assert airo_parse_index("{bad json}\n") is .Error
+    assert airo_parse_index("{\"path\":\"x.json\",\"protocol\":\"Mystery\",\"interaction\":0}\n") is .Error
+    let http_row: str = "{\"path\":\"e/err.json\",\"protocol\":\"OpenAiResponses\",\"interaction\":0,\"chunks\":[],\"status\":429,\"is_http_error\":true}\n"
+    let http_ok: bool = match airo_parse_index(http_row) {
+        .Rows { rows } => rows.len() == 1u64 && rows[0].path == "e/err.json" && rows[0].protocol == .OpenAiResponses && rows[0].interaction == 0u64,
+        .Error => false,
+    }
+    assert http_ok
+    assert airo_parse_index("{\"path\":\"e/err.json\",\"protocol\":\"OpenAiChat\",\"interaction\":0,\"is_http_error\":\"yes\"}\n") is .Error
+}
+
+test "oracle evaluates chunk-invariant SSE, non-2xx, non-SSE, and emits valid JSONL" {
+    let base_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let cur_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let line_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+
+    let no_hdrs: Vec<ai.Header> = []
+    let body: str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2,\"total_tokens\":5,\"cost\":0.00125}}\n\ndata: [DONE]\n\n"
+    let rep: AiroRowReport = airo_eval_interaction(.OpenAiChat, 200u16, true, "text/event-stream", "", no_hdrs, body, mut base_buf, mut cur_buf, mut tools_buf)
+    assert rep.ok
+    assert rep.mismatch is .None
+    assert rep.finish == .Some(.Stop)
+    assert rep.digest.len() == 64u64
+    airo_encode_row_line("a/one.json", .OpenAiChat, 0u64, rep, mut line_buf)
+    let line_str: str = line_buf.to_str()?
+    let decoded: std.json.Value = std.json.decode<std.json.Value>(line_str.trim())?
+    assert ai.internal.json_str(decoded, "protocol") == .Some("OpenAiChat")
+    assert ai.internal.json_bool(decoded, "ok") == .Some(true)
+    assert ai.internal.json_bool(decoded, "chunk_invariant") == .Some(true)
+    assert ai.internal.json_str(decoded, "finish") == .Some("stop")
+    assert ai.internal.json_u64(decoded, "text_len") == .Some(2u64)
+    assert ai.internal.json_str(decoded, "text_sha") == .Some("8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4")
+    assert ai.internal.json_u64(decoded, "reasoning_len") == .Some(0u64)
+    assert ai.internal.json_str(decoded, "reasoning_sha") == .Some(AIRO_EMPTY_SHA256)
+    let empty_tools_ok: bool = match ai.internal.json_get(decoded, "tools") {
+        .Some(.List { items }) => items.len() == 0u64,
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
+    }
+    assert empty_tools_ok
+    assert ai.internal.json_bool(decoded, "is_http_error") == .Some(false)
+    let cost_ok: bool = match ai.internal.json_get(decoded, "usage") {
+        .Some(uv) => ai.internal.json_bool(uv, "has_cost") == .Some(true) && ai.internal.json_f64(uv, "cost") == .Some(0.00125),
+        .None => false,
+    }
+    assert cost_ok
+    let seq_ok: bool = match ai.internal.json_get(decoded, "event_seq") {
+        .Some(.List { items }) => items.len() == 6u64
+            && ai.internal.json_str(items.get(0u64), "kind") == .Some("StepStart")
+            && ai.internal.json_str(items.get(1u64), "kind") == .Some("TextStart")
+            && ai.internal.json_str(items.get(2u64), "text") == .Some("hi")
+            && ai.internal.json_str(items.get(3u64), "kind") == .Some("TextEnd")
+            && ai.internal.json_str(items.get(4u64), "kind") == .Some("StepFinish")
+            && ai.internal.json_str(items.get(5u64), "finish") == .Some("stop"),
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
+    }
+    assert seq_ok
+
+    let retry_hdrs: Vec<ai.Header> = [
+        ai.Header { name: "retry-after-ms", value: "10" },
+        ai.Header { name: "x-should-retry", value: "false" },
+    ]
+    let http_err: AiroRowReport = airo_eval_interaction(.OpenAiChat, 429u16, true, "application/json", "", retry_hdrs, "{\"error\":\"rate_limit_exceeded\"}", mut base_buf, mut cur_buf, mut tools_buf)
+    assert !http_err.ok
+    assert http_err.is_http_error
+    assert http_err.mismatch is .None
+    assert http_err.status == 429u16
+    assert http_err.error_status == .Some(429u16)
+    assert http_err.error_kind == .Some("HttpError:RateLimit")
+    assert http_err.retryable == .Some(false)
+    assert http_err.retry_after_ms == .Some(10u64)
+
+    let b64_err: AiroRowReport = airo_eval_interaction(.OpenAiChat, 400u16, false, "", "base64", no_hdrs, "eyJlcnJvciI6eyJjb2RlIjoiMTIxMCIsIm1lc3NhZ2UiOiJiYWQifX0=", mut base_buf, mut cur_buf, mut tools_buf)
+    assert !b64_err.ok
+    assert b64_err.is_http_error
+    assert b64_err.error_kind == .Some("HttpError:InvalidRequest")
+    assert b64_err.retryable == .Some(false)
+
+    let sse_err: AiroRowReport = airo_eval_interaction(.OpenAiResponses, 200u16, true, "text/event-stream", "", no_hdrs, "data: {\"type\":\"error\",\"status\":503,\"message\":\"unavailable\"}\n\n", mut base_buf, mut cur_buf, mut tools_buf)
+    assert !sse_err.ok
+    assert !sse_err.is_http_error
+    assert sse_err.status == 200u16
+    assert sse_err.error_status == .Some(503u16)
+    assert sse_err.error_kind == .Some("ProviderInternal")
+    assert sse_err.retryable == .Some(true)
+    assert sse_err.retry_after_ms is .None
+
+    let non_sse: AiroRowReport = airo_eval_interaction(.Google, 200u16, true, "application/json", "", no_hdrs, "{}", mut base_buf, mut cur_buf, mut tools_buf)
+    assert !non_sse.ok
+    assert non_sse.mismatch is .None
+    assert non_sse.error_kind == .Some("NonSse")
+
+    let enc_err: AiroRowReport = airo_eval_interaction(.Anthropic, 200u16, true, "text/event-stream", "base64", no_hdrs, "AAAA", mut base_buf, mut cur_buf, mut tools_buf)
+    assert !enc_err.ok
+    assert enc_err.mismatch is .None
+    assert enc_err.error_kind == .Some("UnsupportedEncoding")
+
+    let incomp: AiroRowReport = airo_eval_interaction(.OpenAiChat, 200u16, true, "text/event-stream", "", no_hdrs, "data: [DONE]\n\n", mut base_buf, mut cur_buf, mut tools_buf)
+    assert !incomp.ok
+    assert incomp.mismatch is .None
+    assert incomp.error_kind == .Some("IncompleteStream")
+    assert incomp.retryable == .Some(true)
+    assert incomp.proj.text_len == 0u64
+    assert incomp.proj.tools_json == "[]"
+}
+
+test "oracle accepts omitted, text, and utf-8 2xx bodyEncoding across all core chunk sizes" {
+    let sse: str = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+    let sse_j: str = airo_test_json_str(sse)
+    let hdr: str = "\"headers\":{\"content-type\":\"text/event-stream\"}"
+    let raw: str = "{\"version\":1,\"interactions\":[{\"response\":{\"status\":200,${hdr},\"body\":${sse_j}}},{\"response\":{\"status\":200,${hdr},\"bodyEncoding\":\"text\",\"body\":${sse_j}}},{\"response\":{\"status\":200,${hdr},\"bodyEncoding\":\"utf-8\",\"body\":${sse_j}}},{\"response\":{\"status\":200,${hdr},\"bodyEncoding\":\"gzip\",\"body\":${sse_j}}}]}"
+    let cache: AiroCacheState = match airo_parse_cassette(raw) {
+        .Ok { items } => .Loaded { path: "enc.json", items },
+        .Err { message } => .Failed { path: "enc.json", error: message },
+    }
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+
+    // airo_eval_cached -> airo_eval_interaction verifies [0, 1, 7, 64, 4096] chunk invariance.
+    let r_omit = airo_eval_cached(cache, .OpenAiChat, 0u64, mut base_buf, mut cur_buf, mut tools_buf)
+    let r_text = airo_eval_cached(cache, .OpenAiChat, 1u64, mut base_buf, mut cur_buf, mut tools_buf)
+    let r_utf8 = airo_eval_cached(cache, .OpenAiChat, 2u64, mut base_buf, mut cur_buf, mut tools_buf)
+    let r_gzip = airo_eval_cached(cache, .OpenAiChat, 3u64, mut base_buf, mut cur_buf, mut tools_buf)
+
+    assert r_omit.ok && (r_omit.mismatch is .None) && r_omit.finish == .Some(.Stop)
+    assert r_text.ok && (r_text.mismatch is .None) && r_text.finish == r_omit.finish
+    assert r_utf8.ok && (r_utf8.mismatch is .None) && r_utf8.finish == r_omit.finish
+    assert r_text.digest == r_omit.digest && r_utf8.digest == r_omit.digest
+    assert r_text.events == r_omit.events && r_utf8.events == r_omit.events
+    assert r_text.proj.text_len == r_omit.proj.text_len && r_utf8.proj.text_len == r_omit.proj.text_len
+    assert r_text.proj.text_sha == r_omit.proj.text_sha && r_utf8.proj.text_sha == r_omit.proj.text_sha
+    assert r_text.proj.events_json == r_omit.proj.events_json && r_utf8.proj.events_json == r_omit.proj.events_json
+    assert r_text.proj.tools_json == r_omit.proj.tools_json && r_utf8.proj.tools_json == r_omit.proj.tools_json
+
+    assert !r_gzip.ok && (r_gzip.mismatch is .None)
+    assert r_gzip.error_kind == .Some("UnsupportedEncoding")
+}
+
+test "oracle reports LoadError before UnsupportedEncoding and NonSse on 2xx missing or null body" {
+    let sse_hdr: str = "\"headers\":{\"content-type\":\"text/event-stream\"}"
+    let json_hdr: str = "\"headers\":{\"content-type\":\"application/json\"}"
+    let sse_cases: str = "{\"response\":{\"status\":200,${sse_hdr},\"body\":null}},{\"response\":{\"status\":200,${sse_hdr}}},{\"response\":{\"status\":200,${sse_hdr},\"bodyEncoding\":\"gzip\",\"body\":null}},{\"response\":{\"status\":200,${sse_hdr},\"bodyEncoding\":\"gzip\"}}"
+    let json_cases: str = "{\"response\":{\"status\":200,${json_hdr},\"body\":null}},{\"response\":{\"status\":200,${json_hdr}}},{\"response\":{\"status\":200,${json_hdr},\"bodyEncoding\":\"gzip\",\"body\":null}}"
+    let ctrl_cases: str = "{\"response\":{\"status\":200,${json_hdr},\"bodyEncoding\":\"gzip\",\"body\":\"{}\"}},{\"response\":{\"status\":200,${json_hdr},\"body\":\"{}\"}}"
+    let raw: str = "{\"version\":1,\"interactions\":[${sse_cases},${json_cases},${ctrl_cases}]}"
+    let cache: AiroCacheState = match airo_parse_cassette(raw) {
+        .Ok { items } => .Loaded { path: "null_body.json", items },
+        .Err { message } => .Failed { path: "null_body.json", error: message },
+    }
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+
+    for i in 0u64..7u64 {
+        let r = airo_eval_cached(cache, .OpenAiChat, i, mut base_buf, mut cur_buf, mut tools_buf)
+        assert !r.ok && r.error_kind == .Some("LoadError") && r.status == 0u16 && r.error_status == .Some(0u16)
+    }
+    let r_enc = airo_eval_cached(cache, .OpenAiChat, 7u64, mut base_buf, mut cur_buf, mut tools_buf)
+    assert !r_enc.ok && r_enc.error_kind == .Some("UnsupportedEncoding") && r_enc.status == 200u16 && r_enc.error_status == .Some(200u16)
+    let r_non_sse = airo_eval_cached(cache, .OpenAiChat, 8u64, mut base_buf, mut cur_buf, mut tools_buf)
+    assert !r_non_sse.ok && r_non_sse.error_kind == .Some("NonSse") && r_non_sse.status == 200u16 && r_non_sse.error_status == .Some(200u16)
+}
+
+test "oracle parses cassette headers leniently and reports exact mismatch offsets" {
+    let raw: str = "{\"version\":1,\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"Content-Type\":\"Text/Event-Stream; charset=UTF-8\"},\"body\":\"\"}},{\"response\":{\"status\":404,\"body\":null}}]}"
+    let parsed_ok: bool = match airo_parse_cassette(raw) {
+        .Ok { items } => {
+            if items.len() != 2u64 {
+                false
+            } else {
+                let first_ok: bool = match items[0] {
+                    .Ready { status, has_content_type, content_type, body_encoding, resp_body, .. } =>
+                        status == 200u16 && has_content_type && content_type == "text/event-stream" && body_encoding.len() == 0u64 && resp_body.len() == 0u64,
+                    .Invalid => false,
+                }
+                let second_ok: bool = match items[1] {
+                    .Ready { status, resp_body, .. } => status == 404u16 && resp_body.len() == 0u64,
+                    .Invalid => false,
+                }
+                first_ok && second_ok
+            }
+        }
+        .Err => false,
+    }
+    assert parsed_ok
+    assert airo_parse_cassette("{\"version\":1}") is .Err
+
+    let a: std.bytes.Bytes = std.bytes.Bytes.new()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    a.push_str("abcXdef")
+    b.push_str("abcYdef")
+    assert airo_first_diff(a.view_of(), a.view_of()) is .None
+    assert airo_first_diff(a.view_of(), b.view_of()) == .Some(3u64)
+    let m: AiroRunMeta = AiroRunMeta {
+        ok: true,
+        events: 1u64,
+        tool_calls: 0u64,
+        finish: .Some(.Stop),
+        raw_finish: "stop",
+        usage: ai.Usage {},
+        error_kind: "",
+        error_status: 0u16,
+        retryable: false,
+        retry_after_ms: .None,
+        error_msg: "",
+        proj: airo_empty_projection(),
+    }
+    let detail: str = airo_build_mismatch_detail(a.view_of(), b.view_of(), 3u64, m, m, "aa", "bb")
+    assert detail.contains("first_diff_byte=3")
+    assert detail.contains("base_digest=aa")
+    assert detail.contains("got_digest=bb")
+    assert detail.contains("base_ctx=[abcXdef]")
+    let safe: str = airo_format_safe_mismatch(7u64, a.view_of(), b.view_of(), 3u64, m, m)
+    assert safe.starts_with("chunk=7 first_diff_byte=3 ")
+    assert safe.contains("base_digest=") && safe.contains("got_digest=")
+    assert !safe.contains("base_ctx=") && !safe.contains("got_ctx=")
+    assert !safe.contains("abcXdef") && !safe.contains("abcYdef")
+    assert airo_ws_chunk_mismatch(7u64, a.view_of(), a.view_of(), m, m) is .None
+    let ws_safe_ok: bool = match airo_ws_chunk_mismatch(7u64, a.view_of(), b.view_of(), m, m) {
+        .Some(ws_detail) => ws_detail == safe,
+        .None => false,
+    }
+    assert ws_safe_ok
+}
+
+test "oracle replays synthetic WebSocket cassettes and checks provider catalogs" {
+    let send_ev: str = "{\"direction\":\"client\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.create\\\"}\"}"
+    let ok_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.completed\\\",\\\"response\\\":{\\\"id\\\":\\\"resp_1\\\",\\\"output\\\":[]}}\"}"
+    let err_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"bad ref\\\"},\\\"status\\\":400}\"}"
+    let single_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${ok_ev}]},{\"transport\":\"websocket\",\"events\":[]}]}"
+    let single_ok: bool = match airo_replay_ws_text(single_doc) {
+        .Ok { interactions, count, extra, errors, .. } => interactions == 2u64 && count == 1u64 && extra > 0u64 && errors == 0u64,
+        .Failed | .Invalid => false,
+    }
+    assert single_ok
+
+    let multi_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${err_ev},${send_ev},${ok_ev}]}]}"
+    let multi_ok: bool = match airo_replay_ws_text(multi_doc) {
+        .Ok { interactions, count, extra, errors, .. } => interactions == 1u64 && count == 2u64 && extra > 0u64 && errors == 1u64,
+        .Failed | .Invalid => false,
+    }
+    assert multi_ok
+
+    // WebSocket frames must not be dropped by HTTP SSE proxy keepalive filtering.
+    let null_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"null\"}"
+    let ka_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\": keepalive\"}"
+    let ws_null_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${null_ev},${ok_ev}]}]}"
+    let ws_ka_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${ka_ev},${ok_ev}]}]}"
+    let ws_null_failed: bool = match airo_replay_ws_text(ws_null_doc) {
+        .Failed { message } => message.contains("InvalidOutput"),
+        .Ok | .Invalid => false,
+    }
+    let ws_ka_failed: bool = match airo_replay_ws_text(ws_ka_doc) {
+        .Failed { message } => message.contains("InvalidOutput"),
+        .Ok | .Invalid => false,
+    }
+    assert ws_null_failed
+    assert ws_ka_failed
+
+    assert airo_replay_ws_text("{bad") is .Invalid
+    assert airo_replay_ws_text("{\"interactions\":[{\"transport\":\"websocket\"}]}") is .Invalid
+
+    let cat_doc: str = "{\"chat-completions\":{\"sample-a\":{},\"sample-b\":{}},\"responses\":{\"sample-c\":{}}}"
+    let cat_ok: bool = match airo_check_catalog_text("sample-provider", cat_doc) {
+        .Ok { count } => count == 3u64,
+        .Invalid => false,
+    }
+    assert cat_ok
+
+    assert airo_check_catalog_text("sample-provider", "{bad") is .Invalid
+    assert airo_check_catalog_text("sample-provider", "[]") is .Invalid
+    let no_leak: bool = match airo_check_catalog_text("sample-provider", "{\"chat-completions\":{\"secret-model-id\":1}}") {
+        .Invalid { message } => !message.contains("secret-model-id"),
+        .Ok => false,
+    }
+    assert no_leak
+}
+
+priv fn airo_test_json_str(s: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(s.len() + 16u64)
+    std.json.push_str(mut b, s)
+    b.to_str() ?? "\"\""
+}
+
+priv fn airo_test_b64(src: [u8]) -> str {
+    let out: str = ""
+    std.enc.push_base64(mut out, src, src.len(), std.enc.Base64.Standard)
+    out
+}
+
+priv fn airo_test_push_es_hdr(mut hb: std.bytes.Bytes, name: str, val: str) {
+    hb.push_byte(name.len().to_u8())
+    hb.push_str(name)
+    hb.push_byte(7u8)
+    hb.push_u16_be(val.len().to_u16())
+    hb.push_str(val)
+}
+
+priv fn airo_test_append_es_event(mut wire: std.bytes.Bytes, event_type: str, payload: str) {
+    let hb: std.bytes.Bytes = std.bytes.Bytes.with_capacity(96u64)
+    airo_test_push_es_hdr(mut hb, ":message-type", "event")
+    airo_test_push_es_hdr(mut hb, ":event-type", event_type)
+    airo_test_push_es_hdr(mut hb, ":content-type", "application/json")
+    let hv: [u8] = hb.view_of()
+    let total_len: u64 = 12u64 + hv.len() + payload.len() + 4u64
+    let frame: std.bytes.Bytes = std.bytes.Bytes.with_capacity(total_len)
+    frame.push_u32_be(total_len.to_u32())
+    frame.push_u32_be(hv.len().to_u32())
+    let pcrc: u32 = std.hash.crc32(frame.view_range(0u64, 8u64))
+    frame.push_u32_be(pcrc)
+    frame.push_bytes(hv)
+    frame.push_str(payload)
+    let mcrc: u32 = std.hash.crc32(frame.view_of())
+    frame.push_u32_be(mcrc)
+    wire.push_bytes(frame.view_of())
+}
+
+priv fn airo_test_bedrock_hello_fixture() -> (std.bytes.Bytes, str) {
+    let wire: std.bytes.Bytes = std.bytes.Bytes.new()
+    airo_test_append_es_event(mut wire, "messageStart", "{\"role\":\"assistant\"}")
+    airo_test_append_es_event(mut wire, "contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"Hello\"}}")
+    airo_test_append_es_event(mut wire, "contentBlockStop", "{\"contentBlockIndex\":0}")
+    airo_test_append_es_event(mut wire, "messageStop", "{\"stopReason\":\"end_turn\"}")
+    let b64: str = airo_test_b64(wire.view_of())
+    (move wire, b64)
+}
+
+test "oracle replays synthetic cohere, interactions, embeddings, and bedrock cassettes" {
+    let co_sse: str = "event: message-start\ndata: {\"id\":\"m1\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[],\"tool_plan\":\"\",\"tool_calls\":[],\"citations\":[]}}}\n\nevent: content-start\ndata: {\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"\"}}}}\n\nevent: content-delta\ndata: {\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"Hello \"}}}}\n\nevent: content-delta\ndata: {\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"world\"}}}}\n\nevent: content-end\ndata: {\"type\":\"content-end\",\"index\":0}\n\nevent: message-end\ndata: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"billed_units\":{\"input_tokens\":4,\"output_tokens\":1},\"tokens\":{\"input_tokens\":4,\"output_tokens\":2},\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n"
+    let co_j: str = airo_test_json_str(co_sse)
+    let co_raw: Vec<u8> = std.bytes.of_str(co_sse)
+    let co_b64: str = airo_test_b64(co_raw.view_of())
+    let co_doc: str = "{\"version\":1,\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"Content-Type\":\"text/event-stream; charset=utf-8\"},\"body\":${co_j}}},{\"response\":{\"status\":400,\"body\":\"{}\"}},{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{}\"}},{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":\"${co_b64}\",\"bodyEncoding\":\"BASE64\"}}]}"
+    let co_ok: bool = match airo_replay_extra_sse_text(.Cohere, co_doc) {
+        .Ok { interactions, count, .. } => interactions == 2u64 && count > 0u64,
+        .Failed | .Invalid => false,
+    }
+    assert co_ok
+    let co_incomp_j: str = airo_test_json_str("event: message-start\ndata: {\"id\":\"m1\",\"type\":\"message-start\",\"model\":\"test-secret-model\"}\n\n")
+    let co_incomp: bool = match airo_replay_extra_sse_text(.Cohere, "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${co_incomp_j}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert co_incomp
+    assert airo_replay_extra_sse_text(.Cohere, "{bad") is .Invalid
+
+    let gi_sse: str = "event: interaction.created\ndata: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"int_1\",\"model\":\"test-model\",\"object\":\"interaction\"}}\n\nevent: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\nevent: step.delta\ndata: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"Hi\"}}\n\nevent: step.stop\ndata: {\"event_type\":\"step.stop\",\"index\":0}\n\nevent: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"completed\",\"usage\":{\"total_input_tokens\":5,\"total_output_tokens\":2,\"total_tokens\":7}}}\n\nevent: done\ndata: [DONE]\n\n"
+    let gi_j: str = airo_test_json_str(gi_sse)
+    let gi_doc: str = "{\"version\":1,\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${gi_j}}},{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{}\"}}]}"
+    let gi_ok: bool = match airo_replay_extra_sse_text(.GoogleInteractions, gi_doc) {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count > 0u64,
+        .Failed | .Invalid => false,
+    }
+    assert gi_ok
+
+    let oa_emb: str = airo_test_json_str("{\"model\":\"test-model\",\"data\":[{\"embedding\":[1.0]},{\"embedding\":[2.0]}]}")
+    let oa_emb_doc: str = "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${oa_emb}}},{\"response\":{\"status\":429,\"body\":\"{}\"}}]}"
+    let oa_emb_ok: bool = match airo_replay_embed_text(.OpenAi, oa_emb_doc) {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 2u64,
+        .Failed | .Invalid => false,
+    }
+    assert oa_emb_ok
+
+    let gg_e1: str = airo_test_json_str("{\"embedding\":{\"values\":[0.1,-0.2]}}")
+    let gg_e2: str = airo_test_json_str("{\"embeddings\":[{\"values\":[0.5,0.25]},{\"values\":[-0.5,0.75]}]}")
+    let gg_emb_ok: bool = match airo_replay_embed_text(.Google, "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${gg_e1}}},{\"response\":{\"status\":200,\"body\":${gg_e2}}}]}") {
+        .Ok { interactions, count, .. } => interactions == 2u64 && count == 3u64,
+        .Failed | .Invalid => false,
+    }
+    assert gg_emb_ok
+
+    let co_emb: str = airo_test_json_str("{\"id\":\"emb-1\",\"embeddings\":{\"float\":[[0.1,0.2],[0.3,0.4]]}}")
+    let co_emb_ok: bool = match airo_replay_embed_text(.Cohere, "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${co_emb}}}]}") {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 2u64,
+        .Failed | .Invalid => false,
+    }
+    assert co_emb_ok
+
+    let bad_emb_j: str = airo_test_json_str("{\"model\":\"test-secret-model\",\"data\":\"bad\"}")
+    let bad_emb_ok: bool = match airo_replay_embed_text(.OpenAi, "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${bad_emb_j}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert bad_emb_ok
+
+    let raw_bin: Vec<u8> = air_decode_base64("/w==")?
+    assert raw_bin.len() == 1u64 && raw_bin[0u64] == 255u8
+
+    let (wire, br_b64) = airo_test_bedrock_hello_fixture()
+    let br_doc: str = "{\"version\":1,\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/vnd.amazon.eventstream\"},\"body\":\"${br_b64}\",\"bodyEncoding\":\"base64\"}},{\"response\":{\"status\":400,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{\\\"message\\\":\\\"bad\\\"}\"}}]}"
+    let br_ok: bool = match airo_replay_bedrock_text(br_doc) {
+        .Ok { interactions, count, extra, .. } => interactions == 1u64 && count == 4u64 && extra > 0u64,
+        .Failed | .Invalid => false,
+    }
+    assert br_ok
+
+    let br_no_enc_ok: bool = match airo_replay_bedrock_text("{\"interactions\":[{\"response\":{\"status\":200,\"body\":\"${br_b64}\"}}]}") {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 4u64,
+        .Failed | .Invalid => false,
+    }
+    assert br_no_enc_ok
+
+    wire.push_byte(1u8)
+    wire.push_byte(2u8)
+    wire.push_byte(3u8)
+    let trunc_b64: str = airo_test_b64(wire.view_of())
+    assert airo_replay_bedrock_text("{\"interactions\":[{\"response\":{\"status\":200,\"body\":\"${trunc_b64}\",\"bodyEncoding\":\"base64\"}}]}") is .Failed
+    assert airo_replay_bedrock_text("{\"interactions\":[{\"response\":{\"status\":200,\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"}}]}") is .Invalid
+    assert airo_replay_bedrock_text("{\"interactions\":[{\"response\":{\"status\":200,\"body\":\"${br_b64}\",\"bodyEncoding\":\"gzip\"}}]}") is .Invalid
+}
+
+test "oracle replays synthetic vertex embedding and decision cassettes" {
+    let vx_emb: str = airo_test_json_str("{\"predictions\":[{\"embeddings\":{\"values\":[0.1,0.2],\"statistics\":{\"token_count\":3}}},{\"embeddings\":{\"values\":[0.3,0.4],\"statistics\":{\"token_count\":4,\"truncated\":true}}}]}")
+    let vx_doc: str = "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${vx_emb}}},{\"response\":{\"status\":429,\"body\":\"{}\"}}]}"
+    let vx_ok: bool = match airo_replay_embed_text(.Vertex, vx_doc) {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 2u64,
+        .Failed | .Invalid => false,
+    }
+    assert vx_ok
+
+    let vx_bad: str = airo_test_json_str("{\"model\":\"test-secret-model\",\"predictions\":\"bad\"}")
+    let vx_bad_ok: bool = match airo_replay_embed_text(.Vertex, "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${vx_bad}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert vx_bad_ok
+
+    let s1_resp: str = airo_test_json_str("{\"model\":\"test-model\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.9}}}")
+    let s1_raw: Vec<u8> = std.bytes.of_str("{\"model\":\"test-model\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.9}}}")
+    let s1_b64: str = airo_test_b64(s1_raw.view_of())
+    let s1_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[]},{\"transport\":\"http\",\"request\":{\"url\":\"https://example.invalid/v1/systemone\"},\"response\":{\"status\":200,\"body\":${s1_resp}}},{\"transport\":\"http\",\"response\":{\"status\":429,\"body\":\"{}\"}},{\"transport\":\"http\",\"request\":{\"url\":\"https://example.invalid/v1/systemone\"},\"response\":{\"status\":200,\"body\":\"${s1_b64}\",\"bodyEncoding\":\"base64\"}}]}"
+    let s1_ok: bool = match airo_replay_decision_text(s1_doc) {
+        .Ok { interactions, count, protocol, .. } => interactions == 2u64 && count == 2u64 && protocol == "SystemOne",
+        .Failed | .Invalid => false,
+    }
+    assert s1_ok
+
+    let ggl_resp: str = airo_test_json_str("{\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.8,\"confidence\":0.8}}}")
+    let mixed_doc: str = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/systemone\"},\"response\":{\"status\":200,\"body\":${s1_resp}}},{\"request\":{\"url\":\"https://generativelanguage.googleapis.com/v1beta/decisions\"},\"response\":{\"status\":200,\"body\":${ggl_resp}}}]}"
+    let mixed_ok: bool = match airo_replay_decision_text(mixed_doc) {
+        .Ok { interactions, count, protocol, .. } => interactions == 2u64 && count == 2u64 && protocol == "SystemOne,Google",
+        .Failed | .Invalid => false,
+    }
+    assert mixed_ok
+
+    let bad_dec: str = airo_test_json_str("{\"model\":\"test-secret-model\",\"answers\":[]}")
+    let bad_dec_ok: bool = match airo_replay_decision_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/decisions\"},\"response\":{\"status\":200,\"body\":${bad_dec}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert bad_dec_ok
+
+    assert airo_replay_decision_text("{\"interactions\":[]}") is .Failed
+    assert airo_replay_decision_text("{\"interactions\":[{\"response\":{\"status\":500,\"body\":\"{}\"}}]}") is .Failed
+    assert airo_replay_decision_text("{bad") is .Invalid
+    assert airo_replay_decision_text("{\"interactions\":[{\"transport\":123}]}") is .Invalid
+    assert airo_replay_decision_text("{\"interactions\":[{\"request\":{\"bodyEncoding\":\"gzip\",\"body\":\"{}\"},\"response\":{\"status\":200,\"body\":${s1_resp}}}]}") is .Invalid
+}
+
+test "oracle replays synthetic image, speech, and transcription cassettes" {
+    let img_oa: str = airo_test_json_str("{\"data\":[{\"b64_json\":\"iVBORw0KGgo=\"}]}")
+    let img_gi: str = airo_test_json_str("{\"id\":\"job_1\",\"status\":\"in_progress\"}")
+    let img_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[]},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/responses\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":\"\"}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/images/generations\"},\"response\":{\"status\":429,\"body\":\"{}\"}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/images/generations\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${img_oa}}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.cloudflare.com/client/v4/accounts/acct/ai/run/test-img\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"image/png\"},\"body\":\"/9j/4AAQ\",\"bodyEncoding\":\"base64\"}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://generativelanguage.googleapis.com/v1beta/interactions\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${img_gi}}}]}"
+    let img_ok: bool = match airo_replay_image_text(img_doc) {
+        .Ok { interactions, count, extra, protocol, .. } => interactions == 3u64 && count == 2u64 && extra == 1u64 && protocol == "OpenAi,CloudflareWorkersAi,GoogleInteractions",
+        .Failed | .Invalid => false,
+    }
+    assert img_ok
+
+    let img_bad_body: str = airo_test_json_str("{\"model\":\"test-secret-model\",\"data\":[]}")
+    let img_bad_ok: bool = match airo_replay_image_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/images/generations\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${img_bad_body}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert img_bad_ok
+    assert airo_replay_image_text("{\"interactions\":[]}") is .Failed
+    assert airo_replay_image_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/responses\"},\"response\":{\"status\":200,\"body\":\"\"}}]}") is .Failed
+    assert airo_replay_image_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.cloudflare.com/client/v4/accounts/acct/ai/run/test-img\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"image/png\"},\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"}}]}") is .Invalid
+    assert airo_replay_image_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/images/generations\"},\"response\":{\"status\":200,\"body\":\"{}\",\"bodyEncoding\":\"gzip\"}}]}") is .Invalid
+    assert airo_replay_image_text("{bad") is .Invalid
+
+    let resp_txt_sse: str = airo_test_json_str("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r0\",\"output\":[{\"type\":\"message\"}]}}\n\n")
+    let resp_meta_sse: str = airo_test_json_str("data: {\"type\":\"response.completed\",\"response\":{\"id\":\"rm\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_m\",\"status\":\"completed\",\"result\":\"UklGRgAAAABXRUJQ\"}]}}\n\ndata: [DONE]\n\n")
+    let resp_oai_sse: str = airo_test_json_str("data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"image_generation_call\",\"id\":\"ig_o\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"result\":\"/9j/4AAQ\"}}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"ro\",\"output\":[{\"type\":\"image_generation_call\",\"id\":\"ig_o\",\"status\":\"completed\",\"output_format\":\"jpeg\",\"result\":\"/9j/4AAQ\"}]}}\n\n")
+    let resp_img_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/responses\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${resp_txt_sse}}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.meta.ai/v1/responses\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${resp_meta_sse}}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/responses\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream; charset=utf-8\"},\"body\":${resp_oai_sse}}}]}"
+    let resp_img_ok: bool = match airo_replay_image_text(resp_img_doc) {
+        .Ok { interactions, count, extra, protocol, .. } => interactions == 2u64 && count == 2u64 && extra == 2u64 && protocol == "Meta,OpenAi",
+        .Failed | .Invalid => false,
+    }
+    assert resp_img_ok
+
+    let sp_oa_sse: str = airo_test_json_str("data: {\"type\":\"speech.audio.delta\",\"audio\":\"AAAA\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\ndata: [DONE]\n\n")
+    let sp_ct_sse: str = airo_test_json_str("event: chunk\ndata: {\"type\":\"chunk\",\"data\":\"AQI=\"}\n\nevent: done\ndata: {\"type\":\"done\"}\n\n")
+    let sp_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/speech\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"audio/mpeg\"},\"body\":\"////\",\"bodyEncoding\":\"base64\"}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/speech\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream; charset=utf-8\"},\"body\":${sp_oa_sse}}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.cartesia.ai/tts/sse\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${sp_ct_sse}}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/speech\"},\"response\":{\"status\":500,\"body\":\"\"}}]}"
+    let sp_ok: bool = match airo_replay_speech_text(sp_doc) {
+        .Ok { interactions, count, protocol, .. } => interactions == 3u64 && count == 8u64 && protocol == "OpenAi,Cartesia",
+        .Failed | .Invalid => false,
+    }
+    assert sp_ok
+
+    let sp_bin_doc: str = "{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/speech\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"audio/mpeg\"},\"body\":\"/wD+QQ==\",\"bodyEncoding\":\"base64\"}}]}"
+    let sp_bin_ok: bool = match airo_replay_speech_text(sp_bin_doc) {
+        .Ok { interactions, count, protocol, .. } => interactions == 1u64 && count == 4u64 && protocol == "OpenAi",
+        .Failed | .Invalid => false,
+    }
+    assert sp_bin_ok
+
+    assert airo_replay_speech_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/audio/speech\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"audio/mpeg\"},\"body\":\"\",\"bodyEncoding\":\"base64\"}}]}") is .Failed
+    assert airo_replay_speech_text("{\"interactions\":[{\"request\":{\"url\":\"https://generativelanguage.googleapis.com/v1beta/models/test-tts:generateContent\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"audio/mpeg\"},\"body\":\"////\",\"bodyEncoding\":\"base64\"}}]}") is .Failed
+    assert airo_replay_speech_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/audio/speech\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"audio/mpeg\"},\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"}}]}") is .Invalid
+    assert airo_replay_speech_text("{\"interactions\":[]}") is .Failed
+
+    let tr_up: str = airo_test_json_str("{\"upload_url\":\"https://example.invalid/u\"}")
+    let tr_poll: str = airo_test_json_str("{\"id\":\"t1\",\"status\":\"processing\",\"text\":null}")
+    let tr_done: str = airo_test_json_str("{\"id\":\"t1\",\"status\":\"completed\",\"text\":\"hello\"}")
+    let tr_oa_raw: Vec<u8> = std.bytes.of_str("{\"text\":\"hi\"}")
+    let tr_oa_b64: str = airo_test_b64(tr_oa_raw.view_of())
+    let tr_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.eu.assemblyai.com/v2/upload\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${tr_up}}},{\"transport\":\"http\",\"request\":{\"method\":\"GET\",\"url\":\"https://api.eu.assemblyai.com/v2/transcript/t1\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${tr_poll}}},{\"transport\":\"http\",\"request\":{\"method\":\"GET\",\"url\":\"https://api.eu.assemblyai.com/v2/transcript/t1\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${tr_done}}},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/transcriptions\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"${tr_oa_b64}\",\"bodyEncoding\":\"base64\"}}]}"
+    let tr_ok: bool = match airo_replay_transcription_text(tr_doc) {
+        .Ok { interactions, count, protocol, .. } => interactions == 3u64 && count == 7u64 && protocol == "AssemblyAi,OpenAi",
+        .Failed | .Invalid => false,
+    }
+    assert tr_ok
+
+    // "café" is 4 Unicode scalars and 5 UTF-8 bytes; summary labels the byte count as bytes=.
+    let tr_utf8_body: str = airo_test_json_str("{\"text\":\"café\"}")
+    let tr_utf8_doc: str = "{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/transcriptions\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${tr_utf8_body}}}]}"
+    let tr_utf8_ok: bool = match airo_replay_transcription_text(tr_utf8_doc) {
+        .Ok { interactions, count, extra, errors, protocol } => {
+            let line = airo_format_summary_line(.Http { mode: .Transcription }, interactions, count, extra, errors, protocol)
+            count == 5u64 && line == "ai-oracle: replay-transcription ok interactions=1 bytes=5 protocol=OpenAi\n"
+        },
+        .Failed | .Invalid => false,
+    }
+    assert tr_utf8_ok
+
+    let tr_bad_body: str = airo_test_json_str("{\"model\":\"test-secret-model\"}")
+    let tr_bad_ok: bool = match airo_replay_transcription_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/audio/transcriptions\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${tr_bad_body}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert tr_bad_ok
+    assert airo_replay_transcription_text("{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"https://api.eu.assemblyai.com/v2/upload\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${tr_up}}}]}") is .Failed
+    assert airo_replay_transcription_text("{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/audio/transcriptions\"},\"response\":{\"status\":200,\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"}}]}") is .Invalid
+    assert airo_replay_transcription_text("{bad") is .Invalid
+}
+
+test "oracle replays synthetic video, extraction, compact, and chat-json cassettes" {
+    let v_sub: str = airo_test_json_str("   {\"id\":\"v1\",\"status\":\"pending\"}  ")
+    let v_poll: str = airo_test_json_str("{\"id\":\"v1\",\"status\":\"completed\",\"size\":\"1280x720\",\"seconds\":\"4\"}")
+    let v_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[]},{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://openrouter.ai/api/v1/videos\"},\"response\":{\"status\":202,\"headers\":{\"content-type\":\"application/json\"},\"body\":${v_sub}}},{\"transport\":\"http\",\"request\":{\"method\":\"GET\",\"url\":\"https://api.meta.ai/v1/videos/v1\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${v_poll}}},{\"transport\":\"http\",\"request\":{\"method\":\"GET\",\"url\":\"https://api.meta.ai/v1/videos/v1/content\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"video/mp4\"},\"body\":\"////\",\"bodyEncoding\":\"base64\"}},{\"transport\":\"http\",\"request\":{\"method\":\"GET\",\"url\":\"https://example.invalid/thumb\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"image/png\"},\"body\":\"iVBORw0KGgo=\",\"bodyEncoding\":\"base64\"}},{\"transport\":\"http\",\"request\":{\"method\":\"GET\",\"url\":\"https://example.invalid/clip.mp4\"},\"response\":{\"status\":200,\"body\":\"ftypmp42\"}}]}"
+    let v_ok = match airo_replay_video_text(.None, v_doc) {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 5u64
+                && count == 5u64
+                && errors == 0u64
+                && exit == 0u8
+                && report.contains("video: total=5 ok=5 fail=0\n")
+                && report.contains("OK 1 submit proto=openrouter status=202 job=queued assets=0")
+                && report.contains("OK 3 download kind=download status=200 bytes=3 type=video/mp4")
+                && report.contains("OK 4 download kind=other status=200 bytes=8 type=image/png")
+                && report.contains("OK 5 download kind=download status=200 bytes=8 type=unknown")
+        },
+        .Invalid => false,
+    }
+    assert v_ok
+
+    let v_xai: str = airo_test_json_str("{\"request_id\":\"r1\",\"status\":\"done\",\"video\":{\"url\":\"https://example.invalid/out.mp4\"}}")
+    let v_fixed_ok = match airo_replay_video_text(.Some(.Xai), "{\"interactions\":[{\"request\":{\"method\":\"GET\",\"url\":\"/videos/r1\"},\"response\":{\"status\":200,\"body\":${v_xai}}}]}") {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 1u64
+                && count == 1u64
+                && errors == 0u64
+                && exit == 0u8
+                && report == "OK 0 poll proto=xai status=200 job=completed assets=1\nvideo: total=1 ok=1 fail=0\n"
+        },
+        .Invalid => false,
+    }
+    assert v_fixed_ok
+
+    let v_mixed_doc = "{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"https://openrouter.ai/api/v1/videos\"},\"response\":{\"status\":202,\"headers\":{\"content-type\":\"application/json\"},\"body\":${v_sub}}},{\"request\":{\"method\":\"GET\",\"url\":\"https://example.invalid/b.mp4\"},\"response\":{\"status\":404,\"headers\":{\"content-type\":\"video/mp4\"},\"body\":\"nope\"}},{\"request\":{\"method\":\"GET\",\"url\":\"https://api.meta.ai/v1/videos/v1/content\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"video/mp4\"},\"body\":\"////\",\"bodyEncoding\":\"base64\"}}]}"
+    let v_mixed_want = "OK 0 submit proto=openrouter status=202 job=queued assets=0\nFAIL 1 download kind=download status=404 expected=200 bytes=4\nOK 2 download kind=download status=200 bytes=3 type=video/mp4\nvideo: total=3 ok=2 fail=1\n"
+    let v_mixed_ok = match airo_replay_video_text(.None, v_mixed_doc) {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 3u64
+                && count == 2u64
+                && errors == 1u64
+                && exit == 1u8
+                && report == v_mixed_want
+        },
+        .Invalid => false,
+    }
+    assert v_mixed_ok
+
+    let v_err_body: str = airo_test_json_str("{\"error\":{\"message\":\"test-secret-model\"}}")
+    let v_fail_doc: str = "{\"interactions\":[{\"request\":{\"method\":\"GET\",\"url\":\"https://example.invalid/a.mp4\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"video/mp4\"},\"body\":\"\",\"bodyEncoding\":\"base64\"}},{\"request\":{\"method\":\"GET\",\"url\":\"https://example.invalid/b.mp4\"},\"response\":{\"status\":404,\"headers\":{\"content-type\":\"video/mp4\"},\"body\":\"nope\"}},{\"request\":{\"method\":\"POST\",\"url\":\"https://example.invalid/unknown\"},\"response\":{\"status\":200,\"body\":\"{}\"}},{\"request\":{\"method\":\"POST\",\"url\":\"https://api.x.ai/v1/videos/generations\"},\"response\":{\"status\":500,\"body\":${v_err_body}}}]}"
+    let v_fail_ok = match airo_replay_video_text(.None, v_fail_doc) {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 4u64
+                && count == 0u64
+                && errors == 4u64
+                && exit == 1u8
+                && report.contains("video: total=4 ok=0 fail=4\n")
+                && !report.contains("test-secret-model")
+                && report.contains("error=empty_body")
+                && report.contains("expected=200")
+                && report.contains("error=unknown_protocol")
+        },
+        .Invalid => false,
+    }
+    assert v_fail_ok
+
+    let v_empty_ok = match airo_replay_video_text(.None, "{\"interactions\":[]}") {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 0u64
+                && count == 0u64
+                && errors == 0u64
+                && exit == 1u8
+                && report == "video: total=0 ok=0 fail=0\n"
+        },
+        .Invalid => false,
+    }
+    assert v_empty_ok
+    assert airo_replay_video_text(.None, "{\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"video/mp4\"},\"body\":\"!AAA\",\"bodyEncoding\":\"base64\"}}]}") is .Invalid
+    assert airo_replay_video_text(.None, "{bad") is .Invalid
+
+    let ext_body: str = airo_test_json_str("{\"model\":\"test-model\",\"answers\":{\"code\":{\"type\":\"text\",\"value\":\"OK\"}}}")
+    let ext_ok: bool = match airo_replay_count_text(.Extraction, "{\"interactions\":[{\"transport\":\"http\",\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${ext_body}}}]}") {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 1u64,
+        .Failed | .Invalid => false,
+    }
+    assert ext_ok
+    let ext_bad: str = airo_test_json_str("{\"success\":false,\"errors\":[{\"message\":\"test-secret-model\"}]}")
+    let ext_bad_ok: bool = match airo_replay_count_text(.Extraction, "{\"interactions\":[{\"response\":{\"status\":200,\"body\":${ext_bad}}}]}") {
+        .Failed { message } => !message.contains("test-secret-model"),
+        .Ok | .Invalid => false,
+    }
+    assert ext_bad_ok
+    assert airo_replay_count_text(.Extraction, "{\"interactions\":[]}") is .Failed
+
+    let cmp_body: str = airo_test_json_str("{\"object\":\"response.compaction\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"x\"}]}")
+    let cmp_sse: str = airo_test_json_str("data: {\"type\":\"response.completed\"}\n\n")
+    let cmp_doc: str = "{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/responses/compact?v=1\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":${cmp_body}}},{\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/responses\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${cmp_sse}}}]}"
+    let cmp_ok: bool = match airo_replay_count_text(.Compact, cmp_doc) {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 1u64,
+        .Failed | .Invalid => false,
+    }
+    assert cmp_ok
+    assert airo_replay_count_text(.Compact, "{\"interactions\":[{\"request\":{\"url\":\"https://api.openai.com/v1/responses\"},\"response\":{\"status\":200,\"body\":\"{}\"}}]}") is .Failed
+
+    let cj_body: str = airo_test_json_str("{\"id\":\"c1\",\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}")
+    let cj_sse: str = airo_test_json_str("data: [DONE]\n\n")
+    let cj_doc: str = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/chat/completions\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${cj_sse}}},{\"request\":{\"url\":\"https://example.invalid/v1/responses\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{}\"}},{\"request\":{\"url\":\"https://example.invalid/v1/chat/completions/\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json; charset=utf-8\"},\"body\":${cj_body}}}]}"
+    let cj_ok: bool = match airo_replay_count_text(.ChatJson, cj_doc) {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 1u64,
+        .Failed | .Invalid => false,
+    }
+    assert cj_ok
+    assert airo_replay_count_text(.ChatJson, "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/chat/completions\"},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${cj_sse}}}]}") is .Failed
+    assert airo_replay_count_text(.ChatJson, "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/chat/completions\"},\"response\":{\"status\":500,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{}\"}}]}") is .Failed
+}
+
+priv fn airo_test_embed_doc(req_json: str, resp_json: str) -> str {
+    let rq: str = airo_test_json_str(req_json)
+    let rs: str = airo_test_json_str(resp_json)
+    "{\"interactions\":[{\"request\":{\"body\":${rq}},\"response\":{\"status\":200,\"body\":${rs}}}]}"
+}
+
+priv fn airo_test_speech_media_type(req_fields: str) -> Option<str> fails { std.json.Bad } {
+    let sse: str = airo_test_json_str("data: {\"type\":\"speech.audio.delta\",\"audio\":\"AQ==\"}\n\ndata: {\"type\":\"speech.audio.done\"}\n\ndata: [DONE]\n\n")
+    let raw: str = "{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://api.openai.com/v1/audio/speech\"${req_fields}},\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${sse}}}"
+    let it: std.json.Value = std.json.decode<std.json.Value>(raw)?
+    let src_buf = std.bytes.Bytes.new()
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+    match airo_replay_walk_step(.Speech, it, mut src_buf, mut base_buf, mut cur_buf, mut tools_buf) {
+        .Ok { detail, .. } => .Some(detail),
+        .Skip | .Failed | .Invalid => .None,
+    }
+}
+
+priv fn airo_test_sse_row_status(status: u16, body: str) -> Option<u64> fails { std.json.Bad } {
+    let base_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let cur_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let line_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let no_hdrs: Vec<ai.Header> = []
+    let rep: AiroRowReport = airo_eval_interaction(.OpenAiChat, status, true, "text/event-stream", "", no_hdrs, body, mut base_buf, mut cur_buf, mut tools_buf)
+    airo_encode_row_line("s/row.json", .OpenAiChat, 0u64, rep, mut line_buf)
+    let line_str: str = line_buf.to_str() ?? ""
+    let decoded: std.json.Value = std.json.decode<std.json.Value>(line_str.trim())?
+    ai.internal.json_u64(decoded, "status")
+}
+
+test "oracle enforces nonzero replay counts, embed input counts, speech format, video poll kind, and SSE status" {
+    let empty_doc: str = "{\"interactions\":[]}"
+    let non2xx_doc: str = "{\"interactions\":[{\"response\":{\"status\":429,\"body\":\"{}\"}}]}"
+    let non_sse_doc: str = "{\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/json\"},\"body\":\"{}\"}}]}"
+    assert airo_replay_extra_sse_text(.Cohere, empty_doc) is .Failed
+    assert airo_replay_extra_sse_text(.Cohere, non_sse_doc) is .Failed
+    assert airo_replay_extra_sse_text(.GoogleInteractions, empty_doc) is .Failed
+    assert airo_replay_extra_sse_text(.GoogleInteractions, non2xx_doc) is .Failed
+    assert airo_replay_embed_text(.OpenAi, empty_doc) is .Failed
+    assert airo_replay_embed_text(.OpenAi, non2xx_doc) is .Failed
+    assert airo_replay_bedrock_text(empty_doc) is .Failed
+    assert airo_replay_bedrock_text(non2xx_doc) is .Failed
+
+    let oa_two: str = "{\"data\":[{\"embedding\":[1.0]},{\"embedding\":[2.0]}]}"
+    let oa_one: str = "{\"data\":[{\"embedding\":[1.0]}]}"
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":[\"a\",\"b\"]}", oa_two)) is .Ok
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":\"one\"}", oa_one)) is .Ok
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":[1,2,3]}", oa_one)) is .Ok
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":[[1,2],[3,4]]}", oa_two)) is .Ok
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":[\"a\",\"b\"]}", oa_one)) is .Failed
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":\"one\"}", oa_two)) is .Failed
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{\"input\":123}", oa_one)) is .Invalid
+    assert airo_replay_embed_text(.OpenAi, airo_test_embed_doc("{bad", oa_one)) is .Invalid
+
+    let gg_one: str = "{\"embedding\":{\"values\":[0.1]}}"
+    let gg_two: str = "{\"embeddings\":[{\"values\":[0.1]},{\"values\":[0.2]}]}"
+    assert airo_replay_embed_text(.Google, airo_test_embed_doc("{\"content\":{\"parts\":[{\"text\":\"a\"}]}}", gg_one)) is .Ok
+    assert airo_replay_embed_text(.Google, airo_test_embed_doc("{\"content\":{\"parts\":[{\"text\":\"a\"}]}}", gg_two)) is .Failed
+    assert airo_replay_embed_text(.Google, airo_test_embed_doc("{\"requests\":[{},{}]}", gg_two)) is .Ok
+    assert airo_replay_embed_text(.Google, airo_test_embed_doc("{\"requests\":[{},{}]}", gg_one)) is .Failed
+
+    let co_two: str = "{\"embeddings\":{\"float\":[[0.1],[0.2]]}}"
+    assert airo_replay_embed_text(.Cohere, airo_test_embed_doc("{\"texts\":[\"a\",\"b\"]}", co_two)) is .Ok
+    assert airo_replay_embed_text(.Cohere, airo_test_embed_doc("{\"texts\":[\"a\"]}", co_two)) is .Failed
+
+    let vx_two: str = "{\"predictions\":[{\"embeddings\":{\"values\":[0.1]}},{\"embeddings\":{\"values\":[0.2]}}]}"
+    assert airo_replay_embed_text(.Vertex, airo_test_embed_doc("{\"instances\":[{},{}]}", vx_two)) is .Ok
+    assert airo_replay_embed_text(.Vertex, airo_test_embed_doc("{\"instances\":[{}]}", vx_two)) is .Failed
+    let emb_201: bool = match airo_decode_embed_body(.OpenAi, 201u16, oa_one, .Some(1u64)) {
+        .Ok { count, .. } => count == 1u64,
+        .Skip | .Failed | .Invalid => false,
+    }
+    assert emb_201
+    let emb_429: bool = match airo_decode_embed_body(.OpenAi, 429u16, "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .None) {
+        .Failed { detail } => detail == "invalid embedding (RateLimit)",
+        .Skip | .Ok | .Invalid => false,
+    }
+    assert emb_429
+    let vx_0: bool = match airo_decode_embed_body(.Vertex, 0u16, vx_two, .None) {
+        .Failed { detail } => detail == "invalid embedding (ProviderUnknown)",
+        .Skip | .Ok | .Invalid => false,
+    }
+    assert vx_0
+
+    assert airo_test_speech_media_type("")? == .Some("audio/mpeg")
+    let pcm_body: str = airo_test_json_str("{\"response_format\":\"pcm\"}")
+    assert airo_test_speech_media_type(",\"body\":${pcm_body}")? == .Some("audio/pcm")
+    let wav_raw: Vec<u8> = std.bytes.of_str("{\"response_format\":\"wav\"}")
+    let wav_b64: str = airo_test_b64(wav_raw.view_of())
+    assert airo_test_speech_media_type(",\"body\":\"${wav_b64}\",\"bodyEncoding\":\"base64\"")? == .Some("audio/wav")
+
+    let v_no_st: str = airo_test_json_str("{\"request_id\":\"r1\"}")
+    let v_sub_doc: str = "{\"interactions\":[{\"request\":{\"method\":\"POST\",\"url\":\"https://api.x.ai/v1/videos/generations\"},\"response\":{\"status\":200,\"body\":${v_no_st}}}]}"
+    let v_poll_doc: str = "{\"interactions\":[{\"request\":{\"method\":\"GET\",\"url\":\"https://api.x.ai/v1/videos/r1\"},\"response\":{\"status\":200,\"body\":${v_no_st}}}]}"
+    let v_sub_ok = match airo_replay_video_text(.None, v_sub_doc) {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 1u64
+                && count == 1u64
+                && errors == 0u64
+                && exit == 0u8
+                && report.contains("job=queued")
+        },
+        .Invalid => false,
+    }
+    assert v_sub_ok
+    let v_poll_fail = match airo_replay_video_text(.None, v_poll_doc) {
+        .Report { interactions, count, errors, report, exit } => {
+            interactions == 1u64
+                && count == 0u64
+                && errors == 1u64
+                && exit == 1u8
+                && report.contains("error=InvalidOutput")
+        },
+        .Invalid => false,
+    }
+    assert v_poll_fail
+
+    let sse_ok: str = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+    let sse_bad: str = "data: [DONE]\n\n"
+    assert airo_test_sse_row_status(201u16, sse_ok)? == .Some(201u64)
+    assert airo_test_sse_row_status(202u16, sse_bad)? == .Some(202u64)
+}
+
+test "oracle fails closed on empty runs, LoadError, and chunk drift while allowing HTTP errors" {
+    let base_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let cur_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let no_hdrs: Vec<ai.Header> = []
+
+    let empty_counts: AiroRunCounts = AiroRunCounts { processed: 0u64, load_errors: 0u64, drift_rows: 0u64 }
+    assert airo_run_failure(empty_counts) == .Some("no eligible rows processed")
+
+    let ok_counts: AiroRunCounts = AiroRunCounts { processed: 0u64, load_errors: 0u64, drift_rows: 0u64 }
+    let ok_rep: AiroRowReport = airo_eval_interaction(.OpenAiChat, 200u16, true, "text/event-stream", "", no_hdrs, "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", mut base_buf, mut cur_buf, mut tools_buf)
+    let http_err: AiroRowReport = airo_eval_interaction(.OpenAiChat, 429u16, true, "application/json", "", no_hdrs, "{\"error\":\"rate_limit_exceeded\"}", mut base_buf, mut cur_buf, mut tools_buf)
+    airo_record_row(mut ok_counts, ok_rep)
+    airo_record_row(mut ok_counts, http_err)
+    assert ok_counts.processed == 2u64 && ok_counts.load_errors == 0u64 && ok_counts.drift_rows == 0u64
+    assert airo_run_failure(ok_counts) is .None
+
+    let load_counts: AiroRunCounts = AiroRunCounts { processed: 0u64, load_errors: 0u64, drift_rows: 0u64 }
+    let empty_rep: AiroRowReport = airo_eval_cached(AiroCacheState.Empty, .Anthropic, 0u64, mut base_buf, mut cur_buf, mut tools_buf)
+    let missing_rep: AiroRowReport = airo_eval_cached(AiroCacheState.Failed { path: "missing.json", error: "not found" }, .OpenAiChat, 0u64, mut base_buf, mut cur_buf, mut tools_buf)
+    let empty_items: Vec<AiroInteraction> = []
+    let oob_rep: AiroRowReport = airo_eval_cached(AiroCacheState.Loaded { path: "empty.json", items: empty_items }, .Google, 0u64, mut base_buf, mut cur_buf, mut tools_buf)
+    airo_record_row(mut load_counts, empty_rep)
+    airo_record_row(mut load_counts, missing_rep)
+    airo_record_row(mut load_counts, oob_rep)
+    assert load_counts.processed == 3u64 && load_counts.load_errors == 3u64 && load_counts.drift_rows == 0u64
+    assert airo_run_failure(load_counts) == .Some("processed=3 load_errors=3 drift=0")
+
+    let drift_counts: AiroRunCounts = AiroRunCounts { processed: 0u64, load_errors: 0u64, drift_rows: 0u64 }
+    let drift_rep: AiroRowReport = AiroRowReport {
+        status: 200u16,
+        is_http_error: false,
+        ok: true,
+        events: 1u64,
+        finish: .Some(.Stop),
+        raw_finish: "stop",
+        error: .None,
+        error_kind: .None,
+        error_status: .None,
+        retryable: .None,
+        retry_after_ms: .None,
+        digest: "aa",
+        mismatch: .Some(AiroMismatch { chunk: 7u64, detail: "first_diff_byte=1" }),
+        tool_calls: 0u64,
+        usage: ai.Usage {},
+        proj: airo_empty_projection(),
+    }
+    airo_record_row(mut drift_counts, drift_rep)
+    assert drift_counts.processed == 1u64 && drift_counts.load_errors == 0u64 && drift_counts.drift_rows == 1u64
+    assert airo_run_failure(drift_counts) == .Some("processed=1 load_errors=0 drift=1")
+}
+
+test "oracle verifies outbound decision request encoding parity" {
+    let s1_qs = "{\"dept\":{\"type\":\"choice\",\"instructions\":\"Team?\",\"criteria\":{\"billing\":\"Pay\",\"tech\":\"\"}},\"urg\":{\"type\":\"score\",\"instructions\":\"Urgency?\",\"criteria\":[\"Low\",\"High\"]},\"refund\":{\"type\":\"noul\",\"instructions\":\"Refund?\"}}"
+    let s1_req = "{\"model\":\"test-decision-1\",\"state\":\"duplicate charge\",\"questions\":${s1_qs}}"
+    assert check_decision_request_parity(.SystemOne, s1_req) is .None
+
+    let cf_req = "{\"model\":\"test-decision-1\",\"input\":{\"state\":\"duplicate charge\",\"questions\":${s1_qs}}}"
+    assert check_decision_request_parity(.Cloudflare, cf_req) is .None
+
+    let ggl_req = "{\"model\":\"test-decision-1\",\"input\":[{\"type\":\"text\",\"text\":\"duplicate charge\"}],\"questions\":${s1_qs}}"
+    assert check_decision_request_parity(.Google, ggl_req) is .None
+
+    // OpenAI: reordered question keys (`type` before `name`), input_json, and input_image data URL.
+    let oa_json_req = "{\"model\":\"test-decision-1\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_json\",\"data\":{\"plan\":\"pro\",\"ticket\":\"dup\"}}]}],\"questions\":[{\"type\":\"choice\",\"name\":\"dept\",\"instructions\":\"Team?\",\"choices\":[{\"value\":\"billing\",\"description\":\"Pay\"},{\"value\":\"tech\",\"description\":\"\"}]},{\"type\":\"score\",\"name\":\"urg\",\"instructions\":\"Urgency?\",\"levels\":[{\"label\":\"Low\"},{\"label\":\"High\"}]},{\"type\":\"predicate\",\"name\":\"refund\",\"instructions\":\"Refund?\"}]}"
+    assert check_decision_request_parity(.OpenAi, oa_json_req) is .None
+
+    let oa_img_req = "{\"model\":\"test-decision-1\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"check\"},{\"type\":\"input_image\",\"image_url\":\"data:image/jpeg;base64,AQID\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}"
+    assert check_decision_request_parity(.OpenAi, oa_img_req) is .None
+    let oa_mixed_mime_req = "{\"model\":\"test-decision-1\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"check\"},{\"type\":\"input_image\",\"image_url\":\"data:Image/JPEG;base64,AQID\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}"
+    assert check_decision_request_parity(.OpenAi, oa_mixed_mime_req) is .None
+
+    // Extra unencoded field fails semantic parity without leaking the model name.
+    let s1_extra = "{\"model\":\"test-secret-model\",\"state\":\"dup\",\"extra\":true,\"questions\":{\"refund\":{\"type\":\"noul\",\"instructions\":\"Refund?\"}}}"
+    let s1_extra_j = airo_test_json_str(s1_extra)
+    let s1_ok_j = airo_test_json_str("{\"model\":\"test-decision-1\",\"state\":\"dup\",\"questions\":{\"refund\":{\"type\":\"noul\",\"instructions\":\"Refund?\"}}}")
+    let s1_resp = airo_test_json_str("{\"model\":\"test-decision-1\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.9}}}")
+    let ok_doc = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/systemone\",\"body\":${s1_ok_j}},\"response\":{\"status\":200,\"body\":${s1_resp}}}]}"
+    assert airo_replay_decision_text(ok_doc) is .Ok
+
+    let bad_doc = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/systemone\",\"body\":${s1_extra_j}},\"response\":{\"status\":200,\"body\":${s1_resp}}}]}"
+    let bad_ok = match airo_replay_decision_text(bad_doc) {
+        .Failed { message } => {
+            message.contains("decision request encoding mismatch")
+                && !message.contains("test-secret-model")
+        },
+        .Ok | .Invalid => false,
+    }
+    assert bad_ok
+    assert check_decision_request_parity(.SystemOne, "{bad") is .Some(_)
+    assert check_decision_request_parity(.SystemOne, "{\"model\":\"m\"}") is .Some(_)
+}
+
+test "oracle decision parity covers singleton arrays, media placements, protocol mismatch, and blank bodies" {
+    let pred_qs = "{\"refund\":{\"type\":\"noul\",\"instructions\":\"Refund?\"}}"
+
+    // Singleton JSON array state keeps its array wrapper on SystemOne and Cloudflare.
+    let s1_one_obj = "{\"model\":\"test-decision-1\",\"state\":[{\"ticket\":1}],\"questions\":${pred_qs}}"
+    let s1_one_str = "{\"model\":\"test-decision-1\",\"state\":[\"x\"],\"questions\":${pred_qs}}"
+    let cf_one_obj = "{\"model\":\"test-decision-1\",\"input\":{\"state\":[{\"ticket\":1}],\"questions\":${pred_qs}}}"
+    assert check_decision_request_parity(.SystemOne, s1_one_obj) is .None
+    assert check_decision_request_parity(.SystemOne, s1_one_str) is .None
+    assert check_decision_request_parity(.Cloudflare, cf_one_obj) is .None
+
+    // SystemOne Assets, State, StateMessages, and Cloudflare Root media round-trips.
+    let assets_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "Photo:" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+        ],
+        questions: [.Predicate { name: "red", instructions: "Red?" }],
+    })?
+    assert check_decision_request_parity(.SystemOne, assets_json) is .None
+    let assets_val = std.json.decode<std.json.Value>(assets_json)?
+    let assets_req = reconstruct_decision_request(.SystemOne, assets_val)?
+    assert assets_req.media_placement == .Assets
+
+    let state_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+        model: "test-model",
+        input: [
+            .Media { media_type: "audio/x-wav", data_base64: "AAAA" },
+            .Media { media_type: "application/pdf", data_base64: "JVBE", filename: .Some("doc.pdf") },
+        ],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .State,
+    })?
+    assert check_decision_request_parity(.SystemOne, state_json) is .None
+    let state_val = std.json.decode<std.json.Value>(state_json)?
+    let state_req = reconstruct_decision_request(.SystemOne, state_val)?
+    assert state_req.media_placement == .State
+
+    let sm_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "See:" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+            .Json { value_json: "{\"k\":1}" },
+        ],
+        questions: [.Predicate { name: "ok", instructions: "OK?" }],
+        media_placement: .StateMessages,
+    })?
+    assert check_decision_request_parity(.SystemOne, sm_json) is .None
+    let sm_val = std.json.decode<std.json.Value>(sm_json)?
+    let sm_req = reconstruct_decision_request(.SystemOne, sm_val)?
+    assert sm_req.media_placement == .StateMessages
+
+    let cf_media_json = ai.encode_decision_request(.Cloudflare, ai.DecisionRequest {
+        model: "provider/test-decision",
+        input: [
+            .Text { text: "Compare:" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+            .Media { media_type: "audio/wav", data_base64: "AAAA" },
+            .Media { media_type: "video/mp4", data_base64: "BBBB" },
+        ],
+        questions: [.Predicate { name: "red", instructions: "Red?" }],
+    })?
+    assert check_decision_request_parity(.Cloudflare, cf_media_json) is .None
+    let cf_media_val = std.json.decode<std.json.Value>(cf_media_json)?
+    let cf_media_req = reconstruct_decision_request(.Cloudflare, cf_media_val)?
+    assert cf_media_req.media_placement == .Root
+
+    let mixed_media = "{\"model\":\"m\",\"state\":[\"<image-1>\"],\"assets\":{\"<image-1>\":{\"type\":\"image\",\"format\":\"png\",\"data_base64\":\"AQID\"}},\"images\":[\"data:image/png;base64,AQID\"],\"questions\":${pred_qs}}"
+    assert check_decision_request_parity(.SystemOne, mixed_media) is .Some(_)
+
+    // Each generated <image-N> asset ref is consumed once in order; matching literal text stays text.
+    let dup_asset_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "<image-1>" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+        ],
+        questions: [.Predicate { name: "red", instructions: "Red?" }],
+    })?
+    assert check_decision_request_parity(.SystemOne, dup_asset_json) is .None
+
+    let ooo_text_asset_json = ai.encode_decision_request(.SystemOne, ai.DecisionRequest {
+        model: "test-model",
+        input: [
+            .Text { text: "<image-2>" },
+            .Media { media_type: "image/png", data_base64: "AQID" },
+            .Media { media_type: "image/jpeg", data_base64: "BBBB" },
+        ],
+        questions: [.Predicate { name: "red", instructions: "Red?" }],
+    })?
+    assert check_decision_request_parity(.SystemOne, ooo_text_asset_json) is .None
+
+    let bad_assets: Vec<str> = [
+        "{\"model\":\"m\",\"state\":[\"<image-2>\",\"<image-1>\"],\"assets\":{\"<image-1>\":{\"type\":\"image\",\"format\":\"png\",\"data_base64\":\"AQID\"},\"<image-2>\":{\"type\":\"image\",\"format\":\"jpeg\",\"data_base64\":\"BBBB\"}},\"questions\":${pred_qs}}",
+        "{\"model\":\"m\",\"state\":[\"<image-1>\"],\"assets\":{\"<image-1>\":{\"type\":\"image\",\"format\":\"png\",\"data_base64\":\"AQID\"},\"<image-2>\":{\"type\":\"image\",\"format\":\"jpeg\",\"data_base64\":\"BBBB\"}},\"questions\":${pred_qs}}",
+        "{\"model\":\"m\",\"state\":[\"custom\"],\"assets\":{\"custom\":{\"type\":\"image\",\"format\":\"png\",\"data_base64\":\"AQID\"}},\"questions\":${pred_qs}}",
+    ]
+    for bad_req in bad_assets {
+        assert check_decision_request_parity(.SystemOne, bad_req) is .Some(_)
+    }
+
+    // Plain JSON state with extra keys or non-canonical media shapes stays plain JSON.
+    let plain_states: Vec<str> = [
+        "[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"},\"ticket\":1}]",
+        "[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\",\"detail\":\"high\"}}]",
+        "[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:video/mp4;base64,AQID\"}}]",
+        "[{\"type\":\"image_url\",\"image_url\":{\"url\":\"DATA:image/png;BASE64,AQID\"}}]",
+        "[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"AAAA\",\"format\":\"x-wav\"}}]",
+        "[{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"\",\"format\":\"wav\"}}]",
+        "[{\"type\":\"file\",\"file\":{\"file_data\":\"data:image/png;base64,AQID\"}}]",
+        "[{\"type\":\"file\",\"file\":{\"file_data\":\"data:application/pdf;base64,JVBE\",\"filename\":123}}]",
+        "[{\"type\":\"file\",\"file\":{\"file_data\":\"data:application/pdf;base64,JVBE\",\"filename\":\"a.pdf\",\"extra\":true}}]",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"}}]}],\"ticket\":1}",
+        "{\"messages\":[{\"role\":\"user\",\"name\":\"u\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"}}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"ticket\":1},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"}}]}]}",
+        "{\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"file\":{\"file_data\":\"data:application/pdf;base64,JVBE\"}}]}]}",
+    ]
+    for st in plain_states {
+        let req_json = "{\"model\":\"test-model\",\"state\":${st},\"questions\":${pred_qs}}"
+        assert check_decision_request_parity(.SystemOne, req_json) is .None
+        let val = std.json.decode<std.json.Value>(req_json)?
+        let req = reconstruct_decision_request(.SystemOne, val)?
+        assert req.media_placement == .Default
+    }
+
+    // Exact file without filename and mixed exact-media + extra-key JSON stay lossless under .State.
+    let file_no_name = "{\"model\":\"test-model\",\"state\":[{\"type\":\"file\",\"file\":{\"file_data\":\"data:application/pdf;base64,JVBE\"}}],\"questions\":${pred_qs}}"
+    assert check_decision_request_parity(.SystemOne, file_no_name) is .None
+    let file_no_name_val = std.json.decode<std.json.Value>(file_no_name)?
+    let file_no_name_req = reconstruct_decision_request(.SystemOne, file_no_name_val)?
+    assert file_no_name_req.media_placement == .State
+
+    let mixed_state = "{\"model\":\"test-model\",\"state\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AQID\"},\"ticket\":1}],\"questions\":${pred_qs}}"
+    assert check_decision_request_parity(.SystemOne, mixed_state) is .None
+    let mixed_state_val = std.json.decode<std.json.Value>(mixed_state)?
+    let mixed_state_req = reconstruct_decision_request(.SystemOne, mixed_state_val)?
+    assert mixed_state_req.media_placement == .State
+
+    // Request/response protocol mismatch on a custom /decisions host fails closed.
+    let oa_req = airo_test_json_str("{\"model\":\"test-decision-1\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}")
+    let ggl_resp = airo_test_json_str("{\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.8}}}")
+    let mismatch_doc = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/decisions\",\"body\":${oa_req}},\"response\":{\"status\":200,\"body\":${ggl_resp}}}]}"
+    let mismatch_ok = match airo_replay_decision_text(mismatch_doc) {
+        .Failed { message } => message.contains("does not match response protocol"),
+        .Ok | .Invalid => false,
+    }
+    assert mismatch_ok
+
+    // Present empty or whitespace-only request.body fails; absent or null stays response-only.
+    let s1_resp = airo_test_json_str("{\"model\":\"test-decision-1\",\"answers\":{\"refund\":{\"type\":\"noul\",\"noul\":0.9}}}")
+    let empty_doc = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/systemone\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":${s1_resp}}}]}"
+    let ws_doc = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/systemone\",\"body\":\"  \\n\\t\"},\"response\":{\"status\":200,\"body\":${s1_resp}}}]}"
+    let null_doc = "{\"interactions\":[{\"request\":{\"url\":\"https://example.invalid/v1/systemone\",\"body\":null},\"response\":{\"status\":200,\"body\":${s1_resp}}}]}"
+    assert airo_replay_decision_text(empty_doc) is .Failed
+    assert airo_replay_decision_text(ws_doc) is .Failed
+    assert airo_replay_decision_text(null_doc) is .Ok
+
+    // Lossless JSON number equality.
+    assert !json_numbers_equal("9007199254740992", "9007199254740993")
+    assert !json_numbers_equal("0.100000000000000005", "0.100000000000000006")
+    assert json_numbers_equal("1", "1.0")
+    assert json_numbers_equal("1", "1e+0")
+    assert json_numbers_equal("100", "1e2")
+    assert json_numbers_equal("0.10", "1e-1")
+    assert json_numbers_equal("-0", "0.0")
+    assert !json_numbers_equal("1e99999999999999999999", "1e99999999999999999998")
+
+    // Data URL parsing and OpenAI non-base64 data: URL rejection.
+    assert parse_data_url("data:image/png,foo;base64,bar") is .None
+    assert parse_data_url("data:text/plain,abc") is .None
+    assert parse_data_url("data:;base64,AQID") is .None
+    assert parse_data_url("data:image/png;base64,") is .None
+    assert parse_data_url("data:image/png;base64,!!!!") is .None
+    assert parse_data_url("data:image/png;base64,YQ") is .None
+    assert parse_data_url("data:image/png;base64,AB==") is .None
+    assert parse_data_url("data:not a mime;base64,AQID") is .None
+    assert parse_data_url("data:text/plain;charset=utf-8;base64,AQID") is .None
+    assert parse_data_url("data:image/png;name=a.png;base64,AQID") is .None
+    assert parse_data_url("data:image/png;charset;base64,AQID") is .None
+    assert parse_data_url("data:image/png;;base64,AQID") is .None
+    assert parse_data_url("data:image/png;base64,AQ ID") is .None
+    let ci_ok = match parse_data_url("DATA:image/png;BASE64,AQID") {
+        .Some((mt, data)) => mt == "image/png" && data == "AQID",
+        .None => false,
+    }
+    assert ci_ok
+    let mixed_ok = match parse_data_url("DATA:Image/PNG;BASE64,SGVsbG8=") {
+        .Some((mt, data)) => mt == "Image/PNG" && data == "SGVsbG8=",
+        .None => false,
+    }
+    assert mixed_ok
+    let oa_extra_param = "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;name=a.png;base64,AQID\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}"
+    let oa_extra_param_ok = match check_decision_request_parity(.OpenAi, oa_extra_param) {
+        .Some(msg) => msg.contains("could not be reconstructed"),
+        .None => false,
+    }
+    assert oa_extra_param_ok
+    let oa_bad_data = "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:text/plain,abc\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}"
+    let oa_comma_data = "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png,foo;base64,bar\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}"
+    let oa_bad_b64 = "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,!!!!\"}]}],\"questions\":[{\"name\":\"refund\",\"type\":\"predicate\",\"instructions\":\"Refund?\"}]}"
+    let cf_bad_b64 = "{\"model\":\"m\",\"input\":{\"state\":\"hi\",\"images\":[\"data:image/png;base64,!!!!\"],\"questions\":${pred_qs}}}"
+    assert check_decision_request_parity(.OpenAi, oa_bad_data) is .Some(_)
+    assert check_decision_request_parity(.OpenAi, oa_comma_data) is .Some(_)
+    assert check_decision_request_parity(.OpenAi, oa_bad_b64) is .Some(_)
+    assert check_decision_request_parity(.Cloudflare, cf_bad_b64) is .Some(_)
+
+    // Google http:// URI is routed to url and rejected; https:// and file URIs pass.
+    let ggl_http = "{\"model\":\"m\",\"input\":[{\"type\":\"image\",\"mime_type\":\"image/png\",\"uri\":\"http://example.invalid/a.png\"}],\"questions\":${pred_qs}}"
+    let ggl_https = "{\"model\":\"m\",\"input\":[{\"type\":\"image\",\"mime_type\":\"image/png\",\"uri\":\"https://example.invalid/a.png\"}],\"questions\":${pred_qs}}"
+    let ggl_file = "{\"model\":\"m\",\"input\":[{\"type\":\"image\",\"mime_type\":\"image/png\",\"uri\":\"files/abc123\"}],\"questions\":${pred_qs}}"
+    assert check_decision_request_parity(.Google, ggl_http) is .Some(_)
+    assert check_decision_request_parity(.Google, ggl_https) is .None
+    assert check_decision_request_parity(.Google, ggl_file) is .None
+}
+
+priv fn airo_test_cohere_walk_digests(json_text: str) -> Option<Vec<str>> fails { std.json.Bad, std.Malformed } {
+    let items = air_load_interactions(json_text)?
+    let src_buf = std.bytes.Bytes.new()
+    let base_buf = std.bytes.Bytes.new()
+    let cur_buf = std.bytes.Bytes.new()
+    let tools_buf = std.bytes.Bytes.new()
+    let digests: Vec<str> = []
+    for ii in 0u64..items.len() {
+        let step = airo_replay_walk_step(
+            .ExtraSse { proto: .Cohere },
+            items.get(ii),
+            mut src_buf,
+            mut base_buf,
+            mut cur_buf,
+            mut tools_buf,
+        )
+        match step {
+            .Skip => (),
+            .Ok => {
+                if base_buf.len() == 0u64 { return .None }
+                if airo_first_diff(base_buf.view_of(), cur_buf.view_of()) is .Some(_) { return .None }
+                digests.push(std.enc.hex_32(std.crypto.sha256(base_buf.view_of())))
+            },
+            .Failed | .Invalid => return .None,
+        }
+    }
+    .Some(digests)
+}
+
+test "oracle skips prepended websocket interactions in extra-sse, embed, and bedrock modes" {
+    let ws_row: str = "{\"transport\":\"websocket\",\"events\":[{\"direction\":\"client\",\"kind\":\"text\",\"body\":\"{}\"}]}"
+    let ws_only_doc: str = "{\"version\":1,\"interactions\":[${ws_row}]}"
+    let bad_transport_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":123}]}"
+
+    // (a) ExtraSse (Cohere): identical HTTP counts and canonical event fingerprints, no missing-response error.
+    let co_sse: str = "event: message-start\ndata: {\"id\":\"m1\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\",\"content\":[],\"tool_plan\":\"\",\"tool_calls\":[],\"citations\":[]}}}\n\nevent: content-start\ndata: {\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"\"}}}}\n\nevent: content-delta\ndata: {\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"Hello\"}}}}\n\nevent: content-end\ndata: {\"type\":\"content-end\",\"index\":0}\n\nevent: message-end\ndata: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"billed_units\":{\"input_tokens\":4,\"output_tokens\":1},\"tokens\":{\"input_tokens\":4,\"output_tokens\":1},\"cached_tokens\":0}}}\n\ndata: [DONE]\n\n"
+    let co_j: str = airo_test_json_str(co_sse)
+    let co_http_row: str = "{\"transport\":\"http\",\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${co_j}}}"
+    let co_http_doc: str = "{\"version\":1,\"interactions\":[${co_http_row}]}"
+    let co_mixed_doc: str = "{\"version\":1,\"interactions\":[${ws_row},${co_http_row}]}"
+    let (co_ok, co_ix, co_cnt, co_extra, co_errs, co_proto) = match airo_replay_extra_sse_text(.Cohere, co_http_doc) {
+        .Ok { interactions, count, extra, errors, protocol } => (true, interactions, count, extra, errors, protocol),
+        .Failed | .Invalid => (false, 0u64, 0u64, 0u64, 0u64, ""),
+    }
+    assert co_ok && co_ix == 1u64 && co_cnt > 0u64
+    let co_mixed_ok: bool = match airo_replay_extra_sse_text(.Cohere, co_mixed_doc) {
+        .Ok { interactions, count, extra, errors, protocol } => {
+            interactions == co_ix && count == co_cnt && extra == co_extra && errors == co_errs && protocol == co_proto
+        },
+        .Failed | .Invalid => false,
+    }
+    assert co_mixed_ok
+    let co_fps_ok: bool = match (airo_test_cohere_walk_digests(co_http_doc)?, airo_test_cohere_walk_digests(co_mixed_doc)?) {
+        (.Some(a), .Some(b)) => a.len() == 1u64 && b.len() == 1u64 && a[0u64] == b[0u64],
+        (.Some(_), .None) | (.None, .Some(_)) | (.None, .None) => false,
+    }
+    assert co_fps_ok
+    assert airo_replay_extra_sse_text(.Cohere, ws_only_doc) is .Failed
+    let co_bad_tr: bool = match airo_replay_extra_sse_text(.Cohere, bad_transport_doc) {
+        .Invalid { message } => message.contains("transport is not a string"),
+        .Ok | .Failed => false,
+    }
+    assert co_bad_tr
+
+    // (b) Embed: only the HTTP row counts.
+    let oa_emb: str = airo_test_json_str("{\"model\":\"test-model\",\"data\":[{\"embedding\":[1.0]},{\"embedding\":[2.0]}]}")
+    let emb_mixed_doc: str = "{\"version\":1,\"interactions\":[${ws_row},{\"transport\":\"http\",\"response\":{\"status\":200,\"body\":${oa_emb}}}]}"
+    let emb_ok: bool = match airo_replay_embed_text(.OpenAi, emb_mixed_doc) {
+        .Ok { interactions, count, .. } => interactions == 1u64 && count == 2u64,
+        .Failed | .Invalid => false,
+    }
+    assert emb_ok
+    assert airo_replay_embed_text(.OpenAi, ws_only_doc) is .Failed
+    let emb_bad_tr: bool = match airo_replay_embed_text(.OpenAi, bad_transport_doc) {
+        .Invalid { message } => message.contains("transport is not a string"),
+        .Ok | .Failed => false,
+    }
+    assert emb_bad_tr
+
+    // (c) Bedrock: only the HTTP row counts.
+    let (_, br_b64) = airo_test_bedrock_hello_fixture()
+    let br_http_row: str = "{\"transport\":\"http\",\"response\":{\"status\":200,\"headers\":{\"content-type\":\"application/vnd.amazon.eventstream\"},\"body\":\"${br_b64}\",\"bodyEncoding\":\"base64\"}}"
+    let (br_ok, br_extra) = match airo_replay_bedrock_text("{\"version\":1,\"interactions\":[${br_http_row}]}") {
+        .Ok { interactions, count, extra, .. } => (interactions == 1u64 && count == 4u64 && extra > 0u64, extra),
+        .Failed | .Invalid => (false, 0u64),
+    }
+    assert br_ok
+    let br_mixed_ok: bool = match airo_replay_bedrock_text("{\"version\":1,\"interactions\":[${ws_row},${br_http_row}]}") {
+        .Ok { interactions, count, extra, .. } => interactions == 1u64 && count == 4u64 && extra == br_extra,
+        .Failed | .Invalid => false,
+    }
+    assert br_mixed_ok
+    assert airo_replay_bedrock_text(ws_only_doc) is .Failed
+    let br_bad_tr: bool = match airo_replay_bedrock_text(bad_transport_doc) {
+        .Invalid { message } => message.contains("transport is not a string"),
+        .Ok | .Failed => false,
+    }
+    assert br_bad_tr
+}
+
+test "airo_cli_run ignores EPIPE on non-corpus commands and fails closed on corpus runs" {
+    provide { std.sys.Fs.Empty, std.sys.Stdio.BrokenPipe } {
+        assert airo_cli_run(["--help"]) == 0u8
+        assert airo_cli_run(["--self-check"]) == 0u8
+    }
+    let sse = airo_test_json_str("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+    let cassette = "{\"version\":1,\"interactions\":[{\"response\":{\"status\":200,\"headers\":{\"content-type\":\"text/event-stream\"},\"body\":${sse}}}]}"
+    let index = "{\"path\":\"one.json\",\"protocol\":\"OpenAiChat\",\"interaction\":0,\"chunks\":[1,7,64,4096]}\n"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/rec")?
+        std.sys.Fs.write("/rec/one.json", std.bytes.of_str(cassette))?
+        std.sys.Fs.write("/index.jsonl", std.bytes.of_str(index))?
+        provide { std.sys.Stdio.Null } {
+            assert airo_cli_run(["--recordings-dir", "/rec", "--index", "/index.jsonl"]) == 0u8
+        }
+        provide { std.sys.Stdio.BrokenPipe } {
+            assert airo_cli_run(["--recordings-dir", "/rec", "--index", "/index.jsonl"]) == 1u8
+        }
+    }
+}
+
+test "oracle CLI parses and evaluates --check-errors conformance vectors" {
+    assert AIRO_USAGE.contains("--check-errors")
+    let ok_sp: bool = match airo_parse_args(["--check-errors", "errs.json"]) {
+        .CheckErrors { path } => path == "errs.json",
+        .Run | .Help | .SelfCheck | .Replay | .CheckCatalog | .Error => false,
+    }
+    assert ok_sp
+    let ok_eq: bool = match airo_parse_args(["--check-errors=dir/errs.json"]) {
+        .CheckErrors { path } => path == "dir/errs.json",
+        .Run | .Help | .SelfCheck | .Replay | .CheckCatalog | .Error => false,
+    }
+    assert ok_eq
+    assert airo_parse_args(["--check-errors"]) is .Error
+    assert airo_parse_args(["--check-errors", ""]) is .Error
+    assert airo_parse_args(["--check-errors", "a.json", "--check-catalog", "p", "c.json"]) is .Error
+
+    let pass_doc = "[{\"name\":\"401\",\"status\":401,\"body\":\"{\\\"error\\\":{\\\"type\\\":\\\"authentication_error\\\"}}\",\"expected\":{\"reason\":\"Authentication\",\"retryable\":false}},{\"name\":\"429\",\"status\":429,\"headers\":{\"retry-after-ms\":\"250\"},\"body\":\"{}\",\"expected\":{\"reason\":\"RateLimit\",\"retryable\":true,\"retryAfterMs\":250}},{\"name\":\"503\",\"status\":503,\"body\":\"{}\",\"expected\":{\"reason\":\"Provider\",\"problem\":\"internal\",\"retryable\":true}}]"
+    let ok_pass: bool = match airo_check_errors_text(pass_doc) {
+        .Done { passed, total, failures } => passed == 3u64 && total == 3u64 && failures.len() == 0u64,
+        .Invalid => false,
+    }
+    assert ok_pass
+
+    let fail_doc = "[{\"name\":\"mismatch\",\"status\":401,\"body\":\"{}\",\"expected\":{\"reason\":\"RateLimit\",\"retryable\":true}}]"
+    let ok_fail: bool = match airo_check_errors_text(fail_doc) {
+        .Done { passed, total, failures } => passed == 0u64 && total == 1u64 && failures.len() == 1u64,
+        .Invalid => false,
+    }
+    assert ok_fail
+
+    assert airo_check_errors_text("[]") is .Invalid
+    assert airo_check_errors_text("{}") is .Invalid
+}
