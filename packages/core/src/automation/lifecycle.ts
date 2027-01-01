@@ -426,6 +426,10 @@ const watchIn = (status: "Active" | "Paused", cursor: string | null) =>
 const noted = (history: History, note: Note | undefined, at: number, failures?: "reset" | "count"): History => {
   const count = failures === undefined ? {} : { failures: failures === "reset" ? 0 : history.failures + 1 }
   if (note?.lastOutcome === undefined) return { ...history, ...note, ...count }
+  // Expiry and config-disabled deferrals are not run attempts, so keep the last run's output and delivery session.
+  if (note.lastOutcome === "expired" || note.lastOutcome === "disabled") {
+    return { ...history, ...note, lastOutcomeAt: at, ...count }
+  }
   const lastMessageID = "lastMessageID" in note ? note.lastMessageID : history.lastMessageID
   return {
     runCount: history.runCount,
