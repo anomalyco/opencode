@@ -546,6 +546,8 @@ pub struct FilesPane {
     pub(crate) dir_results: (std::sync::mpsc::Sender<DirBatch>, std::sync::mpsc::Receiver<DirBatch>),
     /// In-flight `spawn_dir_batch` workers not yet drained from `dir_results` (1:1 via `DirBatchGuard`).
     pub(crate) pending_dir_batches: std::cell::Cell<usize>,
+    /// Background-encoded image clipboard writes, drained by `poll_files`.
+    pub(crate) clipboard_writes: image::ClipboardWrites,
     /// Active per-session debounced or running file searches, pruned once settled or forgotten.
     pub(crate) find_fetches: HashMap<String, data::FindFetch>,
     pub(crate) find_seq: u64,
@@ -615,6 +617,7 @@ impl Default for FilesPane {
             shown_trees: Vec::new(),
             dir_results: std::sync::mpsc::channel(),
             pending_dir_batches: std::cell::Cell::new(0),
+            clipboard_writes: Default::default(),
             find_fetches: HashMap::new(),
             find_seq: 0,
             deferred_search: None,

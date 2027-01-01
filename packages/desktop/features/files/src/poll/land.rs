@@ -135,14 +135,14 @@ pub(super) fn land_read(host: &mut dyn FilesHost, landed: content::Landed, tx: &
         let seq = pane.next_image_seq();
         let dseq = pane.next_doc_seq();
         let (picture, svg_deferred, body) = match body {
-            content::Body::Image { len, image } => (
-                image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq)),
+            content::Body::Image { len, image, png } => (
+                image.map(|h| image::FileImage::from_handle(h, len as u64, false, seq, png)),
                 None,
                 content::Body::Binary(len),
             ),
             content::Body::Svg { text, len, image } => match image {
                 Some(h) => (
-                    Some(image::FileImage::from_handle(h, len as u64, true, seq)),
+                    Some(image::FileImage::from_handle(h, len as u64, true, seq, None)),
                     None,
                     content::Body::Text(text),
                 ),

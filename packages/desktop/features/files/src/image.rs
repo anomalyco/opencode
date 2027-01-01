@@ -3,10 +3,10 @@
 //! `PreviewControls`, and panned once zoomed (rune-kit's `Stage`). An SVG previews this way too
 //! and switches to its source, as Markdown does.
 
-use rune::{El, Image, ImageCache, SurfaceFit, el};
+use opencode_ui::palette::{Pal, kit};
+use rune::{El, Image, ImageCache, SurfaceFit, Tx, el};
 use rune_kit::{Stage, StageZoom};
 use rune_theme_opencode::icons as ic;
-use opencode_ui::palette::{Pal, kit};
 
 use crate::{FilesHost, FilesPane, SessionFiles};
 
@@ -156,6 +156,8 @@ pub struct FileImage {
     svg: bool,
     /// The file's size in bytes.
     bytes: u64,
+    /// Original PNG bytes, kept so copying a PNG does not decode and re-encode it.
+    png: Option<std::sync::Arc<[u8]>>,
     /// Monotonic MRU sequence number used to evict hidden background images oldest-first.
     last_used: u64,
 }
@@ -184,18 +186,35 @@ fn extension(path: &str) -> Option<String> {
 
 impl FileImage {
     pub fn new(cache: &ImageCache, bytes: Vec<u8>, svg: bool) -> FileImage {
+        let bytes: std::sync::Arc<[u8]> = bytes.into();
         let len = bytes.len() as u64;
-        Self::from_handle(cache.load(bytes), len, svg, 0)
+        let png = opencode_ui::clipboard_image::is_png(&bytes).then(|| std::sync::Arc::clone(&bytes));
+        Self::from_handle(cache.load(bytes), len, svg, 0, png)
     }
 
-    pub(crate) fn from_handle(image: Image, bytes: u64, svg: bool, last_used: u64) -> FileImage {
+    pub(crate) fn from_handle(
+        image: Image,
+        bytes: u64,
+        svg: bool,
+        last_used: u64,
+        png: Option<std::sync::Arc<[u8]>>,
+    ) -> FileImage {
         FileImage {
             bytes,
             decode: Decode::new(image),
             zoom: StageZoom::default(),
             svg,
+            png,
             last_used,
         }
+    }
+
+    pub(crate) fn png_bytes(&self) -> Option<std::sync::Arc<[u8]>> {
+        self.png.clone()
+    }
+
+    pub(crate) fn encoded_bytes(&self) -> usize {
+        self.png.as_ref().map_or(0, |b| b.len())
     }
 
     /// Keeps `old`'s zoom and decoded pixels until the reloaded image finishes decoding,
@@ -284,6 +303,87 @@ impl FileImage {
     pub fn shows(&self) -> bool {
         self.shown().error().is_none()
     }
+}
+
+/// Encoded image clipboard writes finished off the UI thread, drained by `poll_files`.
+pub(crate) struct ClipboardWrites {
+    tx: std::sync::mpsc::Sender<Option<rune::ClipboardContent>>,
+    rx: std::sync::mpsc::Receiver<Option<rune::ClipboardContent>>,
+}
+
+impl Default for ClipboardWrites {
+    fn default() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel();
+        Self { tx, rx }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_image_file(host: &dyn FilesHost, sid: &str, path: &str) -> Option<std::path::PathBuf> {
+    if !host.can_reveal_outside() || crate::data::is_virtual(path) {
+        return None;
+    }
+    if crate::data::is_outside(path) {
+        return Some(path.into());
+    }
+    let dir = host.session_physical_directory(sid).filter(|d| !d.is_empty())?;
+    Some(opencode_kit::path::join(&dir, path).into())
+}
+
+/// Copies the open picture as PNG plus its local file path, encoding off the UI thread so a
+/// large screenshot does not stall the frame.
+pub fn copy_to_clipboard(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut Tx) {
+    let Some(img) = host.files().sessions.get(sid).and_then(|ws| ws.images.get(path)) else {
+        return;
+    };
+    if !img.shows() || !img.shown().is_ready() {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        tx.copy_image(img.shown());
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file = local_image_file(host, sid, path);
+        if let Some(image) = img
+            .png_bytes()
+            .and_then(opencode_ui::clipboard_image::from_png)
+        {
+            tx.copy_rich(opencode_ui::clipboard_image::content(image, file));
+            return;
+        }
+        let image = img.shown().clone();
+        let sender = host.files().clipboard_writes.tx.clone();
+        let waker = host.files().waker.clone();
+        let fallback = image.clone();
+        let spawned = opencode_kit::async_task::spawn_async("copy-image", async move {
+            let content = opencode_ui::clipboard_image::from_decoded(&image)
+                .map(|image| opencode_ui::clipboard_image::content(image, file));
+            if sender.send(content).is_ok()
+                && let Some(w) = waker
+            {
+                w();
+            }
+        });
+        if let Err(e) = spawned {
+            opencode_kernel::diag_eprintln!("copy image didn't start: {e}");
+            tx.copy_image(&fallback);
+        }
+    }
+}
+
+/// Delivers finished background image copies to the clipboard on the UI thread.
+pub(crate) fn poll_clipboard_writes(host: &dyn FilesHost, tx: &mut Tx) -> bool {
+    let mut copied = false;
+    while let Ok(content) = host.files_untracked().clipboard_writes.rx.try_recv() {
+        if let Some(content) = content {
+            tx.copy_rich(content);
+            tx.instant();
+            copied = true;
+        }
+    }
+    copied
 }
 
 /// The open picture's zoom, for the stage's handlers: the active file tab's.

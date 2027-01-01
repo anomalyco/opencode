@@ -245,7 +245,12 @@ fn open_artifact_menu(
 ) {
     tx.instant();
     let downloadable = source || crate::download::can_download(host, sid, path);
-    let menu = artifact_menu(host, path, downloadable, previewable, rendered);
+    let can_copy_image = host
+        .files()
+        .sessions
+        .get(sid)
+        .is_some_and(|ws| crate::image::showing(ws, path).is_some());
+    let menu = artifact_menu(host, path, downloadable, previewable, rendered, can_copy_image);
     let (sid, at, name) = (sid.to_owned(), path.to_owned(), name.to_owned());
     host.open_context_menu(
         menu,
@@ -254,6 +259,7 @@ fn open_artifact_menu(
         Box::new(move |h: &mut dyn FilesHost, picked: Option<&str>, tx: &mut Tx| {
             tx.instant();
             match picked {
+                Some("copy-image") => crate::image::copy_to_clipboard(h, &sid, &at, tx),
                 Some("download") => crate::download::start(h, &sid, &at, &name, source, tx),
                 Some("mode") => markdown::toggle_rendered(h, &sid, &at, tx),
                 Some("open-browser") => crate::ops::open_html_in_browser(h, &sid, &at, tx),
@@ -440,7 +446,14 @@ fn open_in_apps_menu(host: &dyn FilesHost) -> Menu {
 }
 
 /// The `...` menu's rows.
-fn artifact_menu(host: &dyn FilesHost, path: &str, downloadable: bool, previewable: bool, rendered: bool) -> Menu {
+fn artifact_menu(
+    host: &dyn FilesHost,
+    path: &str,
+    downloadable: bool,
+    previewable: bool,
+    rendered: bool,
+    copy_image: bool,
+) -> Menu {
     let mut menu = Menu::new(opencode_i18n::t!("plugin.file.view.actions"))
         .min_width(160.0)
         .align(Align::End);
@@ -469,6 +482,9 @@ fn artifact_menu(host: &dyn FilesHost, path: &str, downloadable: bool, previewab
         ));
     }
     menu = menu.item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")));
+    if copy_image {
+        menu = menu.item(Item::new("copy-image", opencode_i18n::t!("rune.files.copyImage")));
+    }
     if !outside && host.can_open_in() {
         menu = menu.submenu("open-in", opencode_i18n::t!("plugin.file.open.in"), open_in_apps_menu(host));
     }

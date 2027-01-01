@@ -107,6 +107,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     should_trim_images |= images_landed;
     changed |= video::poll(host, tx);
     changed |= crate::download::poll(host, tx);
+    changed |= crate::image::poll_clipboard_writes(host, tx);
     let route_deferred = host.is_route_side_effects_armed();
     let deferred_stale = {
         let f = host.files_untracked();

@@ -165,7 +165,10 @@ impl FilesPane {
                 }
             }
             for (k, img) in &ws.images {
-                images = images.saturating_add(k.capacity()).saturating_add(img.decoded_bytes());
+                images = images
+                    .saturating_add(k.capacity())
+                    .saturating_add(img.decoded_bytes())
+                    .saturating_add(img.encoded_bytes());
             }
             let btree_set_bytes = |set: &std::collections::BTreeSet<String>| -> usize {
                 set.iter().fold(0usize, |a, s| {
