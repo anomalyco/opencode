@@ -637,6 +637,13 @@ export const layer = (options?: Options) =>
                           Effect.provideService(FetchHttpClient.Fetch, fetch),
                         )
                       }),
+                    revoke: (credential) =>
+                      Effect.gen(function* () {
+                        const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
+                        return yield* McpOAuth.revoke({ name, target, credential }).pipe(
+                          Effect.provideService(FetchHttpClient.Fetch, fetch),
+                        )
+                      }),
                   },
             )
           })
