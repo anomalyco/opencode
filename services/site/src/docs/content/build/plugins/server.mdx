@@ -130,6 +130,9 @@ Any registration, removal, or `reload()` marks the registry changed; the next re
 active transform in registration order onto a fresh value. Keep transforms cheap and repeatable. A value you have
 already read is never modified by later rebuilds.
 
+During startup, built-in `pre` plugins register first, then external and local user plugins, then built-in `post`
+plugins. Config overlays run in `post`, so configured provider and model overrides apply after user plugin setup.
+
 After provider transforms and availability are resolved, OpenCode materializes the active providers' models and replays
 every model transform in order. A model policy can inspect the whole candidate collection, including newly refreshed
 sources.
@@ -336,7 +339,7 @@ interface ProviderEditor {
 Read available models and the default selection.
 
 ```ts
-const models = await ctx.model.list()
+const { data: models } = await ctx.model.list()
 const selected = await ctx.model.default()
 ```
 
@@ -845,13 +848,21 @@ the next step boundary by default. Pass `delivery: "queue"` to preserve queue or
 const compaction = await ctx.session.compact({ sessionID })
 ```
 
-Attach, list, or remove keyed session instruction entries with `instructions.entry`. Entries render as `<context key="...">` blocks in the session's instructions, and updates or removals are announced at the next step boundary without queuing a message turn.
+Attach, list, or remove keyed session instruction entries with `instructions.entry`. Entries render as `<context key="...">` blocks in the session's instructions, and updates or removals are announced as `<system-update>` blocks at the next step boundary without queuing a message turn.
+
+Prefer `instructions.entry` over editing `event.system` when instructions can change during a session, such as session
+state or toggleable modes. It keeps the system prefix frozen for the epoch to help preserve the prompt cache, persists
+across restarts and forks, and flows through `context`, `compaction`, and `generate` automatically.
 
 ```ts
 await ctx.session.instructions.entry.put({ sessionID, key: "deploy-target", value: "production" })
 const entries = await ctx.session.instructions.entry.list({ sessionID })
 await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
 ```
+
+- `put` and `remove` are idempotent when the stored state already matches.
+- Keys use lowercase alphanumerics plus `.`, `_`, and `-`, starting with a letter or digit.
+- Values accept any JSON value up to 256 KiB.
 
 Ask the user for structured input with `form`. A form belongs to the session you create it in: `list` returns its pending forms, `get` includes the current state, and `reply` or `cancel` settles it once. Answers are checked against the form's fields, and `get`, `reply` and `cancel` only find forms that belong to `sessionID`.
 
@@ -903,7 +914,7 @@ interface SessionContext {
   update(input: SessionUpdateInput, requestOptions?: RequestOptions): Promise<void>
   move(input: SessionMoveInput, requestOptions?: RequestOptions): Promise<void>
   prompt(input: SessionPromptInput, requestOptions?: RequestOptions): Promise<SessionInboxUser>
-  generate(input: SessionGenerateInput, requestOptions?: RequestOptions): Promise<{ text: string }>
+  generate(input: SessionGenerateInput, requestOptions?: RequestOptions): Promise<{ text: string; tokens: TokenUsageInfo; cost: MoneyUSD }>
   command(input: SessionCommandInput, requestOptions?: RequestOptions): Promise<void>
   compact(input: SessionCompactInput, requestOptions?: RequestOptions): Promise<SessionInboxCompaction>
   synthetic(input: SessionSyntheticInput, requestOptions?: RequestOptions): Promise<SessionInboxSynthetic>
@@ -1111,6 +1122,12 @@ Each model request captures a stable, executable tool snapshot. Later transforms
 snapshots, not the definitions, Code Mode namespace descriptions, or executors already captured. Executors that close
 over mutable plugin data still observe that data; capture a value inside the transform when it must remain tied to
 that definition.
+
+<Callout type="warning">
+  Adding, removing, reordering, or editing tool definitions mid-session (including via `ctx.tool.reload()`) can
+  invalidate the provider prompt cache on models without in-place tool updates. Prefer keeping tool definitions and
+  descriptions stable during a session unless a dynamic tool set is worth the cache miss.
+</Callout>
 
 #### Reference
 
@@ -1479,17 +1496,30 @@ Modify assembled system instructions, messages, tools, or request options immedi
 kind of request a session issues has its own hook, so a plugin can treat the agent loop and auxiliary requests
 differently:
 
-- `context` runs for the agent loop, including tool-driven continuations.
-- `compaction` runs for checkpoint summaries. `messages` is the transcript being summarized; OpenCode appends its
-  summary prompt after hooks run. Set `result` to record the compaction yourself and skip the model call; it takes the
-  same fields as a completed compaction message.
-- `generate` runs for transient `ctx.session.generate` calls.
-- `title` runs for title generation. It has no `agent` or `tools`. Set `result` to supply the title yourself.
+- `context` runs only for the primary agent loop, including tool-driven continuations.
+- `compaction` runs for checkpoint summaries, including background summaries. `messages` is the transcript being
+  summarized; OpenCode appends its summary prompt after hooks run. Set `result` to record the compaction yourself and
+  skip the model call; it takes the same fields as a completed compaction message.
+- `generate` runs for transient `ctx.session.generate` calls, including prompt-cache warming. It carries the session's
+  history and tools with the transient prompt appended.
+- `title` runs for title generation with a separate prompt. It has no `agent` or `tools`. Set `result` to supply the
+  title yourself.
+
+For shared `system`, `tools`, `messages`, or cache-affecting `options` (such as `reasoningEffort`), prefer registering
+the same handler on `context`, `compaction`, and `generate` when you want those requests to share a cached prefix.
+Cache-neutral options such as `temperature` or `maxTokens`, along with primary-only side effects, can usually stay on
+`context`.
 
 ```ts
+for (const kind of ["context", "compaction", "generate"] as const) {
+  await ctx.session.hook(kind, (event) => {
+    event.system.push({ type: "text", text: "Keep the review focused on correctness." })
+    if (event.tools.read) event.tools.read.description = "Read a file using narrow line ranges."
+    delete event.tools.write
+  })
+}
+
 await ctx.session.hook("context", (event) => {
-  event.system.push({ type: "text", text: "Keep the review focused on correctness." })
-  delete event.tools.write
   event.options.temperature = 0.2
   event.options.maxTokens = 8_000
 })
@@ -1499,8 +1529,33 @@ await ctx.session.hook("compaction", async (event) => {
 })
 ```
 
-Changes affect only the outgoing model call, not persisted history or configuration. A hook that should apply to
-every request must register for each kind.
+Changes affect only the outgoing model call, not persisted history or configuration. Each hook is dispatched
+independently, so custom setups can still shape each request kind differently when needed.
+
+<Callout type="warning">
+  Providers cache prompts by exact prefix. Even a small mismatch between `context`, `compaction`, and `generate` (such
+  as one changed line in `event.system`, one edited tool description, or a different `reasoningEffort`) can cause
+  compaction and prompt-cache warming requests to miss the cache and re-process the full conversation.
+</Callout>
+
+Watch for these common prompt-cache pitfalls when cache reuse matters.
+
+- **Hook mismatch.** Prefer applying the same deterministic `system`, `tools`, shared `messages`, and cache-affecting
+  `options` across `context`, `compaction`, and `generate` unless a request kind intentionally differs. Editing only
+  `context` can also make prompt-cache warming rebuild the cache instead of keeping it warm.
+- **Cache-affecting options.** Changing top-level reasoning settings such as `reasoningEffort` can invalidate the prompt
+  cache even when `system` and `tools` stay identical. Options such as `temperature` or `maxTokens` are usually safe to
+  leave on `context` alone.
+- **Changing system text.** Putting request-varying values (timestamps, counters, random IDs, or per-turn retrieved
+  context) in `event.system`, or toggling a block on and off mid-session, invalidates everything after that point.
+  Prefer `ctx.session.instructions.entry` (see [Sessions](#sessions)) for instructions that change during a session.
+- **Editing earlier messages.** Inserting, rewriting, or dropping earlier `event.messages` (including ephemeral
+  reminders that later disappear) invalidates the cache from the first changed message onward. Custom setups such as
+  context pruning or redaction can still do this intentionally; mirroring the edit across `context`, `compaction`, and
+  `generate` lets those calls share the rewritten prefix.
+- **Tool changes and hidden tools.** Diverging `event.tools` or changing tool order between requests can invalidate the
+  cache. Guard tool lookups such as `if (event.tools.read)` because permissions or Code Mode can hide a tool.
+- **Title requests.** Shared prefix edits usually omit `title` because it uses a separate prompt.
 
 Messages in the `context`, `compaction`, and `generate` hooks carry their stored message's `metadata`, read-only
 (for example, what a `prompt` hook set). It is not sent to the model.
@@ -1525,14 +1580,22 @@ Provider options use the selected protocol's semantic option names, not raw HTTP
 settings to the matching provider. For example, OpenAI Responses uses `reasoningEffort`:
 
 ```ts
-await ctx.session.hook(
-  "context",
-  (event) => {
-    event.options.reasoningEffort = "high"
-  },
-  { providerID: "openai" },
-)
+for (const kind of ["context", "compaction", "generate"] as const) {
+  await ctx.session.hook(
+    kind,
+    (event) => {
+      event.options.reasoningEffort = "high"
+    },
+    { providerID: "openai" },
+  )
+}
 ```
+
+<Callout type="warning">
+  Changing top-level reasoning effort can invalidate the provider prompt cache. Prefer registering options like
+  `reasoningEffort` across `context`, `compaction`, and `generate` (and keeping them steady within a session) unless you
+  intentionally want a different effort for a specific request kind.
+</Callout>
 
 Generation options depend on the selected protocol and model:
 
@@ -1546,6 +1609,12 @@ as the selected model; change it to serve this request with another model from t
 from the model picker. The Session keeps its selected model; the request and the assistant message use the new one.
 `kind` says which request is resolving, so a router can skip titles or route again after compaction. A model from
 another provider fails as unavailable.
+
+<Callout type="warning">
+  Switching models mid-turn or routing `compaction` and `generate` to a different model starts a cold prompt cache on
+  the new model. Routers that care about cache reuse usually keep a chosen model sticky across tool continuations and
+  reconsider on a new user prompt or after compaction.
+</Callout>
 
 ```ts
 await ctx.session.hook(
@@ -1581,6 +1650,12 @@ it.
 Both hooks run for every request a session issues. `event.kind` says which flow issued it: `"primary"` for the agent
 loop, `"compaction"` for checkpoint summaries, `"title"` for title generation, and `"generate"` for transient
 `ctx.session.generate` calls. Use it instead of the agent ID to tell auxiliary requests apart.
+
+<Callout type="warning">
+  Rewriting serialized request bodies only when `event.kind === "primary"`, or changing session-affinity and
+  prompt-cache-key headers between requests, can cause compaction, warming, or follow-up steps to miss the provider
+  prompt cache. Apply prefix-affecting edits consistently unless the divergence is intentional.
+</Callout>
 
 ```ts
 await ctx.session.hook("http.request", (event) => {
@@ -1786,7 +1861,7 @@ await ctx.permission.hook("evaluate", async (event) => {
   if (event.action === "read") return
 
   const messages = await ctx.session.context({ sessionID: event.sessionID })
-  const review = await ctx.generate.text({
+  const review = await ctx.experimental.generate.text({
     model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
     prompt: buildSafetyPrompt({ messages, action: event.action, resources: event.resources }),
   })
