@@ -46,7 +46,12 @@ priv fn aipr_to_core_protocol(p: TextProtocol) -> Option<Protocol> {
 /// so `std.Show`, string interpolation, and `std.Json` emit `"<REDACTED>"`.
 @derive(Show)
 pub enum Auth {
-    /// No authentication header is attached.
+    /// No credentials configured yet. Call `Provider.with_env()` or pass an explicit `Auth`
+    /// variant (use `.Keyless` for unauthenticated endpoints); sending a request while `.Unset`
+    /// fails with `ErrorKind.Authentication` before any HTTP call.
+    Unset,
+    /// Explicitly unauthenticated: no authentication header is attached, and `Provider.with_env()`
+    /// leaves it untouched.
     Keyless,
     /// Provider-native API key header (for example `Authorization: Bearer`, `x-api-key`, or
     /// `x-goog-api-key`).
@@ -74,6 +79,7 @@ priv fn aipr_clone_opt_redacted(r: Option<std.Redacted<str>>) -> Option<std.Reda
 
 priv fn aipr_clone_auth(auth: Auth) -> Auth {
     match auth {
+        .Unset => .Unset,
         .Keyless => .Keyless,
         .ApiKey { key } => .ApiKey { key: aipr_clone_redacted(key) },
         .Bearer { token } => .Bearer { token: aipr_clone_redacted(token) },
@@ -103,7 +109,7 @@ priv fn aipr_clone_query(qs: Vec<QueryParam>) -> Vec<QueryParam> {
 
 /// Options shared by static built-in provider constructors.
 pub struct ProviderOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub base_url: Option<str> = .None,
     pub protocol: Option<TextProtocol> = .None,
     pub headers: Vec<Header> = [],
@@ -111,7 +117,7 @@ pub struct ProviderOptions {
 
 /// Options for `openai_compatible` and `anthropic_compatible`.
 pub struct CompatibleOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub provider: str = "",
     pub protocol: Option<TextProtocol> = .None,
     pub headers: Vec<Header> = [],
@@ -119,7 +125,7 @@ pub struct CompatibleOptions {
 
 /// Options for `alibaba` (Alibaba Model Studio).
 pub struct AlibabaOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub location: str = "",
     pub workspace_id: str = "",
     pub base_url: Option<str> = .None,
@@ -130,7 +136,7 @@ pub struct AlibabaOptions {
 /// Options for `amazon_bedrock` (ConverseStream by default, or Mantle with `.OpenAiResponses`,
 /// `.OpenAiChat`, or `.Anthropic`).
 pub struct BedrockOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub aws_region: str = "us-east-1",
     pub base_url: Option<str> = .None,
     pub protocol: TextProtocol = .BedrockConverse,
@@ -139,7 +145,7 @@ pub struct BedrockOptions {
 
 /// Options for `azure` (Azure OpenAI and Azure AI Foundry).
 pub struct AzureOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub resource_name: str = "",
     pub base_url: Option<str> = .None,
     pub protocol: TextProtocol = .OpenAiResponses,
@@ -152,7 +158,7 @@ pub struct AzureOptions {
 /// Options for `cloudflare_ai_gateway`. When `protocol` is `.None`, models are routed
 /// automatically by their provider prefix (such as `openai/` or `anthropic/`).
 pub struct CloudflareAiGatewayOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub gateway_api_key: Option<std.Redacted<str>> = .None,
     pub account_id: str = "",
     pub gateway_id: str = "default",
@@ -168,7 +174,7 @@ pub struct CloudflareAiGatewayOptions {
 
 /// Options for `cloudflare_workers_ai`.
 pub struct CloudflareWorkersAiOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub account_id: str = "",
     pub base_url: Option<str> = .None,
     pub protocol: TextProtocol = .OpenAiChat,
@@ -177,7 +183,7 @@ pub struct CloudflareWorkersAiOptions {
 
 /// Options for `google_vertex` (Google Cloud Vertex AI).
 pub struct VertexOptions {
-    pub auth: Auth = .Keyless,
+    pub auth: Auth = .Unset,
     pub project: str = "",
     pub location: str = "global",
     pub base_url: Option<str> = .None,
@@ -660,10 +666,10 @@ priv fn aipr_env_auth(provider_id: str) -> Auth needs { std.sys.Env } fails { Er
     }
 }
 
-/// Populates `provider`'s credentials from `std.sys.Env` when currently `Auth.Keyless`.
-/// Leaves an already-configured `Auth` untouched.
+/// Populates `provider`'s credentials from `std.sys.Env` when currently `Auth.Unset`.
+/// Leaves any explicit `Auth` (including `.Keyless`, `.ApiKey`, `.Bearer`, and `.Aws`) untouched.
 pub fn Provider.with_env(move provider: Provider) -> Provider needs { std.sys.Env } fails { Error } {
-    if provider.auth is .Keyless {
+    if provider.auth is .Unset {
         provider.auth = aipr_env_auth(provider.provider_id)?
     }
     provider
@@ -905,12 +911,51 @@ priv struct AiprBuiltPost {
     provider_id: str,
 }
 
+priv fn aipr_missing_auth(provider_id: str) -> Error {
+    Error {
+        kind: .Authentication,
+        message: "missing credentials for ${provider_id}; call .with_env() or pass auth (use .Keyless for unauthenticated endpoints)",
+    }
+}
+
+priv fn aipr_require_secret(secret: std.Redacted<str>, provider_id: str, label: str) -> str fails { Error } {
+    let raw = secret.expose().to_owned()
+    if raw.len() == 0u64 {
+        fail Error {
+            kind: .Authentication,
+            message: "empty ${label} for ${provider_id}; pass a non-empty credential or use .Keyless",
+        }
+    }
+    raw
+}
+
 priv fn aipr_secret_str(auth: Auth, provider_id: str) -> str fails { Error } {
     match auth {
+        .Unset => fail aipr_missing_auth(provider_id),
         .Keyless => "",
-        .ApiKey { key } => key.expose().to_owned(),
-        .Bearer { token } => token.expose().to_owned(),
+        .ApiKey { key } => aipr_require_secret(key, provider_id, "API key")?,
+        .Bearer { token } => aipr_require_secret(token, provider_id, "bearer token")?,
         .Aws { .. } => fail ais_invalid_req("provider ${provider_id} does not accept AWS SigV4 credentials"),
+    }
+}
+
+priv fn aipr_azure_auth(auth: Auth) -> (AzureAuth, Option<str>) fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth("azure"),
+        .Keyless => (.Keyless, .None),
+        .ApiKey { key } => (.ApiKey { key: aipr_require_secret(key, "azure", "API key")? }, .None),
+        .Bearer { token } => (.Keyless, .Some(aipr_require_secret(token, "azure", "bearer token")?)),
+        .Aws { .. } => fail ais_invalid_req("azure does not accept AWS SigV4 credentials"),
+    }
+}
+
+priv fn aipr_vertex_auth(auth: Auth) -> VertexAuth fails { Error } {
+    match auth {
+        .Unset => fail aipr_missing_auth("google-vertex"),
+        .Keyless => .Keyless,
+        .ApiKey { key } => .ApiKey { key: aipr_require_secret(key, "google-vertex", "API key")? },
+        .Bearer { token } => .AccessToken { token: aipr_require_secret(token, "google-vertex", "bearer token")? },
+        .Aws { .. } => fail ais_invalid_req("google-vertex does not accept AWS SigV4 credentials"),
     }
 }
 
@@ -1024,15 +1069,16 @@ priv fn aipr_build_static_post(
     AiprBuiltPost { post, kind, provider_id: id.clone() }
 }
 
-priv fn aipr_bedrock_auth(auth: Auth, now_unix_s: i64) -> BedrockAuth {
+priv fn aipr_bedrock_auth(auth: Auth, now_unix_s: i64) -> BedrockAuth fails { Error } {
     match auth {
+        .Unset => fail aipr_missing_auth("amazon-bedrock"),
         .Keyless => .Keyless,
-        .ApiKey { key } => .Bearer { token: key.expose().to_owned() },
-        .Bearer { token } => .Bearer { token: token.expose().to_owned() },
+        .ApiKey { key } => .Bearer { token: aipr_require_secret(key, "amazon-bedrock", "API key")? },
+        .Bearer { token } => .Bearer { token: aipr_require_secret(token, "amazon-bedrock", "bearer token")? },
         .Aws { access_key_id, secret_access_key, session_token } => .SigV4 {
             creds: AwsCredentials {
-                access_key_id: access_key_id.expose().to_owned(),
-                secret_access_key: secret_access_key.expose().to_owned(),
+                access_key_id: aipr_require_secret(access_key_id, "amazon-bedrock", "AWS access_key_id")?,
+                secret_access_key: aipr_require_secret(secret_access_key, "amazon-bedrock", "AWS secret_access_key")?,
                 session_token: match session_token {
                     .Some(t) => .Some(t.expose().to_owned()),
                     .None => .None,
@@ -1075,9 +1121,10 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
         },
         .AnthropicCompatible { base_url } => {
             let (api_key, auth_token): (str, str) = match p.auth {
+                .Unset => fail aipr_missing_auth(p.provider_id),
                 .Keyless => ("", ""),
-                .ApiKey { key } => (key.expose().to_owned(), ""),
-                .Bearer { token } => ("", token.expose().to_owned()),
+                .ApiKey { key } => (aipr_require_secret(key, p.provider_id, "API key")?, ""),
+                .Bearer { token } => ("", aipr_require_secret(token, p.provider_id, "bearer token")?),
                 .Aws { .. } => fail ais_invalid_req("anthropic-compatible does not accept AWS SigV4 credentials"),
             }
             let cfg = provider_anthropic_compatible(AnthropicCompatibleConfig {
@@ -1113,7 +1160,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             }
         },
         .Bedrock { aws_region, base_url, protocol } => {
-            let bauth = aipr_bedrock_auth(p.auth, now_unix_s)
+            let bauth = aipr_bedrock_auth(p.auth, now_unix_s)?
             if protocol == .BedrockConverse {
                 let cfg = BedrockConverseConfig {
                     auth: move bauth,
@@ -1142,12 +1189,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
         },
         .Azure { resource_name, base_url, protocol, api_version, use_deployment_based_urls, query_params } => {
             let core = aipr_require_core(protocol, "azure")?
-            let aauth: AzureAuth = match p.auth {
-                .Keyless => .Keyless,
-                .ApiKey { key } => .ApiKey { key: key.expose().to_owned() },
-                .Bearer { .. } => .Keyless,
-                .Aws { .. } => fail ais_invalid_req("azure does not accept AWS SigV4 credentials"),
-            }
+            let (aauth, bearer_tok) = aipr_azure_auth(p.auth)?
             let cfg = AzureConfig {
                 auth: move aauth,
                 resource_name: resource_name.clone(),
@@ -1159,8 +1201,8 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
             }
             let eff = req.clone()
             let hdrs = merged_headers
-            if p.auth is .Bearer { token } {
-                let with_bearer: Vec<Header> = [Header { name: "Authorization", value: "Bearer ${token.expose()}" }]
+            if bearer_tok is .Some(tok) {
+                let with_bearer: Vec<Header> = [Header { name: "Authorization", value: "Bearer ${tok}" }]
                 hdrs = aipr_merge_headers(with_bearer, hdrs)
             }
             eff.headers = hdrs
@@ -1230,12 +1272,7 @@ priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> Aip
         },
         .Vertex { project, location, base_url, protocol } => {
             let core = aipr_require_core(protocol, "google-vertex")?
-            let vauth: VertexAuth = match p.auth {
-                .Keyless => .Keyless,
-                .ApiKey { key } => .ApiKey { key: key.expose().to_owned() },
-                .Bearer { token } => .AccessToken { token: token.expose().to_owned() },
-                .Aws { .. } => fail ais_invalid_req("google-vertex does not accept AWS SigV4 credentials"),
-            }
+            let vauth = aipr_vertex_auth(p.auth)?
             let cfg = VertexConfig {
                 auth: move vauth,
                 project: project.clone(),

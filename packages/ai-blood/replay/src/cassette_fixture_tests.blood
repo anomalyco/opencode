@@ -24,7 +24,7 @@ test "replays answers stream identically at 1 and 65536 byte chunks and matches 
 
         let parts: Vec<ai.Part> = [.Text { text: "Reply with exactly one word: hello" }]
         let msgs: Vec<ai.Message> = [ai.Message { role: .User, parts }]
-        let model = ai.opencode(protocol: .Some(.OpenAiChat)).model("deepseek-v4.1-flash")
+        let model = ai.opencode(auth: .Keyless, protocol: .Some(.OpenAiChat)).model("deepseek-v4.1-flash")
         let creq = ai.codec.encode_request(model, msgs, max_tokens: .Some(1024u64))?
         let encoded: str = airo_client_body_str(creq.body)
         let want_v: std.json.Value = std.json.decode<std.json.Value>(c.interactions[0].req_body.clone())?

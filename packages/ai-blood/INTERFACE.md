@@ -17,7 +17,7 @@ Public contract for the `ai` Blood library (`namespace ai`, pinned to Blood `0.0
 ## Providers, Auth, and Models (`src/provider.blood`, `src/media_client.blood`)
 
 - `pub enum TextProtocol`: `OpenAiResponses`, `OpenAiChat`, `Anthropic`, `Google`, `GoogleInteractions`, `BedrockConverse`, `Cohere`, `MistralChat`.
-- `pub enum Auth`: `Keyless`, `ApiKey { key: std.Redacted<str> }`, `Bearer { token: std.Redacted<str> }`, `Aws { access_key_id: std.Redacted<str>, secret_access_key: std.Redacted<str>, session_token: Option<std.Redacted<str>> = .None }`.
+- `pub enum Auth`: `Unset` (default on all provider option structs, including `CompatibleOptions`), `Keyless`, `ApiKey { key: std.Redacted<str> }`, `Bearer { token: std.Redacted<str> }`, `Aws { access_key_id: std.Redacted<str>, secret_access_key: std.Redacted<str>, session_token: Option<std.Redacted<str>> = .None }`. `Provider.with_env` populates credentials only when `auth` is `.Unset`. Building a request with `.Unset` or an empty explicit credential (`ApiKey`, `Bearer`, or AWS `access_key_id`/`secret_access_key`) fails immediately with `ErrorKind.Authentication` before any HTTP call; pass `auth: .Keyless` for unauthenticated endpoints.
 - `pub struct Provider`, `pub struct Model` (opaque fields).
 - `pub struct Header { pub name: str, pub value: str }` (`src/transport.blood`).
 - `pub struct QueryParam { pub name: str, pub value: str }` (`src/sigv4.blood`).

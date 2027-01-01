@@ -326,7 +326,7 @@ test "caller-driven step loop with pending_calls and append_step" {
         AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_tool_sse("call_1", "ping", "{}")))
         AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("pong")))
 
-        let model = openai_compatible("https://example.test/v1").model("test-model")
+        let model = openai_compatible("https://example.test/v1", auth: .Keyless).model("test-model")
         let msgs: Vec<Message> = [Message.user("ping")]
         let step1 = generate(model, msgs)?
         let calls = step1.pending_calls()
@@ -465,5 +465,77 @@ test "from_env, with_env, std.Redacted, Error Show, and all 38 providers" {
             .Ok(_) => assert false,
             .Err(e) => assert e.kind == .Unsupported,
         }
+    }
+}
+
+test "Auth.Unset and empty credentials fail with Authentication before HTTP while Keyless omits auth" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, aict_openai_chat_text_sse("ok"))
+
+        // Unset default fails before touching http.Client across text, compatible, media, and codec.
+        let unset_oai: Result<str, Error> = try text(openai().model("gpt-6-luna"), "hi")
+        match unset_oai {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.kind == .Authentication
+                assert e.message.contains("openai")
+                assert e.message.contains(".with_env()")
+            },
+        }
+        let unset_compat: Result<str, Error> =
+            try text(openai_compatible("https://example.test/v1").model("m"), "hi")
+        assert unset_compat is .Err(Error { kind: .Authentication, .. })
+        let unset_ant_compat: Result<str, Error> =
+            try text(anthropic_compatible("https://example.test/v1").model("m"), "hi")
+        assert unset_ant_compat is .Err(Error { kind: .Authentication, .. })
+        let unset_bedrock: Result<str, Error> = try text(amazon_bedrock().model("m"), "hi")
+        assert unset_bedrock is .Err(Error { kind: .Authentication, .. })
+        let unset_embed: Result<EmbeddingResponse, Error> =
+            try embed(openai().embedding("m")?, ["hi"])
+        assert unset_embed is .Err(Error { kind: .Authentication, .. })
+        let unset_compact: Result<CompactResponse, Error> =
+            try compact(openai().model("gpt-6-luna"), "[]")
+        assert unset_compact is .Err(Error { kind: .Authentication, .. })
+        let unset_codec: Result<http.ClientRequest, Error> =
+            try ai.codec.encode_request(openai().model("gpt-6-luna"), [Message.user("hi")])
+        assert unset_codec is .Err(Error { kind: .Authentication, .. })
+
+        // Explicit empty credentials fail with Authentication and never fall back to env.
+        let empty_key: Result<str, Error> =
+            try text(openai(auth: .ApiKey(std.Redacted.new(""))).model("gpt-6-luna"), "hi")
+        assert empty_key is .Err(Error { kind: .Authentication, .. })
+        let empty_bearer: Result<str, Error> =
+            try text(openai(auth: .Bearer(std.Redacted.new(""))).model("gpt-6-luna"), "hi")
+        assert empty_bearer is .Err(Error { kind: .Authentication, .. })
+        let empty_media_key: Result<EmbeddingResponse, Error> =
+            try embed(openai(auth: .ApiKey(std.Redacted.new(""))).embedding("m")?, ["hi"])
+        assert empty_media_key is .Err(Error { kind: .Authentication, .. })
+        let empty_aws: Result<str, Error> = try text(
+            amazon_bedrock(auth: .Aws {
+                access_key_id: std.Redacted.new("AKIA"),
+                secret_access_key: std.Redacted.new(""),
+            }).model("m"),
+            "hi",
+        )
+        assert empty_aws is .Err(Error { kind: .Authentication, .. })
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        // with_env leaves explicit Keyless and explicit empty ApiKey untouched.
+        let env = std.sys.EnvMap.from([("OPENAI_API_KEY", "env-secret")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let kept_empty = openai(auth: .ApiKey(std.Redacted.new(""))).with_env()?
+            let r_empty: Result<str, Error> = try text(kept_empty.model("gpt-6-luna"), "hi")
+            assert r_empty is .Err(Error { kind: .Authentication, .. })
+            assert http.ClientStubCtrl.request_count() == 0u64
+
+            let kept_keyless = openai(auth: .Keyless, protocol: .Some(.OpenAiChat)).with_env()?
+            assert text(kept_keyless.model("gpt-6-luna"), "hi")? == "ok"
+        }
+
+        // Explicit Keyless sends no Authorization header.
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0u64].headers.get("Authorization") is .None
     }
 }

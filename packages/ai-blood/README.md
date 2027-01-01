@@ -3,7 +3,7 @@
 Streaming multi-provider AI package for Blood (`namespace ai`), built on Blood's standard `http.Client` service. It provides text generation, streaming, tool loops, compaction, images, video, speech, transcription, embeddings, decisions, experimental extraction, and a minimal `ai.codec` escape hatch for custom transports.
 
 - **Single package, zero FFI, zero `provide`:** `ai` performs no `provide` and uses no `std.Unsafe` or FFI. Callers wire `http.Client` (and a TLS layer) plus `std.sys.Clock` at the application root.
-- **Redacted credentials:** `ai.Auth` wraps secrets in `std.Redacted<str>` so `std.Show`, string interpolation, and `std.Json` emit `"<REDACTED>"`.
+- **Redacted, fail-closed credentials:** `ai.Auth` wraps secrets in `std.Redacted<str>` so `std.Show`, string interpolation, and `std.Json` emit `"<REDACTED>"`. Provider options default to `Auth.Unset`, so forgetting `.with_env()?` or `auth:` (or passing an empty key) fails with `ErrorKind.Authentication` before sending a request; pass `auth: .Keyless` for unauthenticated endpoints.
 - **Shared parity:** Wire behavior, error classification, provider catalogs, and recorded cassettes stay aligned with `packages/ai` and `packages/ai-rs`.
 
 See [INTERFACE.md](INTERFACE.md) for the public API reference and [AGENTS.md](AGENTS.md) for repository conventions and checks.

@@ -566,15 +566,15 @@ priv fn aimc_auth_headers(
     key_prefix: str,
 ) -> Vec<Header> fails { Error } {
     match auth {
+        .Unset => fail aipr_missing_auth(provider_id),
         .Keyless => [],
         .ApiKey { key } => {
-            let raw = key.expose().to_owned()
-            if raw.len() == 0u64 || key_header.len() == 0u64 { return [] }
+            let raw = aipr_require_secret(key, provider_id, "API key")?
+            if key_header.len() == 0u64 { return [] }
             [Header { name: key_header.clone(), value: "${key_prefix}${raw}" }]
         },
         .Bearer { token } => {
-            let raw = token.expose().to_owned()
-            if raw.len() == 0u64 { return [] }
+            let raw = aipr_require_secret(token, provider_id, "bearer token")?
             [Header { name: "Authorization", value: "Bearer ${raw}" }]
         },
         .Aws { .. } => fail ais_invalid_req("provider ${provider_id} does not accept AWS SigV4 credentials"),
@@ -647,11 +647,7 @@ priv fn aimc_azure_config(p: Provider) -> AzureConfig fails { Error } {
     let .Azure { resource_name, base_url, api_version, use_deployment_based_urls, query_params, .. } = p.kind else {
         fail ais_invalid_req("expected azure provider")
     }
-    let aauth: AzureAuth = match p.auth {
-        .Keyless | .Bearer { .. } => .Keyless,
-        .ApiKey { key } => .ApiKey { key: key.expose().to_owned() },
-        .Aws { .. } => fail ais_invalid_req("azure does not accept AWS SigV4 credentials"),
-    }
+    let (aauth, _) = aipr_azure_auth(p.auth)?
     AzureConfig {
         auth: move aauth,
         resource_name: resource_name.clone(),
@@ -680,12 +676,7 @@ priv fn aimc_vertex_config(p: Provider) -> VertexConfig fails { Error } {
     let .Vertex { project, location, base_url, .. } = p.kind else {
         fail ais_invalid_req("expected google-vertex provider")
     }
-    let vauth: VertexAuth = match p.auth {
-        .Keyless => .Keyless,
-        .ApiKey { key } => .ApiKey { key: key.expose().to_owned() },
-        .Bearer { token } => .AccessToken { token: token.expose().to_owned() },
-        .Aws { .. } => fail ais_invalid_req("google-vertex does not accept AWS SigV4 credentials"),
-    }
+    let vauth = aipr_vertex_auth(p.auth)?
     VertexConfig {
         auth: move vauth,
         project: project.clone(),
