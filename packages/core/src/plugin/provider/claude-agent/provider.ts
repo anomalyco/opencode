@@ -31,6 +31,7 @@ const Catalog = Schema.Struct({
 })
 type Catalog = typeof Catalog.Type
 const CATALOG_KEY = "models"
+const UPGRADE_CHECK_INTERVAL = "30 seconds"
 
 // Mantle is Bedrock serving Anthropic's API, and opencode drops most of its `anthropic.…` IDs from Bedrock's list,
 // so it uses Anthropic's prices.
@@ -137,6 +138,23 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
       yield* status.refresh().pipe(Effect.forkScoped)
     }
   }
+
+  // Claude Code can also be upgraded while opencode runs. Probe each new binary once, so one that fails its check or is
+  // logged out is not started again on every interval.
+  const probed = { stamp: current.catalog.stamp }
+  yield* Effect.sleep(UPGRADE_CHECK_INTERVAL).pipe(
+    Effect.andThen(
+      Effect.gen(function* () {
+        const executable = current.connection ? io.which() : undefined
+        const stamp = executable ? yield* Effect.promise(() => io.stamp(executable)) : undefined
+        if (stamp === undefined || stamp === current.catalog.stamp || stamp === probed.stamp) return
+        probed.stamp = stamp
+        yield* status.refresh()
+      }),
+    ),
+    Effect.forever,
+    Effect.forkScoped,
+  )
 })
 
 export const connection = Effect.fn("ClaudeProvider.connection")(function* (ctx: Context) {
