@@ -275,7 +275,10 @@ fn key_overlay_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx, which: SettingsOver
 
 fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
     match kind {
-        SettingsInvalidation::ServerReconnected(server) => pages::extensions::on_server_reconnected(s, server),
+        SettingsInvalidation::ServerReconnected(server) => {
+            pages::extensions::on_server_reconnected(s, server);
+            pages::devices::on_reconnected(s, server);
+        }
         SettingsInvalidation::GoUsage(server) => pages::go_usage::invalidate(s, server),
         SettingsInvalidation::SkillUpdated(loc) => {
             pages::extensions::on_skill_updated(s);

@@ -718,7 +718,7 @@ pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
 
 #[inline(never)]
 fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static str, &'static str, &'static str)> {
-    // `Page::Link` renders the unavailable card inline so its `Servers` section stays reachable.
+    // `Page::Link` renders the unavailable state inside the server's card so every server stays reachable.
     if !page.per_server() || *page == Page::Link || servers::inventory::selected(s).availability.pages_connection().is_some() {
         return None;
     }

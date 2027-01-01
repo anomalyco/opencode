@@ -51,7 +51,33 @@ pub fn on_event(host: &mut dyn SettingsHost) {
     run_effects_no_tx(host, effects);
 }
 
+/// Follows Settings' server when adding, removing or disabling one moves it without a pick.
+fn follow(host: &mut dyn SettingsHost) -> bool {
+    let st = host.settings_pages();
+    if st.page != super::Page::Link || st.devices.active_server().is_none_or(|k| *k == st.server.key) {
+        return false;
+    }
+    let key = st.server.key.clone();
+    if !host.is_server_listed(&key) {
+        return false;
+    }
+    host.switch_server(&key);
+    load(host);
+    true
+}
+
+pub fn on_reconnected(host: &mut dyn SettingsHost, server: &ServerKey) {
+    let st = host.settings_pages();
+    if host.settings_open() && st.page == super::Page::Link && st.server.key == *server {
+        load(host);
+    }
+}
+
 pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
+    if host.settings_open() && follow(host) {
+        tx.instant();
+        return true;
+    }
     if !host.settings_open() || !host.settings_pages().devices.needs_poll() {
         return false;
     }

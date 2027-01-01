@@ -70,9 +70,13 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, key: &str, ti
     crate::pages::page(p, key, header, card(s, p))
 }
 
-/// The unavailable/signed-out status card alone, for embedding inside Settings › Link beside the
-/// `Servers` section so the user can still manage servers when the selected one can't be reached.
-pub(crate) fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    crate::list(p, "settings-server-unavailable-list", vec![block(s, p)])
+}
+
+/// The unavailable/signed-out status alone, shown inside the server's own card on Settings ›
+/// Link. Actions that card's row and the page header already offer are left out.
+pub(crate) fn block<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let wire = |btn: Button, action: UnavailableAction| {
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_unavailable_action(s, &action, tx))
     };
@@ -110,7 +114,7 @@ fn card_inner(
             &ic::OUTLINE_HEXAGONAL_WARNING,
             t!("rune.settings.server.disabled.title").to_owned(),
             t!("rune.settings.server.disabled.description").to_owned(),
-            row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(add).child(enable),
+            (!on_link).then(|| row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(add).child(enable)),
         )
     } else {
         let retrying = s.settings_pages().server.retry.retrying();
@@ -140,15 +144,15 @@ fn card_inner(
                     .key("settings-server-edit"),
             )
         };
-        let default_actions = |http_url: Option<String>| {
+        let default_actions = |http_url: Option<String>| Some(
             row()
                 .key("settings-server-unavailable-actions")
                 .mt(12.0)
                 .gap(8.0)
                 .justify_center()
                 .child(make_retry(ButtonVariant::Neutral))
-                .children(make_secondary(http_url))
-        };
+                .children(make_secondary(http_url)),
+        );
         match &server.availability {
             Availability::Unauthorized { .. } => {
                 let server_key = server.key.clone();
@@ -159,8 +163,10 @@ fn card_inner(
                 )
                 .build(&k)
                 .key("settings-server-sign-in");
+                // Settings › Link's own row for this server already offers Authenticate.
+                let on_row = on_link && http.is_some() && opencode_servers::health::is_unauthorized(server.health.as_ref());
                 let secondary = if http.is_some() {
-                    Some(make_retry(ButtonVariant::GhostMuted))
+                    Some(make_retry(if on_row { ButtonVariant::Neutral } else { ButtonVariant::GhostMuted }))
                 } else {
                     make_secondary(None)
                 };
@@ -168,13 +174,15 @@ fn card_inner(
                     &ic::LOCK,
                     t!("session.error.signedOut").to_owned(),
                     t!("session.error.signedOut.description", server = server.name.as_str()),
-                    row()
-                        .key("settings-server-unavailable-actions")
-                        .mt(12.0)
-                        .gap(8.0)
-                        .justify_center()
-                        .child(sign_in)
-                        .children(secondary),
+                    Some(
+                        row()
+                            .key("settings-server-unavailable-actions")
+                            .mt(12.0)
+                            .gap(8.0)
+                            .justify_center()
+                            .children((!on_row).then_some(sign_in))
+                            .children(secondary),
+                    ),
                 )
             }
             Availability::Unreachable { reason: Reason::Incompatible, .. } => {
@@ -206,19 +214,18 @@ fn card_inner(
             ),
         }
     };
-    let block = col()
+    col()
         .key("settings-server-unavailable")
         .role("status")
         .w_full()
         .px(16.0)
-        .py(40.0)
+        .py(if on_link { 28.0 } else { 40.0 })
         .gap(8.0)
         .items_center()
         .child(icon(glyph, 16.0).color(p.icon_muted).mb(4.0))
         .child(text(heading).font(TITLE).color(p.text).align(rune::Align::Center))
         .child(text(body).font(DESCRIPTION).color(p.muted).align(rune::Align::Center).wrap().max_w(360.0))
-        .child(actions);
-    crate::list(p, "settings-server-unavailable-list", vec![block])
+        .children(actions)
 }
 
 /// Steps the Retry (`transitionServerRetry`) and runs its effects.
