@@ -32,21 +32,29 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/st
 // cross-object I/O.
 // Only a database file the user opens imports their legacy auth.json; in-memory and injected databases belong to
 // embedders and tests, which must not pick up the user's credentials.
-const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, legacyCredentials = false) =>
+const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, file = false) =>
   Layer.effect(
     Service,
     Effect.gen(function* () {
       const db = yield* makeDatabase
       // Durable Object SQLite rejects tuning pragmas and `PRAGMA foreign_keys` (which it enforces by default).
-      if (!EffectDrizzleSqlite.managesTransactionsNatively(db.$client)) {
+      const tunable = !EffectDrizzleSqlite.managesTransactionsNatively(db.$client)
+      if (tunable) {
         yield* db.run("PRAGMA journal_mode = WAL")
         yield* db.run("PRAGMA synchronous = NORMAL")
         yield* db.run("PRAGMA busy_timeout = 5000")
         yield* db.run("PRAGMA cache_size = -64000")
+        yield* db.run("PRAGMA temp_store = MEMORY")
+        // Bound ANALYZE / PRAGMA optimize to ~1,000 rows per index (SQLite 3.32+) so large databases never stall.
+        yield* db.run("PRAGMA analysis_limit = 1000")
         yield* db.run("PRAGMA foreign_keys = ON")
       }
       const semaphore = yield* lock
-      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials }))
+      yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials: file }))
+      // Run optimize on close rather than open (0x10002 requires SQLite 3.46+ and would stall/lock startup).
+      if (tunable && file) {
+        yield* Effect.addFinalizer(() => db.run("PRAGMA optimize").pipe(Effect.ignore))
+      }
 
       return { db }
     }).pipe(Effect.orDie),
