@@ -232,6 +232,7 @@ export function fromPromise(plugin: Plugin) {
         )
         const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
+        const AutomationEndpoints = ClientApi.groups["server.automation"].endpoints
         const CommandEndpoints = ClientApi.groups["server.command"].endpoints
         const CredentialEndpoints = ClientApi.groups["server.credential"].endpoints
         const ExperimentalEndpoints = ClientApi.groups["server.experimental"].endpoints
@@ -366,6 +367,16 @@ export function fromPromise(plugin: Plugin) {
               register(
                 host.aisdk.hook(name, (event) => Effect.promise(() => Promise.resolve(callback(event))), options),
               ),
+          },
+          automation: {
+            create: adaptApiMethod(AutomationEndpoints["automation.create"], host.automation.create),
+            list: adaptApiMethod(AutomationEndpoints["automation.list"], host.automation.list),
+            get: adaptApiMethod(AutomationEndpoints["automation.get"], host.automation.get),
+            update: adaptApiMethod(AutomationEndpoints["automation.update"], host.automation.update),
+            pause: adaptApiMethod(AutomationEndpoints["automation.pause"], host.automation.pause),
+            resume: adaptApiMethod(AutomationEndpoints["automation.resume"], host.automation.resume),
+            run: adaptApiMethod(AutomationEndpoints["automation.run"], host.automation.run),
+            remove: adaptApiMethod(AutomationEndpoints["automation.remove"], host.automation.remove),
           },
           command: {
             list: adaptApiMethod(CommandEndpoints["command.list"], host.command.list),

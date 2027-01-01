@@ -203,6 +203,22 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  AutomationCreateInput,
+  AutomationCreateOutput,
+  AutomationListInput,
+  AutomationListOutput,
+  AutomationGetInput,
+  AutomationGetOutput,
+  AutomationUpdateInput,
+  AutomationUpdateOutput,
+  AutomationPauseInput,
+  AutomationPauseOutput,
+  AutomationResumeInput,
+  AutomationResumeOutput,
+  AutomationRunInput,
+  AutomationRunOutput,
+  AutomationRemoveInput,
+  AutomationRemoveOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1527,6 +1543,94 @@ const adaptGroupProject = (raw: RawClient["server.project"]) => ({
   update: EndpointProjectUpdate(raw),
 })
 
+const EndpointAutomationCreate = (raw: RawClient["server.automation"]) => (input: AutomationCreateInput) =>
+  preserveEffect<AutomationCreateOutput>()(
+    raw["automation.create"]({
+      payload: {
+        sessionID: input["sessionID"],
+        name: input["name"],
+        trigger: input["trigger"],
+        action: input["action"],
+        expires: input["expires"],
+      },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointAutomationList = (raw: RawClient["server.automation"]) => (input?: AutomationListInput) =>
+  preserveEffect<AutomationListOutput>()(
+    raw["automation.list"]({
+      query: {
+        projectID: input?.["projectID"],
+        sessionID: input?.["sessionID"],
+        status: input?.["status"],
+        limit: input?.["limit"],
+        cursor: input?.["cursor"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointAutomationGet = (raw: RawClient["server.automation"]) => (input: AutomationGetInput) =>
+  preserveEffect<AutomationGetOutput>()(
+    raw["automation.get"]({ params: { automationID: input["automationID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointAutomationUpdate = (raw: RawClient["server.automation"]) => (input: AutomationUpdateInput) =>
+  preserveEffect<AutomationUpdateOutput>()(
+    raw["automation.update"]({
+      params: { automationID: input["automationID"] },
+      payload: { name: input["name"], trigger: input["trigger"], expires: input["expires"], action: input["action"] },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointAutomationPause = (raw: RawClient["server.automation"]) => (input: AutomationPauseInput) =>
+  preserveEffect<AutomationPauseOutput>()(
+    raw["automation.pause"]({ params: { automationID: input["automationID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointAutomationResume = (raw: RawClient["server.automation"]) => (input: AutomationResumeInput) =>
+  preserveEffect<AutomationResumeOutput>()(
+    raw["automation.resume"]({ params: { automationID: input["automationID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointAutomationRun = (raw: RawClient["server.automation"]) => (input: AutomationRunInput) =>
+  preserveEffect<AutomationRunOutput>()(
+    raw["automation.run"]({ params: { automationID: input["automationID"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointAutomationRemove = (raw: RawClient["server.automation"]) => (input: AutomationRemoveInput) =>
+  preserveEffect<AutomationRemoveOutput>()(
+    raw["automation.remove"]({ params: { automationID: input["automationID"] } }).pipe(Effect.mapError(mapClientError)),
+  )
+
+const adaptGroupAutomation = (raw: RawClient["server.automation"]) => ({
+  create: EndpointAutomationCreate(raw),
+  list: EndpointAutomationList(raw),
+  get: EndpointAutomationGet(raw),
+  update: EndpointAutomationUpdate(raw),
+  pause: EndpointAutomationPause(raw),
+  resume: EndpointAutomationResume(raw),
+  run: EndpointAutomationRun(raw),
+  remove: EndpointAutomationRemove(raw),
+})
+
 const EndpointFormList = (raw: RawClient["server.form"]) => (input?: FormListInput) =>
   preserveEffect<FormListOutput>()(
     raw["form.list"]({ query: { location: input?.["location"] } }).pipe(Effect.mapError(mapClientError)),
@@ -2332,13 +2436,21 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     tunnel: { token: EndpointExperimentalBrowserTunnelToken(raw), grant: EndpointExperimentalBrowserTunnelGrant(raw) },
   },
   automation: {
+    /** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
     create: EndpointExperimentalAutomationCreate(raw),
+    /** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
     list: EndpointExperimentalAutomationList(raw),
+    /** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
     get: EndpointExperimentalAutomationGet(raw),
+    /** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
     update: EndpointExperimentalAutomationUpdate(raw),
+    /** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
     pause: EndpointExperimentalAutomationPause(raw),
+    /** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
     resume: EndpointExperimentalAutomationResume(raw),
+    /** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
     run: EndpointExperimentalAutomationRun(raw),
+    /** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
     delete: EndpointExperimentalAutomationDelete(raw),
   },
   artifacts: {
@@ -2641,6 +2753,7 @@ const adaptClient = (raw: RawClient) => {
     mcp: adaptGroupMcp(raw["server.mcp"]),
     credential: adaptGroupCredential(raw["server.credential"]),
     project: adaptGroupProject(raw["server.project"]),
+    automation: adaptGroupAutomation(raw["server.automation"]),
     form: adaptGroupForm(raw["server.form"]),
     permission: adaptGroupPermission(raw["server.permission"]),
     file: adaptGroupFile(raw["server.fs"]),

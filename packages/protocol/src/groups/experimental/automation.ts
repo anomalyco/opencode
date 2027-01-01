@@ -13,7 +13,8 @@ const annotations = (identifier: string, summary: string, description: string) =
   OpenApi.annotations({
     identifier: `experimental.automation.${identifier}`,
     summary,
-    description: `${description} ${EXPERIMENTAL}`,
+    description: `${description} ${EXPERIMENTAL} Deprecated: use /api/automation (client.automation.${identifier === "delete" ? "remove" : identifier}). Removed in the next minor.`,
+    deprecated: true,
     // The routes share the `server.experimental` group with the persistent PTY prototype; tag them on their own.
     transform: (operation) => ({ ...operation, tags: ["experimental"] }),
   })

@@ -8,6 +8,7 @@ export { OpenCode } from "./client.js"
 export type {
   AgentApi,
   AppApi,
+  AutomationApi,
   CommandApi,
   ConfigApi,
   EventApi,
@@ -23,6 +24,7 @@ export type {
   SkillApi,
 } from "./api.js"
 export { Agent } from "@opencode/schema/agent"
+export { Automation } from "@opencode/schema/automation"
 export { Command } from "@opencode/schema/command"
 export { Config } from "@opencode/schema/config"
 export { Credential } from "@opencode/schema/credential"

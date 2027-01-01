@@ -390,6 +390,42 @@ export type ProjectCommands = { start?: string }
 
 export type ProjectTime = { created: number; updated: number; active: number; archived?: number }
 
+export type AutomationID = string
+
+export type AutomationTriggerAt = { type: "at"; at: number }
+
+export type AutomationTriggerEvery = { type: "every"; every: number }
+
+export type AutomationTriggerCron = { type: "cron"; cron: string; tz: string }
+
+export type AutomationTimerStateActive = { type: "active"; nextDue: number }
+
+export type AutomationTimerStatePaused = { type: "paused"; nextDue: number }
+
+export type AutomationDoneReason = "finished" | "expired"
+
+export type AutomationTriggerEvent = { type: "event"; server: string; event: string; args?: { [x: string]: JsonValue } }
+
+export type AutomationWatchStateActive = { type: "active" }
+
+export type AutomationWatchStatePaused = { type: "paused" }
+
+export type AutomationActionCode = { type: "code"; code: string; args?: JsonValue; state: JsonValue; timeout?: number }
+
+export type AutomationActionShell = { type: "shell"; command: string; timeout?: number }
+
+export type AutomationLastResultSkipped = { type: "skipped"; at?: number; output?: string }
+
+export type AutomationLastResultFailed = { type: "failed"; at?: number; output?: string }
+
+export type AutomationLastResultDisabled = { type: "disabled"; at?: number }
+
+export type AutomationLastResultExpired = { type: "expired"; at?: number }
+
+export type AutomationTime = { created: number; updated: number; expires?: number; lastRun?: number }
+
+export type AutomationListCursor = string
+
 export type PermissionID = string
 
 export type PermissionSource = { type: "tool"; messageID: string; id: string }
@@ -452,8 +488,6 @@ export type BrowserTunnelToken = {
   protocol: 1
   path: "/api/experimental/browser/tunnel"
 }
-
-export type AutomationID = string
 
 export type ExperimentalAutomationTriggerAt = { type: "at"; at: string; tz?: string }
 
@@ -607,6 +641,12 @@ export type ConfigModelVariantSettings = { compaction?: ProviderCompaction; enco
 export type PermissionRule = { action: string; resource: string; effect: PermissionEffect }
 
 export type PluginInfo = { id?: PluginID; source: PluginSource; features: PluginFeatures; state: PluginState }
+
+export type AutomationTargetSession = { type: "session"; sessionID: SessionID }
+
+export type AutomationLastResultFired = { type: "fired"; at?: number; output?: string; sessionID?: SessionID }
+
+export type AutomationLastResultLate = { type: "late"; at?: number; output?: string; sessionID?: SessionID }
 
 export type ExperimentalAutomationTarget =
   | { session: SessionID; subagent?: never; model?: never }
@@ -1147,6 +1187,12 @@ export type Project = {
   sandboxes: Array<string>
 }
 
+export type AutomationTimerTrigger = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron
+
+export type AutomationTimerStateDone = { type: "done"; reason: AutomationDoneReason }
+
+export type AutomationWatchStateDone = { type: "done"; reason: AutomationDoneReason }
+
 export type PermissionRequest = {
   id: PermissionID
   sessionID: SessionID
@@ -1467,6 +1513,8 @@ export type SessionContextUsageWindow = {
   model?: ModelRef
 }
 
+export type AutomationTargetSubagent = { type: "subagent"; agent: AgentID; model?: ModelRef }
+
 export type ProviderSettings = {
   timeout?: number | false
   headerTimeout?: number | false
@@ -1507,6 +1555,14 @@ export type ModelVariant = {
 }
 
 export type PermissionRuleset = Array<PermissionRule>
+
+export type AutomationLastResult =
+  | AutomationLastResultFired
+  | AutomationLastResultLate
+  | AutomationLastResultSkipped
+  | AutomationLastResultFailed
+  | AutomationLastResultDisabled
+  | AutomationLastResultExpired
 
 export type ExperimentalAutomationActionPrompt = { type: "prompt"; prompt: string; to: ExperimentalAutomationTarget }
 
@@ -2732,6 +2788,10 @@ export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExtern
 
 export type ConnectionInfo = ConnectionCredentialInfo | ConnectionEnvInfo
 
+export type AutomationTimerState = AutomationTimerStateActive | AutomationTimerStatePaused | AutomationTimerStateDone
+
+export type AutomationWatchState = AutomationWatchStateActive | AutomationWatchStatePaused | AutomationWatchStateDone
+
 export type PtyCreated = {
   id: EventID
   created: number
@@ -2892,6 +2952,8 @@ export type SessionStatsInfo = {
   activity: Array<SessionStatsActivity>
   models: Array<SessionStatsModelUsage>
 }
+
+export type AutomationTarget = AutomationTargetSession | AutomationTargetSubagent
 
 export type ProviderRequest = {
   settings: ProviderSettings
@@ -3352,6 +3414,10 @@ export type CredentialEntry = {
   value: CredentialValue
 }
 
+export type AutomationScheduleTimer = { type: "timer"; trigger: AutomationTimerTrigger; state: AutomationTimerState }
+
+export type AutomationScheduleWatch = { type: "watch"; trigger: AutomationTriggerEvent; state: AutomationWatchState }
+
 export type ExperimentalJobUpdated = {
   id: EventID
   created: number
@@ -3366,6 +3432,8 @@ export type FormFields1 = [FormField1, ...Array<FormField1>]
 export type SpacePage = SpaceSnapshot | SpaceDelta
 
 export type PushInfo = { settings: PushSettings; devices: Array<PushDevice>; sessions: { [x: string]: PushBell } }
+
+export type AutomationActionPrompt = { type: "prompt"; prompt: string; to: AutomationTarget }
 
 export type AgentInfo = {
   id: AgentID
@@ -3480,7 +3548,11 @@ export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | G
 
 export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
+export type AutomationSchedule = AutomationScheduleTimer | AutomationScheduleWatch
+
 export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
+
+export type AutomationAction = AutomationActionPrompt | AutomationActionCode | AutomationActionShell
 
 export type SessionMessageInfo =
   | SessionMessageAgentSelected
@@ -3521,6 +3593,20 @@ export type FormCreated = {
   type: "form.created"
   location?: LocationRef
   data: { form: FormInfo1 }
+}
+
+export type AutomationInfo = {
+  id: AutomationID
+  name: string
+  projectID: ProjectID
+  sessionID?: SessionID
+  directory: AbsolutePath
+  schedule: AutomationSchedule
+  action: AutomationAction
+  running: boolean
+  runCount: number
+  last?: AutomationLastResult
+  time: AutomationTime
 }
 
 export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
@@ -3700,6 +3786,8 @@ export type V2Event =
   | ExperimentalSpaceDeleted
   | V2EventRpc
   | V2EventServerConnected
+
+export type AutomationListResponse = { data: Array<AutomationInfo>; cursor: { next?: AutomationListCursor | null } }
 
 export type SessionLogItem = SessionEventDurable | EventLogSynced
 
@@ -3945,6 +4033,14 @@ export type ProjectNotFoundError = {
 export const isProjectNotFoundError = (value: unknown): value is ProjectNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "ProjectNotFoundError"
 
+export type AutomationNotFoundError = {
+  readonly _tag: "AutomationNotFoundError"
+  readonly automationID: string
+  readonly message: string
+}
+export const isAutomationNotFoundError = (value: unknown): value is AutomationNotFoundError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "AutomationNotFoundError"
+
 export type PermissionSavedNotFoundError = {
   readonly _tag: "PermissionSavedNotFoundError"
   readonly id: string
@@ -4002,14 +4098,6 @@ export type BlobNotFoundError = {
 }
 export const isBlobNotFoundError = (value: unknown): value is BlobNotFoundError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "BlobNotFoundError"
-
-export type AutomationNotFoundError = {
-  readonly _tag: "AutomationNotFoundError"
-  readonly automationID: string
-  readonly message: string
-}
-export const isAutomationNotFoundError = (value: unknown): value is AutomationNotFoundError =>
-  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "AutomationNotFoundError"
 
 export type ArtifactNotFoundError = {
   readonly _tag: "ArtifactNotFoundError"
@@ -5159,6 +5247,106 @@ export type ProjectUpdateInput = {
 
 export type ProjectUpdateOutput = Project
 
+export type AutomationCreateInput = {
+  readonly sessionID: string
+  readonly name: string
+  readonly trigger:
+    | { readonly type: "at"; readonly at: number }
+    | { readonly type: "every"; readonly every: number }
+    | { readonly type: "cron"; readonly cron: string; readonly tz: string }
+  readonly action:
+    | {
+        readonly type: "prompt"
+        readonly prompt: string
+        readonly to?:
+          | { readonly type: "session"; readonly sessionID: string }
+          | {
+              readonly type: "subagent"
+              readonly agent: string
+              readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+            }
+      }
+    | {
+        readonly type: "code"
+        readonly code: string
+        readonly args?: JsonValue
+        readonly state?: JsonValue
+        readonly timeout?: number
+      }
+    | { readonly type: "shell"; readonly command: string; readonly timeout?: number }
+  readonly expires?: number | undefined
+}
+
+export type AutomationCreateOutput = { data: AutomationInfo }["data"]
+
+export type AutomationListInput = {
+  readonly projectID?: string | undefined
+  readonly sessionID?: string | undefined
+  readonly status?: ("active" | "paused" | "done") | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: string | undefined
+}
+
+export type AutomationListOutput = AutomationListResponse
+
+export type AutomationGetInput = { readonly automationID: string }
+
+export type AutomationGetOutput = { data: AutomationInfo }["data"]
+
+export type AutomationUpdateInput = {
+  readonly automationID: string
+  readonly name?: string | undefined
+  readonly trigger?:
+    | (
+        | { readonly type: "at"; readonly at: number }
+        | { readonly type: "every"; readonly every: number }
+        | { readonly type: "cron"; readonly cron: string; readonly tz: string }
+      )
+    | undefined
+  readonly expires?: number | null | undefined
+  readonly action?:
+    | (
+        | {
+            readonly type: "prompt"
+            readonly prompt?: string
+            readonly to?:
+              | { readonly type: "session"; readonly sessionID: string }
+              | {
+                  readonly type: "subagent"
+                  readonly agent: string
+                  readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
+                }
+          }
+        | {
+            readonly type: "code"
+            readonly code?: string
+            readonly args?: JsonValue | null
+            readonly timeout?: number | null
+            readonly state?: JsonValue | null
+          }
+        | { readonly type: "shell"; readonly command?: string; readonly timeout?: number | null }
+      )
+    | undefined
+}
+
+export type AutomationUpdateOutput = { data: AutomationInfo }["data"]
+
+export type AutomationPauseInput = { readonly automationID: string }
+
+export type AutomationPauseOutput = { data: AutomationInfo }["data"]
+
+export type AutomationResumeInput = { readonly automationID: string }
+
+export type AutomationResumeOutput = { data: AutomationInfo }["data"]
+
+export type AutomationRunInput = { readonly automationID: string }
+
+export type AutomationRunOutput = { data: AutomationInfo }["data"]
+
+export type AutomationRemoveInput = { readonly automationID: string }
+
+export type AutomationRemoveOutput = void
+
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 
 export type FormListOutput = { location: LocationPublicRef; data: Array<FormInfo> }
@@ -5552,6 +5740,7 @@ export type ExperimentalBrowserTunnelGrantInput = {
 
 export type ExperimentalBrowserTunnelGrantOutput = void
 
+/** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
 export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: string | undefined
   readonly directory?: string | undefined
@@ -5581,19 +5770,25 @@ export type ExperimentalAutomationCreateInput = {
   readonly state?: JsonValue | undefined
 }
 
+/** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
 export type ExperimentalAutomationCreateOutput = { data: ExperimentalAutomationInfo }["data"]
 
+/** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
 export type ExperimentalAutomationListInput = {
   readonly sessionID?: string | undefined
   readonly directory?: string | undefined
 }
 
+/** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
 export type ExperimentalAutomationListOutput = { data: Array<ExperimentalAutomationInfo> }["data"]
 
+/** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
 export type ExperimentalAutomationGetInput = { readonly automationID: string }
 
+/** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
 export type ExperimentalAutomationGetOutput = { data: ExperimentalAutomationInfo }["data"]
 
+/** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
 export type ExperimentalAutomationUpdateInput = {
   readonly automationID: string
   readonly name?: string | undefined
@@ -5628,22 +5823,31 @@ export type ExperimentalAutomationUpdateInput = {
   readonly state?: JsonValue | undefined
 }
 
+/** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
 export type ExperimentalAutomationUpdateOutput = { data: ExperimentalAutomationInfo }["data"]
 
+/** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
 export type ExperimentalAutomationPauseInput = { readonly automationID: string }
 
+/** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
 export type ExperimentalAutomationPauseOutput = { data: ExperimentalAutomationInfo }["data"]
 
+/** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
 export type ExperimentalAutomationResumeInput = { readonly automationID: string }
 
+/** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
 export type ExperimentalAutomationResumeOutput = { data: ExperimentalAutomationInfo }["data"]
 
+/** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
 export type ExperimentalAutomationRunInput = { readonly automationID: string }
 
+/** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
 export type ExperimentalAutomationRunOutput = { data: ExperimentalAutomationInfo }["data"]
 
+/** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
 export type ExperimentalAutomationDeleteInput = { readonly automationID: string }
 
+/** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
 export type ExperimentalAutomationDeleteOutput = void
 
 export type ExperimentalArtifactsProvidersInput = {
