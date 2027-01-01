@@ -687,17 +687,24 @@ pub fn catalogs_changed(host: &mut dyn ConnectHost, tx: &mut Tx) {
 /// The catalogs changed on `server`: updates the open dialog when it targets `server`.
 pub fn catalogs_changed_on(host: &mut dyn ConnectHost, server: &ServerKey, tx: &mut Tx) {
     let h: &dyn ConnectHost = &*host;
-    let Some((id, claude)) = h
+    let Some((id, claude, load_failed)) = h
         .connect()
         .dialog()
         .filter(|o| h.same_peer_key(&o.server, server))
         .and_then(|o| o.dialog.provider.as_ref())
-        .map(|p| (p.id.clone(), matches!(p.step, Step::Claude { .. })))
+        .map(|p| (
+            p.id.clone(),
+            matches!(p.step, Step::Claude { .. }),
+            matches!(p.step.connect(), Some(machine::State::LoadFailed { .. })),
+        ))
     else {
         return;
     };
     let accounts = accounts_of(host, &id);
     connect_event(host, Event::AccountsSynced(accounts.clone()), tx);
+    if load_failed && catalog::dialog_integration_of(host, &id).is_some() {
+        connect_event(host, Event::Input(machine::Event::Retry), tx);
+    }
     if claude {
         let models = !connection_models(host, &id).is_empty();
         connect_event(host, Event::ClaudeStatus { problem: accounts.problem, models }, tx);

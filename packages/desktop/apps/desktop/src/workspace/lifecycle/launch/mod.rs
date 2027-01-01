@@ -673,7 +673,6 @@ fn first_reads(s: &mut App, tx: &mut Tx) -> bool {
         Err(TryRecvError::Empty) => return slow,
         Err(TryRecvError::Disconnected) => Ready { first: Some(Err("The first server reads stopped".into())), ..Default::default() },
     };
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(server_id) = window_server(s) {
         let grace = probe_grace(s, &server_id);
         let defer_plugins = matches!(window_phase(s), Some(Phase::Probing { defer_plugins: true, .. }));
