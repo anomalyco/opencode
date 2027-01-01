@@ -26,6 +26,12 @@
 ///   `GET/DELETE <base>/contents/generations/tasks/<id>` (Volcengine Ark / BytePlus ModelArk).
 ///   Maps `auto` ratio to `"adaptive"`, derives duration from `frames / framespersecond`
 ///   when set, and sets `video/quicktime` for `output_format == "mov"`.
+/// - `Alibaba`: `POST <base>/api/v1/services/aigc/video-generation/video-synthesis` (with
+///   `X-DashScope-Async: enable` on submit only), `GET <base>/api/v1/tasks/<id>`,
+///   `POST <base>/api/v1/tasks/<id>/cancel` (DashScope / Token Plan). Selects per-family
+///   `input` and `parameters` sizing shapes (legacy `wan`/`wanx` `< 2.7` vs `wan2.7+`,
+///   `happyhorse-*`, and modern `input.media`), prefers `usage.output_video_duration`, and
+///   sets `video/quicktime` for `output_format == "mov"`.
 namespace ai
 
 /// Wire protocol family for an async video generation job.
@@ -37,6 +43,7 @@ pub enum VideoProtocol {
     OpenRouter,
     GoogleInteractions,
     Seedance,
+    Alibaba,
 }
 
 /// Parses a canonical video protocol name (ASCII case-insensitive, trimmed).
@@ -49,6 +56,7 @@ pub fn video_protocol_from_name(name: str) -> Option<VideoProtocol> {
         "openrouter" => .Some(.OpenRouter),
         "google-interactions" | "google_interactions" => .Some(.GoogleInteractions),
         "seedance" => .Some(.Seedance),
+        "alibaba" | "alibaba-video" | "alibaba_video" => .Some(.Alibaba),
         _ => .None,
     }
 }
@@ -453,6 +461,15 @@ priv fn aiv_map_provider_status(proto: VideoProtocol, raw_low: str) -> Option<Vi
             "failed" | "expired" => .Some(.Failed),
             _ => .None,
         },
+        .Alibaba => match raw_low {
+            "pending" => .Some(.Queued),
+            "running" => .Some(.InProgress),
+            "succeeded" => .Some(.Completed),
+            "canceled" => .Some(.Cancelled),
+            // DashScope returns UNKNOWN once a task's 24-hour query window expires or is missing.
+            "failed" | "unknown" => .Some(.Failed),
+            _ => .None,
+        },
     }
 }
 
@@ -843,6 +860,211 @@ priv fn aiv_build_seedance_submit(req: VideoRequest, extra: AivExtra) -> MediaHt
     }
 }
 
+@derive(Copy, Eq)
+priv enum AivAlibabaInput {
+    Media,
+    AudioUrl,
+    LegacyI2v,
+    LegacyR2v,
+}
+
+@derive(Copy, Eq)
+priv enum AivAlibabaSizing {
+    ResolutionRatio,
+    Resolution,
+    Size,
+}
+
+priv fn aiv_is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Matches upstream `/^wanx?(\d+)(?:\.(\d+))?(?=[.-]|$)/` for `major < 2 || (major == 2 && minor < 7)`.
+priv fn aiv_is_legacy_wan(id: str) -> bool {
+    let len = id.len()
+    if !id.starts_with("wan") { return false }
+    let pos = if len > 3u64 && id.byte(3u64) == 'x' { 4u64 } else { 3u64 }
+    let maj_start = pos
+    let major = 0u64
+    while pos < len && aiv_is_ascii_digit(id.byte(pos)) {
+        if major < 1000u64 {
+            major = major * 10u64 + (id.byte(pos) - '0').to_u64()
+        }
+        pos = pos + 1u64
+    }
+    if pos == maj_start { return false }
+    let minor = 0u64
+    if pos + 1u64 < len && id.byte(pos) == '.' && aiv_is_ascii_digit(id.byte(pos + 1u64)) {
+        pos = pos + 1u64
+        while pos < len && aiv_is_ascii_digit(id.byte(pos)) {
+            if minor < 1000u64 {
+                minor = minor * 10u64 + (id.byte(pos) - '0').to_u64()
+            }
+            pos = pos + 1u64
+        }
+    }
+    if pos < len {
+        let sep = id.byte(pos)
+        if sep != '.' && sep != '-' { return false }
+    }
+    major < 2u64 || (major == 2u64 && minor < 7u64)
+}
+
+priv fn aiv_alibaba_wire_shape(id: str) -> (AivAlibabaInput, AivAlibabaSizing) {
+    if aiv_is_legacy_wan(id) {
+        if id.contains("-i2v") { return (.LegacyI2v, .Resolution) }
+        if id.contains("-r2v") { return (.LegacyR2v, .Size) }
+        return (.AudioUrl, .Size)
+    }
+    if id.starts_with("wan2.7-i2v") { return (.Media, .Resolution) }
+    if id.starts_with("wan2.7-r2v") { return (.Media, .ResolutionRatio) }
+    if id.starts_with("wan2.7-t2v") { return (.AudioUrl, .ResolutionRatio) }
+    if id.contains("video-edit") || id.contains("videoedit") {
+        let sizing: AivAlibabaSizing = if id.starts_with("happyhorse-") { .Resolution } else { .ResolutionRatio }
+        return (.Media, sizing)
+    }
+    if id.starts_with("happyhorse-") && id.contains("-i2v") {
+        return (.Media, .Resolution)
+    }
+    (.Media, .ResolutionRatio)
+}
+
+priv fn aiv_alibaba_legacy_size(tier: str, ratio: str) -> str {
+    match tier {
+        "480P" => match ratio {
+            "16:9" => "832*480",
+            "9:16" => "480*832",
+            "1:1" => "624*624",
+            _ => "",
+        },
+        "720P" => match ratio {
+            "16:9" => "1280*720",
+            "9:16" => "720*1280",
+            "1:1" => "960*960",
+            "4:3" => "1088*832",
+            "3:4" => "832*1088",
+            _ => "",
+        },
+        "1080P" => match ratio {
+            "16:9" => "1920*1080",
+            "9:16" => "1080*1920",
+            "1:1" => "1440*1440",
+            "4:3" => "1632*1248",
+            "3:4" => "1248*1632",
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+/// Normalizes `^\d+[*xX]\d+$` to `width*height`; returns `""` otherwise.
+priv fn aiv_alibaba_norm_dims(raw: str) -> str {
+    let len = raw.len()
+    let pos = 0u64
+    while pos < len && aiv_is_ascii_digit(raw.byte(pos)) {
+        pos = pos + 1u64
+    }
+    if pos == 0u64 || pos + 1u64 >= len { return "" }
+    let sep = raw.byte(pos)
+    if sep != '*' && sep != 'x' && sep != 'X' { return "" }
+    let sep_idx = pos
+    pos = pos + 1u64
+    while pos < len && aiv_is_ascii_digit(raw.byte(pos)) {
+        pos = pos + 1u64
+    }
+    if pos != len { return "" }
+    let w = raw[0u64..sep_idx].clone()
+    let h = raw[(sep_idx + 1u64)..len].clone()
+    "${w}*${h}"
+}
+
+priv fn aiv_build_alibaba_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest {
+    let (in_shape, sizing) = aiv_alibaba_wire_shape(req.model)
+    let img = req.image_url.trim()
+    let aspect = req.aspect_ratio.trim()
+    let ratio = if std.text.ascii_lower_str(aspect) == "auto" { "" } else { aspect }
+    let res = req.resolution.trim()
+    let sz_in = req.size.trim()
+
+    let inp = std.bytes.Bytes.with_capacity(req.prompt.len() + img.len() + 64u64)
+    if req.prompt.len() > 0u64 {
+        ais_push_kv_str(mut inp, "prompt", req.prompt)
+    }
+    if img.len() > 0u64 {
+        match in_shape {
+            .LegacyI2v => ais_push_kv_str(mut inp, "img_url", img),
+            .Media => {
+                let item = std.bytes.Bytes.with_capacity(img.len() + 40u64)
+                ais_push_kv_str(mut item, "type", "first_frame")
+                ais_push_kv_str(mut item, "url", img)
+                let item_json = ais_wrap_object(mut item)
+                ais_push_kv(mut inp, "media", "[${item_json}]")
+            }
+            .AudioUrl | .LegacyR2v => (),
+        }
+    }
+
+    let params = std.bytes.Bytes.with_capacity(128u64)
+    match sizing {
+        .Resolution => {
+            if res.len() > 0u64 {
+                ais_push_kv_str(mut params, "resolution", std.text.ascii_upper_str(res))
+            }
+        }
+        .ResolutionRatio => {
+            if res.len() > 0u64 {
+                ais_push_kv_str(mut params, "resolution", std.text.ascii_upper_str(res))
+            }
+            if ratio.len() > 0u64 {
+                ais_push_kv_str(mut params, "ratio", ratio)
+            }
+        }
+        .Size => {
+            let size_val = if sz_in.len() > 0u64 {
+                let norm = aiv_alibaba_norm_dims(sz_in)
+                if norm.len() > 0u64 { norm } else { sz_in.clone() }
+            } else if res.len() > 0u64 || ratio.len() > 0u64 {
+                let norm = aiv_alibaba_norm_dims(res)
+                if norm.len() > 0u64 {
+                    norm
+                } else {
+                    let tier = if res.len() > 0u64 { std.text.ascii_upper_str(res) } else { "1080P" }
+                    let target_ratio = if ratio.len() > 0u64 { ratio } else { "16:9" }
+                    aiv_alibaba_legacy_size(tier, target_ratio)
+                }
+            } else {
+                ""
+            }
+            if size_val.len() > 0u64 {
+                ais_push_kv_str(mut params, "size", size_val)
+            }
+        }
+    }
+    if req.duration_sec is .Some(d) {
+        ais_push_kv_u64(mut params, "duration", d)
+    }
+    if req.generate_audio is .Some(audio) {
+        aiv_push_kv_bool(mut params, "audio", audio)
+    }
+    if req.seed is .Some(seed) {
+        ais_push_kv_i64(mut params, "seed", seed)
+    }
+
+    let b = std.bytes.Bytes.with_capacity(req.prompt.len() + 256u64)
+    aiv_kv_str(mut b, extra, "model", req.model)
+    aiv_kv_raw(mut b, extra, "input", ais_wrap_object(mut inp))
+    if params.len() > 0u64 {
+        aiv_kv_raw(mut b, extra, "parameters", ais_wrap_object(mut params))
+    }
+    MediaHttpRequest {
+        method: "POST",
+        path: "/api/v1/services/aigc/video-generation/video-synthesis",
+        content_type: "application/json",
+        body: aiv_finish_object(mut b, extra, ""),
+        headers: [("X-DashScope-Async", "enable")],
+    }
+}
+
 /// Builds the outbound HTTP submit request (method, relative path, JSON body) for `proto`.
 pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> MediaHttpRequest {
     let extra: AivExtra = aiv_parse_extra(req.extra_json)
@@ -853,6 +1075,7 @@ pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> Me
         .OpenRouter => aiv_build_openrouter_submit(req, extra),
         .GoogleInteractions => aiv_build_google_submit(req, extra),
         .Seedance => aiv_build_seedance_submit(req, extra),
+        .Alibaba => aiv_build_alibaba_submit(req, extra),
     }
 }
 
@@ -879,6 +1102,7 @@ pub fn build_video_poll_request(
         .Minimax => "/v2/query/video_generation/${enc_id}",
         .GoogleInteractions => "/interactions/${enc_id}",
         .Seedance => "/contents/generations/tasks/${enc_id}",
+        .Alibaba => "/api/v1/tasks/${enc_id}",
     }
     MediaHttpRequest {
         method: "GET",
@@ -903,6 +1127,7 @@ pub fn build_video_cancel_request(
         .Minimax => ("DELETE", "/v2/video_generation/${enc_id}"),
         .GoogleInteractions => ("POST", "/interactions/${enc_id}/cancel"),
         .Seedance => ("DELETE", "/contents/generations/tasks/${enc_id}"),
+        .Alibaba => ("POST", "/api/v1/tasks/${enc_id}/cancel"),
         .Meta => fail ais_unsupported("Meta Video does not support job cancellation"),
         .OpenRouter => fail ais_unsupported("OpenRouter Video does not support job cancellation"),
     }
@@ -1361,6 +1586,67 @@ priv fn aiv_decode_seedance(root: std.json.Value, trimmed: str, is_poll: bool) -
     }
 }
 
+priv fn aiv_positive_f64(v: Option<f64>) -> Option<f64> {
+    match v {
+        .Some(x) => if x > 0.0 { .Some(x) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn aiv_decode_alibaba(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let .Some(output) = aiv_opt_obj(root, "output") else {
+        fail ais_invalid_out("Alibaba Video returned no task output")
+    }
+    let id = ais_opt_nonempty_str(output, "task_id") ?? ""
+    let status_opt = ais_opt_nonempty_str(output, "task_status")
+    if !is_poll && id.len() == 0u64 {
+        fail ais_invalid_out("Alibaba Video response missing output.task_id")
+    }
+    let (raw_status, job_status) = aiv_resolve_status(.Alibaba, "Alibaba Video", status_opt, is_poll, "PENDING")?
+    let err_code = aiv_or_opt_str(ais_opt_nonempty_str(output, "code"), ais_opt_nonempty_str(root, "code")) ?? ""
+    let err_msg = aiv_or_opt_str(ais_opt_nonempty_str(output, "message"), ais_opt_nonempty_str(root, "message")) ?? ""
+    let (usage_json, cost_usd) = aiv_encode_usage(root)
+    // Prefer `output_video_duration` so reference/edit tasks do not double-count `input_video_duration`.
+    let dur_opt: Option<f64> = match aiv_opt_obj(root, "usage") {
+        .Some(u) => aiv_positive_f64(
+            aiv_or_opt_f64(
+                aiv_opt_f64_or_str(u, "output_video_duration"),
+                aiv_or_opt_f64(aiv_opt_f64_or_str(u, "video_duration"), aiv_opt_f64_or_str(u, "duration")),
+            ),
+        ),
+        .None => .None,
+    }
+    let media_type = if ai.internal.json_str(output, "output_format") == .Some("mov") {
+        "video/quicktime"
+    } else {
+        AIV_DEFAULT_VIDEO_MIME
+    }
+    let assets: Vec<VideoAsset> = []
+    let url = ais_opt_nonempty_str(output, "video_url") ?? ""
+    if url.len() > 0u64 {
+        assets.push(VideoAsset {
+            url,
+            media_type,
+            duration_sec: dur_opt,
+        })
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) {
+        fail ais_invalid_out("Alibaba Video completed without a video URL")
+    }
+    VideoJobSnapshot {
+        protocol: .Alibaba,
+        id,
+        status: job_status,
+        raw_status,
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
 /// Returns `true` when an HTTP 2xx response carries a raw binary video download rather than JSON.
 pub fn is_video_binary_response(status: u16, content_type: str, body: str) -> bool {
     if status < 200u16 || status >= 300u16 { return false }
@@ -1394,6 +1680,7 @@ pub fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, 
         .OpenRouter => "OpenRouter Video",
         .GoogleInteractions => "Google Interactions Video",
         .Seedance => "Seedance Video",
+        .Alibaba => "Alibaba Video",
     }
     if trimmed.len() == 0u64 {
         fail ais_invalid_out("${label} returned an empty response body")
@@ -1406,6 +1693,7 @@ pub fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, 
         .OpenRouter => aiv_decode_openrouter(root, trimmed, is_poll)?,
         .GoogleInteractions => aiv_decode_google(root, trimmed, is_poll)?,
         .Seedance => aiv_decode_seedance(root, trimmed, is_poll)?,
+        .Alibaba => aiv_decode_alibaba(root, trimmed, is_poll)?,
     }
 }
 
@@ -1439,6 +1727,16 @@ pub fn infer_video_protocol_from_url(url: str) -> Option<VideoProtocol> {
         {
             return .Some(.Seedance)
         }
+        if (ais_host_matches(host, "aliyuncs.com")
+            || ais_host_matches(host, "qwencloudapi.com")
+            || ais_host_matches(host, "qianwenaiapi.com"))
+            && (path.contains("/video-generation/") || path.contains("/api/v1/tasks"))
+        {
+            return .Some(.Alibaba)
+        }
+    }
+    if path.contains("/video-generation/video-synthesis") || path.contains("/api/v1/tasks") {
+        return .Some(.Alibaba)
     }
     if path.contains("/video_generation") || path.contains("/files/retrieve") {
         return .Some(.Minimax)
@@ -1507,6 +1805,7 @@ pub fn infer_video_interaction_kind(method: str, url: str, content_type: str) ->
             || aiv_has_id_after(path, "/videos/")
             || aiv_has_id_after(path, "/interactions/")
             || aiv_has_id_after(path, "/contents/generations/tasks/")
+            || aiv_has_id_after(path, "/api/v1/tasks/")
             || aiv_has_id_after(path, "/video_generation/")
         {
             return "poll"
@@ -1525,6 +1824,7 @@ pub fn infer_video_interaction_kind(method: str, url: str, content_type: str) ->
             || path.ends_with("/video_generation")
             || path.ends_with("/interactions")
             || path.ends_with("/contents/generations/tasks")
+            || path.ends_with("/video-generation/video-synthesis")
         {
             return "submit"
         }
