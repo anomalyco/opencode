@@ -383,6 +383,41 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
 })
 
 describe("SessionModelRequest.boundMedia", () => {
+  test("undo keeps removed images out of the same session without suppressing fresh attachments", () => {
+    const data = "a".repeat(9 * 1024 * 1024)
+    const image = (id: string, content = data) =>
+      Message.make({ id, role: "user", content: [{ type: "media", media: Media.base64(content, "image/png") }] })
+    const history = { session: "one", route: "local", removed: new Map<string, string>() }
+    const run = (messages: Message[], state = history) =>
+      boundMedia(messages, undefined, state).map((message) => message.content[0]?.type)
+
+    expect(run([image("a"), image("b"), image("c")])).toEqual(["text", "text", "media"])
+    expect(run([image("a"), image("b")])).toEqual(["text", "text"])
+    expect(run([image("a"), image("new")])).toEqual(["text", "media"])
+    expect(run([image("a")], { ...history, session: "two" })).toEqual(["media"])
+    expect(run([image("a")], { ...history, route: "other" })).toEqual(["media"])
+    expect(run([image("a", data.slice(0, -4) + "bbbb")])).toEqual(["media"])
+    expect(run([image("a")], { ...history, removed: new Map() })).toEqual(["media"])
+  })
+
+  test("keeps a removed inline tool image out on replay but permits a new read of the same file", () => {
+    const uri = "data:image/png;base64," + "a".repeat(13 * 1024 * 1024)
+    const read = (id: string) =>
+      Message.tool(
+        ToolResultPart.make({
+          id,
+          name: "read",
+          result: { type: "content", value: [{ type: "file", uri, mime: "image/png", name: "image.png" }] },
+        }),
+      )
+    const history = { session: "one", route: "local", removed: new Map<string, string>() }
+    boundMedia([read("first"), read("second")], undefined, history)
+    const replay = boundMedia([read("first")], undefined, history)
+    expect(replay[0]?.content[0]).toMatchObject({ result: { value: [{ type: "text" }] } })
+    const fresh = [read("again")]
+    expect(boundMedia(fresh, undefined, history)).toBe(fresh)
+  })
+
   test("preserves images below the trigger", () => {
     const messages = [Message.user({ type: "media", media: Media.base64("aGVsbG8=", "image/png") })]
     expect(boundMedia(messages)).toBe(messages)

@@ -1,5 +1,6 @@
 export * as SessionModelRequest from "./model-request.js"
 
+import { createHash } from "node:crypto"
 import {
   ai,
   AssistantMessage,
@@ -359,7 +360,10 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
-const forEachMedia = (messages: TextRequest["messages"], visit: (mime: string, size: number) => void) => {
+const forEachMedia = (
+  messages: TextRequest["messages"],
+  visit: (mime: string, size: number, call?: string) => void,
+) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
@@ -368,7 +372,7 @@ const forEachMedia = (messages: TextRequest["messages"], visit: (mime: string, s
       }
       if (part.type !== "tool-result" || part.result.type !== "content") continue
       for (const item of part.result.value) {
-        if (item.type === "file") visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0)
+        if (item.type === "file") visit(item.mime, item.uri.startsWith("data:") ? item.uri.length : 0, part.id)
       }
     }
   }
@@ -387,14 +391,28 @@ export const measureMedia = (messages: TextRequest["messages"]) => {
   return { counts, bytes }
 }
 
+// A bounded, in-memory record of attachments already replaced in a primary prompt.
+// A fresh read or reattachment has a different call or message ID even when the bytes match.
+interface ImageHistory {
+  readonly session: string
+  readonly route: string
+  readonly removed: Map<string, string>
+}
+
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
-export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaLimit.Bounds) => {
+export const boundMedia = (
+  messages: TextRequest["messages"],
+  overrides?: MediaLimit.Bounds,
+  history?: ImageHistory,
+) => {
   const base = bound(
     bound(
       messages,
       (mime) => mediaKind(mime) === "image",
       { bytes: IMAGE_BYTES_TRIGGER },
       { bytes: IMAGE_BYTES_TARGET },
+      true,
+      history,
     ),
     (mime) => {
       const kind = mediaKind(mime)
@@ -433,14 +451,26 @@ const bound = (
   trigger: Budget,
   target: Budget,
   keepBatch = true,
+  history?: ImageHistory,
 ) => {
   const sizes: Array<number> = []
+  const keys: Array<string | undefined> = []
   // For each item, the first item of its batch: the media sent together after an assistant message.
   const starts: Array<number> = []
   let start = 0
   for (const message of messages) {
-    forEachMedia([message], (mime, size) => {
+    let ordinal = 0
+    forEachMedia([message], (mime, size, call) => {
       if (!matches(mime)) return
+      if (history) {
+        const id = call ?? message.id
+        keys.push(
+          id
+            ? JSON.stringify([history.session, history.route, message.role, call !== undefined, id, ordinal])
+            : undefined,
+        )
+        ordinal++
+      }
       sizes.push(size)
       starts.push(start)
     })
@@ -464,15 +494,25 @@ const bound = (
     const end = fits ? first : index + 1
     while (cut < end && (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity))) kept -= sizes[cut++]!
   }
-  if (cut === 0) return messages
+  if (cut === 0 && !history?.removed.size) return messages
 
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!matches(media.mime)) return
     const position = index++
-    if (position >= cut) return
     // Remote media in the trimmed prefix only helps satisfy a count limit.
     if (trigger.count === undefined && sizes[position] === 0) return
+    const key = keys[position]
+    if (history && key && media.inline && (position < cut || history.removed.has(key))) {
+      // Check the full attachment because hooks can change the payload at a stable position.
+      const digest = createHash("sha256").update(media.mime).update(media.inline.data).digest("hex")
+      if (position >= cut && history.removed.get(key) !== digest) return
+      history.removed.delete(key)
+      history.removed.set(key, digest)
+      if (history.removed.size > 4096) history.removed.delete(history.removed.keys().next().value!)
+      return removedNote(media)
+    }
+    if (position >= cut) return
     return removedNote(media)
   })
 }
@@ -512,6 +552,7 @@ export const layer = Layer.effect(
     const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
+    const removed = new Map<string, string>()
     const projectFallback = yield* SessionProjectFallback.make
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
@@ -577,6 +618,7 @@ export const layer = Layer.effect(
           model.model.api.name,
         ),
         mediaLimits?.bounds(session.id, model),
+        kind === "primary" ? { session: session.id, route: SessionRunnerModel.routeKey(model), removed } : undefined,
       )
       const tracked =
         database !== undefined &&
