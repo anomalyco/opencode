@@ -1,8 +1,8 @@
 //! ⌘W and ⇧⌘W, as Safari and Chrome have them. ⌘W closes the tab in front; a window with no
-//! tab to close (an empty one showing Home) closes instead, unless it's the app's only window,
-//! where ⌘W does nothing. ⇧⌘W always closes the window. On macOS the last window hides rather
-//! than closing, so the app keeps running and its Dock icon brings the window back (Rune's
-//! reopen shows the window it hid last).
+//! tab to close (an empty one showing Home, or the tabless session list) closes instead, unless
+//! it's the app's only window, where ⌘W does nothing. ⇧⌘W always closes the window. On macOS the
+//! last window hides rather than closing, so the app keeps running and its Dock icon brings the
+//! window back (Rune's reopen shows the window it hid last).
 
 #![forbid(unsafe_code)]
 
@@ -135,9 +135,6 @@ pub fn close_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
 pub fn close_session_tab_key(host: &mut dyn WindowsHost, tx: &mut Tx) {
     if host.window_snapshot().is_settings {
         tx.close_window();
-        return;
-    }
-    if host.try_close_session_page(tx) {
         return;
     }
     let (current_tab, has_tabs) = host.tab_close_state();
