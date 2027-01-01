@@ -1220,26 +1220,46 @@ const layer = Layer.effect(
           input.repository,
           Effect.gen(function* () {
             if (!input.files.size) return
-            if (!canBatchRestore([...input.files.keys()]))
-              return yield* Effect.forEach(
-                input.files,
-                ([file, tree]) =>
-                  Effect.gen(function* () {
-                    if (!(yield* hasEntry(input.repository, tree, file)))
-                      return yield* removePath(input.repository, file)
-                    yield* withTemporaryIndex(input.repository, (index) =>
+            if (!canBatchRestore([...input.files.keys()])) {
+              const entries = yield* Effect.forEach(input.files, ([file, tree]) =>
+                hasEntry(input.repository, tree, file).pipe(Effect.map((present) => ({ file, tree, present }))),
+              )
+              // Two names can be one file on disk, such as `Button.tsx` and `button.tsx` on Windows, so a removal after
+              // a checkout could delete the restored file. A failed removal is reported once the others are restored.
+              const removals = yield* Effect.forEach(
+                entries.filter((entry) => !entry.present),
+                (entry) =>
+                  removePath(input.repository, entry.file).pipe(
+                    Effect.exit,
+                    Effect.map((exit) => ({ file: entry.file, exit })),
+                  ),
+              )
+              const removed = removals.filter((removal) => Exit.isSuccess(removal.exit))
+              yield* withTemporaryIndex(input.repository, (index) =>
+                Effect.gen(function* () {
+                  // Git would find a removed name again through the restored one, and the next capture would keep both.
+                  if (removed.length)
+                    yield* repositoryOperation(
+                      "restore",
+                      input.repository,
+                      ["update-index", "--force-remove", "-z", "--stdin"],
+                      { stdin: removed.map((removal) => removal.file).join("\0") + "\0", index },
+                    )
+                  yield* Effect.forEach(
+                    entries.filter((entry) => entry.present),
+                    (entry) =>
                       repositoryOperation(
                         "restore",
                         input.repository,
-                        ["checkout", tree, "--", literalPathspec(file)],
-                        {
-                          index,
-                        },
+                        ["checkout", entry.tree, "--", literalPathspec(entry.file)],
+                        { index },
                       ),
-                    )
-                  }),
-                { discard: true },
+                    { discard: true },
+                  )
+                }),
               )
+              return yield* Effect.forEach(removals, (removal) => removal.exit, { discard: true })
+            }
             const groups = new Map<TreeID, RelativePath[]>()
             input.files.forEach((tree, file) => {
               const list = groups.get(tree)
