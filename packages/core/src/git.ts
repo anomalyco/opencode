@@ -1325,6 +1325,11 @@ const layer = Layer.effect(
               "pack-objects",
               "-q",
               "--non-empty",
+              // Refer to a delta's base by its distance in the pack, a few bytes instead of a full object id.
+              "--delta-base-offset",
+              // Two objects that were both whole in one old pack are otherwise never compared again.
+              "--no-reuse-delta",
+              "--window=16",
               path.join(packDirectory, "pack"),
             ],
             { stdin: objectIds.map((oid) => `${oid} ${names.get(oid) ?? ""}\n`).join("") },
@@ -1380,7 +1385,7 @@ const layer = Layer.effect(
       const types = yield* repositoryOperation(
         "pack",
         repository,
-        ["cat-file", "--batch-check=%(objecttype) %(objectname)"],
+        ["cat-file", "--buffer", "--batch-check=%(objecttype) %(objectname)"],
         { stdin: objectIds.join("\n") + "\n" },
       )
       const trees = types.text.split("\n").flatMap((line) => (line.startsWith("tree ") ? [line.slice(5)] : []))

@@ -537,39 +537,51 @@ describe("Git objects", () => {
     { timeout: 60_000 },
   )
 
-  it.live(
-    "stores versions of a file as differences from each other",
-    () =>
-      Effect.gen(function* () {
-        const { project, repository, service, capture } = yield* captureSetup
-        // Unrelated content of equal size: only the file name tells which objects are versions of one file.
-        const files = Array.from({ length: 30 }, (_, index) => ({
-          file: path.join(project, `src/d${index % 3}/f${index}.txt`),
-          text: Array.from({ length: 50 }, (_, line) =>
-            createHash("sha512").update(`${index}:${line}`).digest("hex"),
-          ).join(""),
-        }))
-        const versions = 4
-        for (let version = 0; version < versions; version++) {
-          yield* Effect.promise(() => Promise.all(files.map((item) => Bun.write(item.file, `${version}${item.text}`))))
-          yield* capture()
-        }
-        const packs = path.join(repository.gitDirectory, "objects", "pack")
-        yield* service.objects.pack(repository, { looseObjectLimit: 1 })
-        const sizes = yield* Effect.promise(async () =>
-          Promise.all(
-            (await fs.readdir(packs))
-              .filter((file) => file.endsWith(".pack"))
-              .map(async (file) => (await fs.stat(path.join(packs, file))).size),
-          ),
-        )
-        // Hex halves when compressed, so storing each file once takes about this much.
-        const once = files.length * 50 * 64
-        expect(sizes.length).toBe(1)
-        expect(sizes[0]!).toBeLessThan(once * 1.25)
-      }),
-    { timeout: 60_000 },
-  )
+  for (const existing of [false, true])
+    it.live(
+      `stores versions of a file as differences from each other${existing ? " when an old pack has them whole" : ""}`,
+      () =>
+        Effect.gen(function* () {
+          const { project, repository, service, capture } = yield* captureSetup
+          // Unrelated content of equal size: only the file name tells which objects are versions of one file.
+          const files = Array.from({ length: 30 }, (_, index) => ({
+            file: path.join(project, `src/d${index % 3}/f${index}.txt`),
+            text: Array.from({ length: 50 }, (_, line) =>
+              createHash("sha512").update(`${index}:${line}`).digest("hex"),
+            ).join(""),
+          }))
+          const versions = 4
+          for (let version = 0; version < versions; version++) {
+            yield* Effect.promise(() =>
+              Promise.all(files.map((item) => Bun.write(item.file, `${version}${item.text}`))),
+            )
+            yield* capture()
+          }
+          const objects = path.join(repository.gitDirectory, "objects")
+          const packs = Effect.promise(async () =>
+            Promise.all(
+              (await fs.readdir(path.join(objects, "pack")))
+                .filter((file) => file.endsWith(".pack"))
+                .map(async (file) => (await fs.stat(path.join(objects, "pack", file))).size),
+            ),
+          )
+          // Hex halves when compressed, so storing each file once takes about this much.
+          const once = files.length * 50 * 64
+          if (existing) {
+            yield* Effect.promise(async () => {
+              const ids = Buffer.from((await looseObjectIDs(objects)).join("\n") + "\n")
+              await $`git --git-dir ${repository.gitDirectory} pack-objects -q ${path.join(objects, "pack", "pack")} < ${ids}`.quiet()
+              await $`git --git-dir ${repository.gitDirectory} prune-packed`.quiet()
+            })
+            expect((yield* packs)[0]!).toBeGreaterThan(once * 2)
+          }
+          yield* service.objects.pack(repository, { looseObjectLimit: 1, packCountLimit: 1 })
+          const sizes = yield* packs
+          expect(sizes.length).toBe(1)
+          expect(sizes[0]!).toBeLessThan(once * 1.25)
+        }),
+      { timeout: 60_000 },
+    )
 })
 
 describe("Git capture", () => {
