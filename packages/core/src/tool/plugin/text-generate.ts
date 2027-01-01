@@ -8,11 +8,13 @@ import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Generate } from "../../generate.js"
 import { Model } from "../../model.js"
+import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
 import { SessionContext } from "../../session/context.js"
 import { SessionEvent } from "../../session/event.js"
 import { toSessionError } from "../../session/to-session-error.js"
 import { SessionUsage } from "../../session/usage.js"
+import { toolFailure } from "../runtime.js"
 import { resolveModelRef } from "./subagent.js"
 
 export const name = "generate_text"
@@ -51,6 +53,7 @@ export const Plugin = {
     const ai = yield* AI.Service
     const bus = yield* Bus.Service
     const models = yield* Model.Service
+    const permission = yield* Permission.Service
 
     yield* ctx.tool
       .transform((editor) => {
@@ -85,6 +88,16 @@ export const Plugin = {
                 agent,
               })
               const modelLabel = `${selected.ref.providerID}/${selected.ref.id}`
+              const ref = selected.ref.variant ? `${modelLabel}#${selected.ref.variant}` : modelLabel
+              yield* permission
+                .assert({
+                  action: name,
+                  resources: [ref],
+                  save: ["*"],
+                  metadata: { ...input, model: ref },
+                  ...Permission.invocation(toolContext),
+                })
+                .pipe(Effect.mapError(toolFailure("Unable to generate text")))
               const run = Effect.fnUntraced(function* (prompt: string) {
                 const result = yield* Generate.text(ai, selected, {
                   prompt,
