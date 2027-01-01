@@ -1,10 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Effect, Schema, SchemaAST, Scope, Stream } from "effect"
-import type { Context } from "effect"
+import { Context, Effect, Schema, SchemaAST, Scope, Stream } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
 import { AssertInput } from "../permission.js"
@@ -28,6 +28,10 @@ interface CompiledEndpoint {
 }
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
+const callContext = new AsyncLocalStorage<{
+  readonly context: Context.Context<never>
+  readonly signal: AbortSignal
+}>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
 const isMissingSession = Schema.is(
   Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
@@ -260,17 +264,24 @@ export function fromPromise(plugin: Plugin) {
             dispose: () => Effect.runPromiseWith(releasing ?? runtime)(registration.dispose),
           }))
 
-        const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromiseWith(runtime)(effect)
+        const run = <A, E>(effect: Effect.Effect<A, E>, signal?: AbortSignal) => {
+          const active = callContext.getStore()
+          const combined = signal && active ? AbortSignal.any([signal, active.signal]) : (signal ?? active?.signal)
+          // The runner evaluates synchronously before it checks the signal, so an aborted call could start a mutation.
+          if (combined?.aborted) return Promise.reject(combined.reason)
+          const context = active ? Context.merge(runtime, active.context) : runtime
+          return Effect.runPromiseWith(context)(effect, combined ? { signal: combined } : undefined)
+        }
 
         const promiseExecutor =
           (execute: Tool.Info["execute"]): Info["execute"] =>
           (input, context) =>
-            Effect.runPromiseWith(runtime)(
+            run(
               execute(input, {
                 ...context,
                 progress: (update) => Effect.promise(() => context.progress(update)),
               }),
-              { signal: context.signal },
+              context.signal,
             )
 
         // Only execute.before may reject a call; a rejection fails that call alone, like an Effect hook.
@@ -312,10 +323,8 @@ export function fromPromise(plugin: Plugin) {
           method: (input: never) => Effect.Effect<unknown, unknown>,
         ) => {
           const compiled = compileEndpoint(endpoint)
-          return ((input?: unknown, options?: { readonly signal?: AbortSignal }) => {
-            // The runner evaluates synchronously before it checks the signal, so an aborted call could start a mutation.
-            if (options?.signal?.aborted) return Promise.reject(options.signal.reason)
-            return Effect.runPromiseWith(runtime)(
+          return ((input?: unknown, options?: { readonly signal?: AbortSignal }) =>
+            run(
               Effect.gen(function* () {
                 // Match the generated Promise client, whose request body crosses JSON before endpoint decoding.
                 const normalized = yield* Schema.encodeUnknownEffect(JsonInput)(input ?? {}).pipe(
@@ -335,9 +344,8 @@ export function fromPromise(plugin: Plugin) {
                 if (compiled.noContent) return undefined
                 return yield* compiled.encode(result)
               }),
-              { signal: options?.signal },
-            )
-          }) as PromiseMethod
+              options?.signal,
+            )) as PromiseMethod
         }
 
         const transform =
@@ -809,34 +817,41 @@ const toolError = (error: unknown) =>
     : new Tool.Error({ message: error instanceof Error ? error.message : String(error), error })
 
 const executePromiseTool = (tool: Info, input: any, context: Tool.Context) =>
-  Effect.tryPromise({
-    try: (interrupted) => {
-      // `signal` aborts when the call is interrupted, and also when the user stops the call once the tool has read
-      // it. Reading it awaits `cancel`, which tells the step this tool stops on its own instead of being interrupted.
-      const stopped = new AbortController()
-      const finished = new AbortController()
-      const signal = AbortSignal.any([interrupted, stopped.signal])
-      // `cancel` stays out of the promise context; promise tools stop through `signal`.
-      const { cancel, ...rest } = context
-      let listening = false
-      const listen = () => {
-        if (listening || !cancel) return
-        listening = true
-        Effect.runPromise(cancel, { signal: AbortSignal.any([interrupted, finished.signal]) }).then(
-          () => stopped.abort(),
-          () => {},
-        )
-      }
-      return Promise.resolve(
-        tool.execute(input, {
-          ...rest,
-          get signal() {
-            listen()
-            return signal
-          },
-          progress: (update) => Effect.runPromise(context.progress(update), { signal: interrupted }),
-        }),
-      ).finally(() => finished.abort())
-    },
-    catch: toolError,
+  Effect.gen(function* () {
+    const fiberContext = yield* Effect.context<never>()
+    return yield* Effect.tryPromise({
+      try: (interrupted) => {
+        // `signal` aborts when the call is interrupted, and also when the user stops the call once the tool has read
+        // it. Reading it awaits `cancel`, which tells the step this tool stops on its own instead of being interrupted.
+        const stopped = new AbortController()
+        const finished = new AbortController()
+        const signal = AbortSignal.any([interrupted, stopped.signal])
+        // `cancel` stays out of the promise context; promise tools stop through `signal`.
+        const { cancel, ...rest } = context
+        let listening = false
+        const listen = () => {
+          if (listening || !cancel) return
+          listening = true
+          Effect.runPromise(cancel, { signal: AbortSignal.any([interrupted, finished.signal]) }).then(
+            () => stopped.abort(),
+            () => {},
+          )
+        }
+        return callContext
+          .run({ context: fiberContext, signal: interrupted }, () =>
+            Promise.resolve(
+              tool.execute(input, {
+                ...rest,
+                get signal() {
+                  listen()
+                  return signal
+                },
+                progress: (update) => Effect.runPromise(context.progress(update), { signal: interrupted }),
+              }),
+            ),
+          )
+          .finally(() => finished.abort())
+      },
+      catch: toolError,
+    })
   })
