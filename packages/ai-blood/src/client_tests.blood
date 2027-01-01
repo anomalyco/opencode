@@ -726,29 +726,44 @@ test "cloudflare_ai_gateway accepts gateway_api_key alone and ai.codec.encode_re
     assert signed.headers.get("x-amz-date") == .Some("20231114T221320Z")
 }
 
-test "generate and text retry mid-stream errors under one budget while stream does not" {
-    let stub = http.ClientStubConfig.empty()
+test "stream retries StepStart-only errors and generate retries mid-stream errors" {
+    // Use small chunks so message_start / response.created arrive before the error chunk.
+    let stub = http.ClientStubConfig.empty().with_chunk_size(64u64)
     provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
-        let model = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
-        let fail_sse = "event: message_start\n"
-        fail_sse.push("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n")
-        fail_sse.push("event: error\n")
-        fail_sse.push("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+        let ant = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let ant_fail = "event: message_start\n"
+        ant_fail.push("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n")
+        ant_fail.push("event: error\n")
+        ant_fail.push("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
 
-        // text() (via generate()) retries the whole buffered call after message_start + overloaded_error.
-        AictSeqCtrl.push(aict_reply(200u16, fail_sse))
+        // stream() retries Anthropic message_start (StepStart only) -> overloaded_error.
+        AictSeqCtrl.push(aict_reply(200u16, ant_fail))
         AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("recovered")))
-        assert text(model, "hi")? == "recovered"
+        let st_ant = stream(ant, [Message.user("hi")])?
+        assert st_ant.collect()?.text() == "recovered"
         assert http.ClientStubCtrl.request_count() == 2u64
 
-        // stream() does NOT retry once message_start queued StepStart.
+        // stream() retries OpenAI Responses response.created (StepStart only) -> response.failed.
         http.ClientStubCtrl.clear_requests()
-        AictSeqCtrl.push(aict_reply(200u16, fail_sse))
-        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("should not retry")))
-        let st = stream(model, [Message.user("hi")])?
-        let collected: Result<TextResponse, Error> = try st.collect()
-        assert collected is .Err(Error { kind: .ProviderInternal, .. })
-        assert http.ClientStubCtrl.request_count() == 1u64
+        let oar = openai(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let oar_fail = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\"}}\n\n"
+        oar_fail.push("data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}}\n\n")
+        let oar_ok = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[]}}\n\n"
+        AictSeqCtrl.push(aict_reply(200u16, oar_fail))
+        AictSeqCtrl.push(aict_reply(200u16, oar_ok))
+        let st_oar = stream(oar, [Message.user("hi")])?
+        assert st_oar.collect()?.text() == "ok"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // text() (via generate()) retries even after TextDelta + retryable error.
+        http.ClientStubCtrl.clear_requests()
+        let oac = openai(auth: .ApiKey(std.Redacted.new("sk-test")), protocol: .Some(.OpenAiChat)).model("test-model")
+        let mid_fail = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
+        mid_fail.push("event: error\ndata: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+        AictSeqCtrl.push(aict_reply(200u16, mid_fail))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("full")))
+        assert text(oac, "hi")? == "full"
+        assert http.ClientStubCtrl.request_count() == 2u64
         assert http.ClientStubCtrl.open_body_count() == 0u64
     }
 }

@@ -470,9 +470,56 @@ priv fn aic_read_error_body(mut body: http.BodyHandle) -> str needs { http.Clien
     buf.to_str() ?? ""
 }
 
+priv fn aic_has_output_event(s: TextStream) -> bool {
+    for i in s.queue_at..s.queue.len() {
+        if !(s.queue[i] is .StepStart { .. }) {
+            return true
+        }
+    }
+    false
+}
+
+/// Advances `s` by one body read (or EOF finalization), appending decoded events to `s.queue` and
+/// holding any decode/finish error in `s.pending_error` so queued events drain first.
+priv fn aic_read_step(mut s: TextStream) needs { http.Client } fails { Error } {
+    if s.eof {
+        s.finished = true
+        let fin_res: Result<(), Error> = try s.decoder.finish(mut s.queue, .RequireReason)
+        if fin_res is .Err(err) {
+            s.pending_error = .Some(err)
+        }
+        return
+    }
+    aic_check_cancelled()?
+    let err_proto = aid_codec_error_protocol(s.kind)
+    let chunk_res: Result<http.ClientBodyChunk, http.ClientError> =
+        try http.Client.read_body(mut s.body, AIC_READ_CHUNK_BYTES)
+    let chunk = match move chunk_res {
+        .Ok(c) => c,
+        .Err(ce) => fail aic_map_client_error(ce, err_proto, 0u64),
+    }
+    if chunk.done {
+        s.eof = true
+    }
+    if chunk.data.len() > 0u64 {
+        let feed_res: Result<(), Error> =
+            try s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)
+        match move feed_res {
+            .Ok(()) => {
+                if aid_codec_is_terminal(s.decoder.codec) {
+                    s.eof = true
+                }
+            },
+            .Err(err) => {
+                // Hold the error until any events decoded earlier in this chunk are drained.
+                s.pending_error = .Some(err)
+            },
+        }
+    }
+}
+
 /// Pumps `s` until at least one unread `StreamEvent` is queued or the stream finishes cleanly.
 priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
-    let err_proto = aid_codec_error_protocol(s.kind)
     while s.queue_at >= s.queue.len() {
         if s.pending_error is .Some(err) {
             let out_err = ais_copy_error(err)
@@ -485,40 +532,7 @@ priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
             s.queue.clear()
             s.queue_at = 0u64
         }
-        if s.eof {
-            s.finished = true
-            let fin_res: Result<(), Error> = try s.decoder.finish(mut s.queue, .RequireReason)
-            if fin_res is .Err(err) {
-                s.pending_error = .Some(err)
-                continue
-            }
-            return
-        }
-        aic_check_cancelled()?
-        let chunk_res: Result<http.ClientBodyChunk, http.ClientError> =
-            try http.Client.read_body(mut s.body, AIC_READ_CHUNK_BYTES)
-        let chunk = match move chunk_res {
-            .Ok(c) => c,
-            .Err(ce) => fail aic_map_client_error(ce, err_proto, 0u64),
-        }
-        if chunk.done {
-            s.eof = true
-        }
-        if chunk.data.len() > 0u64 {
-            let feed_res: Result<(), Error> =
-                try s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)
-            match move feed_res {
-                .Ok(()) => {
-                    if aid_codec_is_terminal(s.decoder.codec) {
-                        s.eof = true
-                    }
-                },
-                .Err(err) => {
-                    // Hold the error until any events decoded earlier in this chunk are drained.
-                    s.pending_error = .Some(err)
-                },
-            }
-        }
+        aic_read_step(mut s)?
     }
 }
 
@@ -599,10 +613,17 @@ priv fn aic_open_stream_once(
         eof: false,
         finished: false,
     }
-    // Pump to the first emitted event (or clean EOF) so pre-first-event SSE errors can be retried
-    // without ever duplicating output to the caller.
+    // Pump until the first non-StepStart event (or clean finish) so pre-output errors such as
+    // Anthropic message_start -> overloaded_error or Responses response.created -> response.failed
+    // can be retried without ever duplicating output to the caller.
     let first_err: Option<Error> = try {
-        aic_pump(mut st)?
+        while !aic_has_output_event(st) {
+            if st.pending_error is .Some(err) {
+                fail ais_copy_error(err)
+            }
+            if st.finished { break }
+            aic_read_step(mut st)?
+        }
         .None
     } catch {
         e => .Some(e),
