@@ -191,10 +191,11 @@ Use this table to find the closest V2 API for each V1 hook:
 | `experimental.session.compacting`      | `ctx.session.hook("compaction", ...)`                        |
 
 These are migration destinations, not always exact renames. In particular, the V2 `prompt` hook runs before durable
-prompt admission, while `context` runs only before a primary agent model request. Register identical, deterministic
-`system`, `tools`, or shared `messages` edits on `context`, `compaction`, and `generate` to preserve the prompt cache
-across compaction and prompt-cache warming; skip `title`, which uses a separate prompt. For dynamic or switchable
-instructions, use `ctx.session.instructions.entry` instead of editing `event.system`.
+prompt admission, while `context` runs only before a primary agent model request. When you want to preserve the prompt
+cache across compaction and prompt-cache warming, prefer registering the same deterministic `system`, `tools`, or shared
+`messages` edits on `context`, `compaction`, and `generate` unless a request kind intentionally differs, and usually
+omit `title`, which uses a separate prompt. For instructions that change during a session, prefer
+`ctx.session.instructions.entry` over editing `event.system`.
 
 There is no direct V2 hook corresponding to every experimental V1 hook. Re-evaluate plugins that use
 `experimental.compaction.autocontinue`, `experimental.provider.small_model`, or `experimental.text.complete` against the

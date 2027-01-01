@@ -111,9 +111,10 @@ await ctx.aisdk.hook("language", (event) => {
 ```
 
 Session context is mutable immediately before provider dispatch. `context`, `compaction`, and `generate` (including
-prompt-cache warming) are dispatched separately, so register the same deterministic `system`, `tools`, or shared
-`messages` edits on all three to preserve the prompt cache. Use `ctx.session.instructions.entry` for dynamic or
-switchable instructions instead of mutating `event.system`, and skip `title` (it uses a separate prompt):
+prompt-cache warming) are dispatched separately. When you want to preserve the prompt cache, prefer registering the same
+deterministic `system`, `tools`, or shared `messages` edits on all three unless a request kind intentionally differs
+(and usually omit `title`, which uses a separate prompt). For instructions that change during a session, prefer
+`ctx.session.instructions.entry` over mutating `event.system`:
 
 ```ts
 for (const kind of ["context", "compaction", "generate"] as const) {

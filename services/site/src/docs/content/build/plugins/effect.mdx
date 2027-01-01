@@ -863,9 +863,9 @@ effect: (ctx) =>
 
 Attach, list, or remove keyed session instruction entries with `instructions.entry`. Entries render as `<context key="...">` blocks in the session's instructions, and updates or removals are announced as `<system-update>` blocks at the next step boundary without queuing a message turn.
 
-Prefer `instructions.entry` over editing `event.system` for dynamic or switchable instructions. It keeps the system
-prefix frozen for the epoch to preserve the prompt cache, persists across restarts and forks, and applies to `context`,
-`compaction`, and `generate` automatically.
+Prefer `instructions.entry` over editing `event.system` when instructions can change during a session. It keeps the
+system prefix frozen for the epoch to help preserve the prompt cache, persists across restarts and forks, and applies to
+`context`, `compaction`, and `generate` automatically.
 
 ```ts
 effect: (ctx) =>
@@ -1298,10 +1298,10 @@ Modify assembled system instructions, messages, or tools immediately before mode
 primary agent loop; `compaction` (including background summaries), `generate` (including prompt-cache warming), and
 `title` run separately. `compaction` and `title` accept a `result` that skips the model call.
 
-Register the same deterministic `system`, `tools`, or shared `messages` edits on `context`, `compaction`, and
-`generate` so compaction and warming reuse the prompt cache. Skip `title`, which uses a separate prompt, and use
-`ctx.session.instructions.entry` (see [Sessions](#sessions)) for dynamic or switchable instructions instead of editing
-`event.system`.
+When you want compaction and warming to reuse the prompt cache, prefer registering the same deterministic `system`,
+`tools`, or shared `messages` edits on `context`, `compaction`, and `generate` unless a request kind intentionally
+differs. Shared prefix edits usually omit `title`, which uses a separate prompt. For instructions that change during a
+session, prefer `ctx.session.instructions.entry` (see [Sessions](#sessions)) over editing `event.system`.
 
 ```ts
 effect: (ctx) =>

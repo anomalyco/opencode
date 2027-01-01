@@ -131,8 +131,7 @@ active transform in registration order onto a fresh value. Keep transforms cheap
 already read is never modified by later rebuilds.
 
 During startup, built-in `pre` plugins register first, then external and local user plugins, then built-in `post`
-plugins. Config overlays such as `opencode.config.provider` run in `post`, so configured aliases, overrides, and
-repackaged variants apply after user plugin setup.
+plugins. Config overlays run in `post`, so configured provider and model overrides apply after user plugin setup.
 
 After provider transforms and availability are resolved, OpenCode materializes the active providers' models and replays
 every model transform in order. A model policy can inspect the whole candidate collection, including newly refreshed
@@ -851,9 +850,9 @@ const compaction = await ctx.session.compact({ sessionID })
 
 Attach, list, or remove keyed session instruction entries with `instructions.entry`. Entries render as `<context key="...">` blocks in the session's instructions, and updates or removals are announced as `<system-update>` blocks at the next step boundary without queuing a message turn.
 
-Prefer `instructions.entry` over editing `event.system` for dynamic or switchable instructions such as toggleable modes
-or variants. It keeps the system prefix frozen for the epoch to preserve the prompt cache, persists across restarts and
-forks, and flows through `context`, `compaction`, and `generate` automatically.
+Prefer `instructions.entry` over editing `event.system` when instructions can change during a session, such as session
+state or toggleable modes. It keeps the system prefix frozen for the epoch to help preserve the prompt cache, persists
+across restarts and forks, and flows through `context`, `compaction`, and `generate` automatically.
 
 ```ts
 await ctx.session.instructions.entry.put({ sessionID, key: "deploy-target", value: "production" })
@@ -1500,8 +1499,9 @@ differently:
 - `title` runs for title generation with a separate prompt. It has no `agent` or `tools`. Set `result` to supply the
   title yourself.
 
-Register static `system`, `tools`, or shared `messages` edits on `context`, `compaction`, and `generate` together so
-every request shares the same cached prefix. Keep primary-only `options` or side effects on `context`.
+For shared `system`, `tools`, or `messages` edits, prefer registering the same handler on `context`, `compaction`, and
+`generate` when you want those requests to share a cached prefix. Keep primary-only `options` or side effects on
+`context`.
 
 ```ts
 for (const kind of ["context", "compaction", "generate"] as const) {
@@ -1523,16 +1523,17 @@ await ctx.session.hook("compaction", async (event) => {
 ```
 
 Changes affect only the outgoing model call, not persisted history or configuration. Each hook is dispatched
-independently, so follow these rules to preserve the prompt cache.
+independently, so keep these guidelines in mind when prompt caching matters.
 
-- Apply identical, deterministic `system`, `tools`, and shared `messages` edits across `context`, `compaction`, and
-  `generate`. Editing only `context` causes compaction and prompt-cache warming requests to miss the cache.
-- Skip `title` for shared prefix edits because it uses a separate prompt.
+- Prefer applying the same deterministic `system`, `tools`, and shared `messages` edits across `context`, `compaction`,
+  and `generate` unless a request kind intentionally differs. Editing only `context` can cause compaction and
+  prompt-cache warming requests to miss the cache.
+- Shared prefix edits usually omit `title` because it uses a separate prompt.
 - Guard tool lookups such as `if (event.tools.read)` because permissions or Code Mode can hide a tool.
-- Avoid timestamps, UUIDs, or other request-varying values in `event.system`, and do not splice or drop earlier
-  `event.messages` mid-epoch.
-- Use `ctx.session.instructions.entry` (see [Sessions](#sessions)) instead of editing `event.system` for dynamic or
-  switchable instructions.
+- Prefer keeping `event.system` and earlier `event.messages` stable within an epoch rather than adding request-varying
+  values or rewriting earlier messages.
+- Prefer `ctx.session.instructions.entry` (see [Sessions](#sessions)) over editing `event.system` for instructions that
+  change during a session.
 
 Messages in the `context`, `compaction`, and `generate` hooks carry their stored message's `metadata`, read-only
 (for example, what a `prompt` hook set). It is not sent to the model.

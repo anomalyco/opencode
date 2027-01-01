@@ -225,9 +225,9 @@ export interface SessionHooks {
   readonly prompt: SessionPrompt
   /**
    * Primary agent loop requests only; does not run for `compaction`, `generate`, or `title`.
-   * Register identical, deterministic `system`, `tools`, and shared `messages` edits on `context`, `compaction`, and
-   * `generate` to preserve the prompt cache. Use `ctx.session.instructions.entry` for dynamic or switchable
-   * instructions instead of mutating `event.system`.
+   * To preserve the prompt cache, prefer registering the same deterministic `system`, `tools`, and shared `messages`
+   * edits on `context`, `compaction`, and `generate` unless a request kind intentionally differs. For instructions
+   * that change during a session, prefer `ctx.session.instructions.entry` over mutating `event.system`.
    */
   readonly context: SessionContext
   /** Checkpoint summary requests, including background summaries. Dispatched separately from `context`. */
