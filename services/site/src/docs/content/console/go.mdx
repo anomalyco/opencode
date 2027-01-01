@@ -393,7 +393,7 @@ See whether each model [trains on your data](https://opencode.ai/console/go#priv
 - **Iceman Contributor Free:** Free for a limited time in exchange for permission to use your prompts and completions to improve the model.
 - **Beam Contributor:** Free in exchange for permission to use your prompts and completions to train models. Data is retained for 30 days in accordance with [Reflection's Terms of Service](https://reflection.ai/legal/commercial-terms-of-service).
 - **LongCat 2.5:** Hosted in China. Requires **Global** regions in your workspace privacy settings.
-- **DeepSeek:** ZDR agreement is renewed monthly. The current agreement is valid through December 31, 2026.
+- **DeepSeek:** ZDR agreement is renewed monthly. The current agreement is valid through January 31, 2027.
 
 ## Background
 

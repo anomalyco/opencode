@@ -213,7 +213,7 @@ export const dict = {
     "Logs de monitoramento de abuso são gerados para todo uso de recursos da API e retidos por até 30 dias.",
   "go.faq.a5.learnMore": "Saiba mais",
   "go.faq.a5.deepseekRetention":
-    "O acordo de ZDR é renovado mensalmente. O acordo atual é válido até 31 de dezembro de 2026.",
+    "O acordo de ZDR é renovado mensalmente. O acordo atual é válido até 31 de janeiro de 2027.",
   "go.faq.q6": "Posso recarregar crédito?",
   "go.faq.a6": "Se precisar usar mais, recarregue o crédito na sua conta.",
   "go.faq.q7": "Posso cancelar?",
