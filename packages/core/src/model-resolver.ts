@@ -253,6 +253,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
   const { resolved, configured, module, settings } = yield* loadCatalogPackage(model, credential, dependencies)
   const built = yield* constructPackageModel(resolved, module, settings)
   if (built.kind !== "language") return yield* unsupported(resolved)
+  const apiPath = typeof configured.path === "string" && configured.path.length > 0 ? configured.path : undefined
   return yield* Effect.try({
     try: () => {
       const transport = packageTransport(resolved, configured)
@@ -263,6 +264,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
       const typed = built.api.nativeKeys
       return {
         ...built,
+        ...(apiPath === undefined ? {} : { api: built.api.with({ path: apiPath }) }),
         provider: ProviderID.make(resolved.canonical ?? resolved.providerID),
         // The catalog's freeform formats decide whether the AI package sends a tool as raw text, and with which grammar.
         capabilities: {
@@ -377,6 +379,7 @@ const loadCatalogPackage = Effect.fn("ModelResolver.loadCatalogPackage")(functio
   )
   const settings = {
     ...Struct.omit(mapped, [
+      "path",
       ...AISDKNative.sdkSettings,
       ...foreignConnectionKeys(resolved, specifier),
       ...(credential ? Provider.CREDENTIAL_KEYS : []),
@@ -443,9 +446,11 @@ const fromCatalogMedia = Effect.fn("ModelResolver.fromCatalogMedia")(function* <
       ? { ...runtime, compatibility: { ...runtime.compatibility, mediaInput } }
       : runtime
   if (!is(adapted)) return yield* unsupported(resolved)
+  const apiPath = typeof configured.path === "string" && configured.path.length > 0 ? configured.path : undefined
   const transport = packageTransport(resolved, configured)
   return {
     ...adapted,
+    ...(apiPath === undefined ? {} : { api: adapted.api.with({ path: apiPath }) }),
     options: {
       ...adapted.options,
       http: {

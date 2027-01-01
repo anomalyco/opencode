@@ -73,7 +73,9 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`last_run_at\` integer,
           \`last_message_id\` text,
           \`last_outcome\` text,
+          \`last_outcome_at\` integer,
           \`last_output\` text,
+          \`last_delivery_session_id\` text,
           \`timeout\` text,
           \`retry_at\` integer,
           \`state\` text,
@@ -145,6 +147,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`platform\` text,
           \`key\` text,
           \`token_hash\` text,
+          \`worker_id\` text,
+          \`worker_key\` text,
           \`time_created\` integer NOT NULL,
           \`time_last_seen\` integer NOT NULL
         );
@@ -491,6 +495,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(`CREATE INDEX \`codemode_repl_blob_ref_hash_idx\` ON \`codemode_repl_blob_ref\` (\`hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`device_client_key_idx\` ON \`device_client\` (\`key\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`device_client_token_hash_idx\` ON \`device_client\` (\`token_hash\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_worker_id_idx\` ON \`device_client\` (\`worker_id\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_worker_key_idx\` ON \`device_client\` (\`worker_key\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`device_legacy_token_hash_idx\` ON \`device_legacy_token\` (\`token_hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`env_secret_scope_key_name_idx\` ON \`env_secret\` (\`scope_key\`,\`name\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`event_aggregate_seq_idx\` ON \`event\` (\`aggregate_id\`,\`seq\`);`)
@@ -532,8 +538,18 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       )
       yield* tx.run(`CREATE INDEX \`session_v2_project_idx\` ON \`session_v2\` (\`project_id\`);`)
       yield* tx.run(`CREATE INDEX \`session_v2_workspace_idx\` ON \`session_v2\` (\`workspace_id\`);`)
+      yield* tx.run(`CREATE INDEX \`session_v2_time_updated_id_idx\` ON \`session_v2\` (\`time_updated\`,\`id\`);`)
       yield* tx.run(
-        `CREATE INDEX \`session_v2_parent_time_updated_idx\` ON \`session_v2\` (\`parent_id\`,\`time_updated\`);`,
+        `CREATE INDEX \`session_v2_parent_updated_id_idx\` ON \`session_v2\` (\`parent_id\`,\`time_updated\`,\`id\`);`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_v2_project_parent_updated_id_idx\` ON \`session_v2\` (\`project_id\`,\`parent_id\`,\`time_updated\`,\`id\`);`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_v2_directory_parent_updated_id_idx\` ON \`session_v2\` (\`directory\`,\`parent_id\`,\`time_updated\`,\`id\`);`,
+      )
+      yield* tx.run(
+        `CREATE INDEX \`session_v2_fork_idx\` ON \`session_v2\` (\`fork_session_id\`,\`time_updated\`,\`id\`) WHERE "session_v2"."fork_session_id" is not null;`,
       )
       yield* tx.run(
         `CREATE INDEX \`session_v2_time_suspended_idx\` ON \`session_v2\` (\`time_suspended\`) WHERE "session_v2"."time_suspended" is not null;`,

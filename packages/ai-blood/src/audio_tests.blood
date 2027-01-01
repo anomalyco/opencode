@@ -1,0 +1,584 @@
+/// Unit tests for `audio.blood`.
+namespace ai
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+@derive(Copy, Eq, Show)
+priv enum AiaTestOutcome {
+    Ok { n: u64 },
+    Err { kind: ErrorKind },
+}
+
+priv fn aia_test_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-9 * scale
+}
+
+priv fn aia_test_opt_near(got: Option<f64>, want: f64) -> bool {
+    match got {
+        .Some(v) => aia_test_near(v, want),
+        .None => false,
+    }
+}
+
+priv fn aia_test_encode(proto: SpeechProtocol, req: SpeechRequest) -> AiaTestOutcome {
+    let r: AiaTestOutcome = try {
+        let s: str = encode_speech_request(proto, req)?
+        .Ok { n: s.len() }
+    } catch {
+        Error { kind, .. } => .Err { kind },
+    }
+    r
+}
+
+priv fn aia_test_decode_speech_status(proto: SpeechProtocol, status: u16, ct: str, body: str) -> AiaTestOutcome {
+    let r: AiaTestOutcome = try {
+        let resp: SpeechResponse = decode_speech(proto, status, ct, body)?
+        .Ok { n: resp.bytes.len() }
+    } catch {
+        Error { kind, .. } => .Err { kind },
+    }
+    r
+}
+
+priv fn aia_test_decode_speech_err_is(proto: SpeechProtocol, want_status: u16, ct: str, body: str, want_kind: ErrorKind) -> bool {
+    let r: bool = try {
+        let _: SpeechResponse = decode_speech(proto, want_status, ct, body)?
+        false
+    } catch {
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    r
+}
+
+priv fn aia_test_decode_speech_fmt_err_is(proto: SpeechProtocol, want_status: u16, ct: str, body: str, fmt: str, want_kind: ErrorKind) -> bool {
+    let r: bool = try {
+        let _: SpeechResponse = decode_speech_with_format(proto, want_status, ct, body, fmt)?
+        false
+    } catch {
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    r
+}
+
+priv fn aia_test_decode_speech(proto: SpeechProtocol, ct: str, body: str) -> AiaTestOutcome {
+    aia_test_decode_speech_status(proto, 200u16, ct, body)
+}
+
+priv fn aia_test_decode_speech_bytes_status(proto: SpeechProtocol, status: u16, ct: str, body: [u8]) -> AiaTestOutcome {
+    let r: AiaTestOutcome = try {
+        let resp: SpeechResponse = decode_speech_bytes(proto, status, ct, body)?
+        .Ok { n: resp.bytes.len() }
+    } catch {
+        Error { kind, .. } => .Err { kind },
+    }
+    r
+}
+
+priv fn aia_test_decode_speech_bytes_err_is(proto: SpeechProtocol, want_status: u16, ct: str, body: [u8], want_kind: ErrorKind) -> bool {
+    let r: bool = try {
+        let _: SpeechResponse = decode_speech_bytes(proto, want_status, ct, body)?
+        false
+    } catch {
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    r
+}
+
+priv fn aia_test_decode_trans_status(proto: TranscriptionProtocol, status: u16, body: str) -> AiaTestOutcome {
+    let r: AiaTestOutcome = try {
+        let resp: TranscriptionResponse = decode_transcription(proto, status, body)?
+        .Ok { n: resp.text.len() }
+    } catch {
+        Error { kind, .. } => .Err { kind },
+    }
+    r
+}
+
+priv fn aia_test_decode_trans_err_is(proto: TranscriptionProtocol, want_status: u16, body: str, want_kind: ErrorKind) -> bool {
+    let r: bool = try {
+        let _: TranscriptionResponse = decode_transcription(proto, want_status, body)?
+        false
+    } catch {
+        Error { kind, status, .. } => kind == want_kind && status == want_status,
+    }
+    r
+}
+
+priv fn aia_test_decode_trans(proto: TranscriptionProtocol, body: str) -> AiaTestOutcome {
+    aia_test_decode_trans_status(proto, 200u16, body)
+}
+
+priv fn speech_decode_err_retryable(proto: SpeechProtocol, ct: str, body: str, want_kind: ErrorKind, want_retryable: bool) -> bool {
+    let r: bool = try {
+        let _: SpeechResponse = decode_speech(proto, 200u16, ct, body)?
+        false
+    } catch {
+        Error { kind, retryable, .. } => kind == want_kind && retryable == want_retryable,
+    }
+    r
+}
+
+priv fn trans_decode_err_retryable(proto: TranscriptionProtocol, body: str, want_kind: ErrorKind, want_retryable: bool) -> bool {
+    let r: bool = try {
+        let _: TranscriptionResponse = decode_transcription(proto, 200u16, body)?
+        false
+    } catch {
+        Error { kind, retryable, .. } => kind == want_kind && retryable == want_retryable,
+    }
+    r
+}
+
+test "aia_detect_speech_all_protocols_and_negatives" {
+    assert detect_speech_protocol("https://api.openai.com/v1/audio/speech", "audio/mpeg") == .Some(.OpenAi)
+    assert detect_speech_protocol("HTTPS://API.OPENAI.COM/v1/audio/speech/?x=1", "application/json") == .Some(.OpenAi)
+    assert detect_speech_protocol("HTTPS://API.CARTESIA.AI:8443/TTS/Bytes/?v=1#frag", "") == .Some(.Cartesia)
+    assert detect_speech_protocol("/v1/audio/speech", "text/event-stream; charset=utf-8") == .Some(.OpenAi)
+    assert detect_speech_protocol("https://api.elevenlabs.io/v1/text-to-speech/voice123?output_format=mp3_44100_128", "audio/mpeg") == .Some(.ElevenLabs)
+    assert detect_speech_protocol("https://api.elevenlabs.io/v1/text-to-speech/voice123/stream/with-timestamps", "application/json") == .Some(.ElevenLabs)
+    assert detect_speech_protocol("https://api.elevenlabs.io/v1/text-to-speech", "") == .Some(.ElevenLabs)
+    assert detect_speech_protocol("https://api.deepgram.com/v1/speak?model=aura-2-thalia-en", "audio/l16;rate=24000") == .Some(.Deepgram)
+    assert detect_speech_protocol("https://api.cartesia.ai/tts/bytes", "audio/mpeg") == .Some(.Cartesia)
+    assert detect_speech_protocol("https://api.cartesia.ai/tts/sse", "text/event-stream") == .Some(.Cartesia)
+    assert detect_speech_protocol("https://api.cartesia.ai/tts", "") == .Some(.Cartesia)
+    assert detect_speech_protocol("https://api.x.ai/v1/tts", "application/json") == .Some(.Xai)
+    assert detect_speech_protocol("https://cartesia.ai.example.invalid/v1/tts", "") == .Some(.Xai)
+    assert detect_speech_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent", "application/json") == .Some(.Google)
+    assert detect_speech_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-tts-preview:streamGenerateContent?alt=sse", "text/event-stream") == .Some(.Google)
+    assert detect_speech_protocol("https://texttospeech.googleapis.com/v1/text:synthesize", "application/json") == .Some(.Google)
+    assert detect_speech_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", "audio/mpeg") == .Some(.Google)
+
+    // Non-speech endpoints and multipart payloads return None.
+    assert detect_speech_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent", "application/json") == .None
+    assert detect_speech_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-transcribe:generateContent", "application/json") == .None
+    assert detect_speech_protocol("https://api.openai.com/v1/audio/speech", "multipart/form-data; boundary=abc") == .None
+    assert detect_speech_protocol("https://api.openai.com/v1/audio/transcriptions", "application/json") == .None
+    assert detect_speech_protocol("https://api.elevenlabs.io/v1/speech-to-text", "application/json") == .None
+    assert detect_speech_protocol("https://api.deepgram.com/v1/listen?model=nova-3", "audio/mpeg") == .None
+    assert detect_speech_protocol("https://api.openai.com/v1/chat/completions", "application/json") == .None
+    assert detect_speech_protocol("", "audio/mpeg") == .None
+}
+
+test "aia_detect_transcription_all_protocols_and_body_fallback" {
+    assert detect_transcription_protocol("https://api.openai.com/v1/audio/transcriptions", "multipart/form-data; boundary=x", "") == .Some(.OpenAi)
+    assert detect_transcription_protocol("https://api.assemblyai.com/v2/transcript", "application/json", "") == .Some(.AssemblyAi)
+    assert detect_transcription_protocol("https://api.eu.assemblyai.com/v2/transcript/job-123", "", "") == .Some(.AssemblyAi)
+    assert detect_transcription_protocol("https://api.deepgram.com/v1/listen?model=nova-3", "audio/mpeg", "[audio]") == .Some(.Deepgram)
+    assert detect_transcription_protocol("https://api.elevenlabs.io/v1/speech-to-text", "application/json", "") == .Some(.ElevenLabs)
+    assert detect_transcription_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-transcribe:generateContent", "application/json", "") == .Some(.Google)
+    assert detect_transcription_protocol("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-transcribe:streamGenerateContent?alt=sse", "text/event-stream", "") == .Some(.Google)
+
+    // Body-only detection and SSE/multipart fallback.
+    assert detect_transcription_protocol("", "application/json", "{\"results\":{\"channels\":[]}}") == .Some(.Deepgram)
+    assert detect_transcription_protocol("", "application/json", "{\"generationConfig\":{\"audioTranscriptionConfig\":{}}}") == .Some(.Google)
+    assert detect_transcription_protocol("", "text/event-stream", "data: {\"candidates\":[{\"content\":{\"parts\":[{\"audioTranscription\":{\"text\":\"hi\"}}]}}]}\n\n") == .Some(.Google)
+    assert detect_transcription_protocol("", "application/json", "{\"id\":\"j1\",\"status\":\"queued\",\"text\":null}") == .Some(.AssemblyAi)
+    assert detect_transcription_protocol("", "application/json", "{\"audio_url\":\"https://example.invalid/a.mp3\",\"speech_models\":[\"universal-2\"]}") == .Some(.AssemblyAi)
+    assert detect_transcription_protocol("", "application/json", "{\"text\":\"hi\",\"transcription_id\":\"t1\",\"audio_duration_secs\":1.2}") == .Some(.ElevenLabs)
+    assert detect_transcription_protocol("", "application/json", "{\"text\":\"hi\",\"task\":\"transcribe\"}") == .Some(.OpenAi)
+    assert detect_transcription_protocol("", "text/event-stream", "data: {\"type\":\"transcript.text.delta\",\"delta\":\"hi\"}\n\n") == .Some(.OpenAi)
+    assert detect_transcription_protocol("", "multipart/form-data; boundary=B", "Content-Disposition: form-data; name=\"file\"\r\nname=\"model\"") == .Some(.OpenAi)
+    assert detect_transcription_protocol("", "multipart/form-data; boundary=B", "Content-Disposition: form-data; name=\"file\"\r\nname=\"model_id\"") == .Some(.ElevenLabs)
+
+    // Non-transcription URLs and ambiguous bodies return None.
+    assert detect_transcription_protocol("https://api.eu.assemblyai.com/v2/upload", "application/octet-stream", "[audio]") == .None
+    assert detect_transcription_protocol("", "application/json", "{\"text\":\"Hello\"}") == .None
+    assert detect_transcription_protocol("", "application/json", "{\"id\":\"r1\",\"object\":\"response\",\"status\":\"queued\"}") == .None
+    assert detect_transcription_protocol("https://proxy.example.invalid/v1beta/models/gemini-2.5-flash:generateContent", "application/json", "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}") == .None
+    assert detect_transcription_protocol("https://proxy.example.invalid/unknown", "audio/mpeg", "{\"results\":{\"channels\":[]}}") == .None
+    assert detect_transcription_protocol("", "application/json", "{bad") == .None
+    assert detect_transcription_protocol("", "", "") == .None
+}
+
+test "aia_encode_speech_request_all_protocols" {
+    let oa_min: str = encode_speech_request(.OpenAi, SpeechRequest {
+        model: "gpt-4o-mini-tts",
+        text: "Hello \"world\".",
+        voice: "coral",
+    })?
+    let oa_root: std.json.Value = std.json.decode<std.json.Value>(oa_min)?
+    assert json_str(oa_root, "model") == .Some("gpt-4o-mini-tts")
+    assert json_str(oa_root, "input") == .Some("Hello \"world\".")
+    assert json_str(oa_root, "voice") == .Some("coral")
+    assert json_get(oa_root, "response_format").is_none()
+    assert json_get(oa_root, "speed").is_none()
+
+    let oa_full: str = encode_speech_request(.OpenAi, SpeechRequest {
+        model: "tts-1",
+        text: "Hi",
+        voice: "alloy",
+        format: .Some("PCM"),
+        speed: .Some(1.25),
+    })?
+    let oaf: std.json.Value = std.json.decode<std.json.Value>(oa_full)?
+    assert json_str(oaf, "response_format") == .Some("pcm")
+    assert aia_test_opt_near(json_f64(oaf, "speed"), 1.25)
+
+    let el_json: str = encode_speech_request(.ElevenLabs, SpeechRequest {
+        model: "eleven_flash_v2_5",
+        text: "Hello.",
+        voice: "voice-id",
+        format: .Some("mp3"),
+        speed: .Some(1.1),
+        language: .Some("en"),
+    })?
+    let elr: std.json.Value = std.json.decode<std.json.Value>(el_json)?
+    assert json_str(elr, "text") == .Some("Hello.")
+    assert json_str(elr, "model_id") == .Some("eleven_flash_v2_5")
+    assert json_str(elr, "language_code") == .Some("en")
+    let el_vs: std.json.Value = ais_req_obj(elr, "voice_settings", "voice_settings")?
+    assert aia_test_opt_near(json_f64(el_vs, "speed"), 1.1)
+
+    let dg_json: str = encode_speech_request(.Deepgram, SpeechRequest {
+        model: "aura-2-thalia-en",
+        text: "Hello.",
+        voice: "",
+        format: .Some("wav"),
+        speed: .Some(0.9),
+    })?
+    assert dg_json == "{\"text\":\"Hello.\"}"
+
+    let cart_json: str = encode_speech_request(.Cartesia, SpeechRequest {
+        model: "sonic-3",
+        text: "Hello.",
+        voice: "v-1",
+        language: .Some("en"),
+        speed: .Some(1.0),
+    })?
+    let cr: std.json.Value = std.json.decode<std.json.Value>(cart_json)?
+    assert json_str(cr, "model_id") == .Some("sonic-3")
+    assert json_str(cr, "transcript") == .Some("Hello.")
+    assert json_str(cr, "voice") == .Some("v-1")
+    let cof: std.json.Value = ais_req_obj(cr, "output_format", "output_format")?
+    assert json_str(cof, "container") == .Some("mp3")
+    assert json_u64(cof, "sample_rate") == .Some(44100u64)
+    assert json_u64(cof, "bit_rate") == .Some(128000u64)
+
+    let cart_pcm: str = encode_speech_request(.Cartesia, SpeechRequest {
+        model: "sonic-3",
+        text: "Hi",
+        voice: "v-1",
+        format: .Some("pcm"),
+    })?
+    let cpr: std.json.Value = std.json.decode<std.json.Value>(cart_pcm)?
+    let cpof: std.json.Value = ais_req_obj(cpr, "output_format", "output_format")?
+    assert json_str(cpof, "container") == .Some("raw")
+    assert json_str(cpof, "encoding") == .Some("pcm_s16le")
+
+    let g_json: str = encode_speech_request(.Google, SpeechRequest {
+        model: "gemini-2.5-flash-preview-tts",
+        text: "Say: Hello.",
+        voice: "Kore",
+        format: .Some("pcm"),
+        language: .Some("en-US"),
+    })?
+    let gr: std.json.Value = std.json.decode<std.json.Value>(g_json)?
+    let ggc: std.json.Value = ais_req_obj(gr, "generationConfig", "generationConfig")?
+    let gsc: std.json.Value = ais_req_obj(ggc, "speechConfig", "speechConfig")?
+    assert json_str(gsc, "languageCode") == .Some("en-US")
+    let gvc: std.json.Value = ais_req_obj(gsc, "voiceConfig", "voiceConfig")?
+    let gpvc: std.json.Value = ais_req_obj(gvc, "prebuiltVoiceConfig", "prebuiltVoiceConfig")?
+    assert json_str(gpvc, "voiceName") == .Some("Kore")
+
+    let x_def: str = encode_speech_request(.Xai, SpeechRequest {
+        model: "grok-tts",
+        text: "Hello",
+        voice: "",
+    })?
+    let xdr: std.json.Value = std.json.decode<std.json.Value>(x_def)?
+    assert json_str(xdr, "voice_id") == .Some("eve")
+    assert json_str(xdr, "language") == .Some("auto")
+    let xdof: std.json.Value = ais_req_obj(xdr, "output_format", "output_format")?
+    assert json_str(xdof, "codec") == .Some("mp3")
+    assert json_u64(xdof, "sample_rate") == .Some(24000u64)
+}
+
+test "aia_encode_speech_request_rejects_invalid_and_unsupported" {
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "   ", voice: "alloy" }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", speed: .Some(0.0) }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", speed: .Some(-1.0) }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", speed: .Some(std.f64.NAN) }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", speed: .Some(std.f64.INFINITY) }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", format: .Some(" ") }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "", text: "hi", voice: "alloy" }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.ElevenLabs, SpeechRequest { model: "eleven_flash_v2_5", text: "hi", voice: "" }) == .Err { kind: .InvalidRequest }
+    assert aia_test_encode(.Cartesia, SpeechRequest { model: "sonic-3", text: "hi", voice: "" }) == .Err { kind: .InvalidRequest }
+
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", language: .Some("en") }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.OpenAi, SpeechRequest { model: "tts-1", text: "hi", voice: "alloy", format: .Some("ogg") }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.ElevenLabs, SpeechRequest { model: "eleven_flash_v2_5", text: "hi", voice: "v1", format: .Some("flac") }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.Deepgram, SpeechRequest { model: "aura-2-thalia-en", text: "hi", voice: "extra" }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.Deepgram, SpeechRequest { model: "aura-2-thalia-en", text: "hi", voice: "", language: .Some("en") }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.Cartesia, SpeechRequest { model: "sonic-3", text: "hi", voice: "v1", format: .Some("opus") }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.Google, SpeechRequest { model: "gemini-2.5-flash-preview-tts", text: "hi", voice: "Kore", speed: .Some(1.0) }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.Google, SpeechRequest { model: "gemini-2.5-flash-preview-tts", text: "hi", voice: "Kore", format: .Some("mp3") }) == .Err { kind: .Unsupported }
+    assert aia_test_encode(.Xai, SpeechRequest { model: "grok-tts", text: "hi", voice: "eve", format: .Some("opus") }) == .Err { kind: .Unsupported }
+}
+
+test "aia_decode_speech_binary_json_and_sse" {
+    let bin: SpeechResponse = decode_speech(.OpenAi, 200u16, "Audio/MPEG", "ID3-sample")?
+    assert bin.protocol == .OpenAi && bin.media_type == "audio/mpeg"
+    assert bin.bytes == std.bytes.of_str("ID3-sample")
+
+    let dg_bin: SpeechResponse = decode_speech(.Deepgram, 200u16, "audio/l16;rate=24000", "pcm-bytes")?
+    assert dg_bin.media_type == "audio/l16;rate=24000" && dg_bin.bytes == std.bytes.of_str("pcm-bytes")
+
+    let oct_bin: SpeechResponse = decode_speech(.Cartesia, 200u16, "application/octet-stream", "raw!")?
+    assert oct_bin.media_type == "application/octet-stream" && oct_bin.bytes == std.bytes.of_str("raw!")
+
+    let oa_sse_body: str = "data: {\"type\":\"speech.audio.delta\",\"audio\":\"AQ==\"}\r\n\r\ndata: {\"type\":\"unknown.evt\"}\r\n\r\ndata: {\"type\":\"speech.audio.delta\",\"audio\":\"Ag==\"}\r\n\r\ndata: {\"type\":\"speech.audio.done\"}\r\n\r\ndata: [DONE]\r\n\r\n"
+    let oa_sse: SpeechResponse = decode_speech(.OpenAi, 200u16, "text/event-stream; charset=utf-8", oa_sse_body)?
+    assert oa_sse.media_type == "audio/mpeg" && oa_sse.bytes == [1u8, 2u8]
+
+    let oa_pcm: SpeechResponse = decode_speech_with_format(.OpenAi, 200u16, "text/event-stream", oa_sse_body, "pcm")?
+    assert oa_pcm.media_type == "audio/pcm" && oa_pcm.bytes == [1u8, 2u8]
+    assert speech_media_type("PCM") == "audio/pcm" && speech_media_type(" wav ") == "audio/wav"
+    assert speech_media_type("opus") == "audio/opus" && speech_media_type("flac") == "audio/flac"
+    assert speech_media_type("aac") == "audio/aac" && speech_media_type("mp3") == "audio/mpeg"
+    assert speech_media_type("") == "audio/mpeg"
+
+    let el_ndjson: str = "{\"audio_base64\":\"AQID\",\"alignment\":null}\n\n{\"audio_base64\":\"BAUG\",\"alignment\":null}\n"
+    let el_resp: SpeechResponse = decode_speech(.ElevenLabs, 200u16, "application/json", el_ndjson)?
+    assert el_resp.media_type == "audio/mpeg" && el_resp.bytes == [1u8, 2u8, 3u8, 4u8, 5u8, 6u8]
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "pcm_24000")?.media_type == "audio/pcm"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "pcm")?.media_type == "audio/pcm"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "wav_24000")?.media_type == "audio/wav"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "opus_48000_64")?.media_type == "audio/ogg"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "opus")?.media_type == "audio/ogg"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "ulaw_8000")?.media_type == "audio/mulaw"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "alaw_8000")?.media_type == "audio/alaw"
+    assert decode_speech_with_format(.ElevenLabs, 200u16, "application/json", el_ndjson, "mp3_44100_128")?.media_type == "audio/mpeg"
+
+    let cart_sse_body: str = "event: chunk\ndata: {\"type\":\"chunk\",\"data\":\"SUQzBAAA\"}\n\nevent: timestamps\ndata: {\"type\":\"timestamps\"}\n\nevent: done\ndata: {\"type\":\"done\"}\n\n"
+    let cart_sse: SpeechResponse = decode_speech(.Cartesia, 200u16, "text/event-stream", cart_sse_body)?
+    assert cart_sse.media_type == "audio/pcm" && cart_sse.bytes == [0x49u8, 0x44u8, 0x33u8, 0x04u8, 0x00u8, 0x00u8]
+
+    let g_unary_body: str = "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/L16;codec=pcm;rate=24000\",\"data\":\"//8AAA==\"}}]},\"finishReason\":\"STOP\"}]}"
+    let g_unary: SpeechResponse = decode_speech(.Google, 200u16, "application/json; charset=UTF-8", g_unary_body)?
+    assert g_unary.media_type == "audio/l16;codec=pcm;rate=24000"
+    assert g_unary.bytes == [0xffu8, 0xffu8, 0x00u8, 0x00u8]
+
+    let g_sse_body: str = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/l16; rate=24000\",\"data\":\"AQ==\"}}]}}]}\r\n\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"STOP\"}]}\r\n\r\n"
+    let g_sse: SpeechResponse = decode_speech(.Google, 200u16, "text/event-stream", g_sse_body)?
+    assert g_sse.media_type == "audio/l16; rate=24000" && g_sse.bytes == [1u8]
+
+    let g_cloud: SpeechResponse = decode_speech(.Google, 200u16, "application/json", "{\"audioContent\":\"AQID\"}")?
+    assert g_cloud.bytes == [1u8, 2u8, 3u8]
+
+    let xai_json: SpeechResponse = decode_speech(.Xai, 200u16, "application/json", "{\"audio\":\"AQID\",\"content_type\":\"audio/wav\"}")?
+    assert xai_json.media_type == "audio/wav" && xai_json.bytes == [1u8, 2u8, 3u8]
+}
+
+test "aia_decode_speech_bytes_non_utf8_and_errors" {
+    let raw: Vec<u8> = [0xffu8, 0x00u8, 0xfeu8, 0x41u8]
+    let resp: SpeechResponse = decode_speech_bytes(.OpenAi, 200u16, "audio/mpeg", raw.view_of())?
+    assert resp.protocol == .OpenAi && resp.media_type == "audio/mpeg"
+    assert resp.bytes == raw
+
+    let oct: SpeechResponse = decode_speech_bytes_with_format(.Cartesia, 200u16, "application/octet-stream", raw.view_of(), "")?
+    assert oct.bytes == raw
+
+    let empty: Vec<u8> = []
+    assert aia_test_decode_speech_bytes_status(.OpenAi, 200u16, "audio/mpeg", empty.view_of()) == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech_bytes_status(.Google, 200u16, "audio/mpeg", raw.view_of()) == .Err { kind: .InvalidOutput }
+
+    let bad_json: Vec<u8> = std.bytes.of_str("{\"audio\":\"AQID\",\"note\":\"")
+    bad_json.push(0xffu8)
+    bad_json.push(0x22u8)
+    bad_json.push(0x7du8)
+    assert aia_test_decode_speech_bytes_status(.Xai, 200u16, "application/json", bad_json.view_of()) == .Err { kind: .InvalidOutput }
+
+    assert aia_test_decode_speech_bytes_err_is(.OpenAi, 500u16, "application/octet-stream", raw.view_of(), .ProviderInternal)
+    assert aia_test_decode_speech_bytes_err_is(.OpenAi, 429u16, "text/plain", raw.view_of(), .RateLimit)
+}
+
+test "aia_decode_speech_rejects_malformed_empty_and_incomplete" {
+    assert aia_test_decode_speech(.OpenAi, "audio/mpeg", "") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Google, "audio/mpeg", "raw") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Deepgram, "application/json", "{}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.OpenAi, "text/plain", "oops") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Xai, "application/json", "{bad") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Xai, "application/json", "{\"audio\":\"!AAA\"}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Xai, "application/json", "{\"audio\":\"AQ\"}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Xai, "application/json", "{\"audio\":\"AQID \"}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.Xai, "application/json", "{\"audio\":\"AR==\"}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_speech(.ElevenLabs, "application/json", "{\"audio_base64\":\"\"}") == .Err { kind: .InvalidOutput }
+    assert speech_decode_err_retryable(.OpenAi, "text/event-stream", "data: {\"type\":\"speech.audio.delta\",\"audio\":\"AQID\"}\n\n", .IncompleteStream, true)
+    assert speech_decode_err_retryable(.Cartesia, "text/event-stream", "data: {\"type\":\"chunk\",\"data\":\"AQID\"}\n\n", .IncompleteStream, true)
+    assert aia_test_decode_speech(.Cartesia, "text/event-stream", "data: {\"type\":\"error\",\"status_code\":429,\"message\":\"rate limit\"}\n\n") == .Err { kind: .RateLimit }
+    assert speech_decode_err_retryable(.Google, "application/json", "{\"candidates\":[{\"content\":{\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"AQID\"}}]}}]}", .IncompleteStream, true)
+    assert aia_test_decode_speech(.Google, "application/json", "{\"promptFeedback\":{\"blockReason\":\"SAFETY\"}}") == .Err { kind: .ContentFilter }
+    assert speech_decode_err_retryable(.Google, "application/json", "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}", .IncompleteStream, false)
+}
+
+test "aia_extract_sse_data_shared_framing_edge_cases" {
+    let raw: str = ": keepalive\r\n\r\nevent: msg\r\ndata: line1\r\ndata:  line2\r\n\r\n\ndata:\n\ndata: [DONE]\n\ndata:tail"
+    let frames: Vec<str> = aia_extract_sse_data(raw)
+    assert frames.len() == 3u64
+    assert frames[0u64] == "line1\n line2"
+    assert frames[1u64] == ""
+    assert frames[2u64] == "tail"
+}
+
+test "aia_decode_transcription_all_protocols" {
+    let oa_diar: TranscriptionResponse = decode_transcription(
+        .OpenAi,
+        200u16,
+        "{\"text\":\"Hello world!\",\"duration\":1.5,\"languages\":[{\"code\":\"EN\"}],\"segments\":[{\"text\":\" Hello world!\",\"speaker\":\"A\",\"start\":0.25,\"end\":1.25}]}",
+    )?
+    assert oa_diar.text == "Hello world!" && oa_diar.status == "completed" && oa_diar.job_id.is_none()
+    assert oa_diar.language == .Some("en") && aia_test_opt_near(oa_diar.duration_sec, 1.5)
+    assert oa_diar.segments.len() == 1u64
+    assert oa_diar.segments[0u64].text == "Hello world!" && oa_diar.segments[0u64].speaker == .Some("A")
+
+    let oa_words: TranscriptionResponse = decode_transcription(
+        .OpenAi,
+        200u16,
+        "{\"text\":\"Hi there\",\"language\":\"English\",\"words\":[{\"word\":\"Hi\",\"start\":0,\"end\":0.5},{\"word\":\"there\",\"start\":0.5,\"end\":1.0}]}",
+    )?
+    assert oa_words.language == .Some("english") && oa_words.segments.len() == 2u64
+    assert oa_words.segments[1u64].text == "there"
+
+    let oa_sse: TranscriptionResponse = decode_transcription(
+        .OpenAi,
+        200u16,
+        "data: {\"type\":\"transcript.text.delta\",\"delta\":\"Hi\"}\n\ndata: {\"type\":\"transcript.text.done\",\"text\":\"Hi\"}\n\ndata: [DONE]\n\n",
+    )?
+    assert oa_sse.text == "Hi" && oa_sse.status == "completed"
+
+    let aai_sub: TranscriptionResponse = decode_transcription(
+        .AssemblyAi,
+        200u16,
+        "{\"id\":\"job-42\",\"status\":\"processing\",\"text\":null,\"audio_duration\":null,\"utterances\":null}",
+    )?
+    assert aai_sub.job_id == .Some("job-42") && aai_sub.status == "processing" && aai_sub.text == ""
+    assert aai_sub.segments.len() == 0u64
+
+    let aai_done: TranscriptionResponse = decode_transcription(
+        .AssemblyAi,
+        200u16,
+        "{\"id\":\"job-42\",\"status\":\"completed\",\"text\":\"Hello.\",\"language_code\":\"EN\",\"audio_duration\":2,\"utterances\":[{\"speaker\":\"A\",\"text\":\"Hello.\",\"start\":450,\"end\":1450}]}",
+    )?
+    assert aai_done.job_id == .Some("job-42") && aai_done.status == "completed"
+    assert aai_done.language == .Some("en") && aia_test_opt_near(aai_done.duration_sec, 2.0)
+    assert aai_done.segments.len() == 1u64
+    assert aia_test_near(aai_done.segments[0u64].start_sec, 0.45)
+    assert aia_test_near(aai_done.segments[0u64].end_sec, 1.45)
+
+    let dg_body: str = "{\"metadata\":{\"duration\":3.5},\"results\":{\"channels\":[{\"detected_language\":\"en\",\"alternatives\":[{\"transcript\":\"Ship? Yes.\"}]}],\"utterances\":[{\"start\":0.1,\"end\":3.5,\"transcript\":\"Ship? Yes.\",\"speaker\":1,\"words\":[{\"word\":\"ship\",\"punctuated_word\":\"Ship?\",\"start\":0.1,\"end\":1.0,\"speaker\":0},{\"word\":\"yes\",\"punctuated_word\":\"Yes.\",\"start\":1.5,\"end\":3.5,\"speaker\":1}]}]}}"
+    let dg: TranscriptionResponse = decode_transcription(.Deepgram, 200u16, dg_body)?
+    assert dg.text == "Ship? Yes." && dg.language == .Some("en") && aia_test_opt_near(dg.duration_sec, 3.5)
+    assert dg.segments.len() == 2u64
+    assert dg.segments[0u64].text == "Ship?" && dg.segments[0u64].speaker == .Some("0")
+    assert dg.segments[1u64].text == "Yes." && dg.segments[1u64].speaker == .Some("1")
+
+    let el_words: TranscriptionResponse = decode_transcription(
+        .ElevenLabs,
+        200u16,
+        "{\"language_code\":\"eng\",\"text\":\"Hi\",\"words\":[{\"text\":\"Hi\",\"type\":\"word\",\"start\":0.2,\"end\":0.5},{\"text\":\" \",\"type\":\"spacing\",\"start\":0.5,\"end\":0.6}]}",
+    )?
+    assert el_words.segments.len() == 1u64 && el_words.segments[0u64].speaker.is_none()
+
+    let el_diar: TranscriptionResponse = decode_transcription(
+        .ElevenLabs,
+        200u16,
+        "{\"language_code\":\"eng\",\"text\":\"Hi ok\",\"audio_duration_secs\":1.2,\"words\":[{\"text\":\"Hi\",\"type\":\"word\",\"start\":0.1,\"end\":0.3,\"speaker_id\":\"speaker_0\"},{\"text\":\" \",\"type\":\"spacing\",\"start\":0.3,\"end\":0.4,\"speaker_id\":\"speaker_0\"},{\"text\":\"(laugh)\",\"type\":\"audio_event\",\"start\":0.4,\"end\":0.5,\"speaker_id\":\"speaker_0\"},{\"text\":\"ok\",\"type\":\"word\",\"start\":0.6,\"end\":1.0,\"speaker_id\":\"speaker_1\"}]}",
+    )?
+    assert el_diar.language == .Some("eng") && aia_test_opt_near(el_diar.duration_sec, 1.2)
+    assert el_diar.segments.len() == 2u64
+    assert el_diar.segments[0u64].text == "Hi" && el_diar.segments[0u64].speaker == .Some("speaker_0")
+    assert el_diar.segments[1u64].text == "ok" && el_diar.segments[1u64].speaker == .Some("speaker_1")
+
+    let g_sse_body: str = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"audioTranscription\":{\"text\":\"Ship?\",\"speakerLabel\":\"spk:0\",\"words\":[{\"word\":\"Ship?\",\"startOffset\":\"0.400s\",\"endOffset\":\"0.900s\"}]}},{\"audioTranscription\":{\"text\":\"Yes.\",\"speakerLabel\":\"spk:1\",\"words\":[{\"word\":\"Yes.\",\"startOffset\":\"1.000s\",\"endOffset\":\"1.500s\"}]}}]}}]}\n\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"\"}]},\"finishReason\":\"STOP\"}]}\n\n"
+    let g_resp: TranscriptionResponse = decode_transcription(.Google, 200u16, g_sse_body)?
+    assert g_resp.text == "Ship? Yes." && g_resp.status == "completed"
+    assert g_resp.segments.len() == 2u64
+    assert g_resp.segments[0u64].speaker == .Some("spk:0") && aia_test_near(g_resp.segments[0u64].start_sec, 0.4)
+    assert g_resp.segments[1u64].speaker == .Some("spk:1") && aia_test_near(g_resp.segments[1u64].end_sec, 1.5)
+}
+
+test "aia_decode_transcription_rejects_malformed_and_errors" {
+    assert aia_test_decode_trans(.OpenAi, "  ") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_trans(.OpenAi, "{bad") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_trans(.OpenAi, "[]") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_trans(.OpenAi, "{}") == .Err { kind: .InvalidOutput }
+    assert trans_decode_err_retryable(.OpenAi, "data: {\"type\":\"transcript.text.delta\",\"delta\":\"hi\"}\n\n", .IncompleteStream, true)
+    assert aia_test_decode_trans(.AssemblyAi, "{\"status\":\"queued\"}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_trans(.AssemblyAi, "{\"id\":\"j1\",\"status\":\"error\",\"error\":\"bad audio\"}") == .Err { kind: .ProviderInternal }
+    assert aia_test_decode_trans(.Deepgram, "{\"results\":{\"channels\":[]}}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_trans(.ElevenLabs, "{}") == .Err { kind: .InvalidOutput }
+    assert aia_test_decode_trans(.Google, "{\"candidates\":[{\"content\":{\"parts\":[{\"audioTranscription\":{\"text\":\"hi\",\"words\":[{\"word\":\"hi\",\"startOffset\":\"400ms\",\"endOffset\":\"1s\"}]}}]},\"finishReason\":\"STOP\"}]}") == .Err { kind: .InvalidOutput }
+    assert trans_decode_err_retryable(.Google, "{\"candidates\":[{\"content\":{\"parts\":[{\"audioTranscription\":{\"text\":\"hi\"}}]}}]}", .IncompleteStream, true)
+    assert aia_test_decode_trans(.Google, "{\"candidates\":[{\"finishReason\":\"SAFETY\"}]}") == .Err { kind: .ContentFilter }
+    assert trans_decode_err_retryable(.Google, "{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}", .IncompleteStream, false)
+}
+
+test "aia_decode_classifies_non_2xx_http_status" {
+    assert aia_test_decode_speech_err_is(.OpenAi, 401u16, "application/json", "{\"error\":{\"message\":\"bad key\"}}", .Authentication)
+    assert aia_test_decode_speech_err_is(.ElevenLabs, 429u16, "text/plain", "rate_limit_exceeded", .RateLimit)
+    assert aia_test_decode_speech_err_is(.Google, 500u16, "text/plain", "internal error", .ProviderInternal)
+    assert aia_test_decode_speech_err_is(.OpenAi, 400u16, "application/json", "{\"error\":{\"code\":\"content_policy_violation\",\"message\":\"blocked\"}}", .ContentFilter)
+    assert aia_test_decode_speech_err_is(.Xai, 400u16, "application/json", "{\"error\":{\"message\":\"invalid voice\"}}", .InvalidRequest)
+    assert aia_test_decode_speech_err_is(.OpenAi, 500u16, "audio/mpeg", "", .ProviderInternal)
+    assert aia_test_decode_speech_fmt_err_is(.OpenAi, 429u16, "text/event-stream", "rate_limit_exceeded", "pcm", .RateLimit)
+    assert aia_test_decode_speech_status(.Deepgram, 302u16, "text/plain", "redirect") == .Err { kind: .ProviderUnknown }
+    assert aia_test_decode_speech_status(.OpenAi, 201u16, "audio/mpeg", "ID3") == .Ok { n: 3u64 }
+
+    assert aia_test_decode_trans_err_is(.OpenAi, 401u16, "{\"error\":{\"message\":\"bad key\"}}", .Authentication)
+    assert aia_test_decode_trans_err_is(.Deepgram, 429u16, "rate_limit_exceeded", .RateLimit)
+    assert aia_test_decode_trans_err_is(.ElevenLabs, 500u16, "internal error", .ProviderInternal)
+    assert aia_test_decode_trans_err_is(.Google, 400u16, "{\"error\":{\"code\":\"content_policy_violation\",\"message\":\"blocked\"}}", .ContentFilter)
+    assert aia_test_decode_trans_err_is(.AssemblyAi, 400u16, "{\"error\":{\"message\":\"bad audio\"}}", .InvalidRequest)
+    assert aia_test_decode_trans_err_is(.OpenAi, 503u16, "", .ProviderInternal)
+    assert aia_test_decode_trans_status(.OpenAi, 302u16, "redirect") == .Err { kind: .ProviderUnknown }
+}
+
+test "aia_decode_rejects_status_zero" {
+    assert aia_test_decode_speech_err_is(.OpenAi, 0u16, "audio/mpeg", "ID3", .ProviderUnknown)
+    assert aia_test_decode_speech_fmt_err_is(.OpenAi, 0u16, "application/json", "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", "pcm", .RateLimit)
+    assert aia_test_decode_trans_err_is(.OpenAi, 0u16, "{\"text\":\"hello\"}", .ProviderUnknown)
+    assert aia_test_decode_trans_err_is(.OpenAi, 0u16, "{\"error\":{\"message\":\"rate_limit_exceeded\"}}", .RateLimit)
+}
+
+test "assemblyai error job defaults to retryable ProviderInternal" {
+    assert trans_decode_err_retryable(.AssemblyAi, "{\"id\":\"j1\",\"status\":\"error\",\"error\":\"bad audio\"}", .ProviderInternal, true)
+    assert trans_decode_err_retryable(.AssemblyAi, "{\"id\":\"j2\",\"status\":\"error\"}", .ProviderInternal, true)
+}
+
+test "audio SSE decoders treat zero-event streams as retryable IncompleteStream and skip proxy keepalives" {
+    // All 3 speech SSE decoders: empty body, comment-only, [DONE]-only, and keepalive-only.
+    for body in ["", "\n\n", ": ping\n\n", "data: [DONE]\n\n", "data: null\n\ndata: : keepalive\n\n"] {
+        assert speech_decode_err_retryable(.OpenAi, "text/event-stream", body, .IncompleteStream, true)
+        assert speech_decode_err_retryable(.Cartesia, "text/event-stream", body, .IncompleteStream, true)
+        assert speech_decode_err_retryable(.Google, "text/event-stream", body, .IncompleteStream, true)
+    }
+    // Non-SSE speech protocols still reject empty text/event-stream as InvalidOutput.
+    assert aia_test_decode_speech(.ElevenLabs, "text/event-stream", "") == .Err { kind: .InvalidOutput }
+
+    // Both transcription SSE decoders: comment-only, [DONE]-only, and keepalive-only.
+    for body in [": ping\n\n", "data: [DONE]\n\n", "data: null\n\ndata: : keepalive\n\n"] {
+        assert trans_decode_err_retryable(.OpenAi, body, .IncompleteStream, true)
+        assert trans_decode_err_retryable(.Google, body, .IncompleteStream, true)
+    }
+
+    // Proxy keepalives interleaved with real SSE frames are ignored (exact match; " null " is not dropped).
+    let oa_speech: SpeechResponse = decode_speech(
+        .OpenAi,
+        200u16,
+        "text/event-stream",
+        "data: null\n\ndata: {\"type\":\"speech.audio.delta\",\"audio\":\"AQID\"}\n\ndata: : keepalive\n\ndata: {\"type\":\"speech.audio.done\"}\n\ndata: null\n\n",
+    )?
+    assert oa_speech.bytes == [1u8, 2u8, 3u8]
+
+    let oa_trans: TranscriptionResponse = decode_transcription(
+        .OpenAi,
+        200u16,
+        "data: null\n\ndata: : keepalive\n\ndata: {\"type\":\"transcript.text.done\",\"text\":\"ok\"}\n\n",
+    )?
+    assert oa_trans.text == "ok"
+
+    assert aia_test_decode_speech(.OpenAi, "text/event-stream", "data:  null \n\n") == .Err { kind: .InvalidOutput }
+}

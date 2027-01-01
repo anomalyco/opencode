@@ -97,7 +97,7 @@ impl RuneMcpHost for App {
     }
 
     fn is_launch_waiting(&self) -> bool {
-        crate::launch::waiting(self)
+        crate::launch::waiting(self) || crate::launch::offline(self)
     }
 
     fn is_stage(&self) -> bool {
@@ -109,6 +109,9 @@ impl RuneMcpHost for App {
     }
 
     fn live_server(&self) -> Option<(&Server, bool)> {
+        if crate::servers::runtime::signed_out(self.checkout.active_untracked()) {
+            return None;
+        }
         match &*self.source {
             Source::Live { server, allow_send, .. } => Some((server, *allow_send)),
             Source::Fixture => None,

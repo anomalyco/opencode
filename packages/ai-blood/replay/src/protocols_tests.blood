@@ -1,0 +1,426 @@
+/// Replay-harness and public `ai.codec` protocol tests (`namespace ai_replay`).
+namespace ai_replay
+
+test "negative controls catch dropped tool deltas and truncated terminal events across all four protocols" {
+    assert airo_run_self_check() is .None
+}
+
+test "ws replay fails on truncated or zero-turn cassettes while counting recorded provider errors" {
+    let send_ev: str = "{\"direction\":\"client\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.create\\\"}\"}"
+    let delta_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.output_text.delta\\\",\\\"delta\\\":\\\"partial\\\"}\"}"
+    let bad_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{not-json\"}"
+    let err_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"error\\\",\\\"error\\\":{\\\"type\\\":\\\"invalid_request_error\\\",\\\"message\\\":\\\"bad ref\\\"},\\\"status\\\":400}\"}"
+    let rl_ev: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.failed\\\",\\\"response\\\":{\\\"error\\\":{\\\"type\\\":\\\"rate_limit_error\\\",\\\"message\\\":\\\"slow down\\\"}}}\"}"
+
+    let trunc_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${delta_ev}]}]}"
+    let trunc_failed: bool = match airo_replay_ws_text(trunc_doc) {
+        .Failed { message } => message.contains("IncompleteStream"),
+        .Ok | .Invalid => false,
+    }
+    assert trunc_failed
+
+    let trunc_sse: str = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"
+    let base_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let c7_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let c64_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let m0: AiroRunMeta = airo_run_once(.OpenAiResponses, trunc_sse, .WholeBody, .Skip, mut base_buf, mut tools_buf)
+    let m7: AiroRunMeta = airo_run_once(.OpenAiResponses, trunc_sse, .Fixed(7u64), .Skip, mut c7_buf, mut tools_buf)
+    let m64: AiroRunMeta = airo_run_once(.OpenAiResponses, trunc_sse, .Fixed(64u64), .Skip, mut c64_buf, mut tools_buf)
+    assert !m0.ok && m0.error_kind == "IncompleteStream"
+    assert !m7.ok && m7.error_kind == "IncompleteStream"
+    assert !m64.ok && m64.error_kind == "IncompleteStream"
+    assert airo_first_diff(base_buf.view_of(), c7_buf.view_of()) is .None
+    assert airo_first_diff(base_buf.view_of(), c64_buf.view_of()) is .None
+    let turn_failed: bool = match airo_replay_ws_turn(trunc_sse, mut base_buf, mut c7_buf, mut tools_buf) {
+        .Failed { detail } => detail.contains("IncompleteStream"),
+        .Events | .ProviderError => false,
+    }
+    assert turn_failed
+
+    // Malformed server payload fails closed instead of counting as a provider error.
+    let bad_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${bad_ev}]}]}"
+    let bad_failed: bool = match airo_replay_ws_text(bad_doc) {
+        .Failed { message } => message.contains("InvalidOutput"),
+        .Ok | .Invalid => false,
+    }
+    assert bad_failed
+
+    // Zero-turn WS cassettes (empty interactions or only empty-event interactions) fail.
+    let empty_failed: bool = match airo_replay_ws_text("{\"version\":1,\"interactions\":[]}") {
+        .Failed { message } => message.contains("no WebSocket turns"),
+        .Ok | .Invalid => false,
+    }
+    assert empty_failed
+    let empty_ev_failed: bool = match airo_replay_ws_text("{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[]}]}") {
+        .Failed { message } => message.contains("no WebSocket turns"),
+        .Ok | .Invalid => false,
+    }
+    assert empty_ev_failed
+
+    // Genuine recorded provider error events count as error turns and pass.
+    let err_doc: str = "{\"version\":1,\"interactions\":[{\"transport\":\"websocket\",\"events\":[${send_ev},${err_ev},${send_ev},${rl_ev}]}]}"
+    let err_ok: bool = match airo_replay_ws_text(err_doc) {
+        .Ok { interactions, count, extra, errors, .. } => interactions == 1u64 && count == 2u64 && extra == 0u64 && errors == 2u64,
+        .Failed | .Invalid => false,
+    }
+    assert err_ok
+}
+
+priv fn airpt_step_finish_fp(u: ai.Usage) -> str {
+    let evs: Vec<ai.StreamEvent> = [
+        .StepFinish { index: 2u32, reason: .ToolCalls, raw_reason: "tool_calls", usage: u },
+    ]
+    let s: AirSummary = air_analyze(evs)
+    s.event_fps[0u64].clone()
+}
+
+priv fn airpt_all_modes_invalid_with_prefix(raw: str, prefix: str) -> bool {
+    let emb_ok: bool = match airo_replay_embed_text(.OpenAi, raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let dec_ok: bool = match airo_replay_decision_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let img_ok: bool = match airo_replay_image_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let sp_ok: bool = match airo_replay_speech_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let tr_ok: bool = match airo_replay_transcription_text(raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    let vid_ok: bool = match airo_replay_video_text(.None, raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Report => false,
+    }
+    let cnt_ok: bool = match airo_replay_count_text(.Extraction, raw) {
+        .Invalid { message } => message.starts_with(prefix),
+        .Ok | .Failed => false,
+    }
+    emb_ok && dec_ok && img_ok && sp_ok && tr_ok && vid_ok && cnt_ok
+}
+
+test "airo_is_recorded_provider_error classifies every ErrorKind variant and separates BadReply" {
+    let recorded: Vec<ai.ErrorKind> = [
+        .RateLimit,
+        .QuotaExceeded,
+        .ContextOverflow,
+        .PayloadTooLarge,
+        .MediaLimit,
+        .InvalidReasoning,
+        .InvalidRequest,
+        .Authentication,
+        .ContentFilter,
+        .ProviderInternal,
+        .ProviderUnknown,
+    ]
+    let non_recorded: Vec<ai.ErrorKind> = [
+        .IncompleteStream,
+        .InvalidOutput,
+        .Timeout,
+        .Network,
+        .Cancelled,
+        .Unsupported,
+    ]
+    assert recorded.len() + non_recorded.len() == 17u64
+    for k in recorded { assert airo_is_recorded_provider_error(k) }
+    for k in non_recorded { assert !airo_is_recorded_provider_error(k) }
+
+    let canon: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let trunc_meta: AiroRunMeta = airo_run_once(
+        .OpenAiResponses,
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n",
+        .WholeBody,
+        .Skip,
+        mut canon,
+        mut tools_buf,
+    )
+    assert !trunc_meta.ok && trunc_meta.error_kind == "IncompleteStream" && trunc_meta.ai_error_kind == .Some(.IncompleteStream)
+    assert airo_ws_turn_from_meta(trunc_meta) is .Failed
+
+    let inv_meta: AiroRunMeta = airo_run_once(
+        .OpenAiResponses,
+        "data: {not-json\n\n",
+        .WholeBody,
+        .Skip,
+        mut canon,
+        mut tools_buf,
+    )
+    assert !inv_meta.ok && inv_meta.error_kind == "InvalidOutput" && inv_meta.ai_error_kind == .Some(.InvalidOutput)
+    assert airo_ws_turn_from_meta(inv_meta) is .Failed
+
+    let rl_meta: AiroRunMeta = airo_run_once(
+        .OpenAiResponses,
+        "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow\"}}}\n\n",
+        .WholeBody,
+        .Skip,
+        mut canon,
+        mut tools_buf,
+    )
+    assert !rl_meta.ok && rl_meta.error_kind == "RateLimit" && rl_meta.ai_error_kind == .Some(.RateLimit)
+    assert airo_ws_turn_from_meta(rl_meta) is .ProviderError
+
+    let long_len: u64 = http.SSE_LINE_MAX + 16u64
+    let wire = std.bytes.Bytes.with_capacity(6u64 + long_len + 2u64)
+    wire.push_str("data: ")
+    wire.resize(6u64 + long_len, 120u8)
+    wire.push_str("\n\n")
+    let bad_sse: str = wire.to_str()?
+    let bad_meta: AiroRunMeta = airo_run_once(.OpenAiResponses, bad_sse, .WholeBody, .Skip, mut canon, mut tools_buf)
+    assert !bad_meta.ok && bad_meta.error_kind == "BadReply" && bad_meta.ai_error_kind is .None
+    let bad_failed: bool = match airo_ws_turn_from_meta(bad_meta) {
+        .Failed { detail } => detail.contains("BadReply"),
+        .Events | .ProviderError => false,
+    }
+    assert bad_failed
+}
+
+test "air_load_interactions rejects missing, non-list, and malformed JSON across all seven modes" {
+    let empty_ok = try {
+        air_load_interactions("{\"interactions\":[]}")?.len() == 0u64
+    } catch {
+        std.json.Bad { .. } => false,
+        Malformed { .. } => false,
+    }
+    assert empty_ok
+    let two_ok = try {
+        air_load_interactions("{\"interactions\":[{},{\"a\":1}]}")?.len() == 2u64
+    } catch {
+        std.json.Bad { .. } => false,
+        Malformed { .. } => false,
+    }
+    assert two_ok
+
+    let missing_cases: Vec<str> = [
+        "{}",
+        "[]",
+        "null",
+        "{\"interactions\":null}",
+        "{\"interactions\":true}",
+        "{\"interactions\":42}",
+        "{\"interactions\":\"[]\"}",
+        "{\"interactions\":{}}",
+    ]
+    for raw in missing_cases {
+        let is_missing = try {
+            let _ = air_load_interactions(raw)?
+            false
+        } catch {
+            Malformed { .. } => {
+                CASSETTE_MISSING_INTERACTIONS == "missing or non-list interactions field"
+            },
+            std.json.Bad { .. } => false,
+        }
+        assert is_missing
+    }
+
+    let malformed_cases: Vec<str> = [
+        "",
+        "{bad",
+        "{\"interactions\":[",
+        "{\"interactions\":[1,]}",
+    ]
+    for raw in malformed_cases {
+        let is_bad = try {
+            let _ = air_load_interactions(raw)?
+            false
+        } catch {
+            std.json.Bad { at, field, .. } => {
+                format_cassette_json_bad(at, field).starts_with("invalid cassette json at byte ")
+            },
+            Malformed { .. } => false,
+        }
+        assert is_bad
+    }
+
+    assert airpt_all_modes_invalid_with_prefix("{}", "missing or non-list interactions field")
+    assert airpt_all_modes_invalid_with_prefix("{\"interactions\":{}}", "missing or non-list interactions field")
+    assert airpt_all_modes_invalid_with_prefix("{bad", "invalid cassette json at byte ")
+    let meta_env: Cassette = air_load_cassette("{\"metadata\":{\"name\":\"demo\"},\"interactions\":[]}")?
+    assert meta_env.name == "demo" && meta_env.interactions.len() == 0u64
+    assert airws_load_status("null") == "malformed" && air_load_fails("null")
+}
+
+test "shared StreamEvent JSON encoder matches between airo_encode_ok and air_analyze with full StepFinish usage" {
+    let cost: f64 = 0.0125
+    let cost_bits: u64 = cost.to_bits()
+    let full_usage = ai.Usage {
+        input_tokens: 11u64,
+        output_tokens: 22u64,
+        reasoning_tokens: 33u64,
+        cache_read_tokens: 44u64,
+        cache_write_tokens: 55u64,
+        total_tokens: 165u64,
+        cost_usd: cost,
+        has_cost: true,
+    }
+    let evs: Vec<ai.StreamEvent> = [
+        .StepStart { index: 2u32 },
+        .StepFinish { index: 2u32, reason: .ToolCalls, raw_reason: "tool_calls", usage: full_usage },
+        .Finish { reason: .ToolCalls, raw_reason: "tool_calls", usage: full_usage },
+    ]
+    let summary: AirSummary = air_analyze(evs)
+    assert summary.event_fps.len() == 3u64
+    let want_sf: str = "[\"SF\",2,\"tool-calls\",\"tool_calls\",[11,22,33,44,55,165,true,${cost_bits}]]"
+    let want_fn: str = "[\"FN\",\"tool-calls\",\"tool_calls\",[11,22,33,44,55,165,true,${cost_bits}]]"
+    assert summary.event_fps[1u64] == want_sf
+    assert summary.event_fps[2u64] == want_fn
+
+    let canon: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let meta: AiroRunMeta = airo_encode_ok(evs, .Collect, mut canon, mut tools_buf)
+    let canon_v: std.json.Value = std.json.decode<std.json.Value>(canon.to_str()?)?
+    let sf_v: std.json.Value = std.json.decode<std.json.Value>(want_sf)?
+    let fn_v: std.json.Value = std.json.decode<std.json.Value>(want_fn)?
+    let canon_matches: bool = match json_get(canon_v, "events") {
+        .Some(.List { items }) => items.len() == 3u64
+            && items.get(1u64) == sf_v
+            && items.get(2u64) == fn_v,
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
+    }
+    assert canon_matches
+
+    // event_seq keeps omitting usage on StepFinish/Finish for diff_cassettes.ts compatibility.
+    let seq_v: std.json.Value = std.json.decode<std.json.Value>(meta.proj.events_json)?
+    let seq_compat: bool = match seq_v {
+        .List { items } => items.len() == 3u64
+            && json_get(items.get(1u64), "usage") is .None
+            && json_get(items.get(2u64), "usage") is .None,
+        .Null | .Bool | .Number | .Str | .Object => false,
+    }
+    assert seq_compat
+
+    // Every StepFinish usage field participates in the encoded fingerprint.
+    let variants: Vec<ai.Usage> = [
+        ai.Usage { input_tokens: 12u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 23u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 34u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 45u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 56u64, total_tokens: 165u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 166u64, cost_usd: cost, has_cost: true },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: cost, has_cost: false },
+        ai.Usage { input_tokens: 11u64, output_tokens: 22u64, reasoning_tokens: 33u64, cache_read_tokens: 44u64, cache_write_tokens: 55u64, total_tokens: 165u64, cost_usd: 0.025, has_cost: true },
+    ]
+    for u in variants {
+        assert airpt_step_finish_fp(u) != want_sf
+    }
+    let pos_zero = ai.Usage { has_cost: true, cost_usd: 0.0 }
+    let neg_zero = ai.Usage { has_cost: true, cost_usd: -0.0 }
+    assert airpt_step_finish_fp(pos_zero) == airpt_step_finish_fp(neg_zero)
+    let no_cost_a = ai.Usage { has_cost: false, cost_usd: 0.0 }
+    let no_cost_b = ai.Usage { has_cost: false, cost_usd: 9.99 }
+    assert airpt_step_finish_fp(no_cost_a) == airpt_step_finish_fp(no_cost_b)
+}
+
+priv fn airpt_event_encoded_pair(ev: ai.StreamEvent, want_canon: str, want_obj: str) -> bool {
+    let cb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ob: std.bytes.Bytes = std.bytes.Bytes.new()
+    air_push_event_json(mut cb, ev)
+    air_push_event_obj(mut ob, ev)
+    (cb.to_str() ?? "") == want_canon && (ob.to_str() ?? "") == want_obj
+}
+
+test "unified air_push_event preserves canonical and object schemas for all 14 variants and airo_encode_ok matches air_analyze" {
+    let fin_usage = ai.Usage { input_tokens: 3u64, output_tokens: 4u64, total_tokens: 7u64 }
+    let evs: Vec<ai.StreamEvent> = [
+        .StepStart { index: 0u32 },
+        .ReasoningStart { id: "r1", field: "thinking" },
+        .ReasoningDelta { id: "r1", text: "hmm", field: "thinking" },
+        .ReasoningEnd { id: "r1", signature: .Some("rsig") },
+        .TextStart { id: "t1" },
+        .TextDelta { id: "t1", text: "hi" },
+        .TextEnd { id: "t1", thought_signature: .None },
+        .ToolInputStart { id: "c1", name: "lookup" },
+        .ToolInputDelta { id: "c1", name: "lookup", text: "{}" },
+        .ToolInputEnd { id: "c1", name: "lookup", arguments: .Some("{}") },
+        .ToolInputError { id: "c2", name: "bad", raw_input: "{", error: "eof" },
+        .ToolCall { id: "c1", name: "lookup", arguments_json: "{}", thought_signature: .Some("tsig") },
+        .StepFinish { index: 0u32, reason: .Stop, raw_reason: "", usage: ai.Usage {} },
+        .Finish { reason: .Stop, raw_reason: "stop", usage: fin_usage },
+    ]
+    assert airpt_event_encoded_pair(evs[0u64], "[\"SS\",0]", "{\"kind\":\"StepStart\",\"index\":0}")
+    assert airpt_event_encoded_pair(evs[1u64], "[\"RS\",\"r1\",\"thinking\"]", "{\"kind\":\"ReasoningStart\",\"id\":\"r1\",\"field\":\"thinking\"}")
+    assert airpt_event_encoded_pair(evs[2u64], "[\"RD\",\"r1\",\"hmm\",\"thinking\"]", "{\"kind\":\"ReasoningDelta\",\"id\":\"r1\",\"field\":\"thinking\",\"text\":\"hmm\"}")
+    assert airpt_event_encoded_pair(evs[3u64], "[\"RE\",\"r1\",\"rsig\"]", "{\"kind\":\"ReasoningEnd\",\"id\":\"r1\",\"signature\":\"rsig\"}")
+    assert airpt_event_encoded_pair(evs[4u64], "[\"TS\",\"t1\"]", "{\"kind\":\"TextStart\",\"id\":\"t1\"}")
+    assert airpt_event_encoded_pair(evs[5u64], "[\"TD\",\"t1\",\"hi\"]", "{\"kind\":\"TextDelta\",\"id\":\"t1\",\"text\":\"hi\"}")
+    assert airpt_event_encoded_pair(evs[6u64], "[\"TE\",\"t1\",null]", "{\"kind\":\"TextEnd\",\"id\":\"t1\",\"signature\":null}")
+    assert airpt_event_encoded_pair(evs[7u64], "[\"TIS\",\"c1\",\"lookup\"]", "{\"kind\":\"ToolInputStart\",\"id\":\"c1\",\"name\":\"lookup\"}")
+    assert airpt_event_encoded_pair(evs[8u64], "[\"TID\",\"c1\",\"lookup\",\"{}\"]", "{\"kind\":\"ToolInputDelta\",\"id\":\"c1\",\"name\":\"lookup\",\"text\":\"{}\"}")
+    assert airpt_event_encoded_pair(evs[9u64], "[\"TIE\",\"c1\",\"lookup\",\"{}\"]", "{\"kind\":\"ToolInputEnd\",\"id\":\"c1\",\"name\":\"lookup\",\"args\":\"{}\"}")
+    assert airpt_event_encoded_pair(evs[10u64], "[\"TIERR\",\"c2\",\"bad\",\"{\",\"eof\"]", "{\"kind\":\"ToolInputError\",\"id\":\"c2\",\"name\":\"bad\",\"raw_input\":\"{\",\"error\":\"eof\"}")
+    assert airpt_event_encoded_pair(evs[11u64], "[\"TC\",\"c1\",\"lookup\",\"{}\",\"tsig\"]", "{\"kind\":\"ToolCall\",\"id\":\"c1\",\"name\":\"lookup\",\"args\":\"{}\",\"signature\":\"tsig\"}")
+    assert airpt_event_encoded_pair(evs[12u64], "[\"SF\",0,\"stop\",\"\",[0,0,0,0,0,0,false,0]]", "{\"kind\":\"StepFinish\",\"index\":0,\"finish\":\"stop\",\"raw_finish\":null}")
+    assert airpt_event_encoded_pair(evs[13u64], "[\"FN\",\"stop\",\"stop\",[3,4,0,0,0,7,false,0]]", "{\"kind\":\"Finish\",\"finish\":\"stop\",\"raw_finish\":\"stop\"}")
+    assert airpt_event_encoded_pair(
+        ai.StreamEvent.Finish { reason: .Stop, raw_reason: "", usage: ai.Usage {} },
+        "[\"FN\",\"stop\",\"\",[0,0,0,0,0,0,false,0]]",
+        "{\"kind\":\"Finish\",\"finish\":\"stop\",\"raw_finish\":null}",
+    )
+
+    let summary: AirSummary = air_analyze(evs)
+    let canon: std.bytes.Bytes = std.bytes.Bytes.new()
+    let tools_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let meta: AiroRunMeta = airo_encode_ok(evs, .Collect, mut canon, mut tools_buf)
+    assert meta.finish == summary.finish
+    assert meta.raw_finish == summary.raw_finish
+    assert meta.usage == summary.usage
+    assert meta.tool_calls == 1u64
+    let canon_v: std.json.Value = std.json.decode<std.json.Value>(canon.to_str()?)?
+    let sum_ok: bool = match json_get(canon_v, "summary") {
+        .Some(sv) => json_u64(sv, "count") == .Some(14u64)
+            && json_str(sv, "finish") == .Some("stop")
+            && json_str(sv, "raw_finish") == .Some("stop")
+            && json_bool(sv, "saw_step_start") == .Some(summary.saw_step_start)
+            && json_bool(sv, "saw_step_finish") == .Some(summary.saw_step_finish),
+        .None => false,
+    }
+    assert sum_ok
+    let seq_v: std.json.Value = std.json.decode<std.json.Value>(meta.proj.events_json)?
+    let seq_ok: bool = match seq_v {
+        .List { items } => items.len() == 14u64,
+        .Null | .Bool | .Number | .Str | .Object => false,
+    }
+    assert seq_ok
+}
+
+test "google interactions pending_continuation lifecycle via public API" {
+    let st = ai.codec.Decoder.new(.GoogleInteractions)
+    let out: Vec<ai.StreamEvent> = []
+    assert st.pending_continuation().is_none()
+
+    st.feed_sse(
+        "interaction.status_update",
+        "{\"event_type\":\"interaction.status_update\",\"interaction_id\":\"int_1\",\"status\":\"in_progress\",\"continuation_token\":\"tok_status\"}",
+        mut out,
+    )?
+    assert st.pending_continuation().is_none()
+
+    st.feed_sse(
+        "interaction.completed",
+        "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_next\"}}",
+        mut out,
+    )?
+    assert st.pending_continuation() == .Some(ai.codec.Continuation {
+        interaction_id: "int_1",
+        continuation_token: "tok_next",
+    })
+
+    st.feed_sse(
+        "interaction.completed",
+        "{\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"completed\"}}",
+        mut out,
+    )?
+    assert st.pending_continuation().is_none()
+
+    st.finish(mut out, .RequireReason)?
+    assert st.pending_continuation().is_none()
+}

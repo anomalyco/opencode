@@ -188,8 +188,10 @@ const registered = Tool.Service.use((registry) => registry.list()).pipe(
   Effect.map((tools) =>
     tools.some(
       (tool) =>
-        tool.name === VideoGenerateTool.name &&
-        typeof tool.options?.codemode === "object" &&
+        tool.id === VideoGenerateTool.name &&
+        tool.name === "video" &&
+        tool.options?.namespace === "generate" &&
+        typeof tool.options.codemode === "object" &&
         tool.options.codemode.pinned === true,
     ),
   ),

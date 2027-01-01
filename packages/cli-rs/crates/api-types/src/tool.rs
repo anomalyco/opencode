@@ -32,6 +32,8 @@ tool_kinds! {
     Invalid: "invalid", Shell: "shell", Read: "read", Write: "write", Edit: "edit", Patch: "patch", Batch: "batch",
     Glob: "glob", Grep: "grep", List: "list", Lsp: "lsp", Subagent: "subagent", Todo: "todowrite",
     Question: "question", WebFetch: "webfetch", WebSearch: "websearch", Skill: "skill", Execute: "execute",
+    GenerateText: "generate_text" | "generate.text", GenerateImage: "generate_image" | "generate.image",
+    GenerateVideo: "generate_video" | "generate.video", Classify: "classify",
     Context: "context" | "context7_resolve_library_id" | "context7_get_library_docs",
     ExternalDirectory: "external_directory", DoomLoop: "doom_loop",
 }

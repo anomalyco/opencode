@@ -15,6 +15,8 @@ pub mod web;
 #[cfg(not(target_arch = "wasm32"))]
 mod bridge;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod chat;
+#[cfg(not(target_arch = "wasm32"))]
 mod group;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host;
@@ -42,5 +44,7 @@ pub use web::{McpApps, PLUGIN};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use panel::PLUGIN;
+#[cfg(not(target_arch = "wasm32"))]
+pub use chat::McpAppChat;
 #[cfg(not(target_arch = "wasm32"))]
 pub use state::McpApps;

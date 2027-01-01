@@ -640,14 +640,7 @@ pub(super) fn step_pending_cdp(app: &mut dyn BrowseHost, now: Instant) {
                 if let Some(res) = app.browser_mut().host.take_cdp_response(request_id) {
                     match res {
                         Ok(val) => hub.reply_ok(item.rpc_id, val),
-                        Err(err) => {
-                            let msg = err
-                                .get("message")
-                                .and_then(Value::as_str)
-                                .map(str::to_owned)
-                                .unwrap_or_else(|| err.to_string());
-                            hub.reply_err(item.rpc_id, "protocol", &msg);
-                        }
+                        Err(err) => hub.reply_err(item.rpc_id, "protocol", &super::nav::cdp_error_message(&err)),
                     }
                 } else if now >= item.deadline {
                     app.browser_mut().host.cancel_cdp(request_id);

@@ -132,7 +132,6 @@ impl BrowseHost for App {
         (Tracked::id(&self.tabs), Tracked::version(&self.tabs)).hash(&mut h);
         crate::session_cost::sessions_lineage_version(self).hash(&mut h);
         self.checkout.parked_browser_rpc_stamp().hash(&mut h);
-        crate::plugin_host::services::store::store_version("browser", "preferences").hash(&mut h);
         h.finish()
     }
 

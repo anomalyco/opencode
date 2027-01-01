@@ -358,7 +358,7 @@ describe("CodeModeRepl", () => {
         })
         .run()
 
-      // Swap runtime right before starting the suspendable cell so `seed` is staged in pending blobs.
+      // Swap runtime right before starting the suspendable cell (in-place tool-table swap).
       const rt2 = makeSuspendRuntime(true)
       const prog = repl.program({
         db,
@@ -559,6 +559,166 @@ describe("CodeModeRepl", () => {
           repl.forget(busy)
         }
       }).pipe(Effect.scoped),
+  )
+
+  it.live("gives each cell in a busy session only the tools of its own runtime", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_busy_tools")
+      yield* insertSession(sid)
+      const entered = Promise.withResolvers<void>()
+      const gate = Promise.withResolvers<string>()
+      const str = (description: string, execute: () => Effect.Effect<string>) =>
+        Tool.make({ description, input: Schema.Struct({}), output: Schema.String, execute })
+      const editRuntime = CodeMode.make({
+        tools: {
+          edit: str("edit", () => Effect.succeed("edit")),
+          wait: str("wait", () => Effect.promise(() => (entered.resolve(), gate.promise))),
+        },
+      })
+      const patchRuntime = CodeMode.make({
+        tools: {
+          patch: str("patch", () => Effect.succeed("patch")),
+          "new-mcp": { "list-items": str("listed", () => Effect.succeed("listed")) },
+        },
+      })
+      const base = { db, sessionID: sid, messageID: undefined, extensions: [], modeKey: "full:plain" }
+      const cell = (runID: string, code: string, runtime: CodeMode.Runtime<never>) =>
+        repl.program({ ...base, runID, runtime, code, bindings: undefined }).run()
+      try {
+        const busy = yield* cell(
+          "r_busy",
+          `const held = await tools.wait({})
+           return [held, await tools.edit({}), await tools.patch({}).catch((e) => e.message),
+             await tools["new-mcp"]["list-items"]({}).catch((e) => e.message),
+             Object.keys(tools), (await search({ namespace: "new-mcp" })).items.length]`,
+          editRuntime,
+        ).pipe(Effect.forkChild)
+        yield* Effect.promise(() => entered.promise)
+
+        // New cell gets its own tools (including a brand-new namespace) without swapping out the running cell.
+        expect(
+          yield* cell(
+            "r_patch",
+            `[await tools.patch({}), (await search('patch')).items.map((i) => i.path),
+              await tools["new-mcp"]["list-items"]({}),
+              (await search({ namespace: "new-mcp" })).items.map((i) => i.path),
+              Object.keys(tools), Object.keys(tools["new-mcp"])]`,
+            patchRuntime,
+          ),
+        ).toMatchObject({
+          ok: true,
+          value: ["patch", ["tools.patch"], "listed", ['tools["new-mcp"]["list-items"]'], ["patch", "new-mcp"], ["list-items"]],
+        })
+        expect(yield* cell("r_edit", "await tools.edit({})", patchRuntime)).toMatchObject({
+          ok: false,
+          error: { kind: "UnknownTool" },
+        })
+
+        gate.resolve("done")
+        expect(yield* Fiber.join(busy)).toMatchObject({
+          ok: true,
+          value: [
+            "done",
+            "edit",
+            expect.stringContaining("Unknown tool 'patch'"),
+            expect.stringContaining("Unknown tool 'new-mcp.list-items'"),
+            ["edit", "wait"],
+            0,
+          ],
+        })
+        expect(yield* cell("r_after", "[held, await tools.patch({})]", patchRuntime)).toMatchObject({
+          ok: true,
+          value: ["done", "patch"],
+        })
+      } finally {
+        repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
+  )
+
+  it.live("finishes resumed siblings' durable calls when later runtimes drop or replace the tool", () =>
+    Effect.gen(function* () {
+      const { db, insertSession, repl } = yield* setupDb
+      const sid = Session.ID.make("ses_sibling_durable")
+      yield* insertSession(sid)
+      const started = new Set<number>()
+      const allStarted = Promise.withResolvers<void>()
+      const job = (wait: (n: number) => Effect.Effect<number>) =>
+        Tool.make({
+          description: "job",
+          input: Schema.Struct({ n: Schema.Number }),
+          output: Schema.Number,
+          execute: Tool.durable({
+            start: ({ n }) =>
+              Effect.sync(() => {
+                started.add(n)
+                if (started.size === 3) allStarted.resolve()
+                return { n }
+              }),
+            wait: (data) => wait(data.n),
+            cancel: () => Effect.void,
+          }),
+        })
+      const plainJob = Tool.make({
+        description: "job",
+        input: Schema.Struct({ n: Schema.Number }),
+        output: Schema.Number,
+        execute: () => Effect.succeed(-1),
+      })
+      const base = { db, sessionID: sid, messageID: undefined, extensions: [], modeKey: "full:plain" }
+      const program = (runID: string, code: string, runtime: CodeMode.Runtime<never>) =>
+        repl.program({ ...base, runID, runtime, code, bindings: undefined })
+      const resume = (runID: string, state: Uint8Array, runtime: CodeMode.Runtime<never>) =>
+        repl.resume({ ...base, runID, runtime, state }).run()
+      const suspendRuntime = CodeMode.make({ tools: { job: job(() => Effect.never) } })
+      try {
+        yield* program("seed", "const base = 0", suspendRuntime).run()
+        const cells = ["run_a", "run_b", "run_c"].map((runID, i) =>
+          program(runID, `await tools.job({ n: ${i + 1} })`, suspendRuntime),
+        )
+        const fibers = yield* Effect.forEach(cells, (cell) => cell.run().pipe(Effect.forkChild))
+        yield* Effect.promise(() => allStarted.promise)
+        const suspended = yield* cells[0]!.suspend()
+        expect(suspended.ok).toBe("suspended")
+        if (suspended.ok !== "suspended") return
+        yield* Effect.forEach(fibers, Fiber.join)
+        const state = CodeMode.toBytes(suspended.state)
+        repl.forget(sid)
+
+        const opener = CodeMode.make({ tools: { job: job((n) => Effect.succeed(n * 10)) } })
+        expect(yield* resume("run_a", state, opener)).toMatchObject({ ok: true, value: 10 })
+
+        // Overlap a cell whose `job` is non-durable so siblings and the new cell each resolve their own `job`.
+        const entered = Promise.withResolvers<void>()
+        const gate = Promise.withResolvers<string>()
+        const holdRuntime = CodeMode.make({
+          tools: {
+            job: plainJob,
+            hold: Tool.make({
+              description: "hold",
+              input: Schema.Struct({}),
+              output: Schema.String,
+              execute: () => Effect.promise(() => (entered.resolve(), gate.promise)),
+            }),
+          },
+        })
+        const busy = yield* program("run_d", "[await tools.hold({}), await tools.job({ n: 1 })]", holdRuntime)
+          .run()
+          .pipe(Effect.forkChild)
+        yield* Effect.promise(() => entered.promise)
+
+        expect(yield* resume("run_b", state, CodeMode.make({}))).toMatchObject({ ok: true, value: 20 })
+        expect(yield* resume("run_c", state, CodeMode.make({ tools: { job: plainJob } }))).toMatchObject({
+          ok: true,
+          value: 30,
+        })
+        gate.resolve("held")
+        expect(yield* Fiber.join(busy)).toMatchObject({ ok: true, value: ["held", -1] })
+      } finally {
+        repl.forget(sid)
+      }
+    }).pipe(Effect.scoped),
   )
 
   it.live("skips persisting an empty row on a zero-binding first cell", () =>
@@ -1356,26 +1516,27 @@ describe("CodeModeRepl", () => {
     }).pipe(Effect.scoped),
   )
 
-  it.live("doesn't revive a REPL released while a runtime swap was unloading it", () =>
+  it.live("swaps an idle REPL runtime in place without restoring and doesn't revive it if released during save", () =>
     Effect.gen(function* () {
       const fx = yield* setupFaultDb
       const sid = Session.ID.make("ses_repl_release_swap")
       yield* fx.insertSession(sid)
       yield* fx.prog(sid, "seed", 'const s = "x".repeat(4096); s.length', { runtime: CodeMode.make({}) }).run()
+      const next = CodeMode.make({})
+      const restoreSpy = spyOn(next.experimental, "restore")
       const held = holdZstd("zstdCompress")
       const result = yield* Effect.gen(function* () {
         const running = yield* fx
-          .prog(sid, "swap", "s.length", { runtime: CodeMode.make({}) })
+          .prog(sid, "swap", "s.length", { runtime: next })
           .run()
-          .pipe(Effect.result, Effect.forkChild({ startImmediately: true }))
+          .pipe(Effect.forkChild({ startImmediately: true }))
         yield* held.entered
         yield* fx.repl.releaseFrom(fx.db, sid, 0)
         held.release()
         return yield* Fiber.join(running)
       }).pipe(Effect.ensuring(held.restore))
-      expect(Result.isFailure(result) && result.failure.message).toContain(
-        "was reset while its saved state was loading",
-      )
+      expect(restoreSpy).not.toHaveBeenCalled()
+      expect(result).toMatchObject({ ok: true, value: 4096 })
       expect(yield* fx.prog(sid, "after", "typeof s").run()).toMatchObject({ ok: true, value: "undefined" })
     }).pipe(Effect.scoped),
   )

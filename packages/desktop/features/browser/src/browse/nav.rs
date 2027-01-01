@@ -722,15 +722,30 @@ impl BeyondViewportShot {
         let hub = global_hub();
         match res {
             Ok(val) => hub.reply_ok(rpc_id, val),
-            Err(err) => {
-                let msg = err
-                    .get("message")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| err.to_string());
-                hub.reply_err(rpc_id, "protocol", &msg);
-            }
+            Err(err) => hub.reply_err(rpc_id, "protocol", &cdp_error_message(&err)),
         }
         true
     }
+}
+
+/// Extracts a CDP error message and maps `frame_authority`'s evicted-handle errors to Chromium's
+/// standard stale CDP text so `browse-cdp` drops cached worlds/refs and retries after a reload.
+pub(super) fn cdp_error_message(err: &Value) -> std::borrow::Cow<'_, str> {
+    let raw = match err.get("message").and_then(Value::as_str).or_else(|| err.as_str()) {
+        Some(s) => s,
+        None => return std::borrow::Cow::Owned(err.to_string()),
+    };
+    let mapped = match raw {
+        "TypedCdpCall objectId was not produced by an engine-verified call."
+        | "TypedCdpCall objectId was not produced by an engine-verified DOM.resolveNode."
+        | "TypedCdpCall argument objectId was not produced by an engine-verified call." => {
+            "Could not find object with given id"
+        }
+        "TypedCdpCall contextId is not an engine-verified execution context."
+        | "TypedCdpCall executionContextId is not an engine-verified execution context." => {
+            "Cannot find context with specified id"
+        }
+        other => other,
+    };
+    std::borrow::Cow::Borrowed(mapped)
 }

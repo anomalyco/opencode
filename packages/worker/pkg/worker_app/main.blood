@@ -39,6 +39,7 @@ pub fn main() fails { std.sys.IoError } {
             let parsed_res: Option<ParsedCli> = try { Option.Some(parse_cli(args.view_of())?) } catch {
                 CliError.BadArgs { message } => {
                     std.sys.Stdio.eprintln("error: ${message}")
+                    std.sys.Process.exit(1u8)
                     Option.None
                 }
             }
@@ -55,36 +56,118 @@ pub fn main() fails { std.sys.IoError } {
                     }
                     std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
                 }
+                .Pubkey { json } => {
+                    let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let seed = try { worker_engine.load_or_create_identity(dir)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: failed to load or create identity.key"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let pub_key = try { crypto.Crypto.ed25519_public_key(seed)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: failed to derive ed25519 public key"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let out = if json {
+                        format_pubkey_json(pub_key, system_hostname(), platform_name(), worker_proto.WORKER_VERSION)
+                    } else {
+                        "${std.enc.hex_32(pub_key)}\n"
+                    }
+                    std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
+                }
+                .AddServer { pub_hex, relay, name, device_id, reload, json } => {
+                    let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let server_pub = try { worker_engine.parse_hex_32(pub_hex)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: invalid --pub (expected 64 hex characters)"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let _ = try { worker_engine.load_or_create_identity(dir)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: failed to load or create identity.key"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let entry = worker_engine.SavedHome {
+                        home_pub: server_pub,
+                        relays: [relay.clone()],
+                        machine: name.clone(),
+                        device_id: device_id.clone(),
+                    }
+                    let _ = try { worker_engine.upsert_server(dir, entry)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: failed to save servers.json"); std.sys.Process.exit(1u8); return () }
+                    }
+                    worker_engine.clear_refused(dir)
+                    let reloaded = if reload { signal_reload_daemon(dir) } else { false }
+                    let norm_pub = std.enc.hex_32(server_pub)
+                    if json {
+                        let rel_s = if reloaded { "true" } else { "false" }
+                        let s = "{\"ok\":true,\"pub\":${json_quote(norm_pub)},\"name\":${json_quote(name)},\"relay\":${json_quote(relay)},\"reloaded\":${rel_s}}\n"
+                        std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
+                    } else {
+                        let suffix = if reloaded { " (daemon reloaded)" } else { "" }
+                        std.sys.Stdio.eprintln("Saved server ${name} (${norm_pub})${suffix}.")
+                    }
+                }
+                .RemoveServer { pub_hex, name, reload, json } => {
+                    let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
+                    }
+                    let removed = if pub_hex is .Some(pk) {
+                        let server_pub = try { worker_engine.parse_hex_32(pk)? } catch {
+                            _ => { std.sys.Stdio.eprintln("error: invalid --pub (expected 64 hex characters)"); std.sys.Process.exit(1u8); return () }
+                        }
+                        try { worker_engine.remove_server_by_pub(dir, server_pub)? } catch {
+                            _ => { std.sys.Stdio.eprintln("error: failed to update servers.json"); std.sys.Process.exit(1u8); return () }
+                        }
+                    } else if name is .Some(nm) {
+                        let count = try { worker_engine.remove_server_by_name(dir, nm)? } catch {
+                            _ => { std.sys.Stdio.eprintln("error: failed to update servers.json"); std.sys.Process.exit(1u8); return () }
+                        }
+                        count > 0u64
+                    } else {
+                        std.sys.Stdio.eprintln("error: remove-server requires --pub or --name")
+                        std.sys.Process.exit(1u8)
+                        false
+                    }
+                    let reloaded = if removed && reload { signal_reload_daemon(dir) } else { false }
+                    if json {
+                        let rem_s = if removed { "true" } else { "false" }
+                        let rel_s = if reloaded { "true" } else { "false" }
+                        let s = "{\"ok\":true,\"removed\":${rem_s},\"reloaded\":${rel_s}}\n"
+                        std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
+                    } else if removed {
+                        let suffix = if reloaded { " (daemon reloaded)" } else { "" }
+                        std.sys.Stdio.eprintln("Removed server${suffix}.")
+                    } else {
+                        std.sys.Stdio.eprintln("Server not found.")
+                    }
+                }
                 .Stdio => {
                     run_stdio()
                 }
                 .Status => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); return () }
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
                     print_status(dir)
                 }
                 .Start { no_udp, stun } => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); return () }
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
                     match start_background(dir, no_udp, stun) {
                         .Ok(pid) => std.sys.Stdio.eprintln("Started opencode-worker (pid ${pid})."),
-                        .Err(msg) => std.sys.Stdio.eprintln("error: ${msg}"),
+                        .Err(msg) => { std.sys.Stdio.eprintln("error: ${msg}"); std.sys.Process.exit(1u8) }
                     }
                 }
                 .Stop => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); return () }
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
                     match stop_background(dir) {
                         .Ok(pid) => std.sys.Stdio.eprintln("Stopped opencode-worker (pid ${pid})."),
-                        .Err(msg) => std.sys.Stdio.eprintln("error: ${msg}"),
+                        .Err(msg) => { std.sys.Stdio.eprintln("error: ${msg}"); std.sys.Process.exit(1u8) }
                     }
                 }
                 .Install => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); return () }
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
                     install_service(dir, resolve_current_exe())
                 }
@@ -98,15 +181,18 @@ pub fn main() fails { std.sys.IoError } {
                         line
                     } else {
                         std.sys.Stdio.eprintln("error: no pairing code provided")
+                        std.sys.Process.exit(1u8)
                         return ()
                     }
                     let join_in: Option<worker_proto.JoinInput> = try { Option.Some(worker_proto.parse_join_input(raw_input)?) } catch {
                         p2p_pair.PairErr.UnknownWord { pos } => {
                             std.sys.Stdio.eprintln("error: word ${pos.to_u64() + 1u64} is not a valid code word")
+                            std.sys.Process.exit(1u8)
                             Option.None
                         }
                         _ => {
                             std.sys.Stdio.eprintln("error: invalid pairing code (expected four words or a pairing link)")
+                            std.sys.Process.exit(1u8)
                             Option.None
                         }
                     }
@@ -114,13 +200,14 @@ pub fn main() fails { std.sys.IoError } {
                     match ji {
                         .LegacyOcJoin => {
                             std.sys.Stdio.eprintln("error: legacy ocjoin_ links are no longer used; run `opencode pair` for a four-word link")
+                            std.sys.Process.exit(1u8)
                         }
                         .Words { canonical } => {
                             let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                                _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); return () }
+                                _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                             }
                             let seed = try { worker_engine.load_or_create_identity(dir)? } catch {
-                                _ => { std.sys.Stdio.eprintln("error: failed to load identity.key"); return () }
+                                _ => { std.sys.Stdio.eprintln("error: failed to load identity.key"); std.sys.Process.exit(1u8); return () }
                             }
                             let prop = proposed_device_name(name)
                             let paired_res: Option<worker_engine.SavedHome> = try {
@@ -128,34 +215,44 @@ pub fn main() fails { std.sys.IoError } {
                             } catch {
                                 P2pWorkerError.LookupNotFound => {
                                     std.sys.Stdio.eprintln("error: pairing code not found or expired — check the four words")
+                                    std.sys.Process.exit(1u8)
                                     Option.None
                                 }
                                 P2pWorkerError.LookupUsed => {
                                     std.sys.Stdio.eprintln("error: pairing code was already used")
+                                    std.sys.Process.exit(1u8)
                                     Option.None
                                 }
                                 P2pWorkerError.LookupClosed => {
                                     std.sys.Stdio.eprintln("error: pairing code was cancelled or closed")
+                                    std.sys.Process.exit(1u8)
                                     Option.None
                                 }
                                 P2pWorkerError.PairingFailed { message } => {
                                     std.sys.Stdio.eprintln("error: ${message}")
+                                    std.sys.Process.exit(1u8)
                                     Option.None
                                 }
                                 _ => {
                                     std.sys.Stdio.eprintln("error: could not reach relay or server")
+                                    std.sys.Process.exit(1u8)
                                     Option.None
                                 }
                             }
                             if paired_res is .Some(saved) {
                                 let assigned = saved.machine.clone()
+                                let _ = try { worker_engine.upsert_server(dir, saved)? } catch {
+                                    _ => { std.sys.Stdio.eprintln("error: failed to save servers.json"); std.sys.Process.exit(1u8); return () }
+                                }
                                 let _ = try { worker_engine.save_home(dir, saved)? } catch {
-                                    _ => { std.sys.Stdio.eprintln("error: failed to save home.json"); return () }
+                                    _ => { std.sys.Stdio.eprintln("error: failed to save home.json"); std.sys.Process.exit(1u8); return () }
                                 }
                                 worker_engine.clear_refused(dir)
                                 std.sys.Stdio.eprintln("Paired as ${assigned}.")
                                 if install {
                                     install_service(dir, resolve_current_exe())
+                                } else {
+                                    let _ = signal_reload_daemon(dir)
                                 }
                             }
                         }
@@ -163,19 +260,20 @@ pub fn main() fails { std.sys.IoError } {
                 }
                 .Run { no_udp, stun } => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); return () }
+                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
-                    let home_res: Result<Option<worker_engine.SavedHome>, worker_engine.StateError> = try {
-                        .Ok(worker_engine.load_home(dir)?)
+                    let servers_res: Result<Vec<worker_engine.SavedHome>, worker_engine.StateError> = try {
+                        .Ok(worker_engine.load_servers(dir)?)
                     } catch {
                         e => .Err(e)
                     }
-                    let .Ok(.Some(saved)) = home_res else {
-                        std.sys.Stdio.eprintln("error: not paired yet; run `opencode-worker join <link>` first")
+                    let .Ok(servers) = servers_res else {
+                        std.sys.Stdio.eprintln("error: failed to read server configuration in ${dir}")
+                        std.sys.Process.exit(1u8)
                         return ()
                     }
                     let seed = try { worker_engine.load_or_create_identity(dir)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: failed to load identity.key"); return () }
+                        _ => { std.sys.Stdio.eprintln("error: failed to load identity.key"); std.sys.Process.exit(1u8); return () }
                     }
                     let lock_opt: Option<std.sys.Fs.Lock> = try {
                         worker_engine.try_acquire_lock(dir)?
@@ -188,11 +286,15 @@ pub fn main() fails { std.sys.IoError } {
                     }
                     let .Some(lock) = move lock_opt else {
                         std.sys.Stdio.eprintln("error: another opencode-worker is already running for ${dir}")
+                        if !running_under_service_manager() {
+                            std.sys.Process.exit(1u8)
+                        }
                         return ()
                     }
                     let my_pid = std.sys.Process.pid()
                     let pid_wr: Result<(), std.sys.IoError> = try {
                         write_pid_file(dir, my_pid)?
+                        write_reload_marker(dir, my_pid)?
                         .Ok(())
                     } catch {
                         e => .Err(e)
@@ -203,8 +305,9 @@ pub fn main() fails { std.sys.IoError } {
                     let logger = WorkerLogger.both(dir) catch {
                         std.sys.IoError { .. } => WorkerLogger.stderr()
                     }
+                    // Open signal watcher BEFORE spawning PoolTasks threads so Linux threads inherit the blocked mask.
                     let sig_res: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
-                        .Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term])?)
+                        .Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?)
                     } catch {
                         e => .Err(e)
                     }
@@ -220,35 +323,12 @@ pub fn main() fails { std.sys.IoError } {
                         enable_udp: !no_udp,
                         stun_addr: stun,
                     }
-                    let out_dir_opt: Option<str> = try { Option.Some(worker_engine.DiskOutput.prepare_output_dir(dir)?) } catch { std.sys.IoError { .. } => Option.None }
-                    let pm = match out_dir_opt { .Some(od) => worker_engine.ProcessManager.with_output_dir(od), .None => worker_engine.ProcessManager.new() }
-                    let backoff_ms: u64 = 1000u64
-                    while true {
-                        match p2p_run_link_once(saved, seed, mut pm, instance, opts, logger, sig_opt) {
-                            .Revoked { reason } => {
-                                let mk_ref: Result<(), worker_engine.StateError> = try {
-                                    worker_engine.mark_refused(dir, reason)?
-                                    .Ok(())
-                                } catch {
-                                    e => .Err(e)
-                                }
-                                if mk_ref is .Err(_) {
-                                    logger.log("warning: failed to write refused marker")
-                                }
-                                logger.log("Worker was removed by home; stopping all processes.")
-                                break
-                            }
-                            .Interrupted => {
-                                logger.log("Received shutdown signal; stopping all processes.")
-                                break
-                            }
-                            .Disconnected => {
-                                std.sys.Clock.sleep(std.time.millis(backoff_ms.to_i64()))
-                                backoff_ms = if backoff_ms < 30000u64 { backoff_ms * 2u64 } else { 30000u64 }
-                            }
-                        }
+                    if servers.is_empty() {
+                        logger.log("No servers configured yet; waiting for servers.json or SIGHUP...")
                     }
-                    worker_engine.ProcessManager.shutdown_all(move pm)
+                    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                        p2p_run_daemon(dir, servers, seed, instance, opts, logger, sig_opt)
+                    }
                     close_signal_watcher_opt(move sig_opt)
                     remove_pid_file_if_mine(dir, my_pid)
                     std.sys.Fs.Lock.release(move lock)

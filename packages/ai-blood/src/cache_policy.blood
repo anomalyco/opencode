@@ -1,0 +1,1026 @@
+/// Pure prompt-cache placement policy and effort-update resolution (`namespace ai`, prefix `aicp_`).
+/// Mirrors upstream `packages/ai/src/cache-policy.ts` and `packages/ai/src/effort-updates.ts`
+/// over lightweight descriptor types (plus a bridge for `Request` in `src/schema.blood`), with
+/// zero dependencies and zero capabilities.
+///
+/// The default `"auto"` policy places ephemeral breakpoints in order at:
+/// 1. the last tool definition (descending into the trailing tool namespace when present),
+/// 2. the first and last distinct system parts, and
+/// 3. the conversation tail (skipping effort-update and tools-update marker messages).
+///
+/// Existing manual `CacheHint`s are preserved untouched and count against `max_breakpoints`
+/// (default `CACHE_MAX_BREAKPOINTS` = 4); automatic placement only fills remaining slots.
+/// Callers must deduplicate sibling tool definitions beforehand, matching upstream request prep.
+namespace ai
+
+/// Default maximum number of inline cache breakpoints per request, including manual hints.
+priv const CACHE_MAX_BREAKPOINTS: u64 = 4u64
+
+/// Minimum explicit thinking budget accepted by Anthropic Messages and Claude on Bedrock.
+priv const ANTHROPIC_MIN_THINKING_BUDGET: u64 = 1_024u64
+
+/// Convenience 5-minute prompt-cache lifetime (`"5m"`).
+priv const CACHE_TTL_5M: CacheTtl = CacheTtl { amount: 5u64, unit: CacheTtlUnit.Min }
+
+/// Convenience 1-hour prompt-cache lifetime (`"1h"`).
+priv const CACHE_TTL_1H: CacheTtl = CacheTtl { amount: 1u64, unit: CacheTtlUnit.Hour }
+
+/// Convenience 24-hour prompt-cache lifetime (`"24h"`).
+priv const CACHE_TTL_24H: CacheTtl = CacheTtl { amount: 24u64, unit: .Hour }
+
+/// Duration unit accepted in provider cache lifetimes (`^\d+(ms|s|m|h|d)$`).
+@derive(Copy, Eq, Show)
+pub enum CacheTtlUnit {
+    Ms,
+    Sec,
+    Min,
+    Hour,
+    Day,
+}
+
+/// Provider prompt-cache lifetime such as `5m`, `30m`, `1h`, or `24h`.
+@derive(Copy, Eq, Show)
+pub struct CacheTtl {
+    pub amount: u64,
+    pub unit: CacheTtlUnit,
+}
+
+/// Formats `ttl` in upstream duration wire notation (for example `"5m"` or `"1h"`).
+pub fn CacheTtl.wire(ttl: CacheTtl) -> str {
+    let suffix: str = match ttl.unit {
+        .Ms => "ms",
+        .Sec => "s",
+        .Min => "m",
+        .Hour => "h",
+        .Day => "d",
+    }
+    "${ttl.amount}${suffix}"
+}
+
+/// Parses a cache lifetime matching upstream `^\d+(ms|s|m|h|d)$` (strict ASCII, no whitespace,
+/// rejects `u64` overflow).
+pub fn CacheTtl.parse(s: str) -> Option<CacheTtl> {
+    let n: u64 = s.len()
+    if n < 2u64 { return .None }
+    let i: u64 = 0u64
+    let amount: u64 = 0u64
+    while i < n && s.byte(i) >= '0' && s.byte(i) <= '9' {
+        let d: u64 = (s.byte(i) - '0').to_u64()
+        if amount > (std.u64.MAX - d) / 10u64 { return .None }
+        amount = amount * 10u64 + d
+        i += 1u64
+    }
+    if i == 0u64 { return .None }
+    let rem: u64 = n - i
+    let unit: CacheTtlUnit = if rem == 2u64 && s.byte(i) == 'm' && s.byte(i + 1u64) == 's' {
+        .Ms
+    } else if rem == 1u64 && s.byte(i) == 's' {
+        .Sec
+    } else if rem == 1u64 && s.byte(i) == 'm' {
+        .Min
+    } else if rem == 1u64 && s.byte(i) == 'h' {
+        .Hour
+    } else if rem == 1u64 && s.byte(i) == 'd' {
+        .Day
+    } else {
+        return .None
+    }
+    .Some(CacheTtl { amount, unit })
+}
+
+/// Wire lifetime kind on a `CacheHint` (matches upstream `CacheHint.type`).
+@derive(Copy, Eq, Show)
+pub enum CacheHintKind {
+    Ephemeral,
+    Persistent,
+}
+
+/// Formats `kind` in upstream wire notation (`"ephemeral"` or `"persistent"`).
+priv fn cache_hint_kind_wire(kind: CacheHintKind) -> str {
+    match kind {
+        .Ephemeral => "ephemeral",
+        .Persistent => "persistent",
+    }
+}
+
+/// Inline cache-control marker attached to a tool definition, system part, or message part.
+@derive(Copy, Eq, Show)
+pub struct CacheHint {
+    pub kind: CacheHintKind = .Ephemeral,
+    pub ttl: Option<CacheTtl> = .None,
+}
+
+/// Builds an ephemeral `CacheHint` with an optional lifetime.
+pub fn CacheHint.ephemeral(ttl: Option<CacheTtl>) -> CacheHint {
+    CacheHint { kind: .Ephemeral, ttl }
+}
+
+/// Builds a persistent `CacheHint` with an optional lifetime.
+pub fn CacheHint.persistent(ttl: Option<CacheTtl>) -> CacheHint {
+    CacheHint { kind: .Persistent, ttl }
+}
+
+/// Set of request sections eligible to carry inline cache markers.
+@derive(Copy, Eq, Show)
+priv struct CacheTargets {
+    pub tools: bool = false,
+    pub system: bool = false,
+    pub messages: bool = false,
+}
+
+/// Enables inline markers on `tools`, `system`, and `messages`.
+priv fn cache_targets_all() -> CacheTargets {
+    CacheTargets { tools: true, system: true, messages: true }
+}
+
+/// Qwen target set: ignores tool-definition breakpoints and caches tools with the system prompt.
+priv fn cache_targets_qwen() -> CacheTargets {
+    CacheTargets { tools: false, system: true, messages: true }
+}
+
+/// Model-level explicit inline cache marker capability (`Capabilities.cache.explicit`).
+@derive(Copy, Eq, Show)
+priv struct ExplicitCache {
+    /// Maximum inline breakpoints per request, counting existing manual hints (`None` = 4).
+    pub max_breakpoints: Option<u64> = .None,
+    /// Allowed target sections (`None` permits all three sections).
+    pub targets: Option<CacheTargets> = .None,
+}
+
+/// Unconstrained explicit marker support (mirrors upstream `explicit: true`).
+priv fn explicit_cache_all() -> ExplicitCache {
+    ExplicitCache {}
+}
+
+/// Qwen explicit marker support (`targets: ["system", "messages"]`, mirrors upstream `QWEN`).
+priv fn explicit_cache_qwen() -> ExplicitCache {
+    ExplicitCache { targets: .Some(cache_targets_qwen()) }
+}
+
+/// Model-level prompt-cache capability entry (mirrors upstream `Capabilities.cache`).
+@derive(Copy, Eq, Show)
+priv enum CacheCapability {
+    Disabled,
+    Enabled { explicit: Option<ExplicitCache> = .None },
+}
+
+/// Resolved message-section breakpoint placement strategy.
+@derive(Copy, Eq, Show)
+priv enum CacheMessageStrategy {
+    LatestUserMessage,
+    LatestAssistant,
+    Tail { count: u64 },
+}
+
+/// Message-section override inside a `CachePolicyConfig` (distinguishes omitted from `false`).
+@derive(Copy, Eq, Show)
+pub enum CacheMessageRule {
+    Inherit,
+    Off,
+    LatestUserMessage,
+    LatestAssistant,
+    Tail { count: u64 },
+}
+
+/// Object-form prompt-cache policy (mirrors upstream `CachePolicyObject`).
+/// Omitted (`None` / `Inherit`) fields keep the automatic `"auto"` placement.
+@derive(Copy, Eq, Show)
+pub struct CachePolicyConfig {
+    pub tools: Option<bool> = .None,
+    pub system: Option<bool> = .None,
+    pub messages: CacheMessageRule = .Inherit,
+    pub ttl: Option<CacheTtl> = .None,
+}
+
+/// Request-level prompt-cache policy (mirrors upstream `CachePolicy`).
+@derive(Copy, Eq, Show)
+pub enum CachePolicy {
+    Auto,
+    Disabled,
+    Custom { config: CachePolicyConfig },
+}
+
+/// Effective target toggles after merging `CachePolicy` with `ExplicitCache.targets`.
+@derive(Copy, Eq, Show)
+priv struct ResolvedCachePolicy {
+    pub tools: bool = false,
+    pub system: bool = false,
+    pub messages: Option<CacheMessageStrategy> = .None,
+}
+
+/// One node in a `CacheToolTree` (flat arena so arbitrarily nested namespaces stay `Copy`
+/// and cycle-safe without recursive mutation).
+@derive(Copy, Eq, Show)
+priv enum CacheToolNode {
+    /// Concrete leaf tool definition with an optional existing manual cache hint.
+    Leaf { cache: Option<CacheHint> = .None },
+    /// Tool namespace whose direct children occupy `nodes[start .. start + len]`.
+    Namespace { start: u64, len: u64 },
+}
+
+/// Ordered tool entries supporting nested namespaces via contiguous child ranges.
+/// Top-level entries occupy `nodes[0..root_len]` when `root_len` is `Some`, or all of `nodes`
+/// when `root_len` is `None` (the common flat tool-list case).
+@derive(Eq, Show)
+priv struct CacheToolTree {
+    pub nodes: Vec<CacheToolNode> = [],
+    pub root_len: Option<u64> = .None,
+}
+
+/// Cache-relevant category of one message content part.
+@derive(Copy, Eq, Show)
+priv enum CachePartKind {
+    /// Text part (preferred message breakpoint target: last text part in the message).
+    Text,
+    /// Any other cacheable part (reasoning, tool call, tool result, media).
+    Cacheable,
+    /// Compaction summary part (never marked and excluded from hint counting).
+    Compaction,
+    /// Per-message effort-update part (never marked and excluded from hint counting).
+    Effort,
+}
+
+/// One content part slot inside a `CacheMessageSlot`.
+@derive(Copy, Eq, Show)
+priv struct CachePartSlot {
+    pub kind: CachePartKind = .Text,
+    pub cache: Option<CacheHint> = .None,
+}
+
+/// One message slot inside a `CacheLayout`.
+@derive(Eq, Show)
+priv struct CacheMessageSlot {
+    pub role: Role,
+    pub parts: Vec<CachePartSlot> = [],
+    /// Whether this system message carries an in-place tools-update marker (`Message.tools`).
+    pub has_tools_update: bool = false,
+}
+
+/// Builds a system-role effort-update marker slot (`role == System`, single `Effort` part).
+priv fn cache_msg_slot_effort_update() -> CacheMessageSlot {
+    CacheMessageSlot {
+        role: .System,
+        parts: [CachePartSlot { kind: .Effort }],
+        has_tools_update: false,
+    }
+}
+
+/// Builds a system-role tools-update marker slot (`role == System`, `has_tools_update == true`).
+priv fn cache_msg_slot_tools_update() -> CacheMessageSlot {
+    CacheMessageSlot {
+        role: .System,
+        parts: [],
+        has_tools_update: true,
+    }
+}
+
+/// Cache-relevant projection of a request (tools, system parts, and messages with manual hints).
+@derive(Eq, Show)
+priv struct CacheLayout {
+    pub tools: CacheToolTree = CacheToolTree {},
+    pub system: Vec<Option<CacheHint>> = [],
+    pub messages: Vec<CacheMessageSlot> = [],
+}
+
+/// Returns the cache hint on flat tool leaf `idx`, or `.None` if absent or out of bounds.
+priv fn cache_layout_tool_hint(l: CacheLayout, idx: u64) -> Option<CacheHint> {
+    if idx >= l.tools.nodes.len() { return .None }
+    match l.tools.nodes[idx] {
+        .Leaf { cache } => cache,
+        .Namespace => .None,
+    }
+}
+
+/// Returns the cache hint on system part `idx`, or `.None` if absent or out of bounds.
+priv fn cache_layout_system_hint(l: CacheLayout, idx: u64) -> Option<CacheHint> {
+    if idx >= l.system.len() { return .None }
+    l.system[idx]
+}
+
+/// Returns the cache hint on `messages[mi].parts[pi]`, or `.None` if absent or out of bounds.
+priv fn cache_layout_part_hint(l: CacheLayout, mi: u64, pi: u64) -> Option<CacheHint> {
+    if mi >= l.messages.len() { return .None }
+    if pi >= l.messages[mi].parts.len() { return .None }
+    l.messages[mi].parts[pi].cache
+}
+
+/// One message content part selected to receive an automatic cache hint.
+@derive(Copy, Eq, Show)
+priv struct CacheMessageMark {
+    pub message_index: u64,
+    pub part_index: u64,
+}
+
+/// Newly placed automatic cache breakpoints computed by `plan_cache_policy`.
+/// Existing manual hints remain untouched and are not duplicated here.
+@derive(Eq, Show)
+priv struct CachePlan {
+    pub changed: bool = false,
+    pub hint: CacheHint = CacheHint {},
+    /// Index of the newly marked leaf inside `CacheToolTree.nodes`, if any.
+    pub tool_node: Option<u64> = .None,
+    /// Zero-based sibling index path from root to the newly marked leaf tool.
+    pub tool_path: Vec<u64> = [],
+    /// Indices into `CacheLayout.system` receiving the new breakpoint (at most 2).
+    pub system_indices: Vec<u64> = [],
+    /// `(message_index, part_index)` pairs receiving the new breakpoint.
+    pub message_marks: Vec<CacheMessageMark> = [],
+}
+
+/// Canonical reasoning-effort levels (mirrors upstream `ReasoningEfforts`).
+@derive(Copy, Eq, Show)
+pub enum ReasoningEffort {
+    Off,
+    Minimal,
+    Low,
+    Medium,
+    High,
+    XHigh,
+    Max,
+}
+
+/// Formats `effort` in upstream wire notation (`"none"` .. `"max"`).
+pub fn ReasoningEffort.wire(effort: ReasoningEffort) -> str {
+    match effort {
+        .Off => "none",
+        .Minimal => "minimal",
+        .Low => "low",
+        .Medium => "medium",
+        .High => "high",
+        .XHigh => "xhigh",
+        .Max => "max",
+    }
+}
+
+/// Parses an exact canonical lowercase reasoning-effort name.
+pub fn ReasoningEffort.parse(s: str) -> Option<ReasoningEffort> {
+    match s {
+        "none" => .Some(.Off),
+        "minimal" => .Some(.Minimal),
+        "low" => .Some(.Low),
+        "medium" => .Some(.Medium),
+        "high" => .Some(.High),
+        "xhigh" => .Some(.XHigh),
+        "max" => .Some(.Max),
+        _ => .None,
+    }
+}
+
+
+priv fn aicp_root_len(tree: CacheToolTree) -> u64 {
+    let total: u64 = tree.nodes.len()
+    match tree.root_len {
+        .Some(n) => if n < total { n } else { total },
+        .None => total,
+    }
+}
+
+priv fn aicp_resolve_policy(policy: Option<CachePolicy>) -> ResolvedCachePolicy {
+    match policy {
+        .None | .Some(.Auto) => ResolvedCachePolicy {
+            tools: true,
+            system: true,
+            messages: .Some(.Tail { count: 1u64 }),
+        },
+        .Some(.Disabled) => ResolvedCachePolicy {},
+        .Some(.Custom { config }) => ResolvedCachePolicy {
+            tools: config.tools ?? true,
+            system: config.system ?? true,
+            messages: match config.messages {
+                .Inherit => .Some(.Tail { count: 1u64 }),
+                .Off => .None,
+                .LatestUserMessage => .Some(.LatestUserMessage),
+                .LatestAssistant => .Some(.LatestAssistant),
+                .Tail { count } => .Some(.Tail { count }),
+            },
+        },
+    }
+}
+
+priv fn aicp_no_tool() -> (Option<u64>, Vec<u64>) {
+    let empty: Vec<u64> = []
+    (.None, empty)
+}
+
+priv fn aicp_count_tool_hints(tree: CacheToolTree) -> u64 {
+    let total: u64 = tree.nodes.len()
+    let roots: u64 = aicp_root_len(tree)
+    if roots == 0u64 { return 0u64 }
+    let visited: Vec<bool> = Vec.with_capacity(total)
+    let vi: u64 = 0u64
+    while vi < total {
+        visited.push(false)
+        vi += 1u64
+    }
+    let stack: Vec<u64> = Vec.with_capacity(roots)
+    for r: u64 in 0u64..roots {
+        stack.push(r)
+    }
+    let count: u64 = 0u64
+    loop {
+        let idx: u64 = stack.pop() ?? break ()
+        if idx >= total || visited[idx] { continue }
+        visited[idx] = true
+        match tree.nodes[idx] {
+            .Leaf { cache } => {
+                if cache.is_some() { count += 1u64 }
+            },
+            .Namespace { start, len } => {
+                if start < total && len > 0u64 {
+                    let avail: u64 = total - start
+                    let eff: u64 = if len > avail { avail } else { len }
+                    let end: u64 = start + eff
+                    for c: u64 in start..end {
+                        if !visited[c] { stack.push(c) }
+                    }
+                }
+            },
+        }
+    }
+    count
+}
+
+priv fn aicp_find_last_tool(tree: CacheToolTree) -> (Option<u64>, Vec<u64>) {
+    let total: u64 = tree.nodes.len()
+    let cur_start: u64 = 0u64
+    let cur_len: u64 = aicp_root_len(tree)
+    let steps: u64 = 0u64
+    let path: Vec<u64> = []
+    while steps < total {
+        if cur_len == 0u64 || cur_start >= total { return aicp_no_tool() }
+        let avail: u64 = total - cur_start
+        let eff_len: u64 = if cur_len > avail { avail } else { cur_len }
+        let rel: u64 = eff_len - 1u64
+        let idx: u64 = cur_start + rel
+        path.push(rel)
+        match tree.nodes[idx] {
+            .Leaf { cache } => {
+                if cache.is_some() { return aicp_no_tool() }
+                return (.Some(idx), path)
+            },
+            .Namespace { start, len } => {
+                cur_start = start
+                cur_len = len
+                steps += 1u64
+            },
+        }
+    }
+    aicp_no_tool()
+}
+
+priv fn aicp_select_message_part(parts: Vec<CachePartSlot>) -> Option<u64> {
+    let last_text: Option<u64> = .None
+    let last_cacheable: Option<u64> = .None
+    for i: u64 in 0u64..parts.len() {
+        match parts[i].kind {
+            .Text => {
+                last_text = .Some(i)
+                last_cacheable = .Some(i)
+            },
+            .Cacheable => {
+                last_cacheable = .Some(i)
+            },
+            .Compaction | .Effort => {},
+        }
+    }
+    if last_text.is_some() { last_text } else { last_cacheable }
+}
+
+priv fn aicp_try_mark_message(
+    messages: Vec<CacheMessageSlot>,
+    msg_idx: u64,
+    remaining: u64,
+    mut out: Vec<CacheMessageMark>,
+) -> u64 {
+    if remaining == 0u64 || msg_idx >= messages.len() { return remaining }
+    let .Some(part_idx) = aicp_select_message_part(messages[msg_idx].parts) else { return remaining }
+    if messages[msg_idx].parts[part_idx].cache.is_some() { return remaining }
+    out.push(CacheMessageMark { message_index: msg_idx, part_index: part_idx })
+    remaining - 1u64
+}
+
+priv fn aicp_last_index_of_role(messages: Vec<CacheMessageSlot>, role: Role) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i: u64 in 0u64..messages.len() {
+        if messages[i].role == role {
+            found = .Some(i)
+        }
+    }
+    found
+}
+
+@derive(Copy, Eq, Show)
+priv enum AicpTailOrder {
+    /// Matches upstream `applyCachePolicy`: fills the tail window from earliest to latest.
+    Forward,
+    /// Selects up to `remaining` most recent unmarked cacheable messages in the tail window,
+    /// emitting marks in ascending message order.
+    MostRecent,
+}
+
+priv fn aicp_mark_messages(
+    messages: Vec<CacheMessageSlot>,
+    strategy: CacheMessageStrategy,
+    remaining: u64,
+    tail_order: AicpTailOrder,
+    mut out: Vec<CacheMessageMark>,
+) {
+    let n: u64 = messages.len()
+    if n == 0u64 { return () }
+    match strategy {
+        .LatestUserMessage => {
+            if aicp_last_index_of_role(messages, .User) is .Some(idx) {
+                let _ = aicp_try_mark_message(messages, idx, remaining, mut out)
+            }
+        },
+        .LatestAssistant => {
+            if aicp_last_index_of_role(messages, .Assistant) is .Some(idx) {
+                let _ = aicp_try_mark_message(messages, idx, remaining, mut out)
+            }
+        },
+        .Tail { count } => {
+            let start: u64 = n
+            let need: u64 = count
+            while need > 0u64 && start > 0u64 {
+                start -= 1u64
+                if !is_cache_marker_slot(messages[start]) {
+                    need -= 1u64
+                }
+            }
+            match tail_order {
+                .Forward => {
+                    let rem: u64 = remaining
+                    for i: u64 in start..n {
+                        if !is_cache_marker_slot(messages[i]) {
+                            rem = aicp_try_mark_message(messages, i, rem, mut out)
+                        }
+                    }
+                },
+                .MostRecent => {
+                    let base: u64 = out.len()
+                    let rem: u64 = remaining
+                    let i: u64 = n
+                    while i > start && rem > 0u64 {
+                        i -= 1u64
+                        if !is_cache_marker_slot(messages[i]) {
+                            rem = aicp_try_mark_message(messages, i, rem, mut out)
+                        }
+                    }
+                    let lo: u64 = base
+                    let hi: u64 = out.len()
+                    while lo + 1u64 < hi {
+                        hi -= 1u64
+                        let lhs: CacheMessageMark = out[lo]
+                        let rhs: CacheMessageMark = out[hi]
+                        out[lo] = rhs
+                        out[hi] = lhs
+                        lo += 1u64
+                    }
+                },
+            }
+        },
+    }
+}
+
+
+/// Extracts explicit inline-marker capability from a model's cache capability
+/// (mirrors upstream `explicitCache`).
+priv fn explicit_cache(cap: Option<CacheCapability>) -> Option<ExplicitCache> {
+    match cap {
+        .Some(.Enabled { explicit }) => explicit,
+        .Some(.Disabled) | .None => .None,
+    }
+}
+
+/// Inline cache markers accepted by a gateway model ID, keyed by its upstream prefix
+/// (mirrors upstream `gatewayCache`). Strips at most one leading `'~'` alias marker.
+priv fn gateway_cache(model_id: str) -> Option<ExplicitCache> {
+    let off: u64 = if model_id.len() > 0u64 && model_id.byte(0u64) == '~' { 1u64 } else { 0u64 }
+    if std.text.matches_at(model_id, off, "anthropic/") {
+        return .Some(explicit_cache_all())
+    }
+    if std.text.matches_at(model_id, off, "qwen/") || std.text.matches_at(model_id, off, "alibaba/qwen") {
+        return .Some(explicit_cache_qwen())
+    }
+    .None
+}
+
+/// Requested cache lifetime for routes that send it as a request-level option
+/// (mirrors upstream `requestTTL`).
+priv fn request_ttl(policy: Option<CachePolicy>) -> Option<CacheTtl> {
+    match policy {
+        .Some(.Custom { config }) => config.ttl,
+        .Some(.Auto) | .Some(.Disabled) | .None => .None,
+    }
+}
+
+/// Resolves the effective automatic breakpoint toggles for `explicit` and `policy`
+/// (mirrors upstream `selectPolicy` + `resolve`).
+priv fn select_cache_policy(
+    explicit: Option<ExplicitCache>,
+    policy: Option<CachePolicy>,
+) -> ResolvedCachePolicy {
+    let .Some(exp) = explicit else { return ResolvedCachePolicy {} }
+    let placed: ResolvedCachePolicy = aicp_resolve_policy(policy)
+    let .Some(targets) = exp.targets else { return placed }
+    ResolvedCachePolicy {
+        tools: targets.tools && placed.tools,
+        system: targets.system && placed.system,
+        messages: if targets.messages { placed.messages } else { .None },
+    }
+}
+
+/// Whether the policy selects at least one inline-marker target
+/// (mirrors upstream `placesMarkers`, including `{ tail: 0 }` remaining truthy).
+priv fn places_markers(explicit: Option<ExplicitCache>, policy: Option<CachePolicy>) -> bool {
+    let resolved: ResolvedCachePolicy = select_cache_policy(explicit, policy)
+    resolved.tools || resolved.system || resolved.messages.is_some()
+}
+
+/// Whether a message part kind may hold or be counted as a cache breakpoint.
+priv fn is_cacheable_part(kind: CachePartKind) -> bool {
+    match kind {
+        .Text | .Cacheable => true,
+        .Compaction | .Effort => false,
+    }
+}
+
+/// Whether `msg` is a per-message effort-update marker (system message with one `Effort` part).
+priv fn is_effort_update_slot(msg: CacheMessageSlot) -> bool {
+    msg.role == .System && msg.parts.len() == 1u64 && msg.parts[0u64].kind == .Effort
+}
+
+/// Whether `msg` is skipped when counting conversation-tail breakpoints (effort or tools marker).
+priv fn is_cache_marker_slot(msg: CacheMessageSlot) -> bool {
+    is_effort_update_slot(msg) || (msg.role == .System && msg.has_tools_update)
+}
+
+/// Counts existing cache hints across reachable tool leaves, all system parts, and all
+/// cacheable message parts (mirrors upstream `countHints`).
+priv fn count_cache_hints(layout: CacheLayout) -> u64 {
+    let total: u64 = aicp_count_tool_hints(layout.tools)
+    for si: u64 in 0u64..layout.system.len() {
+        if layout.system[si].is_some() { total += 1u64 }
+    }
+    for mi: u64 in 0u64..layout.messages.len() {
+        for pi: u64 in 0u64..layout.messages[mi].parts.len() {
+            let slot: CachePartSlot = layout.messages[mi].parts[pi]
+            if is_cacheable_part(slot.kind) && slot.cache.is_some() {
+                total += 1u64
+            }
+        }
+    }
+    total
+}
+
+priv fn aicp_plan_cache_policy(
+    layout: CacheLayout,
+    explicit: Option<ExplicitCache>,
+    policy: Option<CachePolicy>,
+    tail_order: AicpTailOrder,
+) -> CachePlan {
+    let .Some(exp) = explicit else { return CachePlan {} }
+    let resolved: ResolvedCachePolicy = select_cache_policy(.Some(exp), policy)
+    if !resolved.tools && !resolved.system && resolved.messages.is_none() {
+        return CachePlan {}
+    }
+
+    let hint: CacheHint = CacheHint.ephemeral(request_ttl(policy))
+    let cap: u64 = exp.max_breakpoints ?? CACHE_MAX_BREAKPOINTS
+    let existing: u64 = count_cache_hints(layout)
+    let remaining: u64 = if cap > existing { cap - existing } else { 0u64 }
+
+    let tool_node: Option<u64> = .None
+    let tool_path: Vec<u64> = []
+    if resolved.tools && remaining > 0u64 {
+        let (found_node, found_path): (Option<u64>, Vec<u64>) = aicp_find_last_tool(layout.tools)
+        if found_node is .Some(ni) {
+            tool_node = .Some(ni)
+            tool_path = found_path
+            remaining -= 1u64
+        }
+    }
+
+    let system_indices: Vec<u64> = []
+    let sys_len: u64 = layout.system.len()
+    if resolved.system && sys_len > 0u64 {
+        if remaining > 0u64 && layout.system[0u64].is_none() {
+            system_indices.push(0u64)
+            remaining -= 1u64
+        }
+        let last_sys: u64 = sys_len - 1u64
+        if last_sys != 0u64 && remaining > 0u64 && layout.system[last_sys].is_none() {
+            system_indices.push(last_sys)
+            remaining -= 1u64
+        }
+    }
+
+    let message_marks: Vec<CacheMessageMark> = []
+    if remaining > 0u64 {
+        if resolved.messages is .Some(strategy) {
+            aicp_mark_messages(layout.messages, strategy, remaining, tail_order, mut message_marks)
+        }
+    }
+
+    let changed: bool = tool_node.is_some() || system_indices.len() > 0u64 || message_marks.len() > 0u64
+    CachePlan { changed, hint, tool_node, tool_path, system_indices, message_marks }
+}
+
+priv fn aicp_apply_cache_plan(mut layout: CacheLayout, plan: CachePlan) {
+    if !plan.changed { return () }
+    if plan.tool_node is .Some(node_idx) {
+        layout.tools.nodes[node_idx] = .Leaf { cache: .Some(plan.hint) }
+    }
+    for si: u64 in 0u64..plan.system_indices.len() {
+        let sys_idx: u64 = plan.system_indices[si]
+        layout.system[sys_idx] = .Some(plan.hint)
+    }
+    for mi: u64 in 0u64..plan.message_marks.len() {
+        let mark: CacheMessageMark = plan.message_marks[mi]
+        layout.messages[mark.message_index].parts[mark.part_index].cache = .Some(plan.hint)
+    }
+}
+
+/// Computes which new automatic cache breakpoints to place on `layout` without mutating it.
+/// Mirrors upstream `applyCachePolicy` placement order (`tools`, `system`, `messages`), forward
+/// `Tail` window filling, and raw `ExplicitCache.max_breakpoints` (defaulting to
+/// `CACHE_MAX_BREAKPOINTS`); use `plan_cache_for_request` or `resolve_request_cache` for
+/// wire-budgeted request planning and resolution.
+priv fn plan_cache_policy(
+    layout: CacheLayout,
+    explicit: Option<ExplicitCache>,
+    policy: Option<CachePolicy>,
+) -> CachePlan {
+    aicp_plan_cache_policy(layout, explicit, policy, .Forward)
+}
+
+/// Applies the cache policy to `layout` in place, returning the computed `CachePlan`.
+/// Preserves existing manual hints and is idempotent: a repeated call returns `changed == false`.
+priv fn apply_cache_policy(
+    mut layout: CacheLayout,
+    explicit: Option<ExplicitCache>,
+    policy: Option<CachePolicy>,
+) -> CachePlan {
+    let plan: CachePlan = plan_cache_policy(layout, explicit, policy)
+    aicp_apply_cache_plan(mut layout, plan)
+    plan
+}
+
+priv fn aicp_clamp_wire_budget(max_breakpoints: Option<u64>) -> u64 {
+    std.num.min<u64>(max_breakpoints ?? CACHE_MAX_BREAKPOINTS, CACHE_MAX_BREAKPOINTS)
+}
+
+/// Returns the wire-level inline cache breakpoint budget for `req`, honoring a stricter
+/// `req.cache_explicit.max_breakpoints` while clamping to `CACHE_MAX_BREAKPOINTS` (4).
+priv fn effective_cache_budget(req: Request) -> u64 {
+    match req.cache_explicit {
+        .Some(exp) => aicp_clamp_wire_budget(exp.max_breakpoints),
+        .None => CACHE_MAX_BREAKPOINTS,
+    }
+}
+
+/// Projects a canonical `Request` from `src/schema.blood` into a `CacheLayout`, carrying manual
+/// hints from `ToolDef.cache`, `req.system_cache`, `Message.cache` (on the message's last part
+/// when non-empty), and bounds-checked `req.part_cache_hints` (which override `Message.cache` on
+/// the same part). When `req.system_cache` is `.None` and `req.cache.system_ephemeral` is `true`,
+/// places the ephemeral hint on the last non-blank `.Text` part of leading `Role.System` messages
+/// (or on `system[0]` when none exists) if that slot is not already marked.
+priv fn cache_layout_for_request(req: Request) -> CacheLayout {
+    let tool_count: u64 = req.tools.len()
+    let nodes: Vec<CacheToolNode> = Vec.with_capacity(tool_count)
+    let ti: u64 = 0u64
+    while ti < tool_count {
+        nodes.push(.Leaf { cache: req.tools[ti].cache })
+        ti += 1u64
+    }
+    let system: Vec<Option<CacheHint>> = []
+    if req.system.len() > 0u64 {
+        system.push(req.system_cache)
+    }
+    let msg_count: u64 = req.messages.len()
+    let messages: Vec<CacheMessageSlot> = Vec.with_capacity(msg_count)
+    for mi: u64 in 0u64..msg_count {
+        let part_count: u64 = req.messages[mi].parts.len()
+        let parts: Vec<CachePartSlot> = Vec.with_capacity(part_count)
+        for pi: u64 in 0u64..part_count {
+            let kind: CachePartKind = match req.messages[mi].parts[pi] {
+                .Text => .Text,
+                .Reasoning | .ToolCall | .ToolResult | .Media => .Cacheable,
+            }
+            parts.push(CachePartSlot { kind, cache: .None })
+        }
+        if part_count > 0u64 {
+            if req.messages[mi].cache is .Some(mh) {
+                parts[part_count - 1u64].cache = .Some(mh)
+            }
+        }
+        messages.push(CacheMessageSlot {
+            role: req.messages[mi].role,
+            parts,
+            has_tools_update: false,
+        })
+    }
+    for hi in 0u64..req.part_cache_hints.len() {
+        let entry = req.part_cache_hints[hi]
+        if entry.message_index < messages.len() {
+            if entry.part_index < messages[entry.message_index].parts.len() {
+                messages[entry.message_index].parts[entry.part_index].cache = .Some(entry.hint)
+            }
+        }
+    }
+    if req.system_cache.is_none() {
+        if req.cache is .Some(c) {
+            if c.system_ephemeral {
+                let last_leading: Option<(u64, u64)> = .None
+                let lmi = 0u64
+                while lmi < msg_count && req.messages[lmi].role == .System {
+                    for lpi in 0u64..req.messages[lmi].parts.len() {
+                        if req.messages[lmi].parts[lpi] is .Text { text, .. } {
+                            if text.trim().len() > 0u64 {
+                                last_leading = .Some((lmi, lpi))
+                            }
+                        }
+                    }
+                    lmi += 1u64
+                }
+                let hint = CacheHint.ephemeral(c.ttl)
+                match last_leading {
+                    .Some(pos) => {
+                        let (mi, pi) = pos
+                        if messages[mi].parts[pi].cache.is_none() {
+                            messages[mi].parts[pi].cache = .Some(hint)
+                        }
+                    },
+                    .None => {
+                        if system.len() > 0u64 && system[0u64].is_none() {
+                            system[0u64] = .Some(hint)
+                        }
+                    },
+                }
+            }
+        }
+    }
+    CacheLayout {
+        tools: CacheToolTree { nodes, root_len: .None },
+        system,
+        messages,
+    }
+}
+
+priv fn aicp_plan_request_cache(
+    layout: CacheLayout,
+    explicit: Option<ExplicitCache>,
+    policy: Option<CachePolicy>,
+) -> CachePlan {
+    let .Some(pol) = policy else { return CachePlan {} }
+    let .Some(exp) = explicit else { return CachePlan {} }
+    let clamped = exp
+    clamped.max_breakpoints = .Some(aicp_clamp_wire_budget(clamped.max_breakpoints))
+    aicp_plan_cache_policy(layout, .Some(clamped), .Some(pol), .MostRecent)
+}
+
+/// Projects `req`'s manual cache hints and applies `req.cache_policy` only when it is `.Some(_)`,
+/// using `req.cache_explicit ?? default_explicit` clamped to the wire breakpoint budget
+/// (`CACHE_MAX_BREAKPOINTS`, shared with `effective_cache_budget`). Unlike `plan_cache_policy`
+/// (which mirrors upstream `applyCachePolicy`'s forward fill across the `Tail` window), `Tail`
+/// intentionally selects up to the remaining budget of the most recent unmarked cacheable messages
+/// inside the `Tail { count }` window after manual, `tools`, and `system` breakpoints are counted,
+/// so constrained wire budgets never drop the newest messages or lose slots to empty trailing messages.
+/// Leaves wire bodies unchanged when both `req.cache_policy` and manual hints are absent.
+priv fn resolve_request_cache(req: Request, default_explicit: ExplicitCache) -> CacheLayout {
+    let layout = cache_layout_for_request(req)
+    let explicit = req.cache_explicit ?? default_explicit
+    let plan = aicp_plan_request_cache(layout, .Some(explicit), req.cache_policy)
+    aicp_apply_cache_plan(mut layout, plan)
+    layout
+}
+
+/// Convenience helper planning prompt-cache breakpoints directly over a canonical `Request`.
+/// Shares `resolve_request_cache`'s wire-budgeted planner: an absent `policy` (`.None`) is a
+/// no-op, `explicit.max_breakpoints` is clamped to `CACHE_MAX_BREAKPOINTS`, and `Tail` selects
+/// the most recent unmarked cacheable messages in ascending order. Pass `.Some(.Auto)` for
+/// automatic placement, or call `plan_cache_policy` directly for the lower-level `.None => .Auto`
+/// default, raw `max_breakpoints`, and forward `Tail` filling.
+priv fn plan_cache_for_request(
+    req: Request,
+    explicit: Option<ExplicitCache>,
+    policy: Option<CachePolicy>,
+) -> CachePlan {
+    if policy.is_none() || !places_markers(explicit, policy) { return CachePlan {} }
+    let layout = cache_layout_for_request(req)
+    aicp_plan_request_cache(layout, explicit, policy)
+}
+
+
+priv fn is_bedrock_claude_5m(model: str) -> bool {
+    model.contains("anthropic.claude-3-5-sonnet-20241022-v2:0")
+        || model.contains("anthropic.claude-3-5-haiku-20241022-v1:0")
+        || model.contains("anthropic.claude-3-7-sonnet-20250219-v1:0")
+        || model.contains("anthropic.claude-sonnet-4-20250514-v1:0")
+        || model.contains("anthropic.claude-opus-4-20250514-v1:0")
+        || model.contains("anthropic.claude-opus-4-1-20250805-v1:0")
+}
+
+priv fn is_bedrock_legacy_claude(model: str) -> bool {
+    model.contains("anthropic.claude-instant")
+        || model.contains("anthropic.claude-v1")
+        || model.contains("anthropic.claude-v2")
+        || model.contains("anthropic.claude-3-")
+}
+
+/// Whether a Bedrock Converse model supports explicit `cachePoint` markers
+/// (mirrors upstream `BedrockCache.breakpoints` in `protocols/utils/bedrock-cache.ts`).
+/// Explicit `targets.tools == true` opts opaque IDs (such as inference profile ARNs) in.
+priv fn bedrock_supports_cache(model: str, explicit: Option<ExplicitCache>) -> bool {
+    if explicit is .Some(exp) {
+        if exp.targets is .Some(targets) {
+            if targets.tools { return true }
+        }
+    }
+    model.contains("anthropic.claude-")
+        && (is_bedrock_claude_5m(model) || !is_bedrock_legacy_claude(model))
+}
+
+/// Default `ExplicitCache` capability for a Bedrock Converse model ID
+/// (4 breakpoints across all targets for supported Claude IDs; disabled otherwise).
+priv fn bedrock_explicit_cache(model: str) -> ExplicitCache {
+    if bedrock_supports_cache(model, .None) {
+        ExplicitCache {
+            max_breakpoints: .Some(CACHE_MAX_BREAKPOINTS),
+            targets: .Some(cache_targets_all()),
+        }
+    } else {
+        ExplicitCache {
+            max_breakpoints: .Some(0u64),
+            targets: .Some(CacheTargets {}),
+        }
+    }
+}
+
+/// Normalizes a Bedrock Converse `cachePoint` TTL for `model` (mirrors upstream
+/// `BedrockCache.block`): 5-minute-only Claude releases drop `"1h"` to `.None` (default).
+priv fn bedrock_cache_ttl(model: str, ttl: Option<CacheTtl>) -> Option<CacheTtl> {
+    if ttl == .Some(CACHE_TTL_1H) && is_bedrock_claude_5m(model) {
+        return .None
+    }
+    ttl
+}
+
+/// Wire field family used for Bedrock Converse reasoning effort
+/// (mirrors upstream `effortFields` in `protocols/bedrock-converse.ts`).
+@derive(Copy, Eq, Show)
+priv enum BedrockEffortField {
+    /// `output_config: { effort }` (Anthropic Claude on Bedrock).
+    OutputConfig,
+    /// `reasoning_effort: effort` (`openai.gpt-oss` and default for other models).
+    ReasoningEffort,
+    /// `reasoning: { effort }` (`openai.*` excluding `openai.gpt-oss`, `xai.*`, and `amazon.ergo`).
+    Reasoning,
+    /// `reasoningConfig: { type: "enabled", maxReasoningEffort: effort }` (`amazon.nova`).
+    ReasoningConfig,
+}
+
+/// Selects the Bedrock Converse `additionalModelRequestFields` shape for reasoning effort.
+priv fn bedrock_effort_field(model: str) -> BedrockEffortField {
+    if model.contains("anthropic") { return .OutputConfig }
+    if model.contains("amazon.nova") { return .ReasoningConfig }
+    // Newer OpenAI (excluding gpt-oss), xAI, and Amazon Ergo take the Responses spelling;
+    // all other models default to flat `reasoning_effort`.
+    if (model.contains("openai.") && !model.contains("openai.gpt-oss"))
+        || model.contains("xai.")
+        || model.contains("amazon.ergo")
+    {
+        return .Reasoning
+    }
+    .ReasoningEffort
+}
+
+/// Whether `model` is an Amazon Nova 2 model ID (mirrors upstream `/\bamazon\.nova-2-/`).
+/// Nova 2 rejects `maxTokens` when reasoning effort is `"high"`.
+priv fn bedrock_is_nova2(model: str) -> bool {
+    let n = model.len()
+    for i in 0u64..n {
+        if (i == 0u64 || !ais_is_word_byte(model.byte(i - 1u64)))
+            && std.text.matches_at(model, i, "amazon.nova-2-")
+        {
+            return true
+        }
+    }
+    false
+}
+
+/// Caps an explicit thinking budget at half of `max_tokens`, floored at `minimum` when capped
+/// (mirrors upstream `ProviderShared.fitThinkingBudget`). Budgets already `<= max_tokens / 2`
+/// and requests without `max_tokens` pass through unchanged.
+priv fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -> u64 {
+    let .Some(limit) = max_tokens else { return budget }
+    let half = limit / 2u64
+    if budget <= half { return budget }
+    if half > minimum { half } else { minimum }
+}
+
+/// Caps an Anthropic / Bedrock-Claude explicit thinking budget using
+/// `ANTHROPIC_MIN_THINKING_BUDGET` (1,024).
+priv fn fit_anthropic_thinking_budget(budget: u64, max_tokens: Option<u64>) -> u64 {
+    fit_thinking_budget(budget, max_tokens, ANTHROPIC_MIN_THINKING_BUDGET)
+}

@@ -118,7 +118,13 @@ export function emitMethod(types: Types, method: Method) {
       ? `    ${start}`
       : [`let mut call = ${start};`, ...lines, "call"].map((line) => `    ${line}`).join("\n")
   const returns = method.success === "sse" ? `SseResponse<${output}>` : output
-  const doc = `/// \`${method.endpoint.endpoint.method} ${method.endpoint.endpoint.path}\` (\`${method.endpoint.operation.name}\`)`
+  const summary = ` \`${method.endpoint.endpoint.method} ${method.endpoint.endpoint.path}\` (\`${method.endpoint.operation.name}\`)`
+  const note = method.endpoint.description?.trim().replace(/\r?\n/g, " ")
+  // Plain doc comment rather than `#[deprecated]` so coexisting legacy routes stay warning-free.
+  const docLines = method.endpoint.deprecated
+    ? [summary, "", note ? ` **Deprecated.** ${note}` : " **Deprecated.**"]
+    : [summary]
+  const doc = docLines.map((line) => `///${line}`).join("\n")
   const operation = [...method.group.path, ...method.endpoint.clientPath].join(".")
 
   // The probe reads each field from JSON by its wire name; a byte body has no JSON form.
@@ -131,7 +137,7 @@ export function emitMethod(types: Types, method: Method) {
       }).cast()))()),`
   return {
     /** The `Client` method and its untyped builder, which delegates to the typed one. */
-    method: `    endpoint!(${JSON.stringify(doc.slice(3))}, ${name}, ${builder}, ${method.success}, ${returns}${input === undefined ? "" : `, input: ${input}`});`,
+    method: `    endpoint!(${JSON.stringify(docLines.join("\n"))}, ${name}, ${builder}, ${method.success}, ${returns}${input === undefined ? "" : `, input: ${input}`});`,
     builder: `${doc}\npub fn ${name}(${parameter}) -> Call<${typed}> {\n${body}\n}`,
     probe,
     name: operation,

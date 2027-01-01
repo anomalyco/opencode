@@ -642,7 +642,13 @@ impl<'a> ImageClient<'a> {
             run_options,
         )?;
         let body = protocol.encode_request(&request, mode)?;
-        let path = protocol.path(&request, mode);
+        let path = request
+            .model
+            .api()
+            .overrides
+            .path
+            .clone()
+            .unwrap_or_else(|| protocol.path(&request, mode));
         let response =
             submit_media_body(self.client, &request.model, &exchange, &path, &body).await?;
         Ok((request, body, response))
