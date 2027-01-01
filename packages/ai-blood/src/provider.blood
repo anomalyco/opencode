@@ -333,10 +333,22 @@ priv fn aipr_clone_provider(p: Provider) -> Provider {
     }
 }
 
+@derive(Copy, Eq, Show)
+priv enum AiprModelApi {
+    Default,
+    Image { proto: ImageProtocol },
+    Video { proto: VideoProtocol },
+    Speech { proto: SpeechProtocol },
+    Transcription { proto: TranscriptionProtocol },
+    Embedding { proto: EmbeddingProtocol },
+    Decision { proto: DecisionProtocol },
+}
+
 /// A model bound to a configured `Provider`.
 pub struct Model {
     priv provider: Provider,
     priv model_id: str,
+    priv api: AiprModelApi = .Default,
 }
 
 impl std.Show for Model {
@@ -1032,6 +1044,9 @@ priv fn aipr_bedrock_auth(auth: Auth, now_unix_s: i64) -> BedrockAuth {
 }
 
 priv fn aipr_build_text_post(model: Model, req: Request, now_unix_s: i64) -> AiprBuiltPost fails { Error } {
+    if model.api != .Default {
+        fail ais_unsupported("model ${model} is bound to a non-text modality")
+    }
     let p = model.provider
     let merged_headers = aipr_merge_headers(p.headers, req.headers)
     match p.kind {

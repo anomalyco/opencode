@@ -159,10 +159,10 @@ priv fn airo_replay_speech_interaction(it: std.json.Value, parsed: AiroParsedRes
             }
             try {
                 let resp = ai.decode_speech_bytes_with_format(proto, parsed.status, parsed.content_type, resp_bytes.view_of(), response_format)?
-                if resp.byte_len == 0u64 {
+                if resp.bytes.len() == 0u64 {
                     .Failed { detail: "speech response has no audio bytes" }
                 } else {
-                    .Ok { count: resp.byte_len, protocol: airo_speech_protocol_label(resp.protocol), detail: resp.media_type.clone() }
+                    .Ok { count: resp.bytes.len(), protocol: airo_speech_protocol_label(resp.protocol), detail: resp.media_type.clone() }
                 }
             } catch {
                 ai.Error { kind, .. } => {
