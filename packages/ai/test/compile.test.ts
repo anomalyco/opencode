@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { Effect, Ref, Schema } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
-import { ai, Message, ToolCallPart, ToolDefinition, ToolNamespace, TextPart } from "../src/effect.js"
+import { ai, AIError, Message, ToolCallPart, ToolDefinition, ToolNamespace, ToolResultPart, TextPart } from "../src/effect.js"
 import { AnthropicMessages } from "../src/protocols/anthropic-messages.js"
 import { BedrockConverse } from "../src/protocols/bedrock-converse.js"
 import { CohereChat } from "../src/protocols/cohere-chat.js"
@@ -10,6 +10,7 @@ import { GoogleInteractions } from "../src/protocols/google-interactions.js"
 import { MistralChat } from "../src/protocols/mistral-chat.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
 import { OpenResponses } from "../src/protocols/open-responses.js"
+import { OpenResponsesContinuation } from "../src/protocols/open-responses-continuation.js"
 import { OpenAIResponses } from "../src/protocols/openai-responses.js"
 import { Auth } from "../src/route/auth.js"
 import { compileRequest } from "../src/route/client.js"
@@ -702,6 +703,61 @@ describe("request option precedence", () => {
 
       expect(withoutMaxTokens.body.max_tokens).toBe(32_000)
       expect(withMaxTokens.body.max_tokens).toBe(8_000)
+    }),
+  )
+
+  it.effect("fails with InvalidRequest instead of a defect when a request cannot be encoded as JSON", () =>
+    Effect.gen(function* () {
+      const model = languageModel({
+        id: "gpt-5.4",
+        provider: "openai",
+        api: OpenAIResponses.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+      })
+      const circular: Record<string, unknown> = { bad: "ok\uD800" }
+      circular.self = circular
+
+      for (const value of [{ count: 1n }, circular]) {
+        const error = yield* Effect.flip(
+          compileRequest(
+            ai.request({
+              model,
+              messages: [
+                Message.assistant(ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })),
+                Message.tool(ToolResultPart.make({ id: "call_1", name: "lookup", result: value, resultType: "json" })),
+              ],
+            }),
+          ),
+        )
+        expect(error).toBeInstanceOf(AIError)
+        expect(error.reason._tag).toBe("InvalidRequest")
+        expect(error.message).toContain("Could not build the request body:")
+      }
+
+      const wsDriver = OpenResponsesContinuation.driver({
+        id: "openai-responses",
+        name: "OpenAI Responses",
+        request: { type: "response.create", model: "gpt-5.4", extra: 1n },
+        base: (_create, frame) => Effect.succeed({ type: "completed", frame }),
+      })
+      const wsError = yield* Effect.flip(wsDriver.create(undefined))
+      expect(wsError).toBeInstanceOf(AIError)
+      expect(wsError.reason._tag).toBe("InvalidRequest")
+
+      const omitted = yield* OpenResponses.lowerConversation(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant(ToolCallPart.make({ id: "call_1", name: "lookup", input: {} })),
+            Message.tool(ToolResultPart.make({ id: "call_1", name: "lookup", result: undefined, resultType: "json" })),
+          ],
+        }),
+        { id: "open-responses", name: "Open Responses" },
+      )
+      expect(omitted.input).toContainEqual({
+        type: "function_call_output",
+        call_id: "call_1",
+        output: "null",
+      })
     }),
   )
 })

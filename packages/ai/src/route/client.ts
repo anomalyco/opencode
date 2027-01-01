@@ -406,11 +406,25 @@ export const compile = Effect.fn("LLM.compile")(function* (request: TextRequest,
       `Tool choice names "${forced}", which is not one of the request's tools`,
     )
   const api = internal(request.model.api)
-  if (isCustom(api)) return { request: prepareRequest(request), api, body: undefined, prepared: undefined }
-  const resolved = prepareRequest(yield* requireBaseURL(request))
-  const body = Protocol.withNative(api.protocol, resolved, yield* api.protocol.body.from(resolved))
-  const prepared = yield* prepareTransport(api, body, resolved, options)
-  return { request: resolved, api, body, prepared }
+  // Lowering or JSON encoding may throw on a value it cannot serialize (for example a BigInt or cycle in a
+  // replayed tool result or native option). Left as a defect, that escapes the typed channel and kills the
+  // caller's session drain, so it fails this request with a typed InvalidRequest instead.
+  return yield* Effect.gen(function* () {
+    if (isCustom(api)) return { request: prepareRequest(request), api, body: undefined, prepared: undefined }
+    const resolved = prepareRequest(yield* requireBaseURL(request))
+    const body = Protocol.withNative(api.protocol, resolved, yield* api.protocol.body.from(resolved))
+    const prepared = yield* prepareTransport(api, body, resolved, options)
+    return { request: resolved, api, body, prepared }
+  }).pipe(
+    Effect.catchDefect((defect) =>
+      Effect.fail(
+        ProviderShared.invalidRequest(
+          `Could not build the request body: ${ProviderShared.errorText(defect)}`,
+          defect,
+        ),
+      ),
+    ),
+  )
 })
 
 // A forced choice may name a top-level tool, a tool a system message adds, or a namespaced tool by its path

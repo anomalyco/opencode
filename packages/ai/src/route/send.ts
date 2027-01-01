@@ -27,30 +27,45 @@ export const jsonParts = <Body>(input: TransportPrepareInput<Body>, options?: { 
     const url = endpoint.toString()
     const body = yield* bodyWithOverlay(input.body, input.request, input.encodeBody)
     let encoded: string | undefined
-    const bodyText = () => {
-      if (encoded === undefined) encoded = body.encode()
-      return encoded
-    }
+    const encodeBody = Effect.suspend(() => {
+      if (encoded !== undefined) return Effect.succeed(encoded)
+      return Effect.try({
+        try: () => {
+          encoded = body.encode()
+          return encoded
+        },
+        catch: (cause) =>
+          ProviderShared.invalidRequest(
+            `Could not build the request body: ${ProviderShared.errorText(cause)}`,
+            cause,
+          ),
+      })
+    })
     const eager = !options?.deferBody || Auth.needsBody(input.auth)
+    const bodyString = eager ? yield* encodeBody : ""
     const headers = yield* Auth.toEffect(input.auth)({
       request: input.request,
       method: "POST",
       url,
-      body: eager ? bodyText() : "",
+      body: bodyString,
       headers: Headers.fromInput({ ...input.headers?.({ request: input.request }), ...input.request.http?.headers }),
     })
-    return { url, jsonBody: body.jsonBody, bodyText, headers }
+    return { url, jsonBody: body.jsonBody, encodeBody, headers }
   })
 
 export const prepareJson = <Body>(input: TransportPrepareInput<Body>) =>
   jsonParts(input).pipe(
     Effect.flatMap((parts) =>
-      ProviderShared.jsonPostEffect({
-        url: parts.url,
-        body: parts.bodyText(),
-        headers: parts.headers,
-        encoding: input.request.http?.encoding,
-      }),
+      parts.encodeBody.pipe(
+        Effect.flatMap((body) =>
+          ProviderShared.jsonPostEffect({
+            url: parts.url,
+            body,
+            headers: parts.headers,
+            encoding: input.request.http?.encoding,
+          }),
+        ),
+      ),
     ),
   )
 

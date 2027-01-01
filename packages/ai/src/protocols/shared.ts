@@ -358,7 +358,8 @@ export const toolResultText = (part: ToolResultPart) => {
     const structured = Array.isArray(value) || prototype === Object.prototype || prototype === null
     return structured && isJson(value) ? encodeJson(value) : String(value)
   }
-  return encodeJson(part.result.value)
+  // A json result with no value (a tool that returned nothing) has no JSON encoding; send it as null.
+  return part.result.value === undefined ? "null" : encodeJson(part.result.value)
 }
 
 export const errorText = (error: unknown) => {
