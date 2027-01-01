@@ -117,6 +117,8 @@ pub struct Tui {
     /// [`Tui::hold_sync`].
     held: Cell<bool>,
     followers: RefCell<Vec<Follower>>,
+    /// Follows the pins in `session.json` (`session_list::pins`).
+    pub(crate) pins_watch: RefCell<Option<opencode_local::watch::Watch>>,
     connection: RefCell<Option<Connection>>,
     pub(crate) layers: RefCell<Vec<Disposer>>,
     this: Weak<Tui>,
@@ -710,6 +712,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
         dirty: Cell::default(),
         held: Cell::new(false),
         followers: RefCell::default(),
+        pins_watch: RefCell::default(),
         connection: RefCell::new(None),
         layers: RefCell::new(Vec::new()),
         this: this.clone(),

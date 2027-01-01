@@ -141,6 +141,11 @@ pub fn show(tui: &Tui) {
             list.render_title(&cx.theme);
             if let Some(tui) = list.tui.upgrade() {
                 cx.on_close(tui.follow(&list, |list, tui, changes| list.sync(tui, changes)));
+                let id = tui.app.on_message(bind!(weak, |list, _, _: &pins::Reloaded| list.refresh()));
+                let app = tui.app.clone();
+                cx.on_close(Disposer::new(move || {
+                    app.remove_handler(id);
+                }));
             }
             // The dialog owns the list; handlers hold weak references.
             cx.on_dismiss(move || {
@@ -748,11 +753,70 @@ pub mod pins {
     use std::sync::OnceLock;
 
     use opencode_local::serial::Serial;
+    use opencode_local::watch;
 
     use super::*;
 
     thread_local! {
         static PINS: RefCell<HashMap<Option<PathBuf>, Vec<SessionID>>> = RefCell::default();
+        /// Counts this client's changes, so a read from before one never replaces it.
+        static EDITS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// The watch saw `session.json` change.
+    struct FileChanged;
+
+    /// Another client's change replaced the list.
+    pub(super) struct Reloaded;
+
+    fn writer() -> &'static Serial {
+        static WRITER: OnceLock<Serial> = OnceLock::new();
+        WRITER.get_or_init(|| Serial::new("session.json"))
+    }
+
+    /// Follows the pins other clients save.
+    pub(crate) fn install(tui: &Rc<Tui>) {
+        let Some(state) = tui.state_dir() else { return };
+        tui.app.on_message(bind!(tui, |tui, _, _: &FileChanged| reload(&tui)));
+        let proxy = tui.app.proxy();
+        *tui.pins_watch.borrow_mut() = watch::watch(
+            &state,
+            |name| name == "session.json",
+            watch::DEBOUNCE,
+            move || {
+                let _ = proxy.send(FileChanged);
+            },
+        );
+    }
+
+    /// Reads the file after this client's queued writes, and again when a pin changed here meanwhile.
+    fn reload(tui: &Tui) {
+        let Some(state) = tui.state_dir() else { return };
+        let edits = EDITS.get();
+        let (send, read) = tokio::sync::oneshot::channel();
+        writer().run({
+            let state = state.clone();
+            move || {
+                let _ = send.send(opencode_local::pins::load(&state));
+            }
+        });
+        let weak = tui.weak();
+        tui.app.spawn(
+            read,
+            bind!(weak, |tui, _, read| {
+                let Ok(read) = read else { return };
+                if EDITS.get() != edits {
+                    return reload(&tui);
+                }
+                let read: Vec<SessionID> = read.into_iter().map(SessionID).collect();
+                if list(&tui) == read {
+                    return;
+                }
+                PINS.with(|pins| pins.borrow_mut().insert(Some(state), read));
+                crate::features::quick_switch::read_pins(&tui);
+                let _ = tui.app.proxy().send(Reloaded);
+            }),
+        );
     }
 
     /// The pinned session IDs, oldest pin first.
@@ -808,12 +872,12 @@ pub mod pins {
         }
         let key = tui.state_dir();
         PINS.with(|pins| pins.borrow_mut().insert(key.clone(), list));
+        EDITS.set(EDITS.get() + 1);
         // A pin from a search result is not in the store yet.
         crate::features::quick_switch::read_pins(tui);
         let Some(state) = key else { return };
         let id = id.0.clone();
-        static WRITER: OnceLock<Serial> = OnceLock::new();
-        WRITER.get_or_init(|| Serial::new("session.json")).run(move || {
+        writer().run(move || {
             if let Err(error) = opencode_local::pins::set(&state, &id, pinned) {
                 log::warn!("failed to save session.json: {error}");
             }
