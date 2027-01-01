@@ -1009,7 +1009,7 @@ const layer = () =>
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
+          env: { ...(baseEnv ? CrossSpawnSpawner.stripOtelEnv(baseEnv) : undefined), ...NON_INTERACTIVE_ENV },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)

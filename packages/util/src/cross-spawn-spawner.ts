@@ -38,6 +38,13 @@ import { Teardown } from "./teardown.js"
 /** Closing a child's scope escalates to SIGKILL after this, unless the command sets its own `forceKillAfter`. */
 export const RELEASE_FORCE_KILL_AFTER = "3 seconds"
 
+/** Removes inherited `OTEL_*` variables so collector credentials and telemetry config do not leak to child processes. */
+export function stripOtelEnv(
+  source: Readonly<Record<string, string | undefined>> = globalThis.process.env,
+): Record<string, string | undefined> {
+  return Object.fromEntries(Object.entries(source).filter(([key]) => !key.toUpperCase().startsWith("OTEL_")))
+}
+
 // Process groups of running children. Exiting without stopping them (a shutdown deadline, a second signal, a
 // crash) would orphan them, so a synchronous exit hook kills whatever is left.
 const groups = new Set<number>()
@@ -170,8 +177,9 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   })
 
   const env = (opts: ChildProcess.CommandOptions) => {
-    if (opts.env === undefined) return opts.extendEnv ? globalThis.process.env : undefined
-    const result: Record<string, string | undefined> = opts.extendEnv ? { ...globalThis.process.env } : {}
+    // Node's spawn inherits process.env when env is undefined, so always return a scrubbed copy.
+    if (opts.env === undefined) return stripOtelEnv(globalThis.process.env)
+    const result: Record<string, string | undefined> = opts.extendEnv ? stripOtelEnv(globalThis.process.env) : {}
     // Windows ignores case in variable names. A child given two spellings keeps only one, which could be the host's.
     if (globalThis.process.platform === "win32") {
       const names = new Set(Object.keys(opts.env).map((name) => name.toUpperCase()))
