@@ -121,7 +121,7 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
                                 key_buf.push_str("Sessions.Changed:");
                                 key_buf.push_str(id);
                                 if update_seen(&mut seen, key_buf.as_str(), ver) {
-                                    to_fire.push((name.clone(), session_data_for(app, info, busy, ver)));
+                                    to_fire.push((name.clone(), session_data_for(app, info, busy)));
                                 }
                             }
                         }

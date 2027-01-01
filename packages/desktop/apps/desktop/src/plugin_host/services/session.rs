@@ -288,11 +288,6 @@ pub(super) fn last_assistant_failure(t: Option<&opencode_kit::model::Transcript>
     }
 }
 
-/// Whether `t`'s last assistant reply failed (HTTP or non-HTTP error, excluding user aborts).
-pub(super) fn has_assistant_failure(t: Option<&opencode_kit::model::Transcript>) -> bool {
-    last_assistant_failure(t).0
-}
-
 /// A session's version, as plugins see it: it moves when its title, cost, usage, message count
 /// or busy state does, and not while a reply streams within a step.
 /// `watch::SessionInputs` tracks the shared inputs. Only this session reads its transcript.
@@ -441,6 +436,14 @@ pub(super) fn session_value(ctx: &mut HostCtx<'_>, app: &App, id: &str) -> JsRes
         Some(info) => session_value_info(ctx, app, active, info, None),
         None => super::watch::with_scoped_key("session:", server_id_str(active), ':', id, |slot| TypedVal::snapshot(ctx, slot, snapshot_stamp(0, active), || Ok(None))),
     }
+}
+
+/// Session `info` as an owned record with every field `Sessions.Get` has, for the `Sessions` signals.
+pub(super) fn session_record(app: &App, info: &opencode_kit::model::SessionInfo, busy: bool) -> spec::Session {
+    let fields = single_session_fields(app, info, rune::Tracked::untracked(&app.transcripts).get(info.id.as_str()), busy);
+    let last = last_usage_for(app, info, fields.t);
+    let (version, messages_version) = version_pair(app, info, &fields, last);
+    build_session(app, server_id_str(crate::servers::runtime::active(app)), &BuiltSession { info, fields, last, version, messages_version })
 }
 
 fn server_id_str(key: &opencode_kit::servers::ServerKey) -> &str {

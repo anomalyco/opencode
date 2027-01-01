@@ -16,6 +16,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use opencode_kit::model::SharedStr;
+use opencode_plugin_runtime::js::json_into_data;
 use rune_psychoscript::Data;
 use rustc_hash::FxHashSet;
 
@@ -765,24 +766,15 @@ fn rebuild_sweep_entry<'a>(entry: &mut ServerSweepEntry, app: &'a App, inputs: &
     entry.list_hash = list_hash;
 }
 
-fn session_data_for(app: &App, info: &opencode_kit::model::SessionInfo, busy: bool, version: u64) -> Data {
-    let id = info.id.as_str();
-    let t = rune::Tracked::untracked(&app.transcripts).get(id);
-    let status = super::session::session_status_for(app, info, busy, super::session::has_assistant_failure(t));
-    map([
-        ("id", Data::String(info.id.to_string())),
-        ("directory", Data::String(info.directory.clone())),
-        ("title", Data::String(info.title.to_string())),
-        ("busy", Data::Bool(busy)),
-        ("status", Data::String(status.to_owned())),
-        ("version", Data::Integer((version >> 11) as i64)),
-        ("cost", Data::Number(app.session_cost(id))),
-    ])
+fn session_data_for(app: &App, info: &opencode_kit::model::SessionInfo, busy: bool) -> Data {
+    let record = serde_json::to_value(super::session::session_record(app, info, busy));
+    let Ok(serde_json::Value::Object(fields)) = record else { return Data::Nil };
+    // `Sessions.Get` leaves absent fields out rather than setting them to null.
+    Data::Map(fields.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, json_into_data(v))).collect())
 }
 
-/// A session as `Data`, the record `Sessions:Get` returns.
+/// A session as `Data`, the record `Sessions.Get` returns.
 pub fn session_data(app: &App, id: &str) -> Data {
     let Some(info) = app.session(id) else { return Data::Nil };
-    let busy = app.subtree_running(info.id.as_str());
-    session_data_for(app, info, busy, super::session::session_version_for(app, info, busy))
+    session_data_for(app, info, app.subtree_running(info.id.as_str()))
 }
