@@ -38,7 +38,7 @@ priv struct AntBlock {
     priv sig_from_delta: bool = false,
 }
 
-pub struct AnthropicStreamState {
+priv struct AnthropicStreamState {
     priv step_started: bool = false,
     priv blocks: Vec<AntBlock> = [],
     priv pending_tool_call: Option<BufferedToolCall> = .None,
@@ -52,7 +52,7 @@ pub struct AnthropicStreamState {
     priv finished: bool = false,
 }
 
-pub fn AnthropicStreamState.new() -> AnthropicStreamState { AnthropicStreamState {} }
+priv fn anthropic_stream_state_new() -> AnthropicStreamState { AnthropicStreamState {} }
 
 @derive(std.Json)
 priv struct AntCacheControlJson {
@@ -420,7 +420,7 @@ priv fn HeldSystemUpdate.from_message(
     let cache_hint: Option<CacheHint> = .None
     for pi in 0u64..parts.len() {
         if parts[pi] is .Text {
-            if cache_layout.part_hint(mi, pi) is .Some(hint) {
+            if cache_layout_part_hint(cache_layout, mi, pi) is .Some(hint) {
                 cache_hint = .Some(hint)
             }
         }
@@ -599,17 +599,17 @@ priv fn AntThinkingCfgJson.from_request(req: Request) -> Option<AntThinkingCfgJs
     }
 }
 
-pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
+priv fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
     let _ = config
     let id_map: std.BTreeMap<str, str> = ant_build_id_map(req.messages)
     // Allocate inline cache breakpoints in invalidation order: tools -> system -> messages.
-    let cache_layout = resolve_request_cache(req, ExplicitCache.all())
+    let cache_layout = resolve_request_cache(req, explicit_cache_all())
     let remaining_cache = effective_cache_budget(req)
     let tools: Vec<AntToolDefJson> = []
     let tool_choice: Option<AntToolChoiceJson> = .None
     if req.tools.len() > 0 {
         for ti in 0..req.tools.len() {
-            let cc = AntCacheControlJson.take(cache_layout.tool_hint(ti), mut remaining_cache)
+            let cc = AntCacheControlJson.take(cache_layout_tool_hint(cache_layout, ti), mut remaining_cache)
             tools.push(AntToolDefJson {
                 name: req.tools[ti].name.clone(),
                 description: req.tools[ti].description.clone(),
@@ -656,7 +656,7 @@ pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
     let system_hints: Vec<Option<CacheHint>> = []
     if req.system.len() > 0 {
         system.push(AntTextBlockJson { kind: "text", text: req.system.clone() })
-        system_hints.push(cache_layout.system_hint(0u64))
+        system_hints.push(cache_layout_system_hint(cache_layout, 0u64))
     }
     let mi = 0u64
     while mi < req.messages.len() && req.messages[mi].role == .System {
@@ -666,7 +666,7 @@ pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
                 .Text { text, .. } => {
                     if text.len() > 0 {
                         system.push(AntTextBlockJson { kind: "text", text })
-                        system_hints.push(cache_layout.part_hint(mi, pi))
+                        system_hints.push(cache_layout_part_hint(cache_layout, mi, pi))
                     }
                 },
                 .Reasoning | .ToolCall | .ToolResult | .Media => (),
@@ -699,7 +699,7 @@ pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
                                 .ToolResult { call_id, tool_name, content, is_error, parts } => {
                                     let wire_id = id_map.get_cloned(call_id) ?? call_id.clone()
                                     let hint = AntCacheControlJson.take_hint(
-                                        cache_layout.part_hint(mj, pi),
+                                        cache_layout_part_hint(cache_layout, mj, pi),
                                         mut remaining_cache,
                                     )
                                     let raw = ant_encode_tool_result(
@@ -740,7 +740,7 @@ pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
                             ant_push_text_block(
                                 mut content_b,
                                 text,
-                                cache_layout.part_hint(mi, pi),
+                                cache_layout_part_hint(cache_layout, mi, pi),
                                 mut remaining_cache,
                             )
                         },
@@ -759,7 +759,7 @@ pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
                         .ToolCall { id, name, arguments_json, .. } => {
                             has_tool_call = true
                             let cc = AntCacheControlJson.take(
-                                cache_layout.part_hint(mi, pi),
+                                cache_layout_part_hint(cache_layout, mi, pi),
                                 mut remaining_cache,
                             )
                             let item = AntToolUseJson {
@@ -809,14 +809,14 @@ pub fn anthropic_encode_request(req: Request, config: ProviderConfig) -> str {
                             ant_push_text_block(
                                 mut content_b,
                                 text,
-                                cache_layout.part_hint(mi, pi),
+                                cache_layout_part_hint(cache_layout, mi, pi),
                                 mut remaining_cache,
                             )
                         },
                         .Media { media } => {
                             let next_remaining = remaining_cache
                             let hint = AntCacheControlJson.take_hint(
-                                cache_layout.part_hint(mi, pi),
+                                cache_layout_part_hint(cache_layout, mi, pi),
                                 mut next_remaining,
                             )
                             if ant_encode_media_block(media, hint) is .Some(raw) {
@@ -1537,7 +1537,7 @@ priv fn AnthropicStreamState.feed_frame(mut st: AnthropicStreamState, trimmed: s
     }
 }
 
-pub fn anthropic_feed_data(mut st: AnthropicStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
+priv fn anthropic_feed_data(mut st: AnthropicStreamState, data: str, mut out: Vec<StreamEvent>) fails { Error } {
     let trimmed: view str = data.trim_view()
     if trimmed.len() == 0 { return }
     if st.failed_error is .Some(prev) {
@@ -1557,7 +1557,7 @@ pub fn anthropic_feed_data(mut st: AnthropicStreamState, data: str, mut out: Vec
     }
 }
 
-pub fn anthropic_finish(mut st: AnthropicStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
+priv fn anthropic_finish(mut st: AnthropicStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) fails { Error } {
     if st.finished { return }
     let require_reason: bool = mode is .RequireReason
     if require_reason {

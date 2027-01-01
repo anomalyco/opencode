@@ -57,9 +57,9 @@ priv fn aip_check_entry(
     if p.protocol != want_proto || p.base_url != want_base_url || p.env_key != want_env_key { return false }
     if p.auth != want_auth || p.default_version_header != want_ver || p.default_beta_header != want_beta { return false }
 
-    let cfg: ProviderConfig = p.to_config("sk-test", "test-model")
+    let cfg: ProviderConfig = provider_preset_to_config(p, "sk-test", "test-model")
     if cfg.id != want_id || cfg.protocol != want_proto || cfg.base_url != want_base_url { return false }
-    if cfg.endpoint_url("test-model") != want_endpoint { return false }
+    if provider_config_endpoint_url(cfg, "test-model") != want_endpoint { return false }
     let expect_native: bool = want_id == "anthropic" && want_proto == .Anthropic
     if cfg.is_native_anthropic != expect_native { return false }
 
@@ -68,7 +68,7 @@ priv fn aip_check_entry(
     if cfg.anthropic_version != (if want_proto == .Anthropic { want_ver } else { "" }) { return false }
     if cfg.anthropic_beta != (if want_proto == .Anthropic { want_beta } else { "" }) { return false }
 
-    let hs: Vec<Header> = cfg.build_headers()
+    let hs: Vec<Header> = provider_config_build_headers(cfg)
     let base_hdr_count: u64 = 1u64
         + (if want_ver_hdr { 1u64 } else { 0u64 })
         + (if want_beta_hdr { 1u64 } else { 0u64 })
@@ -103,9 +103,9 @@ priv fn aip_check_entry(
     }
     if !auth_ok { return false }
 
-    let empty_cfg: ProviderConfig = p.to_config("", "test-model")
-    if empty_cfg.endpoint_url("test-model") != want_endpoint { return false }
-    let empty_hs: Vec<Header> = empty_cfg.build_headers()
+    let empty_cfg: ProviderConfig = provider_preset_to_config(p, "", "test-model")
+    if provider_config_endpoint_url(empty_cfg, "test-model") != want_endpoint { return false }
+    let empty_hs: Vec<Header> = provider_config_build_headers(empty_cfg)
     if empty_hs.len() != base_hdr_count { return false }
     if !aip_no_auth_headers(empty_hs) { return false }
     let empty_ver_ok: bool = if want_ver_hdr {
@@ -159,7 +159,7 @@ priv fn aip_check_compat(
     let .Some(p) = provider_preset_for(id, proto) else { return false }
     if p.reasoning_field != want_reasoning || p.use_max_tokens != want_max_tokens { return false }
     if p.emit_strict != want_strict || p.include_stream_usage != want_stream_usage { return false }
-    let cfg: ProviderConfig = p.to_config("sk-test", "test-chat-1")
+    let cfg: ProviderConfig = provider_preset_to_config(p, "sk-test", "test-chat-1")
     cfg.reasoning_field == want_reasoning
         && cfg.use_max_tokens == want_max_tokens
         && cfg.emit_strict == want_strict
@@ -277,25 +277,25 @@ test "openai-chat compatibility flags propagate into ProviderConfig" {
 
 test "to_config matches transport constructors, respects custom base_url, and drops key for AuthStyle.Unauthenticated" {
     let .Some(ant) = provider_preset("anthropic") else { assert false; return }
-    assert aip_cfg_eq(ant.to_config("sk-test", "test-model"), provider_anthropic("sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(ant, "sk-test", "test-model"), provider_anthropic("sk-test"))
 
     let .Some(ggl) = provider_preset("google") else { assert false; return }
-    assert aip_cfg_eq(ggl.to_config("sk-test", "test-model"), provider_google("sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(ggl, "sk-test", "test-model"), provider_google("sk-test"))
 
     let .Some(oai) = provider_preset("openai") else { assert false; return }
-    assert aip_cfg_eq(oai.to_config("sk-test", "test-reason-1"), provider_openai_responses("sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(oai, "sk-test", "test-reason-1"), provider_openai_responses("sk-test"))
 
     let .Some(oc_chat) = provider_preset("opencode") else { assert false; return }
-    assert aip_cfg_eq(oc_chat.to_config("sk-test", "test-chat-1"), provider_opencode("sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(oc_chat, "sk-test", "test-chat-1"), provider_opencode("sk-test"))
 
     let .Some(oc_rsp) = provider_preset_for("opencode", .OpenAiResponses) else { assert false; return }
-    assert aip_cfg_eq(oc_rsp.to_config("sk-test", "test-reason-1"), provider_opencode_for(.OpenAiResponses, "sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(oc_rsp, "sk-test", "test-reason-1"), provider_opencode_for(.OpenAiResponses, "sk-test"))
 
     let .Some(oc_ant) = provider_preset_for("opencode", .Anthropic) else { assert false; return }
-    assert aip_cfg_eq(oc_ant.to_config("sk-test", "test-long-1"), provider_opencode_for(.Anthropic, "sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(oc_ant, "sk-test", "test-long-1"), provider_opencode_for(.Anthropic, "sk-test"))
 
     let .Some(oc_ggl) = provider_preset_for("opencode", .Google) else { assert false; return }
-    assert aip_cfg_eq(oc_ggl.to_config("sk-test", "test-model"), provider_opencode_for(.Google, "sk-test"))
+    assert aip_cfg_eq(provider_preset_to_config(oc_ggl, "sk-test", "test-model"), provider_opencode_for(.Google, "sk-test"))
 
     let proxied = ProviderPreset {
         id: "anthropic",
@@ -304,11 +304,11 @@ test "to_config matches transport constructors, respects custom base_url, and dr
         env_key: "ANTHROPIC_API_KEY",
         auth: .ApiKeyHeader,
     }
-    let proxied_cfg: ProviderConfig = proxied.to_config("sk-test", "test-model")
+    let proxied_cfg: ProviderConfig = provider_preset_to_config(proxied, "sk-test", "test-model")
     assert proxied_cfg.base_url == "https://proxy.example/v1"
     assert proxied_cfg.is_native_anthropic
-    assert proxied_cfg.endpoint_url("test-model") == "https://proxy.example/v1/messages?beta=true"
-    let proxied_hs: Vec<Header> = proxied_cfg.build_headers()
+    assert provider_config_endpoint_url(proxied_cfg, "test-model") == "https://proxy.example/v1/messages?beta=true"
+    let proxied_hs: Vec<Header> = provider_config_build_headers(proxied_cfg)
     assert proxied_hs.len() == 2u64
     assert !aip_has_header_name(proxied_hs, "anthropic-version")
     assert !aip_has_header_name(proxied_hs, "anthropic-beta")
@@ -320,30 +320,30 @@ test "to_config matches transport constructors, respects custom base_url, and dr
         env_key: "",
         auth: .Unauthenticated,
     }
-    let local_cfg: ProviderConfig = local.to_config("sk-test", "test-model")
+    let local_cfg: ProviderConfig = provider_preset_to_config(local, "sk-test", "test-model")
     assert local_cfg.api_key == ""
     assert local_cfg.auth_header == ""
     assert local_cfg.auth_prefix == ""
-    let local_hs: Vec<Header> = local_cfg.build_headers()
+    let local_hs: Vec<Header> = provider_config_build_headers(local_cfg)
     assert local_hs.len() == 1u64
     assert aip_no_auth_headers(local_hs)
 }
 
 test "anthropic presets emit exact per-preset version and beta headers and match direct constructor defaults" {
     let .Some(ant) = provider_preset("anthropic") else { assert false; return }
-    let ant_hs: Vec<Header> = ant.to_config("sk-test", "m").build_headers()
+    let ant_hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(ant, "sk-test", "m"))
     assert aip_has_header(ant_hs, "anthropic-version", "2023-06-01")
     assert aip_has_header(ant_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
 
     let .Some(oc) = provider_preset_for("opencode", .Anthropic) else { assert false; return }
-    let oc_hs: Vec<Header> = oc.to_config("sk-test", "m").build_headers()
+    let oc_hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(oc, "sk-test", "m"))
     assert aip_has_header(oc_hs, "anthropic-version", "2023-06-01")
     assert aip_has_header(oc_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
 
     let ver_only_ids: Vec<str> = ["minimax", "vercel-ai-gateway", "zai-coding-plan"]
     for i: u64 in 0u64..ver_only_ids.len() {
         let .Some(p) = provider_preset_for(ver_only_ids[i], .Anthropic) else { assert false; return }
-        let hs: Vec<Header> = p.to_config("sk-test", "m").build_headers()
+        let hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(p, "sk-test", "m"))
         assert aip_has_header(hs, "anthropic-version", "2023-06-01")
         assert !aip_has_header_name(hs, "anthropic-beta")
     }
@@ -351,18 +351,18 @@ test "anthropic presets emit exact per-preset version and beta headers and match
     let bare_ids: Vec<str> = ["meta", "moonshotai"]
     for i: u64 in 0u64..bare_ids.len() {
         let .Some(p) = provider_preset_for(bare_ids[i], .Anthropic) else { assert false; return }
-        let hs: Vec<Header> = p.to_config("sk-test", "m").build_headers()
+        let hs: Vec<Header> = provider_config_build_headers(provider_preset_to_config(p, "sk-test", "m"))
         assert !aip_has_header_name(hs, "anthropic-version")
         assert !aip_has_header_name(hs, "anthropic-beta")
     }
 
     let direct: ProviderConfig = provider_with_protocol("proxy", .Anthropic, "https://proxy.example/v1", "sk-test")
-    let direct_hs: Vec<Header> = direct.build_headers()
+    let direct_hs: Vec<Header> = provider_config_build_headers(direct)
     assert aip_has_header(direct_hs, "anthropic-version", "2023-06-01")
     assert aip_has_header(direct_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
 
     direct.anthropic_beta = ""
-    let trimmed_hs: Vec<Header> = direct.build_headers()
+    let trimmed_hs: Vec<Header> = provider_config_build_headers(direct)
     assert aip_has_header(trimmed_hs, "anthropic-version", "2023-06-01")
     assert !aip_has_header_name(trimmed_hs, "anthropic-beta")
 
@@ -374,7 +374,7 @@ test "anthropic presets emit exact per-preset version and beta headers and match
         auth_header: "x-api-key",
         auth_prefix: "",
     }
-    let ant_lit_hs: Vec<Header> = ant_lit.build_headers()
+    let ant_lit_hs: Vec<Header> = provider_config_build_headers(ant_lit)
     assert ant_lit_hs.len() == 4u64
     assert aip_has_header(ant_lit_hs, "anthropic-version", "2023-06-01")
     assert aip_has_header(ant_lit_hs, "anthropic-beta", "interleaved-thinking-2025-05-14")
@@ -388,7 +388,7 @@ test "anthropic presets emit exact per-preset version and beta headers and match
         anthropic_version: "",
         anthropic_beta: "",
     }
-    let ant_lit_empty_hs: Vec<Header> = ant_lit_empty.build_headers()
+    let ant_lit_empty_hs: Vec<Header> = provider_config_build_headers(ant_lit_empty)
     assert ant_lit_empty_hs.len() == 1u64
     assert !aip_has_header_name(ant_lit_empty_hs, "anthropic-version")
     assert !aip_has_header_name(ant_lit_empty_hs, "anthropic-beta")
@@ -399,7 +399,7 @@ test "anthropic presets emit exact per-preset version and beta headers and match
         base_url: "https://proxy.example/v1",
         api_key: "",
     }
-    let non_ant_lit_hs: Vec<Header> = non_ant_lit.build_headers()
+    let non_ant_lit_hs: Vec<Header> = provider_config_build_headers(non_ant_lit)
     assert non_ant_lit_hs.len() == 1u64
     assert !aip_has_header_name(non_ant_lit_hs, "anthropic-version")
     assert !aip_has_header_name(non_ant_lit_hs, "anthropic-beta")
@@ -412,7 +412,7 @@ test "anthropic presets emit exact per-preset version and beta headers and match
         anthropic_version: "2023-06-01",
         anthropic_beta: "beta-x",
     }
-    let non_ant_hs: Vec<Header> = non_ant.build_headers()
+    let non_ant_hs: Vec<Header> = provider_config_build_headers(non_ant)
     assert non_ant_hs.len() == 1u64
     assert !aip_has_header_name(non_ant_hs, "anthropic-version")
     assert !aip_has_header_name(non_ant_hs, "anthropic-beta")
@@ -461,8 +461,8 @@ test "provider_openai_compatible and provider_anthropic_compatible validate and 
     })?
     assert oai.id == "openai-compatible"
     assert oai.protocol == .OpenAiChat
-    assert oai.endpoint_url("m") == "https://host.example/v1/chat/completions"
-    assert aip_has_header(oai.build_headers(), "Authorization", "Bearer sk-compat")
+    assert provider_config_endpoint_url(oai, "m") == "https://host.example/v1/chat/completions"
+    assert aip_has_header(provider_config_build_headers(oai), "Authorization", "Bearer sk-compat")
 
     let oai_rsp = provider_openai_compatible(OpenAiCompatibleConfig {
         base_url: "https://host.example/v1",
@@ -470,8 +470,8 @@ test "provider_openai_compatible and provider_anthropic_compatible validate and 
         protocol: .OpenAiResponses,
     })?
     assert oai_rsp.id == "my-host"
-    assert oai_rsp.endpoint_url("m") == "https://host.example/v1/responses"
-    assert aip_no_auth_headers(oai_rsp.build_headers())
+    assert provider_config_endpoint_url(oai_rsp, "m") == "https://host.example/v1/responses"
+    assert aip_no_auth_headers(provider_config_build_headers(oai_rsp))
 
     let oai_empty = try {
         let _ = provider_openai_compatible(OpenAiCompatibleConfig { base_url: "  " })?
@@ -494,8 +494,8 @@ test "provider_openai_compatible and provider_anthropic_compatible validate and 
     })?
     assert ant_key.id == "anthropic"
     assert ant_key.is_native_anthropic
-    assert ant_key.endpoint_url("m") == "https://ant.example/v1/messages?beta=true"
-    assert aip_has_header(ant_key.build_headers(), "x-api-key", "ak-test")
+    assert provider_config_endpoint_url(ant_key, "m") == "https://ant.example/v1/messages?beta=true"
+    assert aip_has_header(provider_config_build_headers(ant_key), "x-api-key", "ak-test")
 
     let ant_tok = provider_anthropic_compatible(AnthropicCompatibleConfig {
         base_url: "https://ant.example/v1",
@@ -503,14 +503,14 @@ test "provider_openai_compatible and provider_anthropic_compatible validate and 
     })?
     assert ant_tok.id == "anthropic-compatible"
     assert !ant_tok.is_native_anthropic
-    assert ant_tok.endpoint_url("m") == "https://ant.example/v1/messages"
-    assert aip_has_header(ant_tok.build_headers(), "Authorization", "Bearer bt-test")
-    assert !aip_has_header_name(ant_tok.build_headers(), "x-api-key")
+    assert provider_config_endpoint_url(ant_tok, "m") == "https://ant.example/v1/messages"
+    assert aip_has_header(provider_config_build_headers(ant_tok), "Authorization", "Bearer bt-test")
+    assert !aip_has_header_name(provider_config_build_headers(ant_tok), "x-api-key")
 
     let ant_kl = provider_anthropic_compatible(AnthropicCompatibleConfig {
         base_url: "https://ant.example/v1",
     })?
-    assert aip_no_auth_headers(ant_kl.build_headers())
+    assert aip_no_auth_headers(provider_config_build_headers(ant_kl))
 
     let ant_both = try {
         let _ = provider_anthropic_compatible(AnthropicCompatibleConfig {
@@ -530,17 +530,17 @@ test "provider_openai_compatible and provider_anthropic_compatible validate and 
 
 test "ProviderConfig trims trailing slashes in endpoint_url and skips empty auth_header" {
     let chat = provider_with_protocol("p", .OpenAiChat, "https://host.example/v1///", "sk-test")
-    assert chat.endpoint_url("m") == "https://host.example/v1/chat/completions"
+    assert provider_config_endpoint_url(chat, "m") == "https://host.example/v1/chat/completions"
     let rsp = provider_with_protocol("p", .OpenAiResponses, "https://host.example/v1/", "sk-test")
-    assert rsp.endpoint_url("m") == "https://host.example/v1/responses"
+    assert provider_config_endpoint_url(rsp, "m") == "https://host.example/v1/responses"
     let ant = provider_with_protocol("anthropic", .Anthropic, "https://host.example/v1//", "ak-test")
-    assert ant.endpoint_url("m") == "https://host.example/v1/messages?beta=true"
+    assert provider_config_endpoint_url(ant, "m") == "https://host.example/v1/messages?beta=true"
     let ggl = provider_with_protocol("p", .Google, "https://host.example/v1beta/", "gk-test")
-    assert ggl.endpoint_url("m") == "https://host.example/v1beta/models/m:streamGenerateContent?alt=sse"
+    assert provider_config_endpoint_url(ggl, "m") == "https://host.example/v1beta/models/m:streamGenerateContent?alt=sse"
 
     let no_hdr = provider_with_protocol("p", .OpenAiChat, "https://host.example/v1", "sk-test")
     no_hdr.auth_header = ""
-    let hs = no_hdr.build_headers()
+    let hs = provider_config_build_headers(no_hdr)
     assert hs.len() == 1u64
     assert !aip_has_header_name(hs, "")
 }
@@ -558,51 +558,51 @@ test "media_provider_preset covers all 7 non-text-only upstream providers and au
     let .Some(aai) = media_provider_preset("assemblyai") else { assert false; return }
     assert aai.base_url == "https://api.assemblyai.com" && aai.env_key == "ASSEMBLYAI_API_KEY"
     assert aai.transcription == .Some(.AssemblyAi) && aai.speech is .None
-    assert aip_has_header(aai.build_headers("k"), "Authorization", "k")
+    assert aip_has_header(media_preset_build_headers(aai, "k"), "Authorization", "k")
 
     let .Some(bp) = media_provider_preset("byteplus") else { assert false; return }
     assert bp.base_url == "https://ark.ap-southeast.bytepluses.com/api/v3" && bp.env_key == "BYTEPLUS_API_KEY"
     assert bp.video == .Some(.Seedance)
-    assert aip_has_header(bp.build_headers("k"), "Authorization", "Bearer k")
+    assert aip_has_header(media_preset_build_headers(bp, "k"), "Authorization", "Bearer k")
 
     let .Some(car) = media_provider_preset("cartesia") else { assert false; return }
     assert car.base_url == "https://api.cartesia.ai" && car.env_key == "CARTESIA_API_KEY"
     assert car.speech == .Some(.Cartesia)
-    let car_hs = car.build_headers("k")
+    let car_hs = media_preset_build_headers(car, "k")
     assert aip_has_header(car_hs, "Authorization", "Bearer k")
     assert aip_has_header(car_hs, "Cartesia-Version", "2026-08-14")
 
     let .Some(dg) = media_provider_preset("deepgram") else { assert false; return }
     assert dg.base_url == "https://api.deepgram.com" && dg.env_key == "DEEPGRAM_API_KEY"
     assert dg.speech == .Some(.Deepgram) && dg.transcription == .Some(.Deepgram)
-    assert aip_has_header(dg.build_headers("k"), "Authorization", "Token k")
+    assert aip_has_header(media_preset_build_headers(dg, "k"), "Authorization", "Token k")
 
     let .Some(el) = media_provider_preset("elevenlabs") else { assert false; return }
     assert el.base_url == "https://api.elevenlabs.io" && el.env_key == "ELEVENLABS_API_KEY"
     assert el.speech == .Some(.ElevenLabs) && el.transcription == .Some(.ElevenLabs)
-    assert aip_has_header(el.build_headers("k"), "xi-api-key", "k")
+    assert aip_has_header(media_preset_build_headers(el, "k"), "xi-api-key", "k")
 
     let .Some(ts) = media_provider_preset("typesafe-ai") else { assert false; return }
     assert ts.base_url == "https://api.typesafe.ai/v1" && ts.env_key == "TYPESAFE_API_KEY"
     assert ts.metadata_key == "typesafe"
     assert ts.decision == .Some(.SystemOne)
-    let ts_hs = ts.build_headers("k")
+    let ts_hs = media_preset_build_headers(ts, "k")
     assert aip_has_header(ts_hs, "Authorization", "Bearer k")
     assert aip_has_header(ts_hs, "TypeSafe-Danger-Zone-Images", "true")
-    assert ts.build_headers("").len() == 1u64
+    assert media_preset_build_headers(ts, "").len() == 1u64
 
     let .Some(ve) = media_provider_preset("volcengine") else { assert false; return }
     assert ve.base_url == "https://ark.cn-beijing.volces.com/api/v3" && ve.env_key == "ARK_API_KEY"
     assert ve.video == .Some(.Seedance)
-    assert aip_has_header(ve.build_headers("k"), "Authorization", "Bearer k")
+    assert aip_has_header(media_preset_build_headers(ve, "k"), "Authorization", "Bearer k")
 
     let vm = vertex_messages_config(.AccessToken { token: "tok" }, "proj-1", "")
     assert vm.protocol == .Anthropic && vm.project == "proj-1" && vm.r#region == "global"
 
     let custom_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1/", path: "/decisions", api_key: "k" }
-    assert custom_path.endpoint_url("m") == "https://api.example.com/v1/decisions"
+    assert provider_config_endpoint_url(custom_path, "m") == "https://api.example.com/v1/decisions"
     let bare_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1", path: "custom/chat", api_key: "k" }
-    assert bare_path.endpoint_url("m") == "https://api.example.com/v1/custom/chat"
+    assert provider_config_endpoint_url(bare_path, "m") == "https://api.example.com/v1/custom/chat"
     let root_path = ProviderConfig { id: "custom", base_url: "https://api.example.com/v1/", path: "/", api_key: "k" }
-    assert root_path.endpoint_url("m") == "https://api.example.com/v1"
+    assert provider_config_endpoint_url(root_path, "m") == "https://api.example.com/v1"
 }

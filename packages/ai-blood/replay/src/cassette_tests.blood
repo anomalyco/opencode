@@ -2,19 +2,19 @@
 namespace ai_replay
 
 test "rejects incomplete streams and malformed SSE JSON" {
-    let st = ai.ChatStreamState.new()
+    let st = ai.codec.Decoder.new(.OpenAiChat)
     let out: Vec<ai.StreamEvent> = []
     let data: str = "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}"
     let incomplete: bool = try {
-        ai.openai_chat_feed_data(mut st, data, mut out)?
-        ai.openai_chat_finish(mut st, mut out, .RequireReason)?
+        st.feed_sse("", data, mut out)?
+        st.finish(mut out, .RequireReason)?
         false
     } catch { e => e.kind == .IncompleteStream }
     assert incomplete
-    let st2 = ai.ChatStreamState.new()
+    let st2 = ai.codec.Decoder.new(.OpenAiChat)
     let out2: Vec<ai.StreamEvent> = []
     let bad: bool = try {
-        ai.openai_chat_feed_data(mut st2, "{\"broken\":", mut out2)?
+        st2.feed_sse("", "{\"broken\":", mut out2)?
         false
     } catch { e => e.kind == .InvalidOutput }
     assert bad

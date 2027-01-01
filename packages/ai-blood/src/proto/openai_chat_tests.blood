@@ -45,7 +45,7 @@ priv fn oacrt_count_text_end(evs: Vec<StreamEvent>) -> u64 {
 
 test "oac captures nested google message thought_signature with direct fallback" {
     // Final text delta carrying only nested extra_content.google.thought_signature alongside stop.
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":\"Sunny in Paris,\",\"role\":\"assistant\"},\"index\":0}]}", mut out)?
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":\" cool in Tokyo.\",\"role\":\"assistant\"},\"index\":0}]}", mut out)?
@@ -57,21 +57,21 @@ test "oac captures nested google message thought_signature with direct fallback"
     assert oacrt_last_text_sig(out) == .Some("sig_nested_final")
 
     // Nested signature takes precedence over direct signature on the same delta.
-    let st_both = ChatStreamState.new()
+    let st_both = chat_stream_state_new()
     let out_both: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_both, "{\"choices\":[{\"delta\":{\"content\":\"ok\",\"extra_content\":{\"google\":{\"thought_signature\":\"sig_nested\"}},\"thought_signature\":\"sig_direct\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out_both)?
     openai_chat_finish(mut st_both, mut out_both, .RequireReason)?
     assert oacrt_last_text_sig(out_both) == .Some("sig_nested")
 
     // Empty nested signature falls back to direct thought_signature.
-    let st_fb = ChatStreamState.new()
+    let st_fb = chat_stream_state_new()
     let out_fb: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_fb, "{\"choices\":[{\"delta\":{\"content\":\"ok\",\"extra_content\":{\"google\":{\"thought_signature\":\"\"}},\"thought_signature\":\"sig_direct_fb\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out_fb)?
     openai_chat_finish(mut st_fb, mut out_fb, .RequireReason)?
     assert oacrt_last_text_sig(out_fb) == .Some("sig_direct_fb")
 
     // Signature-only nested delta still flushes on a synthetic TextEnd.
-    let st_only = ChatStreamState.new()
+    let st_only = chat_stream_state_new()
     let out_only: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_only, "{\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"sig_only\"}},\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out_only)?
     openai_chat_finish(mut st_only, mut out_only, .RequireReason)?
@@ -79,7 +79,7 @@ test "oac captures nested google message thought_signature with direct fallback"
     assert oacrt_last_text_sig(out_only) == .Some("sig_only")
 
     // Non-string direct thought_signature is still rejected even when nested signature is present.
-    let st_bad = ChatStreamState.new()
+    let st_bad = chat_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     let bad_err: Option<ErrorKind> = oacrt_try_feed(
         mut st_bad,
@@ -432,7 +432,7 @@ test "oac encodes required and named tool_choice when tools are present" {
         tool_choice: .Some(.Required),
     }
     let root_req: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_req, cfg))?
-    assert ai.internal.json_str(root_req, "tool_choice") == .Some("required")
+    assert json_str(root_req, "tool_choice") == .Some("required")
 
     let req_named = Request {
         model: "test-model",
@@ -442,8 +442,8 @@ test "oac encodes required and named tool_choice when tools are present" {
     }
     let root_named: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_named, cfg))?
     let named_ok: bool = match root_named.get_view("tool_choice") {
-        .Some(tc) => ai.internal.json_str(tc, "type") == .Some("function") && match tc.get_view("function") {
-            .Some(fn_obj) => ai.internal.json_str(fn_obj, "name") == .Some("lookup"),
+        .Some(tc) => json_str(tc, "type") == .Some("function") && match tc.get_view("function") {
+            .Some(fn_obj) => json_str(fn_obj, "name") == .Some("lookup"),
             .None => false,
         },
         .None => false,
@@ -457,7 +457,7 @@ test "oac encodes required and named tool_choice when tools are present" {
         tool_choice: .Some(.Auto),
     }
     let root_auto: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_auto, cfg))?
-    assert ai.internal.json_str(root_auto, "tool_choice") == .Some("auto")
+    assert json_str(root_auto, "tool_choice") == .Some("auto")
 
     let req_none = Request {
         model: "test-model",
@@ -466,7 +466,7 @@ test "oac encodes required and named tool_choice when tools are present" {
         tool_choice: .Some(.Disabled),
     }
     let root_none: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_none, cfg))?
-    assert ai.internal.json_str(root_none, "tool_choice") == .Some("none")
+    assert json_str(root_none, "tool_choice") == .Some("none")
 
     let req_no_tools = Request {
         model: "test-model",
@@ -499,7 +499,7 @@ test "oac compares every supported delta field before and after terminal finish"
     let term: str = "{\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}"
     for ci: u64 in 0u64..cases.len() {
         let frame: str = "{\"choices\":[{\"delta\":${cases[ci].delta_json}}]}"
-        let st_pre = ChatStreamState.new()
+        let st_pre = chat_stream_state_new()
         let out_pre: Vec<StreamEvent> = []
         let pre_res: Option<ErrorKind> = oacrt_try_feed(mut st_pre, frame, mut out_pre)
         if cases[ci].ok_before {
@@ -508,7 +508,7 @@ test "oac compares every supported delta field before and after terminal finish"
             assert pre_res == .Some(.InvalidOutput)
         }
 
-        let st_post = ChatStreamState.new()
+        let st_post = chat_stream_state_new()
         let out_post: Vec<StreamEvent> = []
         assert oacrt_try_feed(mut st_post, term, mut out_post).is_none()
         let post_res: Option<ErrorKind> = oacrt_try_feed(mut st_post, frame, mut out_post)
@@ -521,20 +521,20 @@ test "oac compares every supported delta field before and after terminal finish"
 }
 
 test "oac keeps explicit-zero choice selection, root usage precedence, and later-choice validation" {
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":\"imp\"},\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":1}},{\"index\":0,\"delta\":{\"content\":\"exp\"},\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}]}", mut out)?
     assert oacrt_join_text(out) == "exp" && st.usage.input_tokens == 7u64 && st.usage.output_tokens == 3u64 && st.usage.total_tokens == 10u64
     openai_chat_feed_data(mut st, "{\"choices\":[{\"index\":0,\"delta\":{},\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":50}}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":4}}", mut out)?
     assert st.usage.input_tokens == 8u64 && st.usage.output_tokens == 4u64 && st.usage.total_tokens == 12u64
 
-    let st_bad = ChatStreamState.new()
+    let st_bad = chat_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     assert oacrt_try_feed(mut st_bad, "{\"choices\":[{\"index\":0,\"delta\":{}},\"bad\"]}", mut out_bad) == .Some(.InvalidOutput)
 }
 
 test "oac doc parity: duplicate keys, escapes, invalid numeric indices, and trailing tokens" {
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"old\",\"content\":\"hi\\n\\\"ok\\\"\\ud83d\\ude00\"}}],\"usage\":{\"prompt_tokens\":1,\"prompt_tokens\":9,\"completion_tokens\":2}}", mut out)?
     assert oacrt_join_text(out) == "hi\n\"ok\"\u{1f600}"
@@ -548,14 +548,14 @@ test "oac doc parity: duplicate keys, escapes, invalid numeric indices, and trai
         "{\"choices\":[]} trailing",
     ]
     for bi: u64 in 0u64..bad_frames.len() {
-        let sb = ChatStreamState.new()
+        let sb = chat_stream_state_new()
         let ob: Vec<StreamEvent> = []
         assert oacrt_try_feed(mut sb, bad_frames[bi], mut ob) == .Some(.InvalidOutput)
     }
 }
 
 test "oac doc parity: preserves exact decimal text in retained reasoning_details" {
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, "{\"choices\":[{\"index\":1,\"delta\":{}},null,{\"index\":0,\"delta\":{\"reasoning_details\":[{\"type\":\"ignored\",\"x\":1.50},{\"type\":\"reasoning.text\",\"text\":\"step\",\"score\": 1.00000000000000000001 ,\"trail\":1.50},{\"type\":\"reasoning.encrypted\",\"data\":\"enc\",\"ratio\":1e2}]}}]}", mut out)?
     assert st.reasoning_details_json.len() == 2u64
@@ -571,7 +571,7 @@ test "oac rejects malformed choice frames atomically without emitting text or us
         "{\"usage\":{\"prompt_tokens\":9},\"choices\":[{\"delta\":{\"content\":\"x\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\"}},{\"index\":1,\"id\":123}]}}]}",
     ]
     for i: u64 in 0u64..bad_frames.len() {
-        let st = ChatStreamState.new()
+        let st = chat_stream_state_new()
         let out: Vec<StreamEvent> = []
         assert oacrt_try_feed(mut st, bad_frames[i], mut out) == .Some(.InvalidOutput)
         assert st.failed_error.is_some() && !st.step_started && !st.text_open
@@ -583,7 +583,7 @@ test "oac rejects malformed choice frames atomically without emitting text or us
     }
 
     // Valid single-part text and streaming tool-call argument continuation still commit cleanly.
-    let st_ok = ChatStreamState.new()
+    let st_ok = chat_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}", mut out_ok)?
     openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]}}]}", mut out_ok)?
@@ -613,20 +613,20 @@ test "oac queues consecutive system updates in linear time during tool runs" {
     msgs.push(Message { role: .User, parts: [.Text { text: "after" }] })
     let body: str = openai_chat_encode_request(Request { model: "m", messages: msgs }, provider_opencode("k"))
     let root: std.json.Value = std.json.decode<std.json.Value>(body)?
-    let .Some(arr) = ai.internal.json_get(root, "messages") else { assert false; return }
+    let .Some(arr) = json_get(root, "messages") else { assert false; return }
     let arr_len: u64 = match arr { .List { items } => items.len(), _ => 0u64 }
     assert arr_len == sys_count + 4u64
-    assert match ais_opt_at(arr, 0u64) { .Some(m) => ai.internal.json_str(m, "role") == .Some("assistant"), .None => false }
-    assert match ais_opt_at(arr, 1u64) { .Some(m) => ai.internal.json_str(m, "role") == .Some("tool"), .None => false }
-    assert match ais_opt_at(arr, 2u64) { .Some(m) => ai.internal.json_str(m, "role") == .Some("user"), .None => false }
-    assert match ais_opt_at(arr, 3u64) { .Some(m) => ai.internal.json_str(m, "content") == .Some("u0"), .None => false }
-    assert match ais_opt_at(arr, 2u64 + sys_count) { .Some(m) => ai.internal.json_str(m, "content") == .Some("u511"), .None => false }
-    assert match ais_opt_at(arr, 3u64 + sys_count) { .Some(m) => ai.internal.json_str(m, "content") == .Some("after"), .None => false }
+    assert match ais_opt_at(arr, 0u64) { .Some(m) => json_str(m, "role") == .Some("assistant"), .None => false }
+    assert match ais_opt_at(arr, 1u64) { .Some(m) => json_str(m, "role") == .Some("tool"), .None => false }
+    assert match ais_opt_at(arr, 2u64) { .Some(m) => json_str(m, "role") == .Some("user"), .None => false }
+    assert match ais_opt_at(arr, 3u64) { .Some(m) => json_str(m, "content") == .Some("u0"), .None => false }
+    assert match ais_opt_at(arr, 2u64 + sys_count) { .Some(m) => json_str(m, "content") == .Some("u511"), .None => false }
+    assert match ais_opt_at(arr, 3u64 + sys_count) { .Some(m) => json_str(m, "content") == .Some("after"), .None => false }
 }
 
 test "oac unified tool-slot resolution handles sparse continuations, index collisions, and atomic late id conflicts" {
     // Sparse wire indices + indexless batch collision against an existing slot at index 1.
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c_one\",\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut out)?
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":5,\"id\":\"c_five\",\"function\":{\"name\":\"fifth\",\"arguments\":\"{\\\"b\\\":\"}}]}}]}", mut out)?
@@ -648,7 +648,7 @@ test "oac unified tool-slot resolution handles sparse continuations, index colli
     assert seen_five && seen_six
 
     // Malformed entry after an index reuse leaves prior tools, aliases, usage, and events unchanged.
-    let st_bad = ChatStreamState.new()
+    let st_bad = chat_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_bad, "{\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1},\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":\"}}]}}]}", mut out_bad)?
     let before_events: u64 = out_bad.len()
@@ -687,7 +687,7 @@ test "oac rejects mistyped start fields while a tool call is pending" {
         "{\"choices\":[{\"delta\":{}}],\"usage\":\"bad\"}",
     ]
     for bi: u64 in 0u64..bad.len() {
-        let st = ChatStreamState.new()
+        let st = chat_stream_state_new()
         let out: Vec<StreamEvent> = []
         openai_chat_feed_data(mut st, setup, mut out)?
         assert oacrt_try_feed(mut st, bad[bi], mut out) == .Some(.InvalidOutput)
@@ -710,7 +710,7 @@ priv fn oacrt_find_tool_args(evs: Vec<StreamEvent>, target_id: str, target_name:
 
 test "oac_slot_alloc_index wraps past occupied index 0 to index 1 in single and multi-call frames" {
     // Single-call frames: occupy index 0, then u64.MAX, then indexless fresh ID -> index 1, then continue at index 1.
-    let st_one = ChatStreamState.new()
+    let st_one = chat_stream_state_new()
     let out_one: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_one, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_zero\",\"function\":{\"name\":\"fn_zero\",\"arguments\":\"{\\\"z\\\":0}\"}}]}}]}", mut out_one)?
     openai_chat_feed_data(mut st_one, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":18446744073709551615,\"id\":\"c_max\",\"function\":{\"name\":\"fn_max\",\"arguments\":\"{\\\"m\\\":1}\"}}]}}]}", mut out_one)?
@@ -722,7 +722,7 @@ test "oac_slot_alloc_index wraps past occupied index 0 to index 1 in single and 
     assert oacrt_find_tool_args(out_one, "c_fresh", "fn_fresh") == .Some("{\"f\":42}")
 
     // Multi-call frames across turns: pos 0 collides with c_zero so alloc wraps 0 -> 1.
-    let st_many = ChatStreamState.new()
+    let st_many = chat_stream_state_new()
     let out_many: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_many, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_zero\",\"function\":{\"name\":\"fn_zero\",\"arguments\":\"{\\\"z\\\":\"}},{\"index\":18446744073709551615,\"id\":\"c_max\",\"function\":{\"name\":\"fn_max\",\"arguments\":\"{\\\"m\\\":1}\"}}]}}]}", mut out_many)?
     openai_chat_feed_data(mut st_many, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c_fresh\",\"function\":{\"name\":\"fn_fresh\",\"arguments\":\"{\\\"f\\\":\"}},{\"index\":0,\"function\":{\"arguments\":\"0}\"}}]}}]}", mut out_many)?
@@ -734,7 +734,7 @@ test "oac_slot_alloc_index wraps past occupied index 0 to index 1 in single and 
     assert oacrt_find_tool_args(out_many, "c_fresh", "fn_fresh") == .Some("{\"f\":9}")
 
     // Same multi-call frame wrap: u64.MAX wraps ctx.next_idx to 0 mid-batch; pos 2 collides with index 2 -> index 1.
-    let st_mid = ChatStreamState.new()
+    let st_mid = chat_stream_state_new()
     let out_mid: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_mid, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"c_two\",\"function\":{\"name\":\"fn_two\",\"arguments\":\"{\\\"t\\\":2}\"}}]}}]}", mut out_mid)?
     openai_chat_feed_data(mut st_mid, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_zero\",\"function\":{\"name\":\"fn_zero\",\"arguments\":\"{\\\"z\\\":0}\"}},{\"index\":18446744073709551615,\"id\":\"c_max\",\"function\":{\"name\":\"fn_max\",\"arguments\":\"{\\\"m\\\":1}\"}},{\"id\":\"c_fresh\",\"function\":{\"name\":\"fn_fresh\",\"arguments\":\"{\\\"f\\\":\"}}]}}]}", mut out_mid)?
@@ -747,30 +747,30 @@ test "oac_slot_alloc_index wraps past occupied index 0 to index 1 in single and 
 
 test "oac terminal frame requires tool call names on all pending slots" {
     // Singleton terminal frame accepts a call named on that frame and rejects an unnamed existing or new call.
-    let st_ok = ChatStreamState.new()
+    let st_ok = chat_stream_state_new()
     let out_ok: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{\\\"x\\\":\"}}]}}]}", mut out_ok)?
     openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"fn_a\",\"arguments\":\"1}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_ok)?
     openai_chat_finish(mut st_ok, mut out_ok, .RequireReason)?
     assert oacrt_find_tool_args(out_ok, "call_a", "fn_a") == .Some("{\"x\":1}")
 
-    let st_ex = ChatStreamState.new()
+    let st_ex = chat_stream_state_new()
     let out_ex: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_ex, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}}]}}]}", mut out_ex)?
     assert oacrt_try_feed(mut st_ex, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_ex) == .Some(.InvalidOutput)
 
-    let st_nw = ChatStreamState.new()
+    let st_nw = chat_stream_state_new()
     let out_nw: Vec<StreamEvent> = []
     assert oacrt_try_feed(mut st_nw, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_nw) == .Some(.InvalidOutput)
 
     // Naming slot 1 on a singleton terminal frame still rejects an unnamed sibling slot 0, and a
     // delta-less terminal frame also rejects an unnamed pending tool call.
-    let st_sib = ChatStreamState.new()
+    let st_sib = chat_stream_state_new()
     let out_sib: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_sib, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"call_b\",\"function\":{\"arguments\":\"{}\"}}]}}]}", mut out_sib)?
     assert oacrt_try_feed(mut st_sib, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"fn_b\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_sib) == .Some(.InvalidOutput)
 
-    let st_nd = ChatStreamState.new()
+    let st_nd = chat_stream_state_new()
     let out_nd: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_nd, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}}]}}]}", mut out_nd)?
     assert oacrt_try_feed(mut st_nd, "{\"choices\":[{\"finish_reason\":\"tool_calls\"}]}", mut out_nd) == .Some(.InvalidOutput)
@@ -920,7 +920,7 @@ priv fn oact_count_kind(evs: Vec<StreamEvent>, kind: u8) -> u64 {
 
 test "oac freezes first terminal reason, seals DONE, and latches feed errors" {
     let tc: str = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}"
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, tc, mut out)?
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}", mut out)?
@@ -939,7 +939,7 @@ test "oac freezes first terminal reason, seals DONE, and latches feed errors" {
     assert oact_count_kind(out, 2) == 0
     assert st.finish_reason == .Some(.Length)
 
-    let st_rep = ChatStreamState.new()
+    let st_rep = chat_stream_state_new()
     let out_rep: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_rep, "{\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}", mut out_rep)?
     openai_chat_feed_data(mut st_rep, "{\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}", mut out_rep)?
@@ -950,12 +950,12 @@ test "oac freezes first terminal reason, seals DONE, and latches feed errors" {
     openai_chat_finish(mut st_rep, mut out_rep, .AllowPartial)?
     assert st_rep.usage.total_tokens == 5
 
-    let st_content = ChatStreamState.new()
+    let st_content = chat_stream_state_new()
     let out_content: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_content, "{\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}", mut out_content)?
     assert oact_try_feed(mut st_content, "{\"choices\":[{\"delta\":{\"content\":\"b\"}}]}", mut out_content).is_some()
 
-    let st_done = ChatStreamState.new()
+    let st_done = chat_stream_state_new()
     let out_done: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_done, "[DONE]", mut out_done)?
     let inc_ok: bool = match oact_try_finish(mut st_done, mut out_done, .RequireReason) {
@@ -964,7 +964,7 @@ test "oac freezes first terminal reason, seals DONE, and latches feed errors" {
     }
     assert inc_ok
 
-    let st_err = ChatStreamState.new()
+    let st_err = chat_stream_state_new()
     let out_err: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_err, tc, mut out_err)?
     openai_chat_feed_data(mut st_err, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut out_err)?
@@ -979,7 +979,7 @@ test "oac freezes first terminal reason, seals DONE, and latches feed errors" {
 
 test "oac enforces tool index-id bindings, batch position, sparse continuation, and u64 max wrap" {
     // Reusing an occupied wire index with a new id allocates a fresh slot and aliases the index.
-    let st_chg = ChatStreamState.new()
+    let st_chg = chat_stream_state_new()
     let out_chg: Vec<StreamEvent> = []
     let chg_1 = "{\"choices\":[{\"delta\":{\"tool_calls\":"
     let chg_c1 = "${chg_1}[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\"}}]}}]}"
@@ -991,13 +991,13 @@ test "oac enforces tool index-id bindings, batch position, sparse continuation, 
     assert st_chg.tools[1u64].index == 1u64
 
     // Matches openai-chat.ts: first non-empty tool name wins on a subsequent delta for the same slot.
-    let st_nm = ChatStreamState.new()
+    let st_nm = chat_stream_state_new()
     let out_nm: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_nm, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\"}}]}}]}", mut out_nm)?
     assert oact_try_feed(mut st_nm, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"b\"}}]}}]}", mut out_nm).is_none()
     assert st_nm.tools[0u64].name == "a"
 
-    let st_par = ChatStreamState.new()
+    let st_par = chat_stream_state_new()
     let out_par: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_par, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"p1\",\"function\":{\"name\":\"f1\",\"arguments\":\"{\\\"k\\\":\"}},{\"id\":\"p2\",\"function\":{\"name\":\"f2\",\"arguments\":\"{\\\"m\\\":\"}}]}}]}", mut out_par)?
     openai_chat_feed_data(mut st_par, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"1}\"}},{\"function\":{\"arguments\":\"2}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_par)?
@@ -1012,7 +1012,7 @@ test "oac enforces tool index-id bindings, batch position, sparse continuation, 
     }
     assert p1_ok && p2_ok
 
-    let st_sp = ChatStreamState.new()
+    let st_sp = chat_stream_state_new()
     let out_sp: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_sp, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"s1\",\"function\":{\"name\":\"f1\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut out_sp)?
     openai_chat_feed_data(mut st_sp, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"s2\",\"function\":{\"name\":\"f2\",\"arguments\":\"{\\\"b\\\":\"}}]}}]}", mut out_sp)?
@@ -1028,7 +1028,7 @@ test "oac enforces tool index-id bindings, batch position, sparse continuation, 
     }
     assert s1_ok && s2_ok
 
-    let st_wrap = ChatStreamState.new()
+    let st_wrap = chat_stream_state_new()
     let out_wrap: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_wrap, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_18446744073709551615\",\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}}]}}]}", mut out_wrap)?
     openai_chat_feed_data(mut st_wrap, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":18446744073709551615,\"function\":{\"name\":\"b\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_wrap)?
@@ -1043,7 +1043,7 @@ test "oac enforces tool index-id bindings, batch position, sparse continuation, 
 }
 
 test "oac handles refusal, blank finish reasons, legacy function_call, and typed arguments" {
-    let st_ref = ChatStreamState.new()
+    let st_ref = chat_stream_state_new()
     let out_ref: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_ref, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"r1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}", mut out_ref)?
     openai_chat_feed_data(mut st_ref, "{\"choices\":[{\"delta\":{\"refusal\":\"\"}}]}", mut out_ref)?
@@ -1063,29 +1063,29 @@ test "oac handles refusal, blank finish reasons, legacy function_call, and typed
     }
     assert saw_ref_text
 
-    let st_blank = ChatStreamState.new()
+    let st_blank = chat_stream_state_new()
     let out_blank: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_blank, "{\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"   \"}]}", mut out_blank)?
     assert st_blank.finish_reason.is_none()
     assert oact_try_finish(mut st_blank, mut out_blank, .RequireReason).is_some()
 
-    let st_fc1 = ChatStreamState.new()
+    let st_fc1 = chat_stream_state_new()
     let out_fc1: Vec<StreamEvent> = []
     assert oact_try_feed(mut st_fc1, "{\"choices\":[{\"delta\":{\"function_call\":{\"name\":\"f\",\"arguments\":\"{}\"}},\"finish_reason\":\"function_call\"}]}", mut out_fc1).is_some()
 
-    let st_fc2 = ChatStreamState.new()
+    let st_fc2 = chat_stream_state_new()
     let out_fc2: Vec<StreamEvent> = []
     assert oact_try_feed(mut st_fc2, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"function_call\"}]}", mut out_fc2).is_some()
 
-    let st_arg_num = ChatStreamState.new()
+    let st_arg_num = chat_stream_state_new()
     let out_arg_num: Vec<StreamEvent> = []
     assert oact_try_feed(mut st_arg_num, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a1\",\"function\":{\"name\":\"f\",\"arguments\":123}}]}}]}", mut out_arg_num).is_some()
 
-    let st_arg_obj = ChatStreamState.new()
+    let st_arg_obj = chat_stream_state_new()
     let out_arg_obj: Vec<StreamEvent> = []
     assert oact_try_feed(mut st_arg_obj, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a2\",\"function\":{\"name\":\"f\",\"arguments\":{\"k\":1}}}]}}]}", mut out_arg_obj).is_some()
 
-    let st_arg_ws = ChatStreamState.new()
+    let st_arg_ws = chat_stream_state_new()
     let out_arg_ws: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_arg_ws, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a3\",\"function\":{\"name\":\"f\",\"arguments\":\"   \"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_arg_ws)?
     openai_chat_finish(mut st_arg_ws, mut out_arg_ws, .RequireReason)?
@@ -1098,7 +1098,7 @@ test "oac handles refusal, blank finish reasons, legacy function_call, and typed
     }
     assert ws_ok
 
-    let st_arg_abs = ChatStreamState.new()
+    let st_arg_abs = chat_stream_state_new()
     let out_arg_abs: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_arg_abs, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a4\",\"function\":{\"name\":\"f\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_arg_abs)?
     openai_chat_finish(mut st_arg_abs, mut out_arg_abs, .RequireReason)?
@@ -1112,7 +1112,7 @@ test "oac handles refusal, blank finish reasons, legacy function_call, and typed
 }
 
 test "oac preserves reasoning field and metadata, validates cost, and normalizes usage" {
-    let st_r = ChatStreamState.new()
+    let st_r = chat_stream_state_new()
     let out_r: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_r, "{\"choices\":[{\"delta\":{\"reasoning\":\"step 1\"}}]}", mut out_r)?
     openai_chat_feed_data(mut st_r, "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"signature\":\"sig_r\"}]}}]}", mut out_r)?
@@ -1133,7 +1133,7 @@ test "oac preserves reasoning field and metadata, validates cost, and normalizes
     }
     assert rs_ok && re_ok
 
-    let st_op = ChatStreamState.new()
+    let st_op = chat_stream_state_new()
     let out_op: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"reasoning_opaque\":\"op_tok\"}}]}", mut out_op)?
     openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}", mut out_op)?
@@ -1147,19 +1147,19 @@ test "oac preserves reasoning field and metadata, validates cost, and normalizes
     }
     assert op_ok
 
-    let st_cost = ChatStreamState.new()
+    let st_cost = chat_stream_state_new()
     let out_cost: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_cost, "{\"choices\":[],\"usage\":{\"cost\":-0.5,\"opencode\":{\"list_cost\":1.25}}}", mut out_cost)?
     assert !st_cost.usage.has_cost
     openai_chat_feed_data(mut st_cost, "{\"choices\":[],\"usage\":{\"cost\":0}}", mut out_cost)?
     assert st_cost.usage.has_cost && st_cost.usage.cost_usd == 0.0
 
-    let st_nano = ChatStreamState.new()
+    let st_nano = chat_stream_state_new()
     let out_nano: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_nano, "{\"choices\":[],\"copilot_usage\":{\"total_nano_aiu\":100000000000}}", mut out_nano)?
     assert st_nano.usage.has_cost && st_nano.usage.cost_usd == 1.0
 
-    let st_u = ChatStreamState.new()
+    let st_u = chat_stream_state_new()
     let out_u: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_u, "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170}}", mut out_u)?
     assert st_u.usage.input_tokens == 100
@@ -1167,7 +1167,7 @@ test "oac preserves reasoning field and metadata, validates cost, and normalizes
     assert st_u.usage.reasoning_tokens == 20
     assert st_u.usage.total_tokens == 170
 
-    let st_sat = ChatStreamState.new()
+    let st_sat = chat_stream_state_new()
     let out_sat: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_sat, "{\"choices\":[],\"usage\":{\"prompt_tokens\":18446744073709551615,\"completion_tokens\":5,\"opencode\":{\"tokens\":{\"cache_write_5m\":18446744073709551615,\"cache_write_1h\":2}}}}", mut out_sat)?
     assert st_sat.usage.total_tokens == std.u64.MAX
@@ -1214,7 +1214,7 @@ priv fn oact_last_text_sig(evs: Vec<StreamEvent>) -> Option<str> {
 }
 
 test "oac decodes mistral structured delta.content arrays and rejects invalid shapes" {
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[]}}]}", mut out)?
     openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[]}]}}]}", mut out)?
@@ -1225,7 +1225,7 @@ test "oac decodes mistral structured delta.content arrays and rejects invalid sh
     assert oact_join_deltas(out, true) == "step 1 step 2more"
     assert oact_join_deltas(out, false) == "ans!"
 
-    let st_late = ChatStreamState.new()
+    let st_late = chat_stream_state_new()
     let out_late: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_late, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_late)?
     assert oact_is_invalid_output(oact_try_feed(mut st_late, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"late\"}]}}]}", mut out_late))
@@ -1246,7 +1246,7 @@ test "oac decodes mistral structured delta.content arrays and rejects invalid sh
     ]
     let all_bad_ok: bool = true
     for i in 0..bad_contents.len() {
-        let st_b = ChatStreamState.new()
+        let st_b = chat_stream_state_new()
         let out_b: Vec<StreamEvent> = []
         let raw_c: str = bad_contents[i]
         let frame: str = "{\"choices\":[{\"delta\":{\"content\":${raw_c}}}]}"
@@ -1258,7 +1258,7 @@ test "oac decodes mistral structured delta.content arrays and rejects invalid sh
 }
 
 test "oac emits per-call ToolInputError while keeping valid siblings and blank zero-arg calls" {
-    let st_bad = ChatStreamState.new()
+    let st_bad = chat_stream_state_new()
     let out_bad: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_bad, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"ok\\\"}\"}},{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"partial\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_bad)?
     openai_chat_finish(mut st_bad, mut out_bad, .RequireReason)?
@@ -1276,13 +1276,13 @@ test "oac emits per-call ToolInputError while keeping valid siblings and blank z
     }
     assert got_ok && got_err
 
-    let st_trail = ChatStreamState.new()
+    let st_trail = chat_stream_state_new()
     let out_trail: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_trail, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1} extra\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_trail)?
     openai_chat_finish(mut st_trail, mut out_trail, .RequireReason)?
     assert st_trail.failed_error.is_none() && oact_count_kind(out_trail, 2) == 0 && oact_count_kind(out_trail, 3) == 1
 
-    let st_empty = ChatStreamState.new()
+    let st_empty = chat_stream_state_new()
     let out_empty: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_empty, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"ping\",\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_empty)?
     openai_chat_finish(mut st_empty, mut out_empty, .RequireReason)?
@@ -1301,7 +1301,7 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
     for split: u64 in 0u64..(OAC_ENC_MARKER_LEN + 1u64) {
         let head: str = if split > 0u64 { marker[0u64..split].clone() } else { "" }
         let tail: str = if split < OAC_ENC_MARKER_LEN { marker[split..OAC_ENC_MARKER_LEN].clone() } else { "" }
-        let st = ChatStreamState.new()
+        let st = chat_stream_state_new()
         let out: Vec<StreamEvent> = []
         let f1: str = "{\"choices\":[{\"delta\":{\"reasoning_content\":\"Visible\\n${head}\"}}]}"
         let f2: str = "{\"choices\":[{\"delta\":{\"reasoning_content\":\"${tail}id=r1\\n\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"payload\"}]}}]}"
@@ -1322,7 +1322,7 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
     assert splits_ok
 
     // Opaque-only encrypted reasoning hides text and preserves exact raw value on replay.
-    let st_op = ChatStreamState.new()
+    let st_op = chat_stream_state_new()
     let out_op: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"__ENCRYPTED_REASONING__opaque\"}}]}", mut out_op)?
     openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}]}", mut out_op)?
@@ -1331,7 +1331,7 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
     assert oact_last_reasoning_sig(out_op) == .Some("__ENCRYPTED_REASONING__opaque")
 
     // Incomplete marker prefix is flushed verbatim without marking encrypted.
-    let st_pre = ChatStreamState.new()
+    let st_pre = chat_stream_state_new()
     let out_pre: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_pre, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"normal __ENCRYPTED_\"}}]}", mut out_pre)?
     openai_chat_feed_data(mut st_pre, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_pre)?
@@ -1340,7 +1340,7 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
     assert oact_last_reasoning_sig(out_pre).is_none()
 
     // Direct tool and message thought_signature capture and wire-location replay.
-    let st_sig = ChatStreamState.new()
+    let st_sig = chat_stream_state_new()
     let out_sig: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_sig, "{\"choices\":[{\"delta\":{\"content\":\"42\",\"tool_calls\":[{\"index\":0,\"id\":\"call_0\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"call_1\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]}}]}", mut out_sig)?
     openai_chat_feed_data(mut st_sig, "{\"choices\":[{\"delta\":{\"thought_signature\":\"msg_sig\",\"tool_calls\":[{\"index\":0,\"thought_signature\":\"tool_sig\"}]}}]}", mut out_sig)?
@@ -1369,7 +1369,7 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
         }],
     }
     // Trailing message thought_signature attaches to open TextEnd before stop.
-    let st_ts = ChatStreamState.new()
+    let st_ts = chat_stream_state_new()
     let out_ts: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_ts, "{\"choices\":[{\"delta\":{\"content\":\"42\"}}]}", mut out_ts)?
     openai_chat_feed_data(mut st_ts, "{\"choices\":[{\"delta\":{\"thought_signature\":\"tail_sig\"}}]}", mut out_ts)?
@@ -1379,14 +1379,14 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
 
     let ven_cfg = provider_with_protocol("venice", .OpenAiChat, "https://api.venice.ai/api/v1", "k")
     let ven_root: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(replay_req, ven_cfg))?
-    let ven_ok: bool = match ai.internal.json_get(ven_root, "messages") {
+    let ven_ok: bool = match json_get(ven_root, "messages") {
         .Some(ms) => match ais_opt_at(ms, 0) {
-            .Some(m0) => match ai.internal.json_get(m0, "tool_calls") {
+            .Some(m0) => match json_get(m0, "tool_calls") {
                 .Some(tcs) => match ais_opt_at(tcs, 0) {
-                    .Some(tc0) => ai.internal.json_str(m0, "reasoning_content") == .Some("Visible\n__ENCRYPTED_REASONING__id=r1\npayload")
-                        && ai.internal.json_str(m0, "thought_signature") == .Some("msg_sig")
-                        && ai.internal.json_str(tc0, "thought_signature") == .Some("tool_sig")
-                        && ai.internal.json_get(tc0, "extra_content").is_none(),
+                    .Some(tc0) => json_str(m0, "reasoning_content") == .Some("Visible\n__ENCRYPTED_REASONING__id=r1\npayload")
+                        && json_str(m0, "thought_signature") == .Some("msg_sig")
+                        && json_str(tc0, "thought_signature") == .Some("tool_sig")
+                        && json_get(tc0, "extra_content").is_none(),
                     .None => false,
                 },
                 .None => false,
@@ -1398,9 +1398,9 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
     assert ven_ok
 
     let oc_root: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(replay_req, provider_opencode("k")))?
-    let oc_ok: bool = match ai.internal.json_get(oc_root, "messages") {
+    let oc_ok: bool = match json_get(oc_root, "messages") {
         .Some(ms) => match ais_opt_at(ms, 0) {
-            .Some(m0) => match ai.internal.json_get(m0, "tool_calls") {
+            .Some(m0) => match json_get(m0, "tool_calls") {
                 .Some(tcs) => match ais_opt_at(tcs, 0) {
                     .Some(tc0) => match tc0.get_view("extra_content") {
                         .Some(ec) => match ec.get_view("google") {
@@ -1431,9 +1431,9 @@ test "oac filters venice encrypted reasoning across marker splits and replays th
         }],
     }
     let op_root: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(op_req, ven_cfg))?
-    let op_ok: bool = match ai.internal.json_get(op_root, "messages") {
+    let op_ok: bool = match json_get(op_root, "messages") {
         .Some(ms) => match ais_opt_at(ms, 0) {
-            .Some(m0) => ai.internal.json_str(m0, "reasoning_content") == .Some("__ENCRYPTED_REASONING__opaque"),
+            .Some(m0) => json_str(m0, "reasoning_content") == .Some("__ENCRYPTED_REASONING__opaque"),
             .None => false,
         },
         .None => false,
@@ -1467,7 +1467,7 @@ test "oac keeps parallel tool calls apart when new ids reuse index 0" {
     let done = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
 
     // Two parallel calls at index 0; id-less follow-up delta continues the newest call.
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     let p_fn = "{\"name\":\"lookup\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}"
     let l_fn = "{\"name\":\"lookup\",\"arguments\":\"{\\\"city\\\":\\\"\"}"
@@ -1492,7 +1492,7 @@ test "oac keeps parallel tool calls apart when new ids reuse index 0" {
     assert ids[1u64] == "call_london" && args[1u64] == "{\"city\":\"London\"}"
 
     // Interleaved chunks returning to an earlier id re-point the alias for later id-less deltas.
-    let st_ret = ChatStreamState.new()
+    let st_ret = chat_stream_state_new()
     let out_ret: Vec<StreamEvent> = []
     let fx = "{\"name\":\"f\",\"arguments\":\"{\\\"x\\\":\"}"
     let fy = "{\"name\":\"f\",\"arguments\":\"{\\\"y\\\":\"}"
@@ -1521,7 +1521,7 @@ test "oac keeps parallel tool calls apart when new ids reuse index 0" {
     assert ret_ids[1u64] == "call_b" && ret_args[1u64] == "{\"y\":2}"
 
     // Same-batch reuse at index 0 routes a trailing id-less delta to the newly aliased call.
-    let st_batch = ChatStreamState.new()
+    let st_batch = chat_stream_state_new()
     let out_batch: Vec<StreamEvent> = []
     let fa = "{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1}\"}"
     let fb = "{\"name\":\"f\",\"arguments\":\"{\\\"b\\\":\"}"
@@ -1671,7 +1671,7 @@ test "oac bridges tool results and merges consecutive user turns for strict temp
     assert strict_merge == "${head}${u_br},${bridge},${u_all}${tail_plain}"
 
     let plain_merge = std.json.decode<std.json.Value>(openai_chat_encode_request(merge_req, base_cfg))?
-    let plain_count = match ai.internal.json_get(plain_merge, "messages") {
+    let plain_count = match json_get(plain_merge, "messages") {
         .Some(.List { items }) => items.len(),
         _ => 0u64,
     }
@@ -1682,7 +1682,7 @@ test "oac does not finalize pending tool calls on unrecognized finish_reason" {
     let pre = "{\"choices\":[{\"delta\":{\"tool_calls\":["
     let paused = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"paused\"}]}"
 
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     let c1_fn = "{\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}"
     let c1 = "{\"index\":0,\"id\":\"call_1\",\"function\":${c1_fn}}"
@@ -1702,7 +1702,7 @@ test "oac does not finalize pending tool calls on unrecognized finish_reason" {
     }
     assert calls == 0u64 && saw_finish
 
-    let st_anon = ChatStreamState.new()
+    let st_anon = chat_stream_state_new()
     let out_anon: Vec<StreamEvent> = []
     let c2 = "{\"index\":0,\"id\":\"call_2\",\"function\":{\"arguments\":\"{}\"}}"
     openai_chat_feed_data(mut st_anon, "${pre}${c2}]}}]}", mut out_anon)?
@@ -1733,7 +1733,7 @@ test "oac validates temperature_raw and tool parameters_json" {
         }
         let body = openai_chat_encode_request(req, config)
         let root = std.json.decode<std.json.Value>(body)?
-        assert ai.internal.json_get(root, "temperature").is_none()
+        assert json_get(root, "temperature").is_none()
     }
 
     let ok_req = Request {
@@ -1748,18 +1748,18 @@ test "oac validates temperature_raw and tool parameters_json" {
     }
     let ok_body = openai_chat_encode_request(ok_req, config)
     let ok_root = std.json.decode<std.json.Value>(ok_body)?
-    let .Some(temp_v) = ai.internal.json_get(ok_root, "temperature") else { assert false; return }
+    let .Some(temp_v) = json_get(ok_root, "temperature") else { assert false; return }
     assert std.json.encode<std.json.Value>(temp_v) == "0.25"
-    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(tools_v) = json_get(ok_root, "tools") else { assert false; return }
     let .Some(t0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
     let .Some(t1) = ais_opt_at(tools_v, 1u64) else { assert false; return }
     let .Some(t2) = ais_opt_at(tools_v, 2u64) else { assert false; return }
-    let .Some(f0) = ai.internal.json_get(t0, "function") else { assert false; return }
-    let .Some(f1) = ai.internal.json_get(t1, "function") else { assert false; return }
-    let .Some(f2) = ai.internal.json_get(t2, "function") else { assert false; return }
-    let .Some(s0) = ai.internal.json_get(f0, "parameters") else { assert false; return }
-    let .Some(s1) = ai.internal.json_get(f1, "parameters") else { assert false; return }
-    let .Some(s2) = ai.internal.json_get(f2, "parameters") else { assert false; return }
+    let .Some(f0) = json_get(t0, "function") else { assert false; return }
+    let .Some(f1) = json_get(t1, "function") else { assert false; return }
+    let .Some(f2) = json_get(t2, "function") else { assert false; return }
+    let .Some(s0) = json_get(f0, "parameters") else { assert false; return }
+    let .Some(s1) = json_get(f1, "parameters") else { assert false; return }
+    let .Some(s2) = json_get(f2, "parameters") else { assert false; return }
     assert std.json.encode<std.json.Value>(s0) == "{}"
     assert std.json.encode<std.json.Value>(s1) == "{}"
     assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
@@ -1788,7 +1788,7 @@ test "oac shares reasoning detail retention classifier between lossless check an
         assert oac_detail_needs_lossless(node, dtype) == expect_lossless[i]
     }
 
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     let frame = "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"\"},{\"type\":\"reasoning.summary\",\"summary\":\"\"},{\"type\":\"reasoning.encrypted\",\"data\":\"\"},{\"type\":\"reasoning.encrypted\",\"data\":\"enc\"},{\"type\":\"summary\",\"summary\":\"\"},{\"type\":\"summary\",\"summary\":\"s\"},{\"type\":\"encrypted\",\"encrypted\":\"\"},{\"type\":\"encrypted\",\"encrypted\":\"e\"},{\"type\":\"unknown\",\"text\":\"x\"}]}}]}"
     openai_chat_feed_data(mut st, frame, mut out)?
@@ -1796,7 +1796,7 @@ test "oac shares reasoning detail retention classifier between lossless check an
 }
 
 test "openai_chat_finish skips supplied fallback tool-call IDs including u64 wraparound" {
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     openai_chat_feed_data(
         mut st,
@@ -1807,7 +1807,7 @@ test "openai_chat_finish skips supplied fallback tool-call IDs including u64 wra
     let ids = ait_tool_call_ids(out)
     assert ids.len() == 2u64 && ids[0u64] == "call_1" && ids[1u64] == "call_0"
 
-    let st_wrap = ChatStreamState.new()
+    let st_wrap = chat_stream_state_new()
     let out_wrap: Vec<StreamEvent> = []
     openai_chat_feed_data(
         mut st_wrap,
@@ -1844,7 +1844,7 @@ test "oac honors use_max_tokens, emit_strict, include_stream_usage, and network_
     assert body_def.contains("\"max_completion_tokens\":64") && !body_def.contains("\"max_tokens\"")
     assert body_def.contains("\"strict\":false") && body_def.contains("\"stream_options\":{\"include_usage\":true}")
 
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     let .Some(err) = oact_try_feed(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"network_error\"}]}", mut out) else {
         assert false
@@ -1858,7 +1858,7 @@ test "oac honors use_max_tokens, emit_strict, include_stream_usage, and network_
     }
     assert fin_err.kind == .ProviderInternal && fin_err.retryable
 
-    let st_post = ChatStreamState.new()
+    let st_post = chat_stream_state_new()
     let out_post: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_post, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_post)?
     let .Some(post_err) = oact_try_feed(mut st_post, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"network_error\"}]}", mut out_post) else {
@@ -1869,7 +1869,7 @@ test "oac honors use_max_tokens, emit_strict, include_stream_usage, and network_
 }
 
 test "oac marks finish_reason error as retryable ProviderUnknown initially and post-terminal" {
-    let st = ChatStreamState.new()
+    let st = chat_stream_state_new()
     let out: Vec<StreamEvent> = []
     let .Some(err) = oact_try_feed(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}", mut out) else {
         assert false
@@ -1883,7 +1883,7 @@ test "oac marks finish_reason error as retryable ProviderUnknown initially and p
     }
     assert fin_err.kind == .ProviderUnknown && fin_err.retryable && fin_err.message == "provider stream error"
 
-    let st_post = ChatStreamState.new()
+    let st_post = chat_stream_state_new()
     let out_post: Vec<StreamEvent> = []
     openai_chat_feed_data(mut st_post, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_post)?
     let .Some(post_err) = oact_try_feed(mut st_post, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}", mut out_post) else {
@@ -1923,7 +1923,7 @@ test "oac encodes all optional Request sampling, cache, tier, parallel_tool_call
     assert body.contains("\"service_tier\":\"priority\"")
     assert body.contains("\"metadata\":{\"user_id\":\"u-42\"}")
     // 64 'é' code points = 128 UTF-8 bytes.
-    let .Some(pck) = ai.internal.json_str(root, "prompt_cache_key") else { assert false; return }
+    let .Some(pck) = json_str(root, "prompt_cache_key") else { assert false; return }
     assert pck.len() == 128u64
 
     // parallel_tool_calls is omitted when no active tools are present; prompt_cache_key is omitted when cache disabled.

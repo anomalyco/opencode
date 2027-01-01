@@ -433,3 +433,101 @@ test "ai.experimental.extract calls Cloudflare Workers AI Run API and rejects ot
         assert reqs[0u64].url == "https://api.cloudflare.com/client/v4/accounts/acc1/ai/run/@cf/org/extract"
     }
 }
+
+test "media submit does not retry on 500 and retries on 429 and 503" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let vid = xai(auth: .ApiKey(std.Redacted.new("xk"))).video("m")?
+        AictSeqCtrl.push(aimct_json_reply(500u16, "{\"error\":{\"message\":\"boom\"}}")?)
+        let r500: Result<VideoJobSnapshot, Error> = try ai.video.start(vid, "waves")
+        assert r500 is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aimct_json_reply(429u16, "{\"error\":{\"message\":\"slow\"}}")?)
+        AictSeqCtrl.push(aimct_json_reply(503u16, "{\"error\":{\"message\":\"busy\"}}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"request_id\":\"v-1\"}")?)
+        let started = ai.video.start(vid, "waves")?
+        assert started.id == "v-1"
+        assert http.ClientStubCtrl.request_count() == 3u64
+    }
+}
+
+test "media cancel never retries even on 503" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let ali_vid = alibaba(location: "ap-southeast-1", auth: .ApiKey(std.Redacted.new("ak"))).video("m")?
+        AictSeqCtrl.push(aimct_json_reply(503u16, "{\"error\":{\"message\":\"busy\"}}")?)
+        let r_cancel: Result<(), Error> = try ai.video.cancel(ali_vid, "t-1")
+        assert r_cancel is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "multipart Content-Type replaces caller-supplied header case-insensitively" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let oa_tx = openai(auth: .ApiKey(std.Redacted.new("sk"))).transcription("m")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"text\":\"hi\"}")?)
+        let _ = ai.transcription.generate(
+            oa_tx,
+            [1u8, 2u8],
+            media_type: "audio/mpeg",
+            headers: [Header { name: "content-type", value: "application/json" }],
+        )?
+        let tx_reqs = http.ClientStubCtrl.requests()
+        assert tx_reqs.len() == 1u64
+        assert aimct_contains(tx_reqs[0u64].headers.get("Content-Type") ?? "", "multipart/form-data; boundary=")
+    }
+}
+
+test "ai.transcription.result preserves polling_url across subsequent polls" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let aai = assemblyai(auth: .ApiKey(std.Redacted.new("aaik"))).transcription("m")?
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"tx-1\",\"status\":\"queued\"}")?)
+        AictSeqCtrl.push(aimct_json_reply(200u16, "{\"id\":\"tx-1\",\"status\":\"completed\",\"text\":\"done\"}")?)
+        let tx_done = ai.transcription.result(aai, "tx-1", polling_url: "/proxy/tx-1", poll: aimct_fast_poll())?
+        assert tx_done.text == "done"
+        let poll_reqs = http.ClientStubCtrl.requests()
+        assert poll_reqs.len() == 2u64
+        assert poll_reqs[0u64].url.ends_with("/proxy/tx-1")
+        assert poll_reqs[1u64].url.ends_with("/proxy/tx-1")
+    }
+}
+
+test "ai.speech.generate accepts language for opencode and rejects it for openai" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let oc_sp = opencode(auth: .ApiKey(std.Redacted.new("ok"))).speech("m")?
+        AictSeqCtrl.push(aimct_bytes_reply(200u16, "audio/mpeg", [0xFFu8])?)
+        let _ = ai.speech.generate(oc_sp, "bonjour", voice: "v", language: .Some("fr"))?
+        let sp_reqs = http.ClientStubCtrl.requests()
+        assert sp_reqs.len() == 1u64
+        assert aimct_contains(aimct_body_str(sp_reqs[0u64].body), "\"language\":\"fr\"")
+
+        let oa_sp = openai(auth: .ApiKey(std.Redacted.new("sk"))).speech("m")?
+        let oa_lang: Result<SpeechResponse, Error> =
+            try ai.speech.generate(oa_sp, "bonjour", voice: "v", language: .Some("fr"))
+        assert aimct_err_kind(oa_lang) == .Some(.Unsupported)
+    }
+}
+
+test "cloudflare_ai_gateway decision accepts gateway_api_key alone" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let cfgw = cloudflare_ai_gateway(
+            account_id: "acc1",
+            gateway_id: "gw1",
+            gateway_api_key: .Some(std.Redacted.new("gw-only")),
+        ).decision("m")?
+        AictSeqCtrl.push(aimct_json_reply(
+            200u16,
+            "{\"success\":true,\"result\":{\"model\":\"m\",\"answers\":{\"ok\":{\"type\":\"noul\",\"noul\":0.9}}}}",
+        )?)
+        let dec = decide(cfgw, [.Text { text: "hi" }], [.Predicate { name: "ok", instructions: "ok?" }])?
+        assert dec.answers.len() == 1u64
+        let gw_reqs = http.ClientStubCtrl.requests()
+        assert gw_reqs[0u64].headers.get("Authorization") == .Some("Bearer gw-only")
+    }
+}

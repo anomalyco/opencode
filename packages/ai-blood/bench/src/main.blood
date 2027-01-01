@@ -1,5 +1,5 @@
 /// Deterministic, self-contained streaming payload codec benchmark (`namespace ai_bench`).
-/// Exercises all four `ai.CodecState` decoders over pre-stripped synthetic SSE JSON payloads
+/// Exercises all four core `ai.codec.Decoder` protocols over pre-stripped synthetic SSE JSON payloads
 /// (excluding raw SSE `data:` line framing) with zero network I/O, zero randomness, and zero
 /// external `pkg/*` dependencies.
 namespace ai_bench
@@ -29,7 +29,7 @@ priv enum BenchOutcome {
 
 priv struct BenchWorkload {
     name: str,
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
 }
 
 priv fn aib_hash_u64(h0: u64, v: u64) -> u64 {
@@ -178,14 +178,14 @@ priv fn aib_hash_events(out: Vec<ai.StreamEvent>) -> u64 {
 }
 
 priv fn aib_decode_once(
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     chunks: Vec<str>,
     mut out: Vec<ai.StreamEvent>,
 ) -> Option<ai.Error> {
-    let st = ai.CodecState.new(proto)
+    let st = ai.codec.Decoder.new(proto)
     let err_opt: Option<ai.Error> = try {
         for ci in 0u64..chunks.len() {
-            st.feed(chunks[ci], mut out)?
+            st.feed_sse("", chunks[ci], mut out)?
         }
         st.finish(mut out, .RequireReason)?
         .None
@@ -210,12 +210,12 @@ priv fn workload_input_bytes(chunks: Vec<str>, iters: u64) -> Option<u64> {
 /// Runs one workload with checksum hashing excluded from the timed region:
 /// 1. Untimed warmup/verify pass: decodes once, validates required event kinds, and computes
 ///    the canonical single-iteration FNV-1a 64-bit checksum.
-/// 2. Timed decode loop: measures pure payload decoding (`CodecState.new`, `feed`, `finish`)
+/// 2. Timed decode loop: measures pure payload decoding (`Decoder.new`, `feed_sse`, `finish`)
 ///    across `iters` iterations with no hashing or event-kind inspection inside the timer.
 /// 3. Untimed post-verify pass: decodes once more and asserts event count and checksum match.
 priv fn aib_run_workload(
     name: str,
-    proto: ai.Protocol,
+    proto: ai.TextProtocol,
     chunks: Vec<str>,
     iters: u64,
 ) -> BenchOutcome needs { std.sys.Clock } {
@@ -377,12 +377,13 @@ priv fn aib_workloads() -> Vec<BenchWorkload> {
     ]
 }
 
-priv fn aib_workload_chunks(proto: ai.Protocol) -> Vec<str> {
+priv fn aib_workload_chunks(proto: ai.TextProtocol) -> Vec<str> {
     match proto {
         .OpenAiChat => aib_oac_chunks(),
         .OpenAiResponses => aib_oar_chunks(),
         .Anthropic => aib_ant_chunks(),
         .Google => aib_ggl_chunks(),
+        .GoogleInteractions | .BedrockConverse | .Cohere | .MistralChat => [],
     }
 }
 

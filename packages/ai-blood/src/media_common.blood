@@ -215,7 +215,7 @@ priv fn aim_has_matroska_doctype(bytes: [u8]) -> bool {
 
 /// Sniffs a media type from leading magic bytes, matching upstream `detectMediaType` in
 /// `packages/ai/src/utils/media-type.ts`. Returns `.None` for unrecognized payloads.
-pub fn detect_media_type(bytes: [u8]) -> Option<str> {
+priv fn detect_media_type(bytes: [u8]) -> Option<str> {
     if bytes.len() >= 8u64
         && aim_bytes_match4(bytes, 0u64, 0x89u8, 0x50u8, 0x4Eu8, 0x47u8)
         && aim_bytes_match4(bytes, 4u64, 0x0Du8, 0x0Au8, 0x1Au8, 0x0Au8)

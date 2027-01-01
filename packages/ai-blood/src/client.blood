@@ -57,7 +57,7 @@ pub struct TextOptions {
     pub system_cache: Option<CacheHint> = .None,
     pub cached_content: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
     pub anthropic: AnthropicRequestOptions = AnthropicRequestOptions {},
@@ -75,7 +75,7 @@ pub struct LoopOptions {
     pub reasoning: Option<RequestReasoning> = .None,
     pub disable_parallel_tool_use: bool = false,
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub retry: RetryOptions = RetryOptions {},
 }
 
@@ -84,7 +84,7 @@ pub struct CompactOptions {
     pub instructions: str = "",
     pub previous_response_id: str = "",
     pub headers: Vec<Header> = [],
-    pub timeout: http.ClientTimeout = http.ClientTimeout.streaming(),
+    pub timeout: http.ClientTimeout = http.ClientTimeout { connect_ms: 10_000, headers_ms: 300_000, total_ms: 0, idle_ms: 900_000 },
     pub max_response_bytes: u64 = http.CLIENT_DEFAULT_MAX_RESPONSE_BYTES,
     pub retry: RetryOptions = RetryOptions {},
 }
@@ -174,14 +174,11 @@ pub fn append_step(
 /// Always close with `defer ai.TextStream.close(move stream)` or drain via `stream.collect()?`.
 pub linear struct TextStream {
     priv body: http.BodyHandle,
-    priv codec: CodecState,
+    priv decoder: ai.codec.Decoder,
     priv kind: AidCodecKind,
-    priv status: u16,
-    priv sse: http.SseParser,
-    priv raw: Vec<u8>,
-    priv raw_at: u64,
     priv queue: Vec<StreamEvent>,
     priv queue_at: u64,
+    priv pending_error: Option<Error>,
     priv eof: bool,
     priv finished: bool,
 }
@@ -473,95 +470,69 @@ priv fn aic_read_error_body(mut body: http.BodyHandle) -> str needs { http.Clien
     buf.to_str() ?? ""
 }
 
-priv fn aic_feed_sse_bytes(mut s: TextStream, bytes: [u8]) fails { Error } {
-    let at: u64 = 0u64
-    loop {
-        let step_res: Result<Option<http.SseEvent>, http.BadReply> =
-            try s.sse.step(bytes, mut at)
-        match move step_res {
-            .Err(bad) => fail Error {
-                kind: .InvalidOutput,
-                status: s.status,
-                message: "malformed or oversized SSE frame at byte ${bad.at}",
-                retryable: false,
-            },
-            .Ok(.None) => break,
-            .Ok(.Some(ev)) => {
-                if ev.event != "error" && is_sse_proxy_keepalive(ev.data) {
-                    continue
-                }
-                aid_codec_feed_event(mut s.codec, ev.event, ev.data, mut s.queue)?
-            },
+priv fn aic_has_output_event(s: TextStream) -> bool {
+    for i in s.queue_at..s.queue.len() {
+        if !(s.queue[i] is .StepStart { .. }) {
+            return true
         }
     }
+    false
 }
 
-priv fn aic_feed_event_stream_bytes(mut s: TextStream, bytes: [u8]) fails { Error } {
-    for i in 0u64..bytes.len() {
-        s.raw.push(bytes[i])
-    }
-    let at: u64 = s.raw_at
-    loop {
-        let .Some(frame) = aws_event_stream_decode_step(s.raw.view_of(), mut at)? else {
-            break
+/// Advances `s` by one body read (or EOF finalization), appending decoded events to `s.queue` and
+/// holding any decode/finish error in `s.pending_error` so queued events drain first.
+priv fn aic_read_step(mut s: TextStream) needs { http.Client } fails { Error } {
+    if s.eof {
+        s.finished = true
+        let fin_res: Result<(), Error> = try s.decoder.finish(mut s.queue, .RequireReason)
+        if fin_res is .Err(err) {
+            s.pending_error = .Some(err)
         }
-        aid_codec_feed_frame(mut s.codec, frame, mut s.queue)?
+        return
     }
-    s.raw_at = at
-    if s.raw_at == s.raw.len() {
-        s.raw.clear()
-        s.raw_at = 0u64
-    } else if s.raw_at >= AIC_RAW_COMPACT_BYTES {
-        let rem = s.raw.len() - s.raw_at
-        let tail: Vec<u8> = Vec.with_capacity(rem)
-        for i in s.raw_at..s.raw.len() {
-            tail.push(s.raw[i])
+    aic_check_cancelled()?
+    let err_proto = aid_codec_error_protocol(s.kind)
+    let chunk_res: Result<http.ClientBodyChunk, http.ClientError> =
+        try http.Client.read_body(mut s.body, AIC_READ_CHUNK_BYTES)
+    let chunk = match move chunk_res {
+        .Ok(c) => c,
+        .Err(ce) => fail aic_map_client_error(ce, err_proto, 0u64),
+    }
+    if chunk.done {
+        s.eof = true
+    }
+    if chunk.data.len() > 0u64 {
+        let feed_res: Result<(), Error> =
+            try s.decoder.feed_bytes(chunk.data.view_of(), mut s.queue)
+        match move feed_res {
+            .Ok(()) => {
+                if aid_codec_is_terminal(s.decoder.codec) {
+                    s.eof = true
+                }
+            },
+            .Err(err) => {
+                // Hold the error until any events decoded earlier in this chunk are drained.
+                s.pending_error = .Some(err)
+            },
         }
-        s.raw = move tail
-        s.raw_at = 0u64
     }
 }
 
 /// Pumps `s` until at least one unread `StreamEvent` is queued or the stream finishes cleanly.
 priv fn aic_pump(mut s: TextStream) needs { http.Client } fails { Error } {
-    let err_proto = aid_codec_error_protocol(s.kind)
     while s.queue_at >= s.queue.len() {
+        if s.pending_error is .Some(err) {
+            let out_err = ais_copy_error(err)
+            s.pending_error = .None
+            s.finished = true
+            fail out_err
+        }
         if s.finished { return }
         if s.queue.len() > 0u64 {
             s.queue.clear()
             s.queue_at = 0u64
         }
-        if s.eof {
-            if aid_codec_is_event_stream(s.kind) && s.raw_at < s.raw.len() {
-                s.finished = true
-                fail Error {
-                    kind: .IncompleteStream,
-                    status: s.status,
-                    message: "truncated AWS event-stream frame at EOF",
-                    retryable: true,
-                }
-            }
-            s.finished = true
-            s.codec.finish(mut s.queue, .RequireReason)?
-            return
-        }
-        aic_check_cancelled()?
-        let chunk_res: Result<http.ClientBodyChunk, http.ClientError> =
-            try http.Client.read_body(mut s.body, AIC_READ_CHUNK_BYTES)
-        let chunk = match move chunk_res {
-            .Ok(c) => c,
-            .Err(ce) => fail aic_map_client_error(ce, err_proto, 0u64),
-        }
-        if chunk.done {
-            s.eof = true
-        }
-        if chunk.data.len() > 0u64 {
-            if aid_codec_is_event_stream(s.kind) {
-                aic_feed_event_stream_bytes(mut s, chunk.data.view_of())?
-            } else {
-                aic_feed_sse_bytes(mut s, chunk.data.view_of())?
-            }
-        }
+        aic_read_step(mut s)?
     }
 }
 
@@ -624,23 +595,35 @@ priv fn aic_open_stream_once(
         let hs = aic_from_client_headers(headers)
         fail classify_http_response_at(err_proto, status, hs, body_text, aic_wall_ms())
     }
+    let dec_res: Result<ai.codec.Decoder, Error> = try ai.codec.Decoder.for_model(model)
+    let decoder = match move dec_res {
+        .Ok(d) => d,
+        .Err(err) => {
+            http.Client.close_body_quiet(move body)
+            fail err
+        },
+    }
     let st = TextStream {
         body: move body,
-        codec: aid_codec_for_kind(built.kind, built.provider_id),
+        decoder: move decoder,
         kind: built.kind,
-        status,
-        sse: http.SseParser.new(),
-        raw: [],
-        raw_at: 0u64,
         queue: [],
         queue_at: 0u64,
+        pending_error: .None,
         eof: false,
         finished: false,
     }
-    // Pump to the first emitted event (or clean EOF) so pre-first-event SSE errors can be retried
-    // without ever duplicating output to the caller.
+    // Pump until the first non-StepStart event (or clean finish) so pre-output errors such as
+    // Anthropic message_start -> overloaded_error or Responses response.created -> response.failed
+    // can be retried without ever duplicating output to the caller.
     let first_err: Option<Error> = try {
-        aic_pump(mut st)?
+        while !aic_has_output_event(st) {
+            if st.pending_error is .Some(err) {
+                fail ais_copy_error(err)
+            }
+            if st.finished { break }
+            aic_read_step(mut st)?
+        }
         .None
     } catch {
         e => .Some(e),
@@ -650,6 +633,20 @@ priv fn aic_open_stream_once(
         fail err
     }
     st
+}
+
+priv fn aic_retry_step(
+    move err: Error,
+    retry: RetryOptions,
+    mut attempt: u64,
+    mut timeouts: u64,
+) needs { std.sys.Clock } fails { Error } {
+    if !aic_should_retry(err, retry, attempt, timeouts) {
+        fail err
+    }
+    aic_wait_retry(err, retry, attempt)?
+    if err.kind == .Timeout { timeouts += 1u64 }
+    attempt += 1u64
 }
 
 /// Opens a streaming text call with AI-aware retries (including pre-first-event stream errors).
@@ -667,26 +664,33 @@ pub fn stream(
             try aic_open_stream_once(model, req, options.timeout, options.max_response_bytes)
         match move res {
             .Ok(st) => return st,
-            .Err(err) => {
-                if !aic_should_retry(err, options.retry, attempt, timeouts) {
-                    fail err
-                }
-                aic_wait_retry(err, options.retry, attempt)?
-                if err.kind == .Timeout { timeouts += 1u64 }
-                attempt += 1u64
-            },
+            .Err(err) => aic_retry_step(move err, options.retry, mut attempt, mut timeouts)?,
         }
     }
 }
 
 /// Runs a text call to completion and returns the folded `TextResponse`.
+///
+/// Unlike `stream`, partial output is never exposed, so retryable mid-stream errors retry the
+/// whole buffered call under a single `options.retry` budget (matching `@opencode/ai`).
 pub fn generate(
     model: Model,
     messages: Vec<Message>,
     options: TextOptions = TextOptions {},
 ) -> TextResponse needs { http.Client, std.sys.Clock } fails { Error } {
-    let st = stream(model, messages, options)?
-    st.collect()?
+    let req = aic_build_request(model, messages, options)?
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    loop {
+        let res: Result<TextResponse, Error> = try {
+            let st = aic_open_stream_once(model, req, options.timeout, options.max_response_bytes)?
+            st.collect()?
+        }
+        match move res {
+            .Ok(out) => return out,
+            .Err(err) => aic_retry_step(move err, options.retry, mut attempt, mut timeouts)?,
+        }
+    }
 }
 
 /// Sends a single user prompt and returns the assistant's concatenated text.

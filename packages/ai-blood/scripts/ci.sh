@@ -99,14 +99,6 @@ DB="$WORK/store"
 blood --db "$DB" load --stage-only . </dev/null
 blood --db "$DB" --frozen --no-color check --all-errors src/ bench/src/ replay/src/ </dev/null
 run_blood_lint "src, bench, replay" "$WORK/lint-ws.json" blood --db "$DB" --frozen --no-color lint --json src/ bench/src/ replay/src/
-run_blood_test "src/" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-run_blood_test "bench/src/" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-run_blood_test "replay/src/oracle_main_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-run_blood_test "replay/src/cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-run_blood_test "replay/src/protocols_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-run_blood_test "replay/src/ws_cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
-blood --db "$DB" --frozen --no-color build ai_replay.main --dev -o "$WORK/ai_replay" </dev/null
-"$WORK/ai_replay" --self-check
 shopt -s nullglob
 cats=("$CAT_DIR"/*.json)
 shopt -u nullglob
@@ -114,10 +106,15 @@ if (( ${#cats[@]} == 0 )); then
   echo "::error::No catalog JSON files found in '${CAT_DIR}'." >&2
   exit 1
 fi
-for f in "${cats[@]}"; do
-  prov="$(basename "$f" .json)"
-  "$WORK/ai_replay" --check-catalog "$prov" "$f"
-done
+run_blood_test "src/" env BLOOD_RT_SCRUB=1 BLOOD_AI_CATALOG_DIR="$CAT_DIR" BLOOD_AI_CATALOG_COUNT="${#cats[@]}" blood --db "$DB" --frozen --no-color test --all-reaching
+echo "catalogs: verified ${#cats[@]} files via src/catalog_tests.blood"
+run_blood_test "bench/src/" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+run_blood_test "replay/src/oracle_main_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+run_blood_test "replay/src/cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+run_blood_test "replay/src/protocols_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+run_blood_test "replay/src/ws_cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+blood --db "$DB" --frozen --no-color build ai_replay.main --dev -o "$WORK/ai_replay" </dev/null
+"$WORK/ai_replay" --self-check
 echo "::endgroup::"
 
 echo "::group::Recording parity (conformance, provider, non-core)"
