@@ -1752,6 +1752,8 @@ declare module "opencode:plugin" {
     expires_in: number
   }
 
+  export type DeviceCapability = "client" | "worker"
+
   export type DeviceFileEntry = {
     path: string
     type: "file" | "directory"
@@ -1767,6 +1769,8 @@ declare module "opencode:plugin" {
     name?: string | null
     role: string
     kind: DeviceKind
+    capabilities?: DeviceCapability[] | null
+    workerId?: string | null
     platform?: string | null
     pairedAt?: number | null
     lastSeen?: number | null
@@ -1783,6 +1787,14 @@ declare module "opencode:plugin" {
     id: string
     status: DevicePairState
     device?: DeviceSummary | null
+  }
+
+  export type DeviceSelfWorkerResult = {
+    id: string
+    assignedName: string
+    workerId: string
+    serverPub: string
+    relayUrls: string[]
   }
 
   export type DeviceStatus = {
@@ -5192,6 +5204,16 @@ declare module "opencode:plugin" {
         remove: (input: {
           id: string
         }) => Promise<void>
+        self: {
+          worker: {
+            register: (input: {
+              key: string
+              name?: string
+              platform?: string
+            }) => Promise<DeviceSelfWorkerResult>
+            remove: (input?: {}) => Promise<void>
+          }
+        }
         update: (input: {
           id: string
           version?: string

@@ -147,6 +147,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`platform\` text,
           \`key\` text,
           \`token_hash\` text,
+          \`worker_id\` text,
+          \`worker_key\` text,
           \`time_created\` integer NOT NULL,
           \`time_last_seen\` integer NOT NULL
         );
@@ -493,6 +495,8 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
       yield* tx.run(`CREATE INDEX \`codemode_repl_blob_ref_hash_idx\` ON \`codemode_repl_blob_ref\` (\`hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`device_client_key_idx\` ON \`device_client\` (\`key\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`device_client_token_hash_idx\` ON \`device_client\` (\`token_hash\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_worker_id_idx\` ON \`device_client\` (\`worker_id\`);`)
+      yield* tx.run(`CREATE UNIQUE INDEX \`device_client_worker_key_idx\` ON \`device_client\` (\`worker_key\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`device_legacy_token_hash_idx\` ON \`device_legacy_token\` (\`token_hash\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`env_secret_scope_key_name_idx\` ON \`env_secret\` (\`scope_key\`,\`name\`);`)
       yield* tx.run(`CREATE UNIQUE INDEX \`event_aggregate_seq_idx\` ON \`event\` (\`aggregate_id\`,\`seq\`);`)

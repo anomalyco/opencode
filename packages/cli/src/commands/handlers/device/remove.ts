@@ -5,8 +5,8 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import {
   deviceDisplayName,
-  deviceRoleLabel,
   ensureDeviceClient,
+  isWorkerDevice,
   plural,
   reportDeviceError,
   type DeviceClient,
@@ -50,7 +50,7 @@ export function removalWarnings(device: DeviceInfo | undefined): Array<string> {
     warnings.push("This is the current device. Removing it will immediately disconnect this session.")
   }
   const running = device.runningProcesses ?? 0
-  if (deviceRoleLabel(device) === "worker" && running > 0) {
+  if (isWorkerDevice(device) && running > 0) {
     warnings.push(
       `Worker ${JSON.stringify(device.id)} has ${plural(running, "running process", "running processes")} that will be stopped immediately.`,
     )

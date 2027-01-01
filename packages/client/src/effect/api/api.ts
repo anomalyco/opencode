@@ -2831,6 +2831,8 @@ export type ExperimentalDeviceListOutput = ReadonlyArray<{
   readonly name?: string | null | undefined
   readonly role: string
   readonly kind: "worker" | "client" | "legacy"
+  readonly capabilities?: ReadonlyArray<"client" | "worker"> | undefined
+  readonly workerId?: string | null | undefined
   readonly platform?: string | null | undefined
   readonly pairedAt?: number | null | undefined
   readonly lastSeen?: number | null | undefined
@@ -2873,6 +2875,28 @@ export type ExperimentalDeviceAddOutput = { readonly id: string; readonly code: 
 export type ExperimentalDeviceAddOperation<E = never> = (
   input: ExperimentalDeviceAddInput,
 ) => Effect.Effect<ExperimentalDeviceAddOutput, E>
+
+export type ExperimentalDeviceSelfWorkerRegisterInput = {
+  readonly key: string
+  readonly name?: string | undefined
+  readonly platform?: string | undefined
+}
+export type ExperimentalDeviceSelfWorkerRegisterOutput = {
+  readonly id: string
+  readonly assignedName: string
+  readonly workerId: string
+  readonly serverPub: string
+  readonly relayUrls: ReadonlyArray<string>
+}
+export type ExperimentalDeviceSelfWorkerRegisterOperation<E = never> = (
+  input: ExperimentalDeviceSelfWorkerRegisterInput,
+) => Effect.Effect<ExperimentalDeviceSelfWorkerRegisterOutput, E>
+
+export type ExperimentalDeviceSelfWorkerRemoveOutput = void
+export type ExperimentalDeviceSelfWorkerRemoveOperation<E = never> = () => Effect.Effect<
+  ExperimentalDeviceSelfWorkerRemoveOutput,
+  E
+>
 
 export type ExperimentalDeviceUpdateInput = {
   readonly id: string
@@ -3134,6 +3158,12 @@ export interface ExperimentalApi<E = never> {
     readonly list: ExperimentalDeviceListOperation<E>
     readonly remove: ExperimentalDeviceRemoveOperation<E>
     readonly add: ExperimentalDeviceAddOperation<E>
+    readonly self: {
+      readonly worker: {
+        readonly register: ExperimentalDeviceSelfWorkerRegisterOperation<E>
+        readonly remove: ExperimentalDeviceSelfWorkerRemoveOperation<E>
+      }
+    }
     readonly update: ExperimentalDeviceUpdateOperation<E>
     readonly file: {
       readonly ticket: ExperimentalDeviceFileTicketOperation<E>

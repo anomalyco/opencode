@@ -23,8 +23,8 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Error as WsError, HandshakeError, Message};
 
 use super::dial::{ConnectOutcome, RawWebSocket, dial, send_normal_close};
-use crate::client::Server;
-use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
+use crate::client::{ClientWebSocket, Server};
+use crate::client::polled::{McpReactorWebSocket, PolledSocket};
 
 const SOCKET_KEY: usize = 1;
 const MAX_READS_PER_TURN: usize = 64;
@@ -112,11 +112,12 @@ pub struct RawWsConn {
 
 impl RawWsConn {
     fn from_raw(mut ws: Box<RawWebSocket>, queue_cap: usize) -> Result<Self, String> {
-        let tcp = tcp_ref(&ws);
-        tcp.set_nodelay(true).ok();
-        tcp.set_read_timeout(None).ok();
-        tcp.set_write_timeout(None).ok();
-        if let Err(err) = tcp.set_nonblocking(true) {
+        if let Some(tcp) = ws.tcp_ref() {
+            tcp.set_nodelay(true).ok();
+        }
+        ws.set_read_timeout(None).ok();
+        ws.set_write_timeout(None).ok();
+        if let Err(err) = ws.set_nonblocking(true) {
             send_normal_close(&mut ws);
             return Err(format!("set_nonblocking failed: {err}"));
         }
@@ -143,7 +144,21 @@ impl RawWsConn {
     pub fn run(self, mut on_event: impl FnMut(RawWsEvent) -> bool) {
         let Self { ws, poller, out_rx, sender } = self;
         let closed_flag = sender.closed;
-        let mut polled: PolledWebSocket = match PolledSocket::add(Arc::clone(&poller), *ws, Event::readable(SOCKET_KEY)) {
+        let attached = match *ws {
+            ClientWebSocket::Tcp(raw) => {
+                PolledSocket::add(Arc::clone(&poller), *raw, Event::readable(SOCKET_KEY))
+                    .map(McpReactorWebSocket::Polled)
+                    .map_err(|(w, e)| (ClientWebSocket::Tcp(Box::new(w)), e))
+            }
+            ClientWebSocket::P2p(raw) => {
+                let wake_poller = Arc::clone(&poller);
+                raw.get_ref().set_readiness_waker(Some(Arc::new(move || {
+                    wake_poller.notify().ok();
+                })));
+                Ok(McpReactorWebSocket::P2p(raw))
+            }
+        };
+        let mut polled = match attached {
             Ok(p) => p,
             Err((mut raw, err)) => {
                 closed_flag.store(true, Ordering::Release);
@@ -235,14 +250,20 @@ impl RawWsConn {
                 close_info = (None, "WebSocket write failed".into());
                 break;
             }
-            let interest = if want_write || !pending.is_empty() {
-                Event::all(SOCKET_KEY)
+            if polled.is_p2p() {
+                if polled.p2p_has_readable() {
+                    continue;
+                }
             } else {
-                Event::readable(SOCKET_KEY)
-            };
-            if let Err(err) = polled.modify(interest) {
-                close_info = (None, err.to_string());
-                break;
+                let interest = if want_write || !pending.is_empty() {
+                    Event::all(SOCKET_KEY)
+                } else {
+                    Event::readable(SOCKET_KEY)
+                };
+                if let Err(err) = polled.modify(interest) {
+                    close_info = (None, err.to_string());
+                    break;
+                }
             }
             events.clear();
             if let Err(err) = poller.wait(&mut events, None)
@@ -254,9 +275,13 @@ impl RawWsConn {
         }
 
         closed_flag.store(true, Ordering::Release);
-        let raw = polled.deregister_mut();
         if graceful {
-            send_normal_close(raw);
+            polled.close_blocking(Some(tungstenite::protocol::CloseFrame {
+                code: tungstenite::protocol::frame::coding::CloseCode::Normal,
+                reason: "".into(),
+            }));
+        } else {
+            polled.delete();
         }
         let _ = on_event(RawWsEvent::Closed { code: close_info.0, reason: close_info.1 });
     }
@@ -266,7 +291,7 @@ fn is_would_block(err: &WsError) -> bool {
     matches!(err, WsError::Io(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted | ErrorKind::TimedOut))
 }
 
-fn flush_pending(ws: &mut PolledWebSocket, pending: &mut VecDeque<Message>, want_write: &mut bool) -> bool {
+fn flush_pending(ws: &mut McpReactorWebSocket, pending: &mut VecDeque<Message>, want_write: &mut bool) -> bool {
     loop {
         let before = pending.len();
         while let Some(msg) = pending.pop_front() {
@@ -345,7 +370,7 @@ pub fn dial_loopback_ws(
     cfg.write_buffer_size = 64 * 1024;
 
     match tungstenite::client::client_with_config(req, MaybeTlsStream::Plain(tcp), Some(cfg)) {
-        Ok((ws, _)) => match RawWsConn::from_raw(Box::new(ws), queue_cap) {
+        Ok((ws, _)) => match RawWsConn::from_raw(Box::new(ClientWebSocket::Tcp(Box::new(ws))), queue_cap) {
             Ok(conn) => RawDialOutcome::Connected(conn),
             Err(err) => RawDialOutcome::Failed(err),
         },

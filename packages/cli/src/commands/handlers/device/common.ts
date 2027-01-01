@@ -7,6 +7,7 @@ import { ServiceConfig } from "../../../services/service-config"
 import { errorMessage } from "../../../util/error"
 
 export type DeviceKind = "worker" | "client" | "legacy"
+export type DeviceCapability = "client" | "worker"
 
 export type DeviceConnection =
   | { readonly type: "websocket" }
@@ -40,6 +41,8 @@ export interface DeviceInfo {
   readonly name?: string
   readonly role: string
   readonly kind?: DeviceKind
+  readonly capabilities?: ReadonlyArray<DeviceCapability>
+  readonly workerId?: string
   readonly legacy?: boolean
   readonly platform?: string
   readonly current?: boolean
@@ -173,6 +176,12 @@ export function deviceRoleLabel(device: Pick<DeviceInfo, "id" | "role" | "kind" 
   if (device.kind === "worker" || device.role === "worker") return "worker"
   if (device.kind === "client" || device.role === "client") return "client"
   return device.role || "client"
+}
+
+export function isWorkerDevice(
+  device: Pick<DeviceInfo, "id" | "role" | "kind" | "legacy" | "capabilities">,
+): boolean {
+  return device.capabilities?.includes("worker") === true || deviceRoleLabel(device) === "worker"
 }
 
 export function deviceDisplayName(device: Pick<DeviceInfo, "id" | "name" | "role" | "kind" | "legacy">) {
@@ -463,6 +472,11 @@ function decodeStatus(raw: unknown): DeviceStatus | undefined {
   return undefined
 }
 
+function decodeCapabilities(raw: unknown): ReadonlyArray<DeviceCapability> | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return raw.filter((item): item is DeviceCapability => item === "client" || item === "worker")
+}
+
 function decodeDeviceInfo(raw: unknown, currentId?: string): DeviceInfo | undefined {
   if (!isRecord(raw)) return undefined
   const id = stringField(raw, "id")
@@ -471,6 +485,8 @@ function decodeDeviceInfo(raw: unknown, currentId?: string): DeviceInfo | undefi
   const rawKind = stringField(raw, "kind")
   const kind: DeviceKind | undefined =
     rawKind === "worker" || rawKind === "client" || rawKind === "legacy" ? rawKind : undefined
+  const capabilities = decodeCapabilities(raw.capabilities)
+  const workerId = stringField(raw, "workerId", "worker_id")
   const legacy = kind === "legacy" || raw.legacy === true || id.startsWith("old_")
   const role = stringField(raw, "role") ?? (legacy ? "older client" : (kind ?? "worker"))
   const platform = stringField(raw, "platform")
@@ -484,6 +500,8 @@ function decodeDeviceInfo(raw: unknown, currentId?: string): DeviceInfo | undefi
     ...(name !== undefined ? { name } : {}),
     role,
     ...(kind !== undefined ? { kind } : {}),
+    ...(capabilities !== undefined ? { capabilities } : {}),
+    ...(workerId !== undefined ? { workerId } : {}),
     ...(legacy ? { legacy: true } : {}),
     ...(platform !== undefined ? { platform } : {}),
     ...(current ? { current: true } : {}),
