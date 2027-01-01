@@ -75,6 +75,7 @@ export function docsHostRedirect(url: URL) {
 // V1 pages whose V2 page has another address. The API reference moved under Build, away from the
 // Console's inference API.
 const moved = new Map([
+  ["build/ai/effect", "build/ai?lang=effect"],
   ["build/ai/rust", "build/ai?lang=rust"],
   ["console/inference", "console/api/inference"],
   ["api", apiReferenceSlug],

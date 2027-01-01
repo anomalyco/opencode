@@ -1,87 +1,123 @@
 ---
 title: "AI overview"
-description: "Call text, image, speech, and video models from 38 providers in TypeScript, Rust, or Blood."
+description: "Call text, image, speech, and video models from 38 providers in TypeScript, Effect, Rust, or Blood."
 ---
 
 OpenCode's AI SDK calls text, image, speech, and video models from 38 providers.
-Pick a language to switch every example on this page. For Effect programs, see
-the [Effect guide](/build/ai/effect).
+Pick a language to switch every example on this page.
 
-<LangTabs id="ai-lang" label="SDK language" syncKey="ai-lang" param="lang">
+<LangTabs label="SDK language" syncKey="ai-lang" param="lang" />
+
+<LangSwitch id="ai-lang" syncKey="ai-lang">
 <div slot="typescript">
 
-`@opencode/ai` is the standalone TypeScript package OpenCode uses for its own
-model calls. Install it with Bun or your package manager.
+`@opencode/ai` is the TypeScript package OpenCode uses for its own model calls.
 
-```sh
-bun add @opencode/ai
-```
+<CodeTabs
+  id="ai-install"
+  label="Package manager"
+  syncKey="package-manager"
+  tabs={[
+    { label: "bun", code: "bun add @opencode/ai" },
+    { label: "npm", code: "npm install @opencode/ai" },
+    { label: "pnpm", code: "pnpm add @opencode/ai" },
+    { label: "yarn", code: "yarn add @opencode/ai" },
+  ]}
+/>
+
+</div>
+<div slot="effect">
+
+`@opencode/ai/effect` is the Effect-native API of `@opencode/ai`. Calls return
+typed Effects and Streams, and `AI.layerFetch` provides the HTTP client.
+
+<CodeTabs
+  id="ai-effect-install"
+  label="Package manager"
+  syncKey="package-manager"
+  tabs={[
+    { label: "bun", code: "bun add @opencode/ai effect@4.1.0" },
+    { label: "npm", code: "npm install @opencode/ai effect@4.1.0" },
+    { label: "pnpm", code: "pnpm add @opencode/ai effect@4.1.0" },
+    { label: "yarn", code: "yarn add @opencode/ai effect@4.1.0" },
+  ]}
+/>
 
 </div>
 <div slot="rust">
 
 `opencode-ai` is the Rust port of `@opencode/ai`, with the same 38 providers
-and shared test cassettes. Its calls are async, so run them in a runtime such as
-Tokio. It requires Rust 1.88 or later.
+and shared test cassettes. It requires Rust 1.88 or later and an async runtime
+such as Tokio.
 
 ```sh
 cargo add opencode-ai
 ```
 
-Default Cargo features enable `rustls-ring`, `openai`, `anthropic`, `google`,
+The default features are `rustls-ring`, `openai`, `anthropic`, `google`,
 `openai-compatible`, and `catalog`. Enable `all-providers`, `all-media`, or
-`full` for the rest. Most public structs and enums are `#[non_exhaustive]`.
-Build them with constructors and setters (such as
-`TimeoutOptions::new().total(...)`), and add a wildcard arm when matching.
+`full` for the rest.
+
+Most public structs and enums are `#[non_exhaustive]`. Build them with
+constructors and setters, such as `TimeoutOptions::new().total(...)`, and add a
+wildcard arm when matching.
 
 </div>
 <div slot="blood">
 
-The `ai` package (`packages/ai-blood`) is a Sans-I/O Blood port of
-`@opencode/ai`. It shares provider catalogs and recorded cassettes with the
-TypeScript package and targets Blood 0.0.26.
-
-- **`ai` (root package)** has no dependencies and declares no capabilities. It
-  encodes requests, decodes streaming SSE, AWS event-stream, and WebSocket
-  frames, classifies errors, and signs AWS SigV4 requests. Your code performs
-  the I/O.
-- **`ai_http` (`http_adapter/`)** is an optional HTTP adapter built on
-  `pkg/http` and `http.Tls`. It streams SSE responses and handles retries,
-  cancellation, and bounded gzip decoding.
-
-Install Blood 0.0.26.
+The `ai` package is a Sans-I/O port of `@opencode/ai` for Blood 0.0.26, with the
+same provider catalogs and recorded cassettes. It has no dependencies or
+capabilities. It encodes requests, decodes SSE, AWS event-stream and WebSocket
+frames, classifies errors, and signs requests with AWS SigV4. Your code performs
+the I/O.
 
 ```sh
+# Install Blood
 curl -fsSL https://blood-lang.org/install.sh | sh -s -- --version 0.0.26
 export PATH="$HOME/.blood/bin:$PATH"
+
+# Add ai to your package
+blood pkg add https://github.com/anomalyco/opencode.git --name ai \
+  --path packages/ai-blood --branch dev
 ```
 
-Add the pure `ai` package with `blood pkg add`.
+`ai_http` is an optional HTTP adapter built on `pkg/http` and `http.Tls`. It
+streams SSE responses and handles retries, cancellation, and bounded gzip
+decoding. It can't be installed as a Git dependency yet, so use it from a copy of
+`packages/ai-blood`.
+
+<details>
+<summary>Set up ai_http</summary>
+<div>
+
+In your copy of `packages/ai-blood`, fetch the `http` packages from a Blood
+checkout.
 
 ```sh
-blood pkg add https://github.com/anomalyco/opencode.git --path packages/ai-blood --branch dev
+BLOOD_REPO=/path/to/blood ./scripts/bootstrap.sh
 ```
 
-To use `ai_http` over HTTPS (including `http.HostLookup` and `http.tls.Live` for
-`http.Tls`), also declare `ai_http`, `http`, and `http.tls` with their explicit
-`caps` in `package.blood`, then run `blood pkg lock`.
+Add `"pkg/http/tls"` and `"app"` to `members` in `workspace.blood`, then create
+your app's manifest.
 
-```blood
+```blood title="app/package.blood"
 Package {
     name: "my_app"
     src: "src"
     deps: [
-        Dep { name: "ai", source: .Git { url: "https://github.com/anomalyco/opencode.git", rev: "<commit>", path: "packages/ai-blood" }, caps: [] }
-        Dep { name: "ai_http", source: .Git { url: "https://github.com/anomalyco/opencode.git", rev: "<commit>", path: "packages/ai-blood/http_adapter" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "ai" }
+        Dep { name: "ai_http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http.tls", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
 }
 ```
 
+</div>
+</details>
 
 </div>
-</LangTabs>
+</LangSwitch>
 
 ## Generate text
 
@@ -101,6 +137,28 @@ const answer = await ai.text({
   model,
   prompt: "Name the largest planet in one word.",
 })
+console.log(answer)
+```
+
+</div>
+<div slot="effect">
+
+`ai.text` returns an Effect. Provide `AI.layerFetch` when you run it.
+
+```ts example="basics/text.effect.ts#docs"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const model = openai().model("gpt-4.1-mini")
+const program = ai.text({
+  model,
+  prompt: "Name the largest planet in one word.",
+})
+
+const answer = await Effect.runPromise(
+  program.pipe(Effect.provide(AI.layerFetch)),
+)
 console.log(answer)
 ```
 
@@ -129,9 +187,7 @@ println!("{answer}");
 <div slot="blood">
 
 `ai_http.run_step` sends one streaming request and returns
-`Result<ai.StepOutcome, ai.Error>`. The caller provides `http.Tls`,
-`std.sys.Net`, `std.sys.Poll`, `std.sys.Clock`, `http.HostLookup`, and
-`std.tasks.Tasks`.
+`Result<ai.StepOutcome, ai.Error>`.
 
 ```blood
 let config = ai.provider_openai_responses(api_key)
@@ -146,6 +202,9 @@ let req = ai.Request {
 }
 let result = ai_http.run_step(config, req, ai_http.AdapterConfig.default(), .None)
 ```
+
+The caller provides `http.Tls`, `http.HostLookup`, `std.sys.Net`,
+`std.sys.Poll`, `std.sys.Clock`, and `std.tasks.Tasks`.
 
 </div>
 </LangSwitch>
@@ -171,6 +230,33 @@ for await (const event of stream) {
     process.stdout.write(event.text)
   }
 }
+```
+
+</div>
+<div slot="effect">
+
+`ai.stream` returns an Effect `Stream` of events.
+
+```ts example="basics/stream.effect.ts#docs"
+import { Effect, Stream } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const stream = ai
+  .stream({
+    model: openai().model("gpt-4.1-mini"),
+    prompt: "Count from 1 to 5.",
+  })
+  .pipe(
+    Stream.filter((event) => event.type === "text-delta"),
+    Stream.map((event) => event.text),
+    Stream.mkString,
+  )
+
+const text = await Effect.runPromise(
+  stream.pipe(Effect.provide(AI.layerFetch)),
+)
+console.log(text)
 ```
 
 </div>
@@ -200,9 +286,9 @@ while let Some(event) = stream.next().await {
 <div slot="blood">
 
 `config.build_post(req)` encodes the request as an `ai.HttpPost`. Send it with
-your own HTTP client or `ai_http.post_sse`, then feed each SSE `data` payload to
-a fresh `ai.CodecState.for_config(config)`, one per response. `for_config` picks
-the provider's decoder (such as Mistral Chat).
+your own HTTP client or `ai_http.post_sse`, then create one
+`ai.CodecState.for_config(config)` per response and feed it each SSE `data`
+payload. `for_config` picks the provider's decoder, such as Mistral Chat.
 
 ```blood
 fn decode_sse(
@@ -263,6 +349,42 @@ console.log(Message.text(result.message))
 ```
 
 </div>
+<div slot="effect">
+
+A tool's `execute` returns an Effect, and `StreamEvent.collect` folds the loop
+into its final message.
+
+```ts example="tools/loop.effect.ts#docs"
+import { Effect, Schema } from "effect"
+import { AI, ai, Message, StreamEvent, tool } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const weather = tool({
+  name: "weather",
+  description: "Get the current temperature for a city.",
+  input: Schema.Struct({ city: Schema.String }),
+  execute: ({ city }) =>
+    Effect.succeed({ celsius: city === "Paris" ? 18 : 25 }),
+})
+
+const program = ai
+  .loop({
+    model: openai().model("gpt-4.1-mini"),
+    prompt: "How warm is Paris?",
+    tools: [weather],
+  })
+  .pipe(
+    StreamEvent.collect,
+    Effect.map((result) => Message.text(result.message)),
+  )
+
+const answer = await Effect.runPromise(
+  program.pipe(Effect.provide(AI.layerFetch)),
+)
+console.log(answer)
+```
+
+</div>
 <div slot="rust">
 
 `client.agent_loop` runs the model's tool calls until it answers. Define typed
@@ -304,8 +426,8 @@ println!("{}", result.message.text());
 </div>
 <div slot="blood">
 
-You run tools in your own loop, so they can use any capability.
-Inspect `outcome.pending` after `ai_http.run_step` (or `ai.fold_step_events`),
+`ai` doesn't run tools. Run them in your own loop, where they can use any
+capability. Inspect `outcome.pending` after `ai_http.run_step` (or `ai.fold_step_events`),
 run each call, and build the follow-up request with `ai.next_request`.
 
 ```blood
@@ -323,8 +445,7 @@ let next = ai.next_request(req, outcome.response, outcome.pending, results)?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-Media models have their own calls. `ai.image.generate` returns the images, and
-`ai.media.write` saves one to a file.
+`ai.image.generate` returns the images, and `ai.media.write` saves one to a file.
 
 ```ts example="media/image.ts#docs"
 import { ai } from "@opencode/ai"
@@ -336,6 +457,30 @@ const { images } = await ai.image.generate({
   aspect: "1:1",
 })
 await ai.media.write(images[0], "lighthouse.png")
+```
+
+</div>
+<div slot="effect">
+
+Media calls return Effects too. `ai.media.write` and `ai.media.file` use Effect's
+`FileSystem`, which `NodeFileSystem.layer` from `@effect/platform-node` provides.
+
+```ts example="media/image.effect.ts#docs"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const program = Effect.gen(function* () {
+  const { images } = yield* ai.image.generate({
+    model: openai().image("gpt-image-2"),
+    prompt: "A red lighthouse on a rock, flat illustration",
+    aspect: "1:1",
+  })
+  yield* ai.media.write(images[0], "lighthouse.png")
+})
+
+await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSystem.layer])))
 ```
 
 </div>
@@ -410,6 +555,34 @@ await ai.media.write(videos[0], "balloon.mp4")
 ```
 
 </div>
+<div slot="effect">
+
+`ai.video.generate` submits the job and polls until the video is ready. Poll
+times are `Duration` values.
+
+```ts example="media/video.effect.ts#docs"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { xai } from "@opencode/ai/providers"
+
+const program = Effect.gen(function* () {
+  const { videos } = yield* ai.video.generate(
+    {
+      model: xai().video("grok-imagine-video-1.5"),
+      prompt: "A red balloon drifting up against a blue sky.",
+      aspect: "16:9",
+      duration: 2,
+    },
+    { poll: { interval: "5 seconds", timeout: "10 minutes" } },
+  )
+  yield* ai.media.write(videos[0], "balloon.mp4")
+})
+
+await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSystem.layer])))
+```
+
+</div>
 <div slot="rust">
 
 Enable the `video` feature and the provider feature (such as `xai`).
@@ -481,6 +654,28 @@ await ai.media.write(audio, "hello.mp3")
 ```
 
 </div>
+<div slot="effect">
+
+`ai.speech.generate` turns text into audio.
+
+```ts example="media/speech.effect.ts#docs"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { deepgram } from "@opencode/ai/providers"
+
+const program = Effect.gen(function* () {
+  const { audio } = yield* ai.speech.generate({
+    model: deepgram().speech("aura-2-thalia-en"),
+    text: "Hello from OpenCode.",
+  })
+  yield* ai.media.write(audio, "hello.mp3")
+})
+
+await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSystem.layer])))
+```
+
+</div>
 <div slot="rust">
 
 Enable the `speech` feature and the provider feature (such as `deepgram`).
@@ -546,6 +741,31 @@ console.log(text)
 ```
 
 </div>
+<div slot="effect">
+
+`ai.media.file` loads a file, and `ai.transcription.generate` returns its text.
+
+```ts example="media/transcription.effect.ts#docs"
+import { NodeFileSystem } from "@effect/platform-node"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const program = Effect.gen(function* () {
+  const audio = yield* ai.media.file("./hello.mp3")
+  const { text } = yield* ai.transcription.generate({
+    model: openai().transcription("gpt-4o-mini-transcribe"),
+    audio,
+    language: "en",
+  })
+  return text
+})
+
+const text = await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSystem.layer])))
+console.log(text)
+```
+
+</div>
 <div slot="rust">
 
 Enable the `transcription` feature. `client.media().file` loads the audio, and `client.transcription()` returns or streams the transcript.
@@ -605,6 +825,26 @@ console.log(embeddings.map((v) => v.length))
 ```
 
 </div>
+<div slot="effect">
+
+`ai.embed` returns one vector for each value.
+
+```ts example="media/embeddings.effect.ts#docs"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const program = ai.embed({
+  model: openai().embedding("text-embedding-3-small"),
+  values: ["I was charged twice.", "Reset my password"],
+  dimensions: 256,
+})
+
+const { embeddings } = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
+console.log(embeddings.map((v) => v.length))
+```
+
+</div>
 <div slot="rust">
 
 Enable the `embedding` feature. `client.embed` returns one vector for each
@@ -631,8 +871,9 @@ let [charge, password] = response.embeddings.as_slice() else {
 </div>
 <div slot="blood">
 
-`ai.build_embedding_request` returns an `HttpPost` (add your auth header before
-sending), and `ai.embedding_decode_response` parses the vectors.
+`ai.build_embedding_request` returns an `HttpPost`, and
+`ai.embedding_decode_response` parses the vectors. Add your auth header before
+you send the request.
 
 ```blood
 let post = ai.build_embedding_request(.OpenAi, "https://api.openai.com/v1", ai.EmbeddingRequest {
@@ -669,6 +910,33 @@ const { answers } = await ai.decide({
     },
   ],
 })
+console.log(answers[0])
+```
+
+</div>
+<div slot="effect">
+
+`ai.decide` answers typed questions about an input. A `predicate` is a yes or
+no question.
+
+```ts example="media/decisions.effect.ts#docs"
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
+import { openai } from "@opencode/ai/providers"
+
+const program = ai.decide({
+  model: openai().decision("gpt-6-luna"),
+  input: [{ type: "text", text: "I was charged twice." }],
+  questions: [
+    {
+      name: "refund",
+      type: "predicate",
+      instructions: "Is the customer asking for a refund?",
+    },
+  ],
+})
+
+const { answers } = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
 console.log(answers[0])
 ```
 
@@ -743,18 +1011,44 @@ let response = ai.decode_decision_response(.OpenAi, req_body, resp_body)?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-- **Reasoning.** Pass `reasoning` (`"none"`, `"minimal"`, `"low"`, `"medium"`,
-  `"high"`, `"xhigh"`, `"max"`, or a provider string) on a text request. It maps
-  to each provider's native field. On Anthropic Messages, Bedrock Converse
-  Claude, Google Interactions, and Responses APIs it also turns on visible
-  reasoning summaries. On Responses APIs it requests
-  `reasoning.encrypted_content`.
-- **Retries.** Transient failures retry twice by default, with exponential
-  backoff capped at 60 seconds per wait. Pass `retry: { maxRetries, maxDelay }`
-  to change this, or `retry: false` to turn it off.
-- **Providers and auth.** All 38 providers read API keys from their standard
-  environment variables. `amazonBedrock` and `googleVertex` also accept the AWS
-  and Google credential chains alongside API keys and Bearer tokens.
+`reasoning` and `retry` are request options.
+
+| Setting     | Behavior |
+| ----------- | -------- |
+| `reasoning` | `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, or a provider string. Maps to each provider's native field. |
+| `retry`     | Transient failures retry twice by default, with exponential backoff capped at 60 seconds per wait. Pass `{ maxRetries, maxDelay }` to change this, or `false` to turn it off. |
+| API keys    | Read from each provider's standard environment variables. `amazonBedrock` and `googleVertex` also accept bearer tokens and the AWS and Google credential chains. |
+
+On Anthropic Messages, Bedrock Converse Claude, Google Interactions, and
+Responses APIs, `reasoning` also turns on visible reasoning summaries. On
+Responses APIs it requests `reasoning.encrypted_content`.
+
+See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
+for every provider, error handling, and the full API.
+
+</div>
+<div slot="effect">
+
+`reasoning` and `retry` are request options.
+
+| Setting     | Behavior |
+| ----------- | -------- |
+| `reasoning` | `"none"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, `"max"`, or a provider string. Maps to each provider's native field. |
+| `retry`     | Transient failures retry twice by default, with exponential backoff capped at 60 seconds per wait. Pass `{ maxRetries, maxDelay }` to change this, or `false` to turn it off. `maxDelay` takes a `Duration`, such as `"30 seconds"`. |
+| API keys    | Read from each provider's standard environment variables. `amazonBedrock` and `googleVertex` also accept bearer tokens and the AWS and Google credential chains. |
+
+Calls fail with `AI.Error`. Handle its reasons by tag with `Effect.catchReason`.
+
+```ts example="errors/retry.effect.ts#retry"
+const send = ai.text({ model: openai().model("gpt-4.1-mini"), prompt: "Say ok." })
+
+// Retry a rate limit once, after the delay the provider asked for.
+export const program = send.pipe(
+  Effect.catchReason("AI.Error", "RateLimit", (reason) =>
+    Effect.sleep(reason.retryAfterMs ?? 1000).pipe(Effect.andThen(send)),
+  ),
+)
+```
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
 for every provider, error handling, and the full API.
@@ -762,20 +1056,19 @@ for every provider, error handling, and the full API.
 </div>
 <div slot="rust">
 
-- **Reasoning.** `TextRequest::reasoning(ReasoningEffort::...)` maps to each
-  provider's native field, including visible reasoning summaries and
-  `reasoning.encrypted_content` on Responses APIs.
-- **Retries.** Transient failures retry twice by default, with each wait capped
-  at 60 seconds. Use `.retry(RetryOptions::new().max_retries(...))` to change
-  this or `.no_retry()` to turn it off, on `ClientBuilder` or any call builder.
-- **Providers and auth.** All 38 providers expose `from_env()` and typed
-  setters. `GoogleVertex` supports Express Mode API keys, access tokens, and
-  Google ADC (credential files, OAuth2 refresh, service accounts, and GCE
-  metadata). `AmazonBedrock` supports Bearer tokens, static credentials, and a
-  built-in SigV4 default chain over `AWS_*` environment variables and static
-  profiles in `~/.aws/credentials` and `~/.aws/config`. For SSO, STS
-  assume-role, `credential_process`, web identity, or ECS/IMDS, pass
-  `AwsCredentialSource::provider(...)`.
+Set `.reasoning()` on a `TextRequest`, and retries on `ClientBuilder` or any call
+builder.
+
+| API             | Behavior |
+| --------------- | -------- |
+| `.reasoning()`  | Takes a `ReasoningEffort` and maps it to each provider's native field, including visible reasoning summaries and `reasoning.encrypted_content` on Responses APIs. |
+| `.retry()`      | Transient failures retry twice by default, with each wait capped at 60 seconds. Pass `RetryOptions::new().max_retries(...)` to change this, or call `.no_retry()` to turn it off. |
+| `from_env()`    | Available on most providers, alongside typed setters. `Azure`, `Alibaba`, `CloudflareAiGateway`, and `CloudflareWorkersAi` also read their keys from the environment, but start from `builder()`, `from_config(...)`, or `from_base_url(...)`. |
+| `GoogleVertex`  | Supports Express Mode API keys, access tokens, and Google ADC: credential files, OAuth2 refresh, service accounts, and GCE metadata. |
+| `AmazonBedrock` | Supports bearer tokens, static credentials, and a SigV4 default chain over `AWS_*` environment variables and static profiles in `~/.aws/credentials` and `~/.aws/config`. |
+
+For AWS SSO, STS assume-role, `credential_process`, web identity, or ECS/IMDS,
+pass `AwsCredentialSource::provider(...)`.
 
 See [docs.rs](https://docs.rs/opencode-ai) for every provider, error handling,
 and the full API.
@@ -783,34 +1076,36 @@ and the full API.
 </div>
 <div slot="blood">
 
-- **Reasoning.** Set `Request.reasoning_effort` (such as `"low"`, `"medium"`, or
-  `"high"`). `ai.try_encode_request` maps it to the provider's native field,
-  including `summary: "auto"` and `reasoning.encrypted_content` on Responses
-  APIs. An explicit `Request.reasoning` overrides it.
-- **Retries.** `ai_http.AdapterConfig.default()` retries transient failures
-  twice (`max_retries: 2`, `max_delay` 60 seconds). Set `max_retries: 0` to
-  turn retries off.
-- **Network.** `ai_http.AdapterConfig.default()` allows only HTTPS and global IP
-  addresses (`allow_http: false`, `allow_private_ips: false`).
-- **Errors.** When driving HTTP yourself, pass the current epoch time in
-  milliseconds to `ai.classify_http_response_at` so it can parse `Retry-After`
-  dates without reading a clock.
+Set `reasoning_effort` on `ai.Request` and the other fields on
+`ai_http.AdapterConfig`.
 
-  ```blood
-  let err = ai.classify_http_response_at(config.protocol, status, headers, body, now_ms)
-  ```
+| Field               | Behavior |
+| ------------------- | -------- |
+| `reasoning_effort`  | Such as `"low"`, `"medium"`, or `"high"`. Maps to the provider's native field, including `summary: "auto"` and `reasoning.encrypted_content` on Responses APIs. An explicit `reasoning` overrides it. |
+| `max_retries`       | Defaults to `2`, with `max_delay` at 60 seconds. Use `0` to turn retries off. |
+| `allow_http`        | Defaults to `false`, which allows only HTTPS. |
+| `allow_private_ips` | Defaults to `false`, which allows only global IP addresses. |
 
-- **Providers and auth.** Because `ai` holds no capabilities, it never reads
-  environment variables or discovers IAM or ADC credentials. Build static
-  providers with `ai.provider_preset` (23 language providers),
-  `ai.media_provider_preset` (7 media providers),
-  `ai.provider_openai_compatible`, and `ai.provider_anthropic_compatible`. Cloud
-  builders in `cloud_providers.blood` cover Azure, Alibaba, Cloudflare AI
-  Gateway, Cloudflare Workers AI, Amazon Bedrock, and Google Vertex AI.
-- **Bedrock and Vertex.** `ai.BedrockAuth` accepts `Bearer`, `Keyless`, or
-  `SigV4` with caller-supplied `ai.AwsCredentials` and a Unix timestamp.
-  `ai.sigv4_sign` signs requests on its own. `ai.VertexAuth` accepts
-  `AccessToken`, `ApiKey` (Express Mode), or `Keyless`.
+`ai` holds no capabilities, so it never reads environment variables or discovers
+IAM or ADC credentials. Pass credentials to a provider builder.
+
+| API                                | Covers |
+| ---------------------------------- | --- |
+| `ai.provider_preset`               | 23 language providers |
+| `ai.media_provider_preset`         | 7 media providers |
+| `ai.provider_openai_compatible`    | OpenAI-compatible APIs |
+| `ai.provider_anthropic_compatible` | Anthropic-compatible APIs |
+| `cloud_providers.blood`            | Azure, Alibaba, Cloudflare AI Gateway, Cloudflare Workers AI, Amazon Bedrock, and Google Vertex AI |
+| `ai.BedrockAuth`                   | `Bearer`, `Keyless`, or `SigV4` with your `ai.AwsCredentials` and a Unix timestamp |
+| `ai.VertexAuth`                    | `AccessToken`, `ApiKey` (Express Mode), or `Keyless` |
+
+To sign a request yourself, call `ai.sigv4_sign`. When you drive HTTP yourself,
+pass the current Unix time in milliseconds to `ai.classify_http_response_at`, so
+it can parse `Retry-After` dates without reading a clock.
+
+```blood
+let err = ai.classify_http_response_at(config.protocol, status, headers, body, now_ms)
+```
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
 and [INTERFACE.md](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/INTERFACE.md)

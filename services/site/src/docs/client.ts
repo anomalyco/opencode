@@ -99,25 +99,32 @@ on("click", (event) => {
   if (section) return toggleSection()
 })
 
-// Code tabs, and plan/language tabs (which switch together across the page by their sync key and are remembered).
-function selectTab(tab: HTMLElement, updateUrl = true) {
+// Code tabs, and plan, language and package manager tabs (which switch together across the page by
+// their sync key and are remembered).
+function selectTab(tab: HTMLElement, user = true) {
   const plan = tab.dataset.planTab
   const owner = tab.closest<HTMLElement>("[data-code-tabs], [data-plan-tabs]")!
   const key = owner.dataset.syncKey
+  const param = user && owner.dataset.urlParam
   const groups = plan ? $$(`[data-plan-tabs][data-sync-key="${key}"]`) : [owner]
   const index = $$("[role=tab]", owner).indexOf(tab)
-  if (plan && key) {
+  // The pinned language tabs resize every section above, so the one being read stays where it is, or
+  // starts again from its heading once that has scrolled past.
+  const reading = param
+    ? $$("h2[id]").findLast((item) => item.getBoundingClientRect().top < innerHeight / 3)
+    : undefined
+  const top = reading?.getBoundingClientRect().top ?? 0
+  if (plan) {
     localStorage.setItem(`docs-plan-tabs:${key}`, plan)
-    $$(`[data-sync-panels="${key}"] > [data-plan-panel]`).forEach((panel) => {
-      panel.hidden = panel.dataset.planPanel !== plan
-    })
-    const param = owner.dataset.urlParam
-    if (updateUrl && param) {
-      const url = new URL(location.href)
-      if (index === 0) url.searchParams.delete(param)
-      else url.searchParams.set(param, plan)
-      history.replaceState(history.state, "", url)
-    }
+    $$(`[data-sync-panels="${key}"] > [data-plan-panel]`).forEach(
+      (panel) => (panel.hidden = panel.dataset.planPanel !== plan),
+    )
+  }
+  if (plan && param) {
+    const url = new URL(location.href)
+    if (index) url.searchParams.set(param, plan)
+    else url.searchParams.delete(param)
+    history.replaceState(history.state, "", url)
   }
   for (const group of groups) {
     const tabs = $$("[role=tab]", group)
@@ -128,6 +135,11 @@ function selectTab(tab: HTMLElement, updateUrl = true) {
     })
     $$("[role=tabpanel]", group).forEach((panel, i) => (panel.hidden = i !== at))
   }
+  if (reading)
+    scrollBy({
+      top: reading.getBoundingClientRect().top - Math.max(top, parseFloat(getComputedStyle(reading).scrollMarginTop)),
+      behavior: "instant",
+    })
 }
 
 const initialParams = new URLSearchParams(location.search)
