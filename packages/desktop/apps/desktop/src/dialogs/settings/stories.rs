@@ -294,7 +294,6 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-devices", |s| seed_devices(s, None, false)),
     ("settings-devices-pair-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
     ("settings-devices-pair-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
-    ("settings-devices-pair-cli", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Cli), false)),
     ("settings-devices-pair-worker", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Worker), false)),
     ("settings-devices-remove", |s| seed_devices(s, None, true)),
     ("settings-experimental", |s| on(s, Page::Experimental)),

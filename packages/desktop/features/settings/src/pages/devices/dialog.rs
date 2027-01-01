@@ -1,5 +1,5 @@
 //! Modal pairing dialog for Settings › Devices: shows the QR code and four-word code up top,
-//! with a tabbed instructions switcher (`Mobile` | `Desktop` | `CLI` | `Worker`) below.
+//! with a tabbed instructions switcher (`Mobile` | `Desktop` | `Worker`) below.
 
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
@@ -165,57 +165,6 @@ fn desktop_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData)
     out
 }
 
-pub(super) fn cli_connect_command(urls: &[String]) -> String {
-    let (base, _) = preferred_server_url(urls);
-    let server_url = base.unwrap_or("http://127.0.0.1:4096").trim_end_matches('/');
-    format!("OPENCODE_SERVER_PASSWORD=<token> opencode --server {server_url}")
-}
-
-fn cli_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
-    let (base, loopback_only) = preferred_server_url(&data.urls);
-    let server_url = base.unwrap_or("http://127.0.0.1:4096").trim_end_matches('/');
-    let token_cmd = format!(
-        "curl -fsS -H \"Accept: application/json\" \"{server_url}/auth/connect/{}\"",
-        data.code
-    );
-    let connect_cmd = cli_connect_command(&data.urls);
-    let mut out = col()
-        .w_full()
-        .gap(10.0)
-        .child(
-            col()
-                .w_full()
-                .gap(5.0)
-                .child(text(t!("rune.settings.devices.pair.cliStep1")).font(STEP_LABEL).color(p.text))
-                .child(copy_box::<H>(
-                    p,
-                    token_cmd,
-                    MONO_CMD,
-                    t!("rune.settings.devices.copyCommand"),
-                    data.copied == Some(CopiedField::CliToken),
-                    CopiedField::CliToken,
-                )),
-        )
-        .child(
-            col()
-                .w_full()
-                .gap(5.0)
-                .child(text(t!("rune.settings.devices.pair.cliStep2")).font(STEP_LABEL).color(p.text))
-                .child(copy_box::<H>(
-                    p,
-                    connect_cmd,
-                    MONO_CMD,
-                    t!("rune.settings.devices.copyCommand"),
-                    data.copied == Some(CopiedField::CliConnect),
-                    CopiedField::CliConnect,
-                )),
-        );
-    if loopback_only {
-        out = out.child(text(t!("rune.settings.devices.pair.loopbackNote")).font(META).color(p.muted).wrap());
-    }
-    out
-}
-
 fn worker_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData) -> El {
     let install_cmd = worker_install_command(data.version.as_deref());
     let join_cmd = if install_cmd.is_some() {
@@ -310,43 +259,27 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
             .gap(10.0)
             .child(widgets::loader().size(18.0).build(&kit(p)))
             .child(text(t!("rune.settings.devices.creatingCode")).font(META).color(p.muted)),
-        PairPhase::Paired { device_name, cli_connect, copied } => {
+        PairPhase::Paired { device_name } => {
             let label = device_name
                 .as_deref()
                 .filter(|s| !s.is_empty())
                 .unwrap_or(t!("rune.settings.devices.unnamed"));
             let srv_again = s.settings_pages().server.key.clone();
-            let mut out = col()
+            col()
                 .w_full()
                 .px(16.0)
                 .pb(16.0)
-                .gap(14.0)
+                .gap(16.0)
                 .child(
                     row()
                         .w_full()
-                        .pt(8.0)
+                        .py(12.0)
                         .gap(10.0)
                         .center_y()
                         .child(icon(&ic::CHECK, 18.0).color(widgets::status_ink(p, "connected")))
                         .child(text(format!("Paired: {label}")).font(TITLE).color(p.text).wrap()),
-                );
-            if let Some(cmd) = cli_connect {
-                out = out.child(
-                    col()
-                        .w_full()
-                        .gap(5.0)
-                        .child(text(t!("rune.settings.devices.pair.cliStep2")).font(STEP_LABEL).color(p.text))
-                        .child(copy_box::<H>(
-                            p,
-                            cmd.clone(),
-                            MONO_CMD,
-                            t!("rune.settings.devices.copyCommand"),
-                            *copied,
-                            CopiedField::CliConnect,
-                        )),
-                );
-            }
-            out.child(
+                )
+                .child(
                     row()
                         .w_full()
                         .gap(8.0)
@@ -456,13 +389,6 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                         ))
                         .child(tab_pill::<H>(
                             p,
-                            "cli",
-                            t!("rune.settings.devices.pair.tabCli"),
-                            PairTab::Cli,
-                            data.tab,
-                        ))
-                        .child(tab_pill::<H>(
-                            p,
                             "worker",
                             t!("rune.settings.devices.pair.tabWorker"),
                             PairTab::Worker,
@@ -472,7 +398,6 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                 .child(match data.tab {
                     PairTab::Mobile => mobile_instructions::<H>(p, data),
                     PairTab::Desktop => desktop_instructions::<H>(p, data),
-                    PairTab::Cli => cli_instructions::<H>(p, data),
                     PairTab::Worker => worker_instructions::<H>(p, data),
                 });
 
