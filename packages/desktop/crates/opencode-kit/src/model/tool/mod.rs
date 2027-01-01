@@ -26,8 +26,8 @@ pub use prepared::{
     PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress,
 };
 pub use codemode::{
-    CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary,
-    ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name,
+    CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary, ExecuteGroupFacts,
+    ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, current_tool_name, is_model_tool,
     normalize_codemode_tool_name, split_tool_namespace,
 };
 pub(crate) use cold_str::{COLD_STR_MIN_BYTES, ColdStr};

@@ -22,7 +22,8 @@ pub(super) enum ToolRoute {
     FlatExecute,
     ScriptTool,
     CodemodeSearch,
-    CodemodeLlm,
+    GenerateText,
+    Classify,
     Files,
     RepeatedRead,
     Read,
@@ -129,6 +130,10 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
             let opens = !busy(c.status, cx.live) && (output_len(c) > 8192 || websearch_has_urls(c));
             display_open(s, cx, c, opens)
         }
+        "generate_text" | "classify" => {
+            let opens = !busy(c.status, cx.live) && (!c.summary().input.empty_input || output_len(c) > 0);
+            display_open(s, cx, c, opens)
+        }
         name if media::media_tool(name).is_some() => s.media_shows_body(cx, c),
         name if crate::turns::codemode::split_tool_namespace(name).is_some() => {
             let sum = c.summary();
@@ -152,7 +157,8 @@ pub(super) fn classify_tool(s: &dyn ToolsOps, c: &Call<'_>, is_shell_msg: bool) 
         "execute" if !s.flatten_code_mode() => ToolRoute::FlatExecute,
         "execute" => ToolRoute::ScriptTool,
         crate::turns::codemode::CODEMODE_SEARCH_TOOL => ToolRoute::CodemodeSearch,
-        crate::turns::codemode::CODEMODE_LLM_TOOL => ToolRoute::CodemodeLlm,
+        "generate_text" => ToolRoute::GenerateText,
+        "classify" => ToolRoute::Classify,
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => ToolRoute::Files,
         "read" if c.summary().repeat_count().is_some() => ToolRoute::RepeatedRead,
         "read" => ToolRoute::Read,
