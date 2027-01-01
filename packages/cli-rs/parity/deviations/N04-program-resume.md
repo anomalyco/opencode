@@ -3,9 +3,14 @@
 A terminal that supports the Program Resume Protocol (OSC 7577) sets `OSC7577_TOKEN` in each pane. A program
 signs the command that brings it back with that token, and the protocol forbids passing the token on to children.
 
-TypeScript: `packages/cli/src/index.ts` deletes `OSC7577_TOKEN` at startup, so the service, the server's PTYs and
-shell tool, and the session environment from `Env.session()` never get it. The TS TUI does not report a resume
-command.
+TypeScript: `packages/cli/src/env.ts` takes `OSC7577_TOKEN` out of the environment when `index.ts` loads it, so the
+service, the server's PTYs and shell tool, and the session environment from `Env.session()` never get it. The TUI gets
+the value from the default command and gives it to the renderer with `setProgramResumeToken`, before the first report.
+It reports the same commands as Rust under the name the build installs as (`opencode`, or `opencode2-node`):
+`opencode --session <id>`, or the bare name on Home, with `--standalone` when it was given and the directory it started
+in. A plugin's route keeps the last report. `exit()` clears it; a signal or a
+closed terminal keeps it. Nothing is reported with `--server`, from `mini` or `run`, or, unlike Rust, from a build run
+from source (`OPENCODE_LOCAL`), whose bare name would resolve to an installed release on another channel.
 
 Known gap in the TypeScript removal, under Bun (checked with 1.4.4): `Bun.spawn` and `Bun.spawnSync` called without an
 `env` option give the child the environment the process started with, not `process.env`, so they still pass the token
