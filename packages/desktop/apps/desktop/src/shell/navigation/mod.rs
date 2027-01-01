@@ -1,7 +1,6 @@
 //! Navigation runtime, migration, Row layout editor, Sessions
 //! list, Customize menu, and Tabs integration (`packages/app/src/shell/navigation/*`,
 //! `opencode#67793`, `opencode#67795`).
-
 pub mod archive;
 pub mod customize;
 pub mod drafts;
@@ -145,6 +144,7 @@ pub(crate) enum DeferredFocus {
 #[derive(Default)]
 pub struct NavState {
     pub collapsed: model::Shared<HashSet<String>>,
+    pub show_closed: model::Shared<HashSet<String>>,
     pub subagents: Vec<(String, model::SubagentView)>,
     pub layout_editor: Option<RowLayout>,
     pub(crate) reply_prune_stamp: std::cell::Cell<Option<ReplyPruneStamp>>,

@@ -2,6 +2,7 @@
 //! (`packages/app/src/shell/navigation/source.ts`, `opencode#67793`).
 
 mod branches;
+mod visibility;
 
 use std::collections::{BTreeSet, HashMap};
 #[cfg(feature = "perf-monitor")]
@@ -763,13 +764,7 @@ pub fn collect_input(s: &App) -> ViewInput {
 
     let selected = resolve_selected_with(s, &here, show_subagents, &server_filter);
 
-    sessions.retain(|row| !crate::plugin_host::services::session::owners::is_hidden(s, &row.id));
-    for row in &mut sessions {
-        if let Some(badge) = crate::plugin_host::services::session::owners::badge_of(s, &row.id) {
-            let next = format!("{} [{badge}]", row.title);
-            Rc::make_mut(row).title = next.into_boxed_str();
-        }
-    }
+    let (sessions, closed_projects) = visibility::sessions(s, sessions);
     ViewInput {
         sessions: SharedSlice::from(sessions),
         drafts: SharedSlice::from(drafts),
@@ -779,6 +774,8 @@ pub fn collect_input(s: &App) -> ViewInput {
         servers: SharedSlice::from(servers),
         projects,
         collapsed: nav_state.collapsed.share(),
+        show_closed: nav_state.show_closed.share(),
+        closed_projects: Rc::new(closed_projects),
         subagents,
         user_sections: crate::tabs::sections::state(s)
             .doc

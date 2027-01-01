@@ -76,7 +76,7 @@ pub trait Service: 'static {
     fn search_files_async(&self, ctx: &mut HostCtx<'_>, query: String, opts: Option<spec::SearchFilesOptions>, done: TypedCompleter<Vec<String>>) -> JsResult<()>;
     /// Opens the native file picker and returns chosen path(s), or `null | undefined` if cancelled.
     fn pick_file_async(&self, ctx: &mut HostCtx<'_>, opts: Option<spec::PickFileOptions>, done: TypedCompleter<Option<Vec<String>>>) -> JsResult<()>;
-    /// Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled.
+    /// Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled. The dialog opens in `opts.directory` when it exists, otherwise at the active workspace root.
     fn pick_directory_async(&self, ctx: &mut HostCtx<'_>, opts: Option<spec::PickDirectoryOptions>, done: TypedCompleter<Option<String>>) -> JsResult<()>;
     /// Watches a file or directory confined within the active workspace for on-disk changes.
     fn watch_path(&self, ctx: &mut HostCtx<'_>, path: String) -> JsResult<HostHandle<spec::WatchHandle>>;

@@ -498,7 +498,7 @@ fn render_session_row(
                         }
                         // Opening a hidden session shows it again, as opening it from search does.
                         if archive_action == ArchiveAction::ShowAgain {
-                            super::hide::unhide(s, &srv_open, &id_open);
+                            super::row_actions::restore_local(s, &srv_open, &id_open, tx);
                         }
                         use crate::session_menu::SessionMenuHost as _;
                         s.open_session(&srv_open, &id_open, tx);

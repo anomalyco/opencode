@@ -14,14 +14,17 @@ pub(super) enum Nesting {
     Named,
 }
 
-/// Rows that lead with the project's tile nest under it; the project's tile below the title
-/// (`Design::Project`) starts its own rail, and rows without a tile nest by a shorter step.
+/// Rows that lead with the project's tile nest under it; a project-only row without the tile
+/// starts its own rail, and rows without a tile nest by a shorter step.
 pub(super) fn nesting_of(design: Design, under_project: bool) -> Nesting {
-    match design {
-        _ if under_project => Nesting::Iconless,
-        d if d.tile() => Nesting::Compact,
-        Design::Project => Nesting::Named,
-        _ => Nesting::Iconless,
+    if under_project {
+        Nesting::Iconless
+    } else if design.tile() {
+        Nesting::Compact
+    } else if design.shows_project() && !design.shows_time() && !design.shows_server() {
+        Nesting::Named
+    } else {
+        Nesting::Iconless
     }
 }
 

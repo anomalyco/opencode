@@ -628,11 +628,18 @@ fn search_local_workspace(root: &str, query: &str, limit: usize) -> Vec<String> 
     )
 }
 
-fn picker_dialog_options(title: Option<String>) -> rune::FileDialogOptions {
-    let root = resolve_local_workspace_root().ok();
+fn picker_dialog_options(title: Option<String>, directory: Option<String>) -> rune::FileDialogOptions {
+    let directory = directory
+        .as_deref()
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty())
+        .map(Path::new)
+        .filter(|dir| dir.is_dir())
+        .map(Path::to_path_buf)
+        .or_else(|| resolve_local_workspace_root().ok().map(|root| Path::new(&root).to_path_buf()));
     rune::FileDialogOptions {
         title: title.unwrap_or_default(),
-        directory: root.as_deref().map(|r| Path::new(r).to_path_buf()),
+        directory,
         ..Default::default()
     }
 }
@@ -647,7 +654,7 @@ pub(super) fn pick_file(
         done.resolve(None);
         return;
     }
-    let mut dialog = picker_dialog_options(opts.title);
+    let mut dialog = picker_dialog_options(opts.title, None);
     if let Some(exts) = opts.extensions {
         let clean: Vec<String> = exts
             .into_iter()
@@ -681,7 +688,7 @@ pub(super) fn pick_directory(
     (fs_net_env().ask)(
         plugin,
         FsNetRequest::PickDirectory {
-            options: picker_dialog_options(opts.title),
+            options: picker_dialog_options(opts.title, opts.directory),
             done: done.into_raw(),
         },
     );

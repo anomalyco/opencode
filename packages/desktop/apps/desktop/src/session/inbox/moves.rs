@@ -1,6 +1,7 @@
 //! Archive and Unarchive, sent. Desktop adapter over
 //! [`opencode_runtime::machines::archive_trail::Moves`].
 
+use opencode_kit::servers::ServerKey;
 pub(super) use opencode_runtime::machines::archive_trail::{Moves, TabWas, Was};
 use opencode_runtime::machines::archive_trail::{MoveEffect as Effect, MoveEvent as Event};
 use rune::Tx;
@@ -54,10 +55,22 @@ impl App {
         }
     }
 
+    /// `server` answered an archive (`archive`) or an unarchive of `session` this window sent.
+    pub(crate) fn archive_move_replied_on(
+        &mut self,
+        server: &ServerKey,
+        session: &str,
+        archive: bool,
+        ok: bool,
+        tx: &mut Tx,
+    ) {
+        self.archive_move(Event::Replied { server, session, archive, ok }, tx);
+    }
+
     /// The server the window works against answered an archive (`archive`) or an unarchive of
     /// `session` this window sent.
     pub(crate) fn archive_move_replied(&mut self, session: &str, archive: bool, ok: bool, tx: &mut Tx) {
         let server = crate::servers::runtime::active(self).clone();
-        self.archive_move(Event::Replied { server: &server, session, archive, ok }, tx);
+        self.archive_move_replied_on(&server, session, archive, ok, tx);
     }
 }

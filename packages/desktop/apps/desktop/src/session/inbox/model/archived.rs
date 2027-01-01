@@ -14,7 +14,7 @@ use crate::{App, Source};
 type ArchivedSlot = Arc<Mutex<Option<Result<Vec<SessionInfo>, ()>>>>;
 
 /// How many archived root sessions one server page fetches.
-pub(crate) const ARCHIVED_LIMIT: usize = 50;
+pub(crate) const ARCHIVED_LIMIT: usize = 200;
 
 /// A server's archived root sessions as last read, and the read.
 #[derive(Default)]
@@ -106,7 +106,7 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
     false
 }
 
-pub(super) fn needs_archived(s: &App) -> bool { s.settings.new_navigation.archived }
+pub(super) fn needs_archived(_s: &App) -> bool { true }
 
 pub(crate) fn reset_archived(s: &mut App) {
     let here = crate::servers::runtime::active(s).clone();

@@ -77,38 +77,46 @@ pub fn set_owner(app: &mut App, plugin: &str, vm: Option<u64>, session_id: Strin
     {
         return;
     }
-    let slot = app.kernel.slots.get_mut(&SESSION_OWNERS);
-    let changed = match spec {
-        None => {
-            if let Some(owners) = slot.by_session.get_mut(&session_id) {
-                let removed = owners.remove(plugin).is_some();
-                if owners.is_empty() {
-                    slot.by_session.remove(&session_id);
+    let hide_from_list = matches!(&spec, Some(s) if s.hide_from_list == Some(true));
+    let sid = session_id.clone();
+    let changed = {
+        let slot = app.kernel.slots.get_mut(&SESSION_OWNERS);
+        let changed = match spec {
+            None => {
+                if let Some(owners) = slot.by_session.get_mut(&session_id) {
+                    let removed = owners.remove(plugin).is_some();
+                    if owners.is_empty() {
+                        slot.by_session.remove(&session_id);
+                    }
+                    removed
+                } else {
+                    false
                 }
-                removed
-            } else {
-                false
             }
-        }
-        Some(s) => {
-            let next = SessionOwner {
-                vm,
-                hide_from_list: s.hide_from_list == Some(true),
-                icon: s.icon.filter(|v| !v.is_empty()),
-                badge: s.badge.filter(|v| !v.is_empty()),
-            };
-            let owners = slot.by_session.entry(session_id).or_default();
-            if owners.get(plugin) == Some(&next) {
-                false
-            } else {
-                owners.insert(plugin.to_owned(), next);
-                true
+            Some(s) => {
+                let next = SessionOwner {
+                    vm,
+                    hide_from_list: s.hide_from_list == Some(true),
+                    icon: s.icon.filter(|v| !v.is_empty()),
+                    badge: s.badge.filter(|v| !v.is_empty()),
+                };
+                let owners = slot.by_session.entry(session_id).or_default();
+                if owners.get(plugin) == Some(&next) {
+                    false
+                } else {
+                    owners.insert(plugin.to_owned(), next);
+                    true
+                }
             }
+        };
+        if changed {
+            slot.bump();
+            crate::plugin_host::bump();
         }
+        changed
     };
-    if changed {
-        slot.bump();
-        crate::plugin_host::bump();
+    if changed && hide_from_list {
+        crate::tabs::pins::unpin_session(app, &sid);
     }
 }
 

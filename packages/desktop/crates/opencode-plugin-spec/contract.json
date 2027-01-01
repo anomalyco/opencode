@@ -1,6 +1,6 @@
 {
   "$comment": "The OpenCode plugin contract: the single source of truth for TypeScript plugin declarations (plugins/opencode.d.ts), plugin.toml schema, API docs and the host's Rust decoders. Edit this file, then run `cargo run -p opencode-plugin-spec -- --write`. Type strings use the canonical contract DSL; `integer` is a whole number (JS `number`), `buffer` maps to `Uint8Array`, and `*Async` methods return `Promise<T>`.",
-  "contract": "1.23",
+  "contract": "1.24",
   "versioning": {
     "format": "MAJOR.MINOR",
     "rules": [
@@ -2659,7 +2659,8 @@
       { "name": "extensions", "type": "{ string }?", "since": "1.14", "doc": "Allowed file extensions without leading dots (e.g. `{ \"json\", \"txt\" }`)." }
     ] },
     { "name": "PickDirectoryOptions", "kind": "record", "rust": true, "doc": "Options for `Workspace.PickDirectoryAsync`.", "fields": [
-      { "name": "title", "type": "string?", "since": "1.14", "doc": "Native dialog title." }
+      { "name": "title", "type": "string?", "since": "1.14", "doc": "Native dialog title." },
+      { "name": "directory", "type": "string?", "since": "1.24", "doc": "Folder the dialog opens in when it exists; defaults to the active workspace root." }
     ] },
     { "name": "WatchHandle", "kind": "object", "rust": true, "doc": "An active filesystem watcher confined to the active workspace. Automatically closed when the owning plugin half reloads or stops.", "members": [
       { "name": "Close", "kind": "method", "sig": "() -> ()", "since": "1.14", "doc": "Stops watching the path and releases OS resources." },
@@ -3200,7 +3201,7 @@
       { "name": "StatAsync", "kind": "method", "sig": "(path: string) -> StatResult", "yields": true, "since": "1.14", "doc": "Returns file metadata for a path confined within the active workspace." },
       { "name": "SearchFilesAsync", "kind": "method", "sig": "(query: string, opts: SearchFilesOptions?) -> { string }", "yields": true, "since": "1.14", "doc": "Searches files in the active workspace using the host file index." },
       { "name": "PickFileAsync", "kind": "method", "sig": "(opts: PickFileOptions?) -> { string }?", "yields": true, "since": "1.14", "doc": "Opens the native file picker and returns chosen path(s), or `null | undefined` if cancelled." },
-      { "name": "PickDirectoryAsync", "kind": "method", "sig": "(opts: PickDirectoryOptions?) -> string?", "yields": true, "since": "1.14", "doc": "Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled." },
+      { "name": "PickDirectoryAsync", "kind": "method", "sig": "(opts: PickDirectoryOptions?) -> string?", "yields": true, "since": "1.14", "doc": "Opens the native folder picker and returns the chosen directory path, or `null | undefined` if cancelled. The dialog opens in `opts.directory` when it exists, otherwise at the active workspace root." },
       { "name": "WatchPath", "kind": "method", "sig": "(path: string) -> WatchHandle", "since": "1.14", "doc": "Watches a file or directory confined within the active workspace for on-disk changes." },
       { "name": "CreateDirAsync", "kind": "method", "sig": "(path: string, opts: CreateDirOptions?) -> WriteFileResult", "yields": true, "since": "1.15", "doc": "Creates a directory strictly confined within the active local workspace." },
       { "name": "DeleteFileAsync", "kind": "method", "sig": "(path: string, opts: DeleteFileOptions?) -> WriteFileResult", "yields": true, "since": "1.15", "doc": "Deletes a file or directory strictly confined within the active local workspace (refuses deleting the workspace root)." },

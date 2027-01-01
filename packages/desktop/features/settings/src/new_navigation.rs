@@ -69,6 +69,7 @@ named_enum! {
         Pin => "pin", "navigation.rowAction.pin",
         MarkRead => "markRead", "navigation.rowAction.markRead",
         HideUntilReply => "hideUntilReply", "rune.navigation.rowAction.hide",
+        Archive => "archive", "navigation.rowAction.archive",
     } optional
 }
 
@@ -85,9 +86,9 @@ named_enum! {
     } default Ask
 }
 
-/// A saved row action: Archive, since replaced by Hide, becomes Hide.
+/// A saved row action, including the restored Archive action.
 fn saved_row_action(name: &str) -> Option<RowAction> {
-    if name == "archive" { Some(RowAction::HideUntilReply) } else { RowAction::parse(name) }
+    RowAction::parse(name)
 }
 
 /// Normalizes row actions to canonical `ROW_ACTIONS` order, deduplicated (`settings/model.tsx:420`).
@@ -122,6 +123,8 @@ pub struct NavigationSettings {
     pub row_layout: Option<RowLayout>,
     /// Each row's second line names its project.
     pub show_project: bool,
+    /// Each row leads with its project icon (the same 16 pt tile as the default row).
+    pub show_icon: bool,
     /// Each row's second line names its server, once more than one is connected.
     pub show_server: bool,
     /// Each row's first line shows how long ago the session last changed.
@@ -149,6 +152,7 @@ impl Default for NavigationSettings {
             row_details: RowDetails::Compact,
             row_layout: None,
             show_project: false,
+            show_icon: true,
             show_server: false,
             show_time: false,
             show_count: true,
@@ -220,6 +224,7 @@ impl NavigationSettings {
             "needsAttentionOnly": self.needs_attention_only,
             "rowDetails": self.row_details.name(),
             "showProject": self.show_project,
+            "showIcon": self.show_icon,
             "showServer": self.show_server,
             "showTime": self.show_time,
             "showCount": self.show_count,
@@ -254,6 +259,7 @@ impl NavigationSettings {
             needs_attention_only: v["needsAttentionOnly"].as_bool().unwrap_or(d.needs_attention_only),
             row_details: RowDetails::parse(v["rowDetails"].as_str()),
             show_project: v["showProject"].as_bool().unwrap_or(d.show_project),
+            show_icon: v["showIcon"].as_bool().unwrap_or(d.show_icon),
             show_server: v["showServer"].as_bool().unwrap_or(d.show_server),
             show_time: v["showTime"].as_bool().unwrap_or(d.show_time),
             show_count: v["showCount"].as_bool().unwrap_or(d.show_count),

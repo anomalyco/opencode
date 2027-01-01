@@ -605,8 +605,10 @@ impl_record!(PickFileOptions, ["title", "multiple", "extensions"], [], []);
 pub struct PickDirectoryOptions {
     /// Native dialog title.
     pub title: Option<String>,
+    /// Folder the dialog opens in when it exists; defaults to the active workspace root.
+    pub directory: Option<String>,
 }
-impl_record!(PickDirectoryOptions, ["title"], [], []);
+impl_record!(PickDirectoryOptions, ["title", "directory"], [], []);
 
 /// Capabilities declared by a server-managed plugin.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
