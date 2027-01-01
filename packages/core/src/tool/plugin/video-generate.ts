@@ -311,7 +311,7 @@ export const Plugin = {
         if (!enabled() || videoGenerate(loaded.entries) === false) return
         editor.namespace({
           name: "generate",
-          description: "Generate or edit media such as images and videos in the background.",
+          description: "Generate or edit images and videos",
         })
         editor.add({
           name: "video",
