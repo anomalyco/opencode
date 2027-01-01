@@ -50,7 +50,7 @@ export const real: Interface = {
     if (!manifest) return base
     return `${base}:${createHash("sha256").update(manifest).digest("hex")}`
   },
-  env: () => process.env,
+  env: () => CrossSpawnSpawner.stripOtelEnv(process.env),
   directoryExists: (directory) =>
     stat(directory).then(
       (info) => info.isDirectory(),

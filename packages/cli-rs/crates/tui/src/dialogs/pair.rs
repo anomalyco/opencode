@@ -66,7 +66,7 @@ fn is_loopback(hostname: &str) -> bool {
 }
 
 pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
-    let four_words = is_four_word_code(&pairing.code);
+    let four_words = pairing.words == Some(true) || is_four_word_code(&pairing.code);
     let link = |base: &url::Url| {
         opencode_api::js::join_url(base, &format!("/auth/connect/{}", pairing.code))
             .map(String::from)
@@ -189,7 +189,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
         code.add(&Text::new(app, opencode_tui_ui::qr::render_unicode_compact(payload, 1)).fg(theme.text.base));
     }
     if value.four_words {
-        code.add(&Text::new(app, value.code.clone()).fg(theme.text.base));
+        code.add(&Text::new(app, value.code.clone()).fg(theme.text.base).bold());
     }
 
     let row = View::new(app).gap(2).child(&side).child(&code);
@@ -245,5 +245,9 @@ mod tests {
             lan.qr_payload.as_deref(),
             Some(r#"{"code":"violin-garden-tiger-lamp","urls":["http://192.168.1.20:4096"]}"#)
         );
+
+        let flagged =
+            serde_json::from_value(serde_json::json!({ "code": "CUSTOM", "expires_in": 300, "words": true })).unwrap();
+        assert!(pairing(&loopback_only, &flagged).four_words);
     }
 }

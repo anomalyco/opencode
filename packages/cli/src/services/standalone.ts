@@ -19,11 +19,13 @@ const startupDirectory = process.cwd()
 function command(password: string, options: Options) {
   const [executable, ...args] = options.command ?? [...selfCommand(), "serve"]
   if (!executable) throw new Error("Failed to resolve standalone server command")
+  // CrossSpawnSpawner strips inherited OTEL_* from child processes; keep them for OpenCode's own server.
+  const otel = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase().startsWith("OTEL_")))
   return ChildProcess.make(executable, [...args, "--stdio", "--port", "0"], {
     cwd: startupDirectory,
     // Explicit entry wins over anything inherited, so a user-exported
     // OPENCODE_PASSWORD cannot shadow the child's lease credential.
-    env: { OPENCODE_PASSWORD: password },
+    env: { ...otel, OPENCODE_PASSWORD: password },
     extendEnv: true,
     // The server treats EOF on this pipe as the end of its ownership lease.
     // The OS closes it even when the TUI is killed before Effect finalizers run.
