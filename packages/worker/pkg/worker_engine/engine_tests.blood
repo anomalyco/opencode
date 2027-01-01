@@ -559,3 +559,78 @@ test "process manager outputFile creation, line counting, attach, and disk-backe
         assert ok
     }
 }
+test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback, and stamp" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-servers-")?
+        let dir = td.path().clone()
+        let ok = try {
+            let pub_a: [u8; 32] = [0x11u8; 32]
+            let pub_b: [u8; 32] = [0x22u8; 32]
+            assert parse_hex_32(std.enc.hex_32(pub_a))? == pub_a
+
+            // Legacy home.json fallback when servers.json does not yet exist
+            let legacy = SavedHome {
+                home_pub: pub_a,
+                relays: ["wss://relay-a.example/ws"],
+                machine: "alpha",
+                device_id: .Some("dev_a"),
+            }
+            save_home(dir, legacy)?
+            let loaded0 = load_servers(dir)?
+            assert loaded0.len() == 1u64
+            assert loaded0[0].home_pub == pub_a
+            assert loaded0[0].machine == "alpha"
+
+            // Upserting server B migrates legacy A into servers.json and adds B
+            let srv_b = SavedHome {
+                home_pub: pub_b,
+                relays: ["wss://relay-b.example/ws"],
+                machine: "beta",
+                device_id: .None,
+            }
+            let after_b = upsert_server(dir, srv_b)?
+            assert after_b.len() == 2u64
+            assert after_b[0].home_pub == pub_a
+            assert after_b[1].home_pub == pub_b
+
+            // Updating server A by pubkey replaces in place (no duplicate)
+            let srv_a2 = SavedHome {
+                home_pub: pub_a,
+                relays: ["wss://relay-a2.example/ws"],
+                machine: "alpha-renamed",
+                device_id: .Some("dev_a2"),
+            }
+            let after_a2 = upsert_server(dir, srv_a2)?
+            assert after_a2.len() == 2u64
+            assert after_a2[0].machine == "alpha-renamed"
+            assert after_a2[0].relays[0] == "wss://relay-a2.example/ws"
+            assert after_a2[0].device_id == .Some("dev_a2")
+
+            let (st_exists, _, st_len) = servers_file_stamp(dir)
+            assert st_exists
+            assert st_len > 0u64
+
+            // Remove by pubkey removes only A (and cleans stale home.json)
+            assert remove_server_by_pub(dir, pub_a)?
+            assert !remove_server_by_pub(dir, pub_a)?
+            let after_rm_a = load_servers(dir)?
+            assert after_rm_a.len() == 1u64
+            assert after_rm_a[0].home_pub == pub_b
+            assert load_home(dir)? is .None
+
+            // Remove by name removes B
+            assert remove_server_by_name(dir, "beta")? == 1u64
+            assert remove_server_by_name(dir, "beta")? == 0u64
+            assert load_servers(dir)?.is_empty()
+            true
+        } catch {
+            StateError.NoStateDir => false,
+            StateError.Io { .. } => false,
+            StateError.InvalidIdentity => false,
+            StateError.InvalidHome { .. } => false,
+            StateError.Locked => false,
+        }
+        td.close()?
+        assert ok
+    }
+}

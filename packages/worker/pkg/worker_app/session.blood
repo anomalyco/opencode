@@ -27,12 +27,64 @@ pub fn platform_home() -> str needs { std.sys.Env } {
     std.sys.Env.var("HOME") ?? (std.sys.Env.var("USERPROFILE") ?? "/")
 }
 
-pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.Env } {
+/// Escapes `s` as a JSON string literal including surrounding quotes.
+pub fn json_quote(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 { out.push_byte(32u8) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Resolves the machine's hostname (Linux `/proc/sys/kernel/hostname`, `hostname` command,
+/// or `HOSTNAME`/`COMPUTERNAME` env fallback).
+pub fn system_hostname() -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    if std.os.target() is .Linux {
+        let proc_h: Option<str> = try {
+            let txt = std.sys.Fs.read_text("/proc/sys/kernel/hostname")?
+            let t = txt.trim()
+            if t.is_empty() { .None } else { .Some(t) }
+        } catch {
+            std.sys.IoError { .. } => .None
+            std.Malformed { .. } => .None
+        }
+        if proc_h is .Some(h) { return h }
+    }
+    let cmd_h: Option<str> = try {
+        let out = std.sys.Process.run(std.sys.command("hostname"))?
+        let t = out.stdout.trim()
+        if t.is_empty() { .None } else { .Some(t) }
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.sys.Nonzero { .. } => .None
+    }
+    if cmd_h is .Some(h) { return h }
+    let host = std.sys.Env.var("HOSTNAME") ?? (std.sys.Env.var("COMPUTERNAME") ?? "worker")
+    if host.is_empty() { "worker" } else { host }
+}
+
+pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
     if override_name is .Some(n) {
         if !n.is_empty() { return n.clone() }
     }
-    let host = std.sys.Env.var("HOSTNAME") ?? (std.sys.Env.var("COMPUTERNAME") ?? "worker")
-    if host.is_empty() { "worker" } else { host }
+    system_hostname()
+}
+
+/// Formats the public-only JSON payload for `opencode-worker pubkey --json`.
+/// Takes ONLY the 32-byte public key — never accepts or exposes secret seed bytes.
+pub fn format_pubkey_json(pub_key: [u8; 32], hostname: str, platform: str, version: str) -> str {
+    let hex = std.enc.hex_32(pub_key)
+    let b64 = std.enc.base64_str(pub_key, std.enc.Base64.UrlNoPad)
+    "{\"pubkey\":${json_quote(hex)},\"pubkey_b64url\":${json_quote(b64)},\"hostname\":${json_quote(hostname)},\"platform\":${json_quote(platform)},\"version\":${json_quote(version)}}\n"
 }
 
 pub fn build_hello(

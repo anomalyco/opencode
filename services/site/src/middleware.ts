@@ -49,6 +49,8 @@ export default [
       const url = new URL(event.request.url)
       // The V2 install script (`curl -fsSL https://opencode.ai/v2/install | bash`), always the latest.
       if (url.pathname === "/v2/install") return installScript()
+      // The pure-Blood worker installer (`curl -fsSL https://opencode.ai/worker | sh`), always the latest.
+      if (url.pathname === "/worker") return workerScript()
       // The brand zip lived at the site root; it is in the files bucket now (src/lib/media.ts).
       if (url.pathname === "/opencode-brand-assets.zip")
         return new Response(null, { status: 301, headers: { Location: mediaUrl(url.pathname) } })
@@ -158,6 +160,13 @@ const textHeaders = {
 
 async function installScript() {
   const response = await fetch("https://raw.githubusercontent.com/anomalyco/opencode/dev/install")
+  const headers = new Headers(response.headers)
+  headers.set("Cache-Control", "no-store")
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
+}
+
+async function workerScript() {
+  const response = await fetch("https://raw.githubusercontent.com/anomalyco/opencode/dev/worker")
   const headers = new Headers(response.headers)
   headers.set("Cache-Control", "no-store")
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers })
