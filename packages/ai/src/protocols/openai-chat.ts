@@ -374,6 +374,10 @@ export interface ParserState {
   readonly reasoningField?: string
   /** A scalar reasoning field (`reasoning_content`, ...) has carried text in this stream. */
   readonly reasoningTextObserved: boolean
+  /** Displayed `reasoning_details` text that scalar reasoning has not repeated yet. */
+  readonly unrepeatedDetailText: string
+  /** Scalar reasoning withheld so far because it repeats displayed detail text. */
+  readonly repeatedReasoning: string
   readonly reasoningDetails: Array<ReasoningDetail>
   readonly reasoningDetailsObserved: boolean
   /** Latest `reasoning_opaque`; interleaved reasoning sends a new one before each tool call. */
@@ -1300,14 +1304,32 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     // Prefer scalar reasoning and only fall back to `reasoning_details` before any
     // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
     // Kimi `summary` entries do not duplicate it.
-    const text =
-      reasoning?.text ?? (!reasoningTextObserved && detailDelta?.length ? detailText(detailDelta) : undefined)
-    if (text !== undefined)
+    const fallback = !reasoningTextObserved && detailDelta?.length ? detailText(detailDelta) : undefined
+    // The reverse order: withhold scalar reasoning while it repeats detail text already
+    // displayed, and release what was withheld once it differs.
+    const unrepeated = state.unrepeatedDetailText
+    const display =
+      reasoning === undefined
+        ? { text: fallback, unrepeated: unrepeated + (fallback ?? ""), repeated: state.repeatedReasoning }
+        : unrepeated.startsWith(reasoning.text)
+          ? {
+              text: undefined,
+              unrepeated: unrepeated.slice(reasoning.text.length),
+              repeated: state.repeatedReasoning + reasoning.text,
+            }
+          : {
+              text: reasoning.text.startsWith(unrepeated)
+                ? reasoning.text.slice(unrepeated.length)
+                : state.repeatedReasoning + reasoning.text,
+              unrepeated: "",
+              repeated: "",
+            }
+    if (display.text !== undefined)
       lifecycle = Lifecycle.reasoningDelta(
         lifecycle,
         events,
         "reasoning-0",
-        text,
+        display.text,
         reasoningMetadata(state.metadataKey, reasoningField),
       )
     else if (
@@ -1424,6 +1446,8 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
         lifecycle,
         reasoningField,
         reasoningTextObserved,
+        unrepeatedDetailText: display.unrepeated,
+        repeatedReasoning: display.repeated,
         reasoningDetails,
         reasoningDetailsObserved,
         reasoningOpaque,
@@ -1516,6 +1540,8 @@ export const protocol = Protocol.make({
       lifecycle: Lifecycle.initial(),
       reasoningField: request.model.compatibility?.reasoningField,
       reasoningTextObserved: false,
+      unrepeatedDetailText: "",
+      repeatedReasoning: "",
       reasoningDetails: [],
       reasoningDetailsObserved: false,
       reasoningEmitted: false,
