@@ -675,6 +675,24 @@ pub(crate) fn shown_tool_files<'a>(
     filter_execute_read_files(payload, files)
 }
 
+/// Matches `canonical` in `packages/core/src/tool/plugin/read.ts` so `alternatePath` fallbacks
+/// (such as macOS screenshots containing U+202F before AM/PM) still match the input path.
+fn same_read_path(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    let fold = |c: char| match c {
+        '\u{00a0}' | '\u{202f}' => ' ',
+        '\u{2018}' | '\u{2019}' => '\'',
+        other => other,
+    };
+    a.nfc().map(fold).eq(b.nfc().map(fold))
+}
+
 #[cold]
 #[inline(never)]
 fn filter_execute_read_files<'a>(
@@ -682,29 +700,18 @@ fn filter_execute_read_files<'a>(
     files: &'a [Attachment],
 ) -> std::borrow::Cow<'a, [Attachment]> {
     use std::borrow::Cow;
-    let is_read_image = |f: &Attachment, matches_read: &dyn Fn(&str) -> bool| {
-        !f.name.is_empty() && (f.is_image() || f.unavailable().is_some()) && matches_read(&f.name)
-    };
-    let keep = |matches_read: &dyn Fn(&str) -> bool| -> Cow<'a, [Attachment]> {
-        if !files.iter().any(|f| is_read_image(f, matches_read)) {
-            return Cow::Borrowed(files);
-        }
-        Cow::Owned(files.iter().filter(|f| !is_read_image(f, matches_read)).cloned().collect())
-    };
-    if let Some(collapsed) = payload.summary().execute().and_then(|e| e.collapsed.as_deref()) {
-        return keep(&|path| {
-            collapsed.iter().any(|c| &*c.tool == "read" && c.input_summary.path() == Some(path))
-        });
-    }
-    let meta = payload.metadata();
-    let Some(calls) = meta["toolCalls"].as_array() else {
+    let Some(reads) = payload.summary().execute().map(|e| &*e.group.reads).filter(|r| !r.is_empty()) else {
         return Cow::Borrowed(files);
     };
-    keep(&|path| {
-        calls.iter().any(|c| {
-            c["tool"].as_str() == Some("read") && c["input"]["path"].as_str() == Some(path)
-        })
-    })
+    let is_read_image = |f: &Attachment| {
+        !f.name.is_empty()
+            && (f.is_image() || f.unavailable().is_some())
+            && reads.iter().any(|r| same_read_path(r, &f.name))
+    };
+    if !files.iter().any(is_read_image) {
+        return Cow::Borrowed(files);
+    }
+    Cow::Owned(files.iter().filter(|f| !is_read_image(f)).cloned().collect())
 }
 
 pub(crate) fn tile_ring(name: &'static str, color: Color) -> El {
