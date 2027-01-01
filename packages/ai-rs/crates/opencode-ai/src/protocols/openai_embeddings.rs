@@ -25,6 +25,7 @@ pub const PATH: &str = "/embeddings";
 
 /// Typed options for OpenAI `/embeddings`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiEmbeddingOptions {
     /// User.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -32,6 +33,25 @@ pub struct OpenAiEmbeddingOptions {
     /// Encoding format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding_format: Option<String>,
+}
+
+impl OpenAiEmbeddingOptions {
+    /// Create a new `OpenAiEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set user.
+    pub fn user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+
+    /// Set encoding format.
+    pub fn encoding_format(mut self, encoding_format: impl Into<String>) -> Self {
+        self.encoding_format = Some(encoding_format.into());
+        self
+    }
 }
 
 impl From<OpenAiEmbeddingOptions> for NativeMap {

@@ -22,10 +22,11 @@ use super::lifecycle::{
     is_drifted_url, is_entry_wanted, remove_keys, spawn_resource_load, teardown_entry,
 };
 use super::machine::{
-    Placement, ReadyView, TabEvent, TabPhase, ViewEffect, ViewEvent, ViewPhase, step_tab, step_view,
+    PagePhase, Placement, ReadyView, TabEvent, TabPhase, ViewEffect, ViewEvent, ViewPhase, step_tab, step_view,
 };
 use super::panel;
-use super::protocol::{ExtractedView, McpAppCall, extract_views};
+use super::protocol::{ExtractedView, McpAppCall, McpAppDocument, extract_views};
+use super::reveal::Reveal;
 use super::server::McpAppHttpServer;
 
 pub(super) const MAX_ENTRIES: usize = 64;
@@ -56,6 +57,8 @@ pub(super) struct PendingEnsure {
     pub(super) key: ViewKey,
     pub(super) call: Rc<McpAppCall>,
     pub(super) input: Rc<Value>,
+    /// The same document, already loaded for another view of the group.
+    pub(super) document: Option<McpAppDocument>,
 }
 
 pub(super) struct LoadReply {
@@ -108,6 +111,8 @@ pub struct McpApps {
     pub(super) opened_side_sessions: FxHashSet<(ServerKey, String)>,
     pub(super) groups: HashMap<ViewKey, super::group::GroupState>,
     next_group_seq: u64,
+    pub(super) reveals: RefCell<HashMap<ViewKey, Reveal>>,
+    pub(super) selections: RefCell<HashMap<ViewKey, ViewKey>>,
     pub(super) mounted_inline: RefCell<FxHashMap<ViewKey, u64>>,
     pub(super) pending_ensure: RefCell<Vec<PendingEnsure>>,
     pub(super) pending_ensure_count: AtomicUsize,
@@ -135,6 +140,8 @@ impl Default for McpApps {
             opened_side_sessions: FxHashSet::default(),
             groups: HashMap::new(),
             next_group_seq: 1,
+            reveals: RefCell::new(HashMap::new()),
+            selections: RefCell::new(HashMap::new()),
             mounted_inline: RefCell::new(FxHashMap::default()),
             pending_ensure: RefCell::new(Vec::new()),
             pending_ensure_count: AtomicUsize::new(0),
@@ -260,6 +267,7 @@ impl McpApps {
                 .saturating_add(k.session.capacity())
                 .saturating_add(k.tab_id.capacity());
         }
+        total = total.saturating_add(self.reveal_bytes());
         for (server, by_session) in &self.session_revs {
             total = total
                 .saturating_add(server.as_str().len())
@@ -451,6 +459,7 @@ pub(super) fn pending_work(host: &dyn McpAppsHost) -> PendingWork {
     };
     if state.pending_ensure_count.load(Ordering::Acquire) > 0
         || state.load_ready.load(Ordering::Acquire) > 0
+        || state.has_pending_reveal()
         || McpAppHttpServer::has_inbound()
     {
         state.quiet_stamp.set(None);
@@ -498,6 +507,7 @@ pub(super) fn pending_work(host: &dyn McpAppsHost) -> PendingWork {
                 tab_id,
                 last_loading,
                 last_load_error,
+                ..
             } => match browser.tab(*tab_id) {
                 Some(tab) => {
                     let zoom_drift = (tab.zoom
@@ -562,12 +572,20 @@ pub fn active_visible_tab_ids(host: &dyn McpAppsHost) -> Vec<u64> {
             continue;
         };
         let same_server = key.server == *active_srv;
-        let keep_loading = same_server && (tab.loading || !ready.initialized);
+        let keep_loading = same_server && (tab.loading
+                || matches!(
+                    ready.tab,
+                    TabPhase::Attached {
+                        page: PagePhase::Loading,
+                        ..
+                    }
+                ));
         let shown = parent_visible
             && same_server
             && match entry.placement {
                 Placement::Inline => {
-                    active_sid == Some(key.session.as_str()) && mounted.contains_key(key)
+                    active_sid == Some(key.session.as_str())
+                        && (mounted.contains_key(key) || state.held_for(key).is_some())
                 }
                 Placement::SidePanel => {
                     let pkey = panel::panel_key(&key.tab_id);
@@ -609,6 +627,7 @@ pub fn close_all(host: &mut dyn McpAppsHost) {
     let has_groups = host.try_mcp_apps_untracked().is_some_and(|state| {
         state.extracted_cache.borrow_mut().clear();
         *state.host_context.borrow_mut() = None;
+        state.reveals.borrow_mut().clear();
         !state.groups.is_empty()
     });
     if is_empty(host) {
@@ -639,6 +658,10 @@ pub fn close_all(host: &mut dyn McpAppsHost) {
 pub fn forget_session_on(host: &mut dyn McpAppsHost, server: &ServerKey, sid: &str) {
     let has_groups = host.try_mcp_apps_untracked().is_some_and(|state| {
         state.extracted_cache.borrow_mut().clear();
+        state
+            .reveals
+            .borrow_mut()
+            .retain(|k, _| !(k.server == *server && k.session == sid));
         state.groups.keys().any(|k| k.server == *server && k.session == sid)
     });
     if has_groups {
@@ -677,6 +700,7 @@ pub fn forget_session_on(host: &mut dyn McpAppsHost, server: &ServerKey, sid: &s
 pub fn on_flag_disabled(host: &mut dyn McpAppsHost, server: &ServerKey, tx: &mut Tx) {
     let has_groups = host.try_mcp_apps_untracked().is_some_and(|state| {
         state.extracted_cache.borrow_mut().clear();
+        state.reveals.borrow_mut().retain(|k, _| k.server != *server);
         state.groups.keys().any(|k| k.server == *server)
     });
     if has_groups {
@@ -703,6 +727,11 @@ pub fn on_rest(host: &mut dyn McpAppsHost) {
         if cache.capacity() > 0 {
             cache.clear();
             cache.shrink_to_fit();
+        }
+        let mut reveals = state.reveals.borrow_mut();
+        let reveal_target = reveals.len().max(16);
+        if reveals.capacity() > reveal_target * 2 {
+            reveals.shrink_to(reveal_target);
         }
         if state.entries.is_empty() && state.pending_ensure_count.load(Ordering::Acquire) == 0 {
             *state.host_context.borrow_mut() = None;

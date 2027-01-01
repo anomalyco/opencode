@@ -49,6 +49,7 @@ import { ThinkingSignature } from "./thinking-signature.js"
 import { SessionBlob } from "./blob.js"
 import type { AttachmentPaths } from "./runner/to-llm-message.js"
 import { SubagentDepth } from "./subagent-depth.js"
+import { SessionSystemPrompt } from "./system-prompt.js"
 
 export interface Selection {
   readonly session: SessionSchema.Info
@@ -215,11 +216,10 @@ const layer = Layer.effect(
       const agent = yield* selectAgent(session)
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const policy = Permission.Policy.fromRules(agent.info.permissions, session.permissions ?? [])
-      const [selected, hasWebSearch, fullCodeMode, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
+      const [selected, hasWebSearch, replFlag, agentsFlag, agentsImplementation] = yield* Effect.all(
         [
           models.select(session, model.available).pipe(Effect.orElseSucceed(() => undefined)),
           websearch.available(),
-          flags.enabled("full_codemode"),
           flags.enabled("codemode_repl"),
           flags.enabled("codemode_agents"),
           agentRunner.current,
@@ -230,7 +230,7 @@ const layer = Layer.effect(
       const codeModeAgents = agentsFlag && agentsImplementation !== undefined
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const full = fullCodeMode && Tool.codeModeAvailable(policy)
+      const full = (yield* flags.fullCodeMode(policyModel)) && Tool.codeModeAvailable(policy)
       const mode = {
         full,
         agents: codeModeAgents,
@@ -280,6 +280,7 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
+          SessionSystemPrompt.instructions(agent.info.system ? undefined : tools),
           CodeModeInstructions.make(tools.codeModeCatalog),
           CodeModeFile.instructions(mode.full && tools.codeModeCatalog !== undefined),
           CodeModeAgents.instructions(codeModeAgents && tools.codeModeCatalog !== undefined, delegate),

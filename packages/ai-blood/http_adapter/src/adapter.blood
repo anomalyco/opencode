@@ -1,0 +1,1524 @@
+/// Optional `pkg/http` streaming SSE adapter behind `ai`'s Sans-I/O `HttpPost` / `StreamStop` seam.
+///
+/// Reuses `http.HttpStream` (both `https://` via `http.Tls` and opt-in `http://`),
+/// `http.SseParser.step`, `http.retry_delay_ms`, `std.compress.gzip.Decoder` for bounded streaming
+/// decompression, and `ai.classify_http_response_at` for error classification and retry-header
+/// handling.
+///
+/// Upstream Blood v0.0.23 limits:
+/// - **SSE frame bounds:** `http.SseParser.step` enforces fixed upper bounds of `http.SSE_LINE_MAX`
+///   (1 MiB) per line and `http.SSE_DATA_MAX` (4 MiB) per event's `data`. `AdapterConfig` exposes
+///   no separate line-cap knob until `http.SseParser` is configurable.
+/// - **Gzip streaming holdback:** `std.compress.gzip.Decoder` holds back non-stored DEFLATE
+///   `BlockHeader`s until 512 compressed bytes are buffered or EOF arrives, so small
+///   `Z_SYNC_FLUSH` gzip SSE frames may batch until 512 compressed bytes or EOF. Set
+///   `accept_gzip: false` to request `Accept-Encoding: identity` when immediate per-token delivery
+///   is required.
+/// - **Cancellation & error-body deadline:** synchronous `http.HostLookup.resolve` and a single
+///   `std.sys.Net.connect` syscall cannot be interrupted mid-call (cancellation is checked before
+///   and after each). Because `http.HttpStream` has no mid-stream timeout setter, preempting a
+///   single stalled non-2xx body read at `error_body_timeout` uses a scoped watchdog task when
+///   `std.tasks.Tasks.width() >= 2` (e.g. `std.tasks.PoolTasks`); on single-width/inline `Tasks`
+///   layers, the deadline is still enforced between chunks and gzip drain steps.
+/// - **Unsupported-address error mapping:** `pkg/http` (`pkg/http/client/live.blood`) maps
+///   `http.FetchError.UnsupportedAddress` to `http.RequestError.Connect` (classified as retryable),
+///   so `post_sse` maps it to `ai.ErrorKind.Network` with `retryable: true`. Disallowed private
+///   addresses now arrive as `http.RequestError.PrivateAddress` and map to `ai.ErrorKind.Network`
+///   with `retryable: false`.
+namespace ai_http
+
+priv const NS_PER_MS: u64 = 1_000_000u64
+priv const CANCEL_SLICE_NS: u64 = 50_000_000u64
+priv const GZIP_STEP_BYTES: u64 = 65_536u64
+priv const GZIP_WIRE_SLACK: u64 = 67_108_864u64
+priv const MAX_ERROR_BODY_DISPLAY_CHARS: u64 = 2_000u64
+
+/// Configuration for `post_sse`.
+///
+/// Defaults stay fail-closed on cleartext `http://` and non-global RFC 6890 addresses, matching
+/// `http.StreamConfig`. Delays use `std.time.Duration` and timeouts use
+/// `Option<std.time.Duration>`; all positive fractional or sub-millisecond durations (across both
+/// delays and timeouts) round up to whole milliseconds. For every `*_timeout` field, `.None`
+/// disables that ceiling; zero or negative `.Some` values (and `req.timeout_ms == 0`) are rejected
+/// with `ai.ErrorKind.InvalidRequest`, matching upstream `parseTimeouts`. Negative retry delays
+/// (`base_delay`, `max_delay`) clamp to `0`.
+///
+/// `req.timeout_ms` (must be `> 0`) acts as a per-phase/idle timeout ceiling (capping
+/// `connect_timeout`, `headers_timeout`, `idle_timeout`, and `error_body_timeout`)
+/// rather than an absolute cap on a healthy streaming SSE response, matching
+/// `http.ClientTimeout.streaming()`. Set `total_timeout` to `.Some(...)` for a single shared monotonic
+/// deadline across all attempts, retry backoff sleeps, error-body reads, and buffered SSE dispatch.
+@derive(Eq, Show)
+pub struct AdapterConfig {
+    /// Maximum retry attempts after the initial request (0 disables retries).
+    pub max_retries: u64 = 2,
+    /// Initial exponential-backoff delay (negative clamps to 0, positive sub-ms rounds up).
+    /// `Retry-After` hints are floored by each attempt's capped exponential backoff
+    /// (`min(base_delay * 2^attempt, backoff_cap, max_delay)`), not just `base_delay`.
+    pub base_delay: std.time.Duration = std.time.seconds(2),
+    /// Per-gap exponential-backoff ceiling before `Retry-After` is applied (default `10s`, matching
+    /// upstream `packages/ai/src/retry.ts`; negative clamps to 0, positive sub-ms rounds up).
+    pub backoff_cap: std.time.Duration = std.time.seconds(10),
+    /// Hard cap on any single retry wait, including server `Retry-After` (default `60s`, matching
+    /// upstream `packages/ai/src/retry.ts`; negative clamps to 0, positive sub-ms rounds up).
+    pub max_delay: std.time.Duration = std.time.seconds(60),
+    /// Maximum `ai.ErrorKind.Timeout` retries within one call, even when `max_retries` is larger
+    /// (default `3`, matching upstream `MAX_TIMEOUT_RETRIES`).
+    pub max_timeout_retries: u64 = 3,
+    /// When `true`, retries only errors that clearly never ran on the provider via
+    /// `ai.is_unexecuted_error` (for billed one-shot media/decision calls).
+    pub unexecuted_only: bool = false,
+    /// Hard cap on total decompressed bytes for 2xx `gzip`/`x-gzip` responses (applies only to
+    /// gzip; also derives a saturating compressed wire-byte cap of `2 * max + 64 MiB`). Pass
+    /// `std.u64.MAX` for unbounded gzip output and wire bytes.
+    pub max_decompressed_bytes: u64 = std.compress.gzip.DEFAULT_MAX_OUT,
+    /// Maximum decoded bytes read from a non-2xx (`>= 400`) response body for error classification
+    /// (unbounded `std.u64.MAX` by default; only the raw-body display fallback is truncated to 2,000 chars).
+    pub max_error_body_bytes: u64 = std.u64.MAX,
+    /// Per-attempt connect/TLS-handshake timeout (`.None` disables).
+    pub connect_timeout: Option<std.time.Duration> = .None,
+    /// Per-attempt response-headers timeout (`.None` disables; defaults to 300,000 ms / 5 min).
+    pub headers_timeout: Option<std.time.Duration> = .Some(std.time.millis(300_000)),
+    /// Per-read idle gap timeout between body chunks (`.None` disables; defaults to 900,000 ms / 15 min).
+    pub idle_timeout: Option<std.time.Duration> = .Some(std.time.millis(900_000)),
+    /// Optional shared monotonic deadline across all attempts, backoff sleeps, and
+    /// response streaming (`.None` disables, matching `http.ClientTimeout.streaming()`).
+    pub total_timeout: Option<std.time.Duration> = .None,
+    /// Cumulative timeout for reading a non-2xx (`>= 400`) error body (`.None` disables).
+    /// Further capped by `req.timeout_ms` and `total_timeout` (when `.Some`).
+    pub error_body_timeout: Option<std.time.Duration> = .None,
+    /// When `true`, sends `Accept-Encoding: gzip` (unless caller already set `Accept-Encoding`).
+    /// When `false`, sends `Accept-Encoding: identity`; unsolicited `Content-Encoding: gzip` or
+    /// `x-gzip` responses are still decoded under `max_decompressed_bytes`.
+    pub accept_gzip: bool = true,
+    /// Permits cleartext `http://` URLs when `true` (fail-closed `false` by default).
+    pub allow_http: bool = false,
+    /// Permits non-global RFC 6890 addresses when `true` (fail-closed `false` by default;
+    /// refusals map to `ai.ErrorKind.Network` with `retryable: false`).
+    pub allow_private_ips: bool = false,
+    /// Wire protocol used when classifying HTTP error responses and named SSE `event: error` frames.
+    pub protocol: ai.Protocol = .OpenAiChat,
+}
+
+/// Returns the default fail-closed `AdapterConfig`.
+pub fn AdapterConfig.default() -> AdapterConfig {
+    AdapterConfig {}
+}
+
+@derive(Copy, Eq)
+priv enum Secrecy {
+    Clear,
+    Tls,
+}
+
+@derive(Copy, Eq)
+priv enum ErrorStage {
+    Open,
+    Body,
+}
+
+@derive(Copy, Eq)
+priv enum WireCapPolicy {
+    Fail,
+    TruncateAndFinish,
+}
+
+@derive(Copy, Eq)
+priv enum SupportedEncoding {
+    Identity,
+    Gzip,
+}
+
+priv enum BodyEncoding {
+    Identity,
+    Gzip,
+    Unsupported { name: str },
+}
+
+@derive(Copy, Eq)
+priv enum GzipPhase {
+    Reading,
+    Draining,
+    Finishing,
+    Done,
+}
+
+priv enum GzipStep {
+    Data,
+    Eof,
+    Cancelled,
+    DeadlineExceeded,
+    WireLimit,
+    ReadErr { err: http.ClientError },
+    GzipErr { err: std.compress.gzip.Error },
+}
+
+/// Shared bounded streaming gzip decoder used for both 2xx SSE bodies (`WireCapPolicy.Fail`) and
+/// non-2xx error bodies (`WireCapPolicy.TruncateAndFinish`).
+priv struct GzipStream {
+    priv dec: std.compress.gzip.Decoder,
+    priv phase: GzipPhase,
+    priv max_out: u64,
+    priv wire_cap: u64,
+    priv wire_seen: u64,
+    priv wire_policy: WireCapPolicy,
+    priv wire_capped: bool,
+    priv saw_wire: bool,
+}
+
+priv fn GzipStream.new(max_out: u64, wire_cap: u64, wire_policy: WireCapPolicy) -> GzipStream {
+    GzipStream {
+        dec: std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out }),
+        phase: .Reading,
+        max_out,
+        wire_cap,
+        wire_seen: 0u64,
+        wire_policy,
+        wire_capped: false,
+        saw_wire: false,
+    }
+}
+
+priv enum BodyDecoder {
+    Identity,
+    Gzip { stream: GzipStream },
+}
+
+priv enum RefillStatus {
+    Ready,
+    Eof,
+    Cancelled,
+    Failed { err: ai.Error },
+}
+
+priv enum PumpStep {
+    Event { data: str },
+    Eof,
+    Cancelled,
+    Failed { err: ai.Error },
+}
+
+priv enum ErrorBody {
+    Text { body: str },
+    Cancelled,
+}
+
+priv enum AttemptOutcome {
+    Stop { stop: ai.StreamStop },
+    Retry { delay_ms: u64, last_err: ai.Error },
+}
+
+/// Pull-based 2xx response-body decoder combining optional bounded gzip streaming with
+/// `http.SseParser.step`. Plain SSE responses stay in `BodyDecoder.Identity` with no gzip decoder.
+priv struct BodyPump {
+    priv decoder: BodyDecoder,
+    priv parser: http.SseParser,
+    priv plain: Vec<u8>,
+    priv plain_at: u64,
+    priv status: u16,
+    priv secrecy: Secrecy,
+    priv saw_body: bool,
+}
+
+priv fn gzip_sse_wire_cap(max_out: u64) -> u64 {
+    if max_out == std.u64.MAX { return std.u64.MAX }
+    std.u64.saturating_add(std.u64.saturating_mul(max_out, 2u64), GZIP_WIRE_SLACK)
+}
+
+priv fn BodyPump.new(kind: SupportedEncoding, max_out: u64, status: u16, secrecy: Secrecy) -> BodyPump {
+    let (decoder, init_cap): (BodyDecoder, u64) = match kind {
+        .Identity => (.Identity, 0u64),
+        .Gzip => (
+            .Gzip { stream: GzipStream.new(max_out, gzip_sse_wire_cap(max_out), .Fail) },
+            std.num.min<u64>(GZIP_STEP_BYTES, max_out),
+        ),
+    }
+    let plain: Vec<u8> = if init_cap > 0u64 { Vec.with_capacity_u8(init_cap) } else { [] }
+    BodyPump {
+        decoder: move decoder,
+        parser: http.SseParser.new(),
+        plain: move plain,
+        plain_at: 0u64,
+        status,
+        secrecy,
+        saw_body: false,
+    }
+}
+
+priv fn secrecy_of(s: http.HttpStream) -> Secrecy {
+    if s.is_tls() { .Tls } else { .Clear }
+}
+
+priv fn wipe_vec(mut buf: Vec<u8>, secrecy: Secrecy) {
+    if secrecy is .Tls {
+        std.crypto.Wipe.wipe_in_place(mut buf)
+    }
+}
+
+priv fn wipe_pump(mut p: BodyPump) {
+    if p.secrecy is .Tls {
+        std.crypto.Wipe.wipe_in_place(mut p.plain)
+        std.crypto.Wipe.wipe_in_place(mut p.parser.line)
+        std.crypto.Wipe.wipe_in_place(mut p.parser.data)
+        std.text.zeroize(mut p.parser.event_type)
+        std.text.zeroize(mut p.parser.last_id)
+    }
+}
+
+priv fn is_cancelled(cancel: Option<std.tasks.CancelToken>) -> bool needs { std.tasks.Tasks } {
+    if std.tasks.scope_cancelled() { return true }
+    match cancel {
+        .Some(tok) => tok.is_cancelled(),
+        .None => false,
+    }
+}
+
+priv fn wall_now_ms() -> u64 needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    if ns <= 0i64 { 0u64 } else { ns.to_u64() / NS_PER_MS }
+}
+
+priv fn min_nonzero(a: u64, b: u64) -> u64 {
+    if a == 0u64 { return b }
+    if b == 0u64 { return a }
+    std.num.min<u64>(a, b)
+}
+
+priv fn deadline_expired(deadline_ns: Option<u64>) -> bool needs { std.sys.Clock } {
+    match deadline_ns {
+        .Some(dl) => std.sys.Clock.now() >= dl,
+        .None => false,
+    }
+}
+
+/// Returns remaining whole milliseconds rounded up (`>= 1` while `now_ns < deadline_ns`, `0` once
+/// expired) so a positive remainder never collapses to `0` (which disables `ClientTimeout.total_ms`).
+priv fn remaining_ms_ceil(deadline_ns: u64, now_ns: u64) -> u64 {
+    if now_ns >= deadline_ns { return 0u64 }
+    let rem_ns = deadline_ns - now_ns
+    let whole = rem_ns / NS_PER_MS
+    if rem_ns % NS_PER_MS == 0u64 { whole } else { whole + 1u64 }
+}
+
+priv fn duration_to_ms_ceil(d: std.time.Duration) -> u64 {
+    if d.ns <= 0i64 { return 0u64 }
+    remaining_ms_ceil(d.ns.to_u64(), 0u64)
+}
+
+/// Converts an optional timeout to `http.ClientTimeout`'s millisecond encoding (`0` = disabled).
+/// Non-positive `.Some` durations clamp to `1` ms so they never disable the ceiling.
+priv fn timeout_to_ms(timeout: Option<std.time.Duration>) -> u64 {
+    let .Some(d) = timeout else { return 0u64 }
+    let ms = duration_to_ms_ceil(d)
+    if ms == 0u64 { 1u64 } else { ms }
+}
+
+priv fn total_timeout_error(status: u16) -> ai.Error {
+    ai.Error {
+        kind: .Timeout,
+        status,
+        message: "request timed out during total",
+        retryable: false,
+    }
+}
+
+/// Computes the deterministic capped exponential-backoff delay in milliseconds for zero-based
+/// `attempt` via `ai.retry_backoff_ms` (with `jitter_unit = 0.5`, i.e. `1.0x`, keeping `post_sse`'s
+/// `needs {}` free of `std.sys.Random`). Exponential backoff caps at `cfg.backoff_cap`; a
+/// server-supplied `retry_after_ms` raises the delay up to `cfg.max_delay` and is floored against
+/// the computed backoff so `Retry-After: 0` or past HTTP-dates do not trigger tight retries.
+priv fn retry_delay_ms(cfg: AdapterConfig, attempt: u64, retry_after_ms: Option<u64>) -> u64 {
+    ai.retry_backoff_ms(
+        attempt,
+        duration_to_ms_ceil(cfg.base_delay),
+        duration_to_ms_ceil(cfg.backoff_cap),
+        duration_to_ms_ceil(cfg.max_delay),
+        retry_after_ms,
+        0.5,
+    )
+}
+
+priv fn decide_retry(
+    move err: ai.Error,
+    cfg: AdapterConfig,
+    attempt: u64,
+    timeouts: u64,
+    not_sent: bool,
+    should_retry_hint: Option<bool>,
+    total_deadline: Option<u64>,
+) -> AttemptOutcome needs { std.sys.Clock } {
+    if attempt >= cfg.max_retries {
+        return .Stop { stop: .Error { err } }
+    }
+    let allowed = if cfg.unexecuted_only {
+        ai.is_unexecuted_error(err, not_sent, should_retry_hint)
+    } else {
+        err.retryable
+    }
+    if !allowed || (err.kind == .Timeout && timeouts >= cfg.max_timeout_retries) {
+        return .Stop { stop: .Error { err } }
+    }
+    let retry_after: Option<u64> = if err.kind is .RateLimit | .ProviderInternal | .ProviderUnknown | .IncompleteStream {
+        err.retry_after_ms
+    } else {
+        .None
+    }
+    let delay_ms = retry_delay_ms(cfg, attempt, retry_after)
+    if total_deadline is .Some(dl) {
+        let now = std.sys.Clock.now()
+        if now >= dl {
+            return .Stop { stop: .Error { err } }
+        }
+        let delay_ns = std.u64.saturating_mul(delay_ms, NS_PER_MS)
+        if dl - now <= delay_ns {
+            return .Stop { stop: .Error { err } }
+        }
+    }
+    .Retry { delay_ms, last_err: move err }
+}
+
+/// Waits up to `delay_ms` (capped by `deadline_ns` when present), returning `true` if `cancel` or
+/// the enclosing task scope fires. Recomputes remaining time from `std.sys.Clock.now()` before each
+/// bounded 50 ms slice so delayed wakes stop immediately at the target end or `deadline_ns`,
+/// explicit tokens wake immediately via `CancelHub`, and ambient scope cancellation is observed
+/// promptly.
+priv fn sleep_with_cancel(
+    delay_ms: u64,
+    deadline_ns: Option<u64>,
+    cancel: Option<std.tasks.CancelToken>,
+) -> bool needs { std.sys.Clock, std.tasks.Tasks } {
+    if is_cancelled(cancel) { return true }
+    if delay_ms == 0u64 { return false }
+    let start = std.sys.Clock.now()
+    let delay_ns = std.u64.saturating_mul(delay_ms, NS_PER_MS)
+    let delay_end = std.u64.saturating_add(start, delay_ns)
+    let target_end = match deadline_ns {
+        .Some(dl) => std.num.min<u64>(delay_end, dl),
+        .None => delay_end,
+    }
+    loop {
+        if is_cancelled(cancel) { return true }
+        let now = std.sys.Clock.now()
+        if now >= target_end { return false }
+        let slice = std.num.min<u64>(target_end - now, CANCEL_SLICE_NS)
+        match cancel {
+            .Some(tok) => {
+                if tok.wait_timeout(slice) { return true }
+            },
+            .None => std.sys.Clock.sleep(std.time.nanos(slice)),
+        }
+    }
+}
+
+priv fn build_headers(req: ai.HttpPost, cfg: AdapterConfig) -> http.ClientHeaders fails { http.InvalidHeader } {
+    let headers = http.ClientHeaders.new()
+    for i in 0u64..req.headers.len() {
+        headers.set(req.headers[i].name, req.headers[i].value)?
+    }
+    if !headers.contains("Accept") {
+        headers.set("Accept", "text/event-stream")?
+    }
+    if !headers.contains("Accept-Encoding") {
+        let enc = if cfg.accept_gzip { "gzip" } else { "identity" }
+        headers.set("Accept-Encoding", enc)?
+    }
+    headers
+}
+
+priv fn is_nonpositive_timeout(timeout: Option<std.time.Duration>) -> bool {
+    match timeout {
+        .Some(d) => d.ns <= 0i64,
+        .None => false,
+    }
+}
+
+priv fn build_request(req: ai.HttpPost, cfg: AdapterConfig) -> Result<http.ClientRequest, ai.Error> {
+    if req.timeout_ms == 0u64
+        || is_nonpositive_timeout(cfg.connect_timeout)
+        || is_nonpositive_timeout(cfg.headers_timeout)
+        || is_nonpositive_timeout(cfg.idle_timeout)
+        || is_nonpositive_timeout(cfg.total_timeout)
+        || is_nonpositive_timeout(cfg.error_body_timeout) {
+        return .Err(ai.Error {
+            kind: .InvalidRequest,
+            message: "timeout must be greater than 0",
+            retryable: false,
+        })
+    }
+    let headers_res: Result<http.ClientHeaders, http.InvalidHeader> = try build_headers(req, cfg)
+    let headers = match move headers_res {
+        .Ok(h) => h,
+        .Err(_) => {
+            return .Err(ai.Error {
+                kind: .InvalidRequest,
+                message: "invalid request header",
+                retryable: false,
+            })
+        },
+    }
+    let body = if req.body.len() == 0u64 {
+        http.ClientBody.Empty
+    } else {
+        http.ClientBody.Json { data: req.body.clone() }
+    }
+    let timeout = http.ClientTimeout {
+        connect_ms: min_nonzero(timeout_to_ms(cfg.connect_timeout), req.timeout_ms),
+        headers_ms: min_nonzero(timeout_to_ms(cfg.headers_timeout), req.timeout_ms),
+        total_ms: timeout_to_ms(cfg.total_timeout),
+        idle_ms: min_nonzero(timeout_to_ms(cfg.idle_timeout), req.timeout_ms),
+    }
+    .Ok(http.ClientRequest {
+        method: .Post,
+        url: req.url.clone(),
+        headers: move headers,
+        body: move body,
+        timeout,
+    })
+}
+
+priv fn to_ai_headers(headers: http.ClientHeaders) -> Vec<ai.Header> {
+    let entries = headers.entries()
+    let out: Vec<ai.Header> = Vec.with_capacity(entries.len())
+    for i in 0u64..entries.len() {
+        out.push(ai.Header {
+            name: entries[i].name.clone(),
+            value: std.text.from_utf8_lossy(entries[i].value.view_of()),
+        })
+    }
+    out
+}
+
+priv fn join_header_values(vals: Vec<str>) -> str {
+    let out: str = ""
+    for i in 0u64..vals.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(std.text.trim_view(vals[i]))
+    }
+    out
+}
+
+priv fn parse_content_encoding(headers: http.ClientHeaders) -> BodyEncoding {
+    let vals = headers.get_all("Content-Encoding")
+    let saw_gzip = false
+    for i in 0u64..vals.len() {
+        let raw = vals[i]
+        let n = raw.len()
+        let start = 0u64
+        let j = 0u64
+        while j <= n {
+            if j == n || raw.byte(j) == ',' {
+                let tok = std.text.trim_view(raw[start..j])
+                if tok.len() > 0u64 && !std.text.eq_ignore_ascii_case(tok, "identity") {
+                    let is_gz = std.text.eq_ignore_ascii_case(tok, "gzip")
+                        || std.text.eq_ignore_ascii_case(tok, "x-gzip")
+                    if is_gz && !saw_gzip {
+                        saw_gzip = true
+                    } else {
+                        return .Unsupported { name: join_header_values(vals) }
+                    }
+                }
+                start = j + 1u64
+            }
+            if j == n { break }
+            j += 1u64
+        }
+    }
+    if saw_gzip { .Gzip } else { .Identity }
+}
+
+priv fn media_type_is_sse(ct: str) -> bool {
+    let semi = std.text.find_byte_in(ct, 0u64, ct.len(), ';')
+    let media = std.text.trim_view(ct[0u64..semi])
+    std.text.eq_ignore_ascii_case(media, "text/event-stream")
+}
+
+/// Strips query strings, fragments, and any authority `userinfo@` so caller-supplied credentials
+/// (such as `?key=...` tokens) are never echoed into user-facing `Error.message` strings.
+priv fn sanitize_url(url: str) -> str {
+    let bytes: [u8] = url
+    let cut = std.bytes.find_byte2(bytes, 0u64, bytes.len(), '?', '#')
+    if std.text.find_sub_in(url, 0u64, cut, "://") is .Some(sep) {
+        let auth_start = sep + 3u64
+        let path_start = std.text.find_byte_in(url, auth_start, cut, '/')
+        let last_at: Option<u64> = .None
+        let scan = auth_start
+        while scan < path_start {
+            let found = std.text.find_byte_in(url, scan, path_start, '@')
+            if found >= path_start { break }
+            last_at = .Some(found)
+            scan = found + 1u64
+        }
+        if last_at is .Some(at) {
+            let out: str = ""
+            out.push(url[0u64..auth_start])
+            out.push(url[(at + 1u64)..cut])
+            return out
+        }
+    }
+    url[0u64..cut].clone()
+}
+
+priv fn is_cancelled_error(err: http.ClientError) -> bool {
+    err is .Request { kind: .Cancelled, .. }
+}
+
+priv fn describe_response_error(
+    method: http.Method,
+    url: str,
+    status: u16,
+    move kind: http.ResponseError,
+) -> str {
+    let sanitized = http.ClientError.Response {
+        method,
+        url: sanitize_url(url),
+        status,
+        headers: http.ClientHeaders.new(),
+        body: [],
+        kind: move kind,
+    }
+    sanitized.describe()
+}
+
+priv fn map_request_error(
+    method: http.Method,
+    url: str,
+    move kind: http.RequestError,
+    stage: ErrorStage,
+    fallback_status: u16,
+) -> ai.Error {
+    let (ai_kind, retryable, safe_kind): (ai.ErrorKind, bool, http.RequestError) = match move kind {
+        .Cancelled => (.Cancelled, false, .Cancelled),
+        .Timeout { phase } => (.Timeout, !(phase is .Total), .Timeout { phase }),
+        .BodyRead { detail } => (
+            if stage is .Body { ai.ErrorKind.IncompleteStream } else { ai.ErrorKind.Network },
+            true,
+            .BodyRead { detail },
+        ),
+        .Connect { detail } => (.Network, true, .Connect { detail }),
+        .Dns { host, detail } => (.Network, true, .Dns { host, detail }),
+        .Transport { detail } => (.Network, true, .Transport { detail }),
+        .Tls { kind: tls_kind, detail } => (.Network, false, .Tls { kind: tls_kind, detail }),
+        .InvalidUrl { detail: _ } => (.InvalidRequest, false, .InvalidUrl { detail: "malformed URL" }),
+        .InvalidHeader { err } => (.InvalidRequest, false, .InvalidHeader { err }),
+        .Insecure => (.InvalidRequest, false, .Insecure),
+        .PrivateAddress { host, addr } => (.Network, false, .PrivateAddress { host, addr }),
+        .Downgrade { target } => (.InvalidRequest, false, .Downgrade { target: sanitize_url(target) }),
+        .BadRedirect { detail: _ } => (.InvalidRequest, false, .BadRedirect { detail: "invalid redirect target" }),
+        .TooManyRedirects { max } => (.InvalidRequest, false, .TooManyRedirects { max }),
+    }
+    let sanitized = http.ClientError.Request {
+        method,
+        url: sanitize_url(url),
+        kind: move safe_kind,
+    }
+    ai.Error {
+        kind: ai_kind,
+        status: fallback_status,
+        message: sanitized.describe(),
+        retryable,
+    }
+}
+
+priv fn map_client_error(
+    move err: http.ClientError,
+    protocol: ai.Protocol,
+    stage: ErrorStage,
+    fallback_status: u16,
+    now_ms: u64,
+) -> ai.Error {
+    match move err {
+        .Request { method, url, kind } => map_request_error(method, url, move kind, stage, fallback_status),
+        .Response { method, url, status, headers, body, kind } => match move kind {
+            .Status => {
+                if status >= 400u16 {
+                    let text = std.text.from_utf8_lossy(body.view_of())
+                    ai.classify_http_response_at(protocol, status, to_ai_headers(headers), text, now_ms)
+                } else {
+                    let msg = describe_response_error(method, url, status, .Status)
+                    ai.Error { kind: .InvalidRequest, status, message: msg, retryable: false }
+                }
+            },
+            .BodyTooLarge { seen, max } => {
+                let msg = describe_response_error(method, url, status, .BodyTooLarge { seen, max })
+                ai.Error { kind: .PayloadTooLarge, status, message: msg, retryable: false }
+            },
+            .Decode { detail } => {
+                let msg = describe_response_error(method, url, status, .Decode { detail })
+                ai.Error { kind: .InvalidOutput, status, message: msg, retryable: false }
+            },
+            .Malformed { detail } => {
+                let msg = describe_response_error(method, url, status, .Malformed { detail })
+                ai.Error { kind: .InvalidOutput, status, message: msg, retryable: false }
+            },
+        },
+    }
+}
+
+priv fn map_gzip_error(err: std.compress.gzip.Error, status: u16, max_out: u64) -> ai.Error {
+    match err {
+        .OutputTooLarge => ai.Error {
+            kind: .PayloadTooLarge,
+            status,
+            message: "gzip response exceeded max_decompressed_bytes (${max_out})",
+            retryable: false,
+        },
+        .Truncated => ai.Error {
+            kind: .IncompleteStream,
+            status,
+            message: "truncated gzip response body",
+            retryable: false,
+        },
+        .BadMagic => ai.Error {
+            kind: .InvalidOutput,
+            status,
+            message: "invalid gzip header",
+            retryable: false,
+        },
+        .Corrupt => ai.Error {
+            kind: .InvalidOutput,
+            status,
+            message: "corrupt gzip response body",
+            retryable: false,
+        },
+        .ChecksumMismatch => ai.Error {
+            kind: .InvalidOutput,
+            status,
+            message: "gzip checksum mismatch",
+            retryable: false,
+        },
+    }
+}
+
+priv fn map_sse_error(bad: http.BadReply, status: u16) -> ai.Error {
+    ai.Error {
+        kind: .InvalidOutput,
+        status,
+        message: "malformed or oversized SSE frame at byte ${bad.at}",
+        retryable: false,
+    }
+}
+
+priv fn open_stream(
+    req: http.ClientRequest,
+    cfg: http.StreamConfig,
+    cancel: Option<std.tasks.CancelToken>,
+) -> Result<http.HttpStream, http.ClientError> from {}
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    match cancel {
+        .Some(tok) => try http.HttpStream.open_with_cancel(req, cfg, tok),
+        .None => try http.HttpStream.open(req, cfg),
+    }
+}
+
+priv fn next_wire_chunk(
+    mut s: http.HttpStream,
+    cancel: Option<std.tasks.CancelToken>,
+) -> Result<Option<Vec<u8>>, http.ClientError>
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    match cancel {
+        .Some(tok) => try s.next_chunk_with_cancel(tok),
+        .None => try s.next_chunk(),
+    }
+}
+
+priv fn map_body_client_error(
+    move err: http.ClientError,
+    cancel: Option<std.tasks.CancelToken>,
+    protocol: ai.Protocol,
+    status: u16,
+) -> RefillStatus needs { std.sys.Clock, std.tasks.Tasks } {
+    if is_cancelled_error(err) || is_cancelled(cancel) {
+        return .Cancelled
+    }
+    .Failed { err: map_client_error(move err, protocol, .Body, status, wall_now_ms()) }
+}
+
+priv fn GzipStream.drain_step(mut g: GzipStream, mut out: Vec<u8>, step_max: u64) -> Option<GzipStep> {
+    let res: Result<(u64, u64), std.compress.gzip.Error> =
+        try g.dec.push_bounded(b"", step_max, mut out)
+    match res {
+        .Err(err) => {
+            g.phase = .Done
+            .Some(.GzipErr { err })
+        },
+        .Ok((_, made)) => {
+            if made > 0u64 { return .Some(.Data) }
+            g.phase = if g.wire_capped { .Finishing } else { .Reading }
+            .None
+        },
+    }
+}
+
+priv fn GzipStream.finish_step(mut g: GzipStream, mut out: Vec<u8>, step_max: u64) -> GzipStep {
+    let res: Result<u64, std.compress.gzip.Error> = try g.dec.finish_bounded(step_max, mut out)
+    match res {
+        .Err(err) => {
+            g.phase = .Done
+            .GzipErr { err }
+        },
+        .Ok(fin) => {
+            if g.dec.is_finished() {
+                g.phase = .Done
+            }
+            if fin > 0u64 { return .Data }
+            if !g.dec.is_finished() {
+                g.phase = .Done
+                return .GzipErr { err: .Truncated }
+            }
+            .Eof
+        },
+    }
+}
+
+priv fn GzipStream.read_and_push(
+    mut g: GzipStream,
+    mut s: http.HttpStream,
+    mut out: Vec<u8>,
+    step_max: u64,
+    secrecy: Secrecy,
+    cancel: Option<std.tasks.CancelToken>,
+) -> Option<GzipStep> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let chunk_res = next_wire_chunk(mut s, cancel)
+    match move chunk_res {
+        .Err(err) => {
+            g.phase = .Done
+            .Some(.ReadErr { err })
+        },
+        .Ok(.None) => {
+            g.phase = .Finishing
+            .None
+        },
+        .Ok(.Some(chunk)) => {
+            if chunk.len() == 0u64 { return .None }
+            g.saw_wire = true
+            let take = chunk.len()
+            if g.wire_cap != std.u64.MAX {
+                let wire_room = g.wire_cap - g.wire_seen
+                if chunk.len() > wire_room {
+                    match g.wire_policy {
+                        .Fail => {
+                            wipe_vec(mut chunk, secrecy)
+                            g.phase = .Done
+                            return .Some(.WireLimit)
+                        },
+                        .TruncateAndFinish => {
+                            take = wire_room
+                            g.wire_capped = true
+                        },
+                    }
+                } else if chunk.len() == wire_room && g.wire_policy is .TruncateAndFinish {
+                    g.wire_capped = true
+                }
+                g.wire_seen += take
+            }
+            let res: Result<(u64, u64), std.compress.gzip.Error> =
+                try g.dec.push_bounded(chunk.view_of()[0u64..take], step_max, mut out)
+            wipe_vec(mut chunk, secrecy)
+            match res {
+                .Err(err) => {
+                    g.phase = .Done
+                    .Some(.GzipErr { err })
+                },
+                .Ok((_, made)) => {
+                    g.phase = .Draining
+                    if made > 0u64 { .Some(.Data) } else { .None }
+                },
+            }
+        },
+    }
+}
+
+/// Appends up to `step_max` decompressed bytes onto `out`, checking `cancel` and `deadline_ns`
+/// before every wire read, drain step, and `finish_bounded` step.
+priv fn GzipStream.next_step(
+    mut g: GzipStream,
+    mut s: http.HttpStream,
+    mut out: Vec<u8>,
+    step_max: u64,
+    secrecy: Secrecy,
+    cancel: Option<std.tasks.CancelToken>,
+    deadline_ns: Option<u64>,
+) -> GzipStep needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if is_cancelled(cancel) { return .Cancelled }
+        if deadline_expired(deadline_ns) { return .DeadlineExceeded }
+        match g.phase {
+            .Done => return .Eof,
+            .Draining => {
+                let next = g.drain_step(mut out, step_max)
+                if move next is .Some(step) { return step }
+            },
+            .Reading => {
+                let next = g.read_and_push(mut s, mut out, step_max, secrecy, cancel)
+                if move next is .Some(step) { return step }
+            },
+            .Finishing => return g.finish_step(mut out, step_max),
+        }
+    }
+}
+
+priv fn map_gzip_step(
+    move step: GzipStep,
+    cancel: Option<std.tasks.CancelToken>,
+    protocol: ai.Protocol,
+    status: u16,
+    max_out: u64,
+    wire_cap: u64,
+) -> RefillStatus needs { std.sys.Clock, std.tasks.Tasks } {
+    match move step {
+        .Data => .Ready,
+        .Eof => .Eof,
+        .Cancelled => .Cancelled,
+        .DeadlineExceeded => .Failed { err: total_timeout_error(status) },
+        .WireLimit => .Failed {
+            err: ai.Error {
+                kind: .PayloadTooLarge,
+                status,
+                message: "gzip response exceeded compressed wire limit (${wire_cap})",
+                retryable: false,
+            },
+        },
+        .ReadErr { err } => map_body_client_error(move err, cancel, protocol, status),
+        .GzipErr { err } => .Failed { err: map_gzip_error(err, status, max_out) },
+    }
+}
+
+priv fn BodyPump.refill_identity(
+    mut p: BodyPump,
+    mut s: http.HttpStream,
+    cancel: Option<std.tasks.CancelToken>,
+    total_deadline: Option<u64>,
+    protocol: ai.Protocol,
+) -> RefillStatus needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if is_cancelled(cancel) { return .Cancelled }
+        if deadline_expired(total_deadline) {
+            return .Failed { err: total_timeout_error(p.status) }
+        }
+        let chunk_res = next_wire_chunk(mut s, cancel)
+        match move chunk_res {
+            .Err(err) => return map_body_client_error(move err, cancel, protocol, p.status),
+            .Ok(.None) => return .Eof,
+            .Ok(.Some(chunk)) => {
+                if chunk.len() == 0u64 { continue }
+                p.saw_body = true
+                p.plain = move chunk
+                return .Ready
+            },
+        }
+    }
+}
+
+priv fn BodyPump.refill(
+    mut p: BodyPump,
+    mut s: http.HttpStream,
+    cancel: Option<std.tasks.CancelToken>,
+    total_deadline: Option<u64>,
+    protocol: ai.Protocol,
+) -> RefillStatus needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    wipe_vec(mut p.plain, p.secrecy)
+    p.plain.clear()
+    p.plain_at = 0u64
+    let cur = std.mem.replace<BodyDecoder>(mut p.decoder, .Identity)
+    match move cur {
+        .Identity => p.refill_identity(mut s, cancel, total_deadline, protocol),
+        .Gzip { stream } => {
+            let step = stream.next_step(mut s, mut p.plain, GZIP_STEP_BYTES, p.secrecy, cancel, total_deadline)
+            if stream.saw_wire { p.saw_body = true }
+            let max_out = stream.max_out
+            let wire_cap = stream.wire_cap
+            p.decoder = .Gzip { stream: move stream }
+            map_gzip_step(move step, cancel, protocol, p.status, max_out, wire_cap)
+        },
+    }
+}
+
+priv fn BodyPump.next_event(
+    mut p: BodyPump,
+    mut s: http.HttpStream,
+    cancel: Option<std.tasks.CancelToken>,
+    total_deadline: Option<u64>,
+    protocol: ai.Protocol,
+) -> PumpStep needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if is_cancelled(cancel) || p.parser.cancelled { return .Cancelled }
+        if deadline_expired(total_deadline) {
+            return .Failed { err: total_timeout_error(p.status) }
+        }
+        if p.plain_at < p.plain.len() {
+            let at = p.plain_at
+            let step_res: Result<Option<http.SseEvent>, http.BadReply> =
+                try p.parser.step(p.plain.view_of(), mut at)
+            p.plain_at = at
+            match move step_res {
+                .Ok(.Some(ev)) => {
+                    if is_cancelled(cancel) { return .Cancelled }
+                    if deadline_expired(total_deadline) {
+                        return .Failed { err: total_timeout_error(p.status) }
+                    }
+                    let http.SseEvent { event, data, id: _, retry: _ } = move ev
+                    if std.text.eq_ignore_ascii_case(std.text.trim_view(event), "error") {
+                        return .Failed { err: ai.classify_sse_error_event(protocol, data) }
+                    }
+                    if ai.is_sse_proxy_keepalive(data) { continue }
+                    return .Event { data: move data }
+                },
+                .Ok(.None) => (),
+                .Err(bad) => return .Failed { err: map_sse_error(bad, p.status) },
+            }
+        }
+        let refill = p.refill(mut s, cancel, total_deadline, protocol)
+        match move refill {
+            .Ready => (),
+            .Eof => return .Eof,
+            .Cancelled => return .Cancelled,
+            .Failed { err } => return .Failed { err },
+        }
+    }
+}
+
+priv fn read_error_body_identity(
+    mut s: http.HttpStream,
+    mut out: Vec<u8>,
+    max_bytes: u64,
+    secrecy: Secrecy,
+    io_cancel: Option<std.tasks.CancelToken>,
+    caller_cancel: Option<std.tasks.CancelToken>,
+    deadline_ns: Option<u64>,
+) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if is_cancelled(caller_cancel) {
+            s.abort()
+            return true
+        }
+        if is_cancelled(io_cancel) || deadline_expired(deadline_ns) {
+            s.abort()
+            return is_cancelled(caller_cancel)
+        }
+        let chunk_res = next_wire_chunk(mut s, io_cancel)
+        match move chunk_res {
+            .Err(err) => {
+                s.abort()
+                return is_cancelled(caller_cancel) || (is_cancelled_error(err) && !deadline_expired(deadline_ns))
+            },
+            .Ok(.None) => return false,
+            .Ok(.Some(chunk)) => {
+                if chunk.len() == 0u64 { continue }
+                let take = std.num.min<u64>(max_bytes - out.len(), chunk.len())
+                if take > 0u64 {
+                    out.push_bytes(chunk.view_of()[0u64..take])
+                }
+                wipe_vec(mut chunk, secrecy)
+                if out.len() >= max_bytes {
+                    s.abort()
+                    return false
+                }
+            },
+        }
+    }
+}
+
+priv fn read_error_body_gzip(
+    mut s: http.HttpStream,
+    mut out: Vec<u8>,
+    max_bytes: u64,
+    secrecy: Secrecy,
+    io_cancel: Option<std.tasks.CancelToken>,
+    caller_cancel: Option<std.tasks.CancelToken>,
+    deadline_ns: Option<u64>,
+) -> bool needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let wire_cap = std.u64.saturating_add(max_bytes, GZIP_WIRE_SLACK)
+    let gz = GzipStream.new(max_bytes, wire_cap, .TruncateAndFinish)
+    loop {
+        if out.len() >= max_bytes {
+            s.abort()
+            return false
+        }
+        let step_max = std.num.min<u64>(GZIP_STEP_BYTES, max_bytes - out.len())
+        let step = gz.next_step(mut s, mut out, step_max, secrecy, io_cancel, deadline_ns)
+        match move step {
+            .Data => (),
+            .Eof => {
+                if gz.wire_capped { s.abort() }
+                return false
+            },
+            .Cancelled => {
+                s.abort()
+                return is_cancelled(caller_cancel) || !deadline_expired(deadline_ns)
+            },
+            .ReadErr { err } => {
+                s.abort()
+                return is_cancelled(caller_cancel) || (is_cancelled_error(err) && !deadline_expired(deadline_ns))
+            },
+            .DeadlineExceeded | .WireLimit | .GzipErr => {
+                s.abort()
+                return false
+            },
+        }
+    }
+}
+
+priv fn read_error_body_inner(
+    mut s: http.HttpStream,
+    kind: SupportedEncoding,
+    max_bytes: u64,
+    io_cancel: Option<std.tasks.CancelToken>,
+    caller_cancel: Option<std.tasks.CancelToken>,
+    deadline_ns: Option<u64>,
+) -> ErrorBody needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let secrecy = secrecy_of(s)
+    let out: Vec<u8> = Vec.with_capacity_u8(std.num.min<u64>(max_bytes, 4_096u64))
+    let caller_stopped = match kind {
+        .Identity => read_error_body_identity(mut s, mut out, max_bytes, secrecy, io_cancel, caller_cancel, deadline_ns),
+        .Gzip => read_error_body_gzip(mut s, mut out, max_bytes, secrecy, io_cancel, caller_cancel, deadline_ns),
+    }
+    if caller_stopped {
+        wipe_vec(mut out, secrecy)
+        return .Cancelled
+    }
+    let text = std.text.from_utf8_lossy(out.view_of())
+    wipe_vec(mut out, secrecy)
+    .Text { body: text }
+}
+
+priv fn watch_error_deadline(
+    deadline_ns: u64,
+    caller_cancel: Option<std.tasks.CancelToken>,
+    local_src: std.tasks.CancelSource,
+    stop_watch: std.sync.WaitFlag,
+) needs { std.sys.Clock, std.tasks.Tasks } {
+    loop {
+        if stop_watch.is_set() { return }
+        let now = std.sys.Clock.now()
+        if is_cancelled(caller_cancel) || now >= deadline_ns {
+            local_src.cancel()
+            return
+        }
+        let slice = std.num.min<u64>(deadline_ns - now, CANCEL_SLICE_NS)
+        if stop_watch.wait_timeout(slice) { return }
+    }
+}
+
+priv fn error_body_deadline(
+    cfg: AdapterConfig,
+    req_timeout_ms: u64,
+    total_deadline: Option<u64>,
+    now_ns: u64,
+) -> Option<u64> {
+    let local_dl: Option<u64> = match cfg.error_body_timeout {
+        .Some(d) => if d.ns <= 0i64 {
+            .Some(now_ns)
+        } else {
+            .Some(http.read_deadline(now_ns, min_nonzero(duration_to_ms_ceil(d), req_timeout_ms)))
+        },
+        .None => if req_timeout_ms > 0u64 {
+            .Some(http.read_deadline(now_ns, req_timeout_ms))
+        } else {
+            .None
+        },
+    }
+    match (local_dl, total_deadline) {
+        (.Some(a), .Some(b)) => .Some(std.num.min<u64>(a, b)),
+        (.Some(a), .None) => .Some(a),
+        (.None, .Some(b)) => .Some(b),
+        (.None, .None) => .None,
+    }
+}
+
+/// Reads a bounded non-2xx response body for error classification. Aborts unsupported/stacked
+/// encodings immediately (so status and retry headers classify without binary mojibake) and stops
+/// cleanly at `max_bytes`, the cumulative error-body deadline, or any non-cancellation read/gzip
+/// error so the received HTTP status is never masked.
+priv fn read_error_body(
+    mut s: http.HttpStream,
+    encoding: BodyEncoding,
+    cfg: AdapterConfig,
+    req_timeout_ms: u64,
+    total_deadline: Option<u64>,
+    cancel: Option<std.tasks.CancelToken>,
+) -> ErrorBody needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let max_bytes = cfg.max_error_body_bytes
+    let kind: SupportedEncoding = match encoding {
+        .Identity => .Identity,
+        .Gzip => .Gzip,
+        .Unsupported => {
+            s.abort()
+            return .Text { body: "" }
+        },
+    }
+    if max_bytes == 0u64 {
+        s.abort()
+        return .Text { body: "" }
+    }
+    if s.is_done() || s.framing() is .Empty {
+        return .Text { body: "" }
+    }
+    let now_ns = std.sys.Clock.now()
+    let dl_opt = error_body_deadline(cfg, req_timeout_ms, total_deadline, now_ns)
+    if dl_opt is .Some(dl) {
+        if now_ns >= dl {
+            s.abort()
+            return .Text { body: "" }
+        }
+        if std.tasks.Tasks.width() >= 2u64 {
+            let local_src = std.tasks.CancelSource.new()
+            defer std.tasks.CancelSource.close(move local_src)
+            let stop_watch = std.sync.WaitFlag.new()
+            defer stop_watch.close()
+            let res = scope {
+                let watcher = fork {
+                    watch_error_deadline(dl, cancel, local_src, stop_watch)
+                }
+                defer {
+                    stop_watch.notify_all()
+                    let _ = std.tasks.Task.join<(), std.tasks.NoError>(move watcher)
+                }
+                read_error_body_inner(mut s, kind, max_bytes, .Some(local_src.token()), cancel, .Some(dl))
+            }
+            return res
+        }
+    }
+    read_error_body_inner(mut s, kind, max_bytes, cancel, cancel, dl_opt)
+}
+
+priv fn is_not_sent_error(err: http.ClientError) -> bool {
+    err is .Request { kind: .Connect { .. } | .Dns { .. }, .. }
+}
+
+priv fn handle_open_error(
+    move err: http.ClientError,
+    cfg: AdapterConfig,
+    attempt: u64,
+    timeouts: u64,
+    total_deadline: Option<u64>,
+    cancel: Option<std.tasks.CancelToken>,
+) -> AttemptOutcome needs { std.sys.Clock, std.tasks.Tasks } {
+    if is_cancelled_error(err) || is_cancelled(cancel) {
+        return .Stop { stop: .Cancelled }
+    }
+    let not_sent = is_not_sent_error(err)
+    let ai_err = map_client_error(move err, cfg.protocol, .Open, 0u16, wall_now_ms())
+    decide_retry(move ai_err, cfg, attempt, timeouts, not_sent, .None, total_deadline)
+}
+
+priv fn handle_non_2xx(
+    mut s: http.HttpStream,
+    status: u16,
+    headers: http.ClientHeaders,
+    encoding: BodyEncoding,
+    cfg: AdapterConfig,
+    req_timeout_ms: u64,
+    attempt: u64,
+    timeouts: u64,
+    total_deadline: Option<u64>,
+    cancel: Option<std.tasks.CancelToken>,
+) -> AttemptOutcome needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    if status < 400u16 {
+        s.abort()
+        return .Stop {
+            stop: .Error {
+                err: ai.Error {
+                    kind: .InvalidRequest,
+                    status,
+                    message: "unexpected HTTP status ${status}",
+                    retryable: false,
+                },
+            },
+        }
+    }
+    let body_res = read_error_body(mut s, encoding, cfg, req_timeout_ms, total_deadline, cancel)
+    let body_text = match move body_res {
+        .Cancelled => return .Stop { stop: .Cancelled },
+        .Text { body } => body,
+    }
+    let ai_headers = to_ai_headers(headers)
+    let hint = ai.parse_should_retry_headers(ai_headers)
+    let err = ai.classify_http_response_at(
+        cfg.protocol,
+        status,
+        ai_headers,
+        body_text,
+        wall_now_ms(),
+    )
+    if err.message.len() > MAX_ERROR_BODY_DISPLAY_CHARS && err.message == body_text.trim_view() {
+        err.message = truncate_display_chars(err.message, MAX_ERROR_BODY_DISPLAY_CHARS)
+    }
+    decide_retry(move err, cfg, attempt, timeouts, false, hint, total_deadline)
+}
+
+priv fn truncate_display_chars(s: str, max_chars: u64) -> str {
+    let n: u64 = s.len()
+    if n <= max_chars { return s.clone() }
+    let chars: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n {
+        if (s.byte(i) & 0xC0u8) != 0x80u8 {
+            if chars == max_chars {
+                return "${s[0u64..i]}…"
+            }
+            chars += 1u64
+        }
+        i += 1u64
+    }
+    s.clone()
+}
+
+priv fn validate_2xx_head(
+    mut s: http.HttpStream,
+    status: u16,
+    headers: http.ClientHeaders,
+    encoding: BodyEncoding,
+) -> Result<SupportedEncoding, ai.StreamStop> needs { http.Tls, std.sys.Net, std.sys.Poll } {
+    if status == 204u16 || status == 205u16 {
+        if status == 205u16 { s.abort() }
+        return .Err(.Done { status })
+    }
+    let content_types = headers.get_all("Content-Type")
+    for i in 0u64..content_types.len() {
+        if !media_type_is_sse(content_types[i]) {
+            let joined = join_header_values(content_types)
+            s.abort()
+            return .Err(.Error {
+                err: ai.Error {
+                    kind: .InvalidOutput,
+                    status,
+                    message: "unexpected SSE Content-Type: ${joined}",
+                    retryable: false,
+                },
+            })
+        }
+    }
+    match encoding {
+        .Identity => .Ok(.Identity),
+        .Gzip => .Ok(.Gzip),
+        .Unsupported { name } => {
+            s.abort()
+            .Err(.Error {
+                err: ai.Error {
+                    kind: .Unsupported,
+                    status,
+                    message: "unsupported content-encoding: ${name}",
+                    retryable: false,
+                },
+            })
+        },
+    }
+}
+
+priv fn apply_total_deadline(mut client_req: http.ClientRequest, total_deadline: Option<u64>) -> bool
+    needs { std.sys.Clock } {
+    let .Some(dl) = total_deadline else { return true }
+    let rem_ms = remaining_ms_ceil(dl, std.sys.Clock.now())
+    if rem_ms == 0u64 { return false }
+    let cur = client_req.timeout
+    client_req.timeout = http.ClientTimeout {
+        connect_ms: cur.connect_ms,
+        headers_ms: cur.headers_ms,
+        total_ms: rem_ms,
+        idle_ms: cur.idle_ms,
+    }
+    true
+}
+
+/// Executes a streaming SSE HTTP `POST` for `req`, invoking `on_data` once per dispatched SSE
+/// event's `data` payload in wire order.
+///
+/// - Rejects 2xx responses with any explicitly non-SSE `Content-Type` header, including conflicting
+///   duplicates (absent `Content-Type` and `text/event-stream` parameters are allowed); treats
+///   `204` and `205` as bodiless `.Done`.
+/// - Intercepts named `event: error` frames (ASCII case-insensitive) and fails immediately via
+///   `ai.classify_sse_error_event` (or `ProviderUnknown` when empty) without invoking `on_data`.
+/// - Drops proxy keepalive payloads `data: null` and `data: : keepalive`, preserving `[DONE]`.
+/// - Returning `false` from `on_data` aborts the stream and returns `ai.StreamStop.Cancelled`.
+/// - Retryable pre-body transport failures and retryable non-2xx responses are retried up to
+///   `config.max_retries` times with bounded backoff via `http.retry_delay_ms`, honoring
+///   `retry-after-ms`, `Retry-After`, and `x-should-retry` via
+///   `ai.classify_http_response_at`. Once the first 2xx response body byte arrives, the request is
+///   never retried.
+priv fn compute_total_deadline(total_timeout: Option<std.time.Duration>) -> Option<u64> needs { std.sys.Clock } {
+    match total_timeout {
+        .Some(d) => {
+            let now = std.sys.Clock.now()
+            if d.ns <= 0i64 {
+                .Some(now)
+            } else {
+                .Some(http.read_deadline(now, duration_to_ms_ceil(d)))
+            }
+        },
+        .None => .None,
+    }
+}
+
+@inline
+pub fn post_sse(
+    req: ai.HttpPost,
+    config: AdapterConfig,
+    cancel: Option<std.tasks.CancelToken>,
+    on_data: str -> bool,
+) -> ai.StreamStop
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    let total_deadline = compute_total_deadline(config.total_timeout)
+    post_sse_with_budget(req, config, mut attempt, mut timeouts, total_deadline, cancel, on_data)
+}
+
+@inline
+priv fn post_sse_with_budget(
+    req: ai.HttpPost,
+    config: AdapterConfig,
+    mut attempt: u64,
+    mut timeouts: u64,
+    total_deadline: Option<u64>,
+    cancel: Option<std.tasks.CancelToken>,
+    on_data: str -> bool,
+) -> ai.StreamStop
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    if is_cancelled(cancel) { return .Cancelled }
+    let built = build_request(req, config)
+    let client_req = match move built {
+        .Ok(r) => r,
+        .Err(err) => return .Error { err },
+    }
+    let stream_cfg = http.StreamConfig {
+        allow_http: config.allow_http,
+        allow_private_ips: config.allow_private_ips,
+    }
+    loop {
+        if is_cancelled(cancel) { return .Cancelled }
+        if !apply_total_deadline(mut client_req, total_deadline) {
+            return .Error { err: total_timeout_error(0u16) }
+        }
+        let open_res = open_stream(client_req, stream_cfg, cancel)
+        let outcome: AttemptOutcome = match move open_res {
+            .Err(err) => handle_open_error(move err, config, attempt, timeouts, total_deadline, cancel),
+            .Ok(s) => {
+                defer http.HttpStream.close(move s)
+                let status = s.status()
+                let headers = s.headers()
+                let encoding = parse_content_encoding(headers)
+                if status < 200u16 || status >= 300u16 {
+                    handle_non_2xx(mut s, status, headers, encoding, config, req.timeout_ms, attempt, timeouts, total_deadline, cancel)
+                } else {
+                    let head_res = validate_2xx_head(mut s, status, headers, encoding)
+                    match move head_res {
+                        .Err(stop) => AttemptOutcome.Stop { stop },
+                        .Ok(kind) => {
+                            let pump = BodyPump.new(kind, config.max_decompressed_bytes, status, secrecy_of(s))
+                            defer wipe_pump(mut pump)
+                            loop {
+                                let step = pump.next_event(mut s, cancel, total_deadline, config.protocol)
+                                match move step {
+                                    .Event { data } => {
+                                        if !on_data(data) {
+                                            s.abort()
+                                            break AttemptOutcome.Stop { stop: .Cancelled }
+                                        }
+                                    },
+                                    .Eof => break AttemptOutcome.Stop { stop: .Done { status } },
+                                    .Cancelled => {
+                                        s.abort()
+                                        break AttemptOutcome.Stop { stop: .Cancelled }
+                                    },
+                                    .Failed { err } => {
+                                        s.abort()
+                                        if !pump.saw_body {
+                                            break decide_retry(move err, config, attempt, timeouts, false, .None, total_deadline)
+                                        }
+                                        break AttemptOutcome.Stop { stop: .Error { err } }
+                                    },
+                                }
+                            }
+                        },
+                    }
+                }
+            },
+        }
+        match move outcome {
+            .Stop { stop } => return stop,
+            .Retry { delay_ms, last_err } => {
+                if last_err.kind == .Timeout { timeouts += 1u64 }
+                if sleep_with_cancel(delay_ms, total_deadline, cancel) { return .Cancelled }
+                if deadline_expired(total_deadline) { return .Error { err: last_err } }
+                attempt += 1u64
+                continue
+            },
+        }
+    }
+}
+
+/// Executes one streaming model step over `post_sse`, decodes SSE payloads via `ai.CodecState`
+/// (`FinishMode.RequireReason`), and folds the resulting events with `ai.fold_step_events`.
+///
+/// Tool execution stays in the caller's loop (pairing `run_step` with `ai.next_request` and
+/// `ai.add_usage` / `ai.add_loop_usage`) because Blood `v0.0.26` does not offer effect-polymorphic
+/// `needs {}` across arbitrary tool callbacks; keeping `run_step` as a single-step driver lets
+/// callers execute tools with any capabilities (e.g. `Fs`, `Process`) and their own `scope`/`fork`
+/// concurrency.
+pub fn run_step(
+    provider: ai.ProviderConfig,
+    req: ai.Request,
+    config: AdapterConfig,
+    cancel: Option<std.tasks.CancelToken>,
+) -> Result<ai.StepOutcome, ai.Error>
+    needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.tasks.Tasks } {
+    let post_res: Result<ai.HttpPost, ai.Error> = try provider.build_post(req)
+    let post = match move post_res {
+        .Ok(p) => p,
+        .Err(err) => return .Err(err),
+    }
+    let step_cfg = config.clone()
+    step_cfg.protocol = provider.protocol
+    let attempt: u64 = 0u64
+    let timeouts: u64 = 0u64
+    let total_deadline = compute_total_deadline(step_cfg.total_timeout)
+    loop {
+        let codec = ai.CodecState.for_config(provider)
+        let events: Vec<ai.StreamEvent> = []
+        let feed_err: Option<ai.Error> = .None
+        let stop = post_sse_with_budget(post, step_cfg, mut attempt, mut timeouts, total_deadline, cancel, { data =>
+            let res: Result<(), ai.Error> = try codec.feed(data, mut events)
+            match move res {
+                .Ok(()) => true,
+                .Err(err) => {
+                    feed_err = .Some(move err)
+                    false
+                },
+            }
+        })
+        let codec_err: Option<ai.Error> = if move feed_err is .Some(err) {
+            .Some(move err)
+        } else {
+            match move stop {
+                .Cancelled => return .Err(ai.Error { kind: .Cancelled, message: "request cancelled" }),
+                .Error { err } => return .Err(err),
+                .Done { .. } => {
+                    let fin_res: Result<(), ai.Error> = try codec.finish(mut events, .RequireReason)
+                    match move fin_res {
+                        .Ok(()) => .None,
+                        .Err(err) => .Some(move err),
+                    }
+                },
+            }
+        }
+        if move codec_err is .Some(err) {
+            // Retry codec failures only before any event is emitted, sharing the post_sse retry budget.
+            if events.len() > 0u64 { return .Err(err) }
+            match decide_retry(move err, step_cfg, attempt, timeouts, false, .None, total_deadline) {
+                .Stop { stop: .Error { err: final_err } } => return .Err(final_err),
+                .Stop { stop: .Cancelled } => return .Err(ai.Error { kind: .Cancelled, message: "request cancelled" }),
+                .Stop { stop: .Done { .. } } => return .Err(ai.Error { kind: .ProviderUnknown, message: "unexpected retry stop" }),
+                .Retry { delay_ms, last_err } => {
+                    if last_err.kind == .Timeout { timeouts += 1u64 }
+                    if sleep_with_cancel(delay_ms, total_deadline, cancel) {
+                        return .Err(ai.Error { kind: .Cancelled, message: "request cancelled" })
+                    }
+                    if deadline_expired(total_deadline) { return .Err(last_err) }
+                    attempt += 1u64
+                    continue
+                },
+            }
+        }
+        return try ai.fold_step_events(events)
+    }
+}

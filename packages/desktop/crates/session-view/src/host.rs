@@ -13,6 +13,7 @@ use crate::{
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
+    fn mention_project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
     /// Current display refresh rate in Hz when the host knows it (e.g. from Rune's
@@ -565,11 +566,6 @@ pub trait TimelineHost: Sized + 'static {
     fn turn_diffs(&self) -> bool {
         false
     }
-    /// The server's `full_codemode` flag (`GET /api/experimental/flag`, `opencode#66509`):
-    /// gates script file diffs/counts and enables the flat execute layout.
-    fn full_codemode(&self, _session: &str) -> bool {
-        false
-    }
     fn mcp_apps_enabled(&self, _session: &str) -> bool { false }
     fn mcp_apps_stamp(&self, _session: &str) -> u64 { 0 }
     fn render_mcp_apps(&self, _p: &palette::Pal, _session: &str, _call: &tools::Call<'_>) -> Option<El> { None }
@@ -583,7 +579,7 @@ pub trait TimelineHost: Sized + 'static {
     }
 
     /// Settings › Experimental › New Code Mode timeline (`opencode#67515`): flatten Code Mode
-    /// `execute` scripts into native timeline rows even when `full_codemode` is enabled.
+    /// `execute` scripts into native timeline rows instead of flat `Execute` blocks.
     fn flatten_code_mode(&self) -> bool {
         false
     }

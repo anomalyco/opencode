@@ -104,6 +104,22 @@ pub(crate) fn tail(slot: El) -> El {
 /// The end padding for `.pr` after a header's `tail`: its mark on the rows' status column.
 pub(crate) const PAD_END: f32 = 4.0;
 
+/// A header's status end entering or leaving the status column: moves the same distance and on
+/// the same spring as the options button's shift to make room for it, so the pair keeps pace.
+/// The header clip trims it at the section's inline-end edge until it slides in; nothing under
+/// Reduce Motion.
+fn status_in(s: &App) -> rune::Transition {
+    if *s.appearance_state.reduced_motion {
+        return rune::Transition::none();
+    }
+    let dx = super::sections::SLOT + GAP + 2.0;
+    let dx = match crate::view::ui_direction() {
+        rune::Direction::Rtl => -dx,
+        _ => dx,
+    };
+    rune::Transition::offset(dx, 0.0).springs(rune::SpringPair::new(super::row_motion::GLIDE, super::row_motion::GLIDE))
+}
+
 /// Puts `end` (`tail`) and, with `options` (the list's first header), the List options button at
 /// `head`'s end, returning it and the end padding for `.pr`. The button goes before a `marked`
 /// end so the mark stays on the rows' status column; with none, the button takes that column
@@ -113,12 +129,18 @@ pub(crate) fn end(s: &App, p: &Pal, head: El, end: El, marked: bool, options: bo
     use crate::shell::navigation::customize;
     let on_hover = options && collapsed && !session_view::style::hover_none() && !s.popup.open_at(customize::ANCHOR);
     let btn = options.then(|| if on_hover { customize::revealed_button(s, p).group_opacity(0.0, 1.0) } else { customize::button(s, p) });
+    // With the options button, distinct keys per placement let a mark mount in the status column
+    // instead of reusing the pre-button node and gliding across under the button; the status tail
+    // exits back to the inline end in step. Headers without it keep the stable tail key so hover
+    // actions (project new-session +, remove ✕) do not remount or slide with status changes.
     let (lead_end, options, trail_end, pad_end) = match btn {
-        Some(btn) if marked => (None, Some(btn), Some(end), PAD_END),
-        Some(btn) => (Some(end), Some(btn), None, 2.0),
+        Some(btn) if marked => (None, Some(btn), Some(end.key("tail-status").transition(status_in(s))), PAD_END),
+        Some(btn) => (Some(end.key("tail-lead")), Some(btn), None, 2.0),
         None => (None, None, Some(end), PAD_END),
     };
-    (head.children(lead_end).children(options).children(trail_end), pad_end)
+    let with_options = options.is_some();
+    let head = head.children(lead_end).children(options).children(trail_end);
+    (if with_options { head.clip_soft(0.0) } else { head }, pad_end)
 }
 
 /// The list's own header (Manual sort, and Recent when no section header is present): quiet

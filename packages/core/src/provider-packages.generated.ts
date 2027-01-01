@@ -55,6 +55,13 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     kind: "language",
     auth: "api-key",
   },
+  "@opencode/ai/providers/alibaba/videos": {
+    load: () => import("@opencode/ai/providers/alibaba/videos"),
+    provider: "alibaba",
+    api: "alibaba-video",
+    kind: "video",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/amazon-bedrock": {
     load: () => import("@opencode/ai/providers/amazon-bedrock"),
     provider: "amazon-bedrock",
@@ -103,6 +110,13 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     api: "messages",
     kind: "language",
     auth: "auth-token",
+  },
+  "@opencode/ai/providers/assemblyai/transcriptions": {
+    load: () => import("@opencode/ai/providers/assemblyai/transcriptions"),
+    provider: "assemblyai",
+    api: "assemblyai-transcription",
+    kind: "transcription",
+    auth: "api-key",
   },
   "@opencode/ai/providers/azure": {
     load: () => import("@opencode/ai/providers/azure"),
@@ -174,6 +188,13 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     kind: "video",
     auth: "api-key",
   },
+  "@opencode/ai/providers/cartesia/speech": {
+    load: () => import("@opencode/ai/providers/cartesia/speech"),
+    provider: "cartesia",
+    api: "cartesia-speech",
+    kind: "speech",
+    auth: "api-key",
+  },
   "@opencode/ai/providers/cerebras": {
     load: () => import("@opencode/ai/providers/cerebras"),
     provider: "cerebras",
@@ -235,6 +256,13 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     provider: "cohere",
     api: "openai-embeddings",
     kind: "embedding",
+    auth: "api-key",
+  },
+  "@opencode/ai/providers/deepgram/speech": {
+    load: () => import("@opencode/ai/providers/deepgram/speech"),
+    provider: "deepgram",
+    api: "deepgram-speech",
+    kind: "speech",
     auth: "api-key",
   },
   "@opencode/ai/providers/deepgram/transcriptions": {
@@ -305,6 +333,20 @@ export const GENERATED_PROVIDER_PACKAGES: Readonly<Record<string, GeneratedProvi
     provider: "digitalocean",
     api: "responses",
     kind: "language",
+    auth: "api-key",
+  },
+  "@opencode/ai/providers/elevenlabs/speech": {
+    load: () => import("@opencode/ai/providers/elevenlabs/speech"),
+    provider: "elevenlabs",
+    api: "elevenlabs-speech",
+    kind: "speech",
+    auth: "api-key",
+  },
+  "@opencode/ai/providers/elevenlabs/transcriptions": {
+    load: () => import("@opencode/ai/providers/elevenlabs/transcriptions"),
+    provider: "elevenlabs",
+    api: "elevenlabs-transcription",
+    kind: "transcription",
     auth: "api-key",
   },
   "@opencode/ai/providers/fireworks": {

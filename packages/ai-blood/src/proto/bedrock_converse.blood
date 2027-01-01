@@ -1,0 +1,1995 @@
+/// Amazon Bedrock Converse streaming wire codec (`namespace ai`, prefix `aibc_`).
+/// Pure Sans-I/O AWS EventStream binary framing and Bedrock Converse event state machine
+/// matching `https://bedrock-runtime.<region>.amazonaws.com/model/<model>/converse-stream`
+/// and upstream `packages/ai/src/protocols/{bedrock-event-stream,bedrock-converse}.ts`.
+///
+/// Reuses `std.hash.crc32` (IEEE 802.3, reflected polynomial `0xEDB88320`) and `std.enc`
+/// (RFC 4648 base64 and RFC 3986 percent-encoding) with zero external dependencies or capabilities.
+namespace ai
+
+priv const AIBC_PRELUDE_LEN: u64 = 12u64
+priv const AIBC_MIN_FRAME_LEN: u64 = 16u64
+
+/// One decoded AWS EventStream binary message frame (reserved string headers + UTF-8 payload).
+/// For `:message-type == "error"` frames, `:error-code` and `:error-message` populate `error_code`
+/// and `error_message` (defaulting to `""` so callers can construct event/exception frames with
+/// only the five core fields).
+@derive(Eq, Show)
+pub struct AwsEventFrame {
+    pub message_type: str,
+    pub event_type: str,
+    pub exception_type: str,
+    pub content_type: str,
+    pub payload: str,
+    pub error_code: str = "",
+    pub error_message: str = "",
+}
+
+@derive(Copy, Eq)
+priv enum AibcActiveSlot {
+    Block { pos: u64, kind: StreamBlockKind },
+    Tool { pos: u64 },
+}
+
+/// Incremental decoder state for one Amazon Bedrock Converse binary event-stream response.
+pub struct BedrockConverseState {
+    priv step_started: bool = false,
+    priv blocks: Vec<StreamBlock> = [],
+    priv tools: Vec<StreamToolSlot> = [],
+    priv has_tool_calls: bool = false,
+    // Hold the last completed tool call until another block opens or a safe
+    // terminal stopReason arrives, so filtered or truncated replies never
+    // dispatch a trailing tool call.
+    priv pending_tool_call: Option<BufferedToolCall> = .None,
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv raw_input: u64 = 0u64,
+    priv usage: Usage = Usage {},
+    priv lifecycle: StreamLifecycle = .Open,
+}
+
+/// Allocates a fresh Amazon Bedrock Converse streaming decoder state.
+pub fn bedrock_converse_state_new() -> BedrockConverseState {
+    BedrockConverseState {}
+}
+
+/// Builds the Amazon Bedrock Runtime Converse endpoint URL for `r#region` and `model_id`.
+/// Defaults an empty or whitespace-only `r#region` to `us-east-1`, percent-encodes `model_id`
+/// using RFC 3986 component encoding (e.g. `:` -> `%3A`, `/` -> `%2F`, and standalone `.` / `..`
+/// segments delimited by `/` or `\` as `%2E` / `%2E%2E`), and targets `/converse-stream` when
+/// `streaming` is `true` or `/converse` when `false`.
+pub fn bedrock_converse_endpoint(r#region: str, model_id: str, streaming: bool) -> str {
+    let loc_trim: str = r#region.trim()
+    let loc: str = if loc_trim.len() == 0u64 { "us-east-1" } else { loc_trim }
+    let encoded_model: str = ait_encode_google_model(model_id)
+    let suffix: str = if streaming { "converse-stream" } else { "converse" }
+    "https://bedrock-runtime.${loc}.amazonaws.com/model/${encoded_model}/${suffix}"
+}
+
+priv fn aibc_latch_err(mut st: BedrockConverseState, err: Error) -> Error {
+    st.blocks.clear()
+    st.tools.clear()
+    st.pending_tool_call = .None
+    st.lifecycle = .Failed { err: ais_copy_error(err) }
+    ais_copy_error(err)
+}
+
+priv fn BedrockConverseState.release_pending_tool(
+    mut st: BedrockConverseState,
+    mut out: Vec<StreamEvent>,
+) {
+    if st.pending_tool_call.is_none() { return }
+    let id = ""
+    let name = ""
+    let args = ""
+    if st.pending_tool_call is .Some(tc) {
+        id = tc.id.clone()
+        name = tc.name.clone()
+        args = tc.arguments_json.clone()
+    }
+    st.pending_tool_call = .None
+    st.has_tool_calls = true
+    out.push(.ToolCall {
+        id,
+        name,
+        arguments_json: args,
+        thought_signature: .None,
+    })
+}
+
+priv fn aibc_utf8_slice(bytes: [u8], label: str) -> str fails { Error } {
+    try {
+        std.bytes.to_str(bytes)?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_out("invalid UTF-8 in AWS event-stream ${label}"),
+    }
+}
+
+priv fn aibc_fixed_header_skip(htype: u8) -> Option<u64> {
+    match htype {
+        0u8 | 1u8 => .Some(0u64),
+        2u8 => .Some(1u64),
+        3u8 => .Some(2u64),
+        4u8 => .Some(4u64),
+        5u8 | 8u8 => .Some(8u64),
+        9u8 => .Some(16u64),
+        _ => .None,
+    }
+}
+
+/// Decodes at most one AWS EventStream binary frame from `buf` starting at `at`.
+///
+/// Validates the 12-byte prelude (`total_length >= 16`, IEEE CRC32, and
+/// `headers_length <= total_length - 16`) as soon as 12 bytes are available, returns `.None`
+/// without advancing `at` while fewer bytes than `total_length` remain (for arbitrary chunked
+/// streaming), then verifies the trailing message CRC32, parses all AWS EventStream typed headers
+/// (capturing UTF-8 string type 7 metadata headers), validates the UTF-8 payload, and advances
+/// `at` to the byte immediately past the frame.
+pub fn aws_event_stream_decode_step(buf: [u8], mut at: u64) -> Option<AwsEventFrame> fails { Error } {
+    let total_buf: u64 = buf.len()
+    if at >= total_buf { return .None }
+    let start: u64 = at
+    let avail: u64 = total_buf - start
+    if avail < AIBC_PRELUDE_LEN { return .None }
+
+    let total_len: u64 = std.bytes.load_u32_be(buf, start).to_u64()
+    let headers_len: u64 = std.bytes.load_u32_be(buf, start + 4u64).to_u64()
+    let want_prelude_crc: u32 = std.bytes.load_u32_be(buf, start + 8u64)
+
+    if total_len < AIBC_MIN_FRAME_LEN {
+        fail ais_invalid_out("AWS event-stream frame total_length below 16 bytes")
+    }
+    let got_prelude_crc: u32 = std.hash.crc32(buf[start..start + 8u64])
+    if got_prelude_crc != want_prelude_crc {
+        fail ais_invalid_out("AWS event-stream prelude CRC32 mismatch")
+    }
+    if headers_len > total_len - AIBC_MIN_FRAME_LEN {
+        fail ais_invalid_out("AWS event-stream headers_length exceeds frame bounds")
+    }
+    if avail < total_len { return .None }
+
+    let frame_end: u64 = start + total_len
+    let msg_crc_at: u64 = frame_end - 4u64
+    let want_msg_crc: u32 = std.bytes.load_u32_be(buf, msg_crc_at)
+    let got_msg_crc: u32 = std.hash.crc32(buf[start..msg_crc_at])
+    if got_msg_crc != want_msg_crc {
+        fail ais_invalid_out("AWS event-stream message CRC32 mismatch")
+    }
+
+    let message_type: str = ""
+    let event_type: str = ""
+    let exception_type: str = ""
+    let content_type: str = ""
+    let error_code: str = ""
+    let error_message: str = ""
+
+    let p: u64 = start + AIBC_PRELUDE_LEN
+    let hdr_end: u64 = p + headers_len
+    while p < hdr_end {
+        let name_len: u64 = buf[p].to_u64()
+        p += 1u64
+        if name_len == 0u64 {
+            fail ais_invalid_out("empty AWS event-stream header name")
+        }
+        if hdr_end - p < name_len {
+            fail ais_invalid_out("truncated AWS event-stream header name")
+        }
+        let name_lo: u64 = p
+        let name_hi: u64 = p + name_len
+        p = name_hi
+        if hdr_end - p < 1u64 {
+            fail ais_invalid_out("truncated AWS event-stream header type")
+        }
+        let htype: u8 = buf[p]
+        p += 1u64
+        let name: str = aibc_utf8_slice(buf[name_lo..name_hi], "header name")?
+        if htype == 7u8 {
+            if hdr_end - p < 2u64 {
+                fail ais_invalid_out("truncated AWS event-stream string header length")
+            }
+            let slen: u64 = std.bytes.load_u16_be(buf, p).to_u64()
+            p += 2u64
+            if hdr_end - p < slen {
+                fail ais_invalid_out("truncated AWS event-stream string header value")
+            }
+            let val: str = aibc_utf8_slice(buf[p..p + slen], "header value")?
+            p += slen
+            match name {
+                ":message-type" => message_type = val,
+                ":event-type" => event_type = val,
+                ":exception-type" => exception_type = val,
+                ":content-type" => content_type = val,
+                ":error-code" => error_code = val,
+                ":error-message" => error_message = val,
+                _ => (),
+            }
+        } else if htype == 6u8 {
+            if hdr_end - p < 2u64 {
+                fail ais_invalid_out("truncated AWS event-stream binary header length")
+            }
+            let blen: u64 = std.bytes.load_u16_be(buf, p).to_u64()
+            p += 2u64
+            if hdr_end - p < blen {
+                fail ais_invalid_out("truncated AWS event-stream binary header value")
+            }
+            p += blen
+        } else {
+            let .Some(skip) = aibc_fixed_header_skip(htype) else {
+                fail ais_invalid_out("unknown AWS event-stream header type")
+            }
+            if hdr_end - p < skip {
+                fail ais_invalid_out("truncated AWS event-stream header value")
+            }
+            p += skip
+        }
+    }
+
+    let payload: str = if hdr_end == msg_crc_at {
+        ""
+    } else {
+        aibc_utf8_slice(buf[hdr_end..msg_crc_at], "payload")?
+    }
+    at = frame_end
+    .Some(AwsEventFrame {
+        message_type,
+        event_type,
+        exception_type,
+        content_type,
+        payload,
+        error_code,
+        error_message,
+    })
+}
+
+priv fn aibc_is_reasoning(kind: StreamBlockKind) -> bool {
+    kind == .Reasoning || kind == .RedactedReasoning
+}
+
+priv fn aibc_block_kinds_match(active: StreamBlockKind, want: StreamBlockKind) -> bool {
+    active == want || (aibc_is_reasoning(active) && aibc_is_reasoning(want))
+}
+
+priv fn aibc_find_active(st: BedrockConverseState, idx: u64) -> Option<AibcActiveSlot> {
+    if stream_find_open_tool(st.tools, idx) is .Some(ti) {
+        return .Some(.Tool { pos: ti })
+    }
+    if stream_find_block(st.blocks, idx) is .Some(bi) {
+        if st.blocks[bi].kind is .Some(kind) {
+            return .Some(.Block { pos: bi, kind })
+        }
+    }
+    .None
+}
+
+priv fn aibc_ensure_block_compat(
+    st: BedrockConverseState,
+    idx: u64,
+    want: StreamBlockKind,
+) -> Option<u64> fails { Error } {
+    match aibc_find_active(st, idx) {
+        .Some(.Block { pos, kind }) => {
+            if aibc_block_kinds_match(kind, want) {
+                .Some(pos)
+            } else {
+                fail ais_invalid_out("conflicting contentBlockDelta for active contentBlockIndex ${idx}")
+            }
+        }
+        .Some(.Tool) => {
+            fail ais_invalid_out("conflicting contentBlockDelta for active contentBlockIndex ${idx}")
+        }
+        .None => .None,
+    }
+}
+
+priv fn aibc_open_block(
+    mut st: BedrockConverseState,
+    idx: u64,
+    kind: StreamBlockKind,
+    mut out: Vec<StreamEvent>,
+) -> u64 fails { Error } {
+    let active_opt: Option<u64> = aibc_ensure_block_compat(st, idx, kind)?
+    if active_opt is .Some(pos) {
+        return pos
+    }
+    stream_ensure_step(mut st.step_started, mut out)
+    let (pos, bid): (u64, str) = stream_open_block(mut st.blocks, idx, kind, .None)
+    match kind {
+        .Text => out.push(StreamEvent.TextStart { id: bid }),
+        .Reasoning => out.push(StreamEvent.ReasoningStart { id: bid, field: "reasoning_content" }),
+        .RedactedReasoning => out.push(StreamEvent.ReasoningStart { id: bid, field: "redacted_thinking" }),
+    }
+    pos
+}
+
+priv fn aibc_has_tool_id(st: BedrockConverseState, tid: str) -> bool {
+    for ti: u64 in 0u64..st.tools.len() {
+        if st.tools[ti].id == tid {
+            return true
+        }
+    }
+    false
+}
+
+priv fn aibc_apply_usage(mut st: BedrockConverseState, u: std.json.Value) fails { Error } {
+    let inp_opt: Option<u64> = ais_opt_u64_strict(u, "inputTokens", "metadata.usage.inputTokens")?
+    let out_opt: Option<u64> = ais_opt_u64_strict(u, "outputTokens", "metadata.usage.outputTokens")?
+    let cr_opt: Option<u64> = ais_opt_u64_strict(u, "cacheReadInputTokens", "metadata.usage.cacheReadInputTokens")?
+    let cw_opt: Option<u64> = ais_opt_u64_strict(u, "cacheWriteInputTokens", "metadata.usage.cacheWriteInputTokens")?
+    let tot_opt: Option<u64> = ais_opt_u64_strict(u, "totalTokens", "metadata.usage.totalTokens")?
+
+    let raw_in: u64 = inp_opt ?? st.raw_input
+    let cr: u64 = cr_opt ?? st.usage.cache_read_tokens
+    let cw: u64 = cw_opt ?? st.usage.cache_write_tokens
+    let outp: u64 = out_opt ?? st.usage.output_tokens
+    let has_in: bool = inp_opt.is_some() || cr_opt.is_some() || cw_opt.is_some()
+    let inc_in: u64 = if has_in {
+        let with_cr: u64 = ais_checked_add(raw_in, cr, "usage token count")?
+        ais_checked_add(with_cr, cw, "usage token count")?
+    } else {
+        st.usage.input_tokens
+    }
+    let tot: u64 = match tot_opt {
+        .Some(v) => v,
+        .None => if has_in || out_opt.is_some() {
+            ais_checked_add(inc_in, outp, "usage token count")?
+        } else {
+            st.usage.total_tokens
+        },
+    }
+    st.raw_input = raw_in
+    st.usage.input_tokens = inc_in
+    st.usage.output_tokens = outp
+    st.usage.cache_read_tokens = cr
+    st.usage.cache_write_tokens = cw
+    st.usage.total_tokens = tot
+}
+
+priv fn aibc_handle_reasoning_delta(
+    mut st: BedrockConverseState,
+    idx: u64,
+    rc: std.json.Value,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let text_opt: Option<str> = ais_opt_str_strict(rc, "text", "contentBlockDelta.delta.reasoningContent.text")?
+    let sig_opt: Option<str> = ais_opt_str_strict(rc, "signature", "contentBlockDelta.delta.reasoningContent.signature")?
+    let red_opt: Option<str> = ais_opt_str_strict(rc, "redactedContent", "contentBlockDelta.delta.reasoningContent.redactedContent")?
+    let data_opt: Option<str> = ais_opt_str_strict(rc, "data", "contentBlockDelta.delta.reasoningContent.data")?
+
+    let _ = aibc_ensure_block_compat(st, idx, .Reasoning)?
+    if text_opt.is_none() && sig_opt.is_none() && red_opt.is_none() && data_opt.is_none() {
+        return
+    }
+
+    let decoded_red: buf<u8> = std.buf.new<u8>()
+    let has_red: bool = false
+    if red_opt is .Some(rc_b64) {
+        has_red = true
+        if rc_b64.len() > 0u64 {
+            let raw_b64: Vec<u8> = std.bytes.of_str(rc_b64)
+            let _: u64 = try {
+                std.enc.base64_decode(raw_b64.view_of(), std.enc.Base64.Standard, mut decoded_red)?
+            } catch {
+                std.Malformed { .. } => {
+                    fail ais_invalid_out("Bedrock Converse reasoningContent.redactedContent contains invalid base64 data")
+                }
+            }
+        }
+    }
+
+    let has_sig = false
+    if sig_opt is .Some(s) {
+        has_sig = s.len() > 0u64
+    }
+    let opens_reasoning = text_opt.is_some() || has_sig || has_red || data_opt.is_some()
+    if !opens_reasoning {
+        return
+    }
+    st.release_pending_tool(mut out)
+    let open_kind: StreamBlockKind = if text_opt.is_some() || has_sig {
+        .Reasoning
+    } else {
+        .RedactedReasoning
+    }
+    let has_meta = has_sig || (!has_red && data_opt.is_some())
+    let bi: u64 = aibc_open_block(mut st, idx, open_kind, mut out)?
+
+    if has_red {
+        let rb: std.bytes.Bytes = std.mem.replace(mut st.blocks[bi].redacted_bytes, .None) ?? std.bytes.Bytes.new()
+        rb.push_bytes(decoded_red.view_of())
+        st.blocks[bi].redacted_bytes = .Some(move rb)
+    } else if data_opt is .Some(d) {
+        st.blocks[bi].redacted_bytes = .None
+        st.blocks[bi].signature = if d.len() > 0u64 { .Some(d) } else { .None }
+    }
+    match sig_opt {
+        .Some(sig) => if sig.len() > 0u64 {
+            st.blocks[bi].signature = .Some(sig)
+        },
+        .None => (),
+    }
+    // Matches bedrock-converse.ts: emit a reasoning delta (empty text allowed) whenever `text`
+    // is present, `signature` is non-empty, or `data` is present without `redactedContent`.
+    if text_opt.is_some() || has_meta {
+        out.push(StreamEvent.ReasoningDelta {
+            id: st.blocks[bi].id.clone(),
+            text: text_opt ?? "",
+            field: "reasoning_content",
+        })
+    }
+}
+
+priv fn aibc_handle_delta(
+    mut st: BedrockConverseState,
+    root: std.json.Value,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let idx: u64 = ais_req_u64(root, "contentBlockIndex", "contentBlockDelta.contentBlockIndex")?
+    let delta_opt: Option<std.json.Value> = ais_opt_obj(root, "delta", "contentBlockDelta.delta")?
+    let .Some(delta) = delta_opt else { return }
+
+    let txt_opt: Option<str> = ais_opt_str_strict(delta, "text", "contentBlockDelta.delta.text")?
+    let rc_opt: Option<std.json.Value> = ais_opt_obj(delta, "reasoningContent", "contentBlockDelta.delta.reasoningContent")?
+    let tu_opt: Option<std.json.Value> = ais_opt_obj(delta, "toolUse", "contentBlockDelta.delta.toolUse")?
+    let kind_count: u64 = 0u64
+    if txt_opt.is_some() { kind_count += 1u64 }
+    if rc_opt.is_some() { kind_count += 1u64 }
+    if tu_opt.is_some() { kind_count += 1u64 }
+    if kind_count > 1u64 {
+        fail ais_invalid_out("contentBlockDelta.delta contains multiple delta kinds for contentBlockIndex ${idx}")
+    }
+
+    match txt_opt {
+        .Some(txt) => {
+            if txt.len() > 0u64 {
+                let _ = aibc_ensure_block_compat(st, idx, .Text)?
+                st.release_pending_tool(mut out)
+                let bi = aibc_open_block(mut st, idx, .Text, mut out)?
+                out.push(StreamEvent.TextDelta { id: st.blocks[bi].id.clone(), text: txt })
+            } else {
+                let _ = aibc_ensure_block_compat(st, idx, .Text)?
+            }
+            return
+        },
+        .None => (),
+    }
+
+    if rc_opt is .Some(rc) {
+        aibc_handle_reasoning_delta(mut st, idx, rc, mut out)?
+        return
+    }
+    if tu_opt is .Some(tu) {
+        let inp: str = ais_req_str(tu, "input", "contentBlockDelta.delta.toolUse.input")?
+        let ti: u64 = match aibc_find_active(st, idx) {
+            .Some(.Tool { pos }) => pos,
+            .Some(.Block) => {
+                fail ais_invalid_out("conflicting contentBlockDelta for active contentBlockIndex ${idx}")
+            }
+            .None => {
+                fail ais_invalid_out("toolUse delta without active tool at contentBlockIndex ${idx}")
+            }
+        }
+        if inp.len() > 0u64 {
+            st.tools[ti].args.push_str(inp)
+            out.push(StreamEvent.ToolInputDelta {
+                id: st.tools[ti].id.clone(),
+                name: st.tools[ti].name.clone(),
+                text: inp,
+            })
+        }
+    }
+}
+
+priv fn aibc_pick_orig_or_exc(orig_msg_opt: Option<str>, exc_type: str) -> str {
+    if orig_msg_opt is .Some(m) {
+        if m.len() > 0u64 { return m.clone() }
+    }
+    if exc_type.len() > 0u64 { return exc_type.clone() }
+    "Bedrock Converse stream error"
+}
+
+priv fn aibc_handle_error(frame: AwsEventFrame) fails { Error } {
+    let pay_trim: str = frame.payload.trim()
+    let has_code: bool = frame.error_code.len() > 0u64
+    let has_exc: bool = frame.exception_type.len() > 0u64
+    let has_msg: bool = frame.error_message.len() > 0u64
+    let has_pay: bool = pay_trim.len() > 0u64
+    let msg: str = if has_code {
+        if has_msg {
+            "${frame.error_code}: ${frame.error_message}"
+        } else if has_pay {
+            "${frame.error_code}: ${pay_trim}"
+        } else {
+            frame.error_code.clone()
+        }
+    } else if has_exc {
+        if has_msg {
+            "${frame.exception_type}: ${frame.error_message}"
+        } else if has_pay {
+            "${frame.exception_type}: ${pay_trim}"
+        } else {
+            frame.exception_type.clone()
+        }
+    } else if has_msg {
+        frame.error_message.clone()
+    } else if has_pay {
+        pay_trim
+    } else {
+        "Bedrock Converse event-stream error"
+    }
+    fail Error { kind: .InvalidOutput, message: msg }
+}
+
+priv fn aibc_handle_exception(frame: AwsEventFrame) fails { Error } {
+    let trimmed: str = frame.payload.trim()
+    let codes: Vec<str> = []
+    if frame.exception_type.len() > 0u64 {
+        ais_push_aws_code(mut codes, frame.exception_type)
+    }
+    if trimmed.len() == 0u64 {
+        let emsg: str = if frame.exception_type.len() > 0u64 {
+            frame.exception_type.clone()
+        } else {
+            "Bedrock Converse stream error"
+        }
+        ais_push_gateway_label_code(mut codes, emsg)
+        fail ais_classify_error(0u16, codes, emsg, trimmed, .None, .None)
+    }
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "Bedrock Converse exception payload")?
+    let msg_opt: Option<str> = ais_opt_str_strict(root, "message", "exception.message")?
+    let orig_msg_opt: Option<str> = ais_opt_str_strict(root, "originalMessage", "exception.originalMessage")?
+    let orig_status_opt: Option<u64> = ais_opt_u64_strict(root, "originalStatusCode", "exception.originalStatusCode")?
+    let emsg: str = match msg_opt {
+        .Some(m) => if m.len() > 0u64 { m } else { aibc_pick_orig_or_exc(orig_msg_opt, frame.exception_type) },
+        .None => aibc_pick_orig_or_exc(orig_msg_opt, frame.exception_type),
+    }
+    let orig_status: u16 = match orig_status_opt {
+        .Some(n) => if n >= 100u64 && n <= 599u64 { n.to_u16() } else { 0u16 },
+        .None => 0u16,
+    }
+    let status: u16 = if orig_status != 0u16 { orig_status } else { ais_extract_wire_status(root) }
+    ais_collect_json_codes(root, mut codes)
+    ais_push_gateway_label_code(mut codes, emsg)
+    fail ais_classify_error(status, codes, emsg, trimmed, .None, .None)
+}
+
+priv fn aibc_map_stop_reason(raw: str) -> FinishReason {
+    match raw {
+        "end_turn" | "stop_sequence" => .Stop,
+        "max_tokens" | "model_context_window_exceeded" => .Length,
+        "tool_use" => .ToolCalls,
+        "content_filtered" | "guardrail_intervened" => .ContentFilter,
+        _ => .Unknown,
+    }
+}
+
+priv fn aibc_feed_inner(
+    mut st: BedrockConverseState,
+    frame: AwsEventFrame,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    match frame.message_type {
+        "error" => {
+            aibc_handle_error(frame)?
+            return
+        }
+        "exception" => {
+            aibc_handle_exception(frame)?
+            return
+        }
+        "event" => (),
+        _ => return,
+    }
+    if frame.event_type.len() == 0u64 { return }
+    // Bedrock splits completion across `messageStop` (stopReason) and trailing `metadata` (usage).
+    // Once `messageStop` seals the stream, ignore all further content/message frames except
+    // `metadata` so trailing usage still attaches cleanly before `bedrock_converse_finish`.
+    if stream_is_sealed(st.lifecycle) && frame.event_type != "metadata" { return }
+    let trimmed: str = frame.payload.trim()
+    if trimmed.len() == 0u64 { return }
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "Bedrock Converse event payload")?
+    match frame.event_type {
+        "messageStart" => {
+            stream_ensure_step(mut st.step_started, mut out)
+        }
+        "contentBlockStart" => {
+            let idx = ais_req_u64(root, "contentBlockIndex", "contentBlockStart.contentBlockIndex")?
+            let start_opt = ais_opt_obj(root, "start", "contentBlockStart.start")?
+            let has_tool = false
+            let tid = ""
+            let tname = ""
+            if start_opt is .Some(start_obj) {
+                let tu_opt = ais_opt_obj(start_obj, "toolUse", "contentBlockStart.start.toolUse")?
+                if tu_opt is .Some(tu) {
+                    tid = ais_req_str(tu, "toolUseId", "contentBlockStart.start.toolUse.toolUseId")?
+                    tname = ais_req_str(tu, "name", "contentBlockStart.start.toolUse.name")?
+                    // Upstream `ToolStream.start` keeps `toolUseId` and `name` untrimmed.
+                    if tid.len() == 0u64 || tname.len() == 0u64 {
+                        fail ais_invalid_out("toolUse requires non-empty toolUseId and name")
+                    }
+                    if aibc_find_active(st, idx).is_some() {
+                        fail ais_invalid_out("duplicate active contentBlockIndex ${idx}")
+                    }
+                    if aibc_has_tool_id(st, tid) {
+                        fail ais_invalid_out("duplicate toolUseId ${tid}")
+                    }
+                    has_tool = true
+                }
+            }
+            st.release_pending_tool(mut out)
+            if has_tool {
+                stream_ensure_step(mut st.step_started, mut out)
+                st.tools.push(StreamToolSlot {
+                    index: idx,
+                    id: tid.clone(),
+                    name: tname.clone(),
+                    args: std.bytes.Bytes.new(),
+                    phase: .Started,
+                })
+                out.push(.ToolInputStart { id: tid, name: tname })
+            }
+        },
+        "contentBlockDelta" => {
+            aibc_handle_delta(mut st, root, mut out)?
+        },
+        "contentBlockStop" => {
+            let idx = ais_req_u64(root, "contentBlockIndex", "contentBlockStop.contentBlockIndex")?
+            match aibc_find_active(st, idx) {
+                .Some(.Tool { pos }) => {
+                    let args_s = st.tools[pos].args.to_str() ?? ""
+                    let is_empty = args_s.len() == 0u64
+                    let is_valid = is_empty || ais_is_valid_json_bytes(st.tools[pos].args.view_of())
+                    let held_id = st.tools[pos].id.clone()
+                    let held_name = st.tools[pos].name.clone()
+                    if is_valid {
+                        st.release_pending_tool(mut out)
+                        stream_close_tool(mut st.tools, pos, mut out)
+                        let aj = if is_empty { "{}" } else { args_s }
+                        st.pending_tool_call = .Some(BufferedToolCall {
+                            id: held_id,
+                            name: held_name,
+                            arguments_json: aj,
+                        })
+                    } else {
+                        // Emit ToolInputEnd + ToolInputError immediately without releasing a prior
+                        // held valid call; mark has_tool_calls so end_turn promotes to ToolCalls.
+                        stream_close_tool(mut st.tools, pos, mut out)
+                        st.has_tool_calls = true
+                        let err_msg = "Invalid JSON input for Bedrock Converse tool call ${held_name}"
+                        out.push(.ToolInputError {
+                            id: held_id,
+                            name: held_name,
+                            raw_input: args_s,
+                            error: err_msg,
+                        })
+                    }
+                },
+                .Some(.Block { pos, .. }) => {
+                    stream_ensure_step(mut st.step_started, mut out)
+                    stream_close_block(mut st.blocks, pos, mut out)
+                },
+                .None => (),
+            }
+        },
+        "messageStop" => {
+            let raw = ais_req_str(root, "stopReason", "messageStop.stopReason")?
+            if raw.len() == 0u64 {
+                fail ais_invalid_out("missing or invalid messageStop.stopReason")
+            }
+            if raw == "malformed_model_output" || raw == "malformed_tool_use" {
+                fail ais_invalid_out("Bedrock Converse stopped with ${raw}")
+            }
+            stream_ensure_step(mut st.step_started, mut out)
+            let mapped = aibc_map_stop_reason(raw)
+            if can_finalize_tools(mapped) {
+                st.release_pending_tool(mut out)
+            } else {
+                st.pending_tool_call = .None
+            }
+            st.raw_finish = raw
+            st.finish_reason = .Some(mapped)
+            st.lifecycle = .Sealed
+        },
+        "metadata" => {
+            let usage_opt: Option<std.json.Value> = ais_opt_obj(root, "usage", "metadata.usage")?
+            if usage_opt is .Some(uv) {
+                aibc_apply_usage(mut st, uv)?
+            }
+        }
+        _ => (),
+    }
+}
+
+/// Feeds one decoded AWS EventStream frame into the Bedrock Converse stream state machine.
+///
+/// Seals content/message frames once `messageStop` succeeds (while still accepting trailing
+/// `metadata` usage frames and `exception`/`error` frames until finalized), ignores all frames
+/// after `bedrock_converse_finish` / `bedrock_converse_finish_partial`, and latches any feed
+/// error so subsequent `feed` and `finish` calls replay it.
+pub fn bedrock_converse_feed_frame(mut st: BedrockConverseState, frame: AwsEventFrame) -> Vec<StreamEvent> fails { Error } {
+    stream_check_latched(st.lifecycle)?
+    if stream_is_finished(st.lifecycle) { return [] }
+    let out: Vec<StreamEvent> = []
+    let failed: Option<Error> = try {
+        aibc_feed_inner(mut st, frame, mut out)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    if failed is .Some(err) {
+        fail aibc_latch_err(mut st, err)
+    }
+    out
+}
+
+priv fn aibc_finish_inner(mut st: BedrockConverseState, mode: FinishMode) -> Vec<StreamEvent> fails { Error } {
+    stream_check_latched(st.lifecycle)?
+    if stream_is_finished(st.lifecycle) { return [] }
+    let is_strict: bool = mode == .RequireReason
+    if is_strict && st.finish_reason.is_none() {
+        fail Error { kind: .IncompleteStream, message: "missing finish_reason", retryable: true }
+    }
+    let out: Vec<StreamEvent> = []
+    if is_strict && ais_reason_allows_tools(st.finish_reason) {
+        st.release_pending_tool(mut out)
+    } else {
+        st.pending_tool_call = .None
+    }
+    st.lifecycle = .Finished
+    for bi in 0u64..st.blocks.len() {
+        stream_close_block(mut st.blocks, bi, mut out)
+    }
+    // Discard any unclosed tool calls without emitting ToolInputEnd, ToolCall, or ToolInputError.
+    st.tools.clear()
+    let base_reason = st.finish_reason ?? .Stop
+    let reason = base_reason
+    if is_strict && base_reason == .Stop && st.has_tool_calls {
+        reason = .ToolCalls
+    }
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0u32, reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    out
+}
+
+/// Finalizes a completed Bedrock Converse stream, failing with `IncompleteStream` if `messageStop`
+/// never arrived or replaying any latched feed error.
+pub fn bedrock_converse_finish(mut st: BedrockConverseState) -> Vec<StreamEvent> fails { Error } {
+    aibc_finish_inner(mut st, .RequireReason)?
+}
+
+/// Finalizes a partial/cancelled Bedrock Converse stream without requiring `messageStop`.
+/// Closes open text/reasoning blocks, suppresses buffered `ToolCall` emission, and replays
+/// any latched feed error.
+pub fn bedrock_converse_finish_partial(mut st: BedrockConverseState) -> Vec<StreamEvent> fails { Error } {
+    aibc_finish_inner(mut st, .AllowPartial)?
+}
+
+/// Optional Amazon Bedrock Converse request-level fields for `bedrock_converse_encode_request`.
+/// `include_model_id` defaults to `true` to match upstream `bedrock-converse.ts` and recorded
+/// Converse HTTP bodies, which include `modelId` alongside the URL path.
+@derive(Eq, Show)
+pub struct BedrockConverseOptions {
+    pub guardrail_config_json: str = "",
+    pub output_config_json: str = "",
+    pub request_metadata_json: str = "",
+    pub additional_fields_json: str = "",
+    pub service_tier: str = "",
+    pub include_model_id: bool = true,
+}
+
+priv struct BedrockCacheBudget {
+    priv model: str,
+    priv supported: bool,
+    priv remaining: u64,
+}
+
+priv fn BedrockCacheBudget.take_block(
+    mut budget: BedrockCacheBudget,
+    hint: Option<CacheHint>,
+) -> Option<str> {
+    if !budget.supported || budget.remaining == 0u64 { return .None }
+    let .Some(h) = hint else { return .None }
+    budget.remaining -= 1u64
+    let inner = std.bytes.Bytes.with_capacity(32u64)
+    ais_push_kv_str(mut inner, "type", "default")
+    if bedrock_cache_ttl(budget.model, h.ttl) is .Some(ttl) {
+        ais_push_kv_str(mut inner, "ttl", ttl.wire())
+    }
+    let outer = std.bytes.Bytes.with_capacity(48u64)
+    ais_push_kv(mut outer, "cachePoint", ais_wrap_object(mut inner))
+    .Some(ais_wrap_object(mut outer))
+}
+
+@derive(Copy, Eq)
+priv enum BedrockLoweredKind {
+    Text,
+    Image,
+    Audio,
+    Video,
+    Document,
+}
+
+priv struct BedrockLoweredItem {
+    priv kind: BedrockLoweredKind,
+    priv json: str,
+}
+
+priv struct BedrockEncodedMsg {
+    priv is_user: bool,
+    priv blocks: Vec<str>,
+}
+
+/// Normalizes replay tool-call and tool-result IDs for Mistral models on Bedrock to 9 ASCII
+/// alphanumeric characters, reserving already-valid IDs (mirrors upstream `MistralToolID`).
+priv struct MistralToolIds {
+    priv enabled: bool = false,
+    priv used: std.BTreeSet<str>,
+    priv mapped: std.BTreeMap<str, str>,
+}
+
+priv fn MistralToolIds.is_valid(id: str) -> bool {
+    if id.len() != 9u64 { return false }
+    for i in 0u64..9u64 {
+        if !std.text.is_ascii_alnum(id.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn MistralToolIds.fnv32(value: str, seed: u32) -> u32 {
+    let result = seed
+    for cp: u32 in value.chars() {
+        // Match JS `for (const char of value) char.charCodeAt(0)` (high UTF-16 surrogate).
+        let unit = if cp >= 65_536u32 {
+            55_296u32 + ((cp - 65_536u32) >> 10u32)
+        } else {
+            cp
+        }
+        result = std.u32.wrapping_mul(result ^ unit, 16_777_619u32)
+    }
+    result
+}
+
+priv fn MistralToolIds.push_base36(mut out: std.bytes.Bytes, value: u32, width: u64) {
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let rev: Vec<u8> = []
+    let cur = value
+    let step = 0u64
+    while step < width {
+        let rem = (cur % 36u32).to_u64()
+        rev.push(digits.byte(rem))
+        cur = cur / 36u32
+        step += 1u64
+    }
+    let idx = width
+    while idx > 0u64 {
+        idx -= 1u64
+        out.push_byte(rev[idx])
+    }
+}
+
+priv fn MistralToolIds.digest(value: str) -> str {
+    let h1 = MistralToolIds.fnv32(value, 2_166_136_261u32)
+    let h2 = MistralToolIds.fnv32(value, 2_246_822_519u32)
+    let out = std.bytes.Bytes.with_capacity(9u64)
+    // Both 32-bit hashes fit in 7 base-36 digits (36^7 > 2^32); keep the last 9 of 14.
+    MistralToolIds.push_base36(mut out, h1, 2u64)
+    MistralToolIds.push_base36(mut out, h2, 7u64)
+    out.to_str() ?? ""
+}
+
+priv fn MistralToolIds.for_request(req: Request) -> MistralToolIds {
+    let used = std.BTreeSet.new<str>()
+    let mapped = std.BTreeMap.new<str, str>()
+    let enabled = req.model.contains("mistral.")
+    if enabled {
+        // Reserve valid IDs before projecting any history, including IDs encountered later.
+        for mi in 0u64..req.messages.len() {
+            for pi in 0u64..req.messages[mi].parts.len() {
+                match req.messages[mi].parts[pi] {
+                    .ToolCall { id, .. } => {
+                        if MistralToolIds.is_valid(id) {
+                            let _ = used.insert(id.clone())
+                        }
+                    },
+                    .ToolResult { call_id, .. } => {
+                        if MistralToolIds.is_valid(call_id) {
+                            let _ = used.insert(call_id.clone())
+                        }
+                    },
+                    .Text | .Reasoning | .Media => (),
+                }
+            }
+        }
+    }
+    MistralToolIds { enabled, used, mapped }
+}
+
+priv fn MistralToolIds.normalize(mut ids: MistralToolIds, id: str) -> str {
+    if !ids.enabled || MistralToolIds.is_valid(id) { return id.clone() }
+    if ids.mapped.get_cloned(id) is .Some(prev) { return prev }
+    let first = MistralToolIds.digest(id)
+    let chosen = if !ids.used.contains(first) {
+        first
+    } else {
+        loop (attempt: u64 = 1u64) {
+            let cand = MistralToolIds.digest("${id}:${attempt}")
+            if !ids.used.contains(cand) { break cand }
+            continue(std.u64.wrapping_add(attempt, 1u64))
+        }
+    }
+    let _ = ids.used.insert(chosen.clone())
+    ids.mapped.insert(id.clone(), chosen.clone())
+    chosen
+}
+
+priv struct BedrockConverseEncoder {
+    priv budget: BedrockCacheBudget,
+    priv doc_names: std.BTreeSet<str>,
+    priv tool_ids: MistralToolIds,
+    priv tool_names: std.BTreeMap<str, str>,
+    priv hoist_images: bool,
+    priv pending_media: Vec<str>,
+    priv messages: Vec<BedrockEncodedMsg>,
+}
+
+priv fn BedrockConverseEncoder.text_block(text: str) -> str {
+    let b = std.bytes.Bytes.with_capacity(text.len() + 12u64)
+    ais_push_kv_str(mut b, "text", text)
+    ais_wrap_object(mut b)
+}
+
+priv fn BedrockConverseEncoder.push_text_with_cache(
+    mut enc: BedrockConverseEncoder,
+    mut dst: Vec<str>,
+    text: str,
+    hint: Option<CacheHint>,
+) {
+    if text.trim().len() == 0u64 { return }
+    dst.push(BedrockConverseEncoder.text_block(text))
+    if enc.budget.take_block(hint) is .Some(cp) {
+        dst.push(cp)
+    }
+}
+
+priv fn BedrockConverseEncoder.push_blocks(
+    mut enc: BedrockConverseEncoder,
+    is_user: bool,
+    move blocks: Vec<str>,
+) {
+    if blocks.len() == 0u64 { return }
+    let n = enc.messages.len()
+    // Coalesce only consecutive user-side turns; preserve assistant message boundaries.
+    if is_user && n > 0u64 && enc.messages[n - 1u64].is_user {
+        enc.messages[n - 1u64].blocks.append_move(move blocks)
+    } else {
+        enc.messages.push(BedrockEncodedMsg { is_user, blocks })
+    }
+}
+
+priv fn BedrockConverseEncoder.flush_media(mut enc: BedrockConverseEncoder) {
+    if enc.pending_media.len() == 0u64 { return }
+    let n = enc.messages.len()
+    if n > 0u64 && enc.messages[n - 1u64].is_user {
+        for i in 0u64..enc.pending_media.len() {
+            let item = enc.pending_media[i].clone()
+            enc.messages[n - 1u64].blocks.push(item)
+        }
+    }
+    enc.pending_media.clear()
+}
+
+priv fn BedrockConverseEncoder.image_format(mime: str) -> str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpeg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "",
+    }
+}
+
+priv fn BedrockConverseEncoder.audio_format(mime: str) -> str {
+    match mime {
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => "wav",
+        "audio/opus" => "opus",
+        "audio/aac" => "aac",
+        "audio/x-aac" => "x-aac",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/mp4" => "mp4",
+        "audio/ogg" => "ogg",
+        "audio/mkv" => "mkv",
+        "audio/mka" | "audio/x-matroska" => "mka",
+        "audio/m4a" | "audio/x-m4a" => "m4a",
+        "audio/mpga" => "mpga",
+        "audio/pcm" => "pcm",
+        "audio/webm" => "webm",
+        _ => "",
+    }
+}
+
+priv fn BedrockConverseEncoder.video_format(mime: str) -> str {
+    match mime {
+        "video/x-matroska" => "mkv",
+        "video/quicktime" => "mov",
+        "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "video/x-flv" => "flv",
+        "video/mpeg" => "mpeg",
+        "video/mpg" => "mpg",
+        "video/x-ms-wmv" => "wmv",
+        "video/3gpp" => "three_gp",
+        _ => "",
+    }
+}
+
+priv fn BedrockConverseEncoder.document_format(mime: str) -> str {
+    match mime {
+        "application/pdf" => "pdf",
+        "text/csv" => "csv",
+        "application/msword" => "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "text/html" => "html",
+        "text/plain" => "txt",
+        "text/markdown" => "md",
+        _ => "",
+    }
+}
+
+priv fn BedrockConverseEncoder.is_doc_name_byte(b: u8) -> bool {
+    std.text.is_ascii_alnum(b)
+        || b == ' '
+        || b == '('
+        || b == ')'
+        || b == '['
+        || b == ']'
+        || b == '-'
+}
+
+priv fn BedrockConverseEncoder.alloc_doc_name(
+    mut enc: BedrockConverseEncoder,
+    filename: Option<str>,
+) -> str {
+    let raw = ais_opt_str_or_empty(filename)
+    let end = raw.len()
+    let cut = end
+    for i in 0u64..end {
+        if raw.byte(i) == '.' { cut = i }
+    }
+    let clean = std.bytes.Bytes.with_capacity(cut)
+    let prev_space = true
+    for i in 0u64..cut {
+        let b = raw.byte(i)
+        if BedrockConverseEncoder.is_doc_name_byte(b) && b != ' ' {
+            clean.push_byte(b)
+            prev_space = false
+        } else if !prev_space {
+            clean.push_byte(' ')
+            prev_space = true
+        }
+    }
+    let clean_s = clean.to_str() ?? ""
+    let norm = clean_s.trim()
+    let capped = if norm.len() > 200u64 {
+        let head = norm[0u64..200u64].clone()
+        head.trim()
+    } else {
+        norm
+    }
+    let base = if capped.len() == 0u64 { "document" } else { capped }
+    let chosen = if !enc.doc_names.contains(base) {
+        base
+    } else {
+        loop (index: u64 = 2u64) {
+            let suffix = " ${index}"
+            let max_head = if suffix.len() < 200u64 { 200u64 - suffix.len() } else { 0u64 }
+            let head_len = if base.len() < max_head { base.len() } else { max_head }
+            let head_raw = base[0u64..head_len].clone()
+            let head = head_raw.trim()
+            let cand = "${head}${suffix}"
+            if !enc.doc_names.contains(cand) { break cand }
+            continue(std.u64.wrapping_add(index, 1u64))
+        }
+    }
+    let _ = enc.doc_names.insert(chosen.clone())
+    chosen
+}
+
+priv fn BedrockConverseEncoder.media_s3_uri(media: MediaPart) -> str {
+    if media.url.starts_with("s3://") && ais_has_url_authority(media.url, 5u64) {
+        return media.url.clone()
+    }
+    if media.file_uri.starts_with("s3://") && ais_has_url_authority(media.file_uri, 5u64) {
+        return media.file_uri.clone()
+    }
+    ""
+}
+
+priv fn BedrockConverseEncoder.require_base64(
+    inline_b64: str,
+    invalid: bool,
+) -> str fails { Error } {
+    if invalid {
+        fail ais_invalid_req("Bedrock Converse media data must be valid base64")
+    }
+    if inline_b64.len() == 0u64 {
+        fail ais_invalid_req("Bedrock Converse requires inline media data")
+    }
+    let raw = std.bytes.of_str(inline_b64)
+    let decoded = std.buf.new<u8>()
+    let _ = try {
+        std.enc.base64_decode(raw.view_of(), .Standard, mut decoded)?
+    } catch {
+        std.Malformed { .. } => {
+            fail ais_invalid_req("Bedrock Converse media data must be valid base64")
+        },
+    }
+    let out = ""
+    let dv = decoded.view_of()
+    std.enc.push_base64(mut out, dv, dv.len(), .Standard)
+    out
+}
+
+priv fn BedrockConverseEncoder.bytes_source(b64: str) -> str {
+    let src = std.bytes.Bytes.with_capacity(b64.len() + 12u64)
+    ais_push_kv_str(mut src, "bytes", b64)
+    ais_wrap_object(mut src)
+}
+
+priv fn BedrockConverseEncoder.media_source(
+    media: MediaPart,
+    inline_b64: str,
+    invalid: bool,
+) -> str fails { Error } {
+    // Inline data (including invalid inline data) takes precedence over s3://, matching ais_media_inline.
+    if invalid || inline_b64.len() > 0u64 {
+        let b64 = BedrockConverseEncoder.require_base64(inline_b64, invalid)?
+        return BedrockConverseEncoder.bytes_source(b64)
+    }
+    let s3 = BedrockConverseEncoder.media_s3_uri(media)
+    if s3.len() > 0u64 {
+        let loc = std.bytes.Bytes.with_capacity(s3.len() + 10u64)
+        ais_push_kv_str(mut loc, "uri", s3)
+        let src = std.bytes.Bytes.with_capacity(s3.len() + 28u64)
+        ais_push_kv(mut src, "s3Location", ais_wrap_object(mut loc))
+        return ais_wrap_object(mut src)
+    }
+    let b64 = BedrockConverseEncoder.require_base64(inline_b64, invalid)?
+    BedrockConverseEncoder.bytes_source(b64)
+}
+
+priv fn BedrockConverseEncoder.wrap_media_block(tag: str, fmt: str, source_json: str) -> str {
+    let inner = std.bytes.Bytes.with_capacity(source_json.len() + 32u64)
+    ais_push_kv_str(mut inner, "format", fmt)
+    ais_push_kv(mut inner, "source", source_json)
+    let outer = std.bytes.Bytes.with_capacity(source_json.len() + 48u64)
+    ais_push_kv(mut outer, tag, ais_wrap_object(mut inner))
+    ais_wrap_object(mut outer)
+}
+
+priv fn BedrockConverseEncoder.lower_media(
+    mut enc: BedrockConverseEncoder,
+    media: MediaPart,
+) -> Vec<BedrockLoweredItem> fails { Error } {
+    let raw_mt = media.media_type.clone()
+    let inline_mt = ""
+    let inline_b64 = ""
+    let inline_invalid = false
+    let inline = if raw_mt.contains(";") {
+        let probe = MediaPart {
+            media_type: ais_base_media_type(raw_mt),
+            data_base64: media.data_base64.clone(),
+            url: media.url.clone(),
+            file_uri: media.file_uri.clone(),
+        }
+        ais_media_inline(probe)
+    } else {
+        ais_media_inline(media)
+    }
+    match inline {
+        .Inline { media_type, data_base64, .. } => {
+            inline_mt = media_type
+            inline_b64 = data_base64
+        },
+        .Invalid => inline_invalid = true,
+        .Absent => (),
+    }
+    let eff_raw = if raw_mt.len() > 0u64 { raw_mt } else { inline_mt }
+    let mime = std.text.ascii_lower_str(eff_raw)
+    let img_fmt = BedrockConverseEncoder.image_format(mime)
+    if img_fmt.len() > 0u64 {
+        let b64 = BedrockConverseEncoder.require_base64(inline_b64, inline_invalid)?
+        let src = BedrockConverseEncoder.bytes_source(b64)
+        let json = BedrockConverseEncoder.wrap_media_block("image", img_fmt, src)
+        return [BedrockLoweredItem { kind: .Image, json }]
+    }
+    if mime.starts_with("image/") {
+        fail ais_invalid_req("Bedrock Converse does not support image media type ${eff_raw}")
+    }
+    let aud_fmt = BedrockConverseEncoder.audio_format(ais_base_media_type(mime))
+    if aud_fmt.len() > 0u64 {
+        let src = BedrockConverseEncoder.media_source(media, inline_b64, inline_invalid)?
+        let json = BedrockConverseEncoder.wrap_media_block("audio", aud_fmt, src)
+        return [BedrockLoweredItem { kind: .Audio, json }]
+    }
+    let vid_fmt = BedrockConverseEncoder.video_format(mime)
+    if vid_fmt.len() > 0u64 {
+        let src = BedrockConverseEncoder.media_source(media, inline_b64, inline_invalid)?
+        let json = BedrockConverseEncoder.wrap_media_block("video", vid_fmt, src)
+        return [BedrockLoweredItem { kind: .Video, json }]
+    }
+    let doc_fmt = BedrockConverseEncoder.document_format(mime)
+    if doc_fmt.len() > 0u64 {
+        let b64 = BedrockConverseEncoder.require_base64(inline_b64, inline_invalid)?
+        let name = enc.alloc_doc_name(media.filename)
+        let inner = std.bytes.Bytes.with_capacity(b64.len() + name.len() + 48u64)
+        ais_push_kv_str(mut inner, "format", doc_fmt)
+        ais_push_kv_str(mut inner, "name", name)
+        ais_push_kv(mut inner, "source", BedrockConverseEncoder.bytes_source(b64))
+        let outer = std.bytes.Bytes.with_capacity(b64.len() + name.len() + 64u64)
+        ais_push_kv(mut outer, "document", ais_wrap_object(mut inner))
+        let doc_json = ais_wrap_object(mut outer)
+        let out: Vec<BedrockLoweredItem> = []
+        if media.filename is .Some(orig) {
+            if orig != name {
+                let orig_q = ais_json_str(orig)
+                let name_q = ais_json_str(name)
+                let note = "Attached file ${orig_q} has document label ${name_q}."
+                let note_json = BedrockConverseEncoder.text_block(note)
+                out.push(BedrockLoweredItem { kind: .Text, json: note_json })
+            }
+        }
+        out.push(BedrockLoweredItem { kind: .Document, json: doc_json })
+        return out
+    }
+    fail ais_invalid_req("Bedrock Converse does not support media type ${eff_raw}")
+}
+
+priv fn BedrockConverseEncoder.encode_no_empty_keys(v: std.json.Value) -> str {
+    match v {
+        .Object { keys, values } => {
+            let b = std.bytes.Bytes.with_capacity(32u64)
+            for i in 0u64..keys.len() {
+                if keys[i].len() > 0u64 {
+                    let val_json = BedrockConverseEncoder.encode_no_empty_keys(values[i])
+                    ais_push_kv(mut b, keys[i], val_json)
+                }
+            }
+            ais_wrap_object(mut b)
+        },
+        .List { items } => {
+            let b = std.bytes.Bytes.with_capacity(32u64)
+            for i in 0u64..items.len() {
+                ais_push_json_item(mut b, BedrockConverseEncoder.encode_no_empty_keys(items[i]))
+            }
+            ais_wrap_array(mut b)
+        },
+        .Null | .Bool | .Number | .Str => {
+            std.json.encode<std.json.Value>(v)
+        },
+    }
+}
+
+priv fn BedrockConverseEncoder.clean_tool_input(raw: str) -> str {
+    match ais_decode_json_opt(raw) {
+        .Some(v) => if ais_is_object(v) {
+            BedrockConverseEncoder.encode_no_empty_keys(v)
+        } else {
+            "{}"
+        },
+        .None => "{}",
+    }
+}
+
+priv const AIBC_MAX_TOOL_NAME_BYTES: u64 = 64u64
+
+priv fn BedrockConverseEncoder.wire_tool_name(
+    mut enc: BedrockConverseEncoder,
+    name: str,
+) -> str fails { Error } {
+    if name.len() == 0u64 {
+        fail ais_invalid_req("Bedrock Converse tool name must not be empty")
+    }
+    let wire = if name.len() <= AIBC_MAX_TOOL_NAME_BYTES {
+        name.clone()
+    } else {
+        let cut = std.text.floor_char_boundary(name, AIBC_MAX_TOOL_NAME_BYTES)
+        name[0u64..cut].clone()
+    }
+    if enc.tool_names.get_view(wire) is .Some(prev) {
+        if prev != name {
+            fail ais_invalid_req(
+                "Bedrock Converse tool names '${prev}' and '${name}' collide on 64-byte wire name '${wire}'",
+            )
+        }
+        return wire
+    }
+    enc.tool_names.insert(wire.clone(), name.clone())
+    wire
+}
+
+priv fn BedrockConverseEncoder.tool_use_block(id: str, name: str, arguments_json: str) -> str {
+    let tu = std.bytes.Bytes.with_capacity(64u64)
+    ais_push_kv_str(mut tu, "toolUseId", id)
+    ais_push_kv_str(mut tu, "name", name)
+    ais_push_kv(mut tu, "input", BedrockConverseEncoder.clean_tool_input(arguments_json))
+    let outer = std.bytes.Bytes.with_capacity(80u64)
+    ais_push_kv(mut outer, "toolUse", ais_wrap_object(mut tu))
+    ais_wrap_object(mut outer)
+}
+
+priv fn BedrockConverseEncoder.reasoning_block(
+    text: str,
+    field: str,
+    signature: Option<str>,
+) -> Option<str> {
+    let sig = ais_opt_str_or_empty(signature)
+    if field == "redacted_thinking" {
+        if sig.len() == 0u64 { return .None }
+        let rc = std.bytes.Bytes.with_capacity(sig.len() + 24u64)
+        ais_push_kv_str(mut rc, "redactedContent", sig)
+        let outer = std.bytes.Bytes.with_capacity(sig.len() + 48u64)
+        ais_push_kv(mut outer, "reasoningContent", ais_wrap_object(mut rc))
+        return .Some(ais_wrap_object(mut outer))
+    }
+    if sig.trim().len() == 0u64 { return .None }
+    let rt = std.bytes.Bytes.with_capacity(text.len() + sig.len() + 32u64)
+    ais_push_kv_str(mut rt, "text", text)
+    ais_push_kv_str(mut rt, "signature", sig)
+    let rc = std.bytes.Bytes.with_capacity(text.len() + sig.len() + 56u64)
+    ais_push_kv(mut rc, "reasoningText", ais_wrap_object(mut rt))
+    let outer = std.bytes.Bytes.with_capacity(text.len() + sig.len() + 80u64)
+    ais_push_kv(mut outer, "reasoningContent", ais_wrap_object(mut rc))
+    .Some(ais_wrap_object(mut outer))
+}
+
+priv fn BedrockConverseEncoder.encode_tool_result(
+    mut enc: BedrockConverseEncoder,
+    call_id: str,
+    content: str,
+    is_error: bool,
+    parts: Vec<ToolResultPart>,
+) -> str fails { Error } {
+    let items: Vec<BedrockLoweredItem> = []
+    if parts.len() == 0u64 {
+        items.push(BedrockLoweredItem { kind: .Text, json: BedrockConverseEncoder.text_block(content) })
+    } else {
+        if content.len() > 0u64 {
+            items.push(BedrockLoweredItem { kind: .Text, json: BedrockConverseEncoder.text_block(content) })
+        }
+        for rpi in 0u64..parts.len() {
+            match parts[rpi] {
+                .Text { text } => {
+                    items.push(BedrockLoweredItem { kind: .Text, json: BedrockConverseEncoder.text_block(text) })
+                },
+                .Media { media } => {
+                    let lowered = enc.lower_media(media)?
+                    items.append_move(move lowered)
+                },
+            }
+        }
+    }
+    let kept = std.bytes.Bytes.with_capacity(64u64)
+    let kept_count = 0u64
+    let saw_audio = false
+    let saw_video = false
+    let total_items = items.len()
+    for item in move items {
+        let hoist = match item.kind {
+            .Audio => {
+                saw_audio = true
+                true
+            },
+            .Video => {
+                saw_video = true
+                true
+            },
+            .Image => enc.hoist_images,
+            .Text | .Document => false,
+        }
+        if hoist {
+            enc.pending_media.push(item.json)
+        } else {
+            ais_push_json_item(mut kept, item.json)
+            kept_count += 1u64
+        }
+    }
+    if kept_count == 0u64 && total_items > 0u64 {
+        let placeholder = if saw_audio {
+            "Audio retrieved."
+        } else if saw_video {
+            "Video retrieved."
+        } else {
+            "See attached image."
+        }
+        ais_push_json_item(mut kept, BedrockConverseEncoder.text_block(placeholder))
+    }
+    let wire_id = enc.tool_ids.normalize(call_id)
+    let tr = std.bytes.Bytes.with_capacity(96u64)
+    ais_push_kv_str(mut tr, "toolUseId", wire_id)
+    ais_push_kv(mut tr, "content", ais_wrap_array(mut kept))
+    ais_push_kv_str(mut tr, "status", if is_error { "error" } else { "success" })
+    let outer = std.bytes.Bytes.with_capacity(112u64)
+    ais_push_kv(mut outer, "toolResult", ais_wrap_object(mut tr))
+    ais_wrap_object(mut outer)
+}
+
+priv fn BedrockConverseEncoder.encode_tools(
+    mut enc: BedrockConverseEncoder,
+    req: Request,
+    layout: CacheLayout,
+) -> Option<str> fails { Error } {
+    if req.tools.len() == 0u64 { return .None }
+    let tools_b = std.bytes.Bytes.with_capacity(128u64)
+    for ti in 0u64..req.tools.len() {
+        let wire_name = enc.wire_tool_name(req.tools[ti].name)?
+        let spec = std.bytes.Bytes.with_capacity(96u64)
+        ais_push_kv_str(mut spec, "name", wire_name)
+        if req.tools[ti].description.trim().len() > 0u64 {
+            ais_push_kv_str(mut spec, "description", req.tools[ti].description)
+        }
+        let schema_b = std.bytes.Bytes.with_capacity(64u64)
+        ais_push_kv(mut schema_b, "json", ais_raw_json_object(req.tools[ti].parameters_json))
+        ais_push_kv(mut spec, "inputSchema", ais_wrap_object(mut schema_b))
+        let wrap = std.bytes.Bytes.with_capacity(112u64)
+        ais_push_kv(mut wrap, "toolSpec", ais_wrap_object(mut spec))
+        ais_push_json_item(mut tools_b, ais_wrap_object(mut wrap))
+        if enc.budget.take_block(layout.tool_hint(ti)) is .Some(cp) {
+            ais_push_json_item(mut tools_b, cp)
+        }
+    }
+    let cfg = std.bytes.Bytes.with_capacity(160u64)
+    ais_push_kv(mut cfg, "tools", ais_wrap_array(mut tools_b))
+    // Converse has no native "none"; keep tool definitions for cache stability and omit toolChoice.
+    match req.tool_choice {
+        .Some(.Auto) => ais_push_kv(mut cfg, "toolChoice", "{\"auto\":{}}"),
+        .Some(.Required) => ais_push_kv(mut cfg, "toolChoice", "{\"any\":{}}"),
+        .Some(.Named { name }) => {
+            let wire_name = enc.wire_tool_name(name)?
+            let tn = std.bytes.Bytes.with_capacity(wire_name.len() + 12u64)
+            ais_push_kv_str(mut tn, "name", wire_name)
+            let tc = std.bytes.Bytes.with_capacity(wire_name.len() + 24u64)
+            ais_push_kv(mut tc, "tool", ais_wrap_object(mut tn))
+            ais_push_kv(mut cfg, "toolChoice", ais_wrap_object(mut tc))
+        },
+        .Some(.Disabled) | .None => (),
+    }
+    .Some(ais_wrap_object(mut cfg))
+}
+
+priv fn BedrockConverseEncoder.encode_system(
+    mut enc: BedrockConverseEncoder,
+    req: Request,
+    layout: CacheLayout,
+    leading_sys: u64,
+) -> Option<str> fails { Error } {
+    let blocks: Vec<str> = []
+    enc.push_text_with_cache(mut blocks, req.system, layout.system_hint(0u64))
+    for mi in 0u64..leading_sys {
+        for pi in 0u64..req.messages[mi].parts.len() {
+            match req.messages[mi].parts[pi] {
+                .Text { text, .. } => {
+                    enc.push_text_with_cache(mut blocks, text, layout.part_hint(mi, pi))
+                },
+                .Reasoning | .ToolCall | .ToolResult | .Media => {
+                    fail ais_invalid_req("Bedrock Converse system messages only support text content for now")
+                },
+            }
+        }
+    }
+    if blocks.len() == 0u64 { return .None }
+    let sys_b = std.bytes.Bytes.with_capacity(req.system.len() + 32u64)
+    for i in 0u64..blocks.len() {
+        ais_push_json_item(mut sys_b, blocks[i])
+    }
+    .Some(ais_wrap_array(mut sys_b))
+}
+
+priv fn BedrockConverseEncoder.encode_messages(
+    mut enc: BedrockConverseEncoder,
+    req: Request,
+    layout: CacheLayout,
+    start_idx: u64,
+) -> str fails { Error } {
+    let bad_asst = "Bedrock Converse assistant messages support only text, reasoning, tool-call"
+    for mi in start_idx..req.messages.len() {
+        let role = req.messages[mi].role
+        if role != .Tool { enc.flush_media() }
+        let plen = req.messages[mi].parts.len()
+        match role {
+            .System => {
+                // Matches upstream `lowerMessages` / `wrappedSystemUpdate`: reject non-text parts and emit in place (not deferred past `Tool`) with the last text part's cache hint.
+                let last_text: Option<u64> = .None
+                for pi in 0u64..plen {
+                    match req.messages[mi].parts[pi] {
+                        .Text => { last_text = .Some(pi) },
+                        .Reasoning | .ToolCall | .ToolResult | .Media => {
+                            fail ais_invalid_req("Bedrock Converse system messages only support text content for now")
+                        },
+                    }
+                }
+                let wrapped = ais_wrap_system_update(req.messages[mi].parts)
+                let hint = match last_text {
+                    .Some(pi) => layout.part_hint(mi, pi),
+                    .None => req.messages[mi].cache,
+                }
+                let blocks: Vec<str> = []
+                enc.push_text_with_cache(mut blocks, wrapped, hint)
+                enc.push_blocks(true, move blocks)
+            },
+            .User => {
+                let blocks: Vec<str> = []
+                for pi in 0u64..plen {
+                    let hint = layout.part_hint(mi, pi)
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            enc.push_text_with_cache(mut blocks, text, hint)
+                        },
+                        .Media { media } => {
+                            let lowered = enc.lower_media(media)?
+                            for item in move lowered {
+                                blocks.push(item.json)
+                            }
+                            if enc.budget.take_block(hint) is .Some(cp) {
+                                blocks.push(cp)
+                            }
+                        },
+                        .Reasoning | .ToolCall | .ToolResult => (),
+                    }
+                }
+                enc.push_blocks(true, move blocks)
+            },
+            .Assistant => {
+                let blocks: Vec<str> = []
+                for pi in 0u64..plen {
+                    let hint = layout.part_hint(mi, pi)
+                    match req.messages[mi].parts[pi] {
+                        .Text { text, .. } => {
+                            enc.push_text_with_cache(mut blocks, text, hint)
+                        },
+                        .Reasoning { text, field, signature, protocol } => {
+                            if protocol.len() == 0u64 || protocol == "bedrock-converse" {
+                                if BedrockConverseEncoder.reasoning_block(text, field, signature) is .Some(rb) {
+                                    blocks.push(rb)
+                                }
+                            }
+                        },
+                        .ToolCall { id, name, arguments_json, .. } => {
+                            let wire_id = enc.tool_ids.normalize(id)
+                            let wire_name = enc.wire_tool_name(name)?
+                            blocks.push(BedrockConverseEncoder.tool_use_block(wire_id, wire_name, arguments_json))
+                            if enc.budget.take_block(hint) is .Some(cp) {
+                                blocks.push(cp)
+                            }
+                        },
+                        .ToolResult | .Media => {
+                            fail ais_invalid_req(bad_asst)
+                        },
+                    }
+                }
+                enc.push_blocks(false, move blocks)
+            },
+            .Tool => {
+                let blocks: Vec<str> = []
+                for pi in 0u64..plen {
+                    let hint = layout.part_hint(mi, pi)
+                    match req.messages[mi].parts[pi] {
+                        .ToolResult { call_id, content, is_error, parts, .. } => {
+                            let tr = enc.encode_tool_result(call_id, content, is_error, parts)?
+                            blocks.push(tr)
+                            if enc.budget.take_block(hint) is .Some(cp) {
+                                blocks.push(cp)
+                            }
+                        },
+                        .Text | .Reasoning | .ToolCall | .Media => (),
+                    }
+                }
+                enc.push_blocks(true, move blocks)
+            },
+        }
+    }
+    enc.flush_media()
+    let msgs_b = std.bytes.Bytes.with_capacity(256u64)
+    for mi in 0u64..enc.messages.len() {
+        let cb = std.bytes.Bytes.with_capacity(128u64)
+        for bi in 0u64..enc.messages[mi].blocks.len() {
+            ais_push_json_item(mut cb, enc.messages[mi].blocks[bi])
+        }
+        let mb = std.bytes.Bytes.with_capacity(160u64)
+        let role_s = if enc.messages[mi].is_user { "user" } else { "assistant" }
+        ais_push_kv_str(mut mb, "role", role_s)
+        ais_push_kv(mut mb, "content", ais_wrap_array(mut cb))
+        ais_push_json_item(mut msgs_b, ais_wrap_object(mut mb))
+    }
+    ais_wrap_array(mut msgs_b)
+}
+
+priv fn BedrockConverseOptions.parse_json_obj(raw: str, label: str) -> Option<str> fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return .None }
+    let .Some(canon) = canonical_json_object(trimmed) else {
+        fail ais_invalid_req("Bedrock Converse ${label} must be a JSON object")
+    }
+    .Some(canon)
+}
+
+priv fn BedrockConverseOptions.decode_json_obj(
+    raw: str,
+    label: str,
+) -> Option<std.json.Value> fails { Error } {
+    let trimmed = raw.trim()
+    if trimmed.len() == 0u64 { return .None }
+    if ais_decode_json_opt(trimmed) is .Some(parsed) {
+        if ais_is_object(parsed) { return .Some(parsed) }
+    }
+    fail ais_invalid_req("Bedrock Converse ${label} must be a JSON object")
+}
+
+priv fn BedrockConverseOptions.parse_string_map(
+    raw: str,
+    label: str,
+) -> Option<str> fails { Error } {
+    let .Some(obj) = BedrockConverseOptions.decode_json_obj(raw, label)? else { return .None }
+    if obj is .Object { values, .. } {
+        for i in 0u64..values.len() {
+            if !(values.get(i) is .Str) {
+                fail ais_invalid_req("Bedrock Converse ${label} values must be strings")
+            }
+        }
+    }
+    .Some(std.json.encode<std.json.Value>(obj))
+}
+
+priv fn BedrockConverseOptions.extra_disables_thinking(extra: Option<std.json.Value>) -> bool {
+    let .Some(obj) = extra else { return false }
+    let .Some(th) = ai.internal.json_get(obj, "thinking") else { return false }
+    let .Some(kind) = ai.internal.json_str(th, "type") else { return false }
+    kind == "disabled" || kind == "between_tools"
+}
+
+priv fn BedrockConverseOptions.extra_high_effort(extra: Option<std.json.Value>) -> bool {
+    let .Some(obj) = extra else { return false }
+    let .Some(rc) = ai.internal.json_get(obj, "reasoningConfig") else { return false }
+    let .Some(eff) = ai.internal.json_str(rc, "maxReasoningEffort") else { return false }
+    eff == "high"
+}
+
+priv fn BedrockConverseOptions.find_key(keys: buf<str>, target: str) -> Option<u64> {
+    for i in 0u64..keys.len() {
+        if keys.get(i) == target { return .Some(i) }
+    }
+    .None
+}
+
+priv fn BedrockConverseOptions.json_one(key: str, val: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    out.push(key, val)
+    out.finish()
+}
+
+/// Recursively merges JSON objects (later values win; mirrors upstream `mergeJsonRecords`).
+priv fn BedrockConverseOptions.merge_json(
+    base: std.json.Value,
+    overlay: std.json.Value,
+) -> std.json.Value {
+    if base is .Object { keys: bk, values: bv } {
+        if overlay is .Object { keys: ok, values: ov } {
+            let out = std.json.object()
+            for i in 0u64..bk.len() {
+                out.push(bk.get(i), bv.get(i))
+            }
+            for i in 0u64..ok.len() {
+                let key = ok.get(i)
+                let val = ov.get(i)
+                match BedrockConverseOptions.find_key(out.keys, key) {
+                    .Some(idx) => {
+                        let prev = out.values.get(idx).clone()
+                        let merged = BedrockConverseOptions.merge_json(prev, val)
+                        out.values.set(idx, move merged)
+                    },
+                    .None => out.push(key, val),
+                }
+            }
+            return out.finish()
+        }
+    }
+    overlay.clone()
+}
+
+priv fn BedrockConverseOptions.build_thinking(
+    req: Request,
+    max_tokens: Option<u64>,
+    extra_disabled: bool,
+) -> Option<std.json.Value> {
+    // Let an explicit disabled/between_tools overlay stand without stale display/budget/binding.
+    if extra_disabled { return .None }
+    let binding = BedrockConverseOptions.json_one(
+        "prefix_mismatch_behavior",
+        .Str { value: "drop_block" },
+    )
+    match req.reasoning {
+        .None => {
+            if claude_supports_block_binding(req.model) {
+                let th = std.json.object()
+                th.push("type", .Str { value: "adaptive" })
+                th.push("block_binding", binding)
+                return .Some(th.finish())
+            }
+            .None
+        },
+        .Some(r) => {
+            if !r.enabled {
+                // `thinking: { type: "disabled" }` is Claude-only; non-Claude models reject it.
+                if bedrock_effort_field(req.model) == .OutputConfig {
+                    return .Some(BedrockConverseOptions.json_one("type", .Str { value: "disabled" }))
+                }
+                return .None
+            }
+            let want_binding = r.block_binding ?? claude_supports_block_binding(req.model)
+            let raw_budget = r.budget_tokens ?? 0u64
+            let kind = ""
+            let budget = 0u64
+            let display = ""
+            if r.adaptive {
+                kind = "adaptive"
+                display = r.display.clone()
+            } else if raw_budget > 0u64 {
+                kind = "enabled"
+                budget = fit_anthropic_thinking_budget(raw_budget, max_tokens)
+            } else if r.effort.len() > 0u64 && claude_supports_adaptive_thinking(req.model) {
+                kind = "adaptive"
+                display = r.display.clone()
+            } else if want_binding {
+                kind = "adaptive"
+                display = r.display.clone()
+            }
+            if kind.len() == 0u64 { return .None }
+            let th = std.json.object()
+            th.push("type", .Str { value: kind.clone() })
+            if kind == "enabled" {
+                let num = std.json.Number { text: "${budget}" }
+                th.push("budget_tokens", .Number { value: num })
+            }
+            if kind == "adaptive" && display.len() > 0u64 {
+                th.push("display", .Str { value: display })
+            }
+            if want_binding {
+                th.push("block_binding", binding)
+            }
+            .Some(th.finish())
+        },
+    }
+}
+
+/// Re-derives required `anthropic_beta` entries from the merged `thinking` object so overlays
+/// neither drop required betas (e.g. custom `anthropic_beta`) nor leak stale ones (e.g. disabled).
+priv fn BedrockConverseOptions.sync_betas(fields: std.json.Value) -> std.json.Value {
+    let need_binding = false
+    let need_titles = false
+    let need_updates = false
+    if ai.internal.json_get(fields, "thinking") is .Some(th) {
+        let th_type = ai.internal.json_str(th, "type") ?? ""
+        if th_type != "disabled" && th_type != "between_tools" {
+            if ai.internal.json_get(th, "block_binding") is .Some(bb) {
+                need_binding = !(bb is .Null)
+            }
+            let disp = ai.internal.json_str(th, "display")
+            need_titles = disp == .Some("titles")
+            need_updates = disp == .Some("updates")
+        }
+    }
+    if !need_binding && !need_titles && !need_updates { return fields.clone() }
+    let items = std.buf.new<std.json.Value>()
+    let seen = std.BTreeSet.new<str>()
+    match ai.internal.json_get(fields, "anthropic_beta") {
+        .Some(.List { items: existing }) => {
+            for i in 0u64..existing.len() {
+                let it = existing.get(i)
+                if it is .Str { value } {
+                    if !seen.contains(value) {
+                        let _ = seen.insert(value.clone())
+                        items.push(.Str { value: value.clone() })
+                    }
+                } else {
+                    items.push(it.clone())
+                }
+            }
+        },
+        .None => (),
+        .Some(.Null) | .Some(.Bool) | .Some(.Number)
+        | .Some(.Str) | .Some(.Object) => {
+            return fields.clone()
+        },
+    }
+    let bind_beta = ANTHROPIC_THINKING_BINDING_BETA
+    if need_binding && !seen.contains(bind_beta) {
+        let _ = seen.insert(bind_beta.clone())
+        items.push(.Str { value: bind_beta.clone() })
+    }
+    let title_beta = ANTHROPIC_THINKING_TITLES_BETA
+    if need_titles && !seen.contains(title_beta) {
+        let _ = seen.insert(title_beta.clone())
+        items.push(.Str { value: title_beta.clone() })
+    }
+    let updates_beta = ANTHROPIC_THINKING_UPDATES_BETA
+    if need_updates && !seen.contains(updates_beta) {
+        let _ = seen.insert(updates_beta.clone())
+        items.push(.Str { value: updates_beta.clone() })
+    }
+    BedrockConverseOptions.merge_json(
+        fields,
+        BedrockConverseOptions.json_one("anthropic_beta", .List { items }),
+    )
+}
+
+priv fn BedrockConverseOptions.encode_additional_fields(
+    req: Request,
+    effort: str,
+    thinking: Option<std.json.Value>,
+    extra: Option<std.json.Value>,
+) -> Option<str> {
+    let out = std.json.object()
+    if req.top_k is .Some(k) {
+        let num = std.json.Number { text: "${k}" }
+        out.push("top_k", .Number { value: num })
+    }
+    if thinking is .Some(th) {
+        out.push("thinking", th)
+    }
+    if effort.len() > 0u64 {
+        let eff_val: std.json.Value = .Str { value: effort.clone() }
+        match bedrock_effort_field(req.model) {
+            .OutputConfig => {
+                out.push("output_config", BedrockConverseOptions.json_one("effort", eff_val))
+            },
+            .ReasoningEffort => {
+                out.push("reasoning_effort", eff_val)
+            },
+            .Reasoning => {
+                out.push("reasoning", BedrockConverseOptions.json_one("effort", eff_val))
+            },
+            .ReasoningConfig => {
+                let rc = std.json.object()
+                rc.push("type", .Str { value: "enabled" })
+                rc.push("maxReasoningEffort", eff_val)
+                out.push("reasoningConfig", rc.finish())
+            },
+        }
+    }
+    let fields = out.finish()
+    if extra is .Some(extra_val) {
+        fields = BedrockConverseOptions.merge_json(fields, extra_val)
+    }
+    fields = BedrockConverseOptions.sync_betas(fields)
+    if fields is .Object { keys, .. } {
+        if keys.len() == 0u64 { return .None }
+    }
+    .Some(std.json.encode<std.json.Value>(fields))
+}
+
+priv fn BedrockConverseEncoder.encode_inference_config(
+    req: Request,
+    max_tokens: Option<u64>,
+) -> Option<str> {
+    let temp = ais_opt_raw_num(req.temperature_raw)
+    let top_p = ais_opt_raw_num(req.top_p_raw)
+    let has_stop = req.stop_sequences.len() > 0u64
+    if max_tokens.is_none() && temp.len() == 0u64 && top_p.len() == 0u64 && !has_stop {
+        return .None
+    }
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    if max_tokens is .Some(mt) {
+        ais_push_kv_u64(mut b, "maxTokens", mt)
+    }
+    if temp.len() > 0u64 {
+        ais_push_kv(mut b, "temperature", temp)
+    }
+    if top_p.len() > 0u64 {
+        ais_push_kv(mut b, "topP", top_p)
+    }
+    if has_stop {
+        let sb = std.bytes.Bytes.with_capacity(32u64)
+        for i in 0u64..req.stop_sequences.len() {
+            ais_push_json_item(mut sb, ais_json_str(req.stop_sequences[i]))
+        }
+        ais_push_kv(mut b, "stopSequences", ais_wrap_array(mut sb))
+    }
+    .Some(ais_wrap_object(mut b))
+}
+
+/// Encodes a canonical `Request` and optional `BedrockConverseOptions` into an Amazon Bedrock
+/// Converse / ConverseStream JSON request body matching upstream `bedrock-converse.ts`.
+pub fn bedrock_converse_encode_request(
+    req: Request,
+    options: BedrockConverseOptions,
+) -> str fails { Error } {
+    let guardrail = BedrockConverseOptions.parse_json_obj(options.guardrail_config_json, "guardrailConfig")?
+    let output_cfg = BedrockConverseOptions.parse_json_obj(options.output_config_json, "outputConfig")?
+    let req_meta = BedrockConverseOptions.parse_string_map(options.request_metadata_json, "requestMetadata")?
+    let extra = BedrockConverseOptions.decode_json_obj(
+        options.additional_fields_json,
+        "additionalModelRequestFields",
+    )?
+
+    let effort = match req.reasoning {
+        .Some(r) => if r.enabled { r.effort.clone() } else { "" },
+        .None => "",
+    }
+    // Nova 2 rejects maxTokens at high reasoning effort.
+    let drop_max = bedrock_is_nova2(req.model)
+        && (effort == "high" || BedrockConverseOptions.extra_high_effort(extra))
+    let max_tokens = req.max_tokens
+    if drop_max { max_tokens = .None }
+    let extra_disabled = BedrockConverseOptions.extra_disables_thinking(extra)
+    let thinking = BedrockConverseOptions.build_thinking(req, max_tokens, extra_disabled)
+    let additional = BedrockConverseOptions.encode_additional_fields(req, effort, thinking, extra)
+
+    // Share the clamped breakpoint cap across tools -> system -> messages.
+    let layout = resolve_request_cache(req, bedrock_explicit_cache(req.model))
+    let keep_inline = req.model.contains("anthropic.claude-")
+        || req.model.contains("amazon.nova-")
+    let enc = BedrockConverseEncoder {
+        budget: BedrockCacheBudget {
+            model: req.model.clone(),
+            supported: bedrock_supports_cache(req.model, req.cache_explicit),
+            remaining: effective_cache_budget(req),
+        },
+        doc_names: std.BTreeSet.new<str>(),
+        tool_ids: MistralToolIds.for_request(req),
+        tool_names: std.BTreeMap.new<str, str>(),
+        hoist_images: !keep_inline,
+        pending_media: [],
+        messages: [],
+    }
+    let leading_sys = 0u64
+    while leading_sys < req.messages.len() && req.messages[leading_sys].role == .System {
+        leading_sys += 1u64
+    }
+    let tool_cfg = enc.encode_tools(req, layout)?
+    let system_json = enc.encode_system(req, layout, leading_sys)?
+    let messages_json = enc.encode_messages(req, layout, leading_sys)?
+    let inf_cfg = BedrockConverseEncoder.encode_inference_config(req, max_tokens)
+
+    let body = std.bytes.Bytes.with_capacity(messages_json.len() + 128u64)
+    if options.include_model_id {
+        ais_push_kv_str(mut body, "modelId", req.model)
+    }
+    ais_push_kv(mut body, "messages", messages_json)
+    if system_json is .Some(sys) {
+        ais_push_kv(mut body, "system", sys)
+    }
+    if inf_cfg is .Some(ic) {
+        ais_push_kv(mut body, "inferenceConfig", ic)
+    }
+    if tool_cfg is .Some(tc) {
+        ais_push_kv(mut body, "toolConfig", tc)
+    }
+    if additional is .Some(add) {
+        ais_push_kv(mut body, "additionalModelRequestFields", add)
+    }
+    let opt_tier = options.service_tier.trim()
+    let tier = if opt_tier.len() > 0u64 { opt_tier } else { req.service_tier.trim() }
+    if tier.len() > 0u64 {
+        let st_b = std.bytes.Bytes.with_capacity(tier.len() + 12u64)
+        ais_push_kv_str(mut st_b, "type", tier)
+        ais_push_kv(mut body, "serviceTier", ais_wrap_object(mut st_b))
+    }
+    if guardrail is .Some(gc) {
+        ais_push_kv(mut body, "guardrailConfig", gc)
+    }
+    if output_cfg is .Some(oc) {
+        ais_push_kv(mut body, "outputConfig", oc)
+    }
+    if req_meta is .Some(rm) {
+        ais_push_kv(mut body, "requestMetadata", rm)
+    }
+    ais_wrap_object(mut body)
+}
+
+/// Encodes a canonical `Request` into an Amazon Bedrock Converse JSON body with default options.
+pub fn bedrock_converse_encode(req: Request) -> str fails { Error } {
+    bedrock_converse_encode_request(req, BedrockConverseOptions {})?
+}

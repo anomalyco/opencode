@@ -1,0 +1,738 @@
+/// Unit tests for `http_error.blood`.
+namespace ai
+
+priv fn aih_fatal_err(err: Error, want_kind: ErrorKind, want_status: u16, want_msg: str) -> bool {
+    err.kind == want_kind && err.status == want_status && !err.retryable && err.message == want_msg
+}
+
+priv fn aih_retryable_err(err: Error, want_kind: ErrorKind, want_status: u16, want_msg: str) -> bool {
+    err.kind == want_kind && err.status == want_status && err.retryable && err.message == want_msg
+}
+
+test "parse_retry_after_ms handles delta-seconds, clamping, whitespace, and invalid values" {
+    assert parse_retry_after_ms_at("0", 0u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("000", 0u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("1", 0u64) == .Some(1_000u64)
+    assert parse_retry_after_ms_at(" 3 ", 0u64) == .Some(3_000u64)
+    assert parse_retry_after_ms_at("\t4  \r\n", 0u64) == .Some(4_000u64)
+    assert parse_retry_after_ms_at("007", 0u64) == .Some(7_000u64)
+    assert parse_retry_after_ms_at("86400", 0u64) == .Some(86_400_000u64)
+    assert parse_retry_after_ms_at("86401", 0u64) == .Some(86_401_000u64)
+    assert parse_retry_after_ms_at("100000", 0u64) == .Some(100_000_000u64)
+    assert parse_retry_after_ms_at("9007199254740.991", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("9007199254740.992", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551615", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551616", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("99999999999999999999999999", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("", 0u64) is .None
+    assert parse_retry_after_ms_at("   \t\r\n", 0u64) is .None
+    assert parse_retry_after_ms_at("-1", 0u64) is .None
+    assert parse_retry_after_ms_at("-0", 0u64) is .None
+    assert parse_retry_after_ms_at("+1", 0u64) is .None
+    assert parse_retry_after_ms_at("1.5", 0u64) == .Some(1_500u64)
+    assert parse_retry_after_ms_at("0.0", 0u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("0.0001", 0u64) == .Some(1u64)
+    assert parse_retry_after_ms_at("0.001", 0u64) == .Some(1u64)
+    assert parse_retry_after_ms_at("0.001000", 0u64) == .Some(1u64)
+    assert parse_retry_after_ms_at("0.001001", 0u64) == .Some(2u64)
+    assert parse_retry_after_ms_at("1.234567890123456789", 0u64) == .Some(1_235u64)
+    assert parse_retry_after_ms_at("86399.999", 0u64) == .Some(86_399_999u64)
+    assert parse_retry_after_ms_at("86399.9991", 0u64) == .Some(86_400_000u64)
+    assert parse_retry_after_ms_at("86400.0001", 0u64) == .Some(86_400_001u64)
+    assert parse_retry_after_ms_at("18446744073709551615.9", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551616.0", 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_ms_at("18446744073709551615.abc", 0u64) is .None
+    assert parse_retry_after_ms_at(".5", 0u64) is .None
+    assert parse_retry_after_ms_at("1.", 0u64) is .None
+    assert parse_retry_after_ms_at("1.2.3", 0u64) is .None
+    assert parse_retry_after_ms_at("1e3", 0u64) is .None
+    assert parse_retry_after_ms_at("abc", 0u64) is .None
+    assert parse_retry_after_ms_at("12s", 0u64) is .None
+    assert parse_retry_after_ms_at("1 2", 0u64) is .None
+    assert parse_retry_after_ms_at("1_000", 0u64) is .None
+    assert parse_retry_after_ms_at("Wed, 21 Oct 2026 07:28:00 GMT", 0u64) is .None
+}
+
+test "parse_retry_after_headers prefers retry-after-ms, matches case-insensitively, and falls back" {
+    let empty: Vec<Header> = []
+    assert parse_retry_after_headers_at(empty, 0u64) is .None
+    assert parse_retry_after_headers_at([Header { name: "X-Other", value: "1" }], 0u64) is .None
+    assert parse_retry_after_headers_at([
+        Header { name: "Retry-After-Ms", value: "250" },
+        Header { name: "Retry-After", value: "9" },
+    ], 0u64) == .Some(250u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "RETRY-AFTER", value: "9" },
+        Header { name: "rEtRy-AfTeR-mS", value: " 15 \t" },
+    ], 0u64) == .Some(15u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "0" },
+        Header { name: "retry-after", value: "5" },
+    ], 0u64) == .Some(0u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "bad" },
+        Header { name: "retry-after", value: "2" },
+    ], 0u64) == .Some(2_000u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "   " },
+        Header { name: "RETRY-AFTER", value: " 3 " },
+    ], 0u64) == .Some(3_000u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "1.5" },
+        Header { name: "retry-after", value: "4" },
+    ], 0u64) == .Some(2u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "18446744073709551616" },
+        Header { name: "retry-after", value: "6" },
+    ], 0u64) == .Some(9_007_199_254_740_991u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "100000000" },
+    ], 0u64) == .Some(100_000_000u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after", value: "100000" },
+    ], 0u64) == .Some(100_000_000u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "bad" },
+        Header { name: "retry-after", value: "1.5" },
+    ], 0u64) == .Some(1_500u64)
+    // x-retry-after-ms is ignored (upstream reads only retry-after-ms and retry-after).
+    assert parse_retry_after_headers_at([
+        Header { name: "x-retry-after-ms", value: "120" },
+        Header { name: "retry-after", value: "9" },
+    ], 0u64) == .Some(9_000u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "x-retry-after-ms", value: "120" },
+        Header { name: "retry-after-ms", value: "45" },
+        Header { name: "retry-after", value: "9" },
+    ], 0u64) == .Some(45u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "bad" },
+        Header { name: "X-Retry-After-Ms", value: "100000000" },
+    ], 0u64) is .None
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "bad" },
+        Header { name: "x-retry-after-ms", value: "18446744073709551616" },
+        Header { name: "retry-after", value: "0.25" },
+    ], 0u64) == .Some(250u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "bad" },
+        Header { name: "retry-after", value: "bad" },
+    ], 0u64) is .None
+    assert parse_retry_after_headers_at([
+        Header { name: "retry-after-ms", value: "+10" },
+    ], 0u64) is .None
+}
+
+test "parse_retry_after_ms_at and headers_at parse IMF-fixdate with injected now_ms and overflow caps" {
+    let target: str = "Wed, 21 Oct 2026 07:28:00 GMT"
+    let target_ms: u64 = 1_792_567_680_000u64
+    assert parse_retry_after_ms_at(target, 0u64) is .None
+    assert parse_retry_after_ms_at(target, target_ms - 5_000u64) == .Some(5_000u64)
+    assert parse_retry_after_ms_at("  Wed, 21 Oct 2026 07:28:00 GMT\r\n", target_ms - 1_500u64) == .Some(1_500u64)
+    assert parse_retry_after_ms_at(target, target_ms - 1u64) == .Some(1u64)
+    assert parse_retry_after_ms_at(target, target_ms) == .Some(0u64)
+    assert parse_retry_after_ms_at(target, target_ms + 10_000u64) == .Some(0u64)
+    assert parse_retry_after_ms_at(target, std.u64.MAX) == .Some(0u64)
+    assert parse_retry_after_ms_at(target, target_ms - 100_000_000u64) == .Some(100_000_000u64)
+    assert parse_retry_after_ms_at("Fri, 31 Dec 9999 23:59:59 GMT", 1u64) == .Some(253_402_300_798_999u64)
+    assert parse_retry_after_ms_at("Wed, 31 Dec 1969 23:59:59 GMT", 1u64) == .Some(0u64)
+    assert parse_retry_after_ms_at("Thu, 29 Feb 2024 12:00:00 GMT", 1_709_207_998_500u64) == .Some(1_500u64)
+    assert parse_retry_after_ms_at("Tue, 29 Feb 2000 00:00:00 GMT", 951_782_399_000u64) == .Some(1_000u64)
+    assert parse_retry_after_ms_at("Sun, 29 Feb 2026 00:00:00 GMT", 1_772_000_000_000u64) is .None
+    assert parse_retry_after_ms_at("Wed, 21 Oct 2026 07:28:00 UTC", target_ms - 1_000u64) is .None
+    assert parse_retry_after_ms_at("Foo, 21 Oct 2026 07:28:00 GMT", target_ms - 1_000u64) is .None
+    assert parse_retry_after_ms_at("Wed, 21 Oct 2026 24:00:00 GMT", target_ms - 1_000u64) is .None
+    assert parse_retry_after_ms_at("Wed, 21 Oct 2026 07:60:00 GMT", target_ms - 1_000u64) is .None
+    assert parse_retry_after_ms_at("Wed, 00 Oct 2026 07:28:00 GMT", target_ms - 1_000u64) is .None
+    assert parse_retry_after_ms_at("Wed, 32 Oct 2026 07:28:00 GMT", target_ms - 1_000u64) is .None
+    assert parse_retry_after_ms_at("Thu, 29 Feb 1900 00:00:00 GMT", 1u64) is .None
+    assert parse_retry_after_headers_at([
+        Header { name: "Retry-After", value: "Wed, 21 Oct 2026 07:28:00 GMT" },
+    ], target_ms - 3_250u64) == .Some(3_250u64)
+    assert parse_retry_after_headers_at([
+        Header { name: "Retry-After", value: "Wed, 21 Oct 2026 07:28:00 GMT" },
+        Header { name: "x-retry-after-ms", value: "75" },
+    ], target_ms - 3_250u64) == .Some(3_250u64)
+}
+
+test "parse_should_retry_headers matches strict true and false only" {
+    let empty: Vec<Header> = []
+    assert parse_should_retry_headers(empty) is .None
+    assert parse_should_retry_headers([Header { name: "X-Should-Retry", value: "true" }]) == .Some(true)
+    assert parse_should_retry_headers([Header { name: "x-should-retry", value: "false" }]) == .Some(false)
+    assert parse_should_retry_headers([Header { name: "X-Should-Retry", value: " true " }]) is .None
+    assert parse_should_retry_headers([Header { name: "x-should-retry", value: "TRUE" }]) is .None
+    assert parse_should_retry_headers([Header { name: "x-should-retry", value: "FALSE" }]) is .None
+    assert parse_should_retry_headers([Header { name: "x-should-retry", value: "maybe" }]) is .None
+
+    // retry_after_ms is only attached to QuotaExceeded, RateLimit, and ProviderInternal.
+    let inv = classify_http_response_at(.OpenAiChat, 400u16, [Header { name: "retry-after-ms", value: "500" }], "{\"error\":{\"message\":\"bad\"}}", 0u64)
+    assert inv.kind == .InvalidRequest && inv.retry_after_ms is .None
+    let auth = classify_http_response_at(.OpenAiChat, 401u16, [Header { name: "retry-after", value: "5" }], "{\"error\":{\"message\":\"nope\"}}", 0u64)
+    assert auth.kind == .Authentication && auth.retry_after_ms is .None
+    let quota = classify_http_response_at(.OpenAiChat, 402u16, [Header { name: "retry-after-ms", value: "500" }], "{\"error\":{\"message\":\"pay\"}}", 0u64)
+    assert quota.kind == .QuotaExceeded && quota.retry_after_ms == .Some(500u64)
+    // Status-less invalid_argument does not suppress SERVER_ERROR_TEXT.
+    let sse_ia = classify_http_response_at(.Google, 0u16, [], "{\"error\":{\"status\":\"INVALID_ARGUMENT\",\"message\":\"Service unavailable, please try again\"}}", 0u64)
+    assert sse_ia.kind == .ProviderInternal && sse_ia.retryable
+}
+
+test "classifies all eight upstream http-error recording shapes with parity" {
+    // 1. examples/errors/reasons.json [0]: 404 model_not_found
+    let r1: Error = classify_http_error_for(
+        .OpenAiResponses,
+        404u16,
+        "{\"error\":{\"message\":\"The model `model-does-not-exist` does not exist or you do not have access to it.\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"model_not_found\"}}",
+    )
+    assert aih_fatal_err(
+        r1,
+        .InvalidRequest,
+        404u16,
+        "The model `model-does-not-exist` does not exist or you do not have access to it.",
+    )
+    assert r1.retry_after_ms is .None
+
+    // 2. examples/errors/reasons.json [1]: 401 invalid_api_key with embedded numeric status
+    let r2: Error = classify_http_error_for(
+        .OpenAiResponses,
+        401u16,
+        "{\"error\":{\"message\":\"Incorrect API key provided: invalid-key. You can find your API key in account settings.\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\",\"param\":null},\"status\":401}",
+    )
+    assert aih_fatal_err(
+        r2,
+        .Authentication,
+        401u16,
+        "Incorrect API key provided: invalid-key. You can find your API key in account settings.",
+    )
+
+    // 3. examples/errors/retry.json [0]: 429 rate_limit_exceeded with retry-after-ms: 10
+    let retry_body: str = "{\"error\":{\"message\":\"Rate limit reached for test-model on requests per min (RPM): Limit 3, Used 3, Requested 1. Please try again in 10ms.\",\"type\":\"requests\",\"param\":null,\"code\":\"rate_limit_exceeded\"}}\n"
+    let retry_msg: str = "Rate limit reached for test-model on requests per min (RPM): Limit 3, Used 3, Requested 1. Please try again in 10ms."
+    let r3_no_hdr: Error = classify_http_error_for(.OpenAiResponses, 429u16, retry_body)
+    assert aih_retryable_err(r3_no_hdr, .RateLimit, 429u16, retry_msg)
+    assert r3_no_hdr.retry_after_ms is .None
+    let r3: Error = classify_http_response_at(
+        .OpenAiResponses,
+        429u16,
+        [
+            Header { name: "content-type", value: "application/json" },
+            Header { name: "retry-after-ms", value: "10" },
+        ],
+        retry_body,
+        0u64,
+    )
+    assert aih_retryable_err(r3, .RateLimit, 429u16, retry_msg)
+    assert r3.retry_after_ms == .Some(10u64)
+
+    // 4. responses 400 rejecting unsupported tool_choice value "none"
+    let r4: Error = classify_http_error_for(
+        .OpenAiResponses,
+        400u16,
+        "{\"error\":{\"message\":\"invalid_request_error: responses: unsupported tool_choice value: \\\"none\\\"\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}\n",
+    )
+    assert aih_fatal_err(
+        r4,
+        .InvalidRequest,
+        400u16,
+        "invalid_request_error: responses: unsupported tool_choice value: \"none\"",
+    )
+
+    // 5. responses 400 rejecting unsupported tool_choice value "required"
+    let r5: Error = classify_http_error_for(
+        .OpenAiResponses,
+        400u16,
+        "{\"error\":{\"message\":\"invalid_request_error: responses: unsupported tool_choice value: \\\"required\\\"\",\"type\":\"invalid_request_error\",\"param\":null,\"code\":\"invalid_request_error\"}}\n",
+    )
+    assert aih_fatal_err(
+        r5,
+        .InvalidRequest,
+        400u16,
+        "invalid_request_error: responses: unsupported tool_choice value: \"required\"",
+    )
+
+    // 6. venice-chat 404 with plain string error field
+    let r6: Error = classify_http_error_for(
+        .OpenAiChat,
+        404u16,
+        "{\"error\":\"Specified model not found: no-such-model-xyz. Did you mean: model-a, model-b, model-c?\"}",
+    )
+    assert aih_fatal_err(
+        r6,
+        .InvalidRequest,
+        404u16,
+        "Specified model not found: no-such-model-xyz. Did you mean: model-a, model-b, model-c?",
+    )
+
+    // 7. gateway 401 rejecting invalid credentials on messages endpoint (non-retryable)
+    let r7: Error = classify_http_error_for(
+        .Anthropic,
+        401u16,
+        "{\"error\":{\"message\":\"Authentication failed. Create an API key and set in AI_GATEWAY_API_KEY environment variable.\",\"type\":\"authentication_error\"}}",
+    )
+    assert aih_fatal_err(
+        r7,
+        .Authentication,
+        401u16,
+        "Authentication failed. Create an API key and set in AI_GATEWAY_API_KEY environment variable.",
+    )
+
+    // 8. chat 400 rejecting disabled thinking (decoded from base64 response body)
+    let r8: Error = classify_http_error_for(
+        .OpenAiChat,
+        400u16,
+        "{\"error\":{\"code\":\"1210\",\"message\":\"This model always engages in thinking and cannot be disabled; please use low, high, or max\"}}",
+    )
+    assert aih_fatal_err(
+        r8,
+        .InvalidRequest,
+        400u16,
+        "This model always engages in thinking and cannot be disabled; please use low, high, or max",
+    )
+}
+
+test "classifies status ranges, JSON code refinement, precedence, and non-JSON fallbacks" {
+    assert aih_fatal_err(classify_http_error_for(.OpenAiChat, 402u16, "{\"error\":{\"message\":\"payment required\"}}"), .QuotaExceeded, 402u16, "payment required")
+    assert aih_fatal_err(classify_http_error_for(.Anthropic, 403u16, "{\"error\":{\"type\":\"permission_error\",\"message\":\"forbidden\"}}"), .Authentication, 403u16, "forbidden")
+    assert aih_fatal_err(classify_http_error_for(.OpenAiChat, 413u16, "{\"error\":{\"message\":\"too large\"}}"), .PayloadTooLarge, 413u16, "too large")
+    assert aih_fatal_err(classify_http_error_for(.OpenAiChat, 400u16, "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"too many input tokens\"}}"), .ContextOverflow, 400u16, "too many input tokens")
+    assert aih_fatal_err(classify_http_error_for(.Anthropic, 400u16, "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Invalid signature in thinking block\"}}"), .InvalidReasoning, 400u16, "Invalid signature in thinking block")
+
+    // Retryable statuses: 408, 409, 500, 502, 503, 504, 529
+    assert classify_http_error_for(.OpenAiChat, 408u16, "{\"error\":{\"message\":\"timeout\"}}").retryable
+    assert classify_http_error_for(.OpenAiChat, 409u16, "{\"error\":{\"message\":\"conflict\"}}").retryable
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 500u16, "{\"error\":{\"message\":\"boom\"}}"), .ProviderInternal, 500u16, "boom")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 502u16, "bad gateway"), .ProviderInternal, 502u16, "bad gateway")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 503u16, "   "), .ProviderInternal, 503u16, "HTTP 503")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 504u16, "gateway timeout"), .ProviderInternal, 504u16, "gateway timeout")
+    assert aih_retryable_err(classify_http_error_for(.Anthropic, 529u16, "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"), .ProviderInternal, 529u16, "Overloaded")
+
+    // JSON code refinement preserves HTTP status and precedence
+    assert aih_fatal_err(classify_http_error_for(.Anthropic, 429u16, "{\"error\":{\"type\":\"billing_error\",\"message\":\"out of credits\"}}"), .QuotaExceeded, 429u16, "out of credits")
+    assert aih_fatal_err(classify_http_error_for(.Google, 400u16, "{\"error\":{\"status\":\"PERMISSION_DENIED\",\"message\":\"bad token\"}}"), .Authentication, 400u16, "bad token")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 500u16, "{\"error\":{\"code\":\"invalid_api_key\",\"message\":\"bad key\"}}"), .ProviderInternal, 500u16, "bad key")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 400u16, "{\"error\":{\"code\":\"throttlingexception\",\"message\":\"slow down\"}}"), .RateLimit, 400u16, "slow down")
+
+    // 4xx with rewritten server_error stays InvalidRequest; 429 never becomes PayloadTooLarge or ContextOverflow
+    assert aih_fatal_err(classify_http_error_for(.OpenAiResponses, 400u16, "{\"error\":{\"code\":\"server_error\",\"message\":\"rejected\"}}"), .InvalidRequest, 400u16, "rejected")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 429u16, "{\"error\":{\"code\":\"payload_too_large\",\"message\":\"throttled\"}}"), .RateLimit, 429u16, "throttled")
+    assert aih_retryable_err(classify_http_error_for(.OpenAiChat, 500u16, "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"internal\"}}"), .ProviderInternal, 500u16, "internal")
+
+    // Google single-element array wrapper and status-0 JSON error reuse ais_classify_sse_error
+    assert aih_retryable_err(classify_http_error_for(.Google, 429u16, "[{\"error\":{\"code\":429,\"message\":\"Resource exhausted\",\"status\":\"RESOURCE_EXHAUSTED\"}}]"), .RateLimit, 429u16, "Resource exhausted")
+    assert aih_retryable_err(classify_http_error_for(.Anthropic, 0u16, "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}"), .ProviderInternal, 0u16, "Overloaded")
+
+    // x-should-retry override applies to both direct and refined errors, except FreeLimitGoActiveError
+    let no_retry: Error = classify_http_response_at(
+        .OpenAiChat,
+        400u16,
+        [Header { name: "x-should-retry", value: "false" }],
+        "{\"error\":{\"code\":\"throttlingexception\",\"message\":\"slow down\"}}",
+        0u64,
+    )
+    assert aih_fatal_err(no_retry, .RateLimit, 400u16, "slow down")
+    let go_active: Error = classify_http_response_at(
+        .OpenAiChat,
+        429u16,
+        [Header { name: "x-should-retry", value: "true" }],
+        "{\"error\":{\"code\":\"FreeLimitGoActiveError\",\"message\":\"switch model\"}}",
+        0u64,
+    )
+    assert aih_fatal_err(go_active, .QuotaExceeded, 429u16, "switch model")
+}
+
+priv fn aih_same_verdict(a: Error, b: Error) -> bool {
+    a.kind == b.kind && a.status == b.status && a.retryable == b.retryable && a.retry_after_ms == b.retry_after_ms
+}
+
+test "fixes upstream classification mismatches and enforces single-precedence parity" {
+    // 1. Token-window 413: explicit byte cap -> PayloadTooLarge, context window -> ContextOverflow, bare 413 -> PayloadTooLarge.
+    let byte_cap_413: str = "{\"error\":{\"type\":\"invalid_request_error\",\"code\":\"context_length_exceeded\",\"message\":\"Request bodies must be at most 64 MiB. Please reduce the length of the messages.\"}}"
+    let e_cap_for: Error = classify_http_error_for(.OpenAiChat, 413u16, byte_cap_413)
+    let e_cap_raw: Error = classify_http_error(413u16, byte_cap_413, .None, .None)
+    assert e_cap_for.kind == .PayloadTooLarge && !e_cap_for.retryable && aih_same_verdict(e_cap_for, e_cap_raw)
+
+    let tok_413: str = "{\"errors\":[{\"message\":\"The estimated number of input tokens exceeded this model context window limit (32000).\",\"code\":5021}]}"
+    let e_tok_for: Error = classify_http_error_for(.OpenAiChat, 413u16, tok_413)
+    let e_tok_raw: Error = classify_http_error(413u16, tok_413, .None, .None)
+    assert e_tok_for.kind == .ContextOverflow && !e_tok_for.retryable && aih_same_verdict(e_tok_for, e_tok_raw)
+
+    let bare_413: Error = classify_http_error_for(.OpenAiChat, 413u16, "")
+    assert bare_413.kind == .PayloadTooLarge && !bare_413.retryable
+    assert aih_same_verdict(bare_413, classify_http_error(413u16, "", .None, .None))
+
+    // 2. 429 token_quota_exceeded and rate limit exhausted stay retryable RateLimit; real quota stays fatal QuotaExceeded.
+    let tok_quota: str = "{\"message\":\"Tokens per minute limit exceeded - too many tokens processed.\",\"type\":\"too_many_tokens_error\",\"param\":\"quota\",\"code\":\"token_quota_exceeded\"}"
+    let e_tq_for: Error = classify_http_error_for(.OpenAiChat, 429u16, tok_quota)
+    let e_tq_raw: Error = classify_http_error(429u16, tok_quota, .None, .None)
+    assert e_tq_for.kind == .RateLimit && e_tq_for.retryable && aih_same_verdict(e_tq_for, e_tq_raw)
+
+    let rate_exh: str = "{\"error\":{\"message\":\"User 10s request rate limit exhausted (3 of 3).\",\"type\":\"rate_limit_exceeded\"}}"
+    assert classify_http_error(429u16, rate_exh, .None, .None).kind == .RateLimit
+    let real_quota: str = "{\"error\":{\"message\":\"Quota exceeded for project.\"}}"
+    assert !classify_http_error(429u16, real_quota, .None, .None).retryable
+    assert classify_http_error(429u16, real_quota, .None, .None).kind == .QuotaExceeded
+
+    // 3. 500 and 429 invalid thinking signature are not fatal InvalidReasoning; 400 (and backtick-quoted) is.
+    let sig_body: str = "{\"error\":{\"type\":\"api_error\",\"message\":\"messages.1.content.0: Invalid `signature` in `thinking` block\"}}"
+    let e_sig_500_for: Error = classify_http_error_for(.Anthropic, 500u16, sig_body)
+    let e_sig_500_raw: Error = classify_http_error(500u16, sig_body, .None, .None)
+    assert e_sig_500_for.kind == .ProviderInternal && e_sig_500_for.retryable && aih_same_verdict(e_sig_500_for, e_sig_500_raw)
+
+    let e_sig_429: Error = classify_http_error(429u16, sig_body, .None, .None)
+    assert e_sig_429.kind == .RateLimit && e_sig_429.retryable
+
+    let e_sig_400_for: Error = classify_http_error_for(.Anthropic, 400u16, sig_body)
+    let e_sig_400_raw: Error = classify_http_error(400u16, sig_body, .None, .None)
+    assert e_sig_400_for.kind == .InvalidReasoning && !e_sig_400_for.retryable && aih_same_verdict(e_sig_400_for, e_sig_400_raw)
+
+    // 4. 400 details[].reason=API_KEY_INVALID (object and singleton array) maps to fatal Authentication.
+    let g_key_body: str = "{\"error\":{\"code\":400,\"message\":\"API key not valid.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"reason\":\"API_KEY_INVALID\",\"domain\":\"googleapis.com\"}]}}"
+    let e_key_for: Error = classify_http_error_for(.Google, 400u16, g_key_body)
+    let e_key_raw: Error = classify_http_error(400u16, g_key_body, .None, .None)
+    assert e_key_for.kind == .Authentication && !e_key_for.retryable && aih_same_verdict(e_key_for, e_key_raw)
+
+    let g_key_arr: str = "[{\"error\":{\"code\":400,\"message\":\"API key not valid.\",\"status\":\"INVALID_ARGUMENT\",\"details\":[{\"reason\":\"API_KEY_INVALID\"}]}}]"
+    assert classify_http_error(400u16, g_key_arr, .None, .None).kind == .Authentication
+    assert classify_http_error_for(.Google, 400u16, g_key_arr).kind == .Authentication
+
+    // 5. Unknown provider failures default retryable.
+    let e_unk_raw: Error = classify_http_error(0u16, "{\"error\":{\"message\":\"no_kv_space\"}}", .None, .None)
+    let e_unk_for: Error = classify_http_error_for(.OpenAiChat, 0u16, "{\"error\":{\"message\":\"no_kv_space\"}}")
+    assert e_unk_raw.kind == .ProviderUnknown && e_unk_raw.retryable && aih_same_verdict(e_unk_raw, e_unk_for)
+    assert classify_http_error(0u16, "not-json", .None, .None).retryable
+
+    // Parity on 429 billing_error and 400 server_error and 500 sensitive_words_detected across both entry points.
+    let bill_body: str = "{\"error\":{\"type\":\"billing_error\",\"message\":\"out of credits\"}}"
+    let e_bill_raw: Error = classify_http_error(429u16, bill_body, .None, .None)
+    let e_bill_for: Error = classify_http_error_for(.Anthropic, 429u16, bill_body)
+    assert e_bill_raw.kind == .QuotaExceeded && !e_bill_raw.retryable && aih_same_verdict(e_bill_raw, e_bill_for)
+    assert e_bill_for.message == "out of credits"
+
+    let srv_400: str = "{\"error\":{\"code\":\"server_error\",\"message\":\"rejected\"}}"
+    assert aih_same_verdict(classify_http_error(400u16, srv_400, .None, .None), classify_http_error_for(.OpenAiResponses, 400u16, srv_400))
+
+    let cf_500: str = "{\"error\":{\"code\":\"sensitive_words_detected\",\"message\":\"blocked\"}}"
+    let e_cf_500: Error = classify_http_error(500u16, cf_500, .None, .None)
+    assert e_cf_500.kind == .ContentFilter && !e_cf_500.retryable
+    assert aih_same_verdict(e_cf_500, classify_http_error_for(.OpenAiChat, 500u16, cf_500))
+}
+
+test "retry headers and overrides apply only to failed HTTP responses" {
+    let target_ms: u64 = 1_792_567_680_000u64
+    let ok_resp: Error = classify_http_response_at(
+        .OpenAiChat,
+        200u16,
+        [
+            Header { name: "retry-after", value: "5" },
+            Header { name: "x-should-retry", value: "false" },
+        ],
+        "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+        target_ms - 5_000u64,
+    )
+    assert ok_resp.kind == .ProviderInternal && ok_resp.status == 200u16
+    assert ok_resp.retry_after_ms is .None
+    assert ok_resp.retryable
+
+    let ok_raw: Error = classify_http_error(200u16, "ok", .Some(5_000u64), .Some(false))
+    assert ok_raw.retry_after_ms is .None && ok_raw.retryable
+
+    let redir_resp: Error = classify_http_response_at(
+        .OpenAiChat,
+        302u16,
+        [Header { name: "retry-after-ms", value: "500" }],
+        "moved",
+        0u64,
+    )
+    assert redir_resp.retry_after_ms is .None
+
+    let status0_resp: Error = classify_http_response_at(
+        .OpenAiChat,
+        0u16,
+        [Header { name: "retry-after", value: "2" }, Header { name: "x-should-retry", value: "false" }],
+        "{\"error\":{\"code\":503,\"message\":\"down\"}}",
+        0u64,
+    )
+    assert status0_resp.status == 503u16 && status0_resp.kind == .ProviderInternal
+    assert status0_resp.retry_after_ms is .None && status0_resp.retryable
+
+    let fail_date: Error = classify_http_response_at(
+        .Anthropic,
+        503u16,
+        [Header { name: "Retry-After", value: "Wed, 21 Oct 2026 07:28:00 GMT" }],
+        "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+        target_ms - 2_500u64,
+    )
+    assert fail_date.kind == .ProviderInternal && fail_date.retryable && fail_date.retry_after_ms == .Some(2_500u64)
+
+    let fail_frac: Error = classify_http_response_at(
+        .OpenAiChat,
+        429u16,
+        [Header { name: "Retry-After", value: "1.5" }],
+        "slow down",
+        0u64,
+    )
+    assert fail_frac.kind == .RateLimit && fail_frac.retryable && fail_frac.retry_after_ms == .Some(1_500u64)
+}
+
+test "classify_http_response extracts x-amzn-errortype in namespace#Code:uri form" {
+    let body: str = "{\"message\":\"too many calls\"}"
+    let plain_400: Error = classify_http_error_for(.Anthropic, 400u16, body)
+    assert aih_fatal_err(plain_400, .InvalidRequest, 400u16, "too many calls")
+
+    let throttled: Error = classify_http_response_at(
+        .Anthropic,
+        400u16,
+        [Header {
+            name: "X-Amzn-ErrorType",
+            value: "com.amazonaws.bedrock#ThrottlingException:http://internal.amazon.com/coral/com.amazonaws.bedrock/",
+        }],
+        body,
+        0u64,
+    )
+    assert aih_retryable_err(throttled, .RateLimit, 400u16, "too many calls")
+
+    let unavail: Error = classify_http_response_at(
+        .OpenAiChat,
+        0u16,
+        [Header {
+            name: "x-amzn-errortype",
+            value: "com.amazonaws.bedrock#ServiceUnavailableException:http://internal.amazon.com/coral/",
+        }],
+        "{\"message\":\"retry later\"}",
+        0u64,
+    )
+    assert aih_retryable_err(unavail, .ProviderInternal, 0u16, "retry later")
+
+    let validation: Error = classify_http_response_at(
+        .Anthropic,
+        0u16,
+        [Header {
+            name: "x-amzn-errortype",
+            value: "com.amazonaws.bedrock#ValidationException:http://internal.amazon.com/coral/",
+        }],
+        "{\"message\":\"bad input\"}",
+        0u64,
+    )
+    assert aih_fatal_err(validation, .InvalidRequest, 0u16, "bad input")
+
+    // Bare Code:uri without namespace, surrounding ASCII whitespace, and multiple headers.
+    let no_ns: Error = classify_http_response_at(
+        .Anthropic,
+        400u16,
+        [Header { name: "x-amzn-errortype", value: "ThrottlingException:http://internal.amazon.com/coral/" }],
+        body,
+        0u64,
+    )
+    assert aih_retryable_err(no_ns, .RateLimit, 400u16, "too many calls")
+
+    let padded: Error = classify_http_response_at(
+        .Anthropic,
+        400u16,
+        [Header { name: "x-amzn-errortype", value: "  com.amazonaws.bedrock#ThrottlingException :http://internal.amazon.com/coral/ " }],
+        body,
+        0u64,
+    )
+    assert aih_retryable_err(padded, .RateLimit, 400u16, "too many calls")
+
+    let multi: Error = classify_http_response_at(
+        .Anthropic,
+        400u16,
+        [
+            Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#UnknownException:http://internal.amazon.com/coral/" },
+            Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#ThrottlingException:http://internal.amazon.com/coral/" },
+        ],
+        body,
+        0u64,
+    )
+    assert aih_retryable_err(multi, .RateLimit, 400u16, "too many calls")
+
+    // Degenerate header values with empty code slice do not misclassify.
+    let empty_ns: Error = classify_http_response_at(
+        .Anthropic,
+        0u16,
+        [Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#" }],
+        "{\"message\":\"plain\"}",
+        0u64,
+    )
+    assert aih_retryable_err(empty_ns, .ProviderUnknown, 0u16, "plain")
+
+    let empty_colon: Error = classify_http_response_at(
+        .Anthropic,
+        0u16,
+        [Header { name: "x-amzn-errortype", value: ":http://internal.amazon.com/coral/" }],
+        "{\"message\":\"plain\"}",
+        0u64,
+    )
+    assert aih_retryable_err(empty_colon, .ProviderUnknown, 0u16, "plain")
+
+    // Embedded wire status combines with x-amzn-errortype via the shared collector.
+    let embedded: Error = classify_http_response_at(
+        .OpenAiChat,
+        0u16,
+        [Header { name: "x-amzn-errortype", value: "com.amazonaws.bedrock#ValidationException:http://internal.amazon.com/coral/" }],
+        "{\"status\":429,\"message\":\"throttled\"}",
+        0u64,
+    )
+    assert aih_retryable_err(embedded, .RateLimit, 429u16, "throttled")
+}
+
+test "classify_sse_error_event and is_sse_proxy_keepalive match shared SSE framing contract" {
+    let empty: Error = classify_sse_error_event(.OpenAiChat, "")
+    assert aih_retryable_err(empty, .ProviderUnknown, 0u16, "provider stream error")
+    let blank: Error = classify_sse_error_event(.Anthropic, "  \t\r\n")
+    assert aih_retryable_err(blank, .ProviderUnknown, 0u16, "provider stream error")
+    let done: Error = classify_sse_error_event(.OpenAiChat, "[DONE]")
+    assert aih_retryable_err(done, .ProviderUnknown, 0u16, "[DONE]")
+    let done_ws: Error = classify_sse_error_event(.Google, " [DONE] ")
+    assert aih_retryable_err(done_ws, .ProviderUnknown, 0u16, "[DONE]")
+
+    let plain: Error = classify_sse_error_event(.OpenAiChat, "plain failure")
+    assert aih_retryable_err(plain, .ProviderUnknown, 0u16, "plain failure")
+
+    let msg_obj: Error = classify_sse_error_event(.OpenAiResponses, "{\"message\":\"upstream reset\"}")
+    assert aih_retryable_err(msg_obj, .ProviderUnknown, 0u16, "upstream reset")
+
+    let rl: Error = classify_sse_error_event(
+        .Anthropic,
+        "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow\"}}",
+    )
+    assert aih_retryable_err(rl, .RateLimit, 0u16, "slow")
+
+    assert is_sse_proxy_keepalive("null")
+    assert is_sse_proxy_keepalive(": keepalive")
+    assert !is_sse_proxy_keepalive("[DONE]")
+    assert !is_sse_proxy_keepalive("{}")
+    assert !is_sse_proxy_keepalive("")
+    assert !is_sse_proxy_keepalive(" null ")
+}
+
+priv struct AihtMsgCase {
+    priv protocol: Protocol,
+    priv want_kind: ErrorKind,
+    priv want_msg: str,
+}
+
+test "classify_http_error_for selects competing messages per protocol unlike raw-body classify_http_error" {
+    let top_msg = "invalid signature in thinking block"
+    let err_msg = "blocked by content filtering policy"
+    let resp_msg = "plain response failure"
+    let body = "{\"message\":\"${top_msg}\",\"error\":{\"message\":\"${err_msg}\"},\"response\":{\"error\":{\"message\":\"${resp_msg}\"}}}"
+    let cases: Vec<AihtMsgCase> = [
+        AihtMsgCase { protocol: .Anthropic, want_kind: .InvalidReasoning, want_msg: top_msg.clone() },
+        AihtMsgCase { protocol: .OpenAiResponses, want_kind: .InvalidReasoning, want_msg: top_msg.clone() },
+        AihtMsgCase { protocol: .OpenAiChat, want_kind: .ContentFilter, want_msg: err_msg.clone() },
+        AihtMsgCase { protocol: .Google, want_kind: .ContentFilter, want_msg: err_msg.clone() },
+    ]
+    for i in 0u64..cases.len() {
+        let got = classify_http_error_for(cases[i].protocol, 400u16, body)
+        assert aih_fatal_err(got, cases[i].want_kind, 400u16, cases[i].want_msg)
+    }
+    let raw = classify_http_error(400u16, body, .None, .None)
+    assert aih_fatal_err(raw, .ContentFilter, 400u16, body)
+
+    let resp_only = "{\"response\":{\"error\":{\"message\":\"${err_msg}\"}}}"
+    let resp_cases: Vec<AihtMsgCase> = [
+        AihtMsgCase { protocol: .OpenAiResponses, want_kind: .ContentFilter, want_msg: err_msg.clone() },
+        AihtMsgCase { protocol: .Anthropic, want_kind: .ContentFilter, want_msg: resp_only.clone() },
+        AihtMsgCase { protocol: .OpenAiChat, want_kind: .ContentFilter, want_msg: resp_only.clone() },
+        AihtMsgCase { protocol: .Google, want_kind: .ContentFilter, want_msg: resp_only.clone() },
+    ]
+    for i in 0u64..resp_cases.len() {
+        let got = classify_http_error_for(resp_cases[i].protocol, 400u16, resp_only)
+        assert aih_fatal_err(got, resp_cases[i].want_kind, 400u16, resp_cases[i].want_msg)
+    }
+    let raw_resp = classify_http_error(400u16, resp_only, .None, .None)
+    assert aih_fatal_err(raw_resp, .ContentFilter, 400u16, resp_only)
+
+    let err_and_resp = "{\"error\":{\"message\":\"${top_msg}\"},\"response\":{\"error\":{\"message\":\"${err_msg}\"}}}"
+    let got_er = classify_http_error_for(.OpenAiResponses, 400u16, err_and_resp)
+    assert aih_fatal_err(got_er, .InvalidReasoning, 400u16, top_msg)
+}
+
+test "classify_http_error matches TokenHub context-limit and anchored Bedrock byte-cap rules" {
+    let th1 = "{\"error\":{\"type\":\"server_error\",\"message\":\"[400001] Input tokens (1185478) exceed the model context limit 1048576. Please shorten the input.\"}}"
+    let g1 = classify_http_error(400u16, th1, .None, .None)
+    assert g1.kind == .ContextOverflow && !g1.retryable
+
+    let th2 = "{\"error\":{\"message\":\"[BadRequestError] Input too long: model context limit 1048576 tokens exceeded\"}}"
+    let g2 = classify_http_error(400u16, th2, .None, .None)
+    assert g2.kind == .ContextOverflow && !g2.retryable
+
+    assert classify_http_error(400u16, "Input tokens (1,185,478) exceeds the model's context limit", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(400u16, "Total is 200k, which exceeds the model context limit", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(400u16, "model context limit exceeded", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(400u16, "submodel context limit exceeded", .None, .None).kind == .InvalidRequest
+    assert classify_http_error(400u16, "Input is too long.", .None, .None).kind == .PayloadTooLarge
+    assert classify_http_error(400u16, "Input is too long", .None, .None).kind == .PayloadTooLarge
+    assert classify_http_error(400u16, "Input is too long for field name", .None, .None).kind == .InvalidRequest
+}
+
+test "classify_http_response handles Gemini QuotaFailure short windows and RetryInfo.retryDelay" {
+    let per_min = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 2000000\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateContentPaidTierInputTokensPerModelPerMinute\",\"quotaValue\":\"2000000\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"23s\"}]}}"
+    let r1 = classify_http_response_at(.Google, 429u16, [], per_min, 0u64)
+    assert r1.kind == .RateLimit && r1.retryable && r1.retry_after_ms == .Some(23_000u64)
+
+    // Retry-After header takes precedence over RetryInfo.retryDelay.
+    let hdrs: Vec<Header> = [Header { name: "retry-after", value: "5" }]
+    let r_hdr = classify_http_response_at(.Google, 429u16, hdrs, per_min, 0u64)
+    assert r_hdr.kind == .RateLimit && r_hdr.retryable && r_hdr.retry_after_ms == .Some(5_000u64)
+
+    // Singleton array wrapper and fractional seconds (exact, no float drift).
+    let arr = "[{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 15\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"12.345s\"}]}}]"
+    let r2 = classify_http_response_at(.Google, 429u16, [], arr, 0u64)
+    assert r2.kind == .RateLimit && r2.retryable && r2.retry_after_ms == .Some(12_345u64)
+
+    // Per-second quota with millisecond RetryInfo (and fractional ms rounding up).
+    let per_sec = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 10\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerSecondPerProjectPerModel\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"500ms\"}]}}"
+    let r3 = classify_http_response_at(.Google, 429u16, [], per_sec, 0u64)
+    assert r3.kind == .RateLimit && r3.retryable && r3.retry_after_ms == .Some(500u64)
+
+    let frac_ms = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"1.2ms\"}]}}"
+    let r_fms = classify_http_response_at(.Google, 429u16, [], frac_ms, 0u64)
+    assert r_fms.kind == .QuotaExceeded && !r_fms.retryable && r_fms.retry_after_ms == .Some(2u64)
+
+    // Per-day, limit: 0, quotaValue "0" / 0, and missing QuotaFailure stay QuotaExceeded.
+    let per_day = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 100\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerProjectPerModel-FreeTier\",\"quotaValue\":\"100\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"38s\"}]}}"
+    let r_day = classify_http_response_at(.Google, 429u16, [], per_day, 0u64)
+    assert r_day.kind == .QuotaExceeded && !r_day.retryable && r_day.retry_after_ms == .Some(38_000u64)
+
+    let lim_zero = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m, limit: 0, model: g\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel-FreeTier\"}]},{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"42s\"}]}}"
+    let r_lz = classify_http_response_at(.Google, 429u16, [], lim_zero, 0u64)
+    assert r_lz.kind == .QuotaExceeded && !r_lz.retryable && r_lz.retry_after_ms == .Some(42_000u64)
+
+    let qv_zero_str = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\",\"quotaValue\":\"0\"}]}]}}"
+    assert classify_http_response_at(.Google, 429u16, [], qv_zero_str, 0u64).kind == .QuotaExceeded
+
+    let qv_zero_num = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerMinutePerProjectPerModel\",\"quotaValue\":0}]}]}}"
+    assert classify_http_response_at(.Google, 429u16, [], qv_zero_num, 0u64).kind == .QuotaExceeded
+
+    // Invalid retryDelay strings are ignored.
+    let bad_delay = "{\"error\":{\"code\":429,\"message\":\"Quota exceeded for metric: m\",\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.RetryInfo\",\"retryDelay\":\"-5s\"}]}}"
+    assert classify_http_response_at(.Google, 429u16, [], bad_delay, 0u64).retry_after_ms == .None
+}
+
+test "classify_http_error matches tightened context-window, body-cap, and no-body rules" {
+    assert classify_http_error(400u16, "Invalid context window parameter", .None, .None).kind == .InvalidRequest
+    assert classify_http_error(400u16, "Request exceeds the context window", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(400u16, "Context window exceeded for call", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(400u16, "Request bodies must be at most 32 items", .None, .None).kind == .InvalidRequest
+    assert classify_http_error(400u16, "Request bodies must be at most 64 MiB.", .None, .None).kind == .PayloadTooLarge
+    assert classify_http_error(400u16, "400 bad request (no body)", .None, .None).kind == .InvalidRequest
+    assert classify_http_error(413u16, "413 status code (no body)", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(413u16, "413 status (no body)", .None, .None).kind == .PayloadTooLarge
+}
+
+test "classify_http_error maps Anthropic details.error_code spend limits to non-retryable QuotaExceeded" {
+    let codes: Vec<str> = ["contract_spend_limit_reached", "enforced_spend_limit_reached"]
+    for i in 0u64..codes.len() {
+        let body = "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Spend limit reached\",\"details\":{\"error_code\":\"${codes[i]}\"}}}"
+        let got = classify_http_error(429u16, body, .None, .None)
+        assert got.kind == .QuotaExceeded
+        assert !got.retryable
+        assert got.status == 429u16
+    }
+    // Non-string error_code is ignored and falls back to 429 rate_limit_error.
+    let non_str = "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Slow down\",\"details\":{\"error_code\":123}}}"
+    let got_ns = classify_http_error(429u16, non_str, .None, .None)
+    assert got_ns.kind == .RateLimit && got_ns.retryable
+}

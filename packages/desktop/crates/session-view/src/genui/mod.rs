@@ -18,8 +18,8 @@ mod width;
 
 pub use width::{diagram_width, width};
 pub(crate) use width::{
-    block_width_for, column_frame_key, column_frame_key_for, diagram_width_for, pane_width_for,
-    table_width_for, width_for,
+    block_width_for, column_frame_key, column_frame_key_for, diagram_width_for,
+    is_primary_session, pane_width_for, table_width_for, width_for,
 };
 
 use std::ops::Range;

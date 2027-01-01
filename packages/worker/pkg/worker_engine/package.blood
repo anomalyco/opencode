@@ -1,0 +1,14 @@
+/// Process execution, disk-backed output buffers, filesystem operations, and persistent
+/// state directory management (`identity.key`, `home.json`, locks) for the OpenCode worker.
+Package {
+    name: "worker_engine"
+    caps: [.Fs, .Env, .Process, .Clock, .Random]
+    test_caps: [.Fs, .Env, .Process, .Clock, .Random]
+    deps: [
+        Dep { name: "worker_proto", caps: [] }
+    ]
+    batches: [
+        Batch { name: "worker_engine", include: ["pkg/worker_engine/*.blood"], exclude: ["pkg/worker_engine/*_tests.blood"] }
+        Batch { name: "worker_engine-tests", marks: [.Test, .Leaf], include: ["pkg/worker_engine/*_tests.blood"] }
+    ]
+}

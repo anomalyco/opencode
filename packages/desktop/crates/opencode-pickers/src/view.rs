@@ -467,10 +467,11 @@ fn open_gesture(kind: Kind, tx: &Tx) -> super::menu::Gesture {
 }
 
 #[inline(never)]
-fn finish_open(pk: &Pickers, tx: &mut Tx) -> bool {
+fn finish_open(pk: &Pickers, presets: bool, tx: &mut Tx) -> bool {
     match pk.open() {
-        // Desktop's dialog is whole in the frame it opens (`context/dialog.tsx`).
-        Some(Kind::Model) => tx.instant(),
+        // Desktop's dialog is whole in the frame it opens (`context/dialog.tsx`);
+        // the preset popover plays `place_pinned`'s entrance animation.
+        Some(Kind::Model) if !presets => tx.instant(),
         Some(_) => return true,
         None => {}
     }
@@ -481,7 +482,7 @@ fn finish_open(pk: &Pickers, tx: &mut Tx) -> bool {
 fn open<S: PickerHost>(s: &mut S, kind: Kind, tx: &mut Tx) {
     let gesture = open_gesture(kind, tx);
     s.open_picker_with(kind, gesture, tx);
-    if finish_open(s.pickers(), tx) {
+    if finish_open(s.pickers(), s.picker_uses_presets(), tx) {
         pop::motion::opening(s.knobs(), tx);
     }
 }

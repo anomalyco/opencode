@@ -110,14 +110,14 @@ impl Transport for StaticSseTransport {
                 .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
                 .collect();
             let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
-            Ok(HttpResponse {
-                status: 200,
-                headers: BTreeMap::from([(
+            Ok(HttpResponse::new(
+                200,
+                BTreeMap::from([(
                     "content-type".to_owned(),
                     "text/event-stream; charset=utf-8".to_owned(),
                 )]),
                 body,
-            })
+            ))
         })
     }
 }

@@ -1,0 +1,597 @@
+/// Thin static preset registry for compatible providers and gateways (`namespace ai`, prefix `aip_`).
+/// Mirrors upstream `packages/ai/src/providers/*.ts` for providers sharing the four core wire
+/// protocols (`OpenAiChat`, `OpenAiResponses`, `Anthropic`, `Google`) with static, unambiguous base
+/// URLs and auth headers, with zero dependencies and zero capabilities.
+///
+/// Providers requiring region, deployment, account, or project URL templates, caller-supplied base
+/// URLs, or non-key signing (`alibaba`, `amazon-bedrock`, `azure`, `cloudflare-ai-gateway`,
+/// `cloudflare-workers-ai`, `google-vertex`) live in `cloud_providers.blood`; generic
+/// `openai-compatible` and `anthropic-compatible` builders live below.
+namespace ai
+
+priv const AIP_URL_ANTHROPIC: str = "https://api.anthropic.com/v1"
+priv const AIP_URL_GOOGLE: str = "https://generativelanguage.googleapis.com/v1beta"
+priv const AIP_URL_OPENAI: str = "https://api.openai.com/v1"
+priv const AIP_URL_OPENCODE_OPENAI: str = "https://opencode.ai/inference/openai/v1"
+priv const AIP_URL_OPENCODE_ANTHROPIC: str = "https://opencode.ai/inference/anthropic/v1"
+priv const AIP_URL_OPENCODE_GOOGLE: str = "https://opencode.ai/inference/google/v1beta"
+
+/// Authentication header format used by a `ProviderPreset` (matching `ProviderConfig` in `transport.blood`).
+@derive(Copy, Eq, Show)
+pub enum AuthStyle {
+    Unauthenticated,
+    Bearer,
+    ApiKeyHeader,
+    XGoogApiKey,
+}
+
+/// Static endpoint, authentication, and OpenAI-Chat compatibility preset for one `(provider, protocol)` pair.
+///
+/// `default_version_header` and `default_beta_header` record upstream Anthropic header defaults
+/// (empty when omitted upstream); `ProviderPreset.to_config` writes them onto
+/// `ProviderConfig.anthropic_version` and `ProviderConfig.anthropic_beta`, and
+/// `ProviderConfig.build_headers` emits each only when non-empty on `.Anthropic` configs.
+@derive(Eq, Show)
+pub struct ProviderPreset {
+    pub id: str,
+    pub protocol: Protocol,
+    pub base_url: str,
+    pub env_key: str,
+    pub auth: AuthStyle = .Bearer,
+    pub default_version_header: str = "",
+    pub default_beta_header: str = "",
+    pub reasoning_field: str = "reasoning_content",
+    pub use_max_tokens: bool = false,
+    pub emit_strict: bool = true,
+    pub include_stream_usage: bool = true,
+}
+
+/// Builds a `ProviderConfig` from `preset` and `api_key` via `provider_with_protocol` (so protocol
+/// defaults such as `is_native_anthropic` have one owner in `transport.blood`), then applies
+/// `preset.auth`, Anthropic header defaults (on `.Anthropic`), and compatibility fields. `model` is
+/// accepted for caller parity with `endpoint_url`; static presets select the model URL segment in
+/// `ProviderConfig.endpoint_url`.
+pub fn ProviderPreset.to_config(preset: ProviderPreset, api_key: str, model: str) -> ProviderConfig {
+    let _ = model
+    let cfg = if preset.auth == .Unauthenticated {
+        provider_with_protocol(preset.id, preset.protocol, preset.base_url, "")
+    } else {
+        provider_with_protocol(preset.id, preset.protocol, preset.base_url, api_key)
+    }
+    let (auth_header, auth_prefix): (str, str) = match preset.auth {
+        .Unauthenticated => ("", ""),
+        .Bearer => ("Authorization", "Bearer "),
+        .ApiKeyHeader => ("x-api-key", ""),
+        .XGoogApiKey => ("x-goog-api-key", ""),
+    }
+    cfg.auth_header = auth_header
+    cfg.auth_prefix = auth_prefix
+    if preset.protocol == .Anthropic {
+        cfg.anthropic_version = preset.default_version_header.clone()
+        cfg.anthropic_beta = preset.default_beta_header.clone()
+    }
+    cfg.reasoning_field = preset.reasoning_field.clone()
+    cfg.use_max_tokens = preset.use_max_tokens
+    cfg.emit_strict = preset.emit_strict
+    cfg.include_stream_usage = preset.include_stream_usage
+    cfg
+}
+
+/// Single ordered preset table for all 41 static `(provider, protocol)` pairs across 23 providers.
+/// Rows are grouped by strictly ascending `id`; the first row for each `id` is its default
+/// protocol (the first core language protocol declared in that provider's upstream `apis.language`).
+priv const AIP_PRESETS: [ProviderPreset; 41] = [
+    ProviderPreset {
+        id: "anthropic",
+        protocol: .Anthropic,
+        base_url: AIP_URL_ANTHROPIC,
+        env_key: "ANTHROPIC_API_KEY",
+        auth: .ApiKeyHeader,
+        default_version_header: AIT_ANTHROPIC_VERSION,
+        default_beta_header: AIT_ANTHROPIC_BETA,
+    },
+    ProviderPreset {
+        id: "baseten",
+        protocol: .OpenAiChat,
+        base_url: "https://inference.baseten.co/v1",
+        env_key: "BASETEN_API_KEY",
+    },
+    ProviderPreset {
+        id: "cerebras",
+        protocol: .OpenAiChat,
+        base_url: "https://api.cerebras.ai/v1",
+        env_key: "CEREBRAS_API_KEY",
+        reasoning_field: "reasoning",
+        use_max_tokens: true,
+    },
+    ProviderPreset {
+        id: "cohere",
+        protocol: .OpenAiChat,
+        base_url: "https://api.cohere.ai/compatibility/v1",
+        env_key: "COHERE_API_KEY",
+        use_max_tokens: true,
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "deepinfra",
+        protocol: .OpenAiChat,
+        base_url: "https://api.deepinfra.com/v1/openai",
+        env_key: "DEEPINFRA_API_KEY",
+        use_max_tokens: true,
+    },
+    ProviderPreset {
+        id: "deepseek",
+        protocol: .OpenAiChat,
+        base_url: "https://api.deepseek.com/v1",
+        env_key: "DEEPSEEK_API_KEY",
+        use_max_tokens: true,
+    },
+    ProviderPreset {
+        id: "digitalocean",
+        protocol: .OpenAiChat,
+        base_url: "https://inference.do-ai.run/v1",
+        env_key: "DIGITALOCEAN_ACCESS_TOKEN",
+    },
+    ProviderPreset {
+        id: "digitalocean",
+        protocol: .OpenAiResponses,
+        base_url: "https://inference.do-ai.run/v1",
+        env_key: "DIGITALOCEAN_ACCESS_TOKEN",
+    },
+    ProviderPreset {
+        id: "fireworks",
+        protocol: .OpenAiChat,
+        base_url: "https://api.fireworks.ai/inference/v1",
+        env_key: "FIREWORKS_API_KEY",
+    },
+    ProviderPreset {
+        id: "google",
+        protocol: .Google,
+        base_url: AIP_URL_GOOGLE,
+        env_key: "GOOGLE_GENERATIVE_AI_API_KEY",
+        auth: .XGoogApiKey,
+    },
+    ProviderPreset {
+        id: "groq",
+        protocol: .OpenAiChat,
+        base_url: "https://api.groq.com/openai/v1",
+        env_key: "GROQ_API_KEY",
+        reasoning_field: "reasoning",
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "meta",
+        protocol: .OpenAiResponses,
+        base_url: "https://api.meta.ai/v1",
+        env_key: "META_API_KEY",
+    },
+    ProviderPreset {
+        id: "meta",
+        protocol: .OpenAiChat,
+        base_url: "https://api.meta.ai/v1",
+        env_key: "META_API_KEY",
+    },
+    ProviderPreset {
+        id: "meta",
+        protocol: .Anthropic,
+        base_url: "https://api.meta.ai/v1",
+        env_key: "META_API_KEY",
+    },
+    ProviderPreset {
+        id: "minimax",
+        protocol: .Anthropic,
+        base_url: "https://api.minimax.io/anthropic/v1",
+        env_key: "MINIMAX_API_KEY",
+        default_version_header: AIT_ANTHROPIC_VERSION,
+    },
+    ProviderPreset {
+        id: "minimax",
+        protocol: .OpenAiChat,
+        base_url: "https://api.minimax.io/v1",
+        env_key: "MINIMAX_API_KEY",
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "minimax",
+        protocol: .OpenAiResponses,
+        base_url: "https://api.minimax.io/v1",
+        env_key: "MINIMAX_API_KEY",
+    },
+    ProviderPreset {
+        id: "mistral",
+        protocol: .OpenAiChat,
+        base_url: "https://api.mistral.ai/v1",
+        env_key: "MISTRAL_API_KEY",
+        use_max_tokens: true,
+        include_stream_usage: false,
+    },
+    ProviderPreset {
+        id: "moonshotai",
+        protocol: .OpenAiChat,
+        base_url: "https://api.moonshot.ai/v1",
+        env_key: "MOONSHOT_API_KEY",
+        use_max_tokens: true,
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "moonshotai",
+        protocol: .Anthropic,
+        base_url: "https://api.moonshot.ai/anthropic/v1",
+        env_key: "MOONSHOT_API_KEY",
+    },
+    ProviderPreset {
+        id: "moonshotai",
+        protocol: .OpenAiResponses,
+        base_url: "https://api.moonshot.ai/v1",
+        env_key: "MOONSHOT_API_KEY",
+    },
+    ProviderPreset {
+        id: "openai",
+        protocol: .OpenAiResponses,
+        base_url: AIP_URL_OPENAI,
+        env_key: "OPENAI_API_KEY",
+    },
+    ProviderPreset {
+        id: "openai",
+        protocol: .OpenAiChat,
+        base_url: AIP_URL_OPENAI,
+        env_key: "OPENAI_API_KEY",
+    },
+    ProviderPreset {
+        id: "opencode",
+        protocol: .OpenAiChat,
+        base_url: AIP_URL_OPENCODE_OPENAI,
+        env_key: "OPENCODE_API_KEY",
+    },
+    ProviderPreset {
+        id: "opencode",
+        protocol: .OpenAiResponses,
+        base_url: AIP_URL_OPENCODE_OPENAI,
+        env_key: "OPENCODE_API_KEY",
+    },
+    ProviderPreset {
+        id: "opencode",
+        protocol: .Anthropic,
+        base_url: AIP_URL_OPENCODE_ANTHROPIC,
+        env_key: "OPENCODE_API_KEY",
+        auth: .ApiKeyHeader,
+        default_version_header: AIT_ANTHROPIC_VERSION,
+        default_beta_header: AIT_ANTHROPIC_BETA,
+    },
+    ProviderPreset {
+        id: "opencode",
+        protocol: .Google,
+        base_url: AIP_URL_OPENCODE_GOOGLE,
+        env_key: "OPENCODE_API_KEY",
+        auth: .XGoogApiKey,
+    },
+    ProviderPreset {
+        id: "openrouter",
+        protocol: .OpenAiChat,
+        base_url: "https://openrouter.ai/api/v1",
+        env_key: "OPENROUTER_API_KEY",
+    },
+    ProviderPreset {
+        id: "openrouter",
+        protocol: .OpenAiResponses,
+        base_url: "https://openrouter.ai/api/v1",
+        env_key: "OPENROUTER_API_KEY",
+    },
+    ProviderPreset {
+        id: "togetherai",
+        protocol: .OpenAiChat,
+        base_url: "https://api.together.xyz/v1",
+        env_key: "TOGETHER_API_KEY",
+        use_max_tokens: true,
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "venice",
+        protocol: .OpenAiChat,
+        base_url: "https://api.venice.ai/api/v1",
+        env_key: "VENICE_API_KEY",
+    },
+    ProviderPreset {
+        id: "venice",
+        protocol: .OpenAiResponses,
+        base_url: "https://api.venice.ai/api/v1",
+        env_key: "VENICE_API_KEY",
+    },
+    ProviderPreset {
+        id: "vercel-ai-gateway",
+        protocol: .Anthropic,
+        base_url: "https://ai-gateway.vercel.sh/v1",
+        env_key: "AI_GATEWAY_API_KEY",
+        default_version_header: AIT_ANTHROPIC_VERSION,
+    },
+    ProviderPreset {
+        id: "vercel-ai-gateway",
+        protocol: .OpenAiResponses,
+        base_url: "https://ai-gateway.vercel.sh/v1",
+        env_key: "AI_GATEWAY_API_KEY",
+    },
+    ProviderPreset {
+        id: "vercel-ai-gateway",
+        protocol: .OpenAiChat,
+        base_url: "https://ai-gateway.vercel.sh/v1",
+        env_key: "AI_GATEWAY_API_KEY",
+        reasoning_field: "reasoning",
+    },
+    ProviderPreset {
+        id: "xai",
+        protocol: .OpenAiResponses,
+        base_url: "https://api.x.ai/v1",
+        env_key: "XAI_API_KEY",
+    },
+    ProviderPreset {
+        id: "xai",
+        protocol: .OpenAiChat,
+        base_url: "https://api.x.ai/v1",
+        env_key: "XAI_API_KEY",
+    },
+    ProviderPreset {
+        id: "zai",
+        protocol: .OpenAiChat,
+        base_url: "https://api.z.ai/api/paas/v4",
+        env_key: "ZAI_API_KEY",
+        use_max_tokens: true,
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "zai-coding-plan",
+        protocol: .OpenAiChat,
+        base_url: "https://api.z.ai/api/coding/paas/v4",
+        env_key: "ZAI_API_KEY",
+        use_max_tokens: true,
+        emit_strict: false,
+    },
+    ProviderPreset {
+        id: "zai-coding-plan",
+        protocol: .Anthropic,
+        base_url: "https://api.z.ai/api/anthropic/v1",
+        env_key: "ZAI_API_KEY",
+        default_version_header: AIT_ANTHROPIC_VERSION,
+    },
+    ProviderPreset {
+        id: "zai-coding-plan",
+        protocol: .OpenAiResponses,
+        base_url: "https://api.z.ai/api/v1",
+        env_key: "ZAI_API_KEY",
+    },
+]
+
+/// Returns all canonical provider IDs in sorted order (each resolves via `provider_preset`).
+pub fn provider_preset_ids() -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in AIP_PRESETS {
+        if ids.len() == 0u64 || ids[ids.len() - 1u64] != row.id {
+            ids.push(row.id.clone())
+        }
+    }
+    ids
+}
+
+/// Looks up the default `ProviderPreset` for canonical upstream provider `id` (the first core
+/// language protocol declared in that provider's upstream `apis.language` list).
+pub fn provider_preset(id: str) -> Option<ProviderPreset> {
+    for row in AIP_PRESETS {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}
+
+/// Looks up the `ProviderPreset` for canonical upstream provider `id` on a specific `protocol`.
+/// Returns `.None` for unknown IDs, Wave 3 templated providers, non-text-only providers, or
+/// protocols not exposed statically by `id`.
+pub fn provider_preset_for(id: str, protocol: Protocol) -> Option<ProviderPreset> {
+    for row in AIP_PRESETS {
+        if row.id == id && row.protocol == protocol { return .Some(row.clone()) }
+    }
+    .None
+}
+
+/// Configuration for a generic OpenAI-compatible host
+/// (`packages/ai/src/providers/openai-compatible.ts`).
+/// Intentionally omits `Copy` and `Show` because it may carry `api_key`.
+pub struct OpenAiCompatibleConfig {
+    pub base_url: str,
+    pub api_key: str = "",
+    pub provider: str = "openai-compatible",
+    pub protocol: Protocol = .OpenAiChat,
+}
+
+/// Configuration for a generic Anthropic Messages-compatible host
+/// (`packages/ai/src/providers/anthropic-compatible.ts`). Supply either `api_key` (`x-api-key`) or
+/// `auth_token` (`Authorization: Bearer`), never both; omit both for keyless hosts.
+/// Intentionally omits `Copy` and `Show` because it may carry credentials.
+pub struct AnthropicCompatibleConfig {
+    pub base_url: str,
+    pub api_key: str = "",
+    pub auth_token: str = "",
+    pub provider: str = "anthropic-compatible",
+}
+
+/// Builds a `ProviderConfig` for a host serving the OpenAI Chat or Responses API at `config.base_url`.
+pub fn provider_openai_compatible(config: OpenAiCompatibleConfig) -> ProviderConfig fails { Error } {
+    match config.protocol {
+        .OpenAiChat | .OpenAiResponses => (),
+        .Anthropic | .Google => {
+            fail ais_unsupported("openai-compatible supports only openai-chat and openai-responses")
+        },
+    }
+    let .Some(base) = aicld_normalize_base_url(config.base_url, "openai-compatible")? else {
+        fail ais_invalid_req("OpenAI-compatible requires baseURL")
+    }
+    let id_trim = config.provider.trim()
+    let id = if id_trim.len() == 0u64 {
+        "openai-compatible"
+    } else {
+        require_nonempty_token(id_trim, "openai-compatible provider")?
+    }
+    let key = if config.api_key.len() == 0u64 {
+        ""
+    } else {
+        require_secret(config.api_key, "openai-compatible api_key")?
+    }
+    let pcfg = provider_with_protocol(id, config.protocol, base, key)
+    if key.len() == 0u64 {
+        pcfg.auth_header = ""
+        pcfg.auth_prefix = ""
+    }
+    pcfg
+}
+
+/// Builds a `ProviderConfig` for a host serving the Anthropic Messages API at `config.base_url`,
+/// authenticated by `x-api-key` (`api_key`), `Authorization: Bearer` (`auth_token`), or keyless.
+pub fn provider_anthropic_compatible(
+    config: AnthropicCompatibleConfig,
+) -> ProviderConfig fails { Error } {
+    let .Some(base) = aicld_normalize_base_url(config.base_url, "anthropic-compatible")? else {
+        fail ais_invalid_req("Anthropic-compatible requires baseURL")
+    }
+    let id_trim = config.provider.trim()
+    let id = if id_trim.len() == 0u64 {
+        "anthropic-compatible"
+    } else {
+        require_nonempty_token(id_trim, "anthropic-compatible provider")?
+    }
+    let has_key = config.api_key.len() > 0u64
+    let has_token = config.auth_token.len() > 0u64
+    if has_key && has_token {
+        fail ais_invalid_req("Anthropic-compatible cannot combine api_key and auth_token")
+    }
+    if has_token {
+        let token = require_secret(config.auth_token, "anthropic-compatible auth_token")?
+        let pcfg = provider_with_protocol(id, .Anthropic, base, token)
+        pcfg.auth_header = "Authorization"
+        pcfg.auth_prefix = "Bearer "
+        return pcfg
+    }
+    if has_key {
+        let key = require_secret(config.api_key, "anthropic-compatible api_key")?
+        return provider_with_protocol(id, .Anthropic, base, key)
+    }
+    let pcfg = provider_with_protocol(id, .Anthropic, base, "")
+    pcfg.auth_header = ""
+    pcfg.auth_prefix = ""
+    pcfg
+}
+
+/// Optional EU regional base URL for AssemblyAI (`packages/ai/src/providers/assemblyai.ts`).
+pub const ASSEMBLYAI_EU_BASE_URL: str = "https://api.eu.assemblyai.com"
+
+/// Default `Cartesia-Version` header value (`packages/ai/src/protocols/cartesia-speech.ts`).
+pub const CARTESIA_API_VERSION: str = "2026-08-14"
+
+/// Static endpoint, authentication, and modality preset for a non-text-only upstream provider
+/// (`assemblyai`, `byteplus`, `cartesia`, `deepgram`, `elevenlabs`, `typesafe-ai`, `volcengine`).
+/// Kept separate from `ProviderPreset` / `AIP_PRESETS` so the 4-protocol core language registry
+/// and `AuthStyle` remain unchanged.
+@derive(Eq, Show)
+pub struct MediaProviderPreset {
+    pub id: str,
+    pub base_url: str,
+    pub env_key: str,
+    pub auth_header: str = "Authorization",
+    pub auth_prefix: str = "Bearer ",
+    pub extra_header_name: str = "",
+    pub extra_header_value: str = "",
+    pub metadata_key: str = "",
+    pub speech: Option<SpeechProtocol> = .None,
+    pub transcription: Option<TranscriptionProtocol> = .None,
+    pub video: Option<VideoProtocol> = .None,
+    pub decision: Option<DecisionProtocol> = .None,
+}
+
+/// Builds request headers for `preset` (authentication header when `api_key` and `auth_header` are
+/// non-empty, plus the provider's static extra header when configured).
+pub fn MediaProviderPreset.build_headers(preset: MediaProviderPreset, api_key: str) -> Vec<Header> {
+    let hs: Vec<Header> = []
+    if preset.auth_header.len() > 0u64 && api_key.len() > 0u64 {
+        hs.push(Header {
+            name: preset.auth_header.clone(),
+            value: "${preset.auth_prefix}${api_key}",
+        })
+    }
+    if preset.extra_header_name.len() > 0u64 {
+        hs.push(Header {
+            name: preset.extra_header_name.clone(),
+            value: preset.extra_header_value.clone(),
+        })
+    }
+    hs
+}
+
+/// Ordered preset table for the 7 upstream non-text-only providers (strictly ascending `id`).
+priv const AIP_MEDIA_PRESETS: [MediaProviderPreset; 7] = [
+    MediaProviderPreset {
+        id: "assemblyai",
+        base_url: "https://api.assemblyai.com",
+        env_key: "ASSEMBLYAI_API_KEY",
+        auth_prefix: "",
+        transcription: .Some(.AssemblyAi),
+    },
+    MediaProviderPreset {
+        id: "byteplus",
+        base_url: "https://ark.ap-southeast.bytepluses.com/api/v3",
+        env_key: "BYTEPLUS_API_KEY",
+        video: .Some(.Seedance),
+    },
+    MediaProviderPreset {
+        id: "cartesia",
+        base_url: "https://api.cartesia.ai",
+        env_key: "CARTESIA_API_KEY",
+        extra_header_name: "Cartesia-Version",
+        extra_header_value: CARTESIA_API_VERSION,
+        speech: .Some(.Cartesia),
+    },
+    MediaProviderPreset {
+        id: "deepgram",
+        base_url: "https://api.deepgram.com",
+        env_key: "DEEPGRAM_API_KEY",
+        auth_prefix: "Token ",
+        speech: .Some(.Deepgram),
+        transcription: .Some(.Deepgram),
+    },
+    MediaProviderPreset {
+        id: "elevenlabs",
+        base_url: "https://api.elevenlabs.io",
+        env_key: "ELEVENLABS_API_KEY",
+        auth_header: "xi-api-key",
+        auth_prefix: "",
+        speech: .Some(.ElevenLabs),
+        transcription: .Some(.ElevenLabs),
+    },
+    MediaProviderPreset {
+        id: "typesafe-ai",
+        base_url: "https://api.typesafe.ai/v1",
+        env_key: "TYPESAFE_API_KEY",
+        extra_header_name: "TypeSafe-Danger-Zone-Images",
+        extra_header_value: "true",
+        metadata_key: "typesafe",
+        decision: .Some(.SystemOne),
+    },
+    MediaProviderPreset {
+        id: "volcengine",
+        base_url: "https://ark.cn-beijing.volces.com/api/v3",
+        env_key: "ARK_API_KEY",
+        video: .Some(.Seedance),
+    },
+]
+
+/// Returns all 7 canonical non-text-only provider IDs in sorted order.
+pub fn media_provider_preset_ids() -> Vec<str> {
+    let ids: Vec<str> = []
+    for row in AIP_MEDIA_PRESETS {
+        ids.push(row.id.clone())
+    }
+    ids
+}
+
+/// Looks up the `MediaProviderPreset` for a non-text-only upstream provider `id`.
+pub fn media_provider_preset(id: str) -> Option<MediaProviderPreset> {
+    for row in AIP_MEDIA_PRESETS {
+        if row.id == id { return .Some(row.clone()) }
+    }
+    .None
+}

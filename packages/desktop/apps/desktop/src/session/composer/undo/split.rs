@@ -85,6 +85,7 @@ struct UndoModule {
     prune_pending_deleted: fn(&mut App, &ServerKey, &[String], &dyn Fn(&DeletedTab) -> bool) -> bool,
     prune_unqueued_for_server: fn(&mut App, &ServerKey),
     prune_comments_for_server: fn(&mut App, &ServerKey),
+    rekey_sections: fn(&mut App, &str, &str),
     commit_all: fn(&mut App),
     commit: fn(&mut App, Undoable),
 }
@@ -111,6 +112,7 @@ fn install_hooks(s: &mut App, tx: &mut Tx) {
         prune_pending_deleted: super::prune_pending_deleted_impl,
         prune_unqueued_for_server: super::prune_unqueued_for_server_impl,
         prune_comments_for_server: super::prune_comments_for_server_impl,
+        rekey_sections: super::rekey_sections_impl,
         commit_all: super::commit_all_impl, commit: super::commit_impl,
     };
     MODULE.set(Some(module));
@@ -451,6 +453,13 @@ pub(super) fn prune_unqueued_for_server(s: &mut App, server: &ServerKey) {
 pub(super) fn prune_comments_for_server(s: &mut App, server: &ServerKey) {
     if let Some(m) = MODULE.get() { (m.prune_comments_for_server)(s, server); return; }
     retain_pending_offers(s, |what| !matches!(what, Undoable::Comment(d) if crate::servers::runtime::same_peer_key(d.server(), server)));
+}
+pub(super) fn rekey_sections(s: &mut App, from: &str, to: &str) {
+    if let Some(m) = MODULE.get() { (m.rekey_sections)(s, from, to); return; }
+    retain_pending_offers(s, |what| {
+        if let Undoable::Sections(doc) = what { doc.rekey(from, to); }
+        true
+    });
 }
 pub(super) fn commit_all(s: &mut App) {
     if let Some(m) = MODULE.get() {

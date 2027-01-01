@@ -13,10 +13,24 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://inference.baseten.co/v1";
 
 /// Typed options for Baseten System One decision requests. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BasetenDecisionOptions {
     /// Max len.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_len: Option<u64>,
+}
+
+impl BasetenDecisionOptions {
+    /// Create a new `BasetenDecisionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set max len.
+    pub fn max_len(mut self, max_len: u64) -> Self {
+        self.max_len = Some(max_len);
+        self
+    }
 }
 
 impl From<BasetenDecisionOptions> for NativeMap {

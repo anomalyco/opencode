@@ -67,6 +67,45 @@ describe("CodeModeInputBlocks.parse", () => {
     expect(inComment.ok).toBe(true)
     if (inComment.ok) expect(inComment.inputs).toBeUndefined()
   })
+
+  test("keeps complete blocks inside template literals and block comments as text", () => {
+    const block = ["// @input: note <<'EOF'", "hello", "EOF"]
+    for (const wrapped of [
+      ["const s = `", ...block, "`"],
+      ["/*", ...block, "*/"],
+      ["const s = `${items.map((item) => `", ...block, "${item}`)}`"],
+    ]) {
+      expect(CodeModeInputBlocks.parse(wrapped.join("\n"))).toEqual({
+        ok: true,
+        code: wrapped.join("\n"),
+        inputs: undefined,
+        collision: undefined,
+      })
+      // A real block after it is still a block, even with the same name.
+      expect(CodeModeInputBlocks.parse([...wrapped, ...block].join("\n"))).toMatchObject({
+        ok: true,
+        code: [...wrapped, "", "", ""].join("\n"),
+        inputs: { note: "hello" },
+      })
+    }
+  })
+
+  test("still extracts blocks after code that only looks like it opens a template or comment", () => {
+    for (const line of [
+      "const r = /`/",
+      "const r = /[/`]/g",
+      "const parts = text.split(/\\/*`/)",
+      "const half = (a + b) / 2, s = `x` // `",
+      "const s = `${`src/*`}`",
+      'const s = `${ok ? "`" : { a: 1 }.a}`',
+      "function f() {",
+    ]) {
+      expect(CodeModeInputBlocks.parse([line, "// @input: note <<'EOF'", "hello", "EOF"].join("\n"))).toMatchObject({
+        ok: true,
+        inputs: { note: "hello" },
+      })
+    }
+  })
 })
 
 describe("CodeModeInputBlocks.explain", () => {

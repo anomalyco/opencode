@@ -142,6 +142,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 trait WorktreesOps {
     fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El;
     fn switcher(&self, p: &Pal) -> Option<El>;
+    fn subtabs(&self, _p: &Pal) -> Option<El> { None }
     fn menu_open(&self, anchor: &str) -> bool;
     fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El;
     fn project_menu(&self, p: &Pal, selected: Option<&str>) -> Option<El>;
@@ -180,6 +181,7 @@ impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
         btn.on_press(move |s: &mut H, tx: &mut Tx| open_delete_one(s, active_dir.clone(), target.clone(), tx))
     }
     fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { Some(super::subtabs::projects::<H>(p, &super::Page::Worktrees)) }
     fn menu_open(&self, anchor: &str) -> bool { self.popup().open_at(anchor) }
     fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El {
         dots.menu_button("settings-workspaces-more", move |s: &mut H, tx: &mut Tx| {
@@ -206,6 +208,7 @@ impl<H: 'static> WorktreesOps for WasmWorktreesOps<'_, H> {
         })
     }
     fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn subtabs(&self, p: &Pal) -> Option<El> { split_bridge::subtabs(p) }
     fn menu_open(&self, anchor: &str) -> bool { split_bridge::menu_open(self.host, anchor) }
     fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El {
         split_bridge::wire_menu_button(dots, "settings-workspaces-more".to_owned(), Box::new(move |s: &mut dyn Any, tx: &mut Tx| {
@@ -292,7 +295,9 @@ fn view_for_inner(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, only: O
         .child(inventory);
     let body = if s.narrow_sm() || !s.narrow() { body } else { col().w_full().px(12.0).child(body) };
     let switcher = if only.is_none() { ops.switcher(p) } else { None };
-    page_shell(p, "settings-workspaces-page", header_with_actions(p, t!("settings.tab.workspaces"), t!("settings.workspaces.description"), switcher), body)
+    let title = if only.is_none() { t!("settings.projects.title") } else { t!("settings.tab.workspaces") };
+    let head = col().w_full().gap(20.0).child(header_with_actions(p, title, t!("settings.workspaces.description"), switcher)).children(only.is_none().then(|| ops.subtabs(p)).flatten());
+    page_shell(p, "settings-workspaces-page", head, body)
 }
 
 fn bulk_delete_menu(has_unused: bool) -> Menu {

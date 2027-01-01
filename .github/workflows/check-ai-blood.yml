@@ -1,0 +1,243 @@
+name: check-ai-blood
+
+# Checks packages/ai-blood, the pure Sans-I/O Blood port of @opencode/ai, directly
+# against the in-tree packages/ai catalogs, conformance fixtures, and recordings.
+on:
+  push:
+    branches: [dev]
+    paths:
+      - packages/ai-blood/**
+      - packages/ai/src/**
+      - packages/ai/test/fixtures/**
+      - .github/workflows/check-ai-blood.yml
+  pull_request:
+    paths:
+      - packages/ai-blood/**
+      - packages/ai/src/**
+      - packages/ai/test/fixtures/**
+      - .github/workflows/check-ai-blood.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/ai-blood
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure clang >= 19 and lld
+        run: |
+          set -euo pipefail
+          major="$(clang --version 2>/dev/null | grep -oE 'version [0-9]+' | head -n1 | awk '{print $2}' || echo 0)"
+          if [ "$major" -lt 19 ] || ! command -v ld.lld >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -yqq --no-install-recommends clang-19 lld-19 binutils >/dev/null
+            mkdir -p "$RUNNER_TEMP/bin"
+            ln -sf "$(command -v clang-19)" "$RUNNER_TEMP/bin/clang"
+            ln -sf "$(command -v ld.lld-19)" "$RUNNER_TEMP/bin/ld.lld"
+            echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+          fi
+
+      - name: Install pinned Blood toolchain
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source scripts/pins.env
+          TAG="${BLOOD_TAG:-}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid or missing BLOOD_TAG '${TAG}' in scripts/pins.env (expected vX.Y.Z)." >&2
+            exit 1
+          fi
+          EXPECTED_SHA256="${BLOOD_LINUX_X64_SHA256:-}"
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::BLOOD_LINUX_X64_SHA256 must be a 64-char lowercase hex SHA-256 digest in scripts/pins.env." >&2
+            exit 1
+          fi
+          VER="${TAG#v}"
+          ARCHIVE="blood-${VER}-linux-x86_64.tar.gz"
+          URL="https://github.com/anomalyco/blood/releases/download/${TAG}/${ARCHIVE}"
+          DL_DIR="${RUNNER_TEMP}/blood-dl"
+          INSTALL_DIR="${RUNNER_TEMP}/blood-${VER}"
+          mkdir -p "$DL_DIR" "$INSTALL_DIR"
+          curl -fsSL --retry 3 --retry-delay 2 "$URL" -o "${DL_DIR}/${ARCHIVE}"
+          printf '%s  %s/%s\n' "$EXPECTED_SHA256" "$DL_DIR" "$ARCHIVE" | sha256sum -c -
+          tar -xzf "${DL_DIR}/${ARCHIVE}" -C "$INSTALL_DIR"
+          BLOOD_BIN="$(find "$INSTALL_DIR" -maxdepth 2 -type f -name blood | head -n 1)"
+          test -n "$BLOOD_BIN"
+          chmod +x "$BLOOD_BIN"
+          dirname "$BLOOD_BIN" >> "$GITHUB_PATH"
+          "$BLOOD_BIN" --version
+
+      - uses: ./.github/actions/setup-bun
+
+      - name: Verify Python tooling
+        run: |
+          set -euo pipefail
+          python3 -m py_compile tools/*.py
+          python3 -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Check, lint, test, and verify parity
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC1091
+          source scripts/pins.env
+          BREF="${BLOOD_REF:-}"
+          if [[ ! "$BREF" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::BLOOD_REF must be a full 40-char lowercase commit SHA in scripts/pins.env (got '${BREF}')." >&2
+            exit 1
+          fi
+
+          PKG_ROOT="$PWD"
+          AI_DIR="$(cd ../ai && pwd)"
+          CAT_DIR="$AI_DIR/src/providers/catalog"
+          REC_DIR="$AI_DIR/test/fixtures/recordings"
+          WORK="$(mktemp -d "${RUNNER_TEMP:?RUNNER_TEMP must be set}/ai-blood-verify.XXXXXX")"
+          trap 'rm -rf "$WORK" "$PKG_ROOT/pkg" "$PKG_ROOT/.blood"' EXIT
+
+          run_blood_lint() {
+            local label="$1"
+            local out="$2"
+            shift 2
+            local lint_rc=0
+            "$@" > "$out" || lint_rc=$?
+            python3 - "$label" "$out" "$lint_rc" <<'PY'
+          import json, sys
+
+          label, path, rc = sys.argv[1], sys.argv[2], int(sys.argv[3])
+          with open(path, encoding="utf-8", errors="replace") as fh:
+              raw = fh.read()
+          try:
+              data = json.loads(raw)
+          except json.JSONDecodeError as exc:
+              print(f"::error::lint ({label}) exited {rc} with invalid JSON ({exc}):", file=sys.stderr)
+              print(raw, file=sys.stderr)
+              raise SystemExit(1)
+          if not isinstance(data, dict):
+              print(f"::error::lint ({label}) exited {rc} with non-object JSON:", file=sys.stderr)
+              print(raw, file=sys.stderr)
+              raise SystemExit(1)
+          w = data.get("warnings")
+          a = data.get("advice")
+          c = data.get("count")
+          if not all(type(v) is int for v in (w, a, c)):
+              print(f"::error::lint ({label}) exited {rc} without integer warnings/advice/count:", file=sys.stderr)
+              print(raw, file=sys.stderr)
+              raise SystemExit(1)
+          print(f"lint ({label}): rc={rc} count={c} warnings={w} advice={a}")
+          findings = data.get("findings")
+          if isinstance(findings, list):
+              for f in findings:
+                  if not isinstance(f, dict):
+                      continue
+                  sp = f.get("span") if isinstance(f.get("span"), dict) else {}
+                  loc = f"{sp.get('file')}:{sp.get('line')}" if sp.get("file") else str(f.get("def_name", "<unknown>"))
+                  print(f"  [{f.get('severity')}] {f.get('rule')} {loc} {f.get('message')}")
+          if rc != 0 or w != 0 or a != 0 or c != 0:
+              raise SystemExit(1)
+          PY
+          }
+
+          run_blood_test() {
+            local target="$1"
+            shift
+            local log
+            log="$WORK/test-$(printf '%s' "$target" | tr '/ ' '__').log"
+            "$@" "$target" 2>&1 | tee "$log"
+            local summary
+            summary="$(grep -E '^(ok )?listed=[0-9]+ picked=[0-9]+ executed=[0-9]+ passed=[0-9]+ failed=[0-9]+ skipped=[0-9]+ refused=[0-9]+([[:space:]]|$)' "$log" | tail -n 1 || true)"
+            if [[ -z "$summary" ]]; then
+              echo "::error::Missing blood test summary line in output for ${target}." >&2
+              exit 1
+            fi
+            if [[ ! "$summary" =~ ^ok[[:space:]] ]] || [[ ! "$summary" =~ failed=0([[:space:]]|$) ]] || [[ ! "$summary" =~ refused=0([[:space:]]|$) ]] || [[ ! "$summary" =~ passed=[1-9][0-9]*([[:space:]]|$) ]]; then
+              echo "::error::blood test did not pass cleanly with zero failures/refusals for ${target}: ${summary}" >&2
+              exit 1
+            fi
+          }
+
+          echo "::group::Pure ai and bench (isolated zero-dependency workspace)"
+          (
+            WS="$WORK/ws"
+            mkdir -p "$WS/bench"
+            cp package.blood "$WS/package.blood"
+            cp blood-lint.json "$WS/blood-lint.json"
+            cp -R src "$WS/src"
+            cp bench/package.blood "$WS/bench/package.blood"
+            cp -R bench/src "$WS/bench/src"
+            cat > "$WS/workspace.blood" <<'EOF'
+          Workspace {
+              members: [".", "bench"]
+          }
+          EOF
+            cd "$WS"
+            blood load --stage-only .
+            blood --frozen --no-color check src/
+            blood --frozen --no-color check bench/src/
+            run_blood_lint "src, bench" "$WORK/lint-core.json" blood --frozen --no-color lint --json src/ bench/src/
+            run_blood_test "src/" env BLOOD_RT_SCRUB=1 blood --frozen --no-color test --all-reaching
+            run_blood_test "bench/src/" env BLOOD_RT_SCRUB=1 blood --frozen --no-color test --all-reaching
+          )
+          echo "::endgroup::"
+
+          echo "::group::http_adapter and replay (staged upstream pkg/*)"
+          BLOOD_GIT="$WORK/blood"
+          git init -q "$BLOOD_GIT"
+          git -C "$BLOOD_GIT" remote add origin "https://github.com/anomalyco/blood.git"
+          git -C "$BLOOD_GIT" fetch -q --depth 1 --filter=blob:none origin "$BREF"
+          BLOOD_REPO="$BLOOD_GIT" BLOOD_REF_OVERRIDE="$BREF" bash scripts/bootstrap.sh
+          DB="$WORK/store"
+          blood --db "$DB" load --stage-only .
+          blood --db "$DB" --frozen --no-color check --all-errors http_adapter/src/ replay/src/
+          run_blood_lint "http_adapter, replay" "$WORK/lint-ws.json" blood --db "$DB" --frozen --no-color lint --json http_adapter/src/ replay/src/
+          run_blood_test "http_adapter/src/" env BLOOD_RT_SCRUB=1 BLOOD_RT_NOCACHE=1 blood --db "$DB" --frozen --no-color test --all-reaching
+          run_blood_test "replay/src/oracle_main_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+          run_blood_test "replay/src/cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+          run_blood_test "replay/src/protocols_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+          run_blood_test "replay/src/ws_cassette_tests.blood" env BLOOD_RT_SCRUB=1 blood --db "$DB" --frozen --no-color test --all-reaching
+          blood --db "$DB" --frozen --no-color build ai_replay.main --dev -o "$WORK/ai_replay"
+          "$WORK/ai_replay" --self-check
+          shopt -s nullglob
+          cats=("$CAT_DIR"/*.json)
+          shopt -u nullglob
+          if (( ${#cats[@]} == 0 )); then
+            echo "::error::No catalog JSON files found in '${CAT_DIR}'." >&2
+            exit 1
+          fi
+          for f in "${cats[@]}"; do
+            prov="$(basename "$f" .json)"
+            "$WORK/ai_replay" --check-catalog "$prov" "$f"
+          done
+          echo "::endgroup::"
+
+          echo "::group::Recording parity (conformance, provider, non-core)"
+          "$WORK/ai_replay" --check-errors "$AI_DIR/test/fixtures/conformance/error-classification.json"
+          python3 tools/index_recordings.py --recordings-dir "$REC_DIR" --out oracle/index.jsonl --manifest oracle/recordings.sha256 --check
+          python3 tools/check_provider_parity.py --recordings-dir "$REC_DIR"
+          "$WORK/ai_replay" --recordings-dir "$REC_DIR" --index oracle/index.jsonl > "$WORK/oracle-out.jsonl"
+          python3 tools/check_noncore_parity.py --oracle-bin "$WORK/ai_replay" --recordings-dir "$REC_DIR" --index oracle/index.jsonl
+          echo "::endgroup::"
+
+          echo "::group::Differential TS<->Blood cassette parity (@opencode/ai)"
+          bun tools/diff_cassettes.ts \
+            --ai-dir "$AI_DIR" \
+            --oracle "$WORK/oracle-out.jsonl" \
+            --index oracle/index.jsonl \
+            --max-diffs 20
+          echo "::endgroup::"
+
+      - name: Verify recordings untouched
+        run: git diff --exit-code -- ../ai/test/fixtures/recordings

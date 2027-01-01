@@ -13,7 +13,7 @@ use browser_policy::preview::{
 use cef::rc::Rc as _;
 use cef::{
     Browser, Callback, CefString, Frame, ImplFrame, ImplRequest, ImplRequestContext,
-    ImplResourceRequestHandler, Request, ResourceRequestHandler, Response, ReturnValue,
+    ImplResourceRequestHandler, Request, ResourceRequestHandler, ResourceType, Response, ReturnValue,
     WrapResourceRequestHandler, wrap_resource_request_handler,
 };
 
@@ -68,7 +68,16 @@ pub fn handle_resource_request(
 ) -> Option<ResourceRequestHandler> {
     let initiator = request_initiator.map(CefString::to_string);
     let trimmed = initiator.as_deref().map(str::trim);
-    let is_main_nav = is_navigation != 0 && frame.is_some_and(|f| f.is_main() == 1);
+    let is_main_frame_req = request
+        .as_deref()
+        .is_some_and(|r| r.resource_type() == ResourceType::MAIN_FRAME);
+    // CEF passes `is_navigation == 0` (and can omit `frame`) on browser-initiated reloads and
+    // back/forward history traversals while still tagging the request `ResourceType::MAIN_FRAME`.
+    // Subframes, workers, beacons, and subresources are never `MAIN_FRAME`.
+    let is_main_nav = match frame {
+        Some(f) => f.is_main() == 1 && (is_navigation != 0 || is_main_frame_req),
+        None => is_main_frame_req,
+    };
     // CEF serializes an empty/browser-initiated navigation origin as `"null"` in `request_initiator`.
     // Only a main-frame navigation accepts an empty/`"null"` initiator; ALL subresources, workers,
     // and subframes MUST carry the exact `oc-preview://<grant_host>` initiator (`T5`/`T6`).

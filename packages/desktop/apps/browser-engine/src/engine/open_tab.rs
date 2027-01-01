@@ -548,6 +548,7 @@ impl EngineManager {
         use crate::wire::{ContextMenuCommand, HostMsg as M};
         match msg {
             M::TypedCdpCall { tab_id, .. }
+            | M::NavigatePreview { tab_id, .. }
             | M::CdpCall { tab_id, .. }
             | M::UploadFiles { tab_id, .. }
             | M::DropFiles { tab_id, .. }

@@ -19,7 +19,7 @@ pub async fn run_interactions(client: &Client) -> Result<String> {
 
     let req = TextRequest::prompt(interactions, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .reasoning(opencode_ai::ReasoningEffort::Low);
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
     client.text(req).await
     // #endregion
 }

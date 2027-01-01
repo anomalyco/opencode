@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  import credentials exported by auth export
+  Import credentials exported by auth export
 
 [1mUSAGE[0m
   [36mopencode auth import [flags] [<file>][0m

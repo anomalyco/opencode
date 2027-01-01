@@ -136,7 +136,9 @@ function listDirectEntries(
 
 /**
  * Lists entries inside a referenced directory by walking actual directory entries via `/api/fs/list`
- * in the active location—never activating another Location, following symlinks, or leaking workspace files.
+ * in the active location—never activating another Location or leaking workspace files.
+ * `/api/fs/list` resolves symlinks to their target type, so symlinked directories are followed one
+ * typed segment at a time (broken or looping links are omitted).
  */
 export async function listReferenceEntries(
   file: Pick<OpenCodeClient["file"], "list">,

@@ -1,5 +1,4 @@
 import { Duration, Option, Schema, Struct } from "effect"
-import type { MaxTokensField } from "@opencode/schema/model-compatibility"
 import type { ApiKeyInput } from "../secret.js"
 import { isModel, type Model } from "../model.js"
 import { isRecord } from "../utils/record.js"
@@ -331,7 +330,7 @@ export interface Compatibility {
   readonly reasoningField?: string
   /** Require every assistant message to include its reasoning field, even when empty. */
   readonly requireReasoning?: boolean
-  readonly maxTokensField?: MaxTokensField
+  readonly maxTokensField?: "max_completion_tokens" | "max_tokens"
   readonly requireFinishReason?: boolean
   readonly requireAssistantAfterTool?: boolean
   /** Send `""` instead of `null` content on assistant messages that only carry tool calls. */

@@ -616,10 +616,11 @@ function VerticalSessionTabs(props: {
     const active = marquee.active()
     if (active && !items().some((tab) => tab.sessionID === active)) marquee.reset()
   })
+  // Keyed by the committed tabs so a drag preview or selection change does not recompute every status.
   const statuses = createMemo(
     () =>
       new Map(
-        items().map((tab) => {
+        tabs.tabs().map((tab) => {
           const status = tabs.status(tab.sessionID)
           return [
             tab.sessionID,
@@ -627,15 +628,14 @@ function VerticalSessionTabs(props: {
               ...status,
               complete: sessionTabComplete(status.unread, status.busy),
               runs: status.busy && !status.attention,
-              glows: Boolean(
-                status.attention || (tab.sessionID !== activeID() && !status.busy && status.unread !== undefined),
-              ),
             },
           ] as const
         }),
       ),
   )
   const itemStatus = (tab: SessionTab) => statuses().get(tab.sessionID)!
+  const tabGlows = (sessionID: string | undefined, status: SessionTabsStatus) =>
+    Boolean(status.attention || (sessionID !== activeID() && !status.busy && status.unread !== undefined))
   let rail: { screenX: number; screenY: number } | undefined
   let scroll: ScrollBoxRenderable | undefined
   const updateScroll = () => setScrollTop(scroll?.scrollTop ?? 0)
@@ -816,7 +816,7 @@ function VerticalSessionTabs(props: {
                 detailFades()
                   ? fadeTitleColor(detailColor(), pulseBackground(), index, visibleDetailParts().length, 0)
                   : detailColor()
-              const glows = () => status().glows
+              const glows = () => tabGlows(tab.sessionID, status())
               // Text tints ride an eased level so they diffuse away with the background glow instead of snapping.
               const titleGlow = createAnimatable(
                 { level: 0 },
@@ -837,9 +837,9 @@ function VerticalSessionTabs(props: {
                 const tab = previous()
                 return tab
                   ? itemStatus(tab)
-                  : { ...EMPTY_SESSION_TAB_STATUS, complete: false, runs: false, glows: false }
+                  : { ...EMPTY_SESSION_TAB_STATUS, complete: false, runs: false }
               })
-              const previousGlows = () => previousStatus().glows
+              const previousGlows = () => tabGlows(previous()?.sessionID, previousStatus())
               const previousRuns = () => previousStatus().runs
               const previousGlowLevel = createGlowLevel(
                 () => previous()?.sessionID === activeID() && Boolean(previousStatus().attention),
@@ -1357,10 +1357,11 @@ function HorizontalSessionTabs(props: {
     const active = marquee.active()
     if (active && !layout().tabs.some((tab) => tab.sessionID === active)) marquee.reset()
   })
+  // Keyed by the committed tabs so a drag preview or selection change does not recompute every status.
   const statuses = createMemo(
     () =>
       new Map(
-        layout().tabs.map((tab) => {
+        [...tabs.tabs(), NEW_SESSION_TAB].map((tab) => {
           const status = tab === NEW_SESSION_TAB ? EMPTY_SESSION_TAB_STATUS : tabs.status(tab.sessionID)
           return [
             tab.sessionID,

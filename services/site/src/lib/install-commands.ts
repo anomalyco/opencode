@@ -31,6 +31,7 @@ export const docsInstalls = [
   { label: "vite+", code: "vp install -g @opencode/cli" },
   { label: "aur", code: installs[4].command },
   { label: "mise", code: "mise use -g opencode" },
+  { label: "winget", code: "winget install --id Anomaly.OpenCode --exact" },
 ]
 
 /** The v2 SDK (@opencode/sdk, dist-tag latest = 2.2.5). */

@@ -17,31 +17,37 @@ export type Parsed =
     }
   | { readonly ok: false; readonly error: CodeMode.Diagnostic }
 
-type ScanState = "code" | "template" | "block-comment"
+// A slash after one of these starts a regex literal rather than a division.
+const REGEX_PREFIX =
+  /(?:^|[([{},;=:!&|?+\-*%^~<>]|\b(?:return|typeof|case|in|of|do|else|void|delete|throw|new|await|yield|instanceof))$/
+const REGEX_LITERAL = /\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y
+
+// What the scanner is inside of, innermost last. A "brace" is a block, an object, or a template's `${`.
+type Scope = "brace" | "template" | "block-comment"
 
 /**
  * Removes `// @input: <name> <<'TAG'` ... `TAG` blocks from a program and returns their text by name. A block's text runs
- * up to the first line equal to its tag, ignoring trailing spaces or tabs. Blocks may stand anywhere, though the
- * description asks for them at the top of `code`. Each block is replaced by empty lines, so line numbers in errors still
- * match the source.
+ * up to the first line equal to its tag, ignoring trailing spaces or tabs. Blocks may stand anywhere in code, though the
+ * description asks for them at the top of `code`; inside a template literal or block comment they stay plain text. Each
+ * block is replaced by empty lines, so line numbers in errors still match the source.
  */
 export function parse(source: string): Parsed {
   const lines = source.split("\n")
   const inputs = new Map<string, string>()
   const openers: Array<{ readonly tag: string; readonly index: number }> = []
   const program: Array<string> = []
-  let state: ScanState = "code"
+  const scopes: Array<Scope> = []
   for (let index = 0; index < lines.length; index++) {
-    const match = OPENER.exec(stripCR(lines[index]))
-    const close = match ? lines.findIndex((line, at) => at > index && trimCloser(line) === match[3]) : -1
-    if (!match || (close === -1 && state !== "code")) {
-      state = scanLine(lines[index], state)
+    const match = inCode(scopes) ? OPENER.exec(stripCR(lines[index])) : null
+    if (!match) {
+      scanLine(lines[index], scopes)
       program.push(lines[index])
       continue
     }
     const name = match[1]
     const tag = match[3]
     if (inputs.has(name)) return { ok: false, error: diagnostic(index + 1, `duplicate input block name "${name}"`) }
+    const close = lines.findIndex((line, at) => at > index && trimCloser(line) === tag)
     if (close === -1) {
       const commented = lines.findIndex((line, at) => at > index && COMMENTED_TAG.exec(stripCR(line))?.[1] === tag)
       const hint =
@@ -93,15 +99,19 @@ function trimCloser(line: string) {
   return stripCR(line).replace(/[ \t]+$/, "")
 }
 
-// Tracks multi-line template literals and block comments so an unmatched opener inside one stays plain text.
-function scanLine(line: string, initial: ScanState): ScanState {
-  let state = initial
+function inCode(scopes: ReadonlyArray<Scope>) {
+  const scope = scopes.at(-1)
+  return scope === undefined || scope === "brace"
+}
+
+// Updates `scopes` past one line, so an opener inside a multi-line template literal or block comment stays plain text.
+function scanLine(line: string, scopes: Array<Scope>) {
   let quote: "'" | '"' | undefined
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
-    if (state === "block-comment") {
+    if (scopes.at(-1) === "block-comment") {
       if (ch === "*" && line[i + 1] === "/") {
-        state = "code"
+        scopes.pop()
         i++
       }
       continue
@@ -110,25 +120,35 @@ function scanLine(line: string, initial: ScanState): ScanState {
       i++
       continue
     }
-    if (state === "template") {
-      if (ch === "`") state = "code"
+    if (scopes.at(-1) === "template") {
+      if (ch === "`") scopes.pop()
+      if (ch === "$" && line[i + 1] === "{") {
+        scopes.push("brace")
+        i++
+      }
       continue
     }
     if (quote !== undefined) {
       if (ch === quote) quote = undefined
       continue
     }
-    if (ch === "/" && line[i + 1] === "/") return "code"
+    if (ch === "/" && line[i + 1] === "/") return
     if (ch === "/" && line[i + 1] === "*") {
-      state = "block-comment"
+      scopes.push("block-comment")
       i++
+      continue
+    }
+    if (ch === "/" && REGEX_PREFIX.test(line.slice(0, i).trimEnd().slice(-11))) {
+      REGEX_LITERAL.lastIndex = i
+      if (REGEX_LITERAL.test(line)) i = REGEX_LITERAL.lastIndex - 1
       continue
     }
     if (ch === "'" || ch === '"') {
       quote = ch
       continue
     }
-    if (ch === "`") state = "template"
+    if (ch === "`") scopes.push("template")
+    if (ch === "{") scopes.push("brace")
+    if (ch === "}" && scopes.at(-1) === "brace") scopes.pop()
   }
-  return state
 }

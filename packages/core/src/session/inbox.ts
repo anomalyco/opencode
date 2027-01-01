@@ -483,8 +483,10 @@ export const listPromotable = Effect.fn("SessionInbox.listPromotable")(function*
       sessionID: SessionInboxTable.session_id,
       type: SessionInboxTable.type,
       delivery: SessionInboxTable.delivery,
+      owed: SessionDoorbell.owed,
     })
     .from(SessionInboxTable)
+    .innerJoin(SessionTable, eq(SessionTable.id, SessionInboxTable.session_id))
     .where(
       and(inArray(SessionInboxTable.session_id, sessionIDs), inArray(SessionInboxTable.type, ["user", "synthetic"])),
     )
@@ -494,7 +496,7 @@ export const listPromotable = Effect.fn("SessionInbox.listPromotable")(function*
   return rows.flatMap((row) => {
     if (row.type !== "user" && row.type !== "synthetic") return []
     if (row.delivery !== "steer" && row.delivery !== "queue") return []
-    return [{ sessionID: row.sessionID, type: row.type, delivery: row.delivery }]
+    return [{ sessionID: row.sessionID, type: row.type, delivery: row.delivery, owed: row.owed === 1 }]
   })
 })
 

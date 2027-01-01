@@ -10,7 +10,7 @@ const authorization = { authorization: `Basic ${btoa("opencode:secret")}` }
 const info = (headers?: Record<string, string>) => new Request("http://opencode.local/api/info", { headers })
 const crossSite = (origin: string) => ({ "sec-fetch-site": "cross-site", "sec-fetch-mode": "cors", origin })
 const link = (headers?: Record<string, string>) =>
-  new Request("http://opencode.local/api/experimental/machine/link", { headers: { upgrade: "websocket", ...headers } })
+  new Request("http://opencode.local/api/experimental/device/link", { headers: { upgrade: "websocket", ...headers } })
 
 /**
  * Bun has no `WebSocketPair`; this stands in for workerd's while `f` runs, so an upgrade reaches `WorkerdMachineLink`.
@@ -59,7 +59,7 @@ test("OpenCodeWorkerd serves the API behind its password and site checks, and ma
     storage: makeDurableObjectStorage(),
     password: "secret",
     app: { version: "sdk-workerd" },
-    config: { experimental: { machines: true } },
+    config: { experimental: { devices: true } },
     models: { fetch: false },
   })
 
@@ -88,7 +88,7 @@ test("Effect OpenCodeWorkerd serves fetch behind its password, CORS origins, and
         storage: makeDurableObjectStorage(),
         password: "secret",
         cors: ["https://app.example"],
-        config: { experimental: { machines: true } },
+        config: { experimental: { devices: true } },
         models: { fetch: false },
         workspaceProviders: { sandbox: driver },
       })
@@ -151,7 +151,7 @@ test("OpenCodeWorkerd with state accepts machine links for hibernation and close
       acceptWebSocket: (_socket, accepted = []) => void tags.push(accepted),
       getWebSockets: () => [handshaking],
     },
-    config: { experimental: { machines: true } },
+    config: { experimental: { devices: true } },
     models: { fetch: false },
   })
   expect(closed).toEqual(["handshaking 1008"])

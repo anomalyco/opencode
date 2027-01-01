@@ -111,11 +111,27 @@ export function scriptLabel(messages: readonly SessionMessageInfo[], job: JobInf
         : [],
     )
     .at(-1)
-  const line = code
-    ?.split("\n")
-    .map((item) => item.trim())
-    .find((item) => item.length > 0)
+  const line = code === undefined ? undefined : firstCodeLine(code)
   return line ?? job.title ?? "Script"
+}
+
+// Matches `OPENER` in `packages/core/src/codemode/input-blocks.ts` without pulling `@opencode/codemode` into the TUI.
+const INPUT_OPENER = /^\s*\/\/\s*@input:\s*([A-Za-z_$][\w$]*)\s*<<\s*(['"]?)([A-Za-z_$][\w$]*)\2\s*$/
+
+function firstCodeLine(code: string): string | undefined {
+  const lines = code.split("\n")
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/\r$/, "")
+    const trimmed = line.trim()
+    if (trimmed.length === 0) continue
+    const match = INPUT_OPENER.exec(line)
+    if (!match) return trimmed
+    const tag = match[3]
+    const close = lines.findIndex((item, at) => at > i && item.replace(/\r$/, "").replace(/[ \t]+$/, "") === tag)
+    if (close === -1) return undefined
+    i = close
+  }
+  return undefined
 }
 
 type ListedJob = Extract<JobInfo, { kind: "codemode" | "image" | "video" }>

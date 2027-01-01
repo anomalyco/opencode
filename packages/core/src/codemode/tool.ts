@@ -164,8 +164,8 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 )
 
 /**
- * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global
- * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `file` global,
+ * `agents` (`codemode_agents`) adds agent() and llm().
  */
 export type Mode = {
   readonly full: boolean
@@ -254,7 +254,12 @@ const executionServices = (
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
       Context.merge(
-        (mode.full && services) || Context.empty(),
+        // Plain Code Mode still exposes opencode:// fetch, which checks external_directory via FileAccess.
+        mode.full
+          ? (services ?? Context.empty())
+          : services && api
+            ? Context.pick(FileAccess.Service)(services)
+            : Context.empty(),
         api ?? Context.make(CodeModeApi.Service, CodeModeApi.unavailable),
       ),
       CodeModeAgents.Service,
@@ -271,6 +276,7 @@ const executionServices = (
   )
 
 export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+export const MAX_TIMEOUT_MS = 10 * 60 * 1_000
 
 /** Formats an `execute` foreground wait in milliseconds for tool copy and background receipts. */
 export const formatTimeout = (ms: number) =>
@@ -298,10 +304,12 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
         : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
-    "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    full
+      ? "Await every call whose completion matters; pending calls are interrupted when the script ends. Minimize turns: batch all independent calls you already need in one `Promise.allSettled` (all tool calls run concurrently), and chain ready edits with their check in the same script. Do not spend a separate call on each command or edit."
+      : "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
+    `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
     ...(full
       ? [
-          `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
           // Only described with full Code Mode, where scripts pass multi-line text to calls.
           `Put any multi-line text (a file body, patch, replacement, or command) in an input block at the top of \`code\` and read it as \`inputs.<name>\`. Nothing inside needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.${repl ? " Input blocks only exist for the call that defines them and do not carry over." : ""}`,
           "// @input: readme <<'END'",
@@ -313,11 +321,11 @@ const description = (full: boolean, repl: boolean, fetch: boolean) =>
       : []),
   ].join("\n")
 
-// Mirrors the shell tool's `timeout` and `background`; only with `full_codemode`, where every script runs as a job.
+// Mirrors the shell tool's `timeout` and `background`; every script in a session drain runs as a job.
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
-    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${DEFAULT_TIMEOUT_MS}). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
+    description: `Optional time in milliseconds to wait for the script before moving it to the background. Defaults to ${DEFAULT_TIMEOUT_MS} and is capped at ${MAX_TIMEOUT_MS} (10 minutes). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:
@@ -873,7 +881,7 @@ export const create = (options: {
                   }),
                 )
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                const executed = yield* CodeModeDiffs.around(diffs, name, input, call).pipe(
+                const executed = yield* CodeModeDiffs.around(diffs, name, call).pipe(
                   // A suspend keeps the record for the call's re-run; any other end settles it.
                   Effect.onExit(() => {
                     if (callContext.suspending?.() !== true) beforeCalls.delete(key)
@@ -932,7 +940,7 @@ export const create = (options: {
                 if (result.status !== "interrupted") durableCalls.delete(call.key)
                 if (settled === undefined || result.status !== "success") return
                 // The name the program called, so a namespaced tool that happens to be named edit or write records nothing.
-                yield* CodeModeDiffs.around(diffs, settled.name, settled.input, Effect.succeed(settled.result))
+                yield* CodeModeDiffs.around(diffs, settled.name, Effect.succeed(settled.result))
                 yield* collect(settled.index, settled.result)
               }),
             ),
@@ -1157,7 +1165,7 @@ export const create = (options: {
   const created = {
     name: "execute",
     description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.fetch ?? true),
-    input: options.mode.full ? FullInput : CodeMode.Input,
+    input: FullInput,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
     // Typed by what wait settles, which the phases' generic result type widens.
@@ -1334,22 +1342,27 @@ function renderCatalog(root: CatalogNode): ReadonlyArray<CodeModeCatalog.Tool | 
 // once per inventory and shared by its catalog and every execution.
 const runtimes = new WeakMap<Inventory, CodeMode.Runtime<RunServices>>()
 
+/** Pre-namespace flat paths kept callable (hidden from the catalog and search) for saved scripts and automations. */
+export const legacyPaths: ReadonlySet<string> = new Set(["generate_image", "generate_video"])
+
 function unlisted(inventory: Inventory): ((path: string) => CodeMode.Unlisted<Run> | undefined) | undefined {
   const registry = inventory.registry
-  if (registry === undefined) return undefined
+  const hasLegacy = Array.from(legacyPaths).some((path) => inventory.tools.has(path))
+  if (registry === undefined && !hasLegacy) return undefined
   const cache = new Map<string, CodeMode.Unlisted<Run>>()
   return (path) => {
     const id = path.replaceAll(".", "_")
-    const registration = registry.get(id)
-    if (!registration || inventory.tools.has(id)) return undefined
+    const legacy = legacyPaths.has(path) ? inventory.tools.get(path) : undefined
+    const registration = legacy ?? (inventory.tools.has(id) ? undefined : registry?.get(id))
+    if (!registration) return undefined
     if (path !== id && path !== qualifiedName(registration)) return undefined
-    let entry = cache.get(id)
+    let entry = cache.get(path)
     if (entry === undefined) {
       entry = {
         tool: adaptTool(inventory, id, registration),
-        offered: Run.use((run) => Effect.succeed(run.offers(id))),
+        offered: legacy ? Effect.succeed(true) : Run.use((run) => Effect.succeed(run.offers(id))),
       }
-      cache.set(id, entry)
+      cache.set(path, entry)
     }
     return entry
   }
@@ -1397,6 +1410,7 @@ export const check = (
   }
   return CodeMode.make({
     tools: inventoryTools(inventory),
+    unlisted: unlisted(inventory),
     extensions,
     hooks: runHooks,
     limits: input.limits,

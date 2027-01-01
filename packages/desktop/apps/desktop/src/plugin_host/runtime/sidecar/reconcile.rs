@@ -57,14 +57,14 @@ pub(super) fn reconcile_window_packages(
                 // Higher-priority Dev / Override / Bundled / User tier owns this ID.
             }
             Some((idx, _)) if prev_ver != Some(ver) => {
-                // If the package is still awaiting trust / deferred / disabled and only `options`
-                // or `provenance` changed (same files/hash, no error), update in place so a
-                // user's "Not now" deferral or disabled state is preserved without re-prompting.
+                // Disabled packages with unchanged files update metadata in place; running local
+                // packages in the same directory without an app half hot-reload in place.
                 let update = if snap.error.is_none() {
                     host.classify_package_update(
                         idx,
                         snap.origin.dir(),
                         snap.hash.as_deref().unwrap_or_default(),
+                        snap.manifest.app.is_some(),
                     )
                 } else {
                     PackageUpdateKind::Swap

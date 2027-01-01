@@ -549,6 +549,9 @@ fn code_card_overflows(c: &rune_kit::CodeFrame<'_>, overflow_frame: Option<&str>
     let max_w = content_w().max(0.0);
     let side_pad = sides();
     let pred = move |r: [f32; 4]| (r[2] - side_pad).clamp(0.0, max_w) < needed;
+    if frame.starts_with("scroll-") {
+        return rune::memo::layout_with(frame, pred).unwrap_or(false);
+    }
     if let Some(held_w) = crate::timeline::held_width() {
         if !crate::timeline::keep_layout_rect("timeline-area") {
             let _ = crate::timeline::keep_layout_rect(frame);
@@ -611,7 +614,7 @@ fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardM
         .pin(Some(-24.0), Some(-3.0), Some(-3.0), Some(-8.0))
         .clip_fade_linear(24.0, 0.0, 0.0, 8.0)
         .inert()
-        .child(el().w_full().h_full().radius(5.0).fill(p.code_bg));
+        .child(el().w_full().h_full().radius(5.0).fill(if opencode_ui::glass::is_active() { p.bg_base } else { p.code_bg }));
     let buttons = row()
         .key("code-actions")
         .gap(2.0)

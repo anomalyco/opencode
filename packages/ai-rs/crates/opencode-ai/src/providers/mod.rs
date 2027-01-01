@@ -41,7 +41,19 @@ macro_rules! define_provider_handle {
             pub(crate) fn from_provider(inner: crate::provider::Provider) -> Self {
                 Self { inner }
             }
+        }
 
+        impl_provider_handle_methods!($Name);
+    };
+}
+
+/// Implement the shared forwarding methods and `AsRef`/`From` conversions for a typed provider
+/// handle with an `inner: Provider` field (used by `define_provider_handle!` and handles that
+/// carry extra routing state).
+#[cfg(any_provider)]
+macro_rules! impl_provider_handle_methods {
+    ($Name:ident) => {
+        impl $Name {
             /// Return ID.
             pub fn id(&self) -> &crate::schema::ids::ProviderId {
                 self.inner.id()

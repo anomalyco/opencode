@@ -44,6 +44,7 @@ const sessionID = Session.ID.make("ses_edit_tool_test")
 const makeEditFixture = () => {
   const fixture: {
     assertions: Permission.AssertInput[]
+    checks: Permission.AssertInput[]
     writes: string[]
     reads: number
     denyAction?: string
@@ -53,6 +54,7 @@ const makeEditFixture = () => {
     formatFile: (target: string) => Effect.Effect<boolean>
   } = {
     assertions: [],
+    checks: [],
     writes: [],
     reads: 0,
     readAllowed: true,
@@ -60,25 +62,24 @@ const makeEditFixture = () => {
     formatFile: () => Effect.succeed(false),
   }
 
+  const denied = (input: Permission.AssertInput) =>
+    input.action === fixture.denyAction
+      ? Effect.fail(
+          new Permission.BlockedError({
+            rules: [],
+            permission: input.action,
+            resources: input.resources,
+          }),
+        )
+      : Effect.void
   const permission = permissionLayer({
     allows: (input) => Effect.succeed(input.action === "read" && fixture.readAllowed),
+    assertNotDenied: (input) => Effect.sync(() => fixture.checks.push(input)).pipe(Effect.andThen(denied(input))),
     assert: (input) =>
       Effect.sync(() => {
         fixture.assertions.push(input)
         fixture.onAssert?.(input)
-      }).pipe(
-        Effect.andThen(
-          input.action === fixture.denyAction
-            ? Effect.fail(
-                new Permission.BlockedError({
-                  rules: [],
-                  permission: input.action,
-                  resources: input.resources,
-                }),
-              )
-            : Effect.void,
-        ),
-      ),
+      }).pipe(Effect.andThen(denied(input))),
   })
 
   const formatter = Layer.mock(Formatter.Service, {
@@ -130,7 +131,7 @@ const call = (input: typeof EditTool.Input.Type, id = "call-edit") => ({
   call: { type: "tool-call" as const, id, name: "edit", input },
 })
 
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 
 describe("EditTool", () => {
   it.live("registers and replaces relative exact text through FileMutation once", () =>
@@ -141,12 +142,13 @@ describe("EditTool", () => {
         Effect.andThen(
           withTool(tmp.path, edit, (registry) =>
             Effect.gen(function* () {
-              expect(yield* toolDefinitions(registry)).toMatchObject([
+              const direct = { tools: { direct: new Set(["edit"]) } }
+              expect(yield* toolDefinitions(registry, undefined, direct)).toMatchObject([
                 { name: "edit", outputSchema: { type: "string" } },
                 { name: "execute" },
               ])
               expect(
-                (yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }])).map(
+                (yield* toolDefinitions(registry, [{ action: "edit", resource: "*", effect: "deny" }], direct)).map(
                   (tool) => tool.name,
                 ),
               ).toEqual(["execute"])
@@ -376,7 +378,8 @@ describe("EditTool", () => {
                 error: { type: "permission.rejected", message: "Permission denied: edit" },
               })
               expect(missing).toEqual(matching)
-              expect(edit.assertions.map((input) => input.action)).toEqual(["edit", "edit"])
+              expect(edit.assertions.map((input) => input.action)).toEqual(["edit"])
+              expect(edit.checks.map((input) => input.action)).toEqual(["edit"])
               expect(edit.reads).toBe(2)
               expect(edit.writes).toEqual([])
             }),
@@ -400,7 +403,7 @@ describe("EditTool", () => {
                 status: "error",
                 error: {
                   type: "tool.execution",
-                  message: "No changes to apply: oldString and newString are identical.",
+                  message: "No changes to apply to matches.txt: oldString and newString are identical.",
                 },
               })
               expect(
@@ -409,7 +412,7 @@ describe("EditTool", () => {
                 status: "error",
                 error: {
                   type: "tool.execution",
-                  message: "oldString must not be empty. Use write to create or overwrite a file.",
+                  message: "oldString must not be empty in matches.txt. Use write to create or overwrite a file.",
                 },
               })
               expect(
@@ -429,9 +432,12 @@ describe("EditTool", () => {
                 error: {
                   type: "tool.execution",
                   message:
-                    "Found 2 matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.",
+                    "Found 2 matches for oldString in matches.txt, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.\n\nMatches:\n1: same same (2 matches)",
                 },
               })
+              // Missing and ambiguous edits have no diff to approve, so they never ask.
+              expect(edit.assertions.map((input) => input.action)).toEqual([])
+              expect(edit.checks.map((input) => input.action)).toEqual(["edit", "edit"])
               expect(edit.writes).toEqual([])
             }),
           ),
@@ -464,7 +470,10 @@ describe("EditTool", () => {
             })
             expect(yield* miss("  return value + 2", "  return value + 1")).toEqual({
               status: "error",
-              error: { type: "tool.execution", message: missed },
+              error: {
+                type: "tool.execution",
+                message: `${missed}\n\nThe closest lines in the file:\n5:   return value + 1`,
+              },
             })
             expect(yield* miss("const value = b()", "  const value = a()\n  return value + 1")).toEqual({
               status: "error",
@@ -491,6 +500,125 @@ describe("EditTool", () => {
             })
             expect(edit.writes).toEqual([])
           }),
+        ),
+      )
+    }),
+  )
+
+  it.live("centers long miss hints on the first differing line and caps multi-match snippets", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const longLines = Array.from({ length: 20 }, (_, i) => `const item${i + 1} = ${i + 1}`)
+      const longTarget = path.join(tmp.path, "long.ts")
+      const manyTarget = path.join(tmp.path, "many.ts")
+      const crlfTarget = path.join(tmp.path, "crlf.ts")
+      const manyLines = Array.from({ length: 7 }, (_, i) => `  const dup = ${i + 1} // marker`)
+      return Effect.promise(async () => {
+        await fs.writeFile(longTarget, `${longLines.join("\n")}\n`)
+        await fs.writeFile(manyTarget, `${manyLines.join("\n")}\n`)
+        await fs.writeFile(crlfTarget, "first\r\n  const a = 1 // hit\r\nmiddle\r\n  const b = 2 // hit\r\n")
+      }).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            Effect.gen(function* () {
+              const wrong = longLines.map((line, i) => (i === 15 ? "const item16 = 999" : line)).join("\n")
+              const longRes = yield* executeTool(registry, call({ path: "long.ts", oldString: wrong, newString: "x" }))
+              expect(longRes.status).toBe("error")
+              expect(longRes.error?.message).toContain("16: const item16 = 16")
+              expect(longRes.error?.message).not.toContain("1: const item1 = 1")
+
+              const twoLine = yield* executeTool(
+                registry,
+                call({ path: "long.ts", oldString: "const item10 = 100\nconst item11 = 110", newString: "x" }),
+              )
+              expect(twoLine.status).toBe("error")
+              expect(twoLine.error?.message).toContain("10: const item10 = 10\n11: const item11 = 11")
+
+              const manyRes = yield* executeTool(
+                registry,
+                call({ path: "many.ts", oldString: "marker", newString: "done" }),
+              )
+              expect(manyRes).toEqual({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message: [
+                    "Found 7 matches for oldString in many.ts, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.",
+                    "",
+                    "Matches:",
+                    "1: const dup = 1 // marker",
+                    "2: const dup = 2 // marker",
+                    "3: const dup = 3 // marker",
+                    "4: const dup = 4 // marker",
+                    "5: const dup = 5 // marker",
+                    "... and 2 more lines",
+                  ].join("\n"),
+                },
+              })
+
+              const crlfRes = yield* executeTool(
+                registry,
+                call({ path: "crlf.ts", oldString: "hit", newString: "done" }),
+              )
+              expect(crlfRes).toEqual({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message: [
+                    "Found 2 matches for oldString in crlf.ts, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.",
+                    "",
+                    "Matches:",
+                    "2: const a = 1 // hit",
+                    "4: const b = 2 // hit",
+                  ].join("\n"),
+                },
+              })
+
+              const leadingNewlineRes = yield* executeTool(
+                registry,
+                call({ path: "crlf.ts", oldString: "\n  const ", newString: "\n  let " }),
+              )
+              expect(leadingNewlineRes.status).toBe("error")
+              expect(leadingNewlineRes.error?.message).toContain(
+                "Matches:\n2: const a = 1 // hit\n4: const b = 2 // hit",
+              )
+
+              const endingsOnlyRes = yield* executeTool(
+                registry,
+                call({ path: "crlf.ts", oldString: "\r\n", newString: "\n" }),
+              )
+              expect(endingsOnlyRes.status).toBe("error")
+              expect(endingsOnlyRes.error?.message).toContain(
+                "Matches:\n1: first\n2: const a = 1 // hit\n3: middle\n4: const b = 2 // hit",
+              )
+
+              edit.readAllowed = false
+              const hiddenMany = yield* executeTool(
+                registry,
+                call({ path: "many.ts", oldString: "marker", newString: "done" }),
+              )
+              expect(hiddenMany).toEqual({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message:
+                    "Found 7 matches for oldString in many.ts, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.",
+                },
+              })
+              const hiddenShort = yield* executeTool(
+                registry,
+                call({ path: "long.ts", oldString: "const item10 = 100", newString: "x" }),
+              )
+              expect(hiddenShort).toEqual({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message:
+                    "Could not find oldString in long.ts. It must match exactly, including whitespace and indentation.",
+                },
+              })
+            }),
+          ),
         ),
       )
     }),

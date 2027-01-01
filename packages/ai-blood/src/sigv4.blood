@@ -1,0 +1,470 @@
+/// Pure Sans-I/O AWS Signature Version 4 (`AWS4-HMAC-SHA256`) request signing (`namespace ai`).
+///
+/// Mirrors AWS SigV4 (non-S3 double-encoded canonical URI) and `aws4fetch` URL/query/header
+/// handling (via `std.url.parse`) with zero capabilities and zero dependencies. Callers supply
+/// `timestamp_unix_s` explicitly so signing stays deterministic and never reads a clock.
+///
+/// Intentional differences from `aws4fetch`:
+/// - `content-type` IS signed when present (matching the AWS SigV4 specification and official
+///   IAM/Bedrock examples); `authorization` and hop-by-hop headers (`content-length`, `user-agent`,
+///   `presigned-expires`, `expect`, `x-amzn-trace-id`, `range`, `connection`) are excluded from
+///   `SignedHeaders`.
+/// - Repeated caller headers are joined with `,` in `canonical_headers` (per the AWS SigV4
+///   specification) rather than `, ` (Fetch `Headers`), and the returned `headers` retain the
+///   separate original caller entries in order.
+///
+/// Like `aws4fetch`, `host` is included in `canonical_headers` and `SignedHeaders` (and exposed on
+/// `SigV4Signed.host`), but omitted from the returned `headers` so HTTP clients that emit `Host`
+/// from the request URL (such as `pkg/http`) do not reject a caller-supplied `host` header.
+namespace ai
+
+priv const SIGV4_MIN_UNIX_S: i64 = -9_223_372_036i64
+priv const SIGV4_MAX_UNIX_S: i64 = 9_223_372_036i64
+priv const SIGV4_NS_PER_S: i64 = 1_000_000_000i64
+
+/// One URL query parameter (`name=value`) used for query-string assembly and SigV4 canonicalization.
+@derive(Eq, Show)
+pub struct QueryParam {
+    pub name: str,
+    pub value: str,
+}
+
+/// Returns the byte offset immediately after an ASCII case-insensitive `http://` or `https://` prefix.
+priv fn http_scheme_host_offset(s: str) -> Option<u64> {
+    if ais_starts_with_ascii_ci(s, "https://") { return .Some(8u64) }
+    if ais_starts_with_ascii_ci(s, "http://") { return .Some(7u64) }
+    .None
+}
+
+/// Returns true when `s` contains any ASCII control byte (`< 0x20` or `0x7f`) or space (`0x20`).
+priv fn has_ctl_or_space(s: str) -> bool {
+    let n: u64 = s.len()
+    for i: u64 in 0u64..n {
+        let b: u8 = s.byte(i)
+        if b <= 0x20u8 || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+/// Trims `raw` and rejects empty strings or embedded whitespace/control characters.
+priv fn require_nonempty_token(raw: str, label: str) -> str fails { Error } {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_req("${label} must not be empty")
+    }
+    if has_ctl_or_space(trimmed) {
+        fail ais_invalid_req("${label} must not contain whitespace or control characters")
+    }
+    trimmed
+}
+
+/// Trims `raw` and rejects empty strings, whitespace, control bytes, `'/'`, or `','` so it cannot
+/// break the SigV4 `Credential=<akid>/<date>/<region>/<service>/aws4_request` scope.
+priv fn require_scope_token(raw: str, label: str) -> str fails { Error } {
+    let tok = require_nonempty_token(raw, label)?
+    if tok.contains("/") || tok.contains(",") {
+        fail ais_invalid_req("${label} must not contain '/' or ','")
+    }
+    tok
+}
+
+/// Returns true when `s` contains any non-HTAB ASCII control byte (`< 0x20`, `!= 0x09`) or DEL (`0x7f`).
+priv fn has_header_ctl(s: str) -> bool {
+    for i in 0u64..s.len() {
+        let b = s.byte(i)
+        if (b < 0x20u8 && b != 0x09u8) || b == 0x7fu8 { return true }
+    }
+    false
+}
+
+/// Validates a credential/secret string as non-blank and free of non-HTAB ASCII control bytes and
+/// DEL without trimming it.
+priv fn require_secret(raw: str, label: str) -> str fails { Error } {
+    let trimmed: str = raw.trim()
+    if trimmed.len() == 0u64 {
+        fail ais_invalid_req("${label} must not be empty")
+    }
+    if has_header_ctl(raw) {
+        fail ais_invalid_req("${label} must not contain control characters")
+    }
+    raw.clone()
+}
+
+/// Static AWS credentials for SigV4 signing.
+/// Intentionally omits `Copy` and `Show` because it carries secret material.
+pub struct AwsCredentials {
+    pub access_key_id: str,
+    pub secret_access_key: str,
+    pub session_token: Option<str> = .None,
+}
+
+/// Inputs for signing a single HTTP request with AWS SigV4.
+pub struct SigV4Request {
+    pub method: str,
+    pub url: str,
+    pub headers: Vec<Header> = [],
+    pub body: str = "",
+    pub service: str,
+    pub r#region: str,
+    pub timestamp_unix_s: i64,
+}
+
+/// Output of `sigv4_sign`, including the header list ready to send on the wire (without `host`,
+/// which is returned separately in `host` because HTTP clients emit `Host` from the URL).
+/// Intentionally omits `Copy` and `Show` because `headers` may carry session tokens.
+pub struct SigV4Signed {
+    pub headers: Vec<Header>,
+    pub host: str,
+    pub authorization: str,
+    pub amz_date: str,
+    pub payload_hash: str,
+}
+
+priv struct SigV4Url {
+    priv host: str,
+    priv path: str,
+    priv query: str,
+}
+
+/// Formats a Unix timestamp in seconds as a UTC AWS SigV4 timestamp (`YYYYMMDDTHHMMSSZ`).
+/// Values outside `std.time.Timestamp`'s range (`1677`..`2262`) are clamped to its bounds;
+/// `sigv4_sign` rejects out-of-range timestamps with `ErrorKind.InvalidRequest`.
+pub fn sigv4_format_amz_date(unix_s: i64) -> str {
+    let clamped = if unix_s < SIGV4_MIN_UNIX_S {
+        SIGV4_MIN_UNIX_S
+    } else if unix_s > SIGV4_MAX_UNIX_S {
+        SIGV4_MAX_UNIX_S
+    } else {
+        unix_s
+    }
+    let dt = std.time.utc(std.time.Timestamp { ns: clamped * SIGV4_NS_PER_S })
+    std.time.format_civil(dt, "%Y%m%dT%H%M%SZ")
+}
+
+priv fn SigV4Url.parse(raw: str) -> SigV4Url fails { Error } {
+    if raw.len() == 0u64 || has_ctl_or_space(raw) {
+        fail ais_invalid_req("sigv4 url must be non-empty without whitespace or control bytes")
+    }
+    let .Some(host_start) = http_scheme_host_offset(raw) else {
+        fail ais_invalid_req("sigv4 url must start with http:// or https://")
+    }
+    // Reject `https:///path` and `https://\path` before WHATWG collapses extra authority slashes.
+    if host_start >= raw.len() || raw.byte(host_start) == '/' || raw.byte(host_start) == '\\' {
+        fail ais_invalid_req("sigv4 url must include a valid host")
+    }
+    let parsed = try {
+        std.url.parse(raw)?
+    } catch {
+        std.Malformed { .. } => fail ais_invalid_req("sigv4 url is malformed"),
+    }
+    if parsed.host.len() == 0u64 {
+        fail ais_invalid_req("sigv4 url must include a valid host")
+    }
+    let host = match parsed.port {
+        .Some(port) => "${parsed.host}:${port}",
+        .None => parsed.host.clone(),
+    }
+    let path = if parsed.path.len() > 0u64 { parsed.path.clone() } else { "/" }
+    let query = match parsed.query {
+        .Some(q) => q.clone(),
+        .None => "",
+    }
+    SigV4Url { host, path, query }
+}
+
+/// Collapses repeated slashes on the WHATWG-normalized `u.path`, then RFC 3986 encodes each segment
+/// (double encoding existing percent escapes such as `%3A` -> `%253A` for non-S3 services like
+/// Bedrock, matching `aws4fetch`).
+priv fn SigV4Url.canonical_uri(u: SigV4Url) -> str {
+    let n = u.path.len()
+    if n == 0u64 { return "/" }
+    let out = ""
+    let start = 0u64
+    let i = 0u64
+    while i <= n {
+        let at_end = i == n
+        if at_end || u.path.byte(i) == '/' {
+            if i > start {
+                out.push("/")
+                std.enc.push_percent(mut out, u.path[start..i].clone(), .Component)
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    if out.len() == 0u64 { return "/" }
+    if u.path.byte(n - 1u64) == '/' {
+        out.push("/")
+    }
+    out
+}
+
+priv fn SigV4Url.canonical_query(u: SigV4Url) -> str {
+    let n = u.query.len()
+    if n == 0u64 { return "" }
+    let params = Vec.new<QueryParam>()
+    let start = 0u64
+    let i = 0u64
+    while i <= n {
+        let at_end = i == n
+        if at_end || u.query.byte(i) == '&' {
+            if i > start {
+                let eq = start
+                while eq < i && u.query.byte(eq) != '=' {
+                    eq += 1u64
+                }
+                let raw_k = if eq > start { u.query[start..eq].clone() } else { "" }
+                let raw_v = if eq + 1u64 < i { u.query[(eq + 1u64)..i].clone() } else { "" }
+                let dec_k = ""
+                std.enc.push_percent_decode_form_lossy(mut dec_k, raw_k)
+                if dec_k.len() > 0u64 {
+                    let dec_v = ""
+                    std.enc.push_percent_decode_form_lossy(mut dec_v, raw_v)
+                    let enc_k = ""
+                    let enc_v = ""
+                    std.enc.push_percent(mut enc_k, dec_k, .Component)
+                    std.enc.push_percent(mut enc_v, dec_v, .Component)
+                    params.push(QueryParam { name: enc_k, value: enc_v })
+                }
+            }
+            start = i + 1u64
+        }
+        if at_end { break }
+        i += 1u64
+    }
+    params.sort_by({ a, b =>
+        std.text.cmp(a.name, b.name).then(std.text.cmp(a.value, b.value))
+    })
+    let out = ""
+    for idx in 0u64..params.len() {
+        if idx > 0u64 { out.push("&") }
+        out.push(params[idx].name)
+        out.push("=")
+        out.push(params[idx].value)
+    }
+    out
+}
+
+priv fn is_unsignable_sigv4_header(lower_name: str) -> bool {
+    match lower_name {
+        "authorization"
+        | "content-length"
+        | "user-agent"
+        | "presigned-expires"
+        | "expect"
+        | "x-amzn-trace-id"
+        | "range"
+        | "connection" => true,
+        _ => false,
+    }
+}
+
+priv fn collapse_header_whitespace(value: str) -> str {
+    let n = value.len()
+    let lo = 0u64
+    while lo < n && (value.byte(lo) == ' ' || value.byte(lo) == '\t') {
+        lo += 1u64
+    }
+    let hi = n
+    while hi > lo && (value.byte(hi - 1u64) == ' ' || value.byte(hi - 1u64) == '\t') {
+        hi -= 1u64
+    }
+    if lo >= hi { return "" }
+    let out = std.bytes.Bytes.with_capacity(hi - lo)
+    let in_ws = false
+    for i in lo..hi {
+        let b = value.byte(i)
+        if b == ' ' || b == '\t' {
+            if !in_ws {
+                out.push_byte(' ')
+                in_ws = true
+            }
+        } else {
+            out.push_byte(b)
+            in_ws = false
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// Validates and normalizes `creds` (treating an empty `session_token` as `.None`).
+priv fn validate_aws_credentials(
+    creds: AwsCredentials,
+    label: str,
+) -> AwsCredentials fails { Error } {
+    let access_key_id = require_secret(creds.access_key_id, "${label} access_key_id")?
+    if has_ctl_or_space(access_key_id) || access_key_id.contains("/") || access_key_id.contains(",") {
+        fail ais_invalid_req("${label} access_key_id must not contain whitespace, '/', or ','")
+    }
+    let secret_access_key = require_secret(
+        creds.secret_access_key,
+        "${label} secret_access_key",
+    )?
+    AwsCredentials {
+        access_key_id,
+        secret_access_key,
+        session_token: match creds.session_token {
+            .Some(tok) => {
+                if tok.len() == 0u64 {
+                    .None
+                } else {
+                    .Some(require_secret(tok, "${label} session_token")?)
+                }
+            },
+            .None => .None,
+        },
+    }
+}
+
+priv fn is_http_tchar(b: u8) -> bool {
+    if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+        return true
+    }
+    match b {
+        '!' | '#' | '$' | '%' | '&' | 0x27u8 | '*' | '+'
+        | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    }
+}
+
+/// Validates an HTTP header name against RFC 9110 `tchar` and rejects ASCII control bytes
+/// (`< 0x20` except HTAB `0x09`) and DEL (`0x7f`) in its value.
+priv fn validate_http_header(h: Header) fails { Error } {
+    if h.name.len() == 0u64 {
+        fail ais_invalid_req("HTTP header name must not be empty")
+    }
+    for i in 0u64..h.name.len() {
+        if !is_http_tchar(h.name.byte(i)) {
+            fail ais_invalid_req("HTTP header name contains invalid characters")
+        }
+    }
+    if has_header_ctl(h.value) {
+        fail ais_invalid_req("HTTP header value must not contain control characters")
+    }
+}
+
+priv fn merge_sigv4_header(mut merged: Vec<Header>, lower_name: str, norm_value: str) {
+    for i in 0u64..merged.len() {
+        if merged[i].name == lower_name {
+            let combined = "${merged[i].value},${norm_value}"
+            merged[i].value = combined
+            return
+        }
+    }
+    merged.push(Header { name: lower_name.clone(), value: norm_value.clone() })
+}
+
+/// Signs `req` with `creds` using `AWS4-HMAC-SHA256` and returns the signed header list, signed
+/// `host`, and computed `Authorization` header, `x-amz-date`, and `payload_hash`.
+///
+/// The returned `headers` preserve caller headers in order (stripping any `host`, and replacing
+/// `x-amz-date`, `authorization`, and — when `creds.session_token` is non-empty —
+/// `x-amz-security-token`). `host` is still signed in `SignedHeaders` and returned in
+/// `SigV4Signed.host`, not in `headers`. Repeated caller headers remain separate entries in
+/// `headers` and are joined with `,` when forming `canonical_headers`. A single non-empty
+/// caller-supplied `x-amz-content-sha256` is honored as `payload_hash` (empty, whitespace-only, or
+/// duplicate values fail with `InvalidRequest`); otherwise `x-amz-content-sha256` is omitted.
+pub fn sigv4_sign(req: SigV4Request, creds: AwsCredentials) -> SigV4Signed fails { Error } {
+    let valid_creds = validate_aws_credentials(creds, "sigv4")?
+    let session_tok = match valid_creds.session_token {
+        .Some(tok) => tok.clone(),
+        .None => "",
+    }
+    let service = require_scope_token(req.service, "sigv4 service")?
+    let aws_region = require_scope_token(req.r#region, "sigv4 region")?
+    let method_raw = require_nonempty_token(req.method, "sigv4 method")?
+    let method = std.text.ascii_upper_str(method_raw)
+    if req.timestamp_unix_s < SIGV4_MIN_UNIX_S || req.timestamp_unix_s > SIGV4_MAX_UNIX_S {
+        fail ais_invalid_req("sigv4 timestamp_unix_s is out of supported range")
+    }
+    let parsed = SigV4Url.parse(req.url)?
+    let amz_date = sigv4_format_amz_date(req.timestamp_unix_s)
+    let date_stamp = amz_date[0u64..8u64].clone()
+    let has_session = session_tok.len() > 0u64
+
+    let out_headers = Vec.new<Header>()
+    let merged = Vec.new<Header>()
+    let caller_payload_hash: Option<str> = .None
+    for h in req.headers {
+        validate_http_header(h)?
+        let lower = std.text.ascii_lower_str(h.name)
+        if lower == "host" || lower == "x-amz-date" || lower == "authorization" {
+            continue
+        }
+        if has_session && lower == "x-amz-security-token" {
+            continue
+        }
+        let norm = collapse_header_whitespace(h.value)
+        if lower == "x-amz-content-sha256" {
+            if caller_payload_hash.is_some() {
+                fail ais_invalid_req("sigv4 duplicate x-amz-content-sha256 header")
+            }
+            if norm.len() == 0u64 {
+                fail ais_invalid_req("sigv4 x-amz-content-sha256 header must not be empty")
+            }
+            caller_payload_hash = .Some(norm.clone())
+        }
+        out_headers.push(Header { name: h.name.clone(), value: h.value.clone() })
+        if !is_unsignable_sigv4_header(lower) {
+            merge_sigv4_header(mut merged, lower, norm)
+        }
+    }
+
+    out_headers.push(Header { name: "x-amz-date", value: amz_date.clone() })
+    merged.push(Header { name: "host", value: parsed.host.clone() })
+    merged.push(Header { name: "x-amz-date", value: amz_date.clone() })
+    if has_session {
+        let norm_tok = collapse_header_whitespace(session_tok)
+        out_headers.push(Header { name: "x-amz-security-token", value: session_tok })
+        merged.push(Header { name: "x-amz-security-token", value: norm_tok })
+    }
+    merged.sort_by({ a, b => std.text.cmp(a.name, b.name) })
+
+    let canonical_headers = ""
+    let signed_headers = ""
+    for i in 0u64..merged.len() {
+        if i > 0u64 { signed_headers.push(";") }
+        signed_headers.push(merged[i].name)
+        canonical_headers.push(merged[i].name)
+        canonical_headers.push(":")
+        canonical_headers.push(merged[i].value)
+        canonical_headers.push("\n")
+    }
+
+    let payload_hash = match caller_payload_hash {
+        .Some(h) => h,
+        .None => std.enc.hex_32(std.crypto.sha256(req.body)),
+    }
+    let canonical_uri = parsed.canonical_uri()
+    let canonical_query = parsed.canonical_query()
+    let canonical_request = "${method}\n${canonical_uri}\n${canonical_query}\n"
+    canonical_request.push(canonical_headers)
+    canonical_request.push("\n")
+    canonical_request.push(signed_headers)
+    canonical_request.push("\n")
+    canonical_request.push(payload_hash)
+
+    let scope = "${date_stamp}/${aws_region}/${service}/aws4_request"
+    let canon_hash = std.enc.hex_32(std.crypto.sha256(canonical_request))
+    let string_to_sign = "AWS4-HMAC-SHA256\n${amz_date}\n${scope}\n${canon_hash}"
+
+    let k_secret = "AWS4${valid_creds.secret_access_key}"
+    let k_date = std.crypto.hmac_sha256(k_secret, date_stamp)
+    let k_region = std.crypto.hmac_sha256(k_date, aws_region)
+    let k_service = std.crypto.hmac_sha256(k_region, service)
+    let k_signing = std.crypto.hmac_sha256(k_service, "aws4_request")
+    let signature = std.enc.hex_32(std.crypto.hmac_sha256(k_signing, string_to_sign))
+
+    let authorization = "AWS4-HMAC-SHA256 Credential=${valid_creds.access_key_id}/${scope}, "
+    authorization.push("SignedHeaders=${signed_headers}, Signature=${signature}")
+    out_headers.push(Header { name: "authorization", value: authorization.clone() })
+
+    SigV4Signed {
+        headers: out_headers,
+        host: parsed.host.clone(),
+        authorization,
+        amz_date,
+        payload_hash,
+    }
+}

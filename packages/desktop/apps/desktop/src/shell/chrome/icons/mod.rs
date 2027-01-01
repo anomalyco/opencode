@@ -1,6 +1,7 @@
 //! Project icons (`project-icon`) in this app's palette: soft candy dome tiles.
 
 use opencode_kit::model::Project;
+use opencode_ui::style::{DOT_BADGE, Dot, status_dot};
 use project_icon::{Finish, Look, Palette, Style};
 use rune::{Cx, El, el};
 
@@ -60,21 +61,24 @@ pub fn shortcut_badge(p: &Pal, shortcut: usize) -> El {
 }
 
 /// A session row's avatar (`SessionTabAvatarView`): the project's badge, the open-tab bar 6 before
-/// it when `open`, and the unread dot on its corner when `unread`, cut clear of the badge.
-pub fn session_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, open: bool, unread: bool) -> El {
-    let face = if unread {
+/// it when `open`, and the status dot on its corner when `dot` is set, cut clear of the badge.
+/// The bar only shows where open tabs are a visible list (Tabs or Sidebar › Manual); under
+/// Sidebar › Recent every session opened becomes a tab, so it would mark nearly every row.
+pub fn session_avatar(s: &App, p: &Pal, project: Option<&Project>, name: &str, open: bool, dot: Option<Dot>) -> El {
+    let face = if dot.is_some() {
         let project = project.map(Into::into).unwrap_or_else(|| project_icon::Project::named(name));
         s.appearance_state.icons.unread_face(&palette(p), project)
     } else { badge(s, p, project, name) };
     let mut avatar = el().key("badge").size(16.0, 16.0).a11y_hidden().child(face);
-    if open {
+    if open && !s.settings.new_navigation.recent_list() {
         // `h-3 w-0.5 rounded-[2px] bg-v2-background-bg-layer-04`, 6 before the avatar, centred.
         avatar = avatar.child(el().key("open").absolute(-6.0, 2.0).size(2.0, 12.0).radius(2.0).fill(p.q.layer4));
     }
-    if unread {
-        // `project-avatar.css:122-133`: a 6 pt `bg-accent` dot centred on the corner.
+    if let Some(dot) = dot {
+        // `project-avatar.css:122-133`: a 6 pt status dot centred on the corner, sharing the tab
+        // strip and sidebar's `dot_color` (accent for unread, warning for attention).
         // The corner is the physical top right in either direction, as the cutout's.
-        avatar = avatar.child(el().key("unread").absolute(13.0, -3.0).size(6.0, 6.0).radius(3.0).fill(p.bg_accent).unmirrored());
+        avatar = avatar.child(status_dot(p, dot, DOT_BADGE).absolute(13.0, -3.0).unmirrored());
     }
     avatar
 }

@@ -239,7 +239,8 @@ export function TextPart(props: {
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
           content={props.part.text.trim()}
-          streaming={props.message.time.completed === undefined}
+          // The text is final once the provider response ends, even while tools in the same step still run.
+          streaming={props.message.time.streamed === undefined && props.message.time.completed === undefined}
           tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}
