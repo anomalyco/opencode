@@ -1130,21 +1130,23 @@ const recentStart = (
   const start = oldestToDrop(entries, (entry) => Token.estimate(entry.text) + 1, keep)
   if (start > 0) return start
 
-  // Everything fits. Keep the latest exchange, including consecutive unanswered users such as a batch of steers,
+  // Everything fits. Keep the latest exchange, including consecutive unanswered inputs such as a batch of steers,
   // rather than only the last question or the whole conversation beside the summary.
-  const latestUser = entries.findLastIndex((entry) => entry.message.type === "user")
-  const latestReply = entries.findLastIndex((entry, index) => index < latestUser && entry.message.type === "assistant")
+  const latestInput = entries.findLastIndex((entry) => isTaskInput(entry.message))
+  const latestReply = entries.findLastIndex((entry, index) => index < latestInput && entry.message.type === "assistant")
   // Checkpoints are not recent-text entries. Their presence still gives an unanswered batch a prefix to summarize.
   if (
-    latestUser >= 0 &&
+    latestInput >= 0 &&
     latestReply < 0 &&
     previous &&
-    !entries.some((entry, index) => index > latestUser && entry.message.type === "assistant")
+    !entries.some((entry, index) => index > latestInput && entry.message.type === "assistant")
   )
     return 0
   // Without an earlier reply or checkpoint, leave a prefix to summarize rather than keeping all the history.
   const exchange =
-    latestReply < 0 ? latestUser : entries.findIndex((entry, index) => index > latestReply && entry.message.type === "user")
+    latestReply < 0
+      ? latestInput
+      : entries.findIndex((entry, index) => index > latestReply && isTaskInput(entry.message))
   if (exchange > 0) return exchange
 
   // One exchange, nothing older. Summarize it all and keep nothing, unless a previous summary already
