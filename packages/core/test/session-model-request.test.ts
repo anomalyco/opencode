@@ -1,9 +1,20 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Message, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
+import { Api, Message, Provider, ToolMessage, ToolResultPart, Media, UserMessage, TextPart } from "@opencode/ai/effect"
+import { ChatCompletions, CohereChat, Converse, Gemini, Messages, MistralChat, Responses } from "@opencode/ai/apis"
+import { openai } from "@opencode/ai/providers/openai"
+import { XAI } from "@opencode/ai/providers/xai"
+import { Stream } from "effect"
 import { boundMedia, unsupportedParts } from "@opencode/core/session/model-request"
 
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
+// Built via the package entrypoint like `ModelResolver`, which leaves `modalities` unset.
+const grok = XAI.model("grok-4.6", { apiKey: "k" })
+const openaiResponses = openai({ apiKey: "k" }).model("unknown")
+const aiSdk = Provider.make({
+  id: "custom",
+  apis: { language: Api.make({ name: "ai-sdk", kind: "language", stream: () => Stream.empty }) },
+})().model("m")
 
 describe("SessionModelRequest.unsupportedParts", () => {
   test("replaces unsupported user media with a visible error", () => {
@@ -125,7 +136,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
         }),
       ),
     ]
-    const result = unsupportedParts(messages, capabilities(["text", "image"]), "xai")
+    const result = unsupportedParts(messages, capabilities(["text", "image"]), grok)
 
     expect(result[0]?.content).toEqual([
       ...user,
@@ -144,7 +155,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
         ],
       },
     })
-    expect(unsupportedParts(messages, capabilities(["text", "image"]), "openai")).toEqual(messages)
+    expect(unsupportedParts(messages, capabilities(["text", "image"]), openaiResponses)).toEqual(messages)
   })
 
   test("replaces PDFs that need a password and keeps permissions-only ones", async () => {
@@ -306,7 +317,7 @@ describe("SessionModelRequest.unsupportedParts", () => {
     ]
     expect(unsupportedParts(bmpMsg, capabilities(["text", "image/bmp"]))[0]).toBe(bmpMsg[0])
 
-    const result = unsupportedParts(messages, accepts, "xai")
+    const result = unsupportedParts(messages, accepts, grok)
     expect(result[0]?.content).toMatchObject([
       { type: "media", filename: "photo.png", media: { mediaType: "image/jpeg" } },
       TextPart.make('ERROR: Cannot read "anim.png" (this model does not support image/gif input). Inform the user.'),
@@ -331,52 +342,62 @@ describe("SessionModelRequest.unsupportedParts", () => {
 
 describe("SessionModelRequest.unsupportedParts audio and video", () => {
   test("refuses audio and video on protocols that cannot carry them, even when the model lists them", () => {
-    const messages = [
-      Message.user([
-        { type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" },
-        { type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" },
-      ]),
-    ]
+    const audioPart = { type: "media" as const, media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" }
+    const videoPart = { type: "media" as const, media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" }
+    const messages = [Message.user([audioPart, videoPart])]
     const accepts = capabilities(["text", "audio", "video"])
 
-    expect(unsupportedParts(messages, accepts, "google", "generate-content")).toEqual(messages)
-    expect(unsupportedParts(messages, accepts, "openrouter", "chat-completions")[0]?.content).toEqual([
+    expect(unsupportedParts(messages, accepts, { api: Gemini })).toEqual(messages)
+    expect(unsupportedParts(messages, accepts, { api: ChatCompletions })).toEqual(messages)
+    expect(unsupportedParts(messages, accepts, { api: CohereChat })[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (the cohere-chat API does not support audio input). Inform the user.'),
+      TextPart.make('ERROR: Cannot read "clip.mp4" (the cohere-chat API does not support video input). Inform the user.'),
+    ])
+    expect(unsupportedParts(messages, accepts, { api: Messages })[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (the messages API does not support audio input). Inform the user.'),
+      videoPart,
+    ])
+    expect(unsupportedParts(messages, accepts, { api: MistralChat })[0]?.content).toEqual([
+      audioPart,
       TextPart.make(
-        'ERROR: Cannot read "clip.wav" (the chat-completions API does not support audio input). Inform the user.',
-      ),
-      TextPart.make(
-        'ERROR: Cannot read "clip.mp4" (the chat-completions API does not support video input). Inform the user.',
+        'ERROR: Cannot read "clip.mp4" (the mistral-chat API does not support video input). Inform the user.',
       ),
     ])
-    expect(unsupportedParts(messages, capabilities(["text"]), "openrouter", "chat-completions")[0]?.content).toEqual([
+    const mov = Message.user({ type: "media", media: Media.base64("AAAA", "video/mov"), filename: "clip.mov" })
+    expect(unsupportedParts([mov], accepts, { api: Converse })[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.mov" (the converse API does not support video/mov input). Inform the user.'),
+    ])
+    expect(unsupportedParts(messages, capabilities(["text"]), { api: CohereChat })[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
   })
 
-  test("carries audio but not video on Responses, as the model's modalities allow", () => {
+  test("follows each Responses protocol's declared audio and video support", () => {
     const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
     const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" })
 
-    expect(unsupportedParts([audio], capabilities(["text", "audio/wav"]), "openai", "responses")[0]).toBe(audio)
-    expect(unsupportedParts([audio], capabilities(["text", "image"]), "openai", "responses")[0]?.content).toEqual([
+    expect(unsupportedParts([audio], capabilities(["text", "audio/wav"]), openaiResponses)[0]).toBe(audio)
+    expect(unsupportedParts([audio], capabilities(["text", "image"]), openaiResponses)[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
-    expect(unsupportedParts([video], capabilities(["text", "video"]), "openai", "responses")[0]?.content).toEqual([
-      TextPart.make('ERROR: Cannot read "clip.mp4" (the responses API does not support video input). Inform the user.'),
+    expect(unsupportedParts([video], capabilities(["text", "video"]), openaiResponses)[0]).toBe(video)
+    expect(unsupportedParts([audio], capabilities(["text", "audio"]), { api: Responses })[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (the responses API does not support audio input). Inform the user.'),
     ])
+    expect(unsupportedParts([video], capabilities(["text", "video"]), { api: Responses })[0]).toBe(video)
   })
 
   test("carries audio and video to AI SDK models, as the model's modalities allow", () => {
     const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
     const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" })
 
-    expect(unsupportedParts([audio], capabilities(["text", "audio"]), "custom", "ai-sdk")[0]).toBe(audio)
-    expect(unsupportedParts([audio], capabilities(["text"]), "custom", "ai-sdk")[0]?.content).toEqual([
+    expect(unsupportedParts([audio], capabilities(["text", "audio"]), aiSdk)[0]).toBe(audio)
+    expect(unsupportedParts([audio], capabilities(["text"]), aiSdk)[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
     ])
-    expect(unsupportedParts([video], capabilities(["text", "video"]), "custom", "ai-sdk")[0]).toBe(video)
-    expect(unsupportedParts([video], capabilities(["text", "audio"]), "custom", "ai-sdk")[0]?.content).toEqual([
+    expect(unsupportedParts([video], capabilities(["text", "video"]), aiSdk)[0]).toBe(video)
+    expect(unsupportedParts([video], capabilities(["text", "audio"]), aiSdk)[0]?.content).toEqual([
       TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
     ])
   })
