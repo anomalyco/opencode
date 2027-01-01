@@ -117,6 +117,8 @@ export interface Resolved {
   readonly model: AIModel
   /** Selected catalog identity. Durable records and displays must use this, never the API model id. */
   readonly ref: Ref
+  /** Whether the "none" variant only turns thinking off, without setting an effort level. */
+  readonly noneDisablesThinking?: boolean
   /** Catalog model family, when the provider supplies one. */
   readonly family?: Info["family"]
   /** The stored credential the route authenticates with. Unset for an environment key or an identity token. */
@@ -671,8 +673,15 @@ export const layer = Layer.effect(
         credential,
         dependencies,
       )
+      const none = selected.variants.find((item) => item.id === "none")?.settings
       return {
         model,
+        noneDisablesThinking:
+          none !== undefined &&
+          isRecord(none.thinking) &&
+          none.thinking.type === "disabled" &&
+          none.effort === undefined &&
+          none.reasoningEffort === undefined,
         ref: Ref.make({
           id: selected.id,
           providerID: selected.providerID,
