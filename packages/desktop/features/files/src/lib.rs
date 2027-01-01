@@ -347,6 +347,7 @@ impl SessionFiles {
             && image::evicted(self, path).is_none()
             && !self.videos.contains_key(path)
             && !self.pdfs.contains_key(path)
+            && !(html::is_live_preview_path(path) && markdown::shows_rendered(self, path))
             && !(markdown::is_markdown(path) && markdown::shows_rendered(self, path))
     }
 
@@ -355,6 +356,7 @@ impl SessionFiles {
             d.content().is_text()
                 && (markdown::is_markdown(path)
                     || image::is_svg(path)
+                    || html::is_live_preview_path(path)
                     || self.html.contains_key(path)
                     || self.tables.contains_key(path)
                     || self.evicted_previews.contains_key(path)

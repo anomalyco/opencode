@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use browser_pane::{ContextKind, PermissionStore, PreviewSpec, TabDriver};
-use browser_policy::{AppSchemeSource, Refusal};
+use browser_policy::AppSchemeSource;
 use opencode_kit::client::Server;
 use opencode_kit::model::{NoteComment, SessionInfo};
 use opencode_kit::servers::ServerKey;
@@ -89,7 +89,6 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
     fn parked_session_directory(&self, key: &ServerKey, sid: &str) -> Option<String>;
     fn open_tab_directory(&self, key: &ServerKey, sid: &str) -> Option<String>;
     fn draft_dir(&self) -> &str;
-    fn home_dir(&self) -> Option<&str>;
     fn open_session_tab(&mut self, server: &ServerKey, sid: &str, tx: &mut Tx);
     fn reveal_tab_in_pane(&mut self, server: &ServerKey, sid: &str, tab_id: u64, tx: &mut Tx);
 
@@ -351,12 +350,6 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
         driver: Option<TabDriver>,
     ) -> u64;
     fn start_browser_install(&mut self);
-    fn broad_workspace_refusal_for(
-        &self,
-        owner: Option<&ServerKey>,
-        sid: Option<&str>,
-        fallback_dir: Option<&str>,
-    ) -> Option<Refusal>;
 
     // --- Surface helpers shared with `surfaces/browser/rpc/**` ---
 
@@ -402,13 +395,6 @@ pub trait BrowserSurfaceHost: BrowserLinksHost {
         suffix: &str,
         agent: bool,
     ) -> PreviewTarget;
-    fn broad_workspace_refusal_for_path(
-        &self,
-        owner: Option<&ServerKey>,
-        sid: Option<&str>,
-        fallback_dir: Option<&str>,
-        target: &str,
-    ) -> Option<Refusal>;
     fn mark_browser_tab_unseen(&mut self, tab_id: u64);
     fn navigate_browser_tab(&mut self, tab_id: u64, url: &str);
     fn navigate_browser_tab_with_agent(&mut self, tab_id: u64, url: &str, agent: bool);

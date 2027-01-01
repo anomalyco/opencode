@@ -277,65 +277,16 @@ impl App {
         }
     }
 
-    /// Why session `sid`'s folder is refused for browser previews as too broad (`$HOME` or a
-    /// filesystem/system/broad-home root), if any.
+    /// Process-wide local root pin for browser previews on this machine's sidecar, permitting any
+    /// verified local directory (including `$HOME` and broad folders) while still refusing UNC,
+    /// device, non-local, and unreadable paths.
     #[cfg(not(target_arch = "wasm32"))]
-    #[allow(dead_code)]
-    pub(crate) fn broad_workspace_refusal(&self, sid: Option<&str>) -> Option<browser_policy::Refusal> {
-        self.broad_workspace_refusal_for(None, sid, None)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn broad_workspace_refusal_for(
-        &self,
-        owner: Option<&opencode_kit::servers::ServerKey>,
-        sid: Option<&str>,
-        fallback_dir: Option<&str>,
-    ) -> Option<browser_policy::Refusal> {
-        let dir = self.browser_session_directory_for(owner, sid?, fallback_dir);
-        if dir.is_empty() {
+    pub(crate) fn pinned_sidecar_preview_root(&self, raw_dir: &str) -> Option<String> {
+        if raw_dir.is_empty() {
             return None;
         }
-        use browser_policy::{LocalWorkspaceRoot, Refusal, WorkspaceRootSafety};
-        if self.session_server_is_local_for(owner, sid) {
-            match self.pinned_sidecar_root_status(&dir) {
-                LocalWorkspaceRoot::Home => Some(Refusal::HomeWorkspace),
-                LocalWorkspaceRoot::Broad => Some(Refusal::BroadWorkspace),
-                _ => None,
-            }
-        } else {
-            match browser_policy::classify_workspace_root(&dir, None) {
-                WorkspaceRootSafety::Home => Some(Refusal::HomeWorkspace),
-                WorkspaceRootSafety::Broad => Some(Refusal::BroadWorkspace),
-                _ => None,
-            }
-        }
-    }
-
-    /// Returns the broad-workspace refusal when decoded local `target` lies inside session `sid`'s
-    /// broad folder (used only to pick accurate refusal copy; never grants file access).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn broad_workspace_refusal_for_path(
-        &self,
-        owner: Option<&opencode_kit::servers::ServerKey>,
-        sid: Option<&str>,
-        fallback_dir: Option<&str>,
-        target: &str,
-    ) -> Option<browser_policy::Refusal> {
-        let broad = self.broad_workspace_refusal_for(owner, sid, fallback_dir)?;
-        let dir = self.browser_session_directory_for(owner, sid?, fallback_dir);
-        if browser_policy::path_within_root_lex(target, &dir) {
-            return Some(broad);
-        }
-        if matches!(broad, browser_policy::Refusal::HomeWorkspace)
-            && let Some(h) = self.home_dir_opt()
-            && (browser_policy::path_within_root_lex(target, h)
-                || browser_policy::resolve_local_home(h)
-                    .is_some_and(|ch| browser_policy::path_within_root_lex(target, &ch)))
-        {
-            return Some(broad);
-        }
-        None
+        let home = (!self.home.is_empty()).then_some(self.home.as_str());
+        opencode_feature_open_in::pinned_open_in_root(raw_dir, home)
     }
 
     /// The app last picked (Desktop's `plugin.file` `openInApp`).

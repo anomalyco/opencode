@@ -1,10 +1,10 @@
-//! Optional inline browser preview for workspace HTML in the Files viewer.
+//! Inline browser preview for HTML files in the Files viewer.
 //!
-//! The Files feature asks [`FilesHost::browser_file_viewer`] for a live view and otherwise falls
-//! back to its inert static HTML preview. This module is the desktop host implementation: it keeps
-//! hidden isolated `oc-preview://` browser tabs for open HTML file tabs, binds them to the session
-//! server, and mounts their CEF surfaces directly in the file viewer without creating side-panel
-//! browser tabs.
+//! On native desktop, this keeps hidden isolated `oc-preview://` browser tabs for open non-virtual
+//! HTML file tabs (both inside and outside the session folder), binds them to the session server,
+//! and mounts their CEF surfaces directly in the file viewer without creating side-panel browser
+//! tabs. When the browser engine is unavailable, installing, or fails to load, it renders an
+//! explicit status card with a `View source` action rather than falling back to stripped text.
 
 use std::collections::HashMap;
 
@@ -12,7 +12,7 @@ use opencode_kernel::Slot;
 use opencode_ui::palette::Pal;
 use rune::{El, Tx};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::col;
+mod view;
 
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,21 +32,29 @@ pub struct HtmlPreviews {
     rev: u64,
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 enum HtmlPreviewPhase {
     /// Entry registered, hidden preview tab not opened yet.
     Spawning,
     /// Hidden browser tab attached to this file tab.
-    Attached { tab_id: u64, last_loading: bool, last_load_error: Option<String> },
+    Attached {
+        tab_id: u64,
+        last_loading: bool,
+        last_load_error: Option<String>,
+        last_refusal: Option<String>,
+    },
     /// Path resolution refused this live preview; terminal until the file tab closes.
     Refused(&'static str),
 }
 
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 struct HtmlPreviewEntry {
     phase: HtmlPreviewPhase,
     doc_rev: u64,
 }
 
 impl HtmlPreviewEntry {
+    #[cfg(not(target_arch = "wasm32"))]
     fn tab_id(&self) -> Option<u64> {
         match self.phase {
             HtmlPreviewPhase::Attached { tab_id, .. } => Some(tab_id),
@@ -54,6 +62,7 @@ impl HtmlPreviewEntry {
         }
     }
 
+    #[cfg(feature = "perf-monitor")]
     fn error(&self) -> Option<&str> {
         match self.phase {
             HtmlPreviewPhase::Refused(code) => Some(code),
@@ -87,13 +96,7 @@ impl HtmlPreviews {
     }
 }
 
-fn is_html_path(path: &str) -> bool {
-    std::path::Path::new(path)
-        .extension()
-        .and_then(std::ffi::OsStr::to_str)
-        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
-}
-
+#[cfg(not(target_arch = "wasm32"))]
 fn surface_key(sid: &str, path: &str) -> String {
     ["files-html-browser-", sid, "-", path].concat()
 }
@@ -110,14 +113,6 @@ fn can_open_preview(app: &App) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn has_html_doc(app: &App, sid: &str, path: &str) -> bool {
-    app.files()
-        .sessions
-        .get(sid)
-        .is_some_and(|ws| ws.has_html_document(path))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn doc_rev(app: &App, sid: &str, path: &str) -> u64 {
     app.files()
         .sessions
@@ -128,14 +123,17 @@ fn doc_rev(app: &App, sid: &str, path: &str) -> u64 {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn is_rendered_html(app: &App, sid: &str, path: &str) -> bool {
-    app.kernel
-        .slots
-        .try_untracked(&crate::files::FILES)
-        .and_then(|files| files.sessions.get(sid))
-        .is_some_and(|ws| ws.shown_html(path).is_some())
+    crate::files::html::is_html_path(path)
+        && !crate::files::data::is_virtual(path)
+        && app
+            .kernel
+            .slots
+            .try_untracked(&crate::files::FILES)
+            .and_then(|files| files.sessions.get(sid))
+            .is_some_and(|ws| crate::files::markdown::shows_rendered(ws, path))
 }
 
-/// Returns `true` when any inline HTML browser preview entry exists.
+/// Returns `true` when no inline HTML browser preview entry exists.
 pub fn is_empty(app: &App) -> bool {
     app.kernel
         .slots
@@ -143,16 +141,20 @@ pub fn is_empty(app: &App) -> bool {
         .is_none_or(|p| p.entries.is_empty())
 }
 
-/// Whether a live inline browser preview is registered for `(sid, path)`.
-pub fn has_entry(app: &App, sid: &str, path: &str) -> bool {
-    app.kernel
-        .slots
-        .try_untracked(&HTML_PREVIEWS)
-        .is_some_and(|p| {
-            p.entries
-                .get(&(sid.to_owned(), path.to_owned()))
-                .is_some_and(|e| e.tab_id().is_some())
-        })
+/// Whether the inline browser preview owns rendering for `path` (instead of the static
+/// `html::Page` reader used on `wasm32`, mock-browser fixtures, and virtual files).
+pub fn handles_path(app: &App, path: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (app, path);
+        false
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::files::html::is_html_path(path)
+            && !app.use_mock_browser()
+            && !crate::files::data::is_virtual(path)
+    }
 }
 
 /// Whether `tab_id` belongs to an inline Files-pane HTML preview (hidden from user browser tabs).
@@ -312,11 +314,8 @@ fn desired_keys(app: &App) -> Vec<(String, String)> {
         .into_iter()
         .filter(|(sid, path)| {
             active_sid.as_deref().is_none_or(|active| active == sid)
-                && is_html_path(path)
-                && !crate::files::data::is_outside(path)
-                && has_html_doc(app, sid, path)
-                // Only a rendered HTML preview (not forced source from an agent/plugin open)
-                // may start a live script-running browser preview.
+                // Only a rendered, non-virtual HTML preview (not forced source from an
+                // agent/plugin open) may start a live script-running browser preview.
                 && is_rendered_html(app, sid, path)
         })
         .collect();
@@ -353,11 +352,12 @@ pub fn has_pending_work(app: &App) -> bool {
             match &entry.phase {
                 HtmlPreviewPhase::Spawning => return true,
                 HtmlPreviewPhase::Refused(_) => {}
-                HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } => {
+                HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error, last_refusal } => {
                     let Some(tab) = host.tab(*tab_id) else { return true };
                     if tab.loading
                         || *last_loading
                         || tab.load_error != *last_load_error
+                        || tab.refusal != *last_refusal
                         || doc_rev(app, &key.0, &key.1) != entry.doc_rev
                     {
                         return true;
@@ -445,13 +445,16 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                 match &entry.phase {
                     HtmlPreviewPhase::Spawning => spawn_keys.push(key.clone()),
                     HtmlPreviewPhase::Refused(_) => {}
-                    HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } => {
+                    HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error, last_refusal } => {
                         if let Some(tab) = host.tab(*tab_id) {
                             let rev = doc_rev(app, &key.0, &key.1);
                             if rev != entry.doc_rev {
                                 reload.push((*tab_id, key.clone(), rev));
                             }
-                            if tab.loading != *last_loading || tab.load_error != *last_load_error {
+                            if tab.loading != *last_loading
+                                || tab.load_error != *last_load_error
+                                || tab.refusal != *last_refusal
+                            {
                                 snapshots_changed = true;
                             }
                         } else {
@@ -503,7 +506,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             }
         }
         for key in spawn_keys {
-            let phase = match app.resolve_workspace_file_target(&key.0, &key.1, false) {
+            let target = if crate::files::data::is_outside(&key.1) {
+                app.resolve_outside_html_target(&key.0, &key.1)
+            } else {
+                app.resolve_workspace_file_target(&key.0, &key.1, false)
+            };
+            let phase = match target {
                 PreviewTarget::Preview { display_url, spec } => {
                     let prev_focused = app
                         .workspace_panes
@@ -522,7 +530,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
                         app.workspace_panes.browser.host.focus_tab(prev);
                     }
                     app.bind_preview_tab_for(tab_id, None, Some(&key.0));
-                    HtmlPreviewPhase::Attached { tab_id, last_loading: true, last_load_error: None }
+                    HtmlPreviewPhase::Attached {
+                        tab_id,
+                        last_loading: true,
+                        last_load_error: None,
+                        last_refusal: None,
+                    }
                 }
                 PreviewTarget::Refused(code) => HtmlPreviewPhase::Refused(code),
                 PreviewTarget::NotPreview => HtmlPreviewPhase::Refused("browser.address.workspace"),
@@ -539,11 +552,12 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
             let host = &rune::Tracked::untracked(&app.workspace_panes.browser).host;
             let previews = app.kernel.slots.get_mut(&HTML_PREVIEWS);
             for entry in previews.entries.values_mut() {
-                if let HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } = &mut entry.phase
+                if let HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error, last_refusal } = &mut entry.phase
                     && let Some(tab) = host.tab(*tab_id)
                 {
                     *last_loading = tab.loading;
                     *last_load_error = tab.load_error.clone();
+                    *last_refusal = tab.refusal.clone();
                 }
             }
             previews.rev = previews.rev.wrapping_add(1);
@@ -565,7 +579,7 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !is_html_path(path) {
+        if !crate::files::html::is_html_path(path) {
             return 0;
         }
         use std::hash::{Hash, Hasher};
@@ -579,10 +593,10 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
             match &entry.phase {
                 HtmlPreviewPhase::Spawning => 0u8.hash(&mut h),
                 HtmlPreviewPhase::Refused(code) => (2u8, code).hash(&mut h),
-                HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error } => {
-                    (1u8, tab_id, last_loading, last_load_error.as_deref()).hash(&mut h);
+                HtmlPreviewPhase::Attached { tab_id, last_loading, last_load_error, last_refusal } => {
+                    (1u8, tab_id, last_loading, last_load_error.as_deref(), last_refusal.as_deref()).hash(&mut h);
                     if let Some(tab) = browser.host.tab(*tab_id) {
-                        (tab.loading, tab.load_error.as_deref()).hash(&mut h);
+                        (tab.loading, tab.load_error.as_deref(), tab.refusal.as_deref()).hash(&mut h);
                     }
                     browser
                         .host
@@ -595,7 +609,8 @@ pub fn doc_version_stamp(app: &App, sid: &str, path: &str) -> u64 {
     }
 }
 
-/// Host-provided live browser surface for HTML file `(sid, path)`, mounted inside the Files viewer.
+/// Host-provided live browser surface (or engine status/error card) for HTML file `(sid, path)`,
+/// mounted inside the Files viewer.
 pub fn view(app: &App, p: &Pal, sid: &str, path: &str) -> Option<El> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -604,78 +619,6 @@ pub fn view(app: &App, p: &Pal, sid: &str, path: &str) -> Option<El> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if app.use_mock_browser() || !app.browser_preview_supported() {
-            return None;
-        }
-        if app.workspace_panes.browser.host.status() != EngineStatus::Ready {
-            return None;
-        }
-        let entry = app
-            .kernel
-            .slots
-            .try_untracked(&HTML_PREVIEWS)?
-            .entries
-            .get(&(sid.to_owned(), path.to_owned()))?;
-        let HtmlPreviewPhase::Attached { tab_id: tid, .. } = entry.phase else {
-            return None;
-        };
-        if app.workspace_panes.browser.host.tab(tid).is_none() {
-            return None;
-        }
-        let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
-        let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
-        let zoom = app.effective_zoom();
-        let surface_id = crate::surfaces::browser::view::surface_instance_id(3, "file", sid, Some(path));
-        let key = surface_key(sid, path);
-        let surface = app
-            .workspace_panes
-            .browser
-            .host
-            .surface_el(
-                key,
-                surface_id,
-                tid,
-                scale / zoom,
-                zoom,
-                |s: &mut App| &mut s.workspace_panes.browser.host,
-                focus_html_tab,
-            )
-            .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
-                let previews = s.kernel.slots.get_mut(&HTML_PREVIEWS);
-                if focused {
-                    previews.focused_tab = Some(tid);
-                } else if previews.focused_tab == Some(tid) {
-                    previews.focused_tab = None;
-                }
-            });
-        let bars = crate::surfaces::browser::prompts::view_bars(app, p, tid);
-        let modal = crate::surfaces::browser::prompts::view_modal(app, p, tid);
-        Some(
-            col()
-                .key(["files-html-browser-wrap-", sid, "-", path].concat())
-                .grow(1.0)
-                .min_w(0.0)
-                .min_h(0.0)
-                .w_full()
-                .fill(p.bg_base)
-                .children(bars)
-                .child(
-                    col()
-                        .key(["files-html-browser-page-", sid, "-", path].concat())
-                        .grow(1.0)
-                        .min_h(0.0)
-                        .w_full()
-                        .child(surface)
-                        .children(modal),
-                ),
-        )
+        view::view(app, p, sid, path)
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn focus_html_tab(s: &mut App, tid: u64) {
-    s.composer.focused = false;
-    s.kernel.slots.get_mut(&crate::panels::SIDE).focus.focus();
-    s.kernel.slots.get_mut(&HTML_PREVIEWS).focused_tab = Some(tid);
-    s.workspace_panes.browser.host.focus_embed_tab(tid);
 }

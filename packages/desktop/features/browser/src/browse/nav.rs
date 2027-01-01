@@ -22,7 +22,7 @@ use super::BrowseHost;
 use super::relay::global_hub;
 use crate::host::BrowserSurfaceHost;
 use crate::preview::{
-    PreviewTarget, browser_session_directory_for, can_navigate_preview_in_place, home_dir_opt,
+    PreviewTarget, browser_session_directory_for, can_navigate_preview_in_place,
     resolve_preview_target_for, resolve_workspace_file_target_with_suffix,
     session_server_is_local_for,
 };
@@ -45,13 +45,12 @@ pub(super) fn try_navigate_preview_in_place(
     if hibernated || app.use_mock_browser() {
         return None;
     }
-    let home = home_dir_opt(app);
     let ok = app.browser_untracked().host.tab(tab_id).is_some_and(|t| {
         t.has_engine_tab()
             && t.engine_confirmed()
             && t.refusal.is_none()
             && t.load_error.is_none()
-            && t.preview_spec.as_ref().is_some_and(|cur| can_navigate_preview_in_place(cur, spec, home))
+            && t.preview_spec.as_ref().is_some_and(|cur| can_navigate_preview_in_place(cur, spec))
     });
     if !ok {
         return None;
@@ -387,8 +386,6 @@ fn refusal_message(
     let has_roots = !app.browser_file_roots_for(Some(owner), Some(sid), fb).is_empty();
     let why = match code {
         "browser.address.credentials" => browser_pane::policy::Refusal::Credentials,
-        "browser.address.home" => browser_pane::policy::Refusal::HomeWorkspace,
-        "browser.address.broad_workspace" => browser_pane::policy::Refusal::BroadWorkspace,
         "browser.address.workspace" => browser_pane::policy::Refusal::Workspace,
         _ => browser_pane::policy::Refusal::Web,
     };

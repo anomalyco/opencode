@@ -150,25 +150,19 @@ enum Item {
     },
 }
 
-impl super::SessionFiles {
-    /// Whether `path` has a parsed HTML preview waiting in this session (even while source mode
-    /// is showing), for host-provided inline browser previews.
-    pub fn has_html_document(&self, path: &str) -> bool {
-        self.html.contains_key(path)
-    }
-
-    /// Whether any HTML preview is parsed in this session.
-    pub fn has_any_html_document(&self) -> bool {
-        !self.html.is_empty()
-    }
-}
-
 #[cfg(target_arch = "wasm32")]
 pub(crate) use split_bridge::{is_loaded, on_open_preview, parse_if_loaded, retry_if_failed};
 
-pub(crate) fn is_html_path(path: &str) -> bool {
+pub fn is_html_path(path: &str) -> bool {
     std::path::Path::new(path).extension().and_then(std::ffi::OsStr::to_str)
         .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"))
+}
+
+/// Whether `path` renders through the host's embedded browser on native builds, including
+/// empty-body SPA/canvas shells and files above `RENDER_LIMIT` that the static reader skips.
+#[inline]
+pub(crate) fn is_live_preview_path(path: &str) -> bool {
+    cfg!(not(target_arch = "wasm32")) && is_html_path(path) && !super::data::is_virtual(path)
 }
 
 #[inline]

@@ -50,11 +50,11 @@ pub enum OpenOutcome {
     Missing,
 }
 
-/// Pins a workspace root directory by opening it and capturing its canonical final path + OS
-/// volume/inode identity. Returns `None` if the directory does not exist, is not a safe
-/// workspace root, or cannot be verified by the OS.
-pub fn pin_root(workspace: &str, home: Option<&str>) -> Option<RootPin> {
-    if !browser_policy::is_safe_workspace_root(workspace, home) {
+/// Pins a local preview root directory by opening it and capturing its canonical final path + OS
+/// volume/inode identity. Returns `None` if the directory does not exist, is UNC/device/non-local,
+/// or cannot be verified by the OS.
+pub fn pin_root(workspace: &str) -> Option<RootPin> {
+    if !browser_policy::is_valid_workspace_root(workspace) {
         return None;
     }
     // Resolve local symlinks/junctions via reparse metadata / `openat(O_NOFOLLOW)` BEFORE calling
@@ -62,14 +62,8 @@ pub fn pin_root(workspace: &str, home: Option<&str>) -> Option<RootPin> {
     // refused with zero network touch.
     let verified = browser_policy::resolve_local_root(workspace).ok()?;
     let pin = os::pin_dir(Path::new(&verified.path))?;
-    if !browser_policy::is_safe_workspace_root(&pin.canonical_path, home) {
+    if !browser_policy::is_valid_workspace_root(&pin.canonical_path) {
         return None;
-    }
-    if let Some(h) = home {
-        let canon_home = browser_policy::resolve_local_home(h);
-        if !browser_policy::is_safe_workspace_root(&pin.canonical_path, canon_home.as_deref()) {
-            return None;
-        }
     }
     Some(pin)
 }
@@ -82,12 +76,11 @@ pub fn open_verified_file(
     document: &str,
     rel_path: &str,
     entry: bool,
-    home: Option<&str>,
 ) -> OpenOutcome {
     if !preview_path_valid(rel_path, cfg!(windows)) {
         return OpenOutcome::Denied;
     }
-    if !preview_allowed(workspace, document, rel_path, entry, home) {
+    if !preview_allowed(workspace, document, rel_path, entry) {
         return OpenOutcome::Denied;
     }
     let Some(before) = os::pin_dir(Path::new(workspace)) else {
@@ -108,7 +101,7 @@ pub fn open_verified_file(
         return OpenOutcome::Denied;
     };
     if !preview_path_valid(&verified_rel, cfg!(windows))
-        || !preview_allowed(&pin.canonical_path, document, &verified_rel, entry, home)
+        || !preview_allowed(&pin.canonical_path, document, &verified_rel, entry)
     {
         return OpenOutcome::Denied;
     }

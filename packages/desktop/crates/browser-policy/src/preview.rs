@@ -6,7 +6,7 @@
 //! `crates/browser-pane`, and `apps/desktop` enforce the exact same rules.
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::is_safe_workspace_root;
+use crate::is_valid_workspace_root;
 use crate::{
     contains_escaped_sep_or_nul, is_windows_device_name, percent_decode, valid_windows_segment,
 };
@@ -198,12 +198,16 @@ pub fn preview_url(grant_host: &str, rel_path: &str, suffix: &str) -> String {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn relative_to_root(target: &str, root: &str) -> Option<String> {
     let t = target.replace('\\', "/");
-    let r = root.replace('\\', "/");
-    let r = r.trim_end_matches('/');
+    let r_norm = root.replace('\\', "/");
+    let is_win = root_is_windows(root);
+    if r_norm == "/" {
+        let rel = t.strip_prefix('/')?;
+        return (!rel.starts_with('/') && preview_path_valid(rel, is_win)).then(|| rel.to_owned());
+    }
+    let r = r_norm.trim_end_matches('/');
     if r.is_empty() || t.len() <= r.len() {
         return None;
     }
-    let is_win = root_is_windows(root);
     let matches_prefix = if is_win {
         t.as_bytes()[..r.len()].eq_ignore_ascii_case(r.as_bytes())
     } else {
@@ -308,15 +312,21 @@ pub fn parse_preview_url(url: &str, grant_host: &str, windows_rules: bool) -> Op
     Some((rel, suffix.to_owned()))
 }
 
-/// Whether a preview of `document` inside `root` may read `path` (`disk/preview-scope.ts:9-45`).
+/// Whether a preview of `document` inside `root` may read `path`.
 ///
-/// - Entry document (`entry == true && path == document && is_html_path(document)`) is allowed once
-///   so an explicit preview of `.well-known/index.html` works without opening sibling dotfiles.
-/// - Subresources and linked pages must remain inside `document`'s folder or subfolders, under a
-///   safe workspace directory (never `/`, drive root, UNC root, `$HOME`, `Desktop`/`Documents`/
-///   `Downloads`/`AppData`/`Library`), with zero dot-segments or secret filenames.
+/// - `root` may be any valid absolute, non-UNC, non-device directory (including `$HOME`,
+///   `Downloads`, `/`, and drive roots); previews already run in an isolated, offline
+///   `oc-preview://` context with no cookies, extensions, or outbound network.
+/// - Entry HTML (`entry == true && path == document && is_html_path(document)`) is allowed once
+///   so an explicit preview of a dot-prefixed HTML file works without exposing sibling dotfiles.
+/// - Subresources and linked pages must stay inside `document`'s folder or subfolders, and
+///   segments *beneath* `document`'s folder must not be dotfiles or secret filenames (ancestor
+///   dot-directories such as `~/.local/share/opencode/...` or `.opencode/...` are allowed).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn preview_allowed(root: &str, document: &str, path: &str, entry: bool, home: Option<&str>) -> bool {
+pub fn preview_allowed(root: &str, document: &str, path: &str, entry: bool) -> bool {
+    if !is_valid_workspace_root(root) {
+        return false;
+    }
     let win_rules = root_is_windows(root);
     let doc_norm = document.replace('\\', "/");
     let path_norm = path.replace('\\', "/");
@@ -336,34 +346,24 @@ pub fn preview_allowed(root: &str, document: &str, path: &str, entry: bool, home
     if doc.iter().any(|p| bad_part(p)) || file.iter().any(|p| bad_part(p)) {
         return false;
     }
-    let folder = &doc[..doc.len() - 1];
-    let dir = if folder.is_empty() {
-        root.trim_end_matches(['/', '\\']).to_owned()
-    } else {
-        format!("{}/{}", root.trim_end_matches(['/', '\\']), folder.join("/"))
-    };
-    // Always enforce workspace-root safety BEFORE the one-shot entry HTML early return so neither
-    // local nor remote previews can target `/`, drive roots, UNC roots, or broad home/system folders.
-    if !is_safe_workspace_root(root, home) || !is_safe_workspace_root(&dir, home) {
-        return false;
-    }
     let same = doc == file;
     if entry && same && is_html_path(&doc_norm) {
         return true;
     }
+    let folder = &doc[..doc.len() - 1];
     if file.len() <= folder.len() || !folder.iter().zip(file.iter()).all(|(a, b)| a == b) {
         return false;
     }
-    !file.iter().any(|part| is_hidden_or_secret_segment(part, win_rules))
+    !file[folder.len()..].iter().any(|part| is_hidden_or_secret_segment(part, win_rules))
 }
 
-/// Whether any segment of workspace-relative `path` is hidden (leading `.`) or matches a
-/// sensitive/secret filename (`id_rsa`, `credentials`, `secrets.*`, `*.pem`, `*.key`, `*.pfx`,
-/// `*.p12`, or Windows DOS device names when `windows_rules` is true).
-pub fn is_hidden_or_secret_path(path: &str, windows_rules: bool) -> bool {
-    let norm = path.replace('\\', "/");
-    let rel = norm.trim_start_matches('/');
-    rel.split('/').any(|part| !part.is_empty() && is_hidden_or_secret_segment(part, windows_rules))
+/// Whether the final filename of `path` is hidden (leading `.`) or matches a sensitive/secret
+/// filename (`id_rsa`, `credentials`, `secrets.*`, `*.pem`, `*.key`, `*.pfx`, `*.p12`, or
+/// Windows DOS device names when `windows_rules` is true). Ancestor dot-directories are ignored
+/// so files under `~/.local/...` or `.opencode/...` are not treated as hidden entries.
+pub fn is_hidden_or_secret_name(path: &str, windows_rules: bool) -> bool {
+    let base = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+    !base.is_empty() && is_hidden_or_secret_segment(base, windows_rules)
 }
 
 fn is_hidden_or_secret_segment(part: &str, win_rules: bool) -> bool {

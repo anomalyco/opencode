@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use browser_pane::{ContextKind, PermissionStore, PreviewSpec, TabDriver};
-use browser_policy::{AppSchemeSource, Refusal};
+use browser_policy::AppSchemeSource;
 use opencode_feature_annotations::quote::QuoteHost;
 use opencode_kit::client::Server;
 use opencode_kit::model::{NoteComment, SessionInfo};
@@ -59,8 +59,6 @@ impl BrowserSurfaceHost for App {
         fn browser_context_for_opener(&self, opener_tab_id: u64) -> Option<(Option<TabDriver>, ContextKind)>;
         fn open_web_or_mock_tab(&mut self, owner: Option<&ServerKey>, sid: Option<&str>, url: &str, candidate: &str, from_address: bool, context: ContextKind, agent_driven: bool, bare_title: bool) -> u64;
         fn start_browser_install(&mut self);
-        fn broad_workspace_refusal_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>) -> Option<Refusal>;
-        fn broad_workspace_refusal_for_path(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>, target: &str) -> Option<Refusal>;
         fn browser_server_for_session(&self, sid: Option<&str>) -> ServerKey;
         fn browser_context_for_session_for(&self, owner: Option<&ServerKey>, sid: Option<&str>) -> ContextKind;
         fn browser_file_roots_for(&self, owner: Option<&ServerKey>, sid: Option<&str>, fallback_dir: Option<&str>) -> Vec<String>;
@@ -189,7 +187,6 @@ impl BrowserSurfaceHost for App {
     fn is_session_or_descendant_on(&self, server: &ServerKey, owner: &str, sid: &str) -> bool {
         owner == sid || crate::session_state::ancestors_any_on(self, server, owner, |a| a == sid)
     }
-    fn home_dir(&self) -> Option<&str> { (!self.home.is_empty()).then_some(self.home.as_str()) }
     fn open_session_tab(&mut self, server: &ServerKey, sid: &str, tx: &mut Tx) {
         crate::session_menu::SessionMenuHost::open_session(self, server, sid, tx);
     }

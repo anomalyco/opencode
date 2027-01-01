@@ -302,9 +302,6 @@ impl App {
     }
 
     // --- preview ---
-    pub(crate) fn home_dir_opt(&self) -> Option<&str> {
-        preview::home_dir_opt(self)
-    }
     pub fn browser_preview_supported(&self) -> bool {
         preview::browser_preview_supported(self)
     }
@@ -372,6 +369,9 @@ impl App {
         agent: bool,
     ) -> PreviewTarget {
         preview::resolve_workspace_file_target_with_suffix(self, owner, sid, fallback_dir, rel_path, suffix, agent)
+    }
+    pub(crate) fn resolve_outside_html_target(&self, sid: &str, path: &str) -> PreviewTarget {
+        preview::resolve_outside_html_target(self, sid, path)
     }
     pub(crate) fn outside_html_preview(&self, sid: &str, path: &str) -> Option<(String, PreviewSpec)> {
         preview::outside_html_preview(self, sid, path)

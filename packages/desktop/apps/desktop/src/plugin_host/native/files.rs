@@ -133,14 +133,12 @@ pub(crate) fn open_file_spec(
         let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
         let tool_sid = scope.target;
         // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
-        // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
-        // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). When the session
-        // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
-        // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
+        // hidden/secret HTML filenames are refused synchronously and allowed HTML previews are
+        // marked `agent_driven`.
         #[cfg(not(target_arch = "wasm32"))]
         let agent_page = is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path);
         #[cfg(not(target_arch = "wasm32"))]
-        if agent_page && browser_policy::preview::is_hidden_or_secret_path(&path, browser_policy::preview::root_is_windows(&dir)) {
+        if agent_page && browser_policy::preview::is_hidden_or_secret_name(&path, browser_policy::preview::root_is_windows(&dir)) {
             return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -161,9 +159,8 @@ pub(crate) fn open_file_spec(
                     }));
                     return Ok(());
                 }
-                crate::browser::preview::PreviewTarget::Refused("browser.address.home" | "browser.address.broad_workspace") => {}
                 crate::browser::preview::PreviewTarget::Refused(_) | crate::browser::preview::PreviewTarget::NotPreview => {
-                    return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
+                    return Err(JsError::runtime("This file cannot be opened as a browser preview by an agent."));
                 }
             }
         }
@@ -647,6 +644,7 @@ pub(crate) fn version_impl(app: &App, session: &str) -> u64 {
             w.preview_cache_state(path).hash(eh);
             w.md.get(path).map(|v| (v.mode, v.matches.len(), v.active)).hash(eh);
             w.code_paths.get(path).map(|c| c.rev).hash(eh);
+            crate::surfaces::files::html_preview::doc_version_stamp(app, session, path).hash(eh);
         }, &mut h);
         hash_path_map(&w.images, |_, img, eh| hash_image_state(img, eh), &mut h);
         hash_path_map(&w.videos, |path, v, eh| { v.version_hash(eh); files.is_fullscreen_video_path(session, path).hash(eh); }, &mut h);

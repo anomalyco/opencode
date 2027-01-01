@@ -231,8 +231,7 @@ pub(super) fn tab(ctx: &mut HostCtx<'_>, id: u64) -> JsResult<Val> {
                 if code == "browser.address.web" && offers {
                     "browser.address.workspace"
                 } else if code == "browser.address.workspace" && !offers {
-                    app.broad_workspace_refusal_for(owner_srv, sid, None)
-                        .map_or("browser.address.web", browser_pane::policy::Refusal::code)
+                    "browser.address.web"
                 } else {
                     code
                 }

@@ -55,10 +55,6 @@ pub enum PreviewTarget {
     },
 }
 
-pub fn home_dir_opt(app: &dyn BrowserSurfaceHost) -> Option<&str> {
-    app.home_dir()
-}
-
 /// Whether the active browser engine supports isolated `oc-preview://` tabs.
 /// Returns `true` while disconnected OR still in `Connecting` (before `Ready` arrives) so
 /// tabs wait cleanly in `pending_opens`; returns `false` ONLY once `Ready { preview: false }`
@@ -158,9 +154,8 @@ pub fn browser_offers_workspace_for(
     !app.browser_file_roots_for(owner, sid, fallback_dir).is_empty()
         || sid.is_some_and(|id| {
             !session_server_is_local_for(app, owner, Some(id))
-                && browser_pane::policy::is_safe_workspace_root(
+                && browser_pane::policy::is_valid_workspace_root(
                     &browser_session_directory_for(app, owner, id, fallback_dir),
-                    None,
                 )
         })
 }
@@ -212,30 +207,36 @@ pub fn resolve_preview_target_for(
         return resolve_remote_workspace_target(app, owner, sid, fallback_dir, &rel, suffix, allow_hidden_entry);
     }
     if browser_pane::policy::is_file_scheme(trimmed) {
-        let roots = app.browser_file_roots_for(owner, sid, fallback_dir);
-        if !browser_pane::policy::file_url_within(trimmed, &roots, home_dir_opt(app)) {
-            if let Some(target) = browser_pane::policy::local_file_path(trimmed)
-                && let Some(broad) = app.broad_workspace_refusal_for_path(owner, sid, fallback_dir, &target)
-            {
-                return PreviewTarget::Refused(broad.code());
-            }
-            return PreviewTarget::Refused(workspace_refusal);
-        }
-        let Some(target) = browser_pane::policy::local_file_path(trimmed) else {
-            return PreviewTarget::Refused(workspace_refusal);
-        };
-        let Some((root, rel)) = roots.iter().find_map(|r| relative_to_root(&target, r).map(|rel| (r.clone(), rel))) else {
-            return PreviewTarget::Refused(workspace_refusal);
-        };
-        if !preview_allowed(&root, &rel, &rel, allow_hidden_entry, home_dir_opt(app)) {
-            return PreviewTarget::Refused("browser.address.workspace");
-        }
         let suffix = trimmed.find(['?', '#']).map(|i| &trimmed[i..]).unwrap_or("");
-        let display_url = local_display_url(&root, &rel, suffix);
-        return PreviewTarget::Preview {
-            display_url,
-            spec: PreviewSpec::Local { root, document: rel },
-        };
+        let roots = app.browser_file_roots_for(owner, sid, fallback_dir);
+        if browser_pane::policy::file_url_within(trimmed, &roots) {
+            let Some(target) = browser_pane::policy::local_file_path(trimmed) else {
+                return PreviewTarget::Refused(workspace_refusal);
+            };
+            let Some((root, rel)) = roots.iter().find_map(|r| relative_to_root(&target, r).map(|rel| (r.clone(), rel))) else {
+                return PreviewTarget::Refused(workspace_refusal);
+            };
+            if !preview_allowed(&root, &rel, &rel, allow_hidden_entry) {
+                return PreviewTarget::Refused("browser.address.workspace");
+            }
+            let display_url = local_display_url(&root, &rel, suffix);
+            return PreviewTarget::Preview {
+                display_url,
+                spec: PreviewSpec::Local { root, document: rel },
+            };
+        }
+        // User-initiated local file opens on the user's own machine need no workspace confinement;
+        // agent-driven navigations stay scoped to the session folder and remote sessions never
+        // touch local disk.
+        if !agent
+            && session_server_is_local_for(app, owner, sid)
+            && let Some(target) = browser_pane::policy::local_file_path(trimmed)
+            && let Some((display_url, spec)) =
+                resolve_local_file_target(&target, suffix, app.use_mock_browser())
+        {
+            return PreviewTarget::Preview { display_url, spec };
+        }
+        return PreviewTarget::Refused(workspace_refusal);
     }
     PreviewTarget::NotPreview
 }
@@ -283,11 +284,10 @@ pub fn resolve_workspace_file_target_with_suffix(
     if session_server_is_local_for(app, owner, Some(sid)) {
         let roots = app.browser_file_roots_for(owner, Some(sid), fallback_dir);
         let Some(root) = roots.first().cloned() else {
-            let code = app.broad_workspace_refusal_for(owner, Some(sid), fallback_dir).map_or("browser.address.web", browser_pane::policy::Refusal::code);
-            return PreviewTarget::Refused(code);
+            return PreviewTarget::Refused("browser.address.web");
         };
         if !preview_path_valid(rel, cfg!(windows))
-            || !preview_allowed(&root, rel, rel, allow_hidden_entry, home_dir_opt(app))
+            || !preview_allowed(&root, rel, rel, allow_hidden_entry)
         {
             return PreviewTarget::Refused("browser.address.workspace");
         }
@@ -309,14 +309,11 @@ fn resolve_remote_workspace_target(
     suffix: &str,
     allow_hidden_entry: bool,
 ) -> PreviewTarget {
-    if let Some(broad) = app.broad_workspace_refusal_for(owner, Some(sid), fallback_dir) {
-        return PreviewTarget::Refused(broad.code());
-    }
     let dir = browser_session_directory_for(app, owner, sid, fallback_dir);
     let is_win = root_is_windows(&dir);
     if dir.is_empty()
         || !preview_path_valid(rel, is_win)
-        || !preview_allowed(&dir, rel, rel, allow_hidden_entry, None)
+        || !preview_allowed(&dir, rel, rel, allow_hidden_entry)
     {
         return PreviewTarget::Refused("browser.address.workspace");
     }
@@ -333,21 +330,57 @@ fn resolve_remote_workspace_target(
     }
 }
 
-/// Clicked reports use the same server and parent/name split as Files
-/// (features/files/src/data.rs), even on the local sidecar. Never add their parent
-/// to the browser's roots or let a pasted URL or a tool request mint this grant.
-pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> Option<(String, PreviewSpec)> {
+/// Resolves a user-opened absolute local file path into an isolated `PreviewSpec::Local` anchored
+/// at its verified parent directory (refusing UNC, device, and non-local/autofs paths before disk
+/// access). Never called for agent-driven navigations or remote sessions.
+fn resolve_local_file_target(target: &str, suffix: &str, mock: bool) -> Option<(String, PreviewSpec)> {
+    let parent = opencode_kit::path::parent(target);
+    let document = opencode_kit::path::basename(target);
+    if parent.is_empty()
+        || !opencode_kit::path::is_absolute(target)
+        || browser_pane::policy::is_unc_or_device_path_for(target, cfg!(windows))
+        || !preview_path_valid(document, cfg!(windows))
+    {
+        return None;
+    }
+    let root = if mock {
+        parent.to_owned()
+    } else {
+        browser_pane::policy::resolve_local_root(parent).ok()?.path
+    };
+    if !preview_allowed(&root, document, document, true) {
+        return None;
+    }
+    let display_url = local_display_url(&root, document, suffix);
+    Some((display_url, PreviewSpec::Local { root, document: document.to_owned() }))
+}
+
+/// Resolves an absolute HTML path outside the session's folder for a user-initiated preview
+/// (inline in the Files viewer or in a browser-pane tab).
+///
+/// Local sessions anchor an isolated `PreviewSpec::Local` at the file's verified parent folder so
+/// sibling CSS/JS/assets load cleanly; remote sessions fetch the single document through the
+/// owning server's `GET /api/fs/read` and never touch local disk.
+pub fn resolve_outside_html_target(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> PreviewTarget {
+    if !browser_pane::policy::preview::is_html_path(path) || !opencode_kit::path::is_absolute(path) {
+        return PreviewTarget::Refused("browser.address.workspace");
+    }
+    if session_server_is_local_for(app, None, Some(sid)) {
+        return match resolve_local_file_target(path, "", app.use_mock_browser()) {
+            Some((display_url, spec)) => PreviewTarget::Preview { display_url, spec },
+            None => PreviewTarget::Refused("browser.address.workspace"),
+        };
+    }
     let root = opencode_kit::path::parent(path);
     let document = opencode_kit::path::basename(path);
     let windows = root_is_windows(root);
-    if !app.opens_as_page(path)
-        || !opencode_kit::path::is_absolute(path)
+    if root.is_empty()
         || browser_pane::policy::is_unc_or_device_path_for(path, windows)
         || !preview_path_valid(document, windows)
-        || !preview_allowed(root, document, document, true, None)
+        || !preview_allowed(root, document, document, true)
         || (!app.use_mock_browser() && preview_server_for(app, Some(sid)).is_none())
     {
-        return None;
+        return PreviewTarget::Refused("browser.address.workspace");
     }
     // A distinct display authority keeps "Show source" and address-bar navigation
     // from resolving this basename against an unrelated file in the workspace.
@@ -359,7 +392,18 @@ pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str)
         document: document.to_owned(),
         scope: RemoteScope::Document,
     };
-    Some((display_url, spec))
+    PreviewTarget::Preview { display_url, spec }
+}
+
+/// Resolves a user-clicked outside HTML link for a browser-pane tab when the pane is available.
+pub fn outside_html_preview(app: &dyn BrowserSurfaceHost, sid: &str, path: &str) -> Option<(String, PreviewSpec)> {
+    if !app.opens_as_page(path) {
+        return None;
+    }
+    match resolve_outside_html_target(app, sid, path) {
+        PreviewTarget::Preview { display_url, spec } => Some((display_url, spec)),
+        PreviewTarget::Refused(_) | PreviewTarget::NotPreview => None,
+    }
 }
 
 /// Opens a workspace HTML/file preview tab (local or remote) in its own isolated context.
@@ -573,8 +617,6 @@ pub fn normalize_browser_url_for_session_for(
             let has_roots = !app.browser_file_roots_for(owner, sid, fallback_dir).is_empty();
             let why = match code {
                 "browser.address.credentials" => browser_pane::policy::Refusal::Credentials,
-                "browser.address.home" => browser_pane::policy::Refusal::HomeWorkspace,
-                "browser.address.broad_workspace" => browser_pane::policy::Refusal::BroadWorkspace,
                 "browser.address.workspace" => browser_pane::policy::Refusal::Workspace,
                 _ => browser_pane::policy::Refusal::Web,
             };

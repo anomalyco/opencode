@@ -2,7 +2,7 @@
 
 use browser_pane::PreviewSpec;
 use browser_pane::policy::preview::{
-    encode_rel_path, is_artifact_scheme, is_hidden_or_secret_path, is_preview_scheme,
+    encode_rel_path, is_artifact_scheme, is_hidden_or_secret_name, is_preview_scheme,
     is_workspace_scheme, local_display_url, parse_prefixed_path, preview_allowed,
     relative_to_root, root_is_windows,
 };
@@ -10,7 +10,7 @@ use browser_pane::protocol::RemoteScope;
 use opencode_servers::ServerKey;
 
 use super::super::host::BrowserSurfaceHost;
-use super::{PreviewTarget, home_dir_opt, resolve_preview_target_for};
+use super::{PreviewTarget, resolve_preview_target_for};
 
 /// Reload plan produced by [`plan_preview_reload`] for an isolated preview tab.
 pub enum PreviewReload {
@@ -80,7 +80,7 @@ pub fn plan_preview_reload(
             PreviewSpec::Local { root, document },
             Some(PreviewTarget::Preview { spec: PreviewSpec::Local { root: r_root, document: r_doc }, .. }),
         ) if same_preview_root(root, r_root) => {
-            match retarget_workspace_doc(root, document, r_doc, home_dir_opt(app)) {
+            match retarget_workspace_doc(root, document, r_doc) {
                 WorkspaceRetarget::SameDoc | WorkspaceRetarget::Outside => {
                     // PreviewGrant::take_entry() is one-shot, so hidden entries must reopen eagerly.
                     reopen_stored_if(stored, stored_hidden || degraded)
@@ -103,7 +103,7 @@ pub fn plan_preview_reload(
                 ..
             }),
         ) if same_preview_root(root, r_root) && r_prefix.eq_ignore_ascii_case(session_prefix) => {
-            match retarget_workspace_doc(root, document, r_doc, None) {
+            match retarget_workspace_doc(root, document, r_doc) {
                 WorkspaceRetarget::SameDoc | WorkspaceRetarget::Outside => {
                     reopen_stored_if(stored, stored_hidden || degraded)
                 }
@@ -142,8 +142,8 @@ fn reopen_stored_if(spec: &PreviewSpec, should_reopen: bool) -> PreviewReload {
 
 fn preview_spec_is_hidden(spec: &PreviewSpec) -> bool {
     match spec {
-        PreviewSpec::Local { document, .. } => is_hidden_or_secret_path(document, cfg!(windows)),
-        PreviewSpec::Remote { root, document, .. } => is_hidden_or_secret_path(document, root_is_windows(root)),
+        PreviewSpec::Local { document, .. } => is_hidden_or_secret_name(document, cfg!(windows)),
+        PreviewSpec::Remote { root, document, .. } => is_hidden_or_secret_name(document, root_is_windows(root)),
         PreviewSpec::Artifact { .. } => false,
     }
 }
@@ -180,12 +180,12 @@ fn url_is_hidden_under_spec(spec: &PreviewSpec, trimmed_url: &str) -> bool {
     match spec {
         PreviewSpec::Local { root, .. } => browser_pane::policy::local_file_path(trimmed_url)
             .and_then(|target| relative_to_root(&target, root))
-            .is_some_and(|rel| is_hidden_or_secret_path(&rel, cfg!(windows))),
+            .is_some_and(|rel| is_hidden_or_secret_name(&rel, cfg!(windows))),
         PreviewSpec::Remote { root, session_prefix, .. } => {
             let prefix = session_prefix.to_ascii_lowercase();
             let is_win = root_is_windows(root);
             parse_prefixed_path(trimmed_url, &prefix, is_win)
-                .is_some_and(|rel| is_hidden_or_secret_path(&rel, is_win))
+                .is_some_and(|rel| is_hidden_or_secret_name(&rel, is_win))
         }
         PreviewSpec::Artifact { .. } => false,
     }
@@ -195,7 +195,6 @@ fn retarget_workspace_doc(
     root: &str,
     stored_doc: &str,
     current_doc: &str,
-    home: Option<&str>,
 ) -> WorkspaceRetarget {
     let stored_norm = stored_doc.replace('\\', "/");
     let stored_rel = stored_norm.trim_start_matches('/');
@@ -204,7 +203,7 @@ fn retarget_workspace_doc(
     if cur_rel == stored_rel {
         return WorkspaceRetarget::SameDoc;
     }
-    if !preview_allowed(root, stored_rel, cur_rel, false, home) {
+    if !preview_allowed(root, stored_rel, cur_rel, false) {
         return WorkspaceRetarget::Outside;
     }
     if doc_parent(cur_rel) == doc_parent(stored_rel) {
@@ -220,7 +219,7 @@ fn doc_parent(doc: &str) -> &str {
 
 /// Whether `next` can navigate in place inside an already-open preview tab anchored at `stored`
 /// without widening its grant scope or consuming a hidden-entry token.
-pub fn can_navigate_preview_in_place(stored: &PreviewSpec, next: &PreviewSpec, home: Option<&str>) -> bool {
+pub fn can_navigate_preview_in_place(stored: &PreviewSpec, next: &PreviewSpec) -> bool {
     match (stored, next) {
         (
             PreviewSpec::Local { root, document },
@@ -230,7 +229,7 @@ pub fn can_navigate_preview_in_place(stored: &PreviewSpec, next: &PreviewSpec, h
             let next_norm = next_doc.replace('\\', "/");
             let next_rel = next_norm.trim_start_matches('/');
             browser_pane::policy::preview::preview_path_valid(next_rel, cfg!(windows))
-                && preview_allowed(root, stored_norm.trim_start_matches('/'), next_rel, false, home)
+                && preview_allowed(root, stored_norm.trim_start_matches('/'), next_rel, false)
         }
         (
             PreviewSpec::Remote { root, session_prefix, document, scope: RemoteScope::Workspace },
@@ -240,7 +239,7 @@ pub fn can_navigate_preview_in_place(stored: &PreviewSpec, next: &PreviewSpec, h
             let next_norm = next_doc.replace('\\', "/");
             let next_rel = next_norm.trim_start_matches('/');
             browser_pane::policy::preview::preview_path_valid(next_rel, root_is_windows(root))
-                && preview_allowed(root, stored_norm.trim_start_matches('/'), next_rel, false, None)
+                && preview_allowed(root, stored_norm.trim_start_matches('/'), next_rel, false)
         }
         (
             PreviewSpec::Artifact { artifact_id, .. },

@@ -133,31 +133,21 @@ pub fn classify_workspace_root(root: &str, home: Option<&str>) -> WorkspaceRootS
     WorkspaceRootSafety::Safe
 }
 
-/// Lexical check of whether `root` is a narrow enough workspace directory to confine previews
-/// and `file://` URLs (matching `#63002` `disk/preview-scope.ts:25-31`).
+/// Lexical check of whether `root` is a narrow (non-home, non-system) workspace directory.
 ///
-/// Valid for both local and cross-OS remote workspace paths (e.g. a remote Linux `/remote/work`
-/// root evaluated on Windows); touches neither disk nor network. Refuses filesystem roots (`/`),
-/// Windows drive roots (`C:\`), UNC/device namespaces, OS system trees, broad container roots,
-/// and (when `home` is provided) the user's home directory and its top-level system directories
-/// (`Desktop`, `Documents`, `Downloads`, `AppData`, `AppData/Local`, `AppData/Roaming`, `Library`).
+/// Valid for both local and cross-OS remote workspace paths; touches neither disk nor network.
+/// Used by callers that still distinguish broad roots (such as plugin local-FS confinement and
+/// reply media classification); browser `oc-preview://` previews use [`is_valid_workspace_root`]
+/// so HTML files in `$HOME`, `Downloads`, `/`, or drive roots still render.
 pub fn is_safe_workspace_root(root: &str, home: Option<&str>) -> bool {
     classify_workspace_root(root, home) == WorkspaceRootSafety::Safe
 }
 
-/// Purely lexical containment check used ONLY for refusal copy (never for granting file access):
-/// returns whether decoded absolute path `target` lies inside `root` (including `/` and drive roots).
-pub fn path_within_root_lex(target: &str, root: &str) -> bool {
-    let Some(root_lex) = normalize_root_lex(root) else {
-        return false;
-    };
-    let Some(target_lex) = normalize_root_lex(target) else {
-        return false;
-    };
-    if root_lex == "/" {
-        return target_lex.starts_with('/') && target_lex.len() > 1;
-    }
-    is_strictly_within_lex(&target_lex, &root_lex)
+/// Lexical check that `root` is a well-formed absolute, non-UNC, non-device, non-traversal
+/// directory path. Valid for both local and cross-OS remote workspace paths, including `$HOME`,
+/// `/`, and Windows drive roots (`C:\`); touches neither disk nor network.
+pub fn is_valid_workspace_root(root: &str) -> bool {
+    normalize_root_lex(root).is_some_and(|lex| !lex.starts_with("//"))
 }
 
 /// Resolves and caches the local machine's `$HOME` directory once per process (per distinct raw
@@ -471,6 +461,8 @@ fn is_home_broad_lex(lex: &str, home_lex: &str) -> bool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn path_within_root(target_lex: &str, root: &str, home: Option<&str>) -> bool {
-    is_safe_local_workspace_root(root, home) && local_fs::verify_within_root(target_lex, root, false).is_some()
+pub(crate) fn path_within_root(target_lex: &str, root: &str) -> bool {
+    is_valid_workspace_root(root)
+        && !is_unc_or_device_path(root)
+        && local_fs::verify_within_root(target_lex, root, false).is_some()
 }
