@@ -87,7 +87,7 @@ pub fn BulkReader.close(move br: BulkReader) needs { std.sys.Fs } {
 }
 
 priv enum BulkWriterInner {
-    Atomic { file: std.sys.AtomicFile },
+    Atomic { file: std.sys.AtomicFile, keep_mode: Option<u32> },
     Append { fd: std.os.Fd },
 }
 
@@ -140,14 +140,15 @@ pub fn BulkWriter.open(
                     }
                 }
             }
-            // 384 == 0o600
+            let keep_mode: Option<u32> = if existing is .Some(_) { existing_file_mode(path)? } else { .None }
+            // 384 == 0o600; existing regular file permissions are restored via fchmod on commit.
             let af = try {
                 std.sys.AtomicFile.create(path, 384u32)?
             } catch {
                 e => { fail io_to_fs_error(e, path) }
             }
             BulkWriter {
-                inner: BulkWriterInner.Atomic { file: move af },
+                inner: BulkWriterInner.Atomic { file: move af, keep_mode },
                 path: path.clone(),
                 bytes_written: 0u64,
             }
@@ -170,7 +171,7 @@ pub fn BulkWriter.open(
 /// Returns the sibling temp file path when opened in `Write` mode, or `.None` in `Append` mode.
 pub fn BulkWriter.temp_path(bw: BulkWriter) -> Option<str> {
     match bw.inner {
-        .Atomic { file } => .Some(file.temp_path().display_safe()),
+        .Atomic { file, .. } => .Some(file.temp_path().display_safe()),
         .Append { .. } => .None,
     }
 }
@@ -181,7 +182,7 @@ pub fn BulkWriter.write_chunk(
 ) needs { std.sys.Fs } fails { worker_proto.FsError } {
     if bytes.len == 0u64 { return () }
     match bw.inner {
-        .Atomic { file } => {
+        .Atomic { file, .. } => {
             try {
                 std.sys.AtomicFile.write_all(file, bytes)?
             } catch {
@@ -204,9 +205,9 @@ pub fn BulkWriter.write_chunk(
 pub fn BulkWriter.commit(move bw: BulkWriter) -> u64 needs { std.sys.Fs } fails { worker_proto.FsError } {
     let BulkWriter { inner, path, bytes_written } = move bw
     match move inner {
-        .Atomic { file } => {
+        .Atomic { file, keep_mode } => {
             try {
-                std.sys.AtomicFile.commit_durable(move file, std.os.SyncMode.Ordered)?
+                commit_atomic_with_mode(move file, path, keep_mode, .Some(std.os.SyncMode.Ordered))?
             } catch {
                 e => { fail io_to_fs_error(e, path) }
             }
@@ -234,7 +235,7 @@ pub fn BulkWriter.commit(move bw: BulkWriter) -> u64 needs { std.sys.Fs } fails 
 pub fn BulkWriter.abort(move bw: BulkWriter) needs { std.sys.Fs } {
     let BulkWriter { inner, .. } = move bw
     match move inner {
-        .Atomic { file } => std.sys.AtomicFile.abort(move file),
+        .Atomic { file, .. } => std.sys.AtomicFile.abort(move file),
         .Append { fd } => std.sys.Fs.close_quiet(move fd),
     }
 }
