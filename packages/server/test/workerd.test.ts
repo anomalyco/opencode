@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Clock, Effect, Layer, Sink, Stream } from "effect"
+import { Clock, Context, Effect, Layer, Sink, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { ChildProcessSpawner } from "effect/process"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -7,6 +7,7 @@ import { Environment, makeFiles, makeMemoryDriver } from "@opencode/core/environ
 import { FileSystem } from "@opencode/core/filesystem"
 import { Database } from "@opencode/core/database/database"
 import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Identity } from "@opencode/core/machine/identity"
 import { Image } from "@opencode/core/image"
 import { Project } from "@opencode/core/project"
@@ -26,6 +27,7 @@ import { makeDurableObjectStorage } from "../../core/test/fixture/durable-object
 import { location } from "../../core/test/fixture/location"
 import { trackSleeps } from "../../core/test/lib/clock"
 import { it } from "../../core/test/lib/effect"
+import { ServerFetch } from "../src/fetch"
 import { ServerWorkerd } from "../src/workerd"
 
 // Covers the profile's replacement graph composing and the database booting
@@ -435,4 +437,28 @@ it.effect("skips the 24-hour PluginUpdate interval loop when Npm is unsupported"
       expect(sleeps.total()).toBe(0)
     }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
   }),
+)
+
+it.live("reads cold /api/vcs on workerd without touching the host filesystem or booting locations", () =>
+  Effect.gen(function* () {
+    const options: ServerWorkerd.Options = {
+      storage: makeDurableObjectStorage(),
+      app: { version: "workerd-test" },
+      config: { content: "{}" },
+    }
+    const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
+    const handler = yield* ServerWorkerd.serve(context, options)
+    const locations = Context.get(context, LocationServiceMap.Service)
+
+    const directory = "/nonexistent/workerd/vcs-cold-dir"
+    const url = new URL("/api/vcs", "http://opencode.local")
+    url.searchParams.set("location[directory]", directory)
+    const response = yield* Effect.promise(() => handler(new Request(url)))
+    expect(response.status).toBe(200)
+    expect(yield* Effect.promise(() => response.json())).toMatchObject({
+      location: { directory },
+      data: { branch: {} },
+    })
+    expect(yield* locations.keys).toEqual([])
+  }).pipe(Effect.scoped),
 )

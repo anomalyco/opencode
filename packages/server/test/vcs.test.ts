@@ -1,8 +1,11 @@
 import path from "node:path"
 import { $ } from "bun"
 import { describe, expect } from "bun:test"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
-import { Effect, Layer, Schedule } from "effect"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { AppProcess } from "@opencode/util/process"
+import { Context, Effect, Layer, Schedule } from "effect"
 import { initGit } from "../../core/test/fixture/git"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
@@ -336,3 +339,202 @@ it.live("maps a failing base provider to HTTP 503 instead of null metadata", () 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
+
+it.live(
+  "reads cold Git and markerless VCS info without booting locations or persisting projects",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-cold-")))
+      const repoMain = path.join(tmp.path, "repo-main")
+      const repoFeature = path.join(tmp.path, "repo-feature")
+      const nested = path.join(repoFeature, "subdir")
+      const plain = path.join(tmp.path, "plain")
+      const absent = path.join(tmp.path, "absent")
+
+      yield* Effect.promise(async () => {
+        await $`mkdir -p ${repoMain} ${nested} ${plain}`.quiet()
+        await initGit(repoMain, "-b", "main")
+        await Bun.write(path.join(repoMain, "a.txt"), "a\n")
+        await $`git add a.txt && git commit -m initial`.cwd(repoMain).quiet()
+
+        await initGit(repoFeature, "-b", "main")
+        await Bun.write(path.join(repoFeature, "b.txt"), "b\n")
+        await $`git add b.txt && git commit -m initial`.cwd(repoFeature).quiet()
+        await $`git checkout -b feature main`.cwd(repoFeature).quiet()
+      })
+
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config"), project: false },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const locations = Context.get(server.context, LocationServiceMap.Service)
+
+      const fetchVcs = (directory: string) => {
+        const url = new URL("/api/vcs", "http://opencode.local")
+        url.searchParams.set("location[directory]", directory)
+        return Effect.promise(() => server.fetch(url))
+      }
+
+      const mainRes = yield* fetchVcs(repoMain)
+      expect(mainRes.status).toBe(200)
+      expect(yield* Effect.promise(() => mainRes.json())).toMatchObject({
+        location: { directory: repoMain },
+        data: { provider: "git", branch: { current: "main", default: "main" } },
+      })
+
+      const featureRes = yield* fetchVcs(nested)
+      expect(featureRes.status).toBe(200)
+      const coldFeature = yield* Effect.promise(() => featureRes.json())
+      expect(coldFeature).toMatchObject({
+        location: { directory: nested },
+        data: { provider: "git", branch: { current: "feature", default: "main" } },
+      })
+
+      const plainRes = yield* fetchVcs(plain)
+      expect(plainRes.status).toBe(200)
+      expect(yield* Effect.promise(() => plainRes.json())).toMatchObject({
+        location: { directory: plain },
+        data: { branch: {} },
+      })
+
+      const absentRes = yield* fetchVcs(absent)
+      expect(absentRes.status).toBe(404)
+      expect(yield* Effect.promise(() => absentRes.json())).toMatchObject({
+        _tag: "LocationNotFoundError",
+      })
+
+      expect(yield* locations.keys).toEqual([])
+      const projects = yield* Effect.promise(() => server.fetch(new URL("/api/project", "http://opencode.local")))
+      expect(yield* Effect.promise(() => projects.json())).toEqual([])
+
+      // Boot the nested Location and confirm cold vs warm response and project identity parity.
+      yield* server.pluginsLoaded(nested)
+      const warmFeatureRes = yield* fetchVcs(nested)
+      expect(warmFeatureRes.status).toBe(200)
+      const warmFeature = yield* Effect.promise(() => warmFeatureRes.json())
+      expect(warmFeature).toEqual(coldFeature)
+    }),
+  15_000,
+)
+
+it.live(
+  "reads cold Mercurial VCS info without booting locations",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-cold-hg-")))
+      const repo = path.join(tmp.path, "repo-hg")
+      const nested = path.join(repo, "subdir")
+      yield* Effect.promise(() => $`mkdir -p ${path.join(repo, ".hg")} ${nested}`.quiet())
+
+      const recorded: Array<{ command: string; args: ReadonlyArray<unknown>; cwd?: string }> = []
+      const server = yield* serveRoutes(
+        {
+          database: { path: ":memory:" },
+          config: { directory: path.join(tmp.path, "config"), project: false },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+        },
+        [
+          AppProcess.node.replace(
+            Layer.effect(
+              AppProcess.Service,
+              Effect.gen(function* () {
+                const processes = yield* AppProcess.Service
+                return AppProcess.Service.of({
+                  ...processes,
+                  run: (cmd) => {
+                    if (cmd._tag === "StandardCommand") {
+                      recorded.push({
+                        command: cmd.command,
+                        args: cmd.args,
+                        cwd: cmd.options.cwd,
+                      })
+                    }
+                    return Effect.succeed({
+                      command: "hg branch",
+                      exitCode: 0,
+                      stdout: Buffer.from("topic\n"),
+                      stderr: Buffer.alloc(0),
+                      stdoutTruncated: false,
+                      stderrTruncated: false,
+                    })
+                  },
+                })
+              }),
+            ).pipe(Layer.provide(LayerNode.compile(AppProcess.node))),
+          ),
+        ],
+      )
+      const locations = Context.get(server.context, LocationServiceMap.Service)
+      const url = new URL("/api/vcs", "http://opencode.local")
+      url.searchParams.set("location[directory]", nested)
+      const response = yield* Effect.promise(() => server.fetch(url))
+      expect(response.status).toBe(200)
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        location: { directory: nested },
+        data: { provider: "hg", branch: { current: "topic", default: "default" } },
+      })
+      expect(recorded).toContainEqual({ command: "hg", args: ["branch"], cwd: repo })
+      expect(recorded.every((call) => call.cwd === repo)).toBe(true)
+      expect(yield* locations.keys).toEqual([])
+    }),
+  15_000,
+)
+
+it.live(
+  "uses a loaded location custom VCS provider instead of the cold path",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-warm-")))
+      const server = yield* serveRoutes(
+        {
+          database: { path: ":memory:" },
+          config: { directory: path.join(tmp.path, "config"), project: false },
+          fs: { filewatcher: false },
+          models: { fetch: false },
+        },
+        [
+          SdkPlugins.node.replace(
+            Layer.succeed(
+              SdkPlugins.Service,
+              SdkPlugins.Service.of({
+                register: () => Effect.void,
+                all: () => [
+                  {
+                    id: "custom-vcs",
+                    revision: "test",
+                    effect: (ctx) =>
+                      ctx.vcs
+                        .transform((editor) => {
+                          editor.add({
+                            id: "custom",
+                            name: "Custom VCS",
+                            info: () => Effect.succeed({ branch: { current: "custom-branch", default: "custom-main" } }),
+                            branches: () => Effect.succeed([]),
+                            status: () => Effect.succeed([]),
+                            diff: () => Effect.succeed([]),
+                          })
+                          editor.default.set("custom")
+                        })
+                        .pipe(Effect.asVoid),
+                  },
+                ],
+              }),
+            ),
+          ),
+        ],
+      )
+      yield* server.pluginsLoaded(tmp.path)
+      const url = new URL("/api/vcs", "http://opencode.local")
+      url.searchParams.set("location[directory]", tmp.path)
+      const response = yield* Effect.promise(() => server.fetch(url))
+      expect(response.status).toBe(200)
+      expect(yield* Effect.promise(() => response.json())).toMatchObject({
+        location: { directory: tmp.path },
+        data: { provider: "custom", branch: { current: "custom-branch", default: "custom-main" } },
+      })
+    }),
+  15_000,
+)

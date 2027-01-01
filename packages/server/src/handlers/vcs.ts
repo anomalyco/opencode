@@ -1,4 +1,8 @@
 import { Vcs } from "@opencode/core/vcs"
+import { VcsGitPlugin } from "@opencode/core/plugin/vcs/git"
+import { VcsHgPlugin } from "@opencode/core/plugin/vcs/hg"
+import { EnvironmentHost } from "@opencode/core/environment/host"
+import { FileSystem } from "@opencode/core/filesystem"
 import { Project } from "@opencode/core/project"
 import { Worktree } from "@opencode/core/worktree"
 import { Bus } from "@opencode/core/bus"
@@ -6,16 +10,21 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { ConflictError, InvalidRequestError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import { VcsInitNotSupportedError } from "@opencode/protocol/groups/vcs"
-import { Effect } from "effect"
+import { FSUtil } from "@opencode/util/fs-util"
+import { AppProcess } from "@opencode/util/process"
+import { Context, Effect, Option } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
-import { response } from "../location"
+import { locationErrors, requestRef, response } from "../location"
 
 export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
   Effect.gen(function* () {
     const project = yield* Project.Service
     const bus = yield* Bus.Service
     const locations = yield* LocationServiceMap.Service
+    const host = yield* EnvironmentHost.Service
+    const fs = yield* FSUtil.Service
+    const processes = yield* AppProcess.Service
     return handlers
       .handle("vcs.init", (ctx) =>
         Effect.gen(function* () {
@@ -55,11 +64,48 @@ export const VcsHandler = HttpApiBuilder.group(Api, "server.vcs", (handlers) =>
           return HttpApiSchema.NoContent.make()
         }),
       )
-      .handle("vcs.get", () =>
-        response(
+      .handle("vcs.get", (ctx) =>
+        Effect.scoped(
           Effect.gen(function* () {
-            const vcs = yield* Vcs.Service
-            return yield* vcs.info()
+            const ref = requestRef(ctx.request)
+            const cached = yield* locations.contextEffectOption(ref).pipe(locationErrors)
+            if (Option.isSome(cached)) {
+              const location = Context.get(cached.value, Location.Service)
+              const vcs = Context.get(cached.value, Vcs.Service)
+              return {
+                location: new Location.Info({
+                  directory: location.directory,
+                  project: location.project,
+                }),
+                data: yield* vcs.info(),
+              }
+            }
+            const local = ref.workspaceID === undefined && host.available
+            if (local) {
+              yield* FileSystem.verifyDirectory(fs, ref.directory).pipe(
+                locationErrors,
+                Effect.catchTag("FileSystem.DirectoryAccessDeniedError", (error) => Effect.die(error)),
+              )
+            }
+            const resolved = yield* project.resolve(ref.directory, {
+              persist: false,
+              local,
+              workspaceID: ref.workspaceID,
+            })
+            const data: Vcs.Info = !local
+              ? { branch: {} }
+              : resolved.vcs?.type === "git"
+                ? yield* VcsGitPlugin.info(processes, ref.directory)
+                : resolved.vcs?.type === "hg"
+                  ? yield* VcsHgPlugin.info(processes, resolved.directory)
+                  : { branch: {} }
+            return {
+              location: new Location.Info({
+                directory: ref.directory,
+                project: { id: resolved.id, directory: resolved.directory, canonical: resolved.canonical },
+              }),
+              data,
+            }
           }),
         ),
       )
