@@ -5,21 +5,33 @@
 mod native {
     use browser_pane::{BrowserHost, EngineStatus, Fault};
     use opencode_feature_mcp_apps::host::{EngineProgressKeys, McpAppsHost, QuietHostCells};
-    use opencode_feature_mcp_apps::{McpApps, panel, poll, state, view};
+    use opencode_feature_mcp_apps::{McpAppChat, McpApps, chat, panel, poll, state, view};
     use opencode_feature_panels::{
         CloseButtonMode, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx,
         SessionPane,
     };
-    use opencode_kernel::{Feature, KernelBuilder, Slot};
+    use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
     use opencode_kit::client::Server;
+    use opencode_kit::quote::PromptComment;
     use opencode_kit::servers::ServerKey;
     use opencode_ui::palette::Pal;
     use rune::{El, TextStyle, Tracked, Tx};
     use rune_theme_opencode::icons as ic;
 
-    use crate::App;
+    use crate::{App, Route, Source};
 
     pub static MCP_APPS: Slot<McpApps> = Slot::new();
+    pub static MCP_APP_CHAT: Slot<McpAppChat> = Slot::new();
+
+    /// Pending MCP App model contexts taken for an outgoing prompt; restored if admission fails.
+    #[derive(Default)]
+    pub struct TakenAppContexts(Vec<chat::TakenContext>);
+
+    impl TakenAppContexts {
+        pub fn is_empty(&self) -> bool {
+            self.0.is_empty()
+        }
+    }
 
     /// Kernel feature registration for MCP Apps.
     pub struct McpAppsFeature;
@@ -31,9 +43,23 @@ mod native {
 
         fn register(&self, builder: &mut KernelBuilder<App>) {
             builder.register_slot(&MCP_APPS);
+            builder.register_slot(&MCP_APP_CHAT);
             builder.add_setup("mcp_apps.waker", |s, w| {
-                s.kernel.slots.get_mut(&MCP_APPS).set_waker(w);
+                s.kernel.slots.get_mut(&MCP_APPS).set_waker(w.clone());
+                s.kernel.slots.get_mut(&MCP_APP_CHAT).set_waker(w);
             });
+            builder.register_overlay(
+                OverlayRegistration::<App>::new(chat::OVERLAY_ID)
+                    .with_is_open(asking_message)
+                    .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
+                        let _ = s.kernel.slots.try_get(&MCP_APP_CHAT);
+                        let p = crate::palette::pal(s.dark(cx));
+                        chat::render_dialog(s, &p, cx, s.effective_zoom())
+                    })
+                    .above(crate::deep_links::DEEP_LINK_OVERLAY_ID)
+                    .with_key(|s, ev, tx| chat::handle_key(s, ev, tx))
+                    .with_dismiss(|s, tx| chat::decline_current(s, tx)),
+            );
             builder
                 .schedule(
                     crate::tick::stage::REACT_PANELS,
@@ -55,6 +81,18 @@ mod native {
 
         fn mcp_apps_mut(&mut self) -> &mut McpApps {
             self.kernel.slots.get_mut(&MCP_APPS)
+        }
+
+        fn mcp_app_chat_untracked(&self) -> &McpAppChat {
+            self.kernel.slots.untracked(&MCP_APP_CHAT)
+        }
+
+        fn try_mcp_app_chat_untracked(&self) -> Option<&McpAppChat> {
+            self.kernel.slots.try_untracked(&MCP_APP_CHAT)
+        }
+
+        fn mcp_app_chat_mut(&mut self) -> &mut McpAppChat {
+            self.kernel.slots.get_mut(&MCP_APP_CHAT)
         }
 
         fn quiet_host_cells(&self) -> QuietHostCells {
@@ -167,6 +205,43 @@ mod native {
 
         fn open_external_url(&mut self, tx: &mut Tx, url: &str) {
             crate::open_in::open_external(tx, url);
+        }
+
+        fn can_send_to(&self, server: &ServerKey) -> bool {
+            if !crate::attended() || crate::flag("--read-only") {
+                return false;
+            }
+            if crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked()) {
+                return matches!(
+                    Tracked::untracked(&self.source),
+                    Source::Live { allow_send: true, .. }
+                );
+            }
+            true
+        }
+
+        fn session_is_busy(&self, server: &ServerKey, session: &str) -> bool {
+            crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
+                && (self.busy(session) || self.steers_waiting(session))
+        }
+
+        fn is_active_session(&self, server: &ServerKey, session: &str) -> bool {
+            matches!(
+                Tracked::untracked(&self.route),
+                Route::Session { server: rs, id }
+                    if id == session && crate::servers::runtime::same_peer_key(rs, server)
+            )
+        }
+
+        fn session_title(&self, server: &ServerKey, session: &str) -> Option<String> {
+            crate::servers::runtime::same_peer_key(server, self.checkout.active_untracked())
+                .then(|| self.session_untracked(session))
+                .flatten()
+                .map(|info| info.title.as_ref().to_owned())
+        }
+
+        fn toast(&mut self, title: String, body: String) {
+            crate::status_toast::say(self, title, body);
         }
 
         fn side_panel_open(&self) -> bool {
@@ -314,42 +389,135 @@ mod native {
     }
 
     pub fn close_all(app: &mut App) {
+        chat::close_all(app);
         state::close_all(app);
     }
 
     pub fn forget_session_on(app: &mut App, server: &ServerKey, sid: &str) {
+        chat::forget_session_on(app, server, sid);
         state::forget_session_on(app, server, sid);
     }
 
     pub fn on_flag_disabled(app: &mut App, server: &ServerKey, tx: &mut Tx) {
+        chat::on_flag_disabled(app, server);
         state::on_flag_disabled(app, server, tx);
     }
 
     pub fn on_rest(app: &mut App) {
+        chat::on_rest(app);
         state::on_rest(app);
     }
 
     pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
         state::on_ime(app, ime)
     }
+
+    pub fn asking_message(app: &App) -> bool {
+        app.kernel
+            .slots
+            .try_get(&MCP_APP_CHAT)
+            .is_some_and(McpAppChat::is_asking)
+    }
+
+    fn active_route_session(app: &App) -> Option<(&ServerKey, &str)> {
+        let Route::Session { server, id } = Tracked::untracked(&app.route) else {
+            return None;
+        };
+        let active = app.checkout.active_untracked();
+        crate::servers::runtime::same_peer_key(server, active).then_some((active, id.as_str()))
+    }
+
+    pub fn context_stamp(app: &App) -> u64 {
+        let Some(chat) = app.kernel.slots.try_untracked(&MCP_APP_CHAT) else {
+            return 0;
+        };
+        if !chat.has_any_context() {
+            return 0;
+        }
+        let Some((server, sid)) = active_route_session(app) else {
+            return 0;
+        };
+        chat.context_stamp(server, sid)
+    }
+
+    pub fn extend_composer_chips(app: &App, p: &Pal, chips: &mut Vec<El>) {
+        let Some(chat) = app.kernel.slots.try_get(&MCP_APP_CHAT) else {
+            return;
+        };
+        if !chat.has_any_context() {
+            return;
+        }
+        let Some((server, sid)) = active_route_session(app) else {
+            return;
+        };
+        chips.extend(chat::composer_chips::<App>(chat, p, server, sid));
+    }
+
+    pub fn take_for_prompt(
+        app: &mut App,
+        text: &mut String,
+        comments: &mut Vec<PromptComment>,
+    ) -> TakenAppContexts {
+        if !app
+            .kernel
+            .slots
+            .try_untracked(&MCP_APP_CHAT)
+            .is_some_and(McpAppChat::has_any_context)
+        {
+            return TakenAppContexts::default();
+        }
+        let Some((server, sid)) =
+            active_route_session(app).map(|(s, id)| (s.clone(), id.to_owned()))
+        else {
+            return TakenAppContexts::default();
+        };
+        let taken = chat::take_session_contexts(app, &server, &sid);
+        if !taken.is_empty() {
+            chat::append_contexts(text, &taken);
+            comments.extend(taken.iter().map(chat::context_note));
+        }
+        TakenAppContexts(taken)
+    }
+
+    pub fn restore_for_prompt(app: &mut App, taken: TakenAppContexts) {
+        if !taken.0.is_empty() {
+            chat::restore_session_contexts(app, taken.0);
+        }
+    }
 }
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "perf-monitor"))]
+pub use native::MCP_APP_CHAT;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    MCP_APPS, McpAppsFeature, active_visible_tab_ids, close_all, forget_session_on,
+    MCP_APPS, McpAppsFeature, active_visible_tab_ids,
+    asking_message, close_all, context_stamp, extend_composer_chips, forget_session_on,
     group_height, has_pending_work, height, is_empty, is_mcp_app_tab, on_engine_tab_closed,
     on_flag_disabled, on_ime, on_rest, panel_closed, panel_list, panel_registration, panel_render,
-    panel_tab_on_active_server, panel_version, render, render_group, stamp,
+    panel_tab_on_active_server, panel_version, render, render_group, restore_for_prompt, stamp,
+    take_for_prompt,
 };
 
 #[cfg(target_arch = "wasm32")]
 mod web {
     use opencode_feature_mcp_apps::{McpApps, web as stubs};
     use opencode_kernel::{Feature, KernelBuilder, Slot};
+    use opencode_kit::quote::PromptComment;
+    use opencode_ui::palette::Pal;
+    use rune::El;
 
     use crate::App;
 
     pub static MCP_APPS: Slot<McpApps> = Slot::new();
+
+    #[derive(Default)]
+    pub struct TakenAppContexts;
+
+    impl TakenAppContexts {
+        pub const fn is_empty(&self) -> bool {
+            true
+        }
+    }
 
     pub struct McpAppsFeature;
 
@@ -378,7 +546,31 @@ mod web {
     pub fn on_ime(_app: &mut App, _ime: &rune::Ime) -> bool {
         stubs::on_ime()
     }
+
+    pub const fn asking_message(_app: &App) -> bool {
+        false
+    }
+
+    pub const fn context_stamp(_app: &App) -> u64 {
+        0
+    }
+
+    pub fn extend_composer_chips(_app: &App, _p: &Pal, _chips: &mut Vec<El>) {}
+
+    pub fn take_for_prompt(
+        _app: &mut App,
+        _text: &mut String,
+        _comments: &mut Vec<PromptComment>,
+    ) -> TakenAppContexts {
+        TakenAppContexts
+    }
+
+    pub fn restore_for_prompt(_app: &mut App, _taken: TakenAppContexts) {}
 }
 
 #[cfg(target_arch = "wasm32")]
-pub use web::{MCP_APPS, McpAppsFeature, has_pending_work, on_ime, on_rest, panel_version};
+pub use web::{
+    MCP_APPS, McpAppsFeature, asking_message, context_stamp,
+    extend_composer_chips, has_pending_work, on_ime, on_rest, panel_version, restore_for_prompt,
+    take_for_prompt,
+};

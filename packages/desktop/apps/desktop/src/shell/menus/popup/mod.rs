@@ -272,6 +272,7 @@ pub(crate) fn modal_open_below_popup(s: &App) -> bool {
         || crate::surfaces::automations::edit_modal_open(s)
         || crate::background_notice::is_open(s)
         || crate::deep_links::asking(s)
+        || crate::surfaces::mcp_apps::asking_message(s)
 }
 
 /// The drawn popup for the window's `CHROME_POPUP` layer. A hover-peeking sidebar is `.raise()`d
