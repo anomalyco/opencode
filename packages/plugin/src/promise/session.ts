@@ -223,9 +223,18 @@ export interface SessionStep {
 export interface SessionHooks {
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
+  /**
+   * Primary agent loop requests only; does not run for `compaction`, `generate`, or `title`.
+   * Register identical, deterministic `system`, `tools`, and shared `messages` edits on `context`, `compaction`, and
+   * `generate` to preserve the prompt cache. Use `ctx.session.instructions.entry` for dynamic or switchable
+   * instructions instead of mutating `event.system`.
+   */
   readonly context: SessionContext
+  /** Checkpoint summary requests, including background summaries. Dispatched separately from `context`. */
   readonly compaction: SessionCompaction
+  /** Transient `session.generate` requests, including prompt-cache warming. Dispatched separately from `context`. */
   readonly generate: SessionGenerate
+  /** Title generation requests. Uses a separate prompt with no `agent` or `tools`. */
   readonly title: SessionTitle
   readonly "experimental.model.resolve": SessionModelResolve
   readonly "model.request": SessionModelRequest

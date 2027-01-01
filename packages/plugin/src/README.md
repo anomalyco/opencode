@@ -110,13 +110,18 @@ await ctx.aisdk.hook("language", (event) => {
 })
 ```
 
-Session context is mutable immediately before provider dispatch:
+Session context is mutable immediately before provider dispatch. `context`, `compaction`, and `generate` (including
+prompt-cache warming) are dispatched separately, so register the same deterministic `system`, `tools`, or shared
+`messages` edits on all three to preserve the prompt cache. Use `ctx.session.instructions.entry` for dynamic or
+switchable instructions instead of mutating `event.system`, and skip `title` (it uses a separate prompt):
 
 ```ts
-await ctx.session.hook("context", (event) => {
-  event.tools.read.description = "Read a file using narrow line ranges."
-  delete event.tools.write
-})
+for (const kind of ["context", "compaction", "generate"] as const) {
+  await ctx.session.hook(kind, (event) => {
+    if (event.tools.read) event.tools.read.description = "Read a file using narrow line ranges."
+    delete event.tools.write
+  })
+}
 
 await ctx.session.hook("retry", (event) => {
   if (event.attempt >= 3) event.decision = { retry: false }

@@ -186,13 +186,15 @@ Use this table to find the closest V2 API for each V1 hook:
 | `tool.execute.after`                   | `ctx.tool.hook("execute.after", ...)`                        |
 | `shell.env`                            | `ctx.shell.hook("create.before", ...)`                       |
 | `tool.definition`                      | `ctx.tool.transform(...)`                                    |
-| `experimental.chat.system.transform`   | `ctx.session.hook("context", ...)` and edit `event.system`   |
-| `experimental.chat.messages.transform` | `ctx.session.hook("context", ...)` and edit `event.messages` |
+| `experimental.chat.system.transform`   | `ctx.session.hook(...)` on `context`, `compaction`, and `generate` (or `ctx.session.instructions.entry` when dynamic) |
+| `experimental.chat.messages.transform` | `ctx.session.hook(...)` on `context`, `compaction`, and `generate` and edit `event.messages`                          |
 | `experimental.session.compacting`      | `ctx.session.hook("compaction", ...)`                        |
 
 These are migration destinations, not always exact renames. In particular, the V2 `prompt` hook runs before durable
-prompt admission, while `context` runs immediately before an agent model request. Register `context`, `compaction`,
-`generate`, and `title` separately if a transformation must apply to every model request kind.
+prompt admission, while `context` runs only before a primary agent model request. Register identical, deterministic
+`system`, `tools`, or shared `messages` edits on `context`, `compaction`, and `generate` to preserve the prompt cache
+across compaction and prompt-cache warming; skip `title`, which uses a separate prompt. For dynamic or switchable
+instructions, use `ctx.session.instructions.entry` instead of editing `event.system`.
 
 There is no direct V2 hook corresponding to every experimental V1 hook. Re-evaluate plugins that use
 `experimental.compaction.autocontinue`, `experimental.provider.small_model`, or `experimental.text.complete` against the
@@ -230,8 +232,13 @@ import { Plugin } from "@opencode/plugin"
 export default Plugin.define({
   id: "review-request",
   async setup(ctx) {
+    for (const kind of ["context", "compaction", "generate"] as const) {
+      await ctx.session.hook(kind, (event) => {
+        event.system.push({ type: "text", text: "Focus on correctness." })
+      })
+    }
+
     await ctx.session.hook("context", (event) => {
-      event.system.push({ type: "text", text: "Focus on correctness." })
       event.options.temperature = 0.2
       event.options.maxTokens = 8_000
     })

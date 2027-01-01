@@ -90,9 +90,34 @@ functionality fails in V2, use the `report` skill to file a compatibility bug.
 ## [Plugins](https://opencode.ai/docs/build/plugins)
 
 Covers hooks, transforms, tools, plugin context, and package entrypoints. Also
-see [CLI plugins](https://opencode.ai/docs/build/plugins/cli) for TUI
-extensions and [RPC](https://opencode.ai/docs/build/plugins/rpc) for custom
-methods and events shared across plugins or clients.
+see [server plugins](https://opencode.ai/docs/build/plugins/server),
+[CLI plugins](https://opencode.ai/docs/build/plugins/cli) for TUI extensions,
+and [RPC](https://opencode.ai/docs/build/plugins/rpc) for custom methods and
+events shared across plugins or clients.
+
+When writing server plugins:
+
+- **Static `system` or `tools` edits:** `ctx.session.hook("context", ...)` runs
+  only for the primary agent loop, not `compaction` (including background
+  summaries) or `generate` (including prompt-cache warming). Register the same
+  deterministic handler on `"context"`, `"compaction"`, and `"generate"` so the
+  cached prefix stays identical. Guard tool lookups (such as
+  `if (event.tools.read)`) because permissions or Code Mode can hide tools. Skip
+  `"title"`, which uses a separate prompt and has no `agent` or `tools`.
+- **Dynamic or switchable instructions** (such as toggleable variants or modes):
+  use `ctx.session.instructions.entry.put` and `.remove` instead of mutating
+  `event.system`. The system prefix stays frozen for the epoch; changes arrive
+  as `<system-update>` notices at the next step boundary, persist across
+  restarts and forks, and apply to `context`, `compaction`, and `generate`.
+- **Prefix stability:** avoid timestamps, UUIDs, or request-varying values in
+  `event.system`, and do not splice or drop earlier `event.messages` mid-epoch.
+- **Transform order:** built-in `pre` plugins register first, then user plugins,
+  then built-in `post` plugins (config overlays such as
+  `opencode.config.provider` run after user plugin setup).
+- **Runtime and testing:** OpenCode provides `@opencode/plugin` and `effect` for
+  standalone `.ts`/`.js` plugins. Smoke-test in an isolated `HOME` with
+  `opencode --standalone` or `opencode serve --stdio` rather than installing
+  `@opencode/sdk`.
 
 ## [Service](https://opencode.ai/docs/troubleshooting#check-the-background-service)
 
