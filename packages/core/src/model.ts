@@ -94,6 +94,8 @@ export interface Interface extends State.Transformable<Editor> {
   /** Enabled models of the given types, chat when none are given. Only chat models are offered for sessions. */
   readonly available: (types?: readonly Model.Type[]) => Effect.Effect<readonly Info[]>
   readonly default: () => Effect.Effect<Info | undefined>
+  /** The default model named by config or a plugin, whether or not the catalog has it. */
+  readonly configured: () => Effect.Effect<{ readonly providerID: Provider.ID; readonly modelID: ID } | undefined>
   readonly small: (providerID: Provider.ID) => Effect.Effect<Info | undefined>
 }
 
@@ -390,9 +392,14 @@ const layer = Layer.effect(
             selected && value.byProvider.get(Provider.ID.make(selected.providerID))?.get(ID.make(selected.modelID))
           return model?.enabled ? model : undefined
         }
-        const configured = enabled(value.data.defaultModel)
+        const requested = value.data.defaultModel
+        // A configured provider the catalog never registered (a schema-rejected config entry, `disabled_providers`/
+        // `enabled_providers`, a `provider.use` deny, or an unknown ID) must not fall through to another provider:
+        // that would send the prompt somewhere the user did not choose. Registered disabled providers still fall back.
+        if (requested && !input?.records.has(requested.providerID)) return undefined
+        const configured = enabled(requested)
         if (configured) return configured
-        // Without a configured default, follow the last unarchived top-level Session, across all projects.
+        // Without an enabled configured default, follow the last unarchived top-level Session, across all projects.
         const recent = yield* db
           .select({ model: SessionTable.model })
           .from(SessionTable)
@@ -405,6 +412,9 @@ const layer = Layer.effect(
           enabled(recent?.model ? { providerID: recent.model.providerID, modelID: recent.model.id } : undefined) ??
           value.available.find(supportsText)
         )
+      }),
+      configured: Effect.fn("Model.configured")(function* () {
+        return (yield* read()).data.defaultModel
       }),
       small: Effect.fn("Model.small")(function* (providerID) {
         const value = yield* read()

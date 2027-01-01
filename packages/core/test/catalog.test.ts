@@ -822,6 +822,10 @@ describe("Provider and Model", () => {
 
       yield* models.transform((editor) => editor.default.set(providerID, Model.ID.make("old")))
       expect((yield* models.default())?.id).toBe(Model.ID.make("old"))
+
+      // A configured default whose provider is missing does not fall back to the recent Session or catalog.
+      yield* models.transform((editor) => editor.default.set(Provider.ID.make("missing"), Model.ID.make("configured")))
+      expect(yield* models.default()).toBeUndefined()
     }),
   )
 
