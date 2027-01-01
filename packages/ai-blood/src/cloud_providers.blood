@@ -659,6 +659,11 @@ pub fn AzureConfig.build_post(config: AzureConfig, req: Request) -> HttpPost fai
     resolved.encode_base_post(req)?
 }
 
+priv fn aicld_azure_openai_base(config: AzureConfig, model: str) -> (str, Option<str>) fails { Error } {
+    let base_opt = aicld_normalize_base_url(config.base_url, "azure")?
+    config.openai_base(base_opt, model)?
+}
+
 /// Builds an Azure OpenAI `/decisions` `HttpPost` (matching upstream `azure.ts` `decision` route).
 /// Uses `api-key` for `AzureAuth.ApiKey` and omits auth headers for `AzureAuth.Keyless` so callers
 /// can attach their own `Authorization` header (for example an Entra ID bearer token).
@@ -668,8 +673,7 @@ pub fn build_azure_decision_request(
     body: str,
 ) -> HttpPost fails { Error } {
     let resolved_auth = aicld_azure_auth(.OpenAiResponses, config.auth)?
-    let base_opt = aicld_normalize_base_url(config.base_url, "azure")?
-    let (resolved_base, default_ver) = config.openai_base(base_opt, model)?
+    let (resolved_base, default_ver) = aicld_azure_openai_base(config, model)?
     let url = aicld_append_query("${resolved_base}/decisions", default_ver, config.query_params)?
     let headers = aicld_request_headers("azure", .OpenAiResponses, resolved_auth)
     HttpPost { url, headers, body: body.clone() }
@@ -857,25 +861,46 @@ pub fn VertexConfig.build_post(config: VertexConfig, req: Request) -> HttpPost f
     post
 }
 
+@derive(Copy, Eq)
+priv enum AicldVertexSurface {
+    Publisher,
+    Tuned,
+    Interactions,
+}
+
+priv fn aicld_vertex_base(
+    config: VertexConfig,
+    is_express: bool,
+    surface: AicldVertexSurface,
+) -> str fails { Error } {
+    let base_opt = aicld_normalize_base_url(config.base_url, "google-vertex")?
+    if base_opt is .Some(custom) {
+        return custom
+    }
+    if surface == .Publisher && is_express {
+        return AICLD_VERTEX_EXPRESS_BASE_URL
+    }
+    if surface == .Tuned && is_express {
+        fail ais_invalid_req("google-vertex tuned models do not support Express Mode api_key")
+    }
+    let loc = aicld_require_segment(config.r#region, "google-vertex region")?
+    let host = aicld_vertex_host(loc)
+    if surface == .Interactions && is_express {
+        return "https://${host}/v1beta1/locations/${loc}"
+    }
+    let proj = aicld_require_segment(config.project, "google-vertex project")?
+    match surface {
+        .Publisher => "https://${host}/v1beta1/projects/${proj}/locations/${loc}/publishers/google",
+        .Tuned | .Interactions => "https://${host}/v1beta1/projects/${proj}/locations/${loc}",
+    }
+}
+
 /// Builds a Google Vertex AI `/decisions` `HttpPost` (matching upstream `google-vertex.ts`
 /// `decision` route). Supports `AccessToken` (Bearer), `ApiKey` (Express Mode `x-goog-api-key`,
 /// targeting `/v1beta1/locations/<loc>/decisions`), and `Keyless`.
 pub fn build_vertex_decision_request(config: VertexConfig, body: str) -> HttpPost fails { Error } {
     let resolved_auth = aicld_vertex_auth(.Google, config.auth)?
-    let base_opt = aicld_normalize_base_url(config.base_url, "google-vertex")?
-    let resolved_base = match base_opt {
-        .Some(custom) => custom,
-        .None => {
-            let loc = aicld_require_segment(config.r#region, "google-vertex region")?
-            let host = aicld_vertex_host(loc)
-            if resolved_auth.is_express {
-                "https://${host}/v1beta1/locations/${loc}"
-            } else {
-                let proj = aicld_require_segment(config.project, "google-vertex project")?
-                "https://${host}/v1beta1/projects/${proj}/locations/${loc}"
-            }
-        },
-    }
+    let resolved_base = aicld_vertex_base(config, resolved_auth.is_express, .Interactions)?
     let headers = aicld_request_headers("google-vertex", .Google, resolved_auth)
     HttpPost { url: "${resolved_base}/decisions", headers, body: body.clone() }
 }
@@ -1196,15 +1221,9 @@ priv fn AlibabaConfig.build_cfg(cfg: AlibabaConfig) -> ProviderConfig fails { Er
     pcfg
 }
 
-priv fn AlibabaConfig.resolve(cfg: AlibabaConfig, model: str) -> (ProviderConfig, str) fails { Error } {
-    let pcfg = cfg.build_cfg()?
-    let suffix = if cfg.protocol == .Anthropic {
-        "/apps/anthropic/v1"
-    } else {
-        "/compatible-mode/v1"
-    }
+priv fn aicld_alibaba_base(cfg: AlibabaConfig, suffix: str) -> str fails { Error } {
     let base_opt = aicld_normalize_base_url(cfg.base_url, "alibaba")?
-    let resolved_base = match base_opt {
+    match base_opt {
         .Some(custom) => custom,
         .None => {
             let loc_trim = cfg.r#region.trim()
@@ -1225,7 +1244,16 @@ priv fn AlibabaConfig.resolve(cfg: AlibabaConfig, model: str) -> (ProviderConfig
             "https://${host}${suffix}"
         },
     }
-    pcfg.base_url = resolved_base
+}
+
+priv fn AlibabaConfig.resolve(cfg: AlibabaConfig, model: str) -> (ProviderConfig, str) fails { Error } {
+    let pcfg = cfg.build_cfg()?
+    let suffix = if cfg.protocol == .Anthropic {
+        "/apps/anthropic/v1"
+    } else {
+        "/compatible-mode/v1"
+    }
+    pcfg.base_url = aicld_alibaba_base(cfg, suffix)?
     let url = pcfg.endpoint_url(model)
     (pcfg, url)
 }

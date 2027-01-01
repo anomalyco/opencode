@@ -76,15 +76,12 @@ pub struct SpeechRequest {
     pub language: Option<str> = .None,
 }
 
-/// Decoded speech synthesis response payload.
-/// `audio_data` is always canonical standard RFC 4648 base64 and `byte_len` is the exact decoded
-/// audio byte count (both for raw `audio/*` and `application/octet-stream` responses and for JSON,
-/// NDJSON, and SSE responses).
+/// Decoded speech synthesis response payload holding raw audio bytes (both for raw `audio/*` and
+/// `application/octet-stream` responses and for base64-decoded JSON, NDJSON, and SSE responses).
 pub struct SpeechResponse {
     pub protocol: SpeechProtocol,
     pub media_type: str,
-    pub byte_len: u64,
-    pub audio_data: str,
+    pub bytes: Vec<u8>,
 }
 
 /// One timed transcript segment (or word when a provider returns only word-level timings).
@@ -112,15 +109,11 @@ pub struct TranscriptionResponse {
 
 priv struct AiaB64Acc {
     decoded: buf<u8>,
-    chunk_count: u64,
-    first_chunk: str,
 }
 
 priv fn aia_b64_new() -> AiaB64Acc {
     AiaB64Acc {
         decoded: std.buf.new<u8>(),
-        chunk_count: 0u64,
-        first_chunk: "",
     }
 }
 
@@ -214,31 +207,20 @@ priv fn aia_opt_speaker_label(v: std.json.Value, key: str, label: str) -> Option
 priv fn aia_b64_push(mut acc: AiaB64Acc, b64: str) fails { Error } {
     if b64.len() == 0u64 { return }
     let raw: Vec<u8> = std.bytes.of_str(b64)
-    let added: u64 = try {
-        std.enc.base64_decode(raw.view_of(), std.enc.Base64.Standard, mut acc.decoded)?
+    try {
+        let _ = std.enc.base64_decode(raw.view_of(), std.enc.Base64.Standard, mut acc.decoded)?
     } catch {
         std.Malformed { .. } => fail ais_invalid_out("invalid base64 audio payload"),
     }
-    if added > 0u64 {
-        if acc.chunk_count == 0u64 {
-            acc.first_chunk = b64.clone()
-        }
-        acc.chunk_count += 1u64
-    }
 }
 
-priv fn aia_b64_finish(acc: AiaB64Acc) -> (u64, str) fails { Error } {
-    let byte_len: u64 = acc.decoded.len()
-    if byte_len == 0u64 {
+priv fn aia_b64_finish(acc: AiaB64Acc) -> Vec<u8> fails { Error } {
+    if acc.decoded.len() == 0u64 {
         fail ais_invalid_out("speech response contained no audio data")
     }
-    if acc.chunk_count == 1u64 {
-        return (byte_len, acc.first_chunk.clone())
-    }
-    let encoded: str = ""
-    let rv: [u8] = acc.decoded.view_of()
-    std.enc.push_base64(mut encoded, rv, rv.len(), .Standard)
-    (byte_len, encoded)
+    let out: Vec<u8> = Vec.with_capacity(acc.decoded.len())
+    out.push_bytes(acc.decoded.view_of())
+    out
 }
 
 /// Extracts `data:` payloads from an SSE body (handling LF and CRLF), skipping `[DONE]` and
@@ -871,11 +853,12 @@ priv fn aia_google_first_candidate(root: std.json.Value) -> Option<std.json.Valu
 // ---------------------------------------------------------------------------
 
 priv fn aia_decode_binary_speech(proto: SpeechProtocol, media_type: str, resp_bytes: [u8]) -> SpeechResponse {
+    let bytes: Vec<u8> = Vec.with_capacity(resp_bytes.len())
+    bytes.push_bytes(resp_bytes)
     SpeechResponse {
         protocol: proto,
         media_type: media_type.clone(),
-        byte_len: resp_bytes.len(),
-        audio_data: std.enc.base64_str(resp_bytes, .Standard),
+        bytes,
     }
 }
 
@@ -917,12 +900,11 @@ priv fn aia_decode_openai_speech_sse(body: str, response_format: str) -> SpeechR
     if !saw_done {
         fail aia_incomplete("OpenAI speech SSE stream ended without speech.audio.done")
     }
-    let (byte_len, audio_data): (u64, str) = aia_b64_finish(acc)?
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
     SpeechResponse {
         protocol: .OpenAi,
         media_type: speech_media_type(response_format),
-        byte_len,
-        audio_data,
+        bytes,
     }
 }
 
@@ -979,12 +961,11 @@ priv fn aia_decode_elevenlabs_speech_json(trimmed: str, response_format: str) ->
             }
         }
     }
-    let (byte_len, audio_data): (u64, str) = aia_b64_finish(acc)?
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
     SpeechResponse {
         protocol: .ElevenLabs,
         media_type: aia_elevenlabs_media_type(response_format),
-        byte_len,
-        audio_data,
+        bytes,
     }
 }
 
@@ -1018,12 +999,11 @@ priv fn aia_decode_cartesia_speech_sse(body: str) -> SpeechResponse fails { Erro
     if !saw_done {
         fail aia_incomplete("Cartesia speech SSE stream ended without done event")
     }
-    let (byte_len, audio_data): (u64, str) = aia_b64_finish(acc)?
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
     SpeechResponse {
         protocol: .Cartesia,
         media_type: "audio/pcm",
-        byte_len,
-        audio_data,
+        bytes,
     }
 }
 
@@ -1066,7 +1046,7 @@ priv fn aia_finish_google_speech(st: AiaGoogleSpeechState) -> SpeechResponse fai
     if !st.has_finish {
         fail aia_incomplete("Google speech response ended without finishReason")
     }
-    let (byte_len, audio_data): (u64, str) = aia_b64_finish(st.acc)?
+    let bytes: Vec<u8> = aia_b64_finish(st.acc)?
     let media_type: str = match st.mime_type {
         .Some(m) => m.clone(),
         .None => "audio/l16;codec=pcm;rate=24000",
@@ -1074,8 +1054,7 @@ priv fn aia_finish_google_speech(st: AiaGoogleSpeechState) -> SpeechResponse fai
     SpeechResponse {
         protocol: .Google,
         media_type,
-        byte_len,
-        audio_data,
+        bytes,
     }
 }
 
@@ -1085,12 +1064,11 @@ priv fn aia_decode_google_speech_json(trimmed: str) -> SpeechResponse fails { Er
         if ais_opt_str_strict(root, "audioContent", "Google audioContent")? is .Some(ac) {
             let acc: AiaB64Acc = aia_b64_new()
             aia_b64_push(mut acc, ac)?
-            let (byte_len, audio_data): (u64, str) = aia_b64_finish(acc)?
+            let bytes: Vec<u8> = aia_b64_finish(acc)?
             return SpeechResponse {
                 protocol: .Google,
                 media_type: "audio/mpeg",
-                byte_len,
-                audio_data,
+                bytes,
             }
         }
     }
@@ -1123,7 +1101,7 @@ priv fn aia_decode_xai_speech_json(trimmed: str) -> SpeechResponse fails { Error
     let audio_b64: str = ais_req_str(root, "audio", "xAI speech audio")?
     let acc: AiaB64Acc = aia_b64_new()
     aia_b64_push(mut acc, audio_b64)?
-    let (byte_len, audio_data): (u64, str) = aia_b64_finish(acc)?
+    let bytes: Vec<u8> = aia_b64_finish(acc)?
     let media_type: str = match ais_opt_str_strict(root, "content_type", "xAI speech content_type")? {
         .Some(ct) => {
             let norm: str = std.text.ascii_lower_str(ct.trim())
@@ -1134,8 +1112,7 @@ priv fn aia_decode_xai_speech_json(trimmed: str) -> SpeechResponse fails { Error
     SpeechResponse {
         protocol: .Xai,
         media_type,
-        byte_len,
-        audio_data,
+        bytes,
     }
 }
 
