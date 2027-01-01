@@ -1,6 +1,6 @@
-//! Settings › Devices view: paired workers, clients, and older clients for the selected server,
-//! with a single Pair device button (opening the modal pairing dialog) and inline per-device
-//! removal confirmation.
+//! Settings › Devices view: unified list of computers and phones paired with the selected server,
+//! showing capability badges (`Desktop`, `Worker`, `Mobile`, `Client`), connection status, and
+//! inline per-device removal confirmation.
 
 use opencode_i18n::t;
 use opencode_ui::palette::{Pal, kit};
@@ -12,10 +12,10 @@ use rune_kit::{ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 
 use super::machine::{Event, LoadPhase, RemovePhase};
-use super::wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus};
+use super::wire::{CapabilityBadge, DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus};
 use crate::host::SettingsHost;
 use crate::list;
-use crate::pages::{DESCRIPTION, header_with, page_with, section, servers};
+use crate::pages::{DESCRIPTION, header_with, page_with, servers};
 
 const META: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0);
 const BADGE_TXT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0);
@@ -28,7 +28,7 @@ fn display_name(d: &DeviceInfo) -> String {
     if let Some(name) = d.name.as_deref().filter(|s| !s.is_empty()) {
         return name.to_owned();
     }
-    if d.kind == DeviceKind::Worker {
+    if d.is_worker() {
         return d.id.clone();
     }
     t!("rune.settings.devices.unnamed").to_owned()
@@ -52,22 +52,18 @@ fn format_relative(ts_ms: Option<i64>, now_ms: i64) -> Option<String> {
     Some(format!("{diff_days}d ago"))
 }
 
-fn format_connection(conn: &DeviceConnection) -> String {
+fn format_online_status(conn: Option<&DeviceConnection>) -> String {
+    let online = t!("rune.settings.devices.status.online");
     match conn {
-        DeviceConnection::BloodP2p { path, rtt } => {
-            let mut s = String::from("blood-p2p");
-            if let Some(p) = path.as_deref() {
-                s.push(' ');
-                s.push_str(p);
-            }
-            if let Some(ms) = rtt {
-                s.push_str(&format!(" {ms}ms"));
-            }
-            s
-        }
-        DeviceConnection::WebSocket => "websocket".to_owned(),
-        DeviceConnection::Http => "http".to_owned(),
-        DeviceConnection::P2p => "p2p".to_owned(),
+        Some(DeviceConnection::BloodP2p { path, rtt }) => match (path.as_deref(), rtt) {
+            (Some(route), Some(ms)) => format!("{online} · {route} ({ms} ms)"),
+            (Some(route), None) => format!("{online} · {route}"),
+            (None, Some(ms)) => format!("{online} · {ms} ms"),
+            (None, None) => format!("{online} · p2p"),
+        },
+        Some(DeviceConnection::WebSocket) => format!("{online} · websocket"),
+        Some(DeviceConnection::P2p) => format!("{online} · p2p"),
+        Some(DeviceConnection::Http) | None => online.to_owned(),
     }
 }
 
@@ -75,6 +71,7 @@ fn device_meta(d: &DeviceInfo, now_ms: i64) -> String {
     let mut parts: Vec<String> = Vec::new();
     match &d.status {
         DeviceStatus::Online { version, os, arch, connection } => {
+            parts.push(format_online_status(connection.as_ref()));
             if let Some(platform) = d.platform.as_deref() {
                 parts.push(platform.to_owned());
             } else if let Some(os) = os.as_deref() {
@@ -86,26 +83,23 @@ fn device_meta(d: &DeviceInfo, now_ms: i64) -> String {
             if let Some(v) = version.as_deref() {
                 parts.push(if v.starts_with('v') { v.to_owned() } else { format!("v{v}") });
             }
-            if let Some(c) = connection {
-                parts.push(format_connection(c));
-            }
         }
         DeviceStatus::Incompatible { reason } => {
-            parts.push(format!("incompatible ({reason})"));
+            parts.push(format!("Incompatible ({reason})"));
             if let Some(platform) = d.platform.as_deref() {
                 parts.push(platform.to_owned());
             }
         }
         DeviceStatus::Offline | DeviceStatus::Unpaired => {
-            if let Some(platform) = d.platform.as_deref() {
-                parts.push(platform.to_owned());
-            }
             if d.status == DeviceStatus::Unpaired {
                 parts.push(t!("rune.settings.devices.status.unpaired").to_owned());
             } else if let Some(rel) = format_relative(d.last_seen, now_ms) {
-                parts.push(format!("last seen {rel}"));
+                parts.push(format!("Last seen {rel}"));
             } else {
                 parts.push(t!("rune.settings.devices.status.offline").to_owned());
+            }
+            if let Some(platform) = d.platform.as_deref() {
+                parts.push(platform.to_owned());
             }
         }
     }
@@ -131,7 +125,7 @@ fn status_dot(p: &Pal, status: &DeviceStatus) -> El {
     el().size(6.0, 6.0).radius(3.0).fill(color)
 }
 
-fn pill(label: &str, fill: Color, fg: Color) -> El {
+pub(super) fn pill(label: &str, fill: Color, fg: Color) -> El {
     row()
         .px(6.0)
         .py(2.0)
@@ -141,11 +135,20 @@ fn pill(label: &str, fill: Color, fg: Color) -> El {
         .child(text(label).font(BADGE_TXT).color(fg))
 }
 
+pub(super) fn capability_pill(p: &Pal, badge: CapabilityBadge) -> El {
+    match badge {
+        CapabilityBadge::Desktop => pill(t!("rune.settings.devices.badge.desktop"), p.layer3, p.text),
+        CapabilityBadge::Worker => pill(t!("rune.settings.devices.badge.worker"), p.layer2, p.text),
+        CapabilityBadge::Mobile => pill(t!("rune.settings.devices.badge.mobile"), p.layer2, p.muted),
+        CapabilityBadge::Client => pill(t!("rune.settings.devices.badge.client"), p.layer2, p.muted),
+    }
+}
+
 fn remove_warning(d: &DeviceInfo) -> String {
     if d.current {
         return t!("rune.settings.devices.removeConfirm.currentBody").to_owned();
     }
-    if d.kind == DeviceKind::Worker
+    if d.is_worker()
         && let Some(n) = d.running_processes.filter(|&n| n > 0)
     {
         return if n == 1 {
@@ -168,12 +171,15 @@ fn device_row<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &DeviceInfo, now_ms:
     let meta = device_meta(d, now_ms);
 
     let mut title_row = row()
-        .gap(8.0)
+        .gap(6.0)
         .center_y()
         .min_w(0.0)
         .child(status_dot(p, &d.status))
         .child(text(name).font(BODY_MED).color(p.text).truncate().shrink().min_w(0.0));
 
+    for badge in d.badges() {
+        title_row = title_row.child(capability_pill(p, badge));
+    }
     if d.kind == DeviceKind::Legacy {
         title_row = title_row.child(pill(t!("rune.settings.devices.role.legacy"), p.layer2, p.muted));
     }
@@ -251,15 +257,24 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     if let Some(sw) = servers::switcher::view(s, p) {
         actions = actions.child(sw);
     }
-    actions = actions.child(
-        widgets::button(t!("rune.settings.devices.refresh"), ButtonVariant::GhostMuted)
-            .label_with(|_, color| rune::icon(&ic::REFRESH, 14.0).color(color))
-            .control_size(ControlSize::Regular)
-            .on_press(move |s: &mut H, tx: &mut Tx| {
-                super::dispatch(s, Event::RefreshRequested { server: srv_refresh.clone() }, tx);
-            })
-            .build(&kit(p)),
-    );
+    actions = actions
+        .child(
+            widgets::button(t!("rune.settings.devices.refresh"), ButtonVariant::GhostMuted)
+                .label_with(|_, color| rune::icon(&ic::REFRESH, 14.0).color(color))
+                .control_size(ControlSize::Regular)
+                .on_press(move |s: &mut H, tx: &mut Tx| {
+                    super::dispatch(s, Event::RefreshRequested { server: srv_refresh.clone() }, tx);
+                })
+                .build(&kit(p)),
+        )
+        .child(
+            widgets::button(t!("rune.settings.devices.joinServer"), ButtonVariant::Neutral)
+                .control_size(ControlSize::Regular)
+                .on_press(|s: &mut H, tx: &mut Tx| {
+                    s.open_server_dialog(None, tx);
+                })
+                .build(&kit(p)),
+        );
     if enabled {
         actions = actions.child(
             widgets::button(t!("rune.settings.devices.pair.button"), ButtonVariant::Contrast)
@@ -348,26 +363,8 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                     ],
                 ));
             } else {
-                let workers: Vec<&DeviceInfo> = devices.iter().filter(|d| d.kind == DeviceKind::Worker).collect();
-                let clients: Vec<&DeviceInfo> = devices.iter().filter(|d| d.kind != DeviceKind::Worker).collect();
-                if !workers.is_empty() {
-                    let rows: Vec<El> = workers.iter().map(|d| device_row(s, p, d, now_ms)).collect();
-                    body = body.child(section(
-                        p,
-                        "settings-devices-workers",
-                        Some(t!("rune.settings.devices.section.workers")),
-                        list(p, "settings-devices-workers-list", rows),
-                    ));
-                }
-                if !clients.is_empty() {
-                    let rows: Vec<El> = clients.iter().map(|d| device_row(s, p, d, now_ms)).collect();
-                    body = body.child(section(
-                        p,
-                        "settings-devices-clients",
-                        Some(t!("rune.settings.devices.section.clients")),
-                        list(p, "settings-devices-clients-list", rows),
-                    ));
-                }
+                let rows: Vec<El> = devices.iter().map(|d| device_row(s, p, d, now_ms)).collect();
+                body = body.child(card(p, rows));
             }
         }
     }

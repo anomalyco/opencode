@@ -17,15 +17,14 @@ pub enum PairTab {
     #[default]
     Mobile,
     Desktop,
-    Worker,
+    Headless,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CopiedField {
     Words,
     Link,
-    Install,
-    Join,
+    Command,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -57,6 +56,8 @@ pub enum PairPhase {
     PairCode(Box<PairCodeData>),
     Paired {
         device_name: Option<String>,
+        capabilities: Vec<String>,
+        platform: Option<String>,
     },
     Ended {
         reason: String,
@@ -69,6 +70,7 @@ pub enum PairPhase {
 pub struct PairCodeData {
     pub id: Option<String>,
     pub code: String,
+    pub words: bool,
     pub urls: Vec<String>,
     pub hostname: Option<String>,
     pub version: Option<String>,
@@ -247,6 +249,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     state.pair = PairPhase::PairCode(Box::new(PairCodeData {
                         id: issued.id,
                         code: issued.code,
+                        words: issued.words,
                         urls: issued.urls,
                         hostname: issued.hostname,
                         version: issued.version,
@@ -303,9 +306,9 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         effects.push(Effect::SchedulePoll { due });
                     }
                 }
-                PairPollOutcome::Paired { device_name } => {
+                PairPollOutcome::Paired { device_name, capabilities, platform } => {
                     effects.push(Effect::CancelPoll);
-                    state.pair = PairPhase::Paired { device_name };
+                    state.pair = PairPhase::Paired { device_name, capabilities, platform };
                     let seq = state.bump();
                     state.latest_load_seq = seq;
                     effects.push(Effect::FetchDevices { server, seq });

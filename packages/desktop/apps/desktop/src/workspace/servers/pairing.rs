@@ -31,6 +31,8 @@ pub enum Redeemed {
     Expired,
     /// No address answered.
     Unreachable,
+    /// A four-word code without a direct HTTP server URL (peer discovery not yet connected).
+    WordCodePending,
 }
 
 /// `redeemPairingLink`: tries every address at once, 5 s each. The code is single-use, so at most
@@ -39,6 +41,9 @@ pub enum Redeemed {
 /// off the app's thread. A page has no threads: it tries the addresses one after another, the
 /// chosen one first.
 pub async fn redeem(link: &Link) -> Redeemed {
+    if link.urls.is_empty() {
+        return Redeemed::WordCodePending;
+    }
     #[cfg(target_arch = "wasm32")]
     return redeem_in_turn(link).await;
     #[cfg(not(target_arch = "wasm32"))]
@@ -130,7 +135,7 @@ struct TokenResponse {
     token: Option<String>,
 }
 
-fn is_loopback(base: &str) -> bool {
+pub(super) fn is_loopback(base: &str) -> bool {
     let authority = base.trim().split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
     let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = if let Some(rest) = authority.strip_prefix('[') {
@@ -138,7 +143,13 @@ fn is_loopback(base: &str) -> bool {
     } else {
         authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
     };
-    host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    let host = host.strip_suffix('.').unwrap_or(host);
+    host.eq_ignore_ascii_case("localhost")
+        || (host.len() > 10 && host[host.len() - 10..].eq_ignore_ascii_case(".localhost"))
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+        })
 }
 
 fn is_json_content_type(content_type: &str) -> bool {
@@ -209,4 +220,106 @@ async fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
     #[cfg(not(target_arch = "wasm32"))]
     let resp = run_connect(url, code)?;
     parse_connect_response(resp)
+}
+
+const LOOPBACK_PAIRING_ERROR: &str = "That server only listens on localhost, so this computer can’t reach it. Turn on Remote access in Settings → Devices on that server or run opencode pair --remote to connect from another computer.";
+
+enum PairPlan {
+    Reuse(String, Pairing),
+    Redeem(Link),
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn prepare_pair(value: &str, last: Option<(String, Pairing)>) -> Result<PairPlan, super::machine::Error> {
+    use super::machine::Error;
+    let Some(mut link) = pairing_link(value) else {
+        return Err(if legacy_pairing_link(value) {
+            Error::Redeem(opencode_i18n::t!("server.connect.link.legacy").to_owned())
+        } else {
+            Error::LinkInvalid
+        });
+    };
+    if !link.urls.is_empty() {
+        let own_page_server = cfg!(target_arch = "wasm32")
+            && super::runtime::own_server()
+                .is_some_and(|own| link.urls.iter().any(|u| super::runtime::same_endpoint_base(u, &own.base)));
+        if !own_page_server {
+            if link.urls.iter().all(|u| is_loopback(u)) {
+                return Err(Error::Redeem(LOOPBACK_PAIRING_ERROR.to_owned()));
+            }
+            link.urls.retain(|u| !is_loopback(u));
+        }
+    }
+    let Some((_, p)) = last.filter(|(code, _)| *code == link.code) else {
+        return Ok(PairPlan::Redeem(link));
+    };
+    let url = if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) };
+    Ok(PairPlan::Reuse(link.code, Pairing { url, password: p.password }))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_redeem(redeemed: Redeemed, link: Link) -> Result<(String, Pairing), super::machine::Error> {
+    use super::machine::Error;
+    match redeemed {
+        Redeemed::Paired(p) => Ok((link.code, p)),
+        Redeemed::Expired => Err(Error::Redeem(opencode_i18n::t!("server.connect.link.expired").to_owned())),
+        Redeemed::Unreachable => Err(Error::Redeem(opencode_i18n::t!(
+            "server.connect.link.unreachable",
+            url = link.urls.join(", ")
+        ))),
+        Redeemed::WordCodePending => Err(Error::Redeem(opencode_i18n::t!("rune.dialog.server.wordCodePending").to_owned())),
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_pair(
+    attempt: u64,
+    code: String,
+    paired: Pairing,
+    health: super::Health,
+) -> (super::machine::Event, Option<(String, Pairing)>) {
+    use super::machine::{Error, Event, Http};
+    let error = match health {
+        super::Health::Healthy => {
+            return (
+                Event::SubmitSucceeded { attempt, http: Http { url: paired.url, username: None, password: Some(paired.password) } },
+                None,
+            );
+        }
+        super::Health::Unauthorized => Error::Unauthorized,
+        super::Health::Unreachable => Error::ConnectionFailed,
+    };
+    (Event::SubmitFailed { attempt, error }, Some((code, paired)))
+}
+
+/// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
+/// then checks the server, the edited address first.
+pub(super) async fn pair(
+    attempt: u64,
+    value: &str,
+    preferred: Option<String>,
+    last: Option<(String, Pairing)>,
+) -> (super::machine::Event, Option<(String, Pairing)>) {
+    use super::machine::Event;
+    let plan = match prepare_pair(value, last) {
+        Ok(p) => p,
+        Err(error) => return (Event::SubmitFailed { attempt, error }, None),
+    };
+    let (code, paired) = match plan {
+        PairPlan::Reuse(code, paired) => (code, paired),
+        PairPlan::Redeem(link) => {
+            let redeemed = redeem(&link).await;
+            match finish_redeem(redeemed, link) {
+                Ok(p) => p,
+                Err(error) => return (Event::SubmitFailed { attempt, error }, None),
+            }
+        }
+    };
+    if let Some(url) = preferred.filter(|u| *u != paired.url)
+        && super::check_secret(&url, None, Some(&paired.password), Duration::from_secs(30)).await == super::Health::Healthy
+    {
+        return finish_pair(attempt, code, Pairing { url, password: paired.password }, super::Health::Healthy);
+    }
+    let health = super::check_secret(&paired.url, None, Some(&paired.password), Duration::from_secs(30)).await;
+    finish_pair(attempt, code, paired, health)
 }

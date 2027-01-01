@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use rune::{El, SecretInput, TextEdit, Tx, col, el, icon, row, secret_input, text};
-use rune_kit::{ButtonVariant, TextInput};
+use rune_kit::{ButtonVariant, Checkbox, TextInput};
 use session_view::palette::Elevate;
 
 use super::machine::{
@@ -212,6 +212,17 @@ pub(crate) fn open_page_server_impl(s: &mut App, tx: &mut Tx) {
     open_with_state(s, state);
 }
 
+/// Opens Add server pre-filled with a pairing link or four-word code (e.g. from `opencode://pair#<words>`),
+/// with the worker tool-execution toggle pre-checked.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_pair(s: &mut App, code: &str, tx: &mut Tx) {
+    tx.instant();
+    let mut state = State::new(Target::Add);
+    state.draft.link = code.to_owned();
+    state.draft.allow_worker = true;
+    open_with_state(s, state);
+}
+
 fn open_with_state(s: &mut App, state: State) {
     let d = s.kernel.slots.get_mut(&DIALOG);
     d.link = TextEdit::new(&state.draft.link);
@@ -236,6 +247,7 @@ fn original(server: &super::Server) -> Original {
         username: server.username.clone(),
         password: server.password.as_deref().map(SecretString::new),
         unauthorized: super::health::is_unauthorized(&key) || super::runtime::signed_out(&key),
+        worker_enabled: server.worker_enabled,
     }
 }
 
@@ -366,7 +378,7 @@ fn run(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .and_then(|c| s.kernel.slots.untracked(&DIALOG).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let (event, redeemed) = pair(attempt, &link, preferred, last).await;
+                let (event, redeemed) = pairing::pair(attempt, &link, preferred, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&DIALOG).session;
@@ -501,79 +513,7 @@ pub(super) fn apply_page_server_auth(
     super::health::nudge(s, &opencode_kit::servers::ServerKey::sidecar(), tx);
 }
 
-const LOOPBACK_PAIRING_ERROR: &str = "That server only listens on localhost, so this computer can’t reach it. Turn on Remote access in Settings → Devices on that server or run opencode pair --remote to connect from another computer.";
 
-fn is_loopback_url(base: &str) -> bool {
-    let authority = base.trim().split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = if let Some(rest) = authority.strip_prefix('[') {
-        rest.split_once(']').map_or(authority, |(h, _)| h)
-    } else {
-        authority.rsplit_once(':').map_or(authority, |(h, p)| if p.parse::<u16>().is_ok() { h } else { authority })
-    };
-    let host = host.strip_suffix('.').unwrap_or(host);
-    host.eq_ignore_ascii_case("localhost")
-        || (host.len() > 10 && host[host.len() - 10..].eq_ignore_ascii_case(".localhost"))
-        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
-            std::net::IpAddr::V4(v4) => v4.is_loopback(),
-            std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
-        })
-}
-
-enum PairPlan { Reuse(String, pairing::Pairing), Redeem(pairing::Link) }
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn prepare_pair(value: &str, last: Option<(String, pairing::Pairing)>) -> Result<PairPlan, Error> {
-    let Some(mut link) = pairing::pairing_link(value) else {
-        return Err(if pairing::legacy_pairing_link(value) { Error::Redeem(t!("server.connect.link.legacy").to_owned()) } else { Error::LinkInvalid });
-    };
-    let own_page_server = cfg!(target_arch = "wasm32")
-        && super::runtime::own_server()
-            .is_some_and(|own| link.urls.iter().any(|u| super::runtime::same_endpoint_base(u, &own.base)));
-    if !own_page_server {
-        if link.urls.iter().all(|u| is_loopback_url(u)) {
-            return Err(Error::Redeem(LOOPBACK_PAIRING_ERROR.to_owned()));
-        }
-        link.urls.retain(|u| !is_loopback_url(u));
-    }
-    let Some((_, p)) = last.filter(|(code, _)| *code == link.code) else { return Ok(PairPlan::Redeem(link)) };
-    // The same code again: an address the user edited since wins.
-    let url = if link.urls.contains(&p.url) { p.url } else { link.urls.first().cloned().unwrap_or(p.url) };
-    Ok(PairPlan::Reuse(link.code, pairing::Pairing { url, password: p.password }))
-}
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn finish_redeem(redeemed: pairing::Redeemed, link: pairing::Link) -> Result<(String, pairing::Pairing), Error> {
-    match redeemed {
-        pairing::Redeemed::Paired(p) => Ok((link.code, p)),
-        pairing::Redeemed::Expired => Err(Error::Redeem(t!("server.connect.link.expired").to_owned())),
-        pairing::Redeemed::Unreachable => Err(Error::Redeem(opencode_i18n::t!("server.connect.link.unreachable", url = link.urls.join(", ")))),
-    }
-}
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-fn finish_pair(attempt: u64, code: String, paired: pairing::Pairing, health: super::Health) -> (Event, Option<(String, pairing::Pairing)>) {
-    let error = match health {
-        super::Health::Healthy => return (Event::SubmitSucceeded { attempt, http: machine::Http { url: paired.url, username: None, password: Some(paired.password) } }, None),
-        super::Health::Unauthorized => Error::Unauthorized,
-        super::Health::Unreachable => Error::ConnectionFailed,
-    };
-    (Event::SubmitFailed { attempt, error }, Some((code, paired)))
-}
-/// `controller.ts`'s `pair`: redeems the link (or reuses the token of the code it redeemed last),
-/// then checks the server, the edited address first.
-pub(super) async fn pair(attempt: u64, value: &str, preferred: Option<String>, last: Option<(String, pairing::Pairing)>) -> (Event, Option<(String, pairing::Pairing)>) {
-    let plan = match prepare_pair(value, last) { Ok(p) => p, Err(error) => return (Event::SubmitFailed { attempt, error }, None) };
-    let (code, paired) = match plan {
-        PairPlan::Reuse(code, paired) => (code, paired),
-        PairPlan::Redeem(link) => {
-            let redeemed = pairing::redeem(&link).await;
-            match finish_redeem(redeemed, link) { Ok(p) => p, Err(error) => return (Event::SubmitFailed { attempt, error }, None) }
-        }
-    };
-    if let Some(url) = preferred.filter(|u| *u != paired.url) && super::check_secret(&url, None, Some(&paired.password), Duration::from_secs(30)).await == super::Health::Healthy {
-        return finish_pair(attempt, code, pairing::Pairing { url, password: paired.password }, super::Health::Healthy);
-    }
-    let health = super::check_secret(&paired.url, None, Some(&paired.password), Duration::from_secs(30)).await;
-    finish_pair(attempt, code, paired, health)
-}
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -678,17 +618,20 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         );
     }
     let invalid = v.error.is_some();
+    let pairing_in_url = state.method == Method::Password && pairing::pairing_link(&state.draft.url).is_some();
     if state.method == Method::Password {
         let mut g = vec![label(t!("dialog.server.add.url")), field("dialog-server-url", &d.url, t!("dialog.server.add.url"), t!("dialog.server.add.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).url, Field::Url)];
         g.extend(error);
         body = body.child(group(g));
     } else {
-        let mut g = vec![label(t!("server.connect.link")), field("dialog-server-link", &d.link, t!("server.connect.link"), t!("server.connect.link.placeholder"), invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
+        let link_label = t!("rune.dialog.server.linkLabel");
+        let link_placeholder = t!("rune.dialog.server.linkPlaceholder");
+        let mut g = vec![label(link_label), field("dialog-server-link", &d.link, link_label, link_placeholder, invalid, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
         body = body.child(group(g));
     }
     body = body.child(group(vec![label(t!("dialog.server.add.name")), field("dialog-server-name", &d.name, t!("dialog.server.add.name"), t!("dialog.server.add.namePlaceholder"), false, |s| &mut s.kernel.slots.get_mut(&DIALOG).name, Field::Name)]));
-    if state.method == Method::Password {
+    if state.method == Method::Password && !pairing_in_url {
         let password_field = secret_field(
             k,
             p.field_selection,
@@ -707,6 +650,26 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
             hint(t!("server.connect.password.hint")),
         ]));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let allow_worker = state.draft.allow_worker;
+        body = body.child(
+            row()
+                .key("dialog-server-allow-worker-row")
+                .w_full()
+                .mt(-8.0)
+                .child(
+                    Checkbox::new(allow_worker)
+                        .label(t!("rune.dialog.server.allowWorker"))
+                        .disabled(v.disabled)
+                        .on_toggle_tx(move |s: &mut App, tx: &mut Tx| {
+                            dispatch(s, Event::WorkerToggled(!allow_worker), tx);
+                        })
+                        .build(k)
+                        .key("dialog-server-allow-worker"),
+                ),
+        );
+    }
     // `ConnectMethodSwitch`: quiet, as a pairing link is the way in and the password the fallback.
     let (prompt, other, next) = match state.method {
         Method::Link => (t!("server.connect.password.prompt"), t!("server.connect.password.use"), Method::Password),
@@ -714,7 +677,7 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     };
     let switch = crate::widgets::button(other, ButtonVariant::GhostMuted).disabled(v.disabled).on_press(move |s: &mut App, tx: &mut Tx| dispatch(s, Event::MethodChanged(next), tx)).build(k).key("dialog-server-method");
     // `ConnectMethodSwitch class="-mt-4"` (`servers/connect/dialog.tsx:205-209`): 8 under the fields, not 24.
-    body = body.child(row().key("server-connect-method").w_full().min_h(28.0).mt(-16.0).gap(4.0).center_y().wrap().child(text(prompt).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.faint)).child(switch));
+    body = body.child(row().key("server-connect-method").w_full().min_h(28.0).mt(-12.0).gap(4.0).center_y().wrap().child(text(prompt).font(rune::TextStyle::new(13.0, 440.0).lh(20.0)).color(p.faint)).child(switch));
     let title = match state.target {
         Target::Add => t!("dialog.server.add.title"),
         Target::Edit(_) => t!("dialog.server.edit.title"),

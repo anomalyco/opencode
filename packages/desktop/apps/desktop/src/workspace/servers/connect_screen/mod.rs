@@ -473,6 +473,7 @@ pub(crate) fn open_impl(s: &mut App, url: Option<String>, tx: &mut Tx) {
             username: None,
             password: None,
             unauthorized: true,
+            worker_enabled: None,
         }),
         None => Target::Add,
     };
@@ -701,7 +702,7 @@ fn run_form_effect(s: &mut App, effect: Effect, tx: &mut Tx) {
                 .and_then(|c| s.kernel.slots.untracked(&CONNECT_SCREEN).session.redeemed_for(c));
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
-                let (event, redeemed) = super::dialog::pair(attempt, &link, preferred, last).await;
+                let (event, redeemed) = super::pairing::pair(attempt, &link, preferred, last).await;
                 deliver(Box::new(move |s: &mut App, tx: &mut Tx| {
                     let (submitting, owns) = {
                         let session = &s.kernel.slots.untracked(&CONNECT_SCREEN).session;

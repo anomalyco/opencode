@@ -22,14 +22,26 @@ pub enum ServerConn {
     /// The app's own local service (`ServerConnection.Sidecar`, `variant: "base"`).
     Sidecar { http: HttpBase, display_name: Option<String>, label: Option<String> },
     /// A server added by address (`ServerConnection.Http`, `persistence.ts:11-17`).
-    Http { http: HttpBase, auth_token: Option<bool>, display_name: Option<String>, label: Option<String> },
+    Http {
+        http: HttpBase,
+        auth_token: Option<bool>,
+        display_name: Option<String>,
+        label: Option<String>,
+        worker_enabled: Option<bool>,
+    },
     /// A server a plugin contributes (`ServerConnection.Plugin`, `registry.tsx:168-183`).
     Plugin { key: ServerKey, plugin: String, status: PluginStatus, managed: bool, display_name: Option<String>, label: Option<String> },
 }
 
 impl ServerConn {
     pub fn http_server(url: &str) -> Option<ServerConn> {
-        Some(ServerConn::Http { http: HttpBase::new(normalize_server_url(url)?), auth_token: None, display_name: None, label: None })
+        Some(ServerConn::Http {
+            http: HttpBase::new(normalize_server_url(url)?),
+            auth_token: None,
+            display_name: None,
+            label: None,
+            worker_enabled: None,
+        })
     }
 
     /// `ServerConnection.key` (`registry.tsx:190-199`).
@@ -202,17 +214,39 @@ pub fn http_from_json(v: &Value) -> Option<ServerConn> {
     let http = if v.get("http").is_some() { &v["http"] } else { v };
     let url = normalize_server_url(http["url"].as_str()?)?;
     let http = HttpBase { url, username: nonempty(&http["username"]), password: text(&http["password"]) };
-    Some(ServerConn::Http { http, auth_token: v["authToken"].as_bool(), display_name: text(&v["displayName"]), label: text(&v["label"]) })
+    Some(ServerConn::Http {
+        http,
+        auth_token: v["authToken"].as_bool(),
+        display_name: text(&v["displayName"]),
+        label: text(&v["label"]),
+        worker_enabled: v["workerEnabled"].as_bool(),
+    })
 }
 
 /// The inverse of [`http_from_json`] for an HTTP server; None for the others, which no file keeps.
 pub fn http_to_json(conn: &ServerConn) -> Option<Value> {
-    let ServerConn::Http { http, auth_token, display_name, label } = conn else { return None };
-    Some(saved_http_json(&http.url, http.username.as_deref(), http.password.as_deref(), display_name.as_deref(), label.as_deref(), *auth_token))
+    let ServerConn::Http { http, auth_token, display_name, label, worker_enabled } = conn else { return None };
+    Some(saved_http_json(
+        &http.url,
+        http.username.as_deref(),
+        http.password.as_deref(),
+        display_name.as_deref(),
+        label.as_deref(),
+        *auth_token,
+        *worker_enabled,
+    ))
 }
 
 /// The saved HTTP record shared by the desktop list and the connection registry.
-pub fn saved_http_json(url: &str, username: Option<&str>, password: Option<&str>, display_name: Option<&str>, label: Option<&str>, auth_token: Option<bool>) -> Value {
+pub fn saved_http_json(
+    url: &str,
+    username: Option<&str>,
+    password: Option<&str>,
+    display_name: Option<&str>,
+    label: Option<&str>,
+    auth_token: Option<bool>,
+    worker_enabled: Option<bool>,
+) -> Value {
     let mut base = json!({ "url": url });
     if let Some(u) = username.map(str::trim).filter(|u| !u.is_empty()) {
         base["username"] = json!(u);
@@ -229,6 +263,9 @@ pub fn saved_http_json(url: &str, username: Option<&str>, password: Option<&str>
     }
     if let Some(l) = label {
         v["label"] = json!(l);
+    }
+    if let Some(w) = worker_enabled {
+        v["workerEnabled"] = json!(w);
     }
     v
 }
@@ -298,6 +335,7 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                 let mut auth_token = None;
                 let mut display_name = None;
                 let mut label = None;
+                let mut worker_enabled = None;
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                     match &*key {
                         "http" => {
@@ -310,6 +348,7 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                         "authToken" => auth_token = map.next_value::<StrictLenientBool>()?.0,
                         "displayName" => display_name = map.next_value::<StrictLenientString>()?.0,
                         "label" => label = map.next_value::<StrictLenientString>()?.0,
+                        "workerEnabled" => worker_enabled = map.next_value::<StrictLenientBool>()?.0,
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }
@@ -333,7 +372,7 @@ impl<'de> Deserialize<'de> for WireHttpServer {
                     .filter(|t| !t.is_empty())
                     .map(str::to_owned);
                 let http = HttpBase { url, username, password: base.password };
-                Ok(WireHttpServer(Some(ServerConn::Http { http, auth_token, display_name, label })))
+                Ok(WireHttpServer(Some(ServerConn::Http { http, auth_token, display_name, label, worker_enabled })))
             }
         }
         d.deserialize_any(V)

@@ -147,8 +147,11 @@ fn valid_code(code: &str) -> bool {
     !code.is_empty() && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, or its QR code's
-/// `{"code","urls"}` JSON.
+pub use opencode_kit::pairing::{is_four_word_code, parse_word_code};
+
+/// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, its QR code's
+/// `{"code","urls"}` JSON, `opencode://pair#<words>`, `https://opencode.ai/pair#<words>`,
+/// or a bare four-word code (`word1-word2-word3-word4`).
 pub fn pairing_link(value: &str) -> Option<Link> {
     let trimmed = value.trim();
     if trimmed.starts_with('{') {
@@ -173,6 +176,9 @@ pub fn pairing_link(value: &str) -> Option<Link> {
             Some(name) => Some(name.as_str()?.to_owned()),
         };
         return Some(Link { urls, code: code.to_owned(), name });
+    }
+    if let Some(code) = parse_word_code(trimmed) {
+        return Some(Link { urls: Vec::new(), code, name: None });
     }
     let without_fragment = trimmed.split_once('#').map_or(trimmed, |(base, _)| base);
     let url = parse(without_fragment)?;

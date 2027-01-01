@@ -49,6 +49,7 @@ pub struct Original {
     pub username: Option<String>,
     pub password: Option<SecretString>,
     pub unauthorized: bool,
+    pub worker_enabled: Option<bool>,
 }
 
 impl fmt::Debug for Original {
@@ -59,6 +60,7 @@ impl fmt::Debug for Original {
             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password)
             .field("unauthorized", &self.unauthorized)
+            .field("worker_enabled", &self.worker_enabled)
             .finish()
     }
 }
@@ -70,11 +72,18 @@ pub enum Target {
 }
 
 /// Non-secret form fields; the password stays solely in the host's non-`Clone` `SecretInput` until submit.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Draft {
     pub link: String,
     pub url: String,
     pub name: String,
+    pub allow_worker: bool,
+}
+
+impl Default for Draft {
+    fn default() -> Self {
+        Self { link: String::new(), url: String::new(), name: String::new(), allow_worker: true }
+    }
 }
 
 impl fmt::Debug for Draft {
@@ -83,6 +92,7 @@ impl fmt::Debug for Draft {
             .field("link", &if self.link.is_empty() { "" } else { "[REDACTED]" })
             .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
             .field("name", &self.name)
+            .field("allow_worker", &self.allow_worker)
             .finish()
     }
 }
@@ -122,6 +132,7 @@ impl fmt::Debug for Http {
 pub struct Saved {
     pub http: Http,
     pub name: Option<String>,
+    pub worker_enabled: Option<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -163,6 +174,8 @@ pub struct State {
 pub enum Event {
     MethodChanged(Method),
     FieldChanged(Field, String),
+    /// Toggle for allowing this server to run tools on this computer.
+    WorkerToggled(bool),
     /// The host's secure password field was edited; clears any error without cloning the secret.
     PasswordChanged,
     SubmitSucceeded { attempt: u64, http: Http },
@@ -209,6 +222,7 @@ impl State {
                     link: String::new(),
                     url: o.url.clone(),
                     name: o.name.clone().unwrap_or_default(),
+                    allow_worker: o.worker_enabled.unwrap_or(false),
                 },
             ),
         };
@@ -271,6 +285,13 @@ impl State {
                 }
                 Vec::new()
             }
+            Event::WorkerToggled(enabled) => {
+                if self.draft.allow_worker != enabled || self.error().is_some() {
+                    self.draft.allow_worker = enabled;
+                    self.status = Status::Editing { error: None };
+                }
+                Vec::new()
+            }
             Event::PasswordChanged => {
                 if self.error().is_some() {
                     self.status = Status::Editing { error: None };
@@ -326,6 +347,7 @@ impl State {
             && !o.unauthorized
             && url == o.url
             && name == o.name
+            && self.draft.allow_worker == o.worker_enabled.unwrap_or(false)
             && match (password, o.password.as_ref()) {
                 (None, None) => true,
                 (Some(pw), Some(orig)) => orig.ct_eq_str(pw),
@@ -353,7 +375,7 @@ impl State {
         let name = Some(self.draft.name.trim().to_owned())
             .filter(|n| !n.is_empty())
             .or_else(|| pairing::pairing_link(value).and_then(|link| link.name));
-        let server = Saved { http, name };
+        let server = Saved { http, name, worker_enabled: Some(self.draft.allow_worker) };
         let save = match &self.target {
             Target::Edit(o) if o.url != server.http.url => Save::Replace { original: o.url.clone(), server },
             _ => Save::Add(server),

@@ -189,6 +189,7 @@ pub struct Server {
     pub name: Option<String>,
     pub label: Option<String>,
     pub auth_token: Option<bool>,
+    pub worker_enabled: Option<bool>,
 }
 
 impl std::fmt::Debug for Server {
@@ -200,6 +201,7 @@ impl std::fmt::Debug for Server {
             .field("name", &self.name)
             .field("label", &self.label)
             .field("has_auth_token", &self.auth_token.is_some())
+            .field("worker_enabled", &self.worker_enabled)
             .finish()
     }
 }
@@ -211,6 +213,7 @@ impl Server {
             display_name: self.name,
             label: self.label,
             auth_token: self.auth_token,
+            worker_enabled: self.worker_enabled,
         }
     }
 
@@ -298,8 +301,16 @@ fn load() -> Vec<Server> {
     opencode_servers::registry::parse_server_list_str(&raw)
         .into_iter()
         .filter_map(|conn| {
-            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token } = conn else { return None };
-            Some(Server { url: http.url, username: http.username, password: http.password, name: display_name.filter(|s| !s.is_empty()), label, auth_token })
+            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token, worker_enabled } = conn else { return None };
+            Some(Server {
+                url: http.url,
+                username: http.username,
+                password: http.password,
+                name: display_name.filter(|s| !s.is_empty()),
+                label,
+                auth_token,
+                worker_enabled,
+            })
         })
         .collect()
 }
@@ -307,7 +318,17 @@ fn load() -> Vec<Server> {
 fn save(list: &[Server]) {
     let list: Vec<Value> = list
         .iter()
-        .map(|s| opencode_servers::registry::saved_http_json(&s.url, s.username.as_deref(), s.password.as_deref(), s.name.as_deref(), s.label.as_deref(), s.auth_token))
+        .map(|s| {
+            opencode_servers::registry::saved_http_json(
+                &s.url,
+                s.username.as_deref(),
+                s.password.as_deref(),
+                s.name.as_deref(),
+                s.label.as_deref(),
+                s.auth_token,
+                s.worker_enabled,
+            )
+        })
         .collect();
     (adapter::server_env().save_server_list)(list);
 }
@@ -372,6 +393,7 @@ pub(super) fn add_saved(server: machine::Saved) {
         name: server.name,
         label: None,
         auth_token: None,
+        worker_enabled: server.worker_enabled,
     };
     with(|r| {
         match r.list.iter_mut().find(|x| x.url == url) {

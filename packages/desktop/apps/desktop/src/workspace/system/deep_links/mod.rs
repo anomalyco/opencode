@@ -39,7 +39,7 @@ use session::{open_session, poll_session_lookups};
 #[cfg(windows)]
 pub(crate) use task::{open_args, take_startup};
 #[cfg(not(target_arch = "wasm32"))]
-use parse::{ConsoleReturn, Jump, console_return, jump, project};
+use parse::{ConsoleReturn, Jump, console_return, jump, pair_code, project};
 
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
@@ -308,6 +308,13 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         {
             app.update_if(|win, tx| crate::notifications::poll(win, tx));
         }
+        return;
+    }
+    if let Some(code) = pair_code(url, scheme) {
+        if s.live() {
+            s.activate_window(None);
+        }
+        crate::servers::dialog::open_pair(s, &code, tx);
         return;
     }
     if let Some(ret) = console_return(url, scheme) {
