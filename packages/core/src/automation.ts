@@ -30,7 +30,7 @@ import {
 import { Node, makeGlobalNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
-import { durationMillis, ID, runSessionID } from "@opencode/schema/automation"
+import { type CreateInput, durationMillis, ID, type Info, ListCursor, runSessionID, type Status, type Update } from "@opencode/schema/automation"
 import { AutomationLegacy } from "@opencode/schema/automation-legacy"
 import type { ProjectID } from "@opencode/schema/project-id"
 import { AbsolutePath } from "@opencode/schema/schema"
@@ -40,6 +40,7 @@ import { AutomationCode } from "./automation/code.js"
 import { AutomationEvent } from "./automation/event.js"
 import { AutomationLifecycle } from "./automation/lifecycle.js"
 import { AutomationShell } from "./automation/shell.js"
+import { AutomationStable } from "./automation/stable.js"
 import { AutomationTable } from "./automation/sql.js"
 import { Config } from "./config.js"
 import { Database } from "./database/database.js"
@@ -99,6 +100,22 @@ export class InvalidError extends Schema.TaggedError<InvalidError>()("Automation
   }
 }
 
+export class ConflictError extends Schema.TaggedError<ConflictError>()("Automation.ConflictError", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason
+  }
+}
+
+export class InvalidCursorError extends Schema.TaggedError<InvalidCursorError>()("Automation.InvalidCursorError", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason
+  }
+}
+
 export class DisabledError extends Schema.TaggedError<DisabledError>()("Automation.DisabledError", {}) {
   override get message() {
     return "Automations are disabled. Set automations to true in config to enable them."
@@ -112,7 +129,43 @@ export interface ListInput {
   readonly directory?: string
 }
 
+export interface ListPageInput {
+  readonly projectID?: ProjectID
+  readonly sessionID?: SessionSchema.ID
+  readonly status?: Status
+  readonly limit?: number
+  readonly cursor?: ListCursor
+}
+
+export interface ListPageOutput {
+  readonly data: Info[]
+  readonly cursor: { readonly next?: ListCursor }
+}
+
+/** First-party stable contract backing `/api/automation` and `ctx.automation`. */
+export interface StableInterface {
+  readonly create: (
+    input: CreateInput,
+  ) => Effect.Effect<Info, InvalidError | DisabledError | Session.NotFoundError | Permission.Error>
+  readonly update: (
+    id: ID,
+    input: Update,
+  ) => Effect.Effect<
+    Info,
+    NotFoundError | InvalidError | ConflictError | DisabledError | Session.NotFoundError | Permission.Error
+  >
+  readonly list: (
+    input?: ListPageInput,
+  ) => Effect.Effect<ListPageOutput, InvalidCursorError | InvalidError | DisabledError | Session.NotFoundError>
+  readonly get: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError>
+  readonly pause: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | ConflictError>
+  readonly resume: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | ConflictError>
+  readonly run: (id: ID) => Effect.Effect<Info, NotFoundError | DisabledError | ConflictError>
+  readonly remove: (id: ID) => Effect.Effect<void, NotFoundError | DisabledError>
+}
+
 export interface Interface {
+  readonly stable: StableInterface
   readonly create: (
     input: AutomationLegacy.CreateInput,
     invocation?: Invocation,
@@ -1657,119 +1710,331 @@ const layer = Layer.effect(
       return { projectID, directory, definition, now }
     })
 
-    return Service.of({
-      create: Effect.fn("Automation.create")(function* (input, invocation) {
-        const prepared = yield* prepare(input, invocation)
-        const record = AutomationLifecycle.create(
-          {
-            ...prepared.definition,
-            id: ID.create(),
-            projectID: prepared.projectID,
-            directory: prepared.directory,
-            state: input.state ?? null,
-          },
-          prepared.now,
+    const storedAt = (raw: string, record: Record) =>
+      parseTime(raw, Option.getOrElse(DateTime.zoneMakeNamed(record.tz), DateTime.zoneMakeLocal), record.created)
+
+    const stableInfo = (record: Record, isRunning = inflight.has(record.id)) =>
+      Result.match(AutomationStable.fromRecord(record, isRunning, storedAt), {
+        onSuccess: Effect.succeed,
+        onFailure: (reason) => Effect.die(new Error(`Automation ${record.id} is stored in an invalid state: ${reason}`)),
+      })
+
+    const visibilityCache = () => {
+      const checked = new Map<string, boolean>()
+      return (dir: string, workspaceID?: Location.Ref["workspaceID"]) => {
+        const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(dir), workspaceID })
+        const key = LocationServiceMap.key(ref)
+        const cached = checked.get(key)
+        if (cached !== undefined) return Effect.succeed(cached)
+        return visible(ref.directory, ref.workspaceID).pipe(
+          Effect.tap((value) => Effect.sync(() => void checked.set(key, value))),
         )
-        yield* db.insert(AutomationTable).values(AutomationLifecycle.encode(record)).run().pipe(Effect.orDie)
-        yield* doorbell.open
-        return info(record)
-      }),
-      update: Effect.fn("Automation.update")(function* (input, invocation) {
-        const record = yield* findVisible(input.id)
-        if (
-          input.name === undefined &&
-          input.trigger === undefined &&
-          input.action === undefined &&
-          input.expires === undefined &&
-          input.timeout === undefined &&
-          input.state === undefined
+      }
+    }
+
+    const queryRows = (filter: {
+      readonly sessionID?: SessionSchema.ID
+      readonly projectID?: ProjectID
+      readonly status?: Status
+      readonly after?: { readonly created: number; readonly id: ID }
+    }) =>
+      db
+        .select()
+        .from(AutomationTable)
+        .where(
+          and(
+            filter.sessionID === undefined ? undefined : eq(AutomationTable.session_id, filter.sessionID),
+            filter.projectID === undefined ? undefined : eq(AutomationTable.project_id, filter.projectID),
+            filter.status === undefined ? undefined : eq(AutomationTable.status, filter.status),
+            filter.after === undefined
+              ? undefined
+              : or(
+                  gt(AutomationTable.time_created, filter.after.created),
+                  and(eq(AutomationTable.time_created, filter.after.created), gt(AutomationTable.id, filter.after.id)),
+                ),
+          ),
         )
-          return info(record)
-        const owner = record.sessionID === undefined ? undefined : yield* existing(record.sessionID)
-        const trigger = input.trigger ?? record.schedule.trigger
-        const action = input.action ?? record.action
-        // What create approves in the creating session is approved there again, so only that session can change it.
-        if (
-          owner &&
-          invocation &&
-          invocation.sessionID !== owner.id &&
-          (trigger.type === "event" || action.type !== "prompt" || action.to?.subagent !== undefined)
-        )
-          return yield* new InvalidError({
-            reason: `Update this automation from its owning session (${owner.id}) to approve the action or trigger`,
-          })
-        const prepared = yield* prepare(
-          {
-            sessionID: owner?.id,
-            name: input.name ?? record.name,
-            trigger,
-            action,
-            expires: input.expires,
-            timeout: input.timeout,
-          },
-          invocation,
-          record,
-        )
-        // prepare may have waited on a permission ask while a run settled or another edit landed, so merge only the
-        // supplied fields onto the current row and reject if an authorized field changed underneath it.
-        yield* transition(record.id, (current) => {
-          if (
-            !isDeepStrictEqual(current.schedule.trigger, record.schedule.trigger) ||
-            !isDeepStrictEqual(current.action, record.action)
+        .orderBy(asc(AutomationTable.time_created), asc(AutomationTable.id))
+        .all()
+        .pipe(Effect.orDie)
+
+    const requireSessionVisible = (
+      sessionID: SessionSchema.ID | undefined,
+      checkVisible: ReturnType<typeof visibilityCache>,
+    ) =>
+      sessionID === undefined
+        ? Effect.void
+        : sessions.get(sessionID).pipe(
+            Effect.flatMap((session) => checkVisible(session.location.directory, session.location.workspaceID)),
+            Effect.flatMap((ok) => (ok ? Effect.void : Effect.fail(new DisabledError()))),
           )
-            return Effect.fail(
-              new InvalidError({ reason: "The automation's trigger or action changed concurrently; retry the update" }),
-            )
-          const timeout = input.timeout === undefined ? current.timeout : prepared.definition.timeout
-          if (timeout !== undefined && prepared.definition.action.type === "prompt")
-            return Effect.fail(
-              new InvalidError({
-                reason:
-                  "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
-              }),
-            )
-          const expiresAt = input.expires === undefined ? current.expiresAt : prepared.definition.expiresAt
-          const change = {
-            ...(current.sessionID !== undefined && { sessionID: current.sessionID }),
-            name: input.name ?? current.name,
-            tz: input.trigger === undefined ? current.tz : prepared.definition.tz,
-            action: prepared.definition.action,
-            ...(timeout !== undefined && { timeout }),
-            ...(expiresAt !== undefined && { expiresAt }),
-            plan: prepared.definition.plan,
-            expires: input.expires,
-            state: input.state,
-          }
-          if (AutomationLifecycle.expiresFirst(current, change, prepared.now))
-            return Effect.fail(new InvalidError({ reason: "The automation expires before it first runs" }))
-          return Effect.succeed(AutomationLifecycle.edit(current, change, prepared.now))
+
+    const createRecord = Effect.fnUntraced(function* (input: AutomationLegacy.CreateInput, invocation?: Invocation) {
+      const prepared = yield* prepare(input, invocation)
+      const record = AutomationLifecycle.create(
+        {
+          ...prepared.definition,
+          id: ID.create(),
+          projectID: prepared.projectID,
+          directory: prepared.directory,
+          state: input.state ?? null,
+        },
+        prepared.now,
+      )
+      yield* db.insert(AutomationTable).values(AutomationLifecycle.encode(record)).run().pipe(Effect.orDie)
+      yield* doorbell.open
+      return record
+    })
+
+    const applyUpdate = Effect.fnUntraced(function* (
+      record: Record,
+      input: AutomationLegacy.Update,
+      invocation?: Invocation,
+    ) {
+      if (
+        input.name === undefined &&
+        input.trigger === undefined &&
+        input.action === undefined &&
+        input.expires === undefined &&
+        input.timeout === undefined &&
+        input.state === undefined
+      )
+        return record
+      const owner = record.sessionID === undefined ? undefined : yield* existing(record.sessionID)
+      const trigger = input.trigger ?? record.schedule.trigger
+      const action = input.action ?? record.action
+      // What create approves in the creating session is approved there again, so only that session can change it.
+      if (
+        owner &&
+        invocation &&
+        invocation.sessionID !== owner.id &&
+        (trigger.type === "event" || action.type !== "prompt" || action.to?.subagent !== undefined)
+      )
+        return yield* new InvalidError({
+          reason: `Update this automation from its owning session (${owner.id}) to approve the action or trigger`,
         })
-        // The new row is written before the old watch closes, so the loop reopens it on the new trigger. An open watch
-        // on the same trigger only moves its expiry.
-        if (!isDeepStrictEqual(record.schedule.trigger, prepared.definition.plan.trigger))
-          yield* FiberMap.remove(watches, record.id)
-        const deadline = deadlines.get(record.id)
-        if (deadline && input.expires !== undefined)
-          yield* SubscriptionRef.set(deadline, prepared.definition.expiresAt ?? null)
-        yield* doorbell.open
-        return info(yield* find(record.id))
-      }),
-      list: Effect.fn("Automation.list")(function* (input) {
-        const checked = new Map<string, boolean>()
-        const checkVisible = (dir: string, workspaceID?: Location.Ref["workspaceID"]) => {
-          const ref = LocationServiceMap.canonical({ directory: AbsolutePath.make(dir), workspaceID })
-          const key = LocationServiceMap.key(ref)
-          const cached = checked.get(key)
-          if (cached !== undefined) return Effect.succeed(cached)
-          return visible(ref.directory, ref.workspaceID).pipe(
-            Effect.tap((value) => Effect.sync(() => void checked.set(key, value))),
+      const prepared = yield* prepare(
+        {
+          sessionID: owner?.id,
+          name: input.name ?? record.name,
+          trigger,
+          action,
+          expires: input.expires,
+          timeout: input.timeout,
+        },
+        invocation,
+        record,
+      )
+      // prepare may have waited on a permission ask while a run settled or another edit landed, so merge only the
+      // supplied fields onto the current row and reject if an authorized field changed underneath it.
+      yield* transition<ConflictError | InvalidError>(record.id, (current) => {
+        if (
+          !isDeepStrictEqual(current.schedule.trigger, record.schedule.trigger) ||
+          !isDeepStrictEqual(current.action, record.action)
+        )
+          return Effect.fail(
+            new ConflictError({ reason: "The automation's trigger or action changed concurrently; retry the update" }),
           )
+        const timeout = input.timeout === undefined ? current.timeout : prepared.definition.timeout
+        if (timeout !== undefined && prepared.definition.action.type === "prompt")
+          return Effect.fail(
+            new InvalidError({
+              reason:
+                "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+            }),
+          )
+        const expiresAt = input.expires === undefined ? current.expiresAt : prepared.definition.expiresAt
+        const change = {
+          ...(current.sessionID !== undefined && { sessionID: current.sessionID }),
+          name: input.name ?? current.name,
+          tz: input.trigger === undefined ? current.tz : prepared.definition.tz,
+          action: prepared.definition.action,
+          ...(timeout !== undefined && { timeout }),
+          ...(expiresAt !== undefined && { expiresAt }),
+          plan: prepared.definition.plan,
+          expires: input.expires,
+          state: input.state,
         }
-        if (input?.sessionID !== undefined) {
-          const session = yield* sessions.get(input.sessionID)
-          if (!(yield* checkVisible(session.location.directory, session.location.workspaceID)))
-            return yield* new DisabledError()
+        if (AutomationLifecycle.expiresFirst(current, change, prepared.now))
+          return Effect.fail(new InvalidError({ reason: "The automation expires before it first runs" }))
+        return Effect.succeed(AutomationLifecycle.edit(current, change, prepared.now))
+      })
+      // The new row is written before the old watch closes, so the loop reopens it on the new trigger. An open watch
+      // on the same trigger only moves its expiry.
+      if (!isDeepStrictEqual(record.schedule.trigger, prepared.definition.plan.trigger))
+        yield* FiberMap.remove(watches, record.id)
+      const deadline = deadlines.get(record.id)
+      if (deadline && input.expires !== undefined)
+        yield* SubscriptionRef.set(deadline, prepared.definition.expiresAt ?? null)
+      yield* doorbell.open
+      return yield* find(record.id)
+    })
+
+    const setLifecycle = Effect.fnUntraced(function* (id: ID, mode: "pause" | "resume") {
+      const record = yield* findVisible(id)
+      const done = () => new ConflictError({ reason: `Cannot ${mode} a finished automation` })
+      if (record.schedule.lifecycle._tag === "Done") return yield* done()
+      if (record.schedule.lifecycle._tag !== (mode === "pause" ? "Active" : "Paused")) return record
+      const now = yield* Clock.currentTimeMillis
+      const step = mode === "pause" ? AutomationLifecycle.pause : AutomationLifecycle.resume
+      yield* transition(id, (current) =>
+        current.schedule.lifecycle._tag === "Done" ? Effect.fail(done()) : Effect.succeed(step(current, now)),
+      )
+      if (mode === "pause" && record.schedule._tag === "Watch") yield* FiberMap.remove(watches, id)
+      if (mode === "resume") yield* doorbell.open
+      return yield* find(id)
+    })
+
+    const runNowRecord = Effect.fnUntraced(function* (id: ID) {
+      const record = yield* findVisible(id)
+      if (record.schedule.lifecycle._tag !== "Active")
+        return yield* new InvalidError({ reason: "Resume the automation before running it" })
+      const run = AutomationLifecycle.claim(record, AutomationLifecycle.ManualRun.make({}))
+      // An event watch's action expects the event that triggered it.
+      if (!run) return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
+      if (!host.available || (yield* fs.isDir(record.directory))) {
+        const enabled = yield* settings(record.directory).pipe(
+          Effect.map((value) => value.enabled),
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
+        )
+        if (!enabled) return yield* new DisabledError()
+      }
+      const now = yield* Clock.currentTimeMillis
+      yield* runAction(record, run, now).pipe(
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
+          const error = Cause.squash(cause)
+          if (error instanceof FileSystem.DirectoryNotFoundError)
+            return pauseWith(id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
+          return apply(id, (current) =>
+            current.schedule.lifecycle._tag === "Active"
+              ? AutomationLifecycle.note(
+                  current,
+                  run.runCount,
+                  {
+                    lastOutcome: "failed",
+                    lastOutput: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
+                  },
+                  now,
+                )
+              : undefined,
+          )
+        }),
+      )
+      return yield* find(id)
+    }, exclusive)
+
+    const remove = Effect.fn("Automation.remove")(function* (id: ID) {
+      yield* findVisibleRow(id)
+      yield* db.delete(AutomationTable).where(eq(AutomationTable.id, id)).run().pipe(Effect.orDie)
+      yield* FiberMap.remove(watches, id)
+      // Frees the slot of a run that never ends.
+      yield* FiberMap.remove(runs, id)
+    })
+
+    const stable: StableInterface = {
+      create: Effect.fn("Automation.stable.create")(function* (input) {
+        const legacy = AutomationStable.toCreate(input)
+        if (Result.isFailure(legacy)) return yield* new InvalidError({ reason: legacy.failure })
+        return yield* stableInfo(yield* createRecord(legacy.success))
+      }),
+      update: Effect.fn("Automation.stable.update")(function* (id, input) {
+        const record = yield* findVisible(id)
+        const legacy = AutomationStable.toUpdate(record, input, storedAt)
+        if (Result.isFailure(legacy))
+          return yield* legacy.failure.kind === "conflict"
+            ? new ConflictError({ reason: legacy.failure.reason })
+            : new InvalidError({ reason: legacy.failure.reason })
+        return yield* stableInfo(yield* applyUpdate(record, legacy.success))
+      }),
+      list: Effect.fn("Automation.stable.list")(function* (input) {
+        const limit = input?.limit ?? 50
+        if (!Number.isInteger(limit) || limit < 1 || limit > 200)
+          return yield* new InvalidError({ reason: "limit must be an integer between 1 and 200" })
+        const anchor =
+          input?.cursor === undefined
+            ? undefined
+            : yield* ListCursor.parse(input.cursor).pipe(
+                Effect.mapError(() => new InvalidCursorError({ reason: "Invalid cursor" })),
+              )
+        const filter = {
+          projectID: anchor ? anchor.projectID : input?.projectID,
+          sessionID: anchor ? anchor.sessionID : input?.sessionID,
+          status: anchor ? anchor.status : input?.status,
         }
+        const checkVisible = visibilityCache()
+        yield* requireSessionVisible(filter.sessionID, checkVisible)
+        // Snapshot `inflight` before reading SQLite and awaiting `visible` (which may stat the host
+        // filesystem): `inflight` clears only after `settle` commits, preventing a torn snapshot.
+        const active = new Set(inflight.keys())
+        const rows = yield* queryRows({ ...filter, after: anchor })
+        // Filter disabled and unreadable rows (including unrepresentable legacy intervals) before counting `limit`.
+        const collected: Array<{ readonly created: number; readonly info: Info }> = []
+        for (const row of rows) {
+          if (collected.length > limit) break
+          if (!(yield* checkVisible(row.directory))) continue
+          const projected = AutomationLifecycle.decode(row).pipe(
+            Result.flatMap((record) =>
+              Result.map(AutomationStable.fromRecord(record, active.has(record.id), storedAt), (item) => ({
+                created: record.created,
+                info: item,
+              })),
+            ),
+          )
+          if (Result.isFailure(projected)) {
+            yield* Effect.logWarning("automation skipped: stored in an invalid state", {
+              automationID: row.id,
+              reason: projected.failure,
+            })
+            continue
+          }
+          collected.push(projected.success)
+        }
+        const page = collected.slice(0, limit)
+        const last = collected.length > limit ? page.at(-1) : undefined
+        return {
+          data: page.map((entry) => entry.info),
+          cursor: last ? { next: ListCursor.make({ ...filter, created: last.created, id: last.info.id }) } : {},
+        }
+      }),
+      get: Effect.fn("Automation.stable.get")(function* (id) {
+        const isRunning = inflight.has(id)
+        return yield* stableInfo(yield* findVisible(id), isRunning)
+      }),
+      pause: Effect.fn("Automation.stable.pause")((id) => setLifecycle(id, "pause").pipe(Effect.flatMap(stableInfo))),
+      resume: Effect.fn("Automation.stable.resume")((id) => setLifecycle(id, "resume").pipe(Effect.flatMap(stableInfo))),
+      run: Effect.fn("Automation.stable.run")((id) =>
+        runNowRecord(id).pipe(
+          Effect.catchTag("Automation.InvalidError", (error) => Effect.fail(new ConflictError({ reason: error.reason }))),
+          Effect.flatMap(stableInfo),
+        ),
+      ),
+      remove,
+    }
+
+    const legacyLifecycle = (id: ID, mode: "pause" | "resume") =>
+      setLifecycle(id, mode).pipe(
+        Effect.catchTag("Automation.ConflictError", () => find(id)),
+        Effect.map((record) => info(record)),
+      )
+
+    return Service.of({
+      stable,
+      create: Effect.fn("Automation.create")((input, invocation) =>
+        createRecord(input, invocation).pipe(Effect.map((record) => info(record))),
+      ),
+      update: Effect.fn("Automation.update")((input, invocation) =>
+        findVisible(input.id).pipe(
+          Effect.flatMap((record) => applyUpdate(record, input, invocation)),
+          Effect.catchTag("Automation.ConflictError", (error) =>
+            Effect.fail(new InvalidError({ reason: error.reason })),
+          ),
+          Effect.map((record) => info(record)),
+        ),
+      ),
+      list: Effect.fn("Automation.list")(function* (input) {
+        const checkVisible = visibilityCache()
+        yield* requireSessionVisible(input?.sessionID, checkVisible)
         const directory = input?.directory
         if (directory !== undefined && !path.isAbsolute(directory))
           return yield* new InvalidError({ reason: `Directory must be an absolute path: ${directory}` })
@@ -1782,18 +2047,7 @@ const layer = Layer.effect(
         // Snapshot `inflight` before reading SQLite and awaiting `visible` (which may stat the host
         // filesystem): `inflight` clears only after `settle` commits, preventing a torn snapshot.
         const active = new Set(inflight.keys())
-        const rows = yield* db
-          .select()
-          .from(AutomationTable)
-          .where(
-            and(
-              input?.sessionID === undefined ? undefined : eq(AutomationTable.session_id, input.sessionID),
-              input?.projectID === undefined ? undefined : eq(AutomationTable.project_id, input.projectID),
-            ),
-          )
-          .orderBy(asc(AutomationTable.time_created), asc(AutomationTable.id))
-          .all()
-          .pipe(Effect.orDie)
+        const rows = yield* queryRows({ sessionID: input?.sessionID, projectID: input?.projectID })
         // A deleted folder may no longer resolve to its Project, so also match automations that ran there.
         const matching = rows.filter(
           (row) => directory === undefined || row.project_id === owner || row.directory === directory,
@@ -1805,67 +2059,10 @@ const layer = Layer.effect(
         const isRunning = inflight.has(id)
         return info(yield* findVisible(id, options?.projectID), isRunning)
       }),
-      pause: Effect.fn("Automation.pause")(function* (id) {
-        const record = yield* findVisible(id)
-        if (record.schedule.lifecycle._tag !== "Active") return info(record)
-        const now = yield* Clock.currentTimeMillis
-        yield* apply(id, (current) => AutomationLifecycle.pause(current, now))
-        if (record.schedule._tag === "Watch") yield* FiberMap.remove(watches, id)
-        return info(yield* find(id))
-      }),
-      resume: Effect.fn("Automation.resume")(function* (id) {
-        const record = yield* findVisible(id)
-        if (record.schedule.lifecycle._tag !== "Paused") return info(record)
-        const now = yield* Clock.currentTimeMillis
-        yield* apply(id, (current) => AutomationLifecycle.resume(current, now))
-        yield* doorbell.open
-        return info(yield* find(id))
-      }),
-      runNow: Effect.fn("Automation.runNow")(function* (id) {
-        const record = yield* findVisible(id)
-        if (record.schedule.lifecycle._tag !== "Active")
-          return yield* new InvalidError({ reason: "Resume the automation before running it" })
-        const run = AutomationLifecycle.claim(record, AutomationLifecycle.ManualRun.make({}))
-        // An event watch's action expects the event that triggered it.
-        if (!run) return yield* new InvalidError({ reason: "An event automation runs only when its event arrives" })
-        if (!host.available || (yield* fs.isDir(record.directory))) {
-          const enabled = yield* settings(record.directory).pipe(
-            Effect.map((value) => value.enabled),
-            Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(true)),
-          )
-          if (!enabled) return yield* new DisabledError()
-        }
-        const now = yield* Clock.currentTimeMillis
-        yield* runAction(record, run, now).pipe(
-          Effect.catchCause((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt
-            const error = Cause.squash(cause)
-            if (error instanceof FileSystem.DirectoryNotFoundError)
-              return pauseWith(id, run.runCount, now, `Directory no longer exists: ${error.directory}`)
-            return apply(id, (current) =>
-              current.schedule.lifecycle._tag === "Active"
-                ? AutomationLifecycle.note(
-                    current,
-                    run.runCount,
-                    {
-                      lastOutcome: "failed",
-                      lastOutput: AutomationCode.boundedOutput(error instanceof Error ? error.message : String(error)),
-                    },
-                    now,
-                  )
-                : undefined,
-            )
-          }),
-        )
-        return info(yield* find(id))
-      }, exclusive),
-      remove: Effect.fn("Automation.remove")(function* (id) {
-        yield* findVisibleRow(id)
-        yield* db.delete(AutomationTable).where(eq(AutomationTable.id, id)).run().pipe(Effect.orDie)
-        yield* FiberMap.remove(watches, id)
-        // Frees the slot of a run that never ends.
-        yield* FiberMap.remove(runs, id)
-      }),
+      pause: Effect.fn("Automation.pause")((id) => legacyLifecycle(id, "pause")),
+      resume: Effect.fn("Automation.resume")((id) => legacyLifecycle(id, "resume")),
+      runNow: Effect.fn("Automation.runNow")((id) => runNowRecord(id).pipe(Effect.map((record) => info(record)))),
+      remove,
       enabled: (directory) => settings(directory).pipe(Effect.map((value) => value.enabled)),
       tick,
       run,

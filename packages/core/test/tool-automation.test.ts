@@ -58,7 +58,18 @@ const memory = () => {
         return next
       }),
     )
+  const unused = () => Effect.die("unused in tool-automation test")
   const service = Automation.Service.of({
+    stable: {
+      create: unused,
+      update: unused,
+      list: unused,
+      get: unused,
+      pause: unused,
+      resume: unused,
+      run: unused,
+      remove: unused,
+    },
     create: (input) =>
       Effect.sync(() => {
         const info: AutomationLegacy.Info = {
