@@ -28,7 +28,7 @@ export async function docsExample() {
   // #region docs
   const audio = await ai.media.file("./hello.mp3")
   const { text } = await ai.transcription.generate({
-    model: openai().transcription("gpt-4o-mini-transcribe"),
+    model: openai().transcription("gpt-transcribe"),
     audio,
     language: "en",
   })

@@ -28,7 +28,7 @@ export async function docsExample() {
   const program = Effect.gen(function* () {
     const audio = yield* ai.media.file("./hello.mp3")
     const { text } = yield* ai.transcription.generate({
-      model: openai().transcription("gpt-4o-mini-transcribe"),
+      model: openai().transcription("gpt-transcribe"),
       audio,
       language: "en",
     })

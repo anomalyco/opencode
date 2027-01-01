@@ -21,7 +21,7 @@ async fn run(client: &Client, provider: OpenAi) -> Result<String> {
 async fn docs_example() -> Result<()> {
     // #region docs
     let client = Client::default_http();
-    let model = OpenAi::from_env().model("gpt-4.1-mini");
+    let model = OpenAi::from_env().model("gpt-6-luna");
     let answer = client
         .text(TextRequest::prompt(
             model,
