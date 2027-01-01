@@ -384,13 +384,14 @@ fn mode_verb(mode: Mode) -> &'static str {
 /// A group's activity label, or `None` for one with neither calls nor work that runs on.
 /// A script counts as the calls it made rather than as itself (`opencode#66650`), and an edit step
 /// leads only once its files have landed (`activity-label.ts:53-59`).
-pub fn activity<'s>(steps: &[Step<'s>]) -> Option<Activity> {
+/// `awaiting_approval`: the session waits on a permission (`working::awaiting_approval`).
+pub fn activity<'s>(steps: &[Step<'s>], awaiting_approval: bool) -> Option<Activity> {
     let work = work_events(steps);
-    activity_with_work(steps, &work)
+    activity_with_work(steps, &work, awaiting_approval)
 }
 
 /// Like [`activity`], reusing precomputed `work_events(steps)`.
-pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event]) -> Option<Activity> {
+pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], awaiting_approval: bool) -> Option<Activity> {
     use opencode_i18n::{plural, t};
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
@@ -402,7 +403,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event]) -> Option<Acti
         if rule.layout == Layout::Event {
             continue;
         }
-        if rule.name == "shell" && !sum.from_execute() && !rules::shell_started(t.status, sum) {
+        if rule.name == "shell" && !sum.from_execute() && !rules::shell_started(t.status, sum, awaiting_approval) {
             continue;
         }
         // A flattened error describes the calls alongside it, not an extra command.

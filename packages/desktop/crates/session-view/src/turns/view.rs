@@ -146,6 +146,7 @@ mod ops {
         fn reduced_motion(&self) -> bool;
         fn springing(&self) -> bool;
         fn flatten_code_mode(&self) -> bool;
+        fn awaiting_approval(&self, session: &str) -> bool;
         fn diagram_open_id(&self) -> Option<u64>;
         fn diagram_width(&self, session: &str) -> f32;
         fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
@@ -216,6 +217,7 @@ mod ops {
         fn reduced_motion(&self) -> bool { <S as TimelineHost>::reduced_motion(self) }
         fn springing(&self) -> bool { crate::disclosure::springing(self) }
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
+        fn awaiting_approval(&self, session: &str) -> bool { crate::working::awaiting_approval(self, session) }
         fn diagram_open_id(&self) -> Option<u64> { <S as TimelineHost>::diagrams(self).open_id() }
         fn diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
         fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.media_stamp(self, session) }
@@ -335,7 +337,7 @@ fn group_inner(s: &dyn ops::GroupOps, p: &Pal, a: GroupCall<'_, '_>) -> El {
         let row = draw_group(s, p, DrawGroupCall { session, key, heading: &plan.heading, plan: Some(&plan), turn, start_id: start_id.as_deref(), live, fade });
         return with_apps(s, p, session, row, steps);
     }
-    let heading = Heading::new(steps, activity::activity(steps));
+    let heading = Heading::new(steps, activity::activity(steps, s.awaiting_approval(session)));
     let row = draw_group(s, p, DrawGroupCall { session, key, heading: &heading, plan: None, turn, start_id: None, live, fade });
     with_apps(s, p, session, row, steps)
 }
