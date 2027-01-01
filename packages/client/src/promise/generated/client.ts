@@ -199,6 +199,22 @@ import type {
   ProjectListOutput,
   ProjectUpdateInput,
   ProjectUpdateOutput,
+  AutomationCreateInput,
+  AutomationCreateOutput,
+  AutomationListInput,
+  AutomationListOutput,
+  AutomationGetInput,
+  AutomationGetOutput,
+  AutomationUpdateInput,
+  AutomationUpdateOutput,
+  AutomationPauseInput,
+  AutomationPauseOutput,
+  AutomationResumeInput,
+  AutomationResumeOutput,
+  AutomationRunInput,
+  AutomationRunOutput,
+  AutomationRemoveInput,
+  AutomationRemoveOutput,
   FormListInput,
   FormListOutput,
   PermissionRequestListInput,
@@ -1476,6 +1492,7 @@ export function make(options: ClientOptions) {
         },
       },
       automation: {
+        /** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
         create: (input: ExperimentalAutomationCreateInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationCreateOutput }>(
             {
@@ -1497,6 +1514,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
         list: (input?: ExperimentalAutomationListInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationListOutput }>(
             {
@@ -1509,6 +1527,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
         get: (input: ExperimentalAutomationGetInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationGetOutput }>(
             {
@@ -1520,6 +1539,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
         update: (input: ExperimentalAutomationUpdateInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationUpdateOutput }>(
             {
@@ -1539,6 +1559,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
         pause: (input: ExperimentalAutomationPauseInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationPauseOutput }>(
             {
@@ -1550,6 +1571,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
         resume: (input: ExperimentalAutomationResumeInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationResumeOutput }>(
             {
@@ -1561,6 +1583,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
         run: (input: ExperimentalAutomationRunInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalAutomationRunOutput }>(
             {
@@ -1572,6 +1595,7 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ).then((value) => value.data),
+        /** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
         delete: (input: ExperimentalAutomationDeleteInput, requestOptions?: RequestOptions) =>
           request<ExperimentalAutomationDeleteOutput>(
             {
@@ -2872,6 +2896,116 @@ export function make(options: ClientOptions) {
             successStatus: 200,
             declaredStatuses: [400, 401, 404],
             empty: false,
+          },
+          requestOptions,
+        ),
+    },
+    automation: {
+      create: (input: AutomationCreateInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AutomationCreateOutput }>(
+          {
+            method: "POST",
+            path: `/api/automation`,
+            body: {
+              sessionID: input["sessionID"],
+              name: input["name"],
+              trigger: input["trigger"],
+              action: input["action"],
+              expires: input["expires"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      list: (input?: AutomationListInput, requestOptions?: RequestOptions) =>
+        request<AutomationListOutput>(
+          {
+            method: "GET",
+            path: `/api/automation`,
+            query: {
+              projectID: input?.["projectID"],
+              sessionID: input?.["sessionID"],
+              status: input?.["status"],
+              limit: input?.["limit"],
+              cursor: input?.["cursor"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404],
+            empty: false,
+          },
+          requestOptions,
+        ),
+      get: (input: AutomationGetInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AutomationGetOutput }>(
+          {
+            method: "GET",
+            path: `/api/automation/${encodeURIComponent(input.automationID)}`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      update: (input: AutomationUpdateInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AutomationUpdateOutput }>(
+          {
+            method: "PATCH",
+            path: `/api/automation/${encodeURIComponent(input.automationID)}`,
+            body: {
+              name: input["name"],
+              trigger: input["trigger"],
+              expires: input["expires"],
+              action: input["action"],
+            },
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      pause: (input: AutomationPauseInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AutomationPauseOutput }>(
+          {
+            method: "POST",
+            path: `/api/automation/${encodeURIComponent(input.automationID)}/pause`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      resume: (input: AutomationResumeInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AutomationResumeOutput }>(
+          {
+            method: "POST",
+            path: `/api/automation/${encodeURIComponent(input.automationID)}/resume`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      run: (input: AutomationRunInput, requestOptions?: RequestOptions) =>
+        request<{ readonly data: AutomationRunOutput }>(
+          {
+            method: "POST",
+            path: `/api/automation/${encodeURIComponent(input.automationID)}/run`,
+            successStatus: 200,
+            declaredStatuses: [400, 401, 403, 404, 409],
+            empty: false,
+          },
+          requestOptions,
+        ).then((value) => value.data),
+      remove: (input: AutomationRemoveInput, requestOptions?: RequestOptions) =>
+        request<AutomationRemoveOutput>(
+          {
+            method: "DELETE",
+            path: `/api/automation/${encodeURIComponent(input.automationID)}`,
+            successStatus: 204,
+            declaredStatuses: [400, 401, 403, 404],
+            empty: true,
           },
           requestOptions,
         ),

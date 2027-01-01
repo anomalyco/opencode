@@ -1334,6 +1334,96 @@ pub fn project_update(input: &ProjectUpdateInput) -> Call<ProjectUpdateOutput> {
     call
 }
 
+/// `POST /api/automation` (`create`)
+pub fn automation_create(input: &AutomationCreateInput) -> Call<AutomationCreateOutput> {
+    let mut call = Call::new("POST", "/api/automation".to_owned(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.object();
+    call.field("sessionID", &input.session_id);
+    call.field("name", &input.name);
+    call.field("trigger", &input.trigger);
+    call.field("action", &input.action);
+    if let Some(value) = &input.expires {
+        call.field("expires", value);
+    }
+    call
+}
+
+/// `GET /api/automation` (`list`)
+pub fn automation_list(input: &AutomationListInput) -> Call<AutomationListOutput> {
+    let mut call = Call::new("GET", "/api/automation".to_owned(), Reply::Json, 200, &[400, 401, 403, 404]);
+    if let Some(value) = &input.project_id {
+        call.query("projectID", value);
+    }
+    if let Some(value) = &input.session_id {
+        call.query("sessionID", value);
+    }
+    if let Some(value) = &input.status {
+        call.query("status", value);
+    }
+    if let Some(value) = &input.limit {
+        call.query("limit", value);
+    }
+    if let Some(value) = &input.cursor {
+        call.query("cursor", value);
+    }
+    call
+}
+
+/// `GET /api/automation/:automationID` (`get`)
+pub fn automation_get(input: &AutomationGetInput) -> Call<AutomationGetOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
+    call.path = format!("/api/automation/{}", call.param(&input.automation_id));
+    call
+}
+
+/// `PATCH /api/automation/:automationID` (`update`)
+pub fn automation_update(input: &AutomationUpdateInput) -> Call<AutomationUpdateOutput> {
+    let mut call = Call::new("PATCH", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409]);
+    call.path = format!("/api/automation/{}", call.param(&input.automation_id));
+    call.object();
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.trigger {
+        call.field("trigger", value);
+    }
+    if let Some(value) = &input.expires {
+        call.field("expires", value);
+    }
+    if let Some(value) = &input.action {
+        call.field("action", value);
+    }
+    call
+}
+
+/// `POST /api/automation/:automationID/pause` (`pause`)
+pub fn automation_pause(input: &AutomationPauseInput) -> Call<AutomationPauseOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409]);
+    call.path = format!("/api/automation/{}/pause", call.param(&input.automation_id));
+    call
+}
+
+/// `POST /api/automation/:automationID/resume` (`resume`)
+pub fn automation_resume(input: &AutomationResumeInput) -> Call<AutomationResumeOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409]);
+    call.path = format!("/api/automation/{}/resume", call.param(&input.automation_id));
+    call
+}
+
+/// `POST /api/automation/:automationID/run` (`run`)
+pub fn automation_run(input: &AutomationRunInput) -> Call<AutomationRunOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404, 409]);
+    call.path = format!("/api/automation/{}/run", call.param(&input.automation_id));
+    call
+}
+
+/// `DELETE /api/automation/:automationID` (`remove`)
+pub fn automation_remove(input: &AutomationRemoveInput) -> Call<()> {
+    let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
+    call.path = format!("/api/automation/{}", call.param(&input.automation_id));
+    call
+}
+
 /// `GET /api/form` (`list`)
 pub fn form_list(input: &FormListInput) -> Call<FormListOutput> {
     let mut call = Call::new("GET", "/api/form".to_owned(), Reply::Json, 200, &[400, 401, 404]);
@@ -1851,6 +1941,8 @@ pub fn experimental_browser_tunnel_grant(input: &ExperimentalBrowserTunnelGrantI
 }
 
 /// `POST /api/experimental/automation` (`automation.create`)
+///
+/// **Deprecated.** Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor.
 pub fn experimental_automation_create(
     input: &ExperimentalAutomationCreateInput,
 ) -> Call<ExperimentalAutomationCreateOutput> {
@@ -1879,6 +1971,8 @@ pub fn experimental_automation_create(
 }
 
 /// `GET /api/experimental/automation` (`automation.list`)
+///
+/// **Deprecated.** List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor.
 pub fn experimental_automation_list(input: &ExperimentalAutomationListInput) -> Call<ExperimentalAutomationListOutput> {
     let mut call = Call::new("GET", "/api/experimental/automation".to_owned(), Reply::Data, 200, &[400, 401, 403, 404]);
     if let Some(value) = &input.session_id {
@@ -1891,6 +1985,8 @@ pub fn experimental_automation_list(input: &ExperimentalAutomationListInput) -> 
 }
 
 /// `GET /api/experimental/automation/:automationID` (`automation.get`)
+///
+/// **Deprecated.** Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor.
 pub fn experimental_automation_get(input: &ExperimentalAutomationGetInput) -> Call<ExperimentalAutomationGetOutput> {
     let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/automation/{}", call.param(&input.automation_id));
@@ -1898,6 +1994,8 @@ pub fn experimental_automation_get(input: &ExperimentalAutomationGetInput) -> Ca
 }
 
 /// `PATCH /api/experimental/automation/:automationID` (`automation.update`)
+///
+/// **Deprecated.** Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor.
 pub fn experimental_automation_update(
     input: &ExperimentalAutomationUpdateInput,
 ) -> Call<ExperimentalAutomationUpdateOutput> {
@@ -1926,6 +2024,8 @@ pub fn experimental_automation_update(
 }
 
 /// `POST /api/experimental/automation/:automationID/pause` (`automation.pause`)
+///
+/// **Deprecated.** Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor.
 pub fn experimental_automation_pause(
     input: &ExperimentalAutomationPauseInput,
 ) -> Call<ExperimentalAutomationPauseOutput> {
@@ -1935,6 +2035,8 @@ pub fn experimental_automation_pause(
 }
 
 /// `POST /api/experimental/automation/:automationID/resume` (`automation.resume`)
+///
+/// **Deprecated.** Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor.
 pub fn experimental_automation_resume(
     input: &ExperimentalAutomationResumeInput,
 ) -> Call<ExperimentalAutomationResumeOutput> {
@@ -1944,6 +2046,8 @@ pub fn experimental_automation_resume(
 }
 
 /// `POST /api/experimental/automation/:automationID/run` (`automation.run`)
+///
+/// **Deprecated.** Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor.
 pub fn experimental_automation_run(input: &ExperimentalAutomationRunInput) -> Call<ExperimentalAutomationRunOutput> {
     let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/automation/{}/run", call.param(&input.automation_id));
@@ -1951,6 +2055,8 @@ pub fn experimental_automation_run(input: &ExperimentalAutomationRunInput) -> Ca
 }
 
 /// `DELETE /api/experimental/automation/:automationID` (`automation.delete`)
+///
+/// **Deprecated.** Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor.
 pub fn experimental_automation_delete(input: &ExperimentalAutomationDeleteInput) -> Call<()> {
     let mut call = Call::new("DELETE", String::new(), Reply::Empty, 204, &[400, 401, 403, 404]);
     call.path = format!("/api/experimental/automation/{}", call.param(&input.automation_id));
@@ -3358,6 +3464,51 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 commands: field(input, "commands")?,
             })
             .cast())
+        })()),
+        "automation.create" => Some((|| {
+            Ok(automation_create(&AutomationCreateInput {
+                session_id: field(input, "sessionID")?,
+                name: field(input, "name")?,
+                trigger: field(input, "trigger")?,
+                action: field(input, "action")?,
+                expires: field(input, "expires")?,
+            })
+            .cast())
+        })()),
+        "automation.list" => Some((|| {
+            Ok(automation_list(&AutomationListInput {
+                project_id: field(input, "projectID")?,
+                session_id: field(input, "sessionID")?,
+                status: field(input, "status")?,
+                limit: field(input, "limit")?,
+                cursor: field(input, "cursor")?,
+            })
+            .cast())
+        })()),
+        "automation.get" => {
+            Some((|| Ok(automation_get(&AutomationGetInput { automation_id: field(input, "automationID")? }).cast()))())
+        }
+        "automation.update" => Some((|| {
+            Ok(automation_update(&AutomationUpdateInput {
+                automation_id: field(input, "automationID")?,
+                name: field(input, "name")?,
+                trigger: field(input, "trigger")?,
+                expires: field(input, "expires")?,
+                action: field(input, "action")?,
+            })
+            .cast())
+        })()),
+        "automation.pause" => Some((|| {
+            Ok(automation_pause(&AutomationPauseInput { automation_id: field(input, "automationID")? }).cast())
+        })()),
+        "automation.resume" => Some((|| {
+            Ok(automation_resume(&AutomationResumeInput { automation_id: field(input, "automationID")? }).cast())
+        })()),
+        "automation.run" => {
+            Some((|| Ok(automation_run(&AutomationRunInput { automation_id: field(input, "automationID")? }).cast()))())
+        }
+        "automation.remove" => Some((|| {
+            Ok(automation_remove(&AutomationRemoveInput { automation_id: field(input, "automationID")? }).cast())
         })()),
         "form.list" => Some((|| Ok(form_list(&FormListInput { location: field(input, "location")? }).cast()))()),
         "permission.request.list" => Some((|| {

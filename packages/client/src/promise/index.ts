@@ -5,6 +5,7 @@ export { OpenCode } from "./client.js"
 export { mediaHashFromUri, withMediaRefs, type MediaRequestOptions } from "./media.js"
 export type {
   AgentApi,
+  AutomationApi,
   CommandApi,
   ConfigApi,
   EventApi,

@@ -15,14 +15,14 @@ Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each
 
 ## api/automation.md
 
-- GET /api/experimental/automation (experimental): List automations
-- POST /api/experimental/automation (experimental): Create automation
-- GET /api/experimental/automation/{automationID} (experimental): Get automation
-- PATCH /api/experimental/automation/{automationID} (experimental): Update automation
-- DELETE /api/experimental/automation/{automationID} (experimental): Delete automation
-- POST /api/experimental/automation/{automationID}/pause (experimental): Pause automation
-- POST /api/experimental/automation/{automationID}/resume (experimental): Resume automation
-- POST /api/experimental/automation/{automationID}/run (experimental): Run automation now
+- GET /api/automation: List automations
+- POST /api/automation: Create automation
+- GET /api/automation/{automationID}: Get automation
+- PATCH /api/automation/{automationID}: Update automation
+- DELETE /api/automation/{automationID}: Remove automation
+- POST /api/automation/{automationID}/pause: Pause automation
+- POST /api/automation/{automationID}/resume: Resume automation
+- POST /api/automation/{automationID}/run: Run automation now
 
 ## api/blob.md
 

@@ -9941,6 +9941,705 @@
         }
       }
     },
+    "/api/automation": {
+      "post": {
+        "tags": ["automation"],
+        "operationId": "automation.create",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Create a timer automation owned by a Session that sends a prompt, runs a Code Mode program, or runs a shell command at an instant, every interval, or on a cron. MCP event watches are read-only over HTTP and must be created with the automation_create tool in a local session.",
+        "summary": "Create automation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Automation.CreatePayload"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "get": {
+        "tags": ["automation"],
+        "operationId": "automation.list",
+        "parameters": [
+          {
+            "name": "projectID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Project.ID"
+            },
+            "required": false,
+            "description": "Only automations belonging to this project."
+          },
+          {
+            "name": "sessionID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": false,
+            "description": "Only automations created by this Session."
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.Status"
+            },
+            "required": false,
+            "description": "Only automations in this lifecycle status."
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Maximum number of automations to return (1-200). Defaults to 50."
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ListCursor"
+            },
+            "required": false,
+            "description": "Opaque cursor from a previous page's cursor.next. It carries that page's filters, so projectID, sessionID, and status are ignored."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Automation.ListResponse",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Automation.ListResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidCursorError | InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/InvalidCursorErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "List automations, oldest first by creation time and ID, skipping automations whose directory disables them. Pass cursor.next to read the following page.",
+        "summary": "List automations"
+      }
+    },
+    "/api/automation/{automationID}": {
+      "get": {
+        "tags": ["automation"],
+        "operationId": "automation.get",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Read one automation.",
+        "summary": "Get automation"
+      },
+      "patch": {
+        "tags": ["automation"],
+        "operationId": "automation.update",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError | SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Update an automation in place, keeping its id, session, run count, and omitted fields. Pass null to clear expires, args, timeout, or state. Switching action.type returns 409; remove and recreate the automation instead. Changing an MCP event watch's trigger or executable requires the automation_update tool in a local session.",
+        "summary": "Update automation",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Automation.UpdatePayload"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": ["automation"],
+        "operationId": "automation.remove",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Delete an automation.",
+        "summary": "Remove automation"
+      }
+    },
+    "/api/automation/{automationID}/pause": {
+      "post": {
+        "tags": ["automation"],
+        "operationId": "automation.pause",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Stop an automation from running until it is resumed. Idempotent when already paused; returns 409 when done.",
+        "summary": "Pause automation"
+      }
+    },
+    "/api/automation/{automationID}/resume": {
+      "post": {
+        "tags": ["automation"],
+        "operationId": "automation.resume",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot; event watches request replay from their saved cursor. Idempotent when already active; returns 409 when done.",
+        "summary": "Resume automation"
+      }
+    },
+    "/api/automation/{automationID}/run": {
+      "post": {
+        "tags": ["automation"],
+        "operationId": "automation.run",
+        "parameters": [
+          {
+            "name": "automationID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Automation.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Automation.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "AutomationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutomationNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Run an active timer automation once now without changing its schedule. Returns 409 when paused, done, already running, or backed by an MCP event watch.",
+        "summary": "Run automation now"
+      }
+    },
     "/api/form": {
       "get": {
         "tags": ["form"],
@@ -14679,8 +15378,9 @@
             }
           }
         },
-        "description": "Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
+        "description": "Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor.",
         "summary": "Create automation",
+        "deprecated": true,
         "requestBody": {
           "content": {
             "application/json": {
@@ -14786,8 +15486,9 @@
             }
           }
         },
-        "description": "List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
-        "summary": "List automations"
+        "description": "List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor.",
+        "summary": "List automations",
+        "deprecated": true
       }
     },
     "/api/experimental/automation/{automationID}": {
@@ -14864,8 +15565,9 @@
             }
           }
         },
-        "description": "Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
-        "summary": "Get automation"
+        "description": "Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor.",
+        "summary": "Get automation",
+        "deprecated": true
       },
       "patch": {
         "tags": ["experimental"],
@@ -14947,8 +15649,9 @@
             }
           }
         },
-        "description": "Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
+        "description": "Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor.",
         "summary": "Update automation",
+        "deprecated": true,
         "requestBody": {
           "content": {
             "application/json": {
@@ -15019,8 +15722,9 @@
             }
           }
         },
-        "description": "Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
-        "summary": "Delete automation"
+        "description": "Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor.",
+        "summary": "Delete automation",
+        "deprecated": true
       }
     },
     "/api/experimental/automation/{automationID}/pause": {
@@ -15097,8 +15801,9 @@
             }
           }
         },
-        "description": "Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
-        "summary": "Pause automation"
+        "description": "Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor.",
+        "summary": "Pause automation",
+        "deprecated": true
       }
     },
     "/api/experimental/automation/{automationID}/resume": {
@@ -15175,8 +15880,9 @@
             }
           }
         },
-        "description": "Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
-        "summary": "Resume automation"
+        "description": "Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor.",
+        "summary": "Resume automation",
+        "deprecated": true
       }
     },
     "/api/experimental/automation/{automationID}/run": {
@@ -15253,8 +15959,9 @@
             }
           }
         },
-        "description": "Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access.",
-        "summary": "Run automation now"
+        "description": "Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor.",
+        "summary": "Run automation now",
+        "deprecated": true
       }
     },
     "/api/experimental/artifacts/providers": {
@@ -20844,6 +21551,275 @@
         "required": ["_tag", "artifactID", "message"],
         "additionalProperties": false
       },
+      "Automation.Action": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.Action.Prompt"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Action.Code"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Action.Shell"
+          }
+        ]
+      },
+      "Automation.Action.Code": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["code"]
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {},
+          "state": {},
+          "timeout": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["type", "code", "state"],
+        "additionalProperties": false
+      },
+      "Automation.Action.Prompt": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["prompt"]
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "$ref": "#/components/schemas/Automation.Target"
+          }
+        },
+        "required": ["type", "prompt", "to"],
+        "additionalProperties": false
+      },
+      "Automation.Action.Shell": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timeout": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["type", "command"],
+        "additionalProperties": false
+      },
+      "Automation.ActionInput": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.PromptActionInput"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.CodeActionInput"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.ShellActionInput"
+          }
+        ]
+      },
+      "Automation.ActionUpdate": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.ActionUpdate.Prompt"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.ActionUpdate.Code"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.ActionUpdate.Shell"
+          }
+        ]
+      },
+      "Automation.ActionUpdate.Code": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["code"]
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "state": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.ActionUpdate.Prompt": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["prompt"]
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1
+          },
+          "to": {
+            "$ref": "#/components/schemas/Automation.Target"
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.ActionUpdate.Shell": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 9007199254740991,
+                "exclusiveMinimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.CodeActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["code"]
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "allOf": [
+              {
+                "description": "Code Mode JavaScript run on each trigger with no model call."
+              }
+            ]
+          },
+          "args": {},
+          "state": {},
+          "timeout": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["type", "code"],
+        "additionalProperties": false
+      },
+      "Automation.CreatePayload": {
+        "type": "object",
+        "properties": {
+          "sessionID": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Session.ID"
+              },
+              {
+                "description": "The owning Session. Supplies the directory, default prompt recipient, and authorization scope."
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "allOf": [
+              {
+                "description": "A short label shown in lists."
+              }
+            ]
+          },
+          "trigger": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Automation.TimerTrigger"
+              },
+              {
+                "description": "When the automation runs."
+              }
+            ]
+          },
+          "action": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Automation.ActionInput"
+              },
+              {
+                "description": "What the automation does on each run."
+              }
+            ]
+          },
+          "expires": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["sessionID", "name", "trigger", "action"],
+        "additionalProperties": false
+      },
+      "Automation.DoneReason": {
+        "type": "string",
+        "enum": ["finished", "expired"]
+      },
       "Automation.Duration": {
         "type": "string",
         "description": "A duration such as \"90 seconds\", \"5 minutes\" or \"2 hours\"."
@@ -20852,13 +21828,621 @@
         "type": "string",
         "pattern": "^aut_"
       },
+      "Automation.Info": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Automation.ID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "projectID": {
+            "$ref": "#/components/schemas/Project.ID"
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          },
+          "directory": {
+            "$ref": "#/components/schemas/AbsolutePath"
+          },
+          "schedule": {
+            "$ref": "#/components/schemas/Automation.Schedule"
+          },
+          "action": {
+            "$ref": "#/components/schemas/Automation.Action"
+          },
+          "running": {
+            "type": "boolean"
+          },
+          "runCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "last": {
+            "$ref": "#/components/schemas/Automation.LastResult"
+          },
+          "time": {
+            "$ref": "#/components/schemas/Automation.Time"
+          }
+        },
+        "required": ["id", "name", "projectID", "directory", "schedule", "action", "running", "runCount", "time"],
+        "additionalProperties": false
+      },
+      "Automation.LastResult": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.LastResult.Fired"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.LastResult.Late"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.LastResult.Skipped"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.LastResult.Failed"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.LastResult.Disabled"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.LastResult.Expired"
+          }
+        ]
+      },
+      "Automation.LastResult.Disabled": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["disabled"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.LastResult.Expired": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["expired"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.LastResult.Failed": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["failed"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "string"
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.LastResult.Fired": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["fired"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "string"
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.LastResult.Late": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["late"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "string"
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.LastResult.Skipped": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["skipped"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "output": {
+            "type": "string"
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.ListCursor": {
+        "type": "string",
+        "description": "Opaque pagination cursor returned as cursor.next in the previous response."
+      },
+      "Automation.ListResponse": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Automation.Info"
+            }
+          },
+          "cursor": {
+            "type": "object",
+            "properties": {
+              "next": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/Automation.ListCursor"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": ["data", "cursor"],
+        "additionalProperties": false
+      },
       "Automation.Outcome": {
         "type": "string",
         "enum": ["fired", "late", "skipped", "disabled", "failed", "expired"]
       },
+      "Automation.PromptActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["prompt"]
+          },
+          "prompt": {
+            "type": "string",
+            "minLength": 1,
+            "allOf": [
+              {
+                "description": "The message the target Session receives, with enough context to act on it without this conversation."
+              }
+            ]
+          },
+          "to": {
+            "$ref": "#/components/schemas/Automation.Target"
+          }
+        },
+        "required": ["type", "prompt"],
+        "additionalProperties": false
+      },
+      "Automation.Schedule": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.Schedule.Timer"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Schedule.Watch"
+          }
+        ]
+      },
+      "Automation.Schedule.Timer": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["timer"]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Automation.TimerTrigger"
+          },
+          "state": {
+            "$ref": "#/components/schemas/Automation.TimerState"
+          }
+        },
+        "required": ["type", "trigger", "state"],
+        "additionalProperties": false
+      },
+      "Automation.Schedule.Watch": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["watch"]
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Automation.Trigger.Event"
+          },
+          "state": {
+            "$ref": "#/components/schemas/Automation.WatchState"
+          }
+        },
+        "required": ["type", "trigger", "state"],
+        "additionalProperties": false
+      },
+      "Automation.ShellActionInput": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "command": {
+            "type": "string",
+            "minLength": 1,
+            "allOf": [
+              {
+                "description": "The fixed shell command to run on each trigger without a model."
+              }
+            ]
+          },
+          "timeout": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": ["type", "command"],
+        "additionalProperties": false
+      },
       "Automation.Status": {
         "type": "string",
         "enum": ["active", "paused", "done"]
+      },
+      "Automation.Target": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.Target.Session"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Target.Subagent"
+          }
+        ]
+      },
+      "Automation.Target.Session": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["session"]
+          },
+          "sessionID": {
+            "$ref": "#/components/schemas/Session.ID"
+          }
+        },
+        "required": ["type", "sessionID"],
+        "additionalProperties": false
+      },
+      "Automation.Target.Subagent": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["subagent"]
+          },
+          "agent": {
+            "$ref": "#/components/schemas/Agent.ID"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          }
+        },
+        "required": ["type", "agent"],
+        "additionalProperties": false
+      },
+      "Automation.Time": {
+        "type": "object",
+        "properties": {
+          "created": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "expires": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "lastRun": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["created", "updated"],
+        "additionalProperties": false
+      },
+      "Automation.TimerState": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.TimerState.Active"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.TimerState.Paused"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.TimerState.Done"
+          }
+        ]
+      },
+      "Automation.TimerState.Active": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["active"]
+          },
+          "nextDue": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["type", "nextDue"],
+        "additionalProperties": false
+      },
+      "Automation.TimerState.Done": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["done"]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Automation.DoneReason"
+          }
+        },
+        "required": ["type", "reason"],
+        "additionalProperties": false
+      },
+      "Automation.TimerState.Paused": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["paused"]
+          },
+          "nextDue": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["type", "nextDue"],
+        "additionalProperties": false
+      },
+      "Automation.TimerTrigger": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.Trigger.At"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Trigger.Every"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.Trigger.Cron"
+          }
+        ]
+      },
+      "Automation.Trigger.At": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["at"]
+          },
+          "at": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["type", "at"],
+        "additionalProperties": false
+      },
+      "Automation.Trigger.Cron": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["cron"]
+          },
+          "cron": {
+            "type": "string",
+            "minLength": 1,
+            "allOf": [
+              {
+                "description": "Cron expression, such as \"0 9 * * 1-5\"."
+              }
+            ]
+          },
+          "tz": {
+            "type": "string",
+            "minLength": 1,
+            "allOf": [
+              {
+                "description": "IANA time zone, such as \"America/New_York\" or \"UTC\"."
+              }
+            ]
+          }
+        },
+        "required": ["type", "cron", "tz"],
+        "additionalProperties": false
+      },
+      "Automation.Trigger.Event": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["event"]
+          },
+          "server": {
+            "type": "string",
+            "minLength": 1
+          },
+          "event": {
+            "type": "string",
+            "minLength": 1
+          },
+          "args": {
+            "type": "object"
+          }
+        },
+        "required": ["type", "server", "event"],
+        "additionalProperties": false
+      },
+      "Automation.Trigger.Every": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["every"]
+          },
+          "every": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0,
+            "allOf": [
+              {
+                "description": "Interval between runs, in milliseconds."
+              }
+            ]
+          }
+        },
+        "required": ["type", "every"],
+        "additionalProperties": false
+      },
+      "Automation.UpdatePayload": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "trigger": {
+            "$ref": "#/components/schemas/Automation.TimerTrigger"
+          },
+          "expires": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "action": {
+            "$ref": "#/components/schemas/Automation.ActionUpdate"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Automation.WatchState": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Automation.WatchState.Active"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.WatchState.Paused"
+          },
+          {
+            "$ref": "#/components/schemas/Automation.WatchState.Done"
+          }
+        ]
+      },
+      "Automation.WatchState.Active": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["active"]
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
+      },
+      "Automation.WatchState.Done": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["done"]
+          },
+          "reason": {
+            "$ref": "#/components/schemas/Automation.DoneReason"
+          }
+        },
+        "required": ["type", "reason"],
+        "additionalProperties": false
+      },
+      "Automation.WatchState.Paused": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["paused"]
+          }
+        },
+        "required": ["type"],
+        "additionalProperties": false
       },
       "AutomationNotFoundErrorEncoded": {
         "type": "object",
@@ -39265,6 +40849,10 @@
     {
       "name": "project",
       "description": "Project routes."
+    },
+    {
+      "name": "automation",
+      "description": "Scheduled and event-driven automations."
     },
     {
       "name": "form",

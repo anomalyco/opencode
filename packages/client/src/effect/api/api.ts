@@ -34,6 +34,7 @@ import type { Provider } from "@opencode/schema/provider"
 import type { Integration } from "@opencode/schema/integration"
 import type { Mcp } from "@opencode/schema/mcp"
 import type { PtyTicket } from "@opencode/schema/pty-ticket"
+import type { Automation } from "@opencode/schema/automation"
 import type { PermissionSaved } from "@opencode/schema/permission-saved"
 import type { FileSystem } from "@opencode/schema/filesystem"
 import type { Command } from "@opencode/schema/command"
@@ -41,7 +42,6 @@ import type { OpenCodeEvent } from "@opencode/protocol/groups/event"
 import type { Pty } from "@opencode/schema/pty"
 import type { BlobStore } from "@opencode/schema/blob-store"
 import type { AutomationLegacy } from "@opencode/schema/automation-legacy"
-import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
 import type { Job } from "@opencode/schema/job"
 import type { Push } from "@opencode/schema/push"
@@ -2101,6 +2101,80 @@ export interface ProjectApi<E = never> {
   readonly update: ProjectUpdateOperation<E>
 }
 
+export type AutomationCreateInput = {
+  readonly sessionID: Session.ID
+  readonly name: string
+  readonly trigger: Automation.TimerTrigger
+  readonly action: Automation.ActionInput
+  readonly expires?: DateTime.Utc | undefined
+}
+export type AutomationCreateOutput = Automation.Info
+export type AutomationCreateOperation<E = never> = (
+  input: AutomationCreateInput,
+) => Effect.Effect<AutomationCreateOutput, E>
+
+export type AutomationListInput = {
+  readonly projectID?: Project.ID | undefined
+  readonly sessionID?: Session.ID | undefined
+  readonly status?: Automation.Status | undefined
+  readonly limit?: number | undefined
+  readonly cursor?: Automation.ListCursor | undefined
+}
+export type AutomationListOutput = {
+  readonly data: ReadonlyArray<Automation.Info>
+  readonly cursor: { readonly next?: Automation.ListCursor | undefined }
+}
+export type AutomationListOperation<E = never> = (input?: AutomationListInput) => Effect.Effect<AutomationListOutput, E>
+
+export type AutomationGetInput = { readonly automationID: Automation.ID }
+export type AutomationGetOutput = Automation.Info
+export type AutomationGetOperation<E = never> = (input: AutomationGetInput) => Effect.Effect<AutomationGetOutput, E>
+
+export type AutomationUpdateInput = {
+  readonly automationID: Automation.ID
+  readonly name?: string | undefined
+  readonly trigger?: Automation.TimerTrigger | undefined
+  readonly expires?: DateTime.Utc | null | undefined
+  readonly action?: Automation.ActionUpdate | undefined
+}
+export type AutomationUpdateOutput = Automation.Info
+export type AutomationUpdateOperation<E = never> = (
+  input: AutomationUpdateInput,
+) => Effect.Effect<AutomationUpdateOutput, E>
+
+export type AutomationPauseInput = { readonly automationID: Automation.ID }
+export type AutomationPauseOutput = Automation.Info
+export type AutomationPauseOperation<E = never> = (
+  input: AutomationPauseInput,
+) => Effect.Effect<AutomationPauseOutput, E>
+
+export type AutomationResumeInput = { readonly automationID: Automation.ID }
+export type AutomationResumeOutput = Automation.Info
+export type AutomationResumeOperation<E = never> = (
+  input: AutomationResumeInput,
+) => Effect.Effect<AutomationResumeOutput, E>
+
+export type AutomationRunInput = { readonly automationID: Automation.ID }
+export type AutomationRunOutput = Automation.Info
+export type AutomationRunOperation<E = never> = (input: AutomationRunInput) => Effect.Effect<AutomationRunOutput, E>
+
+export type AutomationRemoveInput = { readonly automationID: Automation.ID }
+export type AutomationRemoveOutput = void
+export type AutomationRemoveOperation<E = never> = (
+  input: AutomationRemoveInput,
+) => Effect.Effect<AutomationRemoveOutput, E>
+
+export interface AutomationApi<E = never> {
+  readonly create: AutomationCreateOperation<E>
+  readonly list: AutomationListOperation<E>
+  readonly get: AutomationGetOperation<E>
+  readonly update: AutomationUpdateOperation<E>
+  readonly pause: AutomationPauseOperation<E>
+  readonly resume: AutomationResumeOperation<E>
+  readonly run: AutomationRunOperation<E>
+  readonly remove: AutomationRemoveOperation<E>
+}
+
 export type FormListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 export type FormListOutput = { readonly location: Location.PublicRef; readonly data: ReadonlyArray<Form.Info> }
 export type FormListOperation<E = never> = (input?: FormListInput) => Effect.Effect<FormListOutput, E>
@@ -2690,6 +2764,7 @@ export type ExperimentalBrowserTunnelGrantOperation<E = never> = (
   input: ExperimentalBrowserTunnelGrantInput,
 ) => Effect.Effect<ExperimentalBrowserTunnelGrantOutput, E>
 
+/** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
 export type ExperimentalAutomationCreateInput = {
   readonly sessionID?: Session.ID | undefined
   readonly directory?: string | undefined
@@ -2700,26 +2775,35 @@ export type ExperimentalAutomationCreateInput = {
   readonly timeout?: string | undefined
   readonly state?: Schema.Json | undefined
 }
+/** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
 export type ExperimentalAutomationCreateOutput = AutomationLegacy.Info
+/** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
 export type ExperimentalAutomationCreateOperation<E = never> = (
   input: ExperimentalAutomationCreateInput,
 ) => Effect.Effect<ExperimentalAutomationCreateOutput, E>
 
+/** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
 export type ExperimentalAutomationListInput = {
   readonly sessionID?: Session.ID | undefined
   readonly directory?: string | undefined
 }
+/** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
 export type ExperimentalAutomationListOutput = ReadonlyArray<AutomationLegacy.Info>
+/** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
 export type ExperimentalAutomationListOperation<E = never> = (
   input?: ExperimentalAutomationListInput,
 ) => Effect.Effect<ExperimentalAutomationListOutput, E>
 
+/** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
 export type ExperimentalAutomationGetInput = { readonly automationID: Automation.ID }
+/** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
 export type ExperimentalAutomationGetOutput = AutomationLegacy.Info
+/** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
 export type ExperimentalAutomationGetOperation<E = never> = (
   input: ExperimentalAutomationGetInput,
 ) => Effect.Effect<ExperimentalAutomationGetOutput, E>
 
+/** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
 export type ExperimentalAutomationUpdateInput = {
   readonly automationID: Automation.ID
   readonly name?: string | undefined
@@ -2729,31 +2813,45 @@ export type ExperimentalAutomationUpdateInput = {
   readonly timeout?: string | false | undefined
   readonly state?: Schema.Json | undefined
 }
+/** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
 export type ExperimentalAutomationUpdateOutput = AutomationLegacy.Info
+/** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
 export type ExperimentalAutomationUpdateOperation<E = never> = (
   input: ExperimentalAutomationUpdateInput,
 ) => Effect.Effect<ExperimentalAutomationUpdateOutput, E>
 
+/** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
 export type ExperimentalAutomationPauseInput = { readonly automationID: Automation.ID }
+/** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
 export type ExperimentalAutomationPauseOutput = AutomationLegacy.Info
+/** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
 export type ExperimentalAutomationPauseOperation<E = never> = (
   input: ExperimentalAutomationPauseInput,
 ) => Effect.Effect<ExperimentalAutomationPauseOutput, E>
 
+/** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
 export type ExperimentalAutomationResumeInput = { readonly automationID: Automation.ID }
+/** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
 export type ExperimentalAutomationResumeOutput = AutomationLegacy.Info
+/** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
 export type ExperimentalAutomationResumeOperation<E = never> = (
   input: ExperimentalAutomationResumeInput,
 ) => Effect.Effect<ExperimentalAutomationResumeOutput, E>
 
+/** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
 export type ExperimentalAutomationRunInput = { readonly automationID: Automation.ID }
+/** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
 export type ExperimentalAutomationRunOutput = AutomationLegacy.Info
+/** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
 export type ExperimentalAutomationRunOperation<E = never> = (
   input: ExperimentalAutomationRunInput,
 ) => Effect.Effect<ExperimentalAutomationRunOutput, E>
 
+/** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
 export type ExperimentalAutomationDeleteInput = { readonly automationID: Automation.ID }
+/** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
 export type ExperimentalAutomationDeleteOutput = void
+/** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
 export type ExperimentalAutomationDeleteOperation<E = never> = (
   input: ExperimentalAutomationDeleteInput,
 ) => Effect.Effect<ExperimentalAutomationDeleteOutput, E>
@@ -3138,13 +3236,28 @@ export interface ExperimentalApi<E = never> {
     }
   }
   readonly automation: {
+    /** @deprecated Create an automation that sends a prompt, runs a Code Mode program, or runs a shell command at a time, every interval, or on a cron. Creating an MCP event watch requires the automation_create tool in a local session; a session ID over HTTP is not a watch authorization. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.create). Removed in the next minor. */
     readonly create: ExperimentalAutomationCreateOperation<E>
+
+    /** @deprecated List automations, oldest first. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.list). Removed in the next minor. */
     readonly list: ExperimentalAutomationListOperation<E>
+
+    /** @deprecated Read one automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.get). Removed in the next minor. */
     readonly get: ExperimentalAutomationGetOperation<E>
+
+    /** @deprecated Update an automation in place, keeping its id, session, run count, and omitted fields. A new trigger or expires reactivates a done automation (a paused one stays paused), and runs in progress finish with the old settings. Updating an MCP event watch requires the automation_update tool in a local session. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.update). Removed in the next minor. */
     readonly update: ExperimentalAutomationUpdateOperation<E>
+
+    /** @deprecated Stop an automation from running until it is resumed. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.pause). Removed in the next minor. */
     readonly pause: ExperimentalAutomationPauseOperation<E>
+
+    /** @deprecated Resume a paused automation. A missed `at` runs once; repeating timers resume at their next slot. Event watches request replay from their saved cursor. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.resume). Removed in the next minor. */
     readonly resume: ExperimentalAutomationResumeOperation<E>
+
+    /** @deprecated Run an active timer automation once now. Its schedule stays as it was, so it still runs at its next slot. Event automations run only when their event arrives. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.run). Removed in the next minor. */
     readonly run: ExperimentalAutomationRunOperation<E>
+
+    /** @deprecated Delete an automation. Experimental: may change without compatibility guarantees. Set automations to false in the directory's config to disable access. Deprecated: use /api/automation (client.automation.remove). Removed in the next minor. */
     readonly delete: ExperimentalAutomationDeleteOperation<E>
   }
   readonly artifacts: {
@@ -3737,6 +3850,7 @@ export interface AppApi<E = never> {
   readonly mcp: McpApi<E>
   readonly credential: CredentialApi<E>
   readonly project: ProjectApi<E>
+  readonly automation: AutomationApi<E>
   readonly form: FormApi<E>
   readonly permission: PermissionApi<E>
   readonly file: FileApi<E>
