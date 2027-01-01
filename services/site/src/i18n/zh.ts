@@ -342,6 +342,7 @@ export const dict = {
   "docs.version.label": "文档版本",
   "docs.version.latest": "（最新）",
   "docs.version.latestDocs": "最新文档",
+  "docs.version.latestName": "最新",
   "docs.version.v1Docs": "V1 文档",
   "docs.version.switch": "{{version}}，切换文档版本",
   "docs.version.notice": "你正在查看旧版文档。",

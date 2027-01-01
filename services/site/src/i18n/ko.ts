@@ -354,6 +354,7 @@ export const dict = {
   "docs.version.label": "문서 버전",
   "docs.version.latest": "(최신)",
   "docs.version.latestDocs": "최신 문서",
+  "docs.version.latestName": "최신",
   "docs.version.v1Docs": "V1 문서",
   "docs.version.switch": "{{version}}, 문서 버전 전환",
   "docs.version.notice": "이전 버전의 문서를 보고 있습니다.",
