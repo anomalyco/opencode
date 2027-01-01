@@ -49,8 +49,5 @@
   "common.cancel": "Semmet",
   "common.close": "Mdel",
   "common.requestFailed": "Tuttra ur teddi ara",
-  "common.moreOptions": "Tixtiṛiyin-nniḍen",
-  "onboarding.updateOpencode": "Leqqem OpenCode",
-  "error.updateVersion": "Ifukk uleqqem n OpenCode maca {{distro}} mazal tettak-d {{installed}}; lqem yetturaǧun d {{expected}}",
-  "error.noVersion": "ulac lqem"
+  "common.moreOptions": "Tixtiṛiyin-nniḍen"
 }
