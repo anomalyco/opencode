@@ -22,8 +22,11 @@ LaunchAgent on macOS); pass `--no-install` to pair without installing a service.
 ## Commands
 
 ```sh
-opencode-worker join [<link>|<words...>] [--no-install] [--name <name>] [--relay <url>]
-opencode-worker run [--no-udp] [--stun <host:port>]
+opencode-worker join [<link>|<words...>] [--install|--no-install] [--name <name>] [--relay <url>]
+opencode-worker pubkey [--json]
+opencode-worker add-server --pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload]
+opencode-worker remove-server (--pub <64-hex> | --name <name>) [--reload|--no-reload]
+opencode-worker run|serve [--no-udp] [--stun <host:port>]
 opencode-worker start [--no-udp] [--stun <host:port>]
 opencode-worker stop
 opencode-worker status
