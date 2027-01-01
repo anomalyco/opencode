@@ -1,10 +1,10 @@
 {
   "groups": [
     {
-      "name": "OpenCode",
+      "name": "Mine Code Next",
       "layers": [
         {
-          "name": "OpenCode",
+          "name": "Mine Code Next",
           "image-name": "icon.png",
           "glass": false
         }
