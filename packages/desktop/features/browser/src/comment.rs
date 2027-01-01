@@ -134,7 +134,8 @@ impl BrowserOverlay {
     pub fn hash_state(&self, h: &mut impl std::hash::Hasher) {
         use std::hash::Hash as _;
         fn hash_editor(h: &mut impl std::hash::Hasher, draft: &TextEdit, field: &Field) {
-            (draft, field.alternate, field.mention.items(), field.mention.active()).hash(h);
+            let subs = rune::spell::system_substitution_prefs();
+            (draft, field.alternate, field.mention.items(), field.mention.active(), subs.smart_period, subs.text_replacement).hash(h);
         }
         match &self.state {
             Overlay::Idle => 0u8.hash(h),
@@ -463,7 +464,7 @@ fn overlay_card<H: 'static>(
     col()
         .key(key).paint_contained_self().w(width).radius(radius).fill(p.layer1)
         .elevate(elevation).clip_soft(0.0).transition(Transition::none()).motion(Spring::NONE)
-        .preserve_focus_on_press(true).on_press(|_: &mut H| {}).child(body)
+        .preserve_focus_on_press(true).on_background_press(|_: &mut H| {}).child(body)
 }
 
 fn overlay_backdrop<H: BrowserSurfaceHost + 'static>(key: &'static str, spotlight: Option<El>, card: El) -> El {

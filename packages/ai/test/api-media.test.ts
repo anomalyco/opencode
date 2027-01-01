@@ -54,12 +54,12 @@ const run = (
     })
   if (model.kind === "video") return ai.video.start({ model, prompt: "A red circle" })
   if (model.kind === "decision")
-    return ai.decision.generate({
+    return ai.decide({
       model,
       input: [{ type: "text", text: "The sky is red." }],
       questions: [{ name: "red", type: "predicate", instructions: "Is the sky red?" }],
     })
-  return ai.embedding.generate({ model, values: ["one", "two", "three"] })
+  return ai.embed({ model, values: ["one", "two", "three"] })
 }
 
 // Trace headers differ per request and multipart boundaries per body.

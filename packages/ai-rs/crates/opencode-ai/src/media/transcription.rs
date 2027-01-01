@@ -15,18 +15,21 @@ use crate::media::job::{
     AwaitOptions, BoxCancelFn, Clock, Job, JobOptions, JobStatus, ProgressEvent, StartedJob,
     poll_stream_with_clock, poll_wait_with_clock, retry_read,
 };
-use crate::media::{MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http};
+use crate::media::{
+    MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http, merge_native_defaults,
+};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::TranscriptionProviderOptions;
+use crate::schema::native_options::TranscriptionNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 /// Requested timestamp granularity for transcription.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum TranscriptionTimestamps {
     /// None variant.
     None,
@@ -49,6 +52,7 @@ impl TranscriptionTimestamps {
 
 /// Speaker-labelled or time-bounded transcript segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionSegment {
     /// Text content.
     pub text: String,
@@ -65,6 +69,7 @@ pub struct TranscriptionSegment {
 
 /// Word-level transcript timing and optional diarization/confidence metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionWord {
     /// Text content.
     pub text: String,
@@ -80,6 +85,49 @@ pub struct TranscriptionWord {
     /// Model confidence score, when reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub confidence: Option<f64>,
+}
+
+impl TranscriptionSegment {
+    /// Create a new `TranscriptionSegment`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+            speaker: None,
+        }
+    }
+
+    /// Set the speaker label.
+    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
+        self.speaker = Some(speaker.into());
+        self
+    }
+}
+
+impl TranscriptionWord {
+    /// Create a new `TranscriptionWord`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+            speaker: None,
+            confidence: None,
+        }
+    }
+
+    /// Set the speaker label.
+    pub fn speaker(mut self, speaker: impl Into<String>) -> Self {
+        self.speaker = Some(speaker.into());
+        self
+    }
+
+    /// Set the confidence score.
+    pub fn confidence(mut self, confidence: f64) -> Self {
+        self.confidence = Some(confidence);
+        self
+    }
 }
 
 /// Strictly positive speaker count (`>= 1`), mirroring `Schema.Int.check(Schema.isGreaterThan(0))`
@@ -148,12 +196,12 @@ pub struct TranscriptionRequest {
     /// Expected or maximum speaker count for diarization.
     pub speakers: Option<SpeakerCount>,
     /// Typed, protocol-validated per-provider transcription options.
-    pub provider_options: Option<TranscriptionProviderOptions>,
+    pub native: Option<TranscriptionNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl TranscriptionRequest {
@@ -167,10 +215,10 @@ impl TranscriptionRequest {
             timestamps: None,
             diarize: None,
             speakers: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -205,8 +253,8 @@ impl TranscriptionRequest {
     }
 
     /// Attach typed, protocol-checked per-provider transcription options.
-    pub fn provider_options(mut self, options: impl Into<TranscriptionProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<TranscriptionNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -225,6 +273,7 @@ impl TranscriptionRequest {
 
 /// Completed transcription response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionResponse {
     /// Text content.
     pub text: String,
@@ -250,6 +299,7 @@ pub struct TranscriptionResponse {
 
 /// Terminal transcription stream event carrying the complete transcript.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TranscriptionFinishEvent {
     /// Text content.
     pub text: String,
@@ -271,6 +321,108 @@ pub struct TranscriptionFinishEvent {
     /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl TranscriptionResponse {
+    /// Create a new `TranscriptionResponse`.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            segments: None,
+            words: None,
+            language: None,
+            duration_seconds: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set transcript segments.
+    pub fn segments(mut self, segments: impl IntoIterator<Item = TranscriptionSegment>) -> Self {
+        self.segments = Some(segments.into_iter().collect());
+        self
+    }
+
+    /// Set word-level timestamps.
+    pub fn words(mut self, words: impl IntoIterator<Item = TranscriptionWord>) -> Self {
+        self.words = Some(words.into_iter().collect());
+        self
+    }
+
+    /// Set the detected or requested language identifier.
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+
+    /// Set the audio duration in seconds.
+    pub fn duration_seconds(mut self, duration_seconds: f64) -> Self {
+        self.duration_seconds = Some(duration_seconds);
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl TranscriptionFinishEvent {
+    /// Create a new `TranscriptionFinishEvent`.
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            segments: None,
+            words: None,
+            language: None,
+            duration_seconds: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set transcript segments.
+    pub fn segments(mut self, segments: impl IntoIterator<Item = TranscriptionSegment>) -> Self {
+        self.segments = Some(segments.into_iter().collect());
+        self
+    }
+
+    /// Set word-level timestamps.
+    pub fn words(mut self, words: impl IntoIterator<Item = TranscriptionWord>) -> Self {
+        self.words = Some(words.into_iter().collect());
+        self
+    }
+
+    /// Set the detected or requested language identifier.
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
+
+    /// Set the audio duration in seconds.
+    pub fn duration_seconds(mut self, duration_seconds: f64) -> Self {
+        self.duration_seconds = Some(duration_seconds);
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral transcription streaming event.
@@ -374,6 +526,7 @@ impl Stream for TranscriptionEventStream {
 
 /// Execution kind of a transcription protocol.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum TranscriptionKind {
     /// Inline variant.
     Inline,
@@ -565,15 +718,6 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionResponse> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.generate",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -581,96 +725,64 @@ impl<'a> TranscriptionClient<'a> {
                 protocol.validate(&resolved, MediaMode::Generate)?;
                 let body = protocol.encode_request(&resolved, MediaMode::Generate)?;
                 let path = resolve_path(&resolved, protocol.as_ref(), MediaMode::Generate);
-                let response = execute_media_http(
-                    self.client.executor()?,
-                    &resolved.model,
-                    "POST",
-                    &path,
-                    Some(body),
-                    protocol.fixed_headers(),
-                    &resolved.http,
-                    resolved.api_key.as_ref(),
-                    &options.run,
+                let executor = self.client.executor()?;
+                crate::retry::retry_future(
+                    self.client.retry_for(&options.run),
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().as_ref(),
+                    || async {
+                        let response = execute_media_http(
+                            executor,
+                            &resolved.model,
+                            "POST",
+                            &path,
+                            Some(body.clone()),
+                            protocol.fixed_headers(),
+                            &resolved.http,
+                            resolved.api_key.as_ref(),
+                            &options.run,
+                        )
+                        .await?;
+                        protocol.decode_inline(&resolved, response).await
+                    },
                 )
-                .await?;
-                protocol.decode_inline(&resolved, response).await
+                .await
             }
             TranscriptionKind::Stream => {
-                self.run_stream_protocol(protocol, request, MediaMode::Generate, options.run)
-                    .await?
-                    .collect_response()
-                    .await
+                crate::retry::retry_future(
+                    self.client.retry_for(&options.run),
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().as_ref(),
+                    || async {
+                        self.run_stream_protocol(
+                            protocol.clone(),
+                            request.clone(),
+                            MediaMode::Generate,
+                            options.run.clone(),
+                        )
+                        .await?
+                        .collect_response()
+                        .await
+                    },
+                )
+                .await
             }
             TranscriptionKind::Queued => {
-                let model = request.model.clone();
-                let http = request.model.http().merge(&request.http);
-                let api_key = request.api_key.clone();
-                let run = options.run.clone();
-                let started = self
-                    .submit_queued(protocol.clone(), request, &options.run)
+                let (started, job) = self
+                    .start_queued_job(protocol, request, &options.run)
                     .await?;
-                let id = started.id.clone();
-                let exec = self.client.executor()?.clone();
-                let p_status = protocol.clone();
-                let m_status = model.clone();
-                let h_status = http.clone();
-                let k_status = api_key.clone();
-                let r_status = run.clone();
-                let id_status = id.clone();
-
-                let cancel = queued_cancel_fn(&exec, &protocol, &model, &id, &http, &api_key, &run);
-
-                let p_result = protocol;
-                let m_result = model;
-                let h_result = http;
-                let k_result = api_key;
-                let r_result = run;
-                let id_result = id;
-                let exec_result = exec.clone();
-                let clock = self.client.clock().clone();
-                let c_status = clock.clone();
-                let c_result = clock.clone();
-
+                let cancel = job.cancel_fn();
+                let clock = job.clock.clone();
+                let status_job = job.clone();
                 poll_wait_with_clock(
                     started,
                     options.poll,
                     &clock,
                     move || {
-                        let exec = exec.clone();
-                        let clock = c_status.clone();
-                        let protocol = p_status.clone();
-                        let model = m_status.clone();
-                        let http = h_status.clone();
-                        let api_key = k_status.clone();
-                        let run = r_status.clone();
-                        let id = id_status.clone();
-                        async move {
-                            read_queued_status(
-                                &exec,
-                                &clock,
-                                protocol.as_ref(),
-                                &model,
-                                &id,
-                                &http,
-                                api_key.as_ref(),
-                                &run,
-                            )
-                            .await
-                        }
+                        let job = status_job.clone();
+                        async move { job.status().await }
                     },
-                    move || async move {
-                        read_queued_result(
-                            &exec_result,
-                            &c_result,
-                            p_result.as_ref(),
-                            &m_result,
-                            &id_result,
-                            &h_result,
-                            k_result.as_ref(),
-                            &r_result,
-                        )
-                        .await
-                    },
+                    move || async move { job.result().await },
                     cancel,
                 )
                 .await
@@ -693,15 +805,6 @@ impl<'a> TranscriptionClient<'a> {
         options: AwaitOptions,
     ) -> Result<TranscriptionEventStream> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.stream else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.stream",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         match protocol.kind() {
             TranscriptionKind::Inline => {
@@ -712,39 +815,35 @@ impl<'a> TranscriptionClient<'a> {
                 ])))
             }
             TranscriptionKind::Stream => {
-                self.run_stream_protocol(protocol, request, MediaMode::Stream, options.run)
-                    .await
+                let client = self.client.clone();
+                let run = options.run;
+                let retry = self.client.retry_for(&run).clone();
+                let stream = crate::retry::retry_stream(
+                    &retry,
+                    crate::retry::RetryKind::Unexecuted,
+                    self.client.clock().clone(),
+                    move || {
+                        let client = client.clone();
+                        let protocol = protocol.clone();
+                        let request = request.clone();
+                        let run = run.clone();
+                        async move {
+                            TranscriptionClient::new(&client)
+                                .run_stream_protocol(protocol, request, MediaMode::Stream, run)
+                                .await
+                        }
+                    },
+                )
+                .await?;
+                Ok(TranscriptionEventStream::new(stream))
             }
             TranscriptionKind::Queued => {
-                let model = request.model.clone();
-                let http = request.model.http().merge(&request.http);
-                let api_key = request.api_key.clone();
-                let run = options.run.clone();
-                let started = self
-                    .submit_queued(protocol.clone(), request, &options.run)
+                let (started, job) = self
+                    .start_queued_job(protocol, request, &options.run)
                     .await?;
-                let id = started.id.clone();
-                let exec = self.client.executor()?.clone();
-                let p_status = protocol.clone();
-                let m_status = model.clone();
-                let h_status = http.clone();
-                let k_status = api_key.clone();
-                let r_status = run.clone();
-                let id_status = id.clone();
-
-                let cancel = queued_cancel_fn(&exec, &protocol, &model, &id, &http, &api_key, &run);
-
-                let p_result = protocol;
-                let m_result = model;
-                let h_result = http;
-                let k_result = api_key;
-                let r_result = run;
-                let id_result = id;
-                let exec_result = exec.clone();
-                let clock = self.client.clock().clone();
-                let c_status = clock.clone();
-                let c_result = clock.clone();
-
+                let cancel = job.cancel_fn();
+                let clock = job.clock.clone();
+                let status_job = job.clone();
                 let stream = poll_stream_with_clock(
                     started,
                     options.poll,
@@ -752,43 +851,10 @@ impl<'a> TranscriptionClient<'a> {
                     TranscriptionEvent::from,
                     |response| vec![TranscriptionEvent::from_response(response)],
                     move || {
-                        let exec = exec.clone();
-                        let clock = c_status.clone();
-                        let protocol = p_status.clone();
-                        let model = m_status.clone();
-                        let http = h_status.clone();
-                        let api_key = k_status.clone();
-                        let run = r_status.clone();
-                        let id = id_status.clone();
-                        Box::pin(async move {
-                            read_queued_status(
-                                &exec,
-                                &clock,
-                                protocol.as_ref(),
-                                &model,
-                                &id,
-                                &http,
-                                api_key.as_ref(),
-                                &run,
-                            )
-                            .await
-                        })
+                        let job = status_job.clone();
+                        Box::pin(async move { job.status().await })
                     },
-                    move || {
-                        Box::pin(async move {
-                            read_queued_result(
-                                &exec_result,
-                                &c_result,
-                                p_result.as_ref(),
-                                &m_result,
-                                &id_result,
-                                &h_result,
-                                k_result.as_ref(),
-                                &r_result,
-                            )
-                            .await
-                        })
-                    },
+                    move || Box::pin(async move { job.result().await }),
                     cancel,
                 );
                 Ok(TranscriptionEventStream::new(stream))
@@ -807,15 +873,6 @@ impl<'a> TranscriptionClient<'a> {
 
     async fn run_start(&self, request: TranscriptionRequest, options: RunOptions) -> Result<Job> {
         self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.start else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.start",
-                ));
-            };
-            return handler(request).await;
-        }
         let protocol = extract_protocol(&request.model)?;
         if protocol.kind() != TranscriptionKind::Queued {
             return Err(not_queued(&request.model, "start"));
@@ -835,31 +892,9 @@ impl<'a> TranscriptionClient<'a> {
     }
 
     async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
-        self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.status else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.status",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
-        let protocol = extract_protocol(model)?;
-        if protocol.kind() != TranscriptionKind::Queued {
-            return Err(not_queued(model, "status"));
-        }
-        read_queued_status(
-            self.client.executor()?,
-            self.client.clock(),
-            protocol.as_ref(),
-            model,
-            id,
-            model.http(),
-            options.api_key.as_ref(),
-            &options.run,
-        )
-        .await
+        self.attach_queued_job(model, id, "status", options)?
+            .status()
+            .await
     }
 
     /// Read the finished result for a queued transcription job ID.
@@ -878,31 +913,9 @@ impl<'a> TranscriptionClient<'a> {
         id: &str,
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
-        self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.result else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.result",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
-        let protocol = extract_protocol(model)?;
-        if protocol.kind() != TranscriptionKind::Queued {
-            return Err(not_queued(model, "result"));
-        }
-        read_queued_result(
-            self.client.executor()?,
-            self.client.clock(),
-            protocol.as_ref(),
-            model,
-            id,
-            model.http(),
-            options.api_key.as_ref(),
-            &options.run,
-        )
-        .await
+        self.attach_queued_job(model, id, "result", options)?
+            .result()
+            .await
     }
 
     /// Ask the provider to cancel a queued transcription job.
@@ -916,21 +929,8 @@ impl<'a> TranscriptionClient<'a> {
     }
 
     async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
-        self.client.ensure_not_disposed()?;
-        #[cfg(feature = "testing")]
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.transcription.cancel else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "transcription.cancel",
-                ));
-            };
-            return handler(model.clone(), id.to_owned()).await;
-        }
-        let protocol = extract_protocol(model)?;
-        if protocol.kind() != TranscriptionKind::Queued {
-            return Err(not_queued(model, "cancel"));
-        }
-        let Some((method, path)) = protocol.cancel_endpoint(id) else {
+        let job = self.attach_queued_job(model, id, "cancel", options)?;
+        let Some((method, path)) = job.protocol.cancel_endpoint(id) else {
             return Err(AiError::unsupported_for(
                 "transcription.cancel",
                 model.provider(),
@@ -942,17 +942,54 @@ impl<'a> TranscriptionClient<'a> {
                 ),
             ));
         };
-        send_queued_cancel(
-            self.client.executor()?,
-            protocol.as_ref(),
+        job.cancel(method, &path).await
+    }
+
+    async fn start_queued_job(
+        &self,
+        protocol: std::sync::Arc<dyn TranscriptionProtocol>,
+        request: TranscriptionRequest,
+        run: &RunOptions,
+    ) -> Result<(StartedJob, QueuedJob)> {
+        let model = request.model.clone();
+        let http = request.model.http().merge(&request.http);
+        let api_key = request.api_key.clone();
+        let started = self.submit_queued(protocol.clone(), request, run).await?;
+        let job = QueuedJob {
+            executor: self.client.executor()?.clone(),
+            clock: self.client.clock().clone(),
+            protocol,
             model,
-            method,
-            &path,
-            model.http(),
-            options.api_key.as_ref(),
-            &options.run,
-        )
-        .await
+            id: started.id.clone(),
+            http,
+            api_key,
+            run: run.clone(),
+        };
+        Ok((started, job))
+    }
+
+    fn attach_queued_job(
+        &self,
+        model: &Model,
+        id: &str,
+        operation: &str,
+        options: JobOptions,
+    ) -> Result<QueuedJob> {
+        self.client.ensure_not_disposed()?;
+        let protocol = extract_protocol(model)?;
+        if protocol.kind() != TranscriptionKind::Queued {
+            return Err(not_queued(model, operation));
+        }
+        Ok(QueuedJob {
+            executor: self.client.executor()?.clone(),
+            clock: self.client.clock().clone(),
+            protocol,
+            model: model.clone(),
+            id: id.to_owned(),
+            http: model.http().clone(),
+            api_key: options.api_key,
+            run: options.run,
+        })
     }
 
     async fn run_stream_protocol(
@@ -1009,19 +1046,28 @@ impl<'a> TranscriptionClient<'a> {
         let prepared = protocol.prepare(resolved, &sender).await?;
         let body = protocol.encode_request(&prepared, MediaMode::Generate)?;
         let path = resolve_path(&prepared, protocol.as_ref(), MediaMode::Generate);
-        let response = execute_media_http(
-            self.client.executor()?,
-            &prepared.model,
-            "POST",
-            &path,
-            Some(body),
-            protocol.fixed_headers(),
-            &prepared.http,
-            prepared.api_key.as_ref(),
-            options,
+        let executor = self.client.executor()?;
+        crate::retry::retry_future(
+            self.client.retry_for(options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                let response = execute_media_http(
+                    executor,
+                    &prepared.model,
+                    "POST",
+                    &path,
+                    Some(body.clone()),
+                    protocol.fixed_headers(),
+                    &prepared.http,
+                    prepared.api_key.as_ref(),
+                    options,
+                )
+                .await?;
+                protocol.decode_start(&prepared, response).await
+            },
         )
-        .await?;
-        protocol.decode_start(&prepared, response).await
+        .await
     }
 }
 
@@ -1054,15 +1100,11 @@ fn prepare_request(
     mut request: TranscriptionRequest,
     protocol_id: &str,
 ) -> Result<TranscriptionRequest> {
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         opts.validate_for(protocol_id)?;
-        deep_merge_json(&mut request.native, opts.to_wire_map());
+        deep_merge_json(&mut request.native_raw, opts.to_wire_map());
     }
-    if !request.model.native_defaults().is_empty() {
-        let mut merged = request.model.native_defaults().clone();
-        deep_merge_json(&mut merged, request.native.clone());
-        request.native = merged;
-    }
+    request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     request.http = request.model.http().merge(&request.http);
     Ok(request)
 }
@@ -1081,119 +1123,56 @@ fn resolve_path(
         .unwrap_or_else(|| protocol.path(request, mode))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn send_queued_cancel(
-    exec: &crate::transport::RequestExecutor,
-    protocol: &dyn TranscriptionProtocol,
-    model: &Model,
-    method: &str,
-    path: &str,
-    http: &HttpOptions,
-    api_key: Option<&Secret>,
-    run: &RunOptions,
-) -> Result<()> {
-    execute_media_http(
-        exec,
-        model,
-        method,
-        path,
-        None,
-        protocol.fixed_headers(),
-        http,
-        api_key,
-        run,
-    )
-    .await?;
-    Ok(())
+#[derive(Clone)]
+struct QueuedJob {
+    executor: crate::transport::RequestExecutor,
+    clock: std::sync::Arc<dyn Clock>,
+    protocol: std::sync::Arc<dyn TranscriptionProtocol>,
+    model: Model,
+    id: String,
+    http: HttpOptions,
+    api_key: Option<Secret>,
+    run: RunOptions,
 }
 
-fn queued_cancel_fn(
-    exec: &crate::transport::RequestExecutor,
-    protocol: &std::sync::Arc<dyn TranscriptionProtocol>,
-    model: &Model,
-    id: &str,
-    http: &HttpOptions,
-    api_key: &Option<Secret>,
-    run: &RunOptions,
-) -> Option<BoxCancelFn> {
-    let (method, path) = protocol.cancel_endpoint(id)?;
-    let exec = exec.clone();
-    let protocol = protocol.clone();
-    let model = model.clone();
-    let http = http.clone();
-    let api_key = api_key.clone();
-    let run = run.clone();
-    Some(Box::new(move || {
-        Box::pin(async move {
-            send_queued_cancel(
-                &exec,
-                protocol.as_ref(),
-                &model,
-                method,
-                &path,
-                &http,
-                api_key.as_ref(),
-                &run,
-            )
-            .await
-        })
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn read_queued_status(
-    executor: &crate::transport::RequestExecutor,
-    clock: &std::sync::Arc<dyn Clock>,
-    protocol: &dyn TranscriptionProtocol,
-    model: &Model,
-    id: &str,
-    http: &HttpOptions,
-    api_key: Option<&Secret>,
-    run: &RunOptions,
-) -> Result<JobStatus> {
-    let path = protocol.status_path(id)?;
-    let response = retry_read(clock, || {
+impl QueuedJob {
+    async fn send(&self, method: &str, path: &str) -> Result<ExecutedResponse> {
         execute_media_http(
-            executor,
-            model,
-            "GET",
-            &path,
+            &self.executor,
+            &self.model,
+            method,
+            path,
             None,
-            protocol.fixed_headers(),
-            http,
-            api_key,
-            run,
+            self.protocol.fixed_headers(),
+            &self.http,
+            self.api_key.as_ref(),
+            &self.run,
         )
-    })
-    .await?;
-    protocol.decode_status(id, response).await
-}
+        .await
+    }
 
-#[allow(clippy::too_many_arguments)]
-async fn read_queued_result(
-    executor: &crate::transport::RequestExecutor,
-    clock: &std::sync::Arc<dyn Clock>,
-    protocol: &dyn TranscriptionProtocol,
-    model: &Model,
-    id: &str,
-    http: &HttpOptions,
-    api_key: Option<&Secret>,
-    run: &RunOptions,
-) -> Result<TranscriptionResponse> {
-    let path = protocol.result_path(id)?;
-    let response = retry_read(clock, || {
-        execute_media_http(
-            executor,
-            model,
-            "GET",
-            &path,
-            None,
-            protocol.fixed_headers(),
-            http,
-            api_key,
-            run,
-        )
-    })
-    .await?;
-    protocol.decode_result(id, response).await
+    async fn status(&self) -> Result<JobStatus> {
+        let path = self.protocol.status_path(&self.id)?;
+        let response = retry_read(&self.clock, || self.send("GET", &path)).await?;
+        self.protocol.decode_status(&self.id, response).await
+    }
+
+    async fn result(&self) -> Result<TranscriptionResponse> {
+        let path = self.protocol.result_path(&self.id)?;
+        let response = retry_read(&self.clock, || self.send("GET", &path)).await?;
+        self.protocol.decode_result(&self.id, response).await
+    }
+
+    async fn cancel(&self, method: &str, path: &str) -> Result<()> {
+        self.send(method, path).await?;
+        Ok(())
+    }
+
+    fn cancel_fn(&self) -> Option<BoxCancelFn> {
+        let (method, path) = self.protocol.cancel_endpoint(&self.id)?;
+        let job = self.clone();
+        Some(Box::new(move || {
+            Box::pin(async move { job.cancel(method, &path).await })
+        }))
+    }
 }

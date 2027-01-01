@@ -81,6 +81,7 @@ fn certified_html_page(
     }
     if rune::Tracked::untracked(&app.workspace_panes.panel_sidebar).is_dragging()
         || has_custom_html_viewer(app)
+        || super::html_preview::has_entry(app, sid, path)
     {
         return None;
     }

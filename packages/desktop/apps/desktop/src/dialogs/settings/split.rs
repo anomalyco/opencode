@@ -9,7 +9,7 @@
 use std::collections::VecDeque;
 
 use opencode_feature_settings::{
-    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
+    ABOUT_NOTICES_OVERLAY_ID, AboutInfo, DEVICE_PAIR_OVERLAY_ID, GuiPluginRow, OVERLAY_ID, SettingsJob, apply_reply, back_to_app,
     close_settings, execute_request, open_settings_at, open_settings_on_server_tx, page, pages,
     search, settings_key, toggle_settings,
 };
@@ -30,6 +30,7 @@ use super::{
 };
 use crate::jobs::Apply;
 use crate::palette::kit;
+use crate::surfaces::split::reload_browser_page;
 use crate::{App, widgets};
 
 /// Per-window split slot and queued actions for the `settings` Wasm chunk (`0` new `App` fields).
@@ -39,6 +40,7 @@ pub(crate) static SETTINGS_SPLIT: Slot<SettingsSplit> = Slot::new_untracked_mut(
 #[derive(Clone, Copy)]
 pub(crate) enum SettingsOverlay {
     AboutNotices,
+    DevicePair,
     WorktreeDelete,
     GoUsage,
     ThemePicker,
@@ -52,6 +54,7 @@ pub(crate) enum SettingsInvalidation<'a> {
     SkillUpdated(Option<&'a str>),
     ConfigUpdated(Option<&'a str>),
     PluginUpdated(Option<&'a str>),
+    DevicesUpdated,
 }
 
 enum PendingSettingsAction {
@@ -81,6 +84,7 @@ pub(crate) struct SettingsModule {
     pub(crate) poll_worktrees: fn(&mut App, &mut Tx) -> bool,
     pub(crate) poll_project: fn(&mut App, &mut Tx) -> bool,
     pub(crate) poll_about: fn(&mut App, f64, &mut Tx) -> bool,
+    pub(crate) poll_devices: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) poll_theme_picker: fn(&mut App, f64, &mut Tx) -> bool,
     pub(crate) poll_projects: fn(&mut App) -> bool,
     pub(crate) settings_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
@@ -101,6 +105,7 @@ pub(crate) struct SettingsModule {
     pub(crate) plugin_server_row: fn(&App, &Pal, &str) -> Option<El>,
     pub(crate) plugin_page_view: fn(&App, &Pal, &str) -> Option<(String, String, El, Option<El>)>,
     pub(crate) plugin_sections_for_page: fn(&App, &Pal, &str) -> Vec<El>,
+    pub(crate) gui_plugin_rows: fn(&App, &Pal) -> Vec<GuiPluginRow>,
     pub(crate) plugin_extensions_section: fn(&App, &Pal) -> Option<El>,
     pub(crate) developer_section: fn(&App, &Pal) -> Option<El>,
     pub(crate) about_info: fn(&App) -> AboutInfo,
@@ -110,6 +115,12 @@ pub(crate) struct SettingsModule {
     pub(crate) reveal_of: fn(&App, &str) -> Option<bool>,
     pub(crate) reveal_stamp: fn(&App) -> Option<(&str, bool)>,
     pub(crate) revealed_target: fn(&App) -> Option<&str>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) finish_projects_install: fn(&mut App, &mut Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) on_settings_closed_agent_models: fn(),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) clear_role_edit_gens: fn(),
 }
 
 /// Per-window loader slot and pending-action queue stored in [`SETTINGS_SPLIT`].
@@ -133,8 +144,34 @@ impl SettingsSplit {
     }
 }
 
+/// Installs all seven Settings page `split_bridge` core-ops and hook tables (idempotent).
+///
+/// Called only from [`load_settings_module`] on split `wasm32` builds so those page modules stay
+/// inside the `settings` chunk, and once during setup on unsplit `wasm32` builds before Frame 0.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub(super) fn install_page_bridges() {
+    use pages::{about, extensions, models, project, providers, shortcuts, worktrees};
+    if !about::split_bridge::has_core_ops() { about::split_bridge::install_core_ops(about::split_bridge::build_core_ops::<App>()); }
+    about::split_bridge::install_for::<App>();
+    if !extensions::split_bridge::has_core_ops() { extensions::split_bridge::install_core_ops(extensions::split_bridge::build_core_ops::<App>()); }
+    extensions::split_bridge::install_for::<App>();
+    if !models::split_bridge::has_core_ops() { models::split_bridge::install_core_ops(models::split_bridge::build_core_ops::<App>()); }
+    models::split_bridge::install_for::<App>();
+    if !project::split_bridge::has_core_ops() { project::split_bridge::install_core_ops(project::split_bridge::build_core_ops::<App>()); }
+    project::split_bridge::install_for::<App>();
+    if !providers::split_bridge::has_core_ops() { providers::split_bridge::install_core_ops(providers::split_bridge::build_core_for::<App>()); }
+    providers::split_bridge::install_for::<App>();
+    if !shortcuts::split_bridge::has_core_ops() { shortcuts::split_bridge::install_core_ops(shortcuts::split_bridge::build_core_ops::<App>()); }
+    shortcuts::split_bridge::install_for::<App>();
+    if !worktrees::split_bridge::has_core_ops() { worktrees::split_bridge::install_core_ops(worktrees::split_bridge::build_core_ops::<App>()); }
+    worktrees::split_bridge::install_for::<App>();
+}
+
 #[rune::split("settings")]
 pub(crate) async fn load_settings_module() -> SettingsModule {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    install_page_bridges();
     SettingsModule {
         render_page: |s, p, sz| page(s, p, sz),
         poll_search_and_models: |s, tx| search::poll(s, tx) | pages::models::poll(s, tx),
@@ -142,6 +179,7 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         poll_worktrees: |s, tx| pages::worktrees::poll(s, tx),
         poll_project: |s, tx| pages::project::poll(s, tx),
         poll_about: |s, now, tx| pages::about::poll(s, now, tx),
+        poll_devices: |s, now, tx| pages::devices::poll(s, now, tx),
         poll_theme_picker: |s, now, tx| pages::theme_picker::poll(s, now, tx),
         poll_projects: |s| pages::projects::poll(s),
         settings_key: |s, ev, tx| settings_key(s, ev, tx),
@@ -162,6 +200,7 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         plugin_server_row: plugin_server_row_impl,
         plugin_page_view: plugin_page_view_impl,
         plugin_sections_for_page: plugin_sections_for_page_impl,
+        gui_plugin_rows: |s, p| crate::plugin_host::gui_plugin_rows(s, p),
         plugin_extensions_section: |s, p| crate::plugin_host::settings_section(s, p),
         developer_section: |s, p| Some(crate::glitch::settings_section(s, p)),
         about_info: about_info_impl,
@@ -171,12 +210,19 @@ pub(crate) async fn load_settings_module() -> SettingsModule {
         reveal_of: |s, target| search::reveal_of(s, target),
         reveal_stamp: |s| search::reveal_stamp(s),
         revealed_target: |s| search::revealed_target(s),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        finish_projects_install: |s, tx| pages::project::split_bridge::finish_install(s, tx, false),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        on_settings_closed_agent_models: pages::project::split_bridge::on_settings_closed_agent_models,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        clear_role_edit_gens: pages::project::split_bridge::clear_role_edit_gens,
     }
 }
 
 fn render_overlay_impl(s: &App, p: &Pal, cx: &mut Cx<App>, which: SettingsOverlay) -> Vec<El> {
     match which {
         SettingsOverlay::AboutNotices => pages::about::notices_dialog(s, p, cx),
+        SettingsOverlay::DevicePair => pages::devices::dialog(s, p, cx),
         SettingsOverlay::WorktreeDelete => pages::worktrees::dialog(s, p, cx),
         SettingsOverlay::ProviderRemoval if s.settings_open() => pages::providers::confirmation(s, p, cx),
         SettingsOverlay::ProviderRemoval | SettingsOverlay::GoUsage | SettingsOverlay::ThemePicker => Vec::new(),
@@ -189,6 +235,13 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SettingsOverlay) {
             tx.instant();
             pages::about::close_notices(s);
             if let Some(focus) = s.kernel.overlays.take_dismissed_focus(ABOUT_NOTICES_OVERLAY_ID) {
+                tx.return_focus(focus, tx.focus_visible());
+            }
+        }
+        SettingsOverlay::DevicePair => {
+            let server = s.kernel.slots.get(&SETTINGS_PAGES).server.key.clone();
+            pages::devices::dispatch(s, pages::devices::machine::Event::CancelPair { server }, tx);
+            if let Some(focus) = s.kernel.overlays.take_dismissed_focus(DEVICE_PAIR_OVERLAY_ID) {
                 tx.return_focus(focus, tx.focus_visible());
             }
         }
@@ -216,7 +269,7 @@ fn key_overlay_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx, which: SettingsOver
     match which {
         SettingsOverlay::GoUsage => pages::go_usage::key(s, ev, tx),
         SettingsOverlay::ThemePicker => pages::theme_picker::key(s, ev, tx),
-        SettingsOverlay::AboutNotices | SettingsOverlay::WorktreeDelete | SettingsOverlay::ProviderRemoval => false,
+        SettingsOverlay::AboutNotices | SettingsOverlay::DevicePair | SettingsOverlay::WorktreeDelete | SettingsOverlay::ProviderRemoval => false,
     }
 }
 
@@ -235,6 +288,9 @@ fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
         SettingsInvalidation::PluginUpdated(loc) => {
             pages::extensions::on_plugin_updated(s);
             pages::project_extensions::on_updated(s, loc);
+        }
+        SettingsInvalidation::DevicesUpdated => {
+            pages::devices::on_event(s);
         }
     }
 }
@@ -270,9 +326,22 @@ fn about_info_impl(s: &App) -> AboutInfo {
 
 fn spawn_job_impl(s: &mut App, job: SettingsJob) {
     let run = |s: &mut App, request| {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let guard = matches!(request, opencode_feature_settings::SettingsRequest::LoadAgentModels { .. })
+            .then(pages::project::split_bridge::begin_agent_models_load);
         s.job_async(move |srv| async move {
             let reply = execute_request(&srv, request).await;
-            Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)) as Apply
+            Box::new(move |s: &mut App, tx: &mut Tx| {
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                match reply {
+                    opencode_feature_settings::SettingsReply::AgentModelsLoaded { key, snapshot } => {
+                        pages::project::split_bridge::apply_agent_models_reply(s, key, snapshot, guard, tx);
+                    }
+                    other => apply_reply(s, other, tx),
+                }
+                #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+                apply_reply(s, reply, tx);
+            }) as Apply
         });
     };
     match job {
@@ -387,11 +456,19 @@ pub(crate) fn on_screen_opened_direct(s: &mut App) {
 /// silently without reopening Settings.
 pub(crate) fn on_screen_closed_direct(s: &mut App) {
     let Some(st) = s.kernel.slots.try_get_mut_untracked(&SETTINGS_SPLIT) else { return };
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if let Some(m) = st.slot.value() { (m.on_settings_closed_agent_models)(); }
     let had_pending = !st.pending.is_empty();
     st.pending.clear();
     let was_requested = st.phase == LoadPhase::Requested;
     if was_requested { st.phase = LoadPhase::Idle; }
     if had_pending || was_requested { s.kernel.slots.touch(&SETTINGS_SPLIT); }
+}
+
+/// Drops per-server role-edit generation entries on window close once the `settings` chunk loaded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn on_close(s: &mut App) {
+    if let Some(m) = ready_module(s) { (m.clear_role_edit_gens)(); }
 }
 
 /// Polls the split slot, starts a deferred load with a real `Tx`, and drains queued actions once ready.
@@ -417,6 +494,9 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     if changed || became_ready { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     let Some(m) = module else { return changed; };
     if became_ready {
+        // `finish_install` downcasts `&mut App` with a real `Tx` to enable `TRACK_ROLE_EDITS`.
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if (m.finish_projects_install)(s, tx) { tx.instant(); }
         (m.sync_appearance_fields)(s);
         if actions.is_empty() && s.settings_open() {
             let current = s.kernel.slots.get(&SETTINGS_PAGES).page.clone();
@@ -576,6 +656,9 @@ pub(super) fn plugin_page_view(s: &App, p: &Pal, id: &str) -> Option<(String, St
 pub(super) fn plugin_sections_for_page(s: &App, p: &Pal, page_id: &str) -> Vec<El> {
     ready_module(s).map_or_else(Vec::new, |m| (m.plugin_sections_for_page)(s, p, page_id))
 }
+pub(super) fn gui_plugin_rows(s: &App, p: &Pal) -> Vec<GuiPluginRow> {
+    ready_module(s).map_or_else(Vec::new, |m| (m.gui_plugin_rows)(s, p))
+}
 pub(super) fn plugin_extensions_section(s: &App, p: &Pal) -> Option<El> {
     ready_module(s).and_then(|m| (m.plugin_extensions_section)(s, p))
 }
@@ -693,81 +776,3 @@ fn retry_load(s: &mut App, tx: &mut Tx) {
     if changed { s.kernel.slots.touch(&SETTINGS_SPLIT); }
     if ready_module(s).is_some() { poll(s, tx); }
 }
-
-#[cfg(target_arch = "wasm32")]
-fn try_apply_web_update(window: &web_sys::Window) -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    js_sys::Reflect::get(window, &JsValue::from_str("opencodeApplyWebUpdate"))
-        .ok()
-        .and_then(|v| v.dyn_into::<js_sys::Function>().ok())
-        .and_then(|f| f.call0(window).ok())
-        .and_then(|v| v.as_bool())
-        == Some(true)
-}
-
-#[cfg(target_arch = "wasm32")]
-fn call_location_reload(window: &web_sys::Window) -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Ok(loc) = js_sys::Reflect::get(window, &JsValue::from_str("location")) else { return false };
-    let Ok(reload) = js_sys::Reflect::get(&loc, &JsValue::from_str("reload")) else { return false };
-    reload.dyn_into::<js_sys::Function>().is_ok_and(|func| func.call0(&loc).is_ok())
-}
-
-#[cfg(target_arch = "wasm32")]
-fn reload_browser_page() -> bool {
-    use wasm_bindgen::{JsCast, JsValue};
-    let Some(window) = web_sys::window() else { return false };
-    if try_apply_web_update(&window) {
-        return true;
-    }
-    // No waiting service worker was ready yet: nudge `registration.update()` (bounded by 1.5 s so
-    // a stalled network cannot block reloading), apply if a worker became ready, else force reload.
-    let reg_prom = js_sys::Reflect::get(&window, &JsValue::from_str("navigator"))
-        .ok()
-        .and_then(|nav| js_sys::Reflect::get(&nav, &JsValue::from_str("serviceWorker")).ok())
-        .and_then(|sw| {
-            let f = js_sys::Reflect::get(&sw, &JsValue::from_str("getRegistration"))
-                .ok()?
-                .dyn_into::<js_sys::Function>()
-                .ok()?;
-            f.call0(&sw).ok()?.dyn_into::<js_sys::Promise>().ok()
-        });
-    if let Some(reg_prom) = reg_prom {
-        let win = window.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let update_task = wasm_bindgen_futures::future_to_promise({
-                async move {
-                    if let Ok(reg) = wasm_bindgen_futures::JsFuture::from(reg_prom).await
-                        && let Ok(up) = js_sys::Reflect::get(&reg, &JsValue::from_str("update"))
-                        && let Ok(up_fn) = up.dyn_into::<js_sys::Function>()
-                        && let Ok(up_val) = up_fn.call0(&reg)
-                        && let Ok(up_prom) = up_val.dyn_into::<js_sys::Promise>()
-                    {
-                        let _ = wasm_bindgen_futures::JsFuture::from(up_prom).await;
-                    }
-                    Ok(JsValue::UNDEFINED)
-                }
-            });
-            let timer_win = win.clone();
-            let timeout = js_sys::Promise::new(&mut |resolve, _| {
-                if let Ok(st) = js_sys::Reflect::get(&timer_win, &JsValue::from_str("setTimeout"))
-                    && let Ok(st_fn) = st.dyn_into::<js_sys::Function>()
-                {
-                    let _ = st_fn.call2(&timer_win, &resolve, &JsValue::from_f64(1500.0));
-                } else {
-                    let _ = resolve.call0(&JsValue::UNDEFINED);
-                }
-            });
-            let pair = js_sys::Array::of2(&update_task, &timeout);
-            let _ = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::race(&pair)).await;
-            if !try_apply_web_update(&win) {
-                let _ = call_location_reload(&win);
-            }
-        });
-        return true;
-    }
-    call_location_reload(&window)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn reload_browser_page() -> bool { false }

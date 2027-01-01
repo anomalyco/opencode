@@ -1,0 +1,2101 @@
+/// Regression tests for `proto_anthropic` multimodal user and tool-result encoding (`prefix antrt_`).
+namespace ai
+
+test "ant encodes user and tool result media while preserving plain string parity" {
+    let cfg = provider_anthropic("k")
+    let plain_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "t1", content: "ok" }] },
+        ],
+    }
+    let plain: str = anthropic_encode_request(plain_req, cfg)
+    assert plain == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t1\",\"content\":\"ok\"}]}],\"stream\":true,\"max_tokens\":32000}"
+
+    let media_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "read these" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD", filename: .Some("ignored.png") } },
+                    .Media { media: MediaPart { media_type: "image/jpeg", url: "https://example.com/a.jpg" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "JVBERg==", filename: .Some("spec.pdf") } },
+                    .Media { media: MediaPart { media_type: "application/pdf", url: "https://example.com/b.pdf" } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "aGVsbG8=" } },
+                    .Media { media: MediaPart { media_type: "text/csv", data_base64: "YSxiCg==", filename: .Some("data.csv") } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "not!base64" } },
+                    .Media { media: MediaPart { media_type: "text/plain", url: "https://example.com/note.txt" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,R0hJ" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64," } },
+                    .Media { media: MediaPart { media_type: "video/mp4", data_base64: "AAAA" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "gs://bucket/a.png" } },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "call.1", name: "screen", arguments_json: "{}" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "SKIP" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "call.1",
+                    content: "capture",
+                    is_error: true,
+                    parts: [
+                        .Media { media: MediaPart { media_type: "image/jpeg", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG" } },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "call_2",
+                    parts: [
+                        .Text { text: "one" },
+                        .Media { media: MediaPart { media_type: "application/pdf", data_base64: "ZGVm" } },
+                        .Text { text: "two" },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "call_3",
+                    content: "plain-only",
+                    parts: [.Media { media: MediaPart { media_type: "audio/wav", data_base64: "UklG" } }],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "call_4",
+                    parts: [.Text { text: "a" }, .Text { text: "b" }],
+                }],
+            },
+        ],
+    }
+    let body: str = anthropic_encode_request(media_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body.contains("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}}")
+    assert body.contains("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"R0hJ\"}}")
+    assert !body.contains("data:image")
+    assert !body.contains("ignored.png")
+    assert body.contains("{\"type\":\"image\",\"source\":{\"type\":\"url\",\"url\":\"https://example.com/a.jpg\"}}")
+    assert body.contains("{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"JVBERg==\"},\"title\":\"spec.pdf\"}")
+    assert body.contains("{\"type\":\"document\",\"source\":{\"type\":\"url\",\"url\":\"https://example.com/b.pdf\"}}")
+    assert body.contains("{\"type\":\"document\",\"source\":{\"type\":\"text\",\"media_type\":\"text/plain\",\"data\":\"hello\"}}")
+    assert body.contains("{\"type\":\"document\",\"source\":{\"type\":\"text\",\"media_type\":\"text/plain\",\"data\":\"a,b\\n\"},\"title\":\"data.csv\"}")
+    assert !body.contains("not!base64")
+    assert !body.contains("note.txt")
+    assert !body.contains("\"data\":\"AAAA\"")
+    assert !body.contains("gs://bucket/a.png")
+    assert !body.contains("\"data\":\"SKIP\"")
+    assert body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"capture\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"call_2\",\"content\":[{\"type\":\"text\",\"text\":\"one\"},{\"type\":\"document\",\"source\":{\"type\":\"base64\",\"media_type\":\"application/pdf\",\"data\":\"ZGVm\"}},{\"type\":\"text\",\"text\":\"two\"}]},{\"type\":\"tool_result\",\"tool_use_id\":\"call_3\",\"content\":\"plain-only\"},{\"type\":\"tool_result\",\"tool_use_id\":\"call_4\",\"content\":\"ab\"},{\"type\":\"text\",\"text\":\"Attached media from failed tool call (call_1):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"QUJD\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"REVG\"}}]}")
+}
+
+test "ant preserves empty-parts is_error content, attributes error media, and normalizes or drops media" {
+    let req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "go" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", url: "data:image/png;base64,file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:data:image/png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:file:///tmp/private.png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "https://example.com/no-mt.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "iVBO\nRw0KGgo=" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "YQ" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult { call_id: "c1", tool_name: "shot", is_error: true, parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }] },
+                    .ToolResult { call_id: "c2", is_error: true, parts: [.Media { media: MediaPart { media_type: "audio/wav", data_base64: "UklG" } }] },
+                    .ToolResult { call_id: "c3", is_error: true, parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png" } }] },
+                    .ToolResult { call_id: "c4", is_error: true },
+                    .ToolResult { call_id: "c5", is_error: true, content: "   " },
+                    .ToolResult { call_id: "c6", content: "" },
+                ],
+            },
+        ],
+    }
+    let body: str = anthropic_encode_request(req, provider_anthropic("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert !body.contains("private.png")
+    assert !body.contains("no-mt.png")
+    assert !body.contains("data:data:")
+    assert body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"YQ==\"}}]}")
+    assert body.contains("{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"Tool call failed\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"c2\",\"content\":\"Tool call failed\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"c3\",\"content\":\"Tool call failed\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"c4\",\"content\":\"\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"c5\",\"content\":\"   \",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"c6\",\"content\":\"\"},{\"type\":\"text\",\"text\":\"Attached media from failed tool call shot (c1):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}}]}")
+}
+
+test "ant keeps leading system messages and folds mid-run system updates with attributed parallel errors" {
+    let req = Request {
+        model: "claude-sonnet-4",
+        system: "s0",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "s1" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a.1", name: "cap", arguments_json: "{}" },
+                    .ToolCall { id: "b.1", name: "cap", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "a.1",
+                    tool_name: "cap",
+                    content: "err-a",
+                    is_error: true,
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "mid <&>" }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "b.1",
+                    content: "err-b",
+                    is_error: true,
+                    parts: [.Media { media: MediaPart { media_type: "image/jpeg", data_base64: "REVG" } }],
+                }],
+            },
+            Message { role: .User, parts: [.Text { text: "next" }] },
+            Message { role: .System, parts: [.Text { text: "later" }] },
+        ],
+    }
+    let body: str = anthropic_encode_request(req, provider_anthropic("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"s0\"},{\"type\":\"text\",\"text\":\"s1\"}],\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"a_1\",\"name\":\"cap\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"b_1\",\"name\":\"cap\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a_1\",\"content\":\"err-a\",\"is_error\":true},{\"type\":\"tool_result\",\"tool_use_id\":\"b_1\",\"content\":\"err-b\",\"is_error\":true},{\"type\":\"text\",\"text\":\"Attached media from failed tool call cap (a_1):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"QUJD\"}},{\"type\":\"text\",\"text\":\"Attached media from failed tool call (b_1):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"REVG\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\nmid &lt;&amp;&gt;\\n</system-update>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"next\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\nlater\\n</system-update>\"}]}],\"stream\":true,\"max_tokens\":32000}"
+
+    // System updates immediately before the first tool result are held past the whole tool batch.
+    let pre_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "go" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "b", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message { role: .System, parts: [.Text { text: "pre-1" }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message { role: .System, parts: [.Text { text: "pre-2" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "a", tool_name: "read", content: "ok-a" }] },
+            Message { role: .System, parts: [.Text { text: "between" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "b", tool_name: "read", content: "ok-b" }] },
+            Message { role: .System, parts: [.Text { text: "after" }] },
+            Message { role: .User, parts: [.Text { text: "done" }] },
+        ],
+    }
+    let pre_body: str = anthropic_encode_request(pre_req, provider_anthropic("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(pre_body)?
+    assert pre_body == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"go\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"read\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"ok-a\"},{\"type\":\"tool_result\",\"tool_use_id\":\"b\",\"content\":\"ok-b\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\npre-1\\n</system-update>\"},{\"type\":\"text\",\"text\":\"<system-update>\\npre-2\\n</system-update>\"},{\"type\":\"text\",\"text\":\"<system-update>\\nbetween\\n</system-update>\"},{\"type\":\"text\",\"text\":\"<system-update>\\nafter\\n</system-update>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}]}],\"stream\":true,\"max_tokens\":32000}"
+
+    // Updates not bridging an assistant tool call to a following tool result flush in place.
+    let no_hold_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .Assistant, parts: [.ToolCall { id: "a", name: "read", arguments_json: "{}" }] },
+            Message { role: .System, parts: [.Text { text: "before-user" }] },
+            Message { role: .User, parts: [.Text { text: "interrupt" }] },
+            Message { role: .System, parts: [.Text { text: "after-user" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "a", tool_name: "read", content: "late" }] },
+            Message { role: .Assistant, parts: [.ToolCall { id: "b", name: "read", arguments_json: "{}" }] },
+            Message { role: .System, parts: [.Text { text: "tail" }] },
+        ],
+    }
+    let no_hold_body: str = anthropic_encode_request(no_hold_req, provider_anthropic("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(no_hold_body)?
+    assert no_hold_body == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"a\",\"name\":\"read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\nbefore-user\\n</system-update>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"interrupt\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\nafter-user\\n</system-update>\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"a\",\"content\":\"late\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"b\",\"name\":\"read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\ntail\\n</system-update>\"}]}],\"stream\":true,\"max_tokens\":32000}"
+}
+
+priv fn antrt_try_feed(mut st: AnthropicStreamState, data: str, mut out: Vec<StreamEvent>) -> Option<Error> {
+    let res: Option<Error> = try {
+        anthropic_feed_data(mut st, data, mut out)?
+        .None
+    } catch { e => .Some(e) }
+    res
+}
+
+priv fn antrt_try_finish(mut st: AnthropicStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) -> Option<Error> {
+    let res: Option<Error> = try {
+        anthropic_finish(mut st, mut out, mode)?
+        .None
+    } catch { e => .Some(e) }
+    res
+}
+
+priv fn antrt_is_invalid(err_opt: Option<Error>) -> bool {
+    match err_opt {
+        .Some(e) => e.kind == .InvalidOutput && !e.retryable,
+        .None => false,
+    }
+}
+
+priv fn antrt_setup_pending(mut st: AnthropicStreamState, mut out: Vec<StreamEvent>, close_tool: bool) fails { Error } {
+    // Open text/thinking blocks before the tool block so closing t0 leaves it held as pending.
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig_init\"}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{}}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"ok\\\"}\"}}", mut out)?
+    if close_tool {
+        anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut out)?
+    }
+}
+
+test "ant rejects wrong-typed text, thinking, and signature deltas without releasing pending tools" {
+    let stop_tool: str = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}"
+    let bad_deltas: Vec<str> = [
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":123}}",
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":true}}",
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":{}}}",
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":[]}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":123}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":false}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":{}}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":[]}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":123}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":true}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":{}}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":[]}}",
+    ]
+    for bi: u64 in 0u64..bad_deltas.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        antrt_setup_pending(mut st, mut out, true)?
+        assert antrt_is_invalid(antrt_try_feed(mut st, bad_deltas[bi], mut out))
+        assert antrt_is_invalid(antrt_try_feed(mut st, stop_tool, mut out))
+        assert antrt_is_invalid(antrt_try_finish(mut st, mut out, .RequireReason))
+        assert st.failed_error.is_some() && st.finish_reason.is_none() && antt_count_kind(out, 2) == 0
+
+        let st_p = AnthropicStreamState.new()
+        let out_p: Vec<StreamEvent> = []
+        antrt_setup_pending(mut st_p, mut out_p, true)?
+        assert antrt_is_invalid(antrt_try_feed(mut st_p, bad_deltas[bi], mut out_p))
+        assert antrt_is_invalid(antrt_try_feed(mut st_p, stop_tool, mut out_p))
+        anthropic_finish(mut st_p, mut out_p, .AllowPartial)?
+        assert st_p.failed_error.is_some() && antt_count_kind(out_p, 2) == 0 && ait_finish_reason(out_p) == .Some(.Error)
+    }
+
+    let open_cases: Vec<str> = [
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":1}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":2}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":3}}",
+    ]
+    for oi: u64 in 0u64..open_cases.len() {
+        let st_o = AnthropicStreamState.new()
+        let out_o: Vec<StreamEvent> = []
+        antrt_setup_pending(mut st_o, mut out_o, false)?
+        assert antrt_is_invalid(antrt_try_feed(mut st_o, open_cases[oi], mut out_o))
+        assert antrt_is_invalid(antrt_try_finish(mut st_o, mut out_o, .RequireReason))
+        anthropic_finish(mut st_o, mut out_o, .AllowPartial)?
+        assert st_o.failed_error.is_some() && antt_count_kind(out_o, 2) == 0 && ait_finish_reason(out_o) == .Some(.Error)
+    }
+
+    let st_ok = AnthropicStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":null}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_stop\",\"index\":0}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig_init\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":null}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"signature_delta\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"signature_delta\",\"signature\":null}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_stop\",\"index\":1}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig_init\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_stop\",\"index\":2}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig_init\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"signature_delta\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_new\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_stop\",\"index\":3}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut out_ok)?
+    anthropic_finish(mut st_ok, mut out_ok, .RequireReason)?
+    let kept_sig: bool = false
+    let cleared_sig: bool = false
+    let replaced_sig: bool = false
+    for ei: u64 in 0u64..out_ok.len() {
+        if out_ok[ei] is .ReasoningEnd { id, signature, .. } {
+            if id == "r_1" {
+                if signature is .Some(s) {
+                    if s == "sig_init" { kept_sig = true }
+                }
+            } else if id == "r_2" {
+                if signature.is_none() { cleared_sig = true }
+            } else if id == "r_3" {
+                if signature is .Some(s) {
+                    if s == "sig_new" { replaced_sig = true }
+                }
+            }
+        }
+    }
+    assert st_ok.failed_error.is_none() && st_ok.finish_reason == .Some(.Stop) && kept_sig && cleared_sig && replaced_sig
+}
+
+test "ant sums usage iterations and keeps nested usage cost over frame copilot cost" {
+    let st = AnthropicStreamState.new()
+    let out: Vec<StreamEvent> = []
+    anthropic_feed_data(
+        mut st,
+        "{\"type\":\"message_start\",\"copilot_usage\":{\"total_nano_aiu\":25000000000},\"message\":{\"copilot_usage\":{\"total_nano_aiu\":50000000000},\"usage\":{\"total_tokens\":999,\"cost\":1.25,\"iterations\":[{\"input_tokens\":10,\"output_tokens\":4,\"cache_read_input_tokens\":2,\"cache_creation_input_tokens\":1,\"output_tokens_details\":{\"thinking_tokens\":3}},{\"input_tokens\":20,\"output_tokens\":6,\"cache_read_input_tokens\":5,\"cache_creation_input_tokens\":2,\"output_tokens_details\":{\"thinking_tokens\":4}}]}}}",
+        mut out,
+    )?
+    assert st.usage.cache_read_tokens == 7u64
+    assert st.usage.cache_write_tokens == 3u64
+    assert st.usage.input_tokens == 40u64
+    assert st.usage.output_tokens == 10u64
+    assert st.usage.reasoning_tokens == 7u64
+    assert st.usage.total_tokens == 50u64
+    assert st.usage.has_cost && st.usage.cost_usd == 1.25
+
+    let st_fb = AnthropicStreamState.new()
+    let out_fb: Vec<StreamEvent> = []
+    anthropic_feed_data(
+        mut st_fb,
+        "{\"type\":\"message_start\",\"copilot_usage\":{\"total_nano_aiu\":25000000000},\"message\":{\"copilot_usage\":{\"total_nano_aiu\":50000000000},\"usage\":{\"input_tokens\":3,\"output_tokens\":2}}}",
+        mut out_fb,
+    )?
+    assert st_fb.usage.has_cost && st_fb.usage.cost_usd == 0.5
+    anthropic_feed_data(
+        mut st_fb,
+        "{\"type\":\"message_delta\",\"copilot_usage\":{\"total_nano_aiu\":75000000000},\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}",
+        mut out_fb,
+    )?
+    assert st_fb.usage.has_cost && st_fb.usage.cost_usd == 0.75
+}
+
+test "ant doc parity: escaped event/delta types, duplicate keys, and cold error classification" {
+    let st = AnthropicStreamState.new()
+    let out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"\\u0063ontent_block_delta\",\"index\":0,\"delta\":{\"type\":\"\\u0074ext_delta\",\"text\":\"old\",\"text\":\"new\\t\"}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":4}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_stop\"}", mut out)?
+    assert oacrt_join_text(out) == "new\t" && st.finish_reason == .Some(.Stop)
+
+    let st_err = AnthropicStreamState.new()
+    let out_err: Vec<StreamEvent> = []
+    let err_opt: Option<Error> = antrt_try_feed(mut st_err, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"status\":429,\"message\":\"slow down\"}}", mut out_err)
+    let err_ok: bool = match err_opt {
+        .Some(e) => e.kind == .RateLimit && e.status == 429u16 && e.retryable && e.message == "slow down",
+        .None => false,
+    }
+    assert err_ok
+}
+
+test "ant doc parity: preserves exact decimal text in tool_use content_block input" {
+    let st = AnthropicStreamState.new()
+    let out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"pay\",\"input\":{ \"amount\" : 1.00000000000000000001 , \"trail\" : 1.50 , \"sci\" : 1e2 }}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t2\",\"name\":\"raw\",\"input\":1.00000000000000000001}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":1}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":2}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_stop\"}", mut out)?
+    anthropic_finish(mut st, mut out, .RequireReason)?
+    let delta1: str = ""
+    let call1: str = ""
+    let delta2: str = ""
+    for i: u64 in 0u64..out.len() {
+        if out[i] is .ToolInputDelta { id, text, .. } {
+            if id == "t1" { delta1 = text.clone() }
+            if id == "t2" { delta2 = text.clone() }
+        }
+        if out[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "t1" { call1 = arguments_json.clone() }
+        }
+    }
+    let want: str = "{\"amount\":1.00000000000000000001,\"trail\":1.50,\"sci\":1e2}"
+    assert delta1 == want && call1 == want
+    assert delta2 == "1.00000000000000000001"
+}
+
+test "ant honors data-url text charsets, rejects invalid utf-8 or unsupported charsets, and skips blank text" {
+    let cfg = provider_anthropic("k")
+    let req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "" },
+                    .Text { text: "  \t\n" },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=iso-8859-1;base64,Y2Fm6Q==" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=\"UTF-8\";base64,Y2Fmw6k=" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=us-ascii;base64,aGVsbG8=" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;base64,Y2Fm6Q==" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=utf-8;base64,Y2Fm6Q==" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=us-ascii;base64,Y2Fm6Q==" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=utf-16;base64,Y2Fm" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:text/plain;charset=binary;base64,Y2Fm" } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "Y2Fm6Q==" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Text { text: "\n\n" },
+                    .ToolCall { id: "t1", name: "go", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .User,
+                parts: [.Text { text: " \t\n " }],
+            },
+        ],
+    }
+    let body: str = anthropic_encode_request(req, cfg)
+    assert !body.contains("\u{fffd}")
+    // PlainTextSource document attachments embed `"source":{"type":"text",...}`; ensure no text content block is emitted.
+    assert !body.contains("\"type\":\"text\",\"text\":")
+    let root: std.json.Value = std.json.decode<std.json.Value>(body)?
+    let .Some(msgs) = ai.internal.json_get(root, "messages") else { assert false; return }
+    let msg_len: u64 = match msgs { .List { items } => items.len(), _ => 99u64 }
+    assert msg_len == 2u64
+    let .Some(u0) = ais_opt_at(msgs, 0u64) else { assert false; return }
+    let .Some(uc) = ai.internal.json_get(u0, "content") else { assert false; return }
+    let uc_len: u64 = match uc { .List { items } => items.len(), _ => 99u64 }
+    assert uc_len == 4u64
+    let .Some(ub0) = ais_opt_at(uc, 0u64) else { assert false; return }
+    let .Some(ub1) = ais_opt_at(uc, 1u64) else { assert false; return }
+    let .Some(ub2) = ais_opt_at(uc, 2u64) else { assert false; return }
+    let .Some(ub3) = ais_opt_at(uc, 3u64) else { assert false; return }
+    assert ai.internal.json_str(ub0, "type") == .Some("document")
+    assert ai.internal.json_str(ub1, "type") == .Some("document")
+    assert ai.internal.json_str(ub2, "type") == .Some("document")
+    assert ai.internal.json_str(ub3, "type") == .Some("image")
+    let .Some(us0) = ai.internal.json_get(ub0, "source") else { assert false; return }
+    let .Some(us1) = ai.internal.json_get(ub1, "source") else { assert false; return }
+    let .Some(us2) = ai.internal.json_get(ub2, "source") else { assert false; return }
+    assert ai.internal.json_str(us0, "type") == .Some("text") && ai.internal.json_str(us0, "media_type") == .Some("text/plain")
+    assert ai.internal.json_str(us1, "type") == .Some("text") && ai.internal.json_str(us1, "media_type") == .Some("text/plain")
+    assert ai.internal.json_str(us2, "type") == .Some("text") && ai.internal.json_str(us2, "media_type") == .Some("text/plain")
+    let d0: str = ai.internal.json_str(us0, "data") ?? ""
+    let d1: str = ai.internal.json_str(us1, "data") ?? ""
+    let d2: str = ai.internal.json_str(us2, "data") ?? ""
+    assert d0 == "caf\u{e9}" && d1 == "caf\u{e9}" && d2 == "hello"
+    let .Some(a0) = ais_opt_at(msgs, 1u64) else { assert false; return }
+    let .Some(ac) = ai.internal.json_get(a0, "content") else { assert false; return }
+    let ac_len: u64 = match ac { .List { items } => items.len(), _ => 99u64 }
+    assert ac_len == 1u64
+    let .Some(ab0) = ais_opt_at(ac, 0u64) else { assert false; return }
+    assert ai.internal.json_str(ab0, "type") == .Some("tool_use")
+}
+
+test "ant rejects non-object JSON roots before starting a step and keeps unknown object events" {
+    let bad_roots: Vec<str> = ["[]", "null", "123", "\"hi\"", "true", "false"]
+    let start_tool: str = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{\"q\":\"ok\"}}}"
+    let stop_tool_blk: str = "{\"type\":\"content_block_stop\",\"index\":0}"
+    let stop_tool: str = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}"
+    for i: u64 in 0u64..bad_roots.len() {
+        let st0 = AnthropicStreamState.new()
+        let out0: Vec<StreamEvent> = []
+        assert antrt_is_invalid(antrt_try_feed(mut st0, bad_roots[i], mut out0))
+        assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64
+        assert antrt_is_invalid(antrt_try_finish(mut st0, mut out0, .RequireReason))
+
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, start_tool, mut out)?
+        anthropic_feed_data(mut st, stop_tool_blk, mut out)?
+        assert antrt_is_invalid(antrt_try_feed(mut st, bad_roots[i], mut out))
+        assert antrt_is_invalid(antrt_try_feed(mut st, stop_tool, mut out))
+        assert antrt_is_invalid(antrt_try_finish(mut st, mut out, .RequireReason))
+        assert st.failed_error.is_some() && antt_count_kind(out, 2) == 0u64
+    }
+
+    let st_ok = AnthropicStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_ok, "{\"type\":\"future_event\",\"x\":1}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut out_ok)?
+    anthropic_finish(mut st_ok, mut out_ok, .RequireReason)?
+    assert st_ok.failed_error.is_none() && st_ok.finish_reason == .Some(.Stop)
+}
+test "ant rejects wrong-typed initial text, thinking, and signature on content_block_start without releasing pending tools" {
+    let stop_tool: str = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}"
+    let bad_starts: Vec<str> = [
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":true}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"text\",\"text\":[]}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"thinking\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"thinking\":false}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"thinking\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"thinking\":[]}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"signature\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"signature\":true}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"signature\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"signature\":[]}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":true}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":[]}}",
+    ]
+    for bi: u64 in 0u64..bad_starts.len() {
+        // Fresh stream: fails before emitting StepStart or any block start event.
+        let st0 = AnthropicStreamState.new()
+        let out0: Vec<StreamEvent> = []
+        assert antrt_is_invalid(antrt_try_feed(mut st0, bad_starts[bi], mut out0))
+        assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64 && st0.blocks.len() == 0u64
+        assert antrt_is_invalid(antrt_try_feed(mut st0, stop_tool, mut out0))
+        assert antrt_is_invalid(antrt_try_finish(mut st0, mut out0, .RequireReason))
+
+        // Closed pending tool: no new events or block added, latched error replayed, zero ToolCall.
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        antrt_setup_pending(mut st, mut out, true)?
+        let before: u64 = out.len()
+        assert antrt_is_invalid(antrt_try_feed(mut st, bad_starts[bi], mut out))
+        assert out.len() == before && st.blocks.len() == 3u64 && st.pending_tool_call.is_none()
+        assert antrt_is_invalid(antrt_try_feed(mut st, stop_tool, mut out))
+        assert antrt_is_invalid(antrt_try_finish(mut st, mut out, .RequireReason))
+        assert st.failed_error.is_some() && st.finish_reason.is_none() && antt_count_kind(out, 2) == 0u64
+        anthropic_finish(mut st, mut out, .AllowPartial)?
+        assert antt_count_kind(out, 2) == 0u64 && ait_finish_reason(out) == .Some(.Error)
+
+        // Open pending tool: same atomic rejection and latched replay.
+        let st_o = AnthropicStreamState.new()
+        let out_o: Vec<StreamEvent> = []
+        antrt_setup_pending(mut st_o, mut out_o, false)?
+        let before_o: u64 = out_o.len()
+        assert antrt_is_invalid(antrt_try_feed(mut st_o, bad_starts[bi], mut out_o))
+        assert out_o.len() == before_o && st_o.blocks.len() == 3u64 && st_o.pending_tool_call.is_none()
+        assert antrt_is_invalid(antrt_try_feed(mut st_o, stop_tool, mut out_o))
+        assert antrt_is_invalid(antrt_try_finish(mut st_o, mut out_o, .RequireReason))
+        assert st_o.failed_error.is_some() && st_o.finish_reason.is_none() && antt_count_kind(out_o, 2) == 0u64
+        anthropic_finish(mut st_o, mut out_o, .AllowPartial)?
+        assert antt_count_kind(out_o, 2) == 0u64 && ait_finish_reason(out_o) == .Some(.Error)
+    }
+
+    // Valid missing, null, empty, and populated initial start fields keep working.
+    let st_ok = AnthropicStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"hi\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":null}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"plan\",\"signature\":\"sig_0\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"thinking\",\"thinking\":null,\"signature\":null}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":5,\"content_block\":{\"type\":\"thinking\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":6,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":\"red_0\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":7,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":null}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"content_block_start\",\"index\":8,\"content_block\":{\"type\":\"redacted_thinking\"}}", mut out_ok)?
+    anthropic_feed_data(mut st_ok, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut out_ok)?
+    anthropic_finish(mut st_ok, mut out_ok, .RequireReason)?
+    let got_rdelta: bool = false
+    let got_rsig: bool = false
+    let got_red_sig: bool = false
+    for ei: u64 in 0u64..out_ok.len() {
+        if out_ok[ei] is .ReasoningDelta { text, .. } {
+            if text == "plan" { got_rdelta = true }
+        }
+        if out_ok[ei] is .ReasoningEnd { signature, .. } {
+            if signature == .Some("sig_0") { got_rsig = true }
+            if signature == .Some("red_0") { got_red_sig = true }
+        }
+    }
+    assert st_ok.failed_error.is_none() && oacrt_join_text(out_ok) == "hi" && got_rdelta && got_rsig && got_red_sig
+}
+
+test "anthropic preset CodecState rejects mistyped start text, thinking, and signature with open or closed pending tool" {
+    let .Some(preset) = provider_preset("anthropic") else { assert false; return }
+    let cfg: ProviderConfig = preset.to_config("sk-test", "claude-sonnet-4")
+    assert cfg.protocol == .Anthropic
+
+    let tool_start: str = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{}}}"
+    let tool_delta: str = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"ok\\\"}\"}}"
+    let tool_stop: str = "{\"type\":\"content_block_stop\",\"index\":0}"
+    let stop_tool: str = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}"
+    let bad_starts: Vec<str> = [
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":true}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":[]}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":false}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"thinking\":[]}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"signature\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"signature\":true}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"signature\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"thinking\",\"signature\":[]}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":123}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":false}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":{}}}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"redacted_thinking\",\"data\":[]}}",
+    ]
+    for mode: u64 in 0u64..2u64 {
+        let close_tool: bool = mode == 1u64
+        for bi: u64 in 0u64..bad_starts.len() {
+            let st = CodecState.new(cfg.protocol)
+            let out: Vec<StreamEvent> = []
+            st.feed(tool_start, mut out)?
+            st.feed(tool_delta, mut out)?
+            if close_tool {
+                st.feed(tool_stop, mut out)?
+            }
+            let before: u64 = out.len()
+            assert antrt_is_invalid(ait_try_feed(mut st, bad_starts[bi], mut out))
+            assert out.len() == before
+            if !close_tool {
+                assert antrt_is_invalid(ait_try_feed(mut st, tool_stop, mut out))
+            }
+            assert antrt_is_invalid(ait_try_feed(mut st, stop_tool, mut out))
+            assert antrt_is_invalid(ait_try_finish(mut st, mut out))
+            assert !ait_has_tool_call(out)
+            st.finish(mut out, .AllowPartial)?
+            assert !ait_has_tool_call(out) && ait_finish_reason(out) == .Some(.Error)
+        }
+    }
+}
+
+priv fn antrt_with_top_p(cfg: ProviderConfig, raw: str) -> str {
+    anthropic_encode_request(Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        top_p_raw: .Some(raw.clone()),
+    }, cfg)
+}
+
+test "ant encodes additive request options while keeping default JSON unchanged" {
+    let cfg = provider_anthropic("k")
+    let def_req = Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let def_body: str = anthropic_encode_request(def_req, cfg)
+    assert def_body == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"Be brief.\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000}"
+
+    let full_req = Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Auto),
+        max_tokens: .Some(8192u64),
+        top_p_raw: .Some(" 0.90 "),
+        top_k: .Some(40u64),
+        stop_sequences: ["END", "STOP"],
+        disable_parallel_tool_use: true,
+        service_tier: "auto",
+        metadata_user_id: "u-1",
+        reasoning: .Some(RequestReasoning { enabled: true, effort: "high", budget_tokens: .Some(4096u64) }),
+        cache: .Some(RequestCache { system_ephemeral: true, top_level_ephemeral: true, ttl: .Some(CACHE_TTL_1H) }),
+        anthropic: AnthropicRequestOptions { speed: "fast", inference_geo: "us" },
+    }
+    let full_body: str = anthropic_encode_request(full_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(full_body)?
+    assert full_body == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"Be brief.\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read\",\"input_schema\":{\"type\":\"object\"}}],\"tool_choice\":{\"type\":\"auto\",\"disable_parallel_tool_use\":true},\"stream\":true,\"max_tokens\":8192,\"top_p\":0.90,\"top_k\":40,\"stop_sequences\":[\"END\",\"STOP\"],\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":4096},\"output_config\":{\"effort\":\"high\"},\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"},\"service_tier\":\"auto\",\"speed\":\"fast\",\"metadata\":{\"user_id\":\"u-1\"},\"inference_geo\":\"us\"}"
+
+    // 5m TTL on the last system block only (with no top-level cache_control).
+    let sys5_req = Request {
+        model: "claude-sonnet-4",
+        system: "s0",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "s1" }] },
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+        ],
+        cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
+    }
+    let sys5_body: str = anthropic_encode_request(sys5_req, cfg)
+    assert sys5_body == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"s0\"},{\"type\":\"text\",\"text\":\"s1\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"5m\"}}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000}"
+
+    // Ephemeral cache_control without TTL omits the ttl key.
+    let nottl_req = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        cache: .Some(RequestCache { top_level_ephemeral: true }),
+    }
+    assert anthropic_encode_request(nottl_req, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000,\"cache_control\":{\"type\":\"ephemeral\"}}"
+
+    // system_ephemeral with no system blocks omits both system and cache_control.
+    let empty_sys_cache = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_1H) }),
+    }
+    assert anthropic_encode_request(empty_sys_cache, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000}"
+
+    // disable_parallel_tool_use applies to any/tool, synthesizes auto when tool_choice is .None
+    // with tools present, is omitted on none, and stays omitted when false or tools are empty.
+    let tc_none = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Disabled),
+        disable_parallel_tool_use: true,
+    }
+    assert anthropic_encode_request(tc_none, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read\",\"input_schema\":{\"type\":\"object\"}}],\"tool_choice\":{\"type\":\"none\"},\"stream\":true,\"max_tokens\":32000}"
+    let tc_req = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Required),
+        disable_parallel_tool_use: true,
+    }
+    assert anthropic_encode_request(tc_req, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read\",\"input_schema\":{\"type\":\"object\"}}],\"tool_choice\":{\"type\":\"any\",\"disable_parallel_tool_use\":true},\"stream\":true,\"max_tokens\":32000}"
+    let tc_named = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Named { name: "read" }),
+        disable_parallel_tool_use: true,
+    }
+    assert anthropic_encode_request(tc_named, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read\",\"input_schema\":{\"type\":\"object\"}}],\"tool_choice\":{\"type\":\"tool\",\"name\":\"read\",\"disable_parallel_tool_use\":true},\"stream\":true,\"max_tokens\":32000}"
+    let tc_synth = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .None,
+        disable_parallel_tool_use: true,
+    }
+    assert anthropic_encode_request(tc_synth, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read\",\"input_schema\":{\"type\":\"object\"}}],\"tool_choice\":{\"type\":\"auto\",\"disable_parallel_tool_use\":true},\"stream\":true,\"max_tokens\":32000}"
+    let tc_unset_off = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .None,
+        disable_parallel_tool_use: false,
+    }
+    assert anthropic_encode_request(tc_unset_off, cfg) == "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"tools\":[{\"name\":\"read\",\"description\":\"Read\",\"input_schema\":{\"type\":\"object\"}}],\"stream\":true,\"max_tokens\":32000}"
+    let tc_no_tools = Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tool_choice: .None,
+        disable_parallel_tool_use: true,
+    }
+    assert anthropic_encode_request(tc_no_tools, cfg) == def_body
+
+    // Disabled thinking omits thinking while preserving output_config.effort; zero budget omits thinking.
+    let off_req = Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, effort: "low", budget_tokens: .Some(4096u64) }),
+    }
+    let off_body: str = anthropic_encode_request(off_req, cfg)
+    assert off_body == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"Be brief.\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000,\"output_config\":{\"effort\":\"low\"}}"
+    let zero_req = Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(0u64) }),
+    }
+    assert anthropic_encode_request(zero_req, cfg) == def_body
+
+    // Invalid or non-finite top_p_raw values are omitted; literal "0" and top_k 0 are preserved.
+    let bad_nums: Vec<str> = ["", "   ", "NaN", "Infinity", "1e999", "01", ".5", "1.", "+0.5", "0.5, \"x\":1"]
+    for bi: u64 in 0u64..bad_nums.len() {
+        assert antrt_with_top_p(cfg, bad_nums[bi]) == def_body
+    }
+    assert antrt_with_top_p(cfg, "0") == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"Be brief.\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000,\"top_p\":0}"
+    let top_k_zero = Request {
+        model: "claude-sonnet-4",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        top_k: .Some(0u64),
+    }
+    assert anthropic_encode_request(top_k_zero, cfg) == "{\"model\":\"claude-sonnet-4\",\"system\":[{\"type\":\"text\",\"text\":\"Be brief.\"}],\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}],\"stream\":true,\"max_tokens\":32000,\"top_k\":0}"
+}
+
+// --- Extracted from src/proto_anthropic.blood ---
+
+priv fn antt_count_kind(evs: Vec<StreamEvent>, kind: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        let hit: bool = match evs[i] {
+            .ToolInputStart => kind == 0,
+            .ToolInputEnd => kind == 1,
+            .ToolCall => kind == 2,
+            .ToolInputError => kind == 3,
+            _ => false,
+        }
+        if hit { n += 1 }
+    }
+    n
+}
+
+test "ant emits per-call ToolInputError, preserves max_tokens truncation, and normalizes blank calls" {
+    let s0: str = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{}}}"
+    let s1: str = "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t1\",\"name\":\"search\",\"input\":{}}}"
+    let stop0: str = "{\"type\":\"content_block_stop\",\"index\":0}"
+    let stop1: str = "{\"type\":\"content_block_stop\",\"index\":1}"
+    let md: str = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}"
+
+    // Valid sibling plus malformed block emits ToolCall for t0 and ToolInputError for t1 in order.
+    let st_bad = AnthropicStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_bad, s0, mut out_bad)?
+    anthropic_feed_data(mut st_bad, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"ok\\\"}\"}}", mut out_bad)?
+    anthropic_feed_data(mut st_bad, stop0, mut out_bad)?
+    anthropic_feed_data(mut st_bad, s1, mut out_bad)?
+    anthropic_feed_data(mut st_bad, "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"partial\"}}", mut out_bad)?
+    anthropic_feed_data(mut st_bad, stop1, mut out_bad)?
+    anthropic_feed_data(mut st_bad, md, mut out_bad)?
+    anthropic_finish(mut st_bad, mut out_bad, .RequireReason)?
+    assert st_bad.failed_error.is_none() && antt_count_kind(out_bad, 0) == 2 && antt_count_kind(out_bad, 1) == 2
+    assert antt_count_kind(out_bad, 2) == 1 && antt_count_kind(out_bad, 3) == 1
+    let got_ok: bool = false
+    let got_err: bool = false
+    for i in 0..out_bad.len() {
+        if out_bad[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "t0" && arguments_json == "{\"q\":\"ok\"}" { got_ok = true }
+        }
+        if out_bad[i] is .ToolInputError { id, name, raw_input, error } {
+            if id == "t1" && name == "search" && raw_input == "{\"q\":\"partial" && error.len() > 0 { got_err = true }
+        }
+    }
+    assert got_ok && got_err
+
+    // Unclosed block with truncated JSON on tool_use is discarded at stream end.
+    let st_open = AnthropicStreamState.new()
+    let out_open: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_open, s0, mut out_open)?
+    anthropic_feed_data(mut st_open, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"partial\"}}", mut out_open)?
+    anthropic_feed_data(mut st_open, md, mut out_open)?
+    anthropic_finish(mut st_open, mut out_open, .RequireReason)?
+    assert st_open.failed_error.is_none() && antt_count_kind(out_open, 0) == 1 && antt_count_kind(out_open, 1) == 0
+    assert antt_count_kind(out_open, 2) == 0 && antt_count_kind(out_open, 3) == 0
+
+    // Partial input_json_delta + content_block_stop (without incomplete) + max_tokens emits
+    // ToolInputError on stop and preserves Length and usage with 0 ToolCall.
+    let st_len = AnthropicStreamState.new()
+    let out_len: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_len, "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}", mut out_len)?
+    anthropic_feed_data(mut st_len, s0, mut out_len)?
+    anthropic_feed_data(mut st_len, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"cut\"}}", mut out_len)?
+    anthropic_feed_data(mut st_len, stop0, mut out_len)?
+    assert antt_count_kind(out_len, 1) == 1 && antt_count_kind(out_len, 3) == 1
+    anthropic_feed_data(mut st_len, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":99}}", mut out_len)?
+    anthropic_feed_data(mut st_len, "{\"type\":\"message_stop\"}", mut out_len)?
+    anthropic_finish(mut st_len, mut out_len, .RequireReason)?
+    assert st_len.failed_error.is_none() && ait_finish_reason(out_len) == .Some(.Length)
+    assert st_len.usage.input_tokens == 12 && st_len.usage.output_tokens == 99
+    assert antt_count_kind(out_len, 2) == 0 && antt_count_kind(out_len, 3) == 1
+
+    // Whitespace-only input normalizes to "{}".
+    let st_ws = AnthropicStreamState.new()
+    let out_ws: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_ws, s0, mut out_ws)?
+    anthropic_feed_data(mut st_ws, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"   \"}}", mut out_ws)?
+    anthropic_feed_data(mut st_ws, stop0, mut out_ws)?
+    anthropic_feed_data(mut st_ws, md, mut out_ws)?
+    anthropic_finish(mut st_ws, mut out_ws, .RequireReason)?
+    let ws_ok: bool = false
+    for i in 0..out_ws.len() {
+        if out_ws[i] is .ToolCall { arguments_json, .. } {
+            if arguments_json == "{}" { ws_ok = true }
+        }
+    }
+    assert st_ws.failed_error.is_none() && ws_ok
+
+    // Empty string zero-arg call emits "{}".
+    let st_empty = AnthropicStreamState.new()
+    let out_empty: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_empty, s0, mut out_empty)?
+    anthropic_feed_data(mut st_empty, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\"}}", mut out_empty)?
+    anthropic_feed_data(mut st_empty, stop0, mut out_empty)?
+    anthropic_feed_data(mut st_empty, md, mut out_empty)?
+    anthropic_finish(mut st_empty, mut out_empty, .RequireReason)?
+    let empty_ok: bool = false
+    for i in 0..out_empty.len() {
+        if out_empty[i] is .ToolCall { arguments_json, .. } {
+            if arguments_json == "{}" { empty_ok = true }
+        }
+    }
+    assert empty_ok
+}
+
+priv fn antt_msg_block_str(root: std.json.Value, msg_idx: u64, block_idx: u64, key: str) -> str {
+    let .Some(msgs) = ai.internal.json_get(root, "messages") else { return "" }
+    let .Some(msg) = ais_opt_at(msgs, msg_idx) else { return "" }
+    let .Some(content) = ai.internal.json_get(msg, "content") else { return "" }
+    let .Some(block) = ais_opt_at(content, block_idx) else { return "" }
+    ai.internal.json_str(block, key) ?? ""
+}
+
+test "ant preserves distinct wire ids for colliding scrubbed tool calls and reversed results" {
+    let req = Request {
+        model: "m",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "run" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a.b", name: "first", arguments_json: "{}" },
+                    .ToolCall { id: "a_b", name: "second", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult { call_id: "a_b", content: "second-out" },
+                    .ToolResult { call_id: "a.b", content: "first-out" },
+                ],
+            },
+        ],
+    }
+    let encoded: str = anthropic_encode_request(req, provider_anthropic(""))
+    let root: std.json.Value = std.json.decode<std.json.Value>(encoded)?
+    let call_dot: str = antt_msg_block_str(root, 1, 0, "id")
+    let call_plain: str = antt_msg_block_str(root, 1, 1, "id")
+    let res_plain: str = antt_msg_block_str(root, 2, 0, "tool_use_id")
+    let res_dot: str = antt_msg_block_str(root, 2, 1, "tool_use_id")
+    assert call_plain == "a_b" && call_dot == "a_b_2" && call_dot != call_plain
+    assert ant_is_valid_id(call_dot)
+    assert res_plain == call_plain && antt_msg_block_str(root, 2, 0, "content") == "second-out"
+    assert res_dot == call_dot && antt_msg_block_str(root, 2, 1, "content") == "first-out"
+    assert anthropic_encode_request(req, provider_anthropic("")) == encoded
+
+    // Skips later reserved suffixed IDs and separates multiple scrubbed siblings.
+    let req_multi = Request {
+        model: "m",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a.b", name: "dot", arguments_json: "{}" },
+                    .ToolCall { id: "a:b", name: "colon", arguments_json: "{}" },
+                    .ToolCall { id: "a_b", name: "plain", arguments_json: "{}" },
+                    .ToolCall { id: "a_b_2", name: "plain2", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult { call_id: "a_b_2", content: "p2" },
+                    .ToolResult { call_id: "a:b", content: "c" },
+                    .ToolResult { call_id: "a.b", content: "d" },
+                    .ToolResult { call_id: "a_b", content: "p" },
+                ],
+            },
+        ],
+    }
+    let root_m: std.json.Value = std.json.decode<std.json.Value>(anthropic_encode_request(req_multi, provider_anthropic("")))?
+    assert antt_msg_block_str(root_m, 0, 0, "id") == "a_b_3"
+    assert antt_msg_block_str(root_m, 0, 1, "id") == "a_b_4"
+    assert antt_msg_block_str(root_m, 0, 2, "id") == "a_b"
+    assert antt_msg_block_str(root_m, 0, 3, "id") == "a_b_2"
+    assert antt_msg_block_str(root_m, 1, 0, "tool_use_id") == "a_b_2"
+    assert antt_msg_block_str(root_m, 1, 1, "tool_use_id") == "a_b_4"
+    assert antt_msg_block_str(root_m, 1, 2, "tool_use_id") == "a_b_3"
+    assert antt_msg_block_str(root_m, 1, 3, "tool_use_id") == "a_b"
+}
+
+priv fn cache_control_at(arr: Option<std.json.Value>, idx: u64) -> Option<str> {
+    let .Some(list) = arr else { return .None }
+    let .Some(item) = ais_opt_at(list, idx) else { return .None }
+    let .Some(cc) = ai.internal.json_get(item, "cache_control") else { return .None }
+    let kind = ai.internal.json_str(cc, "type") ?? ""
+    if kind != "ephemeral" { return .Some(kind) }
+    match ai.internal.json_str(cc, "ttl") {
+        .Some(ttl) => .Some("ephemeral:${ttl}"),
+        .None => .Some("ephemeral"),
+    }
+}
+
+priv fn msg_cache_control(root: std.json.Value, mi: u64, bi: u64) -> Option<str> {
+    let .Some(msgs) = ai.internal.json_get(root, "messages") else { return .None }
+    let .Some(msg) = ais_opt_at(msgs, mi) else { return .None }
+    cache_control_at(ai.internal.json_get(msg, "content"), bi)
+}
+
+priv fn count_cache_controls(hay: str) -> u64 {
+    let needle = "\"cache_control\""
+    let nlen = needle.len()
+    if hay.len() < nlen { return 0u64 }
+    let count = 0u64
+    let i = 0u64
+    let limit = hay.len() - nlen
+    while i <= limit {
+        let matched = true
+        for j in 0u64..nlen {
+            if hay.byte(i + j) != needle.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched {
+            count += 1u64
+            i += nlen
+        } else {
+            i += 1u64
+        }
+    }
+    count
+}
+
+priv fn tool_event_tags(evs: Vec<StreamEvent>) -> Vec<str> {
+    let tags: Vec<str> = []
+    for i in 0u64..evs.len() {
+        match evs[i] {
+            .ToolInputStart { id, .. } => tags.push("tool-input-start:${id}"),
+            .ToolInputDelta { id, .. } => tags.push("tool-input-delta:${id}"),
+            .ToolInputEnd { id, .. } => tags.push("tool-input-end:${id}"),
+            .ToolInputError { id, .. } => tags.push("tool-input-error:${id}"),
+            .ToolCall { id, .. } => tags.push("tool-call:${id}"),
+            .Finish => tags.push("finish"),
+            _ => (),
+        }
+    }
+    tags
+}
+
+test "ant wires cache policy, manual hints, TTL, and 4-breakpoint cap in order" {
+    let cfg = provider_anthropic("k")
+    let obj_schema = "{\"type\":\"object\"}"
+
+    // Absent cache fields keep wire body byte-for-byte unchanged with zero cache_control keys.
+    let plain_req = Request {
+        model: "claude-sonnet-4",
+        system: "sys",
+        tools: [
+            ToolDef { name: "t1", description: "d1", parameters_json: obj_schema.clone() },
+            ToolDef { name: "t2", description: "d2", parameters_json: obj_schema.clone() },
+        ],
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let plain_body = anthropic_encode_request(plain_req, cfg)
+    assert count_cache_controls(plain_body) == 0u64
+
+    // Auto policy marks last tool, system, and tail message; custom TTL propagates to each.
+    let auto_req = Request {
+        model: "claude-sonnet-4",
+        system: "sys",
+        tools: [
+            ToolDef { name: "t1", description: "d1", parameters_json: obj_schema.clone() },
+            ToolDef { name: "t2", description: "d2", parameters_json: obj_schema.clone() },
+        ],
+        messages: [
+            Message { role: .User, parts: [.Text { text: "first" }] },
+            Message { role: .Assistant, parts: [.Text { text: "reply" }] },
+            Message { role: .User, parts: [.Text { text: "last" }] },
+        ],
+        cache_policy: .Some(.Custom { config: CachePolicyConfig { ttl: .Some(CACHE_TTL_1H) } }),
+    }
+    let auto_body = anthropic_encode_request(auto_req, cfg)
+    let auto_root = std.json.decode<std.json.Value>(auto_body)?
+    assert cache_control_at(ai.internal.json_get(auto_root, "tools"), 0u64).is_none()
+    assert cache_control_at(ai.internal.json_get(auto_root, "tools"), 1u64) == .Some("ephemeral:1h")
+    assert cache_control_at(ai.internal.json_get(auto_root, "system"), 0u64) == .Some("ephemeral:1h")
+    assert msg_cache_control(auto_root, 0u64, 0u64).is_none()
+    assert msg_cache_control(auto_root, 2u64, 0u64) == .Some("ephemeral:1h")
+    assert count_cache_controls(auto_body) <= CACHE_MAX_BREAKPOINTS
+
+    // Auto policy honors explicit max_breakpoints cap (tools -> system -> messages).
+    let cap2_req = Request {
+        model: "claude-sonnet-4",
+        system: "sys",
+        tools: [ToolDef { name: "t1", description: "d1", parameters_json: obj_schema.clone() }],
+        messages: [Message { role: .User, parts: [.Text { text: "last" }] }],
+        cache_policy: .Some(.Auto),
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(2u64) }),
+    }
+    let cap2_body = anthropic_encode_request(cap2_req, cfg)
+    let cap2_root = std.json.decode<std.json.Value>(cap2_body)?
+    assert count_cache_controls(cap2_body) == 2u64
+    assert cache_control_at(ai.internal.json_get(cap2_root, "tools"), 0u64) == .Some("ephemeral")
+    assert cache_control_at(ai.internal.json_get(cap2_root, "system"), 0u64) == .Some("ephemeral")
+    assert msg_cache_control(cap2_root, 0u64, 0u64).is_none()
+
+    // Manual hints on >4 blocks cap at 4 in tools -> system -> messages order; thinking and
+    // redacted_thinking never receive cache_control and do not consume the breakpoint budget.
+    let h5 = CacheHint.ephemeral(.Some(CACHE_TTL_5M))
+    let h0 = CacheHint.ephemeral(.None)
+    let manual_req = Request {
+        model: "claude-sonnet-4",
+        system: "sys",
+        system_cache: .Some(h5),
+        tools: [
+            ToolDef {
+                name: "t1",
+                description: "d1",
+                parameters_json: obj_schema.clone(),
+                cache: .Some(h0),
+            },
+            ToolDef {
+                name: "t2",
+                description: "d2",
+                parameters_json: obj_schema.clone(),
+                cache: .Some(h5),
+            },
+        ],
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "hmm", signature: .Some("sig1") },
+                    .Reasoning { text: "", field: "redacted_thinking", signature: .Some("red1") },
+                    .ToolCall { id: "c1", name: "t1", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", content: "ok" }],
+                cache: .Some(h0),
+            },
+            Message {
+                role: .User,
+                parts: [.Text { text: "tail" }],
+                cache: .Some(h0),
+            },
+        ],
+        part_cache_hints: [
+            PartCacheHint { message_index: 0u64, part_index: 0u64, hint: h0 },
+            PartCacheHint { message_index: 0u64, part_index: 1u64, hint: h0 },
+            PartCacheHint { message_index: 0u64, part_index: 2u64, hint: h5 },
+        ],
+    }
+    let manual_body = anthropic_encode_request(manual_req, cfg)
+    let manual_root = std.json.decode<std.json.Value>(manual_body)?
+    assert count_cache_controls(manual_body) == 4u64
+    assert cache_control_at(ai.internal.json_get(manual_root, "tools"), 0u64) == .Some("ephemeral")
+    assert cache_control_at(ai.internal.json_get(manual_root, "tools"), 1u64) == .Some("ephemeral:5m")
+    assert cache_control_at(ai.internal.json_get(manual_root, "system"), 0u64) == .Some("ephemeral:5m")
+    assert msg_cache_control(manual_root, 0u64, 0u64).is_none()
+    assert msg_cache_control(manual_root, 0u64, 1u64).is_none()
+    assert msg_cache_control(manual_root, 0u64, 2u64) == .Some("ephemeral:5m")
+    assert msg_cache_control(manual_root, 1u64, 0u64).is_none()
+    assert msg_cache_control(manual_root, 2u64, 0u64).is_none()
+
+    // Manual hints on image/document media and tool_result emit cache_control; dropped media does
+    // not spend a breakpoint; top_level_ephemeral remains independent.
+    let media_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "video/mp4", data_base64: "AAAA" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+                    .Media {
+                        media: MediaPart {
+                            media_type: "application/pdf",
+                            url: "https://example.com/a.pdf",
+                        },
+                    },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", content: "done" }],
+                cache: .Some(h5),
+            },
+        ],
+        part_cache_hints: [
+            PartCacheHint { message_index: 0u64, part_index: 0u64, hint: h0 },
+            PartCacheHint { message_index: 0u64, part_index: 1u64, hint: h0 },
+            PartCacheHint { message_index: 0u64, part_index: 2u64, hint: h5 },
+        ],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(3u64) }),
+        cache: .Some(RequestCache { top_level_ephemeral: true }),
+    }
+    let media_root = std.json.decode<std.json.Value>(anthropic_encode_request(media_req, cfg))?
+    assert msg_cache_control(media_root, 0u64, 0u64) == .Some("ephemeral")
+    assert msg_cache_control(media_root, 0u64, 1u64) == .Some("ephemeral:5m")
+    assert msg_cache_control(media_root, 1u64, 0u64) == .Some("ephemeral:5m")
+    assert ai.internal.json_get(media_root, "cache_control").is_some()
+
+    // Oversized max_breakpoints overrides are clamped to CACHE_MAX_BREAKPOINTS (4).
+    let over_manual_req = Request {
+        model: "claude-sonnet-4",
+        system: "sys",
+        system_cache: .Some(h0),
+        messages: [
+            Message { role: .User, parts: [.Text { text: "u1" }], cache: .Some(h0) },
+            Message { role: .User, parts: [.Text { text: "u2" }], cache: .Some(h0) },
+            Message { role: .User, parts: [.Text { text: "u3" }], cache: .Some(h0) },
+            Message { role: .User, parts: [.Text { text: "u4" }], cache: .Some(h0) },
+        ],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(8u64) }),
+    }
+    let over_manual_body = anthropic_encode_request(over_manual_req, cfg)
+    let over_manual_root = std.json.decode<std.json.Value>(over_manual_body)?
+    assert count_cache_controls(over_manual_body) == CACHE_MAX_BREAKPOINTS
+    assert msg_cache_control(over_manual_root, 2u64, 0u64) == .Some("ephemeral")
+    assert msg_cache_control(over_manual_root, 3u64, 0u64).is_none()
+
+    let over_tail_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "m1" }] },
+            Message { role: .User, parts: [.Text { text: "m2" }] },
+            Message { role: .User, parts: [.Text { text: "m3" }] },
+            Message { role: .User, parts: [.Text { text: "m4" }] },
+            Message { role: .User, parts: [.Text { text: "m5" }] },
+            Message { role: .User, parts: [.Text { text: "m6" }] },
+        ],
+        cache_policy: .Some(.Custom {
+            config: CachePolicyConfig { messages: .Tail { count: 6u64 } },
+        }),
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(8u64) }),
+    }
+    assert count_cache_controls(anthropic_encode_request(over_tail_req, cfg)) == CACHE_MAX_BREAKPOINTS
+
+    // system_ephemeral with req.system + leading Role.System marks only the last system block even
+    // when cache_policy is Disabled or disables system placement.
+    let sys_none_req = Request {
+        model: "claude-sonnet-4",
+        system: "s0",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "s1" }] },
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+        ],
+        cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
+        cache_policy: .Some(.Disabled),
+    }
+    let sys_none_body = anthropic_encode_request(sys_none_req, cfg)
+    let sys_none_root = std.json.decode<std.json.Value>(sys_none_body)?
+    assert count_cache_controls(sys_none_body) == 1u64
+    assert cache_control_at(ai.internal.json_get(sys_none_root, "system"), 0u64).is_none()
+    assert cache_control_at(ai.internal.json_get(sys_none_root, "system"), 1u64) == .Some("ephemeral:5m")
+
+    let sys_off_req = Request {
+        model: "claude-sonnet-4",
+        system: "s0",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "s1" }] },
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+        ],
+        cache: .Some(RequestCache { system_ephemeral: true, ttl: .Some(CACHE_TTL_5M) }),
+        cache_policy: .Some(.Custom {
+            config: CachePolicyConfig { system: .Some(false), messages: .Off },
+        }),
+    }
+    let sys_off_body = anthropic_encode_request(sys_off_req, cfg)
+    let sys_off_root = std.json.decode<std.json.Value>(sys_off_body)?
+    assert count_cache_controls(sys_off_body) == 1u64
+    assert cache_control_at(ai.internal.json_get(sys_off_root, "system"), 0u64).is_none()
+    assert cache_control_at(ai.internal.json_get(sys_off_root, "system"), 1u64) == .Some("ephemeral:5m")
+
+    // Wrapped mid-conversation system updates preserve manual and auto-tail cache hints.
+    let upd_manual_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .System, parts: [.Text { text: "note" }], cache: .Some(h5) },
+        ],
+    }
+    let upd_manual_root = std.json.decode<std.json.Value>(anthropic_encode_request(upd_manual_req, cfg))?
+    assert msg_cache_control(upd_manual_root, 0u64, 0u64).is_none()
+    assert msg_cache_control(upd_manual_root, 1u64, 0u64) == .Some("ephemeral:5m")
+
+    let upd_auto_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .System, parts: [.Text { text: "note" }] },
+        ],
+        cache_policy: .Some(.Auto),
+    }
+    let upd_auto_root = std.json.decode<std.json.Value>(anthropic_encode_request(upd_auto_req, cfg))?
+    assert msg_cache_control(upd_auto_root, 1u64, 0u64) == .Some("ephemeral")
+
+    // Deferred system update between tool_use and tool_result spends budget in wire order.
+    let def_cap1_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "t1", arguments_json: "{}" }],
+            },
+            Message { role: .System, parts: [.Text { text: "upd" }], cache: .Some(h5) },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", content: "ok" }],
+                cache: .Some(h0),
+            },
+        ],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(1u64) }),
+    }
+    let def_cap1_root = std.json.decode<std.json.Value>(anthropic_encode_request(def_cap1_req, cfg))?
+    assert msg_cache_control(def_cap1_root, 1u64, 0u64) == .Some("ephemeral")
+    assert msg_cache_control(def_cap1_root, 2u64, 0u64).is_none()
+
+    let def_cap2_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "t1", arguments_json: "{}" }],
+            },
+            Message { role: .System, parts: [.Text { text: "upd" }], cache: .Some(h5) },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", content: "ok" }],
+                cache: .Some(h0),
+            },
+        ],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(2u64) }),
+    }
+    let def_cap2_root = std.json.decode<std.json.Value>(anthropic_encode_request(def_cap2_req, cfg))?
+    assert msg_cache_control(def_cap2_root, 1u64, 0u64) == .Some("ephemeral")
+    assert msg_cache_control(def_cap2_root, 2u64, 0u64) == .Some("ephemeral:5m")
+}
+
+test "ant encodes adaptive thinking, display, block_binding, and beta header order" {
+    let cfg = provider_anthropic("k")
+    let base_beta = "interleaved-thinking-2025-05-14"
+    let bind_json = "\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}"
+
+    // Default adaptive + block_binding on Claude 5.1+ when reasoning is unset.
+    let def_51 = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let def_51_body = anthropic_encode_request(def_51, cfg)
+    assert def_51_body.contains("\"thinking\":{\"type\":\"adaptive\",${bind_json}}")
+    assert anthropic_beta_header(cfg, def_51) == "${base_beta},${ANTHROPIC_THINKING_BINDING_BETA}"
+
+    // Adaptive + display "titles" emits both fields and appends binding then titles beta.
+    let titles_51 = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+    }
+    let titles_51_body = anthropic_encode_request(titles_51, cfg)
+    let want_t51 = "\"thinking\":{\"type\":\"adaptive\",\"display\":\"titles\",${bind_json}}"
+    assert titles_51_body.contains(want_t51)
+    let want_beta = "${base_beta},${ANTHROPIC_THINKING_BINDING_BETA},${ANTHROPIC_THINKING_TITLES_BETA}"
+    assert anthropic_beta_header(cfg, titles_51) == want_beta
+
+    // Adaptive + display "updates" on 4.6 omits block_binding and adds updates beta.
+    let upd_46 = Request {
+        model: "claude-sonnet-4-6",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "updates" }),
+    }
+    let upd_46_body = anthropic_encode_request(upd_46, cfg)
+    assert upd_46_body.contains("\"thinking\":{\"type\":\"adaptive\",\"display\":\"updates\"}")
+    assert anthropic_beta_header(cfg, upd_46) == "${base_beta},${ANTHROPIC_THINKING_UPDATES_BETA}"
+
+    // Explicit block_binding: false suppresses default binding on 5.1+.
+    let sup_51 = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning {
+            adaptive: true,
+            display: "titles",
+            block_binding: .Some(false),
+        }),
+    }
+    let sup_51_body = anthropic_encode_request(sup_51, cfg)
+    assert sup_51_body.contains("\"thinking\":{\"type\":\"adaptive\",\"display\":\"titles\"}")
+    assert !sup_51_body.contains("block_binding")
+    assert anthropic_beta_header(cfg, sup_51) == "${base_beta},${ANTHROPIC_THINKING_TITLES_BETA}"
+
+    // Explicit enabled budget stays unchanged when display/block_binding are unset, and adds them
+    // when provided.
+    let en_plain = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(2048u64) }),
+    }
+    let en_plain_body = anthropic_encode_request(en_plain, cfg)
+    assert en_plain_body.contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048}")
+
+    let en_full = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning {
+            enabled: true,
+            budget_tokens: .Some(2048u64),
+            display: "summarized",
+            block_binding: .Some(true),
+        }),
+    }
+    let en_full_body = anthropic_encode_request(en_full, cfg)
+    let want_en = "\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048,\"display\":\"summarized\",${bind_json}}"
+    assert en_full_body.contains(want_en)
+
+    // Explicit thinking budgets are fitted against max_tokens (or ANTHROPIC_DEFAULT_MAX_TOKENS).
+    let fit_4k = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        max_tokens: .Some(4000u64),
+        reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(3500u64) }),
+    }
+    assert anthropic_encode_request(fit_4k, cfg).contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2000}")
+
+    let fit_def = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: true, budget_tokens: .Some(20_000u64) }),
+    }
+    assert anthropic_encode_request(fit_def, cfg).contains("\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16000}")
+}
+
+test "ant fails with retryable IncompleteStream on schema_enforcement_failed" {
+    let start_f = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_sf\",\"name\":\"lookup\",\"input\":{}}}"
+    let delta_f = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"x\\\"}\"}}"
+    let stop_f = "{\"type\":\"content_block_stop\",\"index\":0}"
+    let fail_f = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"schema_enforcement_failed\"},\"usage\":{\"output_tokens\":2}}"
+    let want_msg = "Anthropic Messages stopped with schema_enforcement_failed"
+
+    for mode in 0u64..2u64 {
+        let close_first = mode == 1u64
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, start_f, mut out)?
+        anthropic_feed_data(mut st, delta_f, mut out)?
+        if close_first {
+            anthropic_feed_data(mut st, stop_f, mut out)?
+        }
+        let err_opt = antrt_try_feed(mut st, fail_f, mut out)
+        let ok = match err_opt {
+            .Some(e) => e.kind == .IncompleteStream && e.retryable && e.message == want_msg,
+            .None => false,
+        }
+        assert ok
+        assert st.failed_error.is_some() && st.finish_reason == .Some(.Error)
+        assert st.raw_finish == "schema_enforcement_failed"
+        assert st.pending_tool_call.is_none()
+        assert antt_count_kind(out, 1) == (if close_first { 1u64 } else { 0u64 })
+        assert antt_count_kind(out, 2) == 0u64 && antt_count_kind(out, 3) == 0u64
+        assert antrt_try_finish(mut st, mut out, .RequireReason).is_some()
+        anthropic_finish(mut st, mut out, .AllowPartial)?
+        assert antt_count_kind(out, 2) == 0u64 && antt_count_kind(out, 3) == 0u64
+        assert ait_finish_reason(out) == .Some(.Error)
+    }
+}
+
+test "ant discards unclosed tool calls at stream end across stop reasons" {
+    let reasons = ["tool_use", "max_tokens", "refusal"]
+    let expected: Vec<FinishReason> = [.ToolCalls, .Length, .ContentFilter]
+    let partials = ["{\\\"query\\\":\\\"weather\\\"}", "{\\\"query\\\":\\\"wea", ""]
+    let start_f = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"lookup\"}}"
+    for i in 0u64..reasons.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, start_f, mut out)?
+        let part_s = partials[i]
+        let reason_s = reasons[i]
+        if part_s.len() > 0u64 {
+            let df = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"${part_s}\"}}"
+            anthropic_feed_data(mut st, df, mut out)?
+        }
+        let mf = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${reason_s}\"},\"usage\":{\"output_tokens\":1}}"
+        anthropic_feed_data(mut st, mf, mut out)?
+        anthropic_feed_data(mut st, "{\"type\":\"message_stop\"}", mut out)?
+        anthropic_finish(mut st, mut out, .RequireReason)?
+        assert antt_count_kind(out, 0) == 1u64
+        assert antt_count_kind(out, 1) == 0u64
+        assert antt_count_kind(out, 2) == 0u64
+        assert antt_count_kind(out, 3) == 0u64
+        assert ait_finish_reason(out) == .Some(expected[i])
+        assert st.raw_finish == reasons[i]
+    }
+}
+
+test "ant defers tool-call release until next block or safe stop reason" {
+    let s0 = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"shell\",\"input\":{}}}"
+    let d0 = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"ls\\\"}\"}}"
+    let e0 = "{\"type\":\"content_block_stop\",\"index\":0}"
+
+    // Unsafe stop reasons (refusal, max_tokens, pause_turn) drop a closed held tool call.
+    let drop_reasons = ["refusal", "max_tokens", "pause_turn"]
+    let drop_mapped: Vec<FinishReason> = [.ContentFilter, .Length, .Stop]
+    for i in 0u64..drop_reasons.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, s0, mut out)?
+        anthropic_feed_data(mut st, d0, mut out)?
+        anthropic_feed_data(mut st, e0, mut out)?
+        assert antt_count_kind(out, 1) == 1u64 && antt_count_kind(out, 2) == 0u64
+        let rs = drop_reasons[i]
+        let mf = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${rs}\"}}"
+        anthropic_feed_data(mut st, mf, mut out)?
+        anthropic_feed_data(mut st, "{\"type\":\"message_stop\"}", mut out)?
+        anthropic_finish(mut st, mut out, .RequireReason)?
+        assert antt_count_kind(out, 1) == 1u64 && antt_count_kind(out, 2) == 0u64
+        assert ait_finish_reason(out) == .Some(drop_mapped[i])
+    }
+
+    // Safe stop reasons (end_turn, tool_use) release the closed held tool call on message_delta.
+    let ok_reasons = ["end_turn", "tool_use"]
+    for i in 0u64..ok_reasons.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, s0, mut out)?
+        anthropic_feed_data(mut st, d0, mut out)?
+        anthropic_feed_data(mut st, e0, mut out)?
+        let rs = ok_reasons[i]
+        let mf = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${rs}\"}}"
+        anthropic_feed_data(mut st, mf, mut out)?
+        assert antt_count_kind(out, 2) == 1u64
+        anthropic_finish(mut st, mut out, .RequireReason)?
+        assert antt_count_kind(out, 2) == 1u64
+    }
+
+    // A fallback block drops the held tool call before subsequent text and end_turn.
+    let st_fb = AnthropicStreamState.new()
+    let out_fb: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_fb, s0, mut out_fb)?
+    anthropic_feed_data(mut st_fb, d0, mut out_fb)?
+    anthropic_feed_data(mut st_fb, e0, mut out_fb)?
+    anthropic_feed_data(mut st_fb, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"fallback\"}}", mut out_fb)?
+    anthropic_feed_data(mut st_fb, "{\"type\":\"content_block_stop\",\"index\":1}", mut out_fb)?
+    anthropic_feed_data(mut st_fb, "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", mut out_fb)?
+    anthropic_feed_data(mut st_fb, "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"text_delta\",\"text\":\"Cannot run.\"}}", mut out_fb)?
+    anthropic_feed_data(mut st_fb, "{\"type\":\"content_block_stop\",\"index\":2}", mut out_fb)?
+    anthropic_feed_data(mut st_fb, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut out_fb)?
+    anthropic_finish(mut st_fb, mut out_fb, .RequireReason)?
+    assert antt_count_kind(out_fb, 1) == 1u64 && antt_count_kind(out_fb, 2) == 0u64
+    assert oacrt_join_text(out_fb) == "Cannot run."
+
+    // Valid compaction (string or null content) and unknown blocks release the held tool call.
+    let next_blocks = [
+        "{\"type\":\"compaction\",\"content\":null}",
+        "{\"type\":\"compaction\",\"content\":\"summary\"}",
+        "{\"type\":\"server_tool_use\",\"id\":\"srv\",\"name\":\"web_search\"}",
+        "{\"type\":\"server_tool_use\",\"id\":\"srv\"}",
+        "{\"type\":\"future_block\"}",
+    ]
+    for i in 0u64..next_blocks.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, s0, mut out)?
+        anthropic_feed_data(mut st, d0, mut out)?
+        anthropic_feed_data(mut st, e0, mut out)?
+        let nb = next_blocks[i]
+        let nf = "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":${nb}}"
+        anthropic_feed_data(mut st, nf, mut out)?
+        assert antt_count_kind(out, 2) == 1u64
+    }
+
+    // Missing/non-string block type and malformed compaction/server_tool_use fail without releasing
+    // a held call.
+    let bad_blocks = [
+        "{}",
+        "{\"type\":123}",
+        "{\"type\":null}",
+        "{\"type\":\"compaction\"}",
+        "{\"type\":\"compaction\",\"content\":123}",
+        "{\"type\":\"compaction\",\"content\":{}}",
+        "{\"type\":\"server_tool_use\",\"name\":\"web_search\"}",
+        "{\"type\":\"server_tool_use\",\"id\":\"\",\"name\":\"web_search\"}",
+        "{\"type\":\"server_tool_use\",\"id\":42,\"name\":\"web_search\"}",
+        "{\"type\":\"server_tool_use\",\"id\":\"srv\",\"name\":42}",
+        "{\"type\":\"server_tool_use\",\"id\":\"srv\",\"name\":null}",
+    ]
+    for i in 0u64..bad_blocks.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, s0, mut out)?
+        anthropic_feed_data(mut st, d0, mut out)?
+        anthropic_feed_data(mut st, e0, mut out)?
+        let before = out.len()
+        let bb = bad_blocks[i]
+        let bf = "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":${bb}}"
+        assert antrt_is_invalid(antrt_try_feed(mut st, bf, mut out))
+        assert out.len() == before
+        assert antt_count_kind(out, 2) == 0u64
+    }
+
+    // content_block_stop with incomplete: true discards tool/compaction/server_tool_use blocks and
+    // strips thinking signatures while closing text cleanly.
+    let inc_reasons = ["tool_use", "max_tokens", "pause_turn"]
+    let inc_json = ["{\\\"cmd\\\":\\\"ls\\\"}", "{\\\"cmd\\\":\\\"cut", "{\\\"cmd\\\":\\\"ls\\\"}"]
+    for i in 0u64..inc_reasons.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, s0, mut out)?
+        let pj = inc_json[i]
+        let df = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"${pj}\"}}"
+        anthropic_feed_data(mut st, df, mut out)?
+        anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0,\"incomplete\":true}", mut out)?
+        let rs = inc_reasons[i]
+        let mf = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${rs}\"}}"
+        anthropic_feed_data(mut st, mf, mut out)?
+        anthropic_finish(mut st, mut out, .RequireReason)?
+        assert antt_count_kind(out, 0) == 1u64 && antt_count_kind(out, 1) == 0u64
+        assert antt_count_kind(out, 2) == 0u64 && antt_count_kind(out, 3) == 0u64
+    }
+
+    let st_mix = AnthropicStreamState.new()
+    let out_mix: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"sig_start\"}}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_part\"}}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_stop\",\"index\":0,\"incomplete\":true}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"partial\"}}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_stop\",\"index\":1,\"incomplete\":true}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"compaction\",\"content\":null}}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_stop\",\"index\":2,\"incomplete\":true}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\"}}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"content_block_stop\",\"index\":3,\"incomplete\":true}", mut out_mix)?
+    anthropic_feed_data(mut st_mix, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}", mut out_mix)?
+    anthropic_finish(mut st_mix, mut out_mix, .RequireReason)?
+    let saw_rend_nosig = false
+    let saw_tend = false
+    for i in 0u64..out_mix.len() {
+        if out_mix[i] is .ReasoningEnd { signature, .. } {
+            if signature.is_none() { saw_rend_nosig = true }
+        }
+        if out_mix[i] is .TextEnd { saw_tend = true }
+    }
+    assert saw_rend_nosig && saw_tend && oacrt_join_text(out_mix) == "partial"
+    assert antt_count_kind(out_mix, 1) == 0u64 && antt_count_kind(out_mix, 2) == 0u64
+
+    let st_bad_inc = AnthropicStreamState.new()
+    let out_bad_inc: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_bad_inc, s0, mut out_bad_inc)?
+    let bad_inc = "{\"type\":\"content_block_stop\",\"index\":0,\"incomplete\":\"yes\"}"
+    assert antrt_is_invalid(antrt_try_feed(mut st_bad_inc, bad_inc, mut out_bad_inc))
+
+    // Parallel tool calls: call_1 releases before tool-input-start:call_2; only call_2 is gated on
+    // the terminal stop_reason.
+    let s1 = "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"call_2\",\"name\":\"shell\",\"input\":{}}}"
+    let d1 = "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"cmd\\\":\\\"pwd\\\"}\"}}"
+    let e1 = "{\"type\":\"content_block_stop\",\"index\":1}"
+    let par_reasons = ["tool_use", "refusal", "max_tokens"]
+    for i in 0u64..par_reasons.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, s0, mut out)?
+        anthropic_feed_data(mut st, d0, mut out)?
+        anthropic_feed_data(mut st, e0, mut out)?
+        anthropic_feed_data(mut st, s1, mut out)?
+        anthropic_feed_data(mut st, d1, mut out)?
+        anthropic_feed_data(mut st, e1, mut out)?
+        let rs = par_reasons[i]
+        let mf = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${rs}\"}}"
+        anthropic_feed_data(mut st, mf, mut out)?
+        anthropic_feed_data(mut st, "{\"type\":\"message_stop\"}", mut out)?
+        anthropic_finish(mut st, mut out, .RequireReason)?
+        let want: Vec<str> = if i == 0u64 {
+            [
+                "tool-input-start:call_1",
+                "tool-input-delta:call_1",
+                "tool-input-end:call_1",
+                "tool-call:call_1",
+                "tool-input-start:call_2",
+                "tool-input-delta:call_2",
+                "tool-input-end:call_2",
+                "tool-call:call_2",
+                "finish",
+            ]
+        } else {
+            [
+                "tool-input-start:call_1",
+                "tool-input-delta:call_1",
+                "tool-input-end:call_1",
+                "tool-call:call_1",
+                "tool-input-start:call_2",
+                "tool-input-delta:call_2",
+                "tool-input-end:call_2",
+                "finish",
+            ]
+        }
+        assert ait_str_vec_eq(tool_event_tags(out), want)
+    }
+}
+
+test "ant skips blank text before debiting cache budget for user and assistant" {
+    let cfg = provider_anthropic("k")
+    let h0 = CacheHint.ephemeral(.None)
+    let h5 = CacheHint.ephemeral(.Some(CACHE_TTL_5M))
+    let roles: Vec<Role> = [.User, .Assistant]
+    for ri in 0u64..roles.len() {
+        let req = Request {
+            model: "claude-sonnet-4",
+            messages: [
+                Message {
+                    role: roles[ri],
+                    parts: [
+                        .Text { text: "   \n\t" },
+                        .Text { text: "" },
+                        .Text { text: "keep" },
+                    ],
+                },
+            ],
+            part_cache_hints: [
+                PartCacheHint { message_index: 0u64, part_index: 0u64, hint: h0 },
+                PartCacheHint { message_index: 0u64, part_index: 1u64, hint: h0 },
+                PartCacheHint { message_index: 0u64, part_index: 2u64, hint: h5 },
+            ],
+            cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(1u64) }),
+        }
+        let body = anthropic_encode_request(req, cfg)
+        assert count_cache_controls(body) == 1u64
+        let root = std.json.decode<std.json.Value>(body)?
+        let .Some(msgs) = ai.internal.json_get(root, "messages") else { assert false; return }
+        let .Some(m0) = ais_opt_at(msgs, 0u64) else { assert false; return }
+        let .Some(content) = ai.internal.json_get(m0, "content") else { assert false; return }
+        assert ais_opt_at(content, 0u64).is_some()
+        assert ais_opt_at(content, 1u64).is_none()
+        assert antt_msg_block_str(root, 0u64, 0u64, "text") == "keep"
+        assert msg_cache_control(root, 0u64, 0u64) == .Some("ephemeral:5m")
+    }
+}
+
+test "ant handles repeated message_start, conflicting stop_reason, and missing finish_reason" {
+    let ms1 = "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":4,\"output_tokens\":1}}}"
+    let ms2 = "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12}}}"
+    let end_turn = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}"
+    let max_tok = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}"
+    let mstop = "{\"type\":\"message_stop\"}"
+
+    // Repeated pre-terminal message_start emits one StepStart and merges usage right-biased.
+    let st = AnthropicStreamState.new()
+    let out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st, ms1, mut out)?
+    let after_first = out.len()
+    anthropic_feed_data(mut st, ms2, mut out)?
+    assert out.len() == after_first
+    let step_starts = 0u64
+    for i in 0u64..out.len() {
+        if out[i] is .StepStart { step_starts += 1u64 }
+    }
+    assert step_starts == 1u64
+    assert st.usage.cache_read_tokens == 4u64
+    assert st.usage.input_tokens == 16u64
+    assert st.usage.output_tokens == 1u64
+    assert st.usage.total_tokens == 17u64
+
+    // Identical repeated stop_reason is accepted; message_start after stop_reason is rejected and latched.
+    anthropic_feed_data(mut st, end_turn, mut out)?
+    anthropic_feed_data(mut st, end_turn, mut out)?
+    let post_sr = antrt_try_feed(mut st, ms2, mut out)
+    assert antrt_is_invalid(post_sr)
+    assert match post_sr { .Some(e) => e.message == "message_start after terminal event", .None => false }
+    assert st.failed_error.is_some()
+
+    // message_stop is not treated as a hard terminal rejection; late events are still accepted.
+    let st_ms = AnthropicStreamState.new()
+    let out_ms: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_ms, mstop, mut out_ms)?
+    assert antrt_try_feed(mut st_ms, ms1, mut out_ms).is_none()
+
+    let st_sr_after = AnthropicStreamState.new()
+    let out_sr_after: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_sr_after, mstop, mut out_sr_after)?
+    assert antrt_try_feed(mut st_sr_after, end_turn, mut out_sr_after).is_none()
+    assert st_sr_after.finish_reason == .Some(.Stop)
+
+    // Conflicting terminal stop_reason fails with InvalidOutput and latches.
+    let st_cf = AnthropicStreamState.new()
+    let out_cf: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_cf, end_turn, mut out_cf)?
+    let e_cf = antrt_try_feed(mut st_cf, max_tok, mut out_cf)
+    assert antrt_is_invalid(e_cf)
+    assert match e_cf { .Some(e) => e.message == "conflicting terminal stop_reason", .None => false }
+    assert st_cf.failed_error.is_some() && antrt_is_invalid(antrt_try_finish(mut st_cf, mut out_cf, .RequireReason))
+
+    // Missing finish_reason fails with retryable IncompleteStream when required, else defaults to Stop.
+    let st_miss = AnthropicStreamState.new()
+    let out_miss: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_miss, ms1, mut out_miss)?
+    anthropic_feed_data(mut st_miss, mstop, mut out_miss)?
+    let e_miss = antrt_try_finish(mut st_miss, mut out_miss, .RequireReason)
+    assert match e_miss {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable && e.message == "missing finish_reason",
+        .None => false,
+    }
+    anthropic_finish(mut st_miss, mut out_miss, .AllowPartial)?
+    assert ait_finish_reason(out_miss) == .Some(.Stop)
+}
+
+test "ant preserves cache hint on multi-part mid-run system update within budget" {
+    let config = provider_anthropic("k")
+    let h5 = CacheHint.ephemeral(.Some(CACHE_TTL_5M))
+    let h1 = CacheHint.ephemeral(.Some(CACHE_TTL_1H))
+    let h0 = CacheHint.ephemeral(.None)
+    let base_msgs: Vec<Message> = [
+        Message { role: .User, parts: [.Text { text: "hi" }] },
+        Message { role: .System, parts: [.Text { text: "first" }, .Text { text: "second" }] },
+    ]
+
+    // Only the first text part is marked; the unmarked trailing part must not clear it.
+    let first_req = Request {
+        model: "claude-sonnet-4",
+        messages: base_msgs.clone(),
+        part_cache_hints: [PartCacheHint { message_index: 1u64, part_index: 0u64, hint: h5 }],
+    }
+    let first_body = anthropic_encode_request(first_req, config)
+    let first_root = std.json.decode<std.json.Value>(first_body)?
+    assert count_cache_controls(first_body) == 1u64
+    assert msg_cache_control(first_root, 0u64, 0u64).is_none()
+    assert msg_cache_control(first_root, 1u64, 0u64) == .Some("ephemeral:5m")
+
+    // First-part breakpoint counts against and respects the request cache budget.
+    let capped_req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .System, parts: [.Text { text: "first" }, .Text { text: "second" }] },
+            Message { role: .User, parts: [.Text { text: "later" }], cache: .Some(h0) },
+        ],
+        part_cache_hints: [PartCacheHint { message_index: 1u64, part_index: 0u64, hint: h5 }],
+        cache_explicit: .Some(ExplicitCache { max_breakpoints: .Some(1u64) }),
+    }
+    let capped_body = anthropic_encode_request(capped_req, config)
+    let capped_root = std.json.decode<std.json.Value>(capped_body)?
+    assert count_cache_controls(capped_body) == 1u64
+    assert msg_cache_control(capped_root, 1u64, 0u64) == .Some("ephemeral:5m")
+    assert msg_cache_control(capped_root, 2u64, 0u64).is_none()
+
+    // Both parts unmarked emits no cache_control.
+    let none_req = Request {
+        model: "claude-sonnet-4",
+        messages: base_msgs.clone(),
+    }
+    let none_body = anthropic_encode_request(none_req, config)
+    let none_root = std.json.decode<std.json.Value>(none_body)?
+    assert count_cache_controls(none_body) == 0u64
+    assert msg_cache_control(none_root, 1u64, 0u64).is_none()
+
+    // Only the second text part is marked.
+    let second_req = Request {
+        model: "claude-sonnet-4",
+        messages: base_msgs.clone(),
+        part_cache_hints: [PartCacheHint { message_index: 1u64, part_index: 1u64, hint: h1 }],
+    }
+    let second_body = anthropic_encode_request(second_req, config)
+    let second_root = std.json.decode<std.json.Value>(second_body)?
+    assert count_cache_controls(second_body) == 1u64
+    assert msg_cache_control(second_root, 1u64, 0u64) == .Some("ephemeral:1h")
+
+    // Both parts marked keeps the last hint and emits a single breakpoint on the folded block.
+    let both_req = Request {
+        model: "claude-sonnet-4",
+        messages: base_msgs,
+        part_cache_hints: [
+            PartCacheHint { message_index: 1u64, part_index: 0u64, hint: h5 },
+            PartCacheHint { message_index: 1u64, part_index: 1u64, hint: h1 },
+        ],
+    }
+    let both_body = anthropic_encode_request(both_req, config)
+    let both_root = std.json.decode<std.json.Value>(both_body)?
+    assert count_cache_controls(both_body) == 1u64
+    assert msg_cache_control(both_root, 1u64, 0u64) == .Some("ephemeral:1h")
+}
+
+test "ant validates temperature_raw and tool parameters_json" {
+    let config = provider_anthropic("k")
+    let bad_temps: Vec<str> = ["Infinity", "not-a-num"]
+    for i in 0u64..bad_temps.len() {
+        let req = Request {
+            model: "claude-sonnet-4",
+            messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+            temperature_raw: .Some(bad_temps[i].clone()),
+        }
+        let body = anthropic_encode_request(req, config)
+        let root = std.json.decode<std.json.Value>(body)?
+        assert ai.internal.json_get(root, "temperature").is_none()
+    }
+
+    let ok_req = Request {
+        model: "claude-sonnet-4",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        temperature_raw: .Some("0.25"),
+        tools: [
+            ToolDef { name: "bad", description: "d", parameters_json: "{bad" },
+            ToolDef { name: "arr", description: "d", parameters_json: "[1]" },
+            ToolDef { name: "ok", description: "d", parameters_json: " { \"type\" : \"object\" , \"properties\" : { \"q\" : { \"type\" : \"string\" } } } " },
+        ],
+    }
+    let ok_body = anthropic_encode_request(ok_req, config)
+    let ok_root = std.json.decode<std.json.Value>(ok_body)?
+    let .Some(temp_v) = ai.internal.json_get(ok_root, "temperature") else { assert false; return }
+    assert std.json.encode<std.json.Value>(temp_v) == "0.25"
+    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(t0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
+    let .Some(t1) = ais_opt_at(tools_v, 1u64) else { assert false; return }
+    let .Some(t2) = ais_opt_at(tools_v, 2u64) else { assert false; return }
+    let .Some(s0) = ai.internal.json_get(t0, "input_schema") else { assert false; return }
+    let .Some(s1) = ai.internal.json_get(t1, "input_schema") else { assert false; return }
+    let .Some(s2) = ai.internal.json_get(t2, "input_schema") else { assert false; return }
+    assert std.json.encode<std.json.Value>(s0) == "{}"
+    assert std.json.encode<std.json.Value>(s1) == "{}"
+    assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
+}
+
+test "ant emits system update once as user turn between assistant tool calls without tool result" {
+    let req = Request {
+        model: "claude-sonnet-4",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+            Message { role: .System, parts: [.Text { text: "mid update" }] },
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c2", name: "write", arguments_json: "{}" }],
+            },
+        ],
+    }
+    let body = anthropic_encode_request(req, provider_anthropic("k"))
+    let root = std.json.decode<std.json.Value>(body)?
+    assert ai.internal.json_get(root, "system").is_none()
+    let want = "{\"model\":\"claude-sonnet-4\",\"messages\":[{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"<system-update>\\nmid update\\n</system-update>\"}]},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"write\",\"input\":{}}]}],\"stream\":true,\"max_tokens\":32000}"
+    assert body == want
+}
+
+priv struct AntrtStopCase {
+    priv raw_reason: str,
+    priv want_tool_calls: u64,
+}
+
+test "ant releases held closed tool call on end_turn only and ignores repeated finish" {
+    let cases: Vec<AntrtStopCase> = [
+        AntrtStopCase { raw_reason: "end_turn", want_tool_calls: 1u64 },
+        AntrtStopCase { raw_reason: "pause_turn", want_tool_calls: 0u64 },
+    ]
+    let seen_raw: Vec<str> = []
+    for ci in 0u64..cases.len() {
+        let st = AnthropicStreamState.new()
+        let out: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{}}}", mut out)?
+        anthropic_feed_data(mut st, "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"ok\\\"}\"}}", mut out)?
+        anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut out)?
+        assert antt_count_kind(out, 2) == 0u64
+
+        let stop_raw = cases[ci].raw_reason.clone()
+        anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"${stop_raw}\"}}", mut out)?
+        anthropic_finish(mut st, mut out, .RequireReason)?
+
+        let tool_calls = 0u64
+        let finishes = 0u64
+        for ei in 0u64..out.len() {
+            if out[ei] is .ToolCall { id, name, arguments_json, .. } {
+                assert id == "t0" && name == "search" && arguments_json == "{\"q\":\"ok\"}"
+                tool_calls += 1u64
+            } else if out[ei] is .Finish { reason, raw_reason, .. } {
+                assert reason == .Stop && raw_reason == stop_raw
+                seen_raw.push(raw_reason.clone())
+                finishes += 1u64
+            }
+        }
+        assert tool_calls == cases[ci].want_tool_calls
+        assert finishes == 1u64
+
+        let after_first = out.len()
+        anthropic_finish(mut st, mut out, .RequireReason)?
+        anthropic_finish(mut st, mut out, .AllowPartial)?
+        assert out.len() == after_first
+    }
+    assert seen_raw.len() == 2u64 && seen_raw[0u64] != seen_raw[1u64]
+}
+
+test "ant maps model_context_window_exceeded to Length and skips empty root.message on error" {
+    let st = AnthropicStreamState.new()
+    let out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{}}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"content_block_stop\",\"index\":0}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"model_context_window_exceeded\"}}", mut out)?
+    anthropic_feed_data(mut st, "{\"type\":\"message_stop\"}", mut out)?
+    anthropic_finish(mut st, mut out, .RequireReason)?
+    assert st.failed_error.is_none() && antt_count_kind(out, 2) == 0u64
+    assert ait_finish_reason(out) == .Some(.Length) && st.raw_finish == "model_context_window_exceeded"
+
+    let st_err = AnthropicStreamState.new()
+    let out_err: Vec<StreamEvent> = []
+    let .Some(err) = antrt_try_feed(mut st_err, "{\"type\":\"error\",\"message\":\"\",\"error\":{\"type\":\"rate_limit_error\",\"status\":429,\"message\":\"slow down\"}}", mut out_err) else {
+        assert false
+        return
+    }
+    assert err.kind == .RateLimit && err.status == 429u16 && err.retryable && err.message == "slow down"
+    assert st_err.failed_error.is_some()
+}
+
+test "ant validates message_delta delta, ignores untyped/unknown/fallback StepStart, rejects non-string type, and skips empty error fields" {
+    let bad_md: Vec<str> = [
+        "{\"type\":\"message_delta\"}",
+        "{\"type\":\"message_delta\",\"delta\":null}",
+        "{\"type\":\"message_delta\",\"delta\":123}",
+        "{\"type\":\"message_delta\",\"delta\":\"x\"}",
+        "{\"type\":\"message_delta\",\"delta\":true}",
+        "{\"type\":\"message_delta\",\"delta\":[]}",
+    ]
+    for i: u64 in 0u64..bad_md.len() {
+        let st0 = AnthropicStreamState.new()
+        let out0: Vec<StreamEvent> = []
+        assert antrt_is_invalid(antrt_try_feed(mut st0, bad_md[i], mut out0))
+        assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64
+
+        let st_p = AnthropicStreamState.new()
+        let out_p: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st_p, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"t0\",\"name\":\"search\",\"input\":{}}}", mut out_p)?
+        anthropic_feed_data(mut st_p, "{\"type\":\"content_block_stop\",\"index\":0}", mut out_p)?
+        assert antrt_is_invalid(antrt_try_feed(mut st_p, bad_md[i], mut out_p))
+        assert st_p.failed_error.is_some() && antt_count_kind(out_p, 2) == 0u64
+    }
+
+    let st_empty_md = AnthropicStreamState.new()
+    let out_empty_md: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_empty_md, "{\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":10}}", mut out_empty_md)?
+    assert st_empty_md.failed_error.is_none() && st_empty_md.usage.output_tokens == 10u64 && st_empty_md.finish_reason.is_none()
+
+    let quiet: Vec<str> = [
+        "{}",
+        "{\"keepalive\":true}",
+        "{\"type\":\"future_event\",\"x\":1}",
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"fallback\"}}",
+    ]
+    for qi: u64 in 0u64..quiet.len() {
+        let st_q = AnthropicStreamState.new()
+        let out_q: Vec<StreamEvent> = []
+        anthropic_feed_data(mut st_q, quiet[qi], mut out_q)?
+        assert st_q.failed_error.is_none() && !st_q.step_started && out_q.len() == 0u64
+    }
+
+    let st_fb_lone = AnthropicStreamState.new()
+    let out_fb_lone: Vec<StreamEvent> = []
+    anthropic_feed_data(mut st_fb_lone, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"fallback\"}}", mut out_fb_lone)?
+    anthropic_feed_data(mut st_fb_lone, "{\"type\":\"content_block_stop\",\"index\":0}", mut out_fb_lone)?
+    assert st_fb_lone.failed_error.is_none() && !st_fb_lone.step_started && out_fb_lone.len() == 0u64
+
+    let bad_types: Vec<str> = [
+        "{\"type\":null}",
+        "{\"type\":123}",
+        "{\"type\":true}",
+        "{\"type\":[]}",
+        "{\"type\":{}}",
+    ]
+    for ti: u64 in 0u64..bad_types.len() {
+        let st_t = AnthropicStreamState.new()
+        let out_t: Vec<StreamEvent> = []
+        assert antrt_is_invalid(antrt_try_feed(mut st_t, bad_types[ti], mut out_t))
+        assert st_t.failed_error.is_some() && !st_t.step_started && out_t.len() == 0u64
+    }
+
+    let st_untyped_err = AnthropicStreamState.new()
+    let out_untyped_err: Vec<StreamEvent> = []
+    let .Some(uerr) = antrt_try_feed(mut st_untyped_err, "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"\"}}", mut out_untyped_err) else {
+        assert false
+        return
+    }
+    assert uerr.kind == .ProviderInternal && uerr.retryable && uerr.message == "overloaded_error"
+
+    let st_blank_err = AnthropicStreamState.new()
+    let out_blank_err: Vec<StreamEvent> = []
+    let .Some(berr) = antrt_try_feed(mut st_blank_err, "{\"type\":\"error\",\"error\":{\"type\":\"\",\"message\":\"\"}}", mut out_blank_err) else {
+        assert false
+        return
+    }
+    assert berr.message == "provider error"
+}

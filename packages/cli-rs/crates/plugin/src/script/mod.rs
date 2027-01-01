@@ -74,8 +74,8 @@ impl Built {
     pub fn define(self, options: Option<&str>, memory: usize) -> Result<(Definition, ErrorFn), String> {
         let compiled = Rc::new(self.compiled);
         let options = options.map(str::to_owned);
-        let run: crate::LinkedSetup = Rc::new(move |setup, limits| {
-            bind::setup(&compiled, setup, limits.overrun, memory, options.as_deref()).map(drop)
+        let run: crate::LinkedSetup = Rc::new(move |setup, limits, host| {
+            bind::setup_with_host(&compiled, setup, limits.overrun, memory, options.as_deref(), Some(host)).map(drop)
         });
         let definition = crate::linked(self.manifest.id, run, true);
         let error = definition.error.clone().ok_or("a linked definition reports its failure")?;

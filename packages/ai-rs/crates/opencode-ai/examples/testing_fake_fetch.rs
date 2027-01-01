@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use bytes::Bytes;
 use opencode_ai::providers::openai;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{Client, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 use serde_json::json;
 
 async fn run() -> Result<(String, usize)> {
@@ -47,11 +47,11 @@ async fn run() -> Result<(String, usize)> {
                     .collect();
                 let mut headers = BTreeMap::new();
                 headers.insert("content-type".into(), "text/event-stream".into());
-                Ok(HttpResponse {
-                    status: 200,
+                Ok(HttpResponse::new(
+                    200,
                     headers,
-                    body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
-                })
+                    Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(sse))])),
+                ))
             })
         }
     }
@@ -61,7 +61,7 @@ async fn run() -> Result<(String, usize)> {
         .transport(Arc::new(FakeTransport(Arc::clone(&sent))))
         .build()?;
     let answer = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             openai::OpenAi::from_env()
                 .api_key("test")
                 .model("gpt-4.1-mini"),

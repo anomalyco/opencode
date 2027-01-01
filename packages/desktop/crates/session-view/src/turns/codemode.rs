@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 pub use opencode_kit::model::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, FLATTEN_THRESHOLD, split_tool_namespace};
 use opencode_kit::model::{Attachment, CollapsedCallStatus, CollapsedCallSummary, ToolPayload, ToolStatus};
+use opencode_ui::virtual_key::format_u64;
 
 use crate::activity::rules;
 use crate::tools::{Call, strip_ansi};
@@ -37,7 +38,6 @@ struct VisibleCollapsed<I> {
 fn visible_collapsed<'a>(
     status: &ToolStatus,
     payload: &'a ToolPayload,
-    script_diffs: bool,
     execute_block: bool,
 ) -> Option<VisibleCollapsed<impl Iterator<Item = (usize, &'a CollapsedCallSummary)>>> {
     if execute_block || *status == ToolStatus::Pending {
@@ -48,8 +48,7 @@ fn visible_collapsed<'a>(
     if collapsed.is_empty() || collapsed.len() > FLATTEN_THRESHOLD {
         return None;
     }
-    let has_script_files = script_diffs
-        && rules::script_change_summaries("execute", status, summary).next().is_some();
+    let has_script_files = rules::script_change_summaries("execute", status, summary).next().is_some();
     let calls = collapsed.iter().enumerate().filter(move |(_, call)| {
         !(has_script_files && is_edit_tool(&call.tool) && call.status != CollapsedCallStatus::Error)
     });
@@ -65,10 +64,9 @@ pub fn flatten_execute_parts(
     status: &ToolStatus,
     payload: &ToolPayload,
     files: &[Attachment],
-    script_diffs: bool,
     execute_block: bool,
 ) -> Option<Vec<SyntheticTool>> {
-    let vis = visible_collapsed(status, payload, script_diffs, execute_block)?;
+    let vis = visible_collapsed(status, payload, execute_block)?;
     let images: Vec<Attachment> = files.iter().filter(|f| f.mime.starts_with("image/")).cloned().collect();
     let mut parts: Vec<SyntheticTool> = Vec::with_capacity(vis.len + 1);
     // Keep the script report ahead of its calls, including when an inner call failed.
@@ -115,16 +113,23 @@ pub(super) fn resolve_shared_part(
     payload: &ToolPayload,
     files: &[Attachment],
     call_index: Option<u32>,
-    script_diffs: bool,
 ) -> Option<Rc<SyntheticTool>> {
-    let target_id = match call_index {
-        Some(idx) => format!("{parent_id}:call:{idx}"),
-        None => format!("{parent_id}:error"),
-    };
-    shared_execute_parts(parent_id, status, payload, files, script_diffs, false)?
-        .iter()
-        .find(|p| p.id == target_id)
-        .cloned()
+    let parts = shared_execute_parts(parent_id, status, payload, files, false)?;
+    match call_index {
+        Some(idx) => {
+            let mut buf = [0u8; 20];
+            let digits = format_u64(u64::from(idx), &mut buf);
+            parts.iter().find(|p| {
+                p.id.strip_prefix(parent_id)
+                    .and_then(|rest| rest.strip_prefix(":call:"))
+                    == Some(digits)
+            })
+        }
+        None => parts
+            .iter()
+            .find(|p| p.id.strip_prefix(parent_id) == Some(":error")),
+    }
+    .cloned()
 }
 
 /// Allocation-free O(1) structural signature hash for `projection::shape` over [`ToolPayload`].
@@ -132,12 +137,11 @@ pub(crate) fn hash_execute_flattened_signature(
     parent_id: &str,
     status: &ToolStatus,
     payload: &ToolPayload,
-    script_diffs: bool,
     execute_block: bool,
     h: &mut impl std::hash::Hasher,
 ) {
     use std::hash::Hash;
-    let Some(vis) = visible_collapsed(status, payload, script_diffs, execute_block) else {
+    let Some(vis) = visible_collapsed(status, payload, execute_block) else {
         0u8.hash(h);
         return;
     };
@@ -226,7 +230,7 @@ fn record_script_output<'a>(
     }
 }
 
-/// Computes in-group Output placement for flat `execute` calls under `full_codemode`
+/// Computes in-group Output placement for flat `execute` calls
 /// (`packages/session-ui/src/timeline/script-output.ts:57-65`, `opencode#67434`).
 pub fn script_output_for_steps<'a>(steps: &[super::Step<'a>], flat: bool) -> crate::tools::script::OutputPlacement<'a> {
     let mut out = crate::tools::script::OutputPlacement::default();

@@ -68,7 +68,7 @@ pub(crate) struct WorkspaceToolsModule {
     pub(crate) open_home_result: fn(&mut App, &str, &mut Tx),
     pub(crate) home_search_open: fn(&App) -> bool,
     pub(crate) home_search_loading: fn(&App) -> bool,
-    pub(crate) home_search_active: fn(&App, &[String]) -> Option<String>,
+    pub(crate) home_search_active: fn(&App, &[&SessionInfo]) -> Option<usize>,
     pub(crate) home_search_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) poll_home_search: fn(&mut App, &mut Tx) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -106,6 +106,10 @@ fn home_search_results_impl<'a>(s: &'a App, selected: Option<&Project>) -> Vec<&
 
 fn home_roots_impl<'a>(s: &'a App, selected: Option<&Project>) -> Vec<&'a SessionInfo> {
     home_search::home_roots(s, selected).collect()
+}
+
+fn home_search_active_impl(s: &App, results: &[&SessionInfo]) -> Option<usize> {
+    home_search::home_search_active(s, results)
 }
 
 #[cfg(feature = "perf-monitor")]
@@ -188,7 +192,7 @@ pub(super) fn build_module() -> WorkspaceToolsModule {
         open_home_result: |s, id, tx| home_search::open_home_result(s, id, tx),
         home_search_open: |s| home_search::home_search_open(s),
         home_search_loading: |s| home_search::home_search_loading(s),
-        home_search_active: |s, ids| home_search::home_search_active(s, ids),
+        home_search_active: home_search_active_impl,
         home_search_key: |s, ev, tx| home_search::home_search_key(s, ev, tx),
         poll_home_search: |s, tx| home_search::poll_home_search(s, tx),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

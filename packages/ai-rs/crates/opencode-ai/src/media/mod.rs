@@ -20,7 +20,7 @@ macro_rules! define_media_await_call {
 
         impl<'a> $Name<'a> {
             /// Configure queued-job polling interval and deadline.
-            pub fn poll(mut self, poll: crate::media::job::PollConfig) -> Self {
+            pub fn poll(mut self, poll: crate::media::job::PollOptions) -> Self {
                 self.options.poll = poll;
                 self
             }
@@ -31,6 +31,18 @@ macro_rules! define_media_await_call {
                 middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
             ) -> Self {
                 self.options.run = self.options.run.middleware(middleware);
+                self
+            }
+
+            /// Override the client's retry policy for this call.
+            pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+                self.options.run = self.options.run.retry(options);
+                self
+            }
+
+            /// Disable automatic retries for this call, overriding the client's default.
+            pub fn no_retry(mut self) -> Self {
+                self.options.run = self.options.run.no_retry();
                 self
             }
 
@@ -88,6 +100,18 @@ macro_rules! define_media_run_call {
                 middleware: std::sync::Arc<dyn crate::transport::HttpMiddleware>,
             ) -> Self {
                 self.options = self.options.middleware(middleware);
+                self
+            }
+
+            /// Override the client's retry policy for this call.
+            pub fn retry(mut self, options: crate::retry::RetryOptions) -> Self {
+                self.options = self.options.retry(options);
+                self
+            }
+
+            /// Disable automatic retries for this call, overriding the client's default.
+            pub fn no_retry(mut self) -> Self {
+                self.options = self.options.no_retry();
                 self
             }
 
@@ -183,10 +207,12 @@ pub mod extraction;
 pub mod image;
 pub(crate) mod io;
 pub mod job;
-#[cfg(any_media_modality)]
+#[cfg(any(any_media_modality, feature = "experimental"))]
 pub(crate) mod multipart;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod protocol;
+#[cfg(feature = "experimental")]
+pub mod realtime;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(feature = "transcription")]
@@ -217,32 +243,52 @@ use std::pin::Pin;
 #[cfg(feature = "speech")]
 use std::task::{Context, Poll};
 
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 use bytes::Bytes;
 #[cfg(feature = "speech")]
 use futures_core::Stream;
 #[cfg(any_media_http)]
 use futures_util::StreamExt;
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 use serde_json::{Map, Value};
 
 #[cfg(any_media_http)]
 use crate::client::RunOptions;
-#[cfg(any_media_http)]
-use crate::error::{AiError, AiErrorReason, Result};
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
+use crate::error::{AiError, Result};
+#[cfg(any_media_modality)]
 use crate::media::multipart::MultipartForm;
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 use crate::provider::Model;
-#[cfg(any_media_http)]
-use crate::schema::options::HttpOptions;
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
+use crate::schema::options::{HttpOptions, RequestEncoding};
+#[cfg(any_media_modality)]
 use crate::secret::Secret;
 #[cfg(any_media_http)]
-use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBodyStream};
+use crate::transport::TimedBodyStream;
+#[cfg(any_media_modality)]
+use crate::transport::{ExecutedResponse, HttpMiddleware, HttpRequest, RequestExecutor};
+
+#[cfg(any(
+    any_media_modality,
+    feature = "embedding",
+    feature = "decision",
+    feature = "experimental"
+))]
+pub(crate) fn merge_native_defaults(
+    model: &crate::provider::Model,
+    native: &crate::schema::options::NativeMap,
+) -> crate::schema::options::NativeMap {
+    if model.native_defaults().is_empty() {
+        return native.clone();
+    }
+    let mut merged = model.native_defaults().clone();
+    crate::schema::options::deep_merge_json(&mut merged, native.clone());
+    merged
+}
 
 /// Whether a streaming media protocol was invoked via `generate` or `stream`.
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MediaMode {
     Generate,
@@ -250,11 +296,11 @@ pub(crate) enum MediaMode {
 }
 
 /// Ordered query parameters supporting repeated keys (`keyterm=a&keyterm=b`).
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 pub(crate) type MediaQuery = Vec<(String, String)>;
 
 /// Encoded outbound media body produced by a protocol.
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 #[derive(Debug, Clone)]
 pub(crate) enum MediaBody {
     Json {
@@ -264,6 +310,7 @@ pub(crate) enum MediaBody {
     Multipart {
         form: MultipartForm,
     },
+    #[cfg(any_media_http)]
     Binary {
         data: Bytes,
         content_type: String,
@@ -271,7 +318,7 @@ pub(crate) enum MediaBody {
     },
 }
 
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 impl MediaBody {
     pub fn json(value: Map<String, Value>) -> Self {
         Self::Json {
@@ -280,6 +327,7 @@ impl MediaBody {
         }
     }
 
+    #[cfg(any_media_http)]
     pub fn json_with_query(value: Map<String, Value>, query: MediaQuery) -> Self {
         Self::Json { value, query }
     }
@@ -288,6 +336,7 @@ impl MediaBody {
         Self::Multipart { form }
     }
 
+    #[cfg(any_media_http)]
     pub fn binary(data: Bytes, content_type: impl Into<String>, query: MediaQuery) -> Self {
         Self::Binary {
             data,
@@ -296,6 +345,7 @@ impl MediaBody {
         }
     }
 
+    #[cfg(any_media_http)]
     pub fn query(&self) -> Option<&MediaQuery> {
         match self {
             Self::Json { query, .. } | Self::Binary { query, .. } => Some(query),
@@ -308,6 +358,39 @@ impl MediaBody {
             Self::Json { value, .. } => Some(value),
             _ => None,
         }
+    }
+
+    pub(crate) fn apply_to(
+        &self,
+        req: &mut HttpRequest,
+        encoding: Option<RequestEncoding>,
+    ) -> Result<()> {
+        match self {
+            Self::Json { value, .. } => {
+                let bytes = serde_json::to_vec(value).map_err(|err| {
+                    AiError::invalid_request(format!("Failed to serialize request body: {err}"))
+                })?;
+                if !req.headers.contains_key("content-type") {
+                    req.set_header("content-type", "application/json");
+                }
+                req.body = Some(Bytes::from(bytes));
+                req.apply_encoding(encoding)?;
+            }
+            #[cfg(any_media_http)]
+            Self::Binary {
+                data, content_type, ..
+            } => {
+                req.set_header("content-type", content_type.clone());
+                req.body = Some(data.clone());
+            }
+            Self::Multipart { form } => {
+                // Multipart owns content-type with its generated boundary; any caller content-type is replaced.
+                let (content_type, bytes) = form.encode();
+                req.set_header("content-type", content_type);
+                req.body = Some(bytes);
+            }
+        }
+        Ok(())
     }
 }
 
@@ -457,6 +540,52 @@ impl MediaSender {
     }
 }
 
+/// Shared outbound media HTTP request specification for [`send_media_request`].
+#[cfg(any_media_modality)]
+pub(crate) struct MediaHttpRequest<'a> {
+    pub model: &'a Model,
+    pub method: &'a str,
+    pub url: String,
+    pub body: Option<&'a MediaBody>,
+    pub fixed_headers: &'a [(&'a str, &'a str)],
+    pub merged_http: &'a HttpOptions,
+    pub api_key: Option<&'a Secret>,
+    pub middlewares: &'a [std::sync::Arc<dyn HttpMiddleware>],
+}
+
+/// Apply standard header precedence, auth, [`MediaBody`] encoding, and `apply_custom` signing, then
+/// execute through [`RequestExecutor`].
+#[cfg(any_media_modality)]
+pub(crate) async fn send_media_request(
+    executor: &RequestExecutor,
+    spec: MediaHttpRequest<'_>,
+) -> Result<ExecutedResponse> {
+    let auth_headers = spec
+        .model
+        .auth()
+        .resolve_async(spec.model.provider(), spec.api_key)
+        .await?;
+    let mut http_request = HttpRequest::new(spec.method, spec.url);
+    crate::protocols::shared::apply_request_headers(
+        &mut http_request,
+        spec.model,
+        spec.fixed_headers,
+        None,
+        auth_headers,
+        spec.merged_http,
+    );
+    if let Some(body) = spec.body {
+        body.apply_to(&mut http_request, spec.merged_http.encoding)?;
+    }
+    spec.model
+        .auth()
+        .apply_custom(&mut http_request, spec.api_key)?;
+    let timeouts = spec.merged_http.timeout.unwrap_or_default();
+    executor
+        .execute(http_request, timeouts, spec.middlewares)
+        .await
+}
+
 /// Build and execute one media HTTP request through [`RequestExecutor`].
 #[allow(clippy::too_many_arguments)]
 #[cfg(any_media_http)]
@@ -471,19 +600,7 @@ pub(crate) async fn execute_media_http(
     api_key: Option<&Secret>,
     run: &RunOptions,
 ) -> Result<ExecutedResponse> {
-    let base_url = model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                model.provider(),
-                model.api().name()
-            ),
-        )
-    })?;
-
+    let base_url = model.require_base_url()?;
     let merged_http = model.http().merge(request_http);
     let url = build_media_url(
         base_url,
@@ -492,54 +609,20 @@ pub(crate) async fn execute_media_http(
         model.query(),
         &merged_http.query,
     )?;
-
-    let mut http_request = HttpRequest::new(method, url);
-    for (k, v) in fixed_headers {
-        http_request.set_header(*k, *v);
-    }
-    for (k, v) in model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in model
-        .auth()
-        .resolve_async(model.provider(), api_key)
-        .await?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-
-    match body {
-        None => {}
-        Some(MediaBody::Json { value, .. }) => {
-            let bytes = serde_json::to_vec(&value).map_err(|err| {
-                AiError::invalid_request(format!("Failed to serialize request body: {err}"))
-            })?;
-            http_request.set_header("content-type", "application/json");
-            http_request.body = Some(Bytes::from(bytes));
-        }
-        Some(MediaBody::Binary {
-            data, content_type, ..
-        }) => {
-            http_request.set_header("content-type", content_type);
-            http_request.body = Some(data);
-        }
-        Some(MediaBody::Multipart { form }) => {
-            // Multipart owns content-type with its generated boundary; any caller content-type is replaced.
-            let (content_type, bytes) = form.encode();
-            http_request.set_header("content-type", content_type);
-            http_request.body = Some(bytes);
-        }
-    }
-
-    model.auth().apply_custom(&mut http_request, api_key)?;
-
-    let timeouts = merged_http.timeout.unwrap_or_default();
-    executor
-        .execute(http_request, timeouts, &run.middlewares)
-        .await
+    send_media_request(
+        executor,
+        MediaHttpRequest {
+            model,
+            method,
+            url,
+            body: body.as_ref(),
+            fixed_headers,
+            merged_http: &merged_http,
+            api_key,
+            middlewares: &run.middlewares,
+        },
+    )
+    .await
 }
 
 /// Incremental UTF-8 newline-delimited frame stream (`Framing.lines` in TS) with zero-copy fast path.

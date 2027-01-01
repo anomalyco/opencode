@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -18,6 +19,7 @@ pub(crate) const OCTET_STREAM: &str = "application/octet-stream";
 /// Coarse media category derived from a MIME type (mirrors `Media.kindOf` in TS).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum MediaKind {
     /// Image variant.
     Image,
@@ -69,6 +71,7 @@ pub fn kind_of(media_type: &str) -> MediaKind {
 
 /// Container-independent facts about a media payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MediaInfo {
     /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,6 +98,10 @@ pub struct MediaInfo {
 
 /// Synchronous view of an inline payload (`Bytes` or `Base64`).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct InlineMedia {
     /// Lowercased MIME type.
     pub media_type: String,
@@ -555,23 +562,29 @@ impl MediaAsset {
         })
     }
 
-    /// Synchronous inline payload view; `None` for `Url` and `Ref` sources.
-    pub fn inline(&self) -> Option<InlineMedia> {
-        let base64 = match &self.source {
-            MediaSource::Base64 { data } => data.clone(),
+    fn inline_base64_cow(&self) -> Option<Cow<'_, str>> {
+        match &self.source {
+            MediaSource::Base64 { data } => Some(Cow::Borrowed(data.as_str())),
             MediaSource::Bytes { data } => {
-                if let Some((cached_url, cached)) = self.runtime.cached_base64.get()
-                    && cached_url.is_none()
-                {
-                    cached.clone()
+                let (cached_url, cached) = self
+                    .runtime
+                    .cached_base64
+                    .get_or_init(|| (None, STANDARD.encode(data)));
+                // `source` is public and `runtime` is shared across clones, so the cell may
+                // already hold bytes cached for a prior `Url` source.
+                if cached_url.is_none() {
+                    Some(Cow::Borrowed(cached.as_str()))
                 } else {
-                    let encoded = STANDARD.encode(data);
-                    let _ = self.runtime.cached_base64.set((None, encoded.clone()));
-                    encoded
+                    Some(Cow::Owned(STANDARD.encode(data)))
                 }
             }
-            MediaSource::Url { .. } | MediaSource::Ref { .. } => return None,
-        };
+            MediaSource::Url { .. } | MediaSource::Ref { .. } => None,
+        }
+    }
+
+    /// Synchronous inline payload view; `None` for `Url` and `Ref` sources.
+    pub fn inline(&self) -> Option<InlineMedia> {
+        let base64 = self.inline_base64_cow()?.into_owned();
         let media_type = self.media_type.to_ascii_lowercase();
         let data_url = format!("data:{media_type};base64,{base64}");
         Some(InlineMedia {
@@ -584,8 +597,8 @@ impl MediaAsset {
     /// Return a `data:<mediaType>;base64,...` URL for inline sources, or the raw URL for `Url` sources.
     #[cfg(any(test, fuzzing, any_language_protocol, feature = "transcription"))]
     pub(crate) fn wire_url(&self) -> Option<String> {
-        if let Some(inline) = self.inline() {
-            return Some(inline.data_url);
+        if let Some(data_url) = self.inline_data_url() {
+            return Some(data_url);
         }
         match &self.source {
             MediaSource::Url { url } => Some(url.clone()),
@@ -597,12 +610,14 @@ impl MediaAsset {
 
     /// Return inline base64 payload for `Bytes` or `Base64` sources.
     pub fn inline_base64(&self) -> Option<String> {
-        self.inline().map(|i| i.base64)
+        self.inline_base64_cow().map(Cow::into_owned)
     }
 
     /// Return a `data:<mediaType>;base64,...` URL for inline sources only (`Bytes` or `Base64`).
     pub fn inline_data_url(&self) -> Option<String> {
-        self.inline().map(|i| i.data_url)
+        let base64 = self.inline_base64_cow()?;
+        let media_type = self.media_type.to_ascii_lowercase();
+        Some(format!("data:{media_type};base64,{base64}"))
     }
 
     /// Decode base64 bytes synchronously for inline sources (`Bytes` or `Base64`).
@@ -630,22 +645,7 @@ impl MediaAsset {
     }
 
     /// Return the remote URL if this asset's source is `MediaSource::Url`.
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "cloudflare-ai-gateway",
-        feature = "digitalocean",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai-compatible",
-        feature = "openrouter",
-        feature = "transcription",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(any(proto_open_responses, feature = "transcription"))]
     pub(crate) fn remote_url(&self) -> Option<&str> {
         match &self.source {
             MediaSource::Url { url } => Some(url.as_str()),
@@ -657,8 +657,10 @@ impl MediaAsset {
     #[cfg(any(
         test,
         fuzzing,
+        proto_anthropic_messages,
         proto_openai_chat,
         proto_open_responses,
+        feature = "openai-responses",
         feature = "mistral"
     ))]
     pub(crate) fn from_tool_file(
@@ -674,7 +676,7 @@ impl MediaAsset {
             asset.media_type = mime.to_owned();
             return Some(asset);
         }
-        if uri.starts_with("http://") || uri.starts_with("https://") {
+        if uri.contains("://") {
             return Some(Self::from_url(uri).media_type(mime));
         }
         Some(Self::from_base64(uri, mime))
@@ -698,6 +700,24 @@ pub(crate) fn decode_base64_str(raw: &str) -> std::result::Result<Vec<u8>, base6
         .or_else(|_| URL_SAFE_NO_PAD.decode(&cleaned))
 }
 
+// Callers sniff short prefixes (48–64 bytes), so cap `ftyp` size instead of requiring the full box
+// to be present. 1024 bytes allows 252 compatible brands, forces two leading NUL bytes (rejecting
+// plain text), and bounds scanning.
+const MAX_FTYP_BOX_SIZE: usize = 1024;
+
+fn is_mp4_brand(brand: &[u8]) -> bool {
+    matches!(
+        brand,
+        [b'm', b'p', b'4', _]
+            | b"isom"
+            | [b'i', b's', b'o', b'2'..=b'9']
+            | b"avc1"
+            | b"M4V "
+            | b"dash"
+            | b"f4v "
+    )
+}
+
 /// Sniff a MIME type from leading magic bytes (`packages/ai/src/utils/media-type.ts`).
 pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) {
@@ -706,7 +726,7 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         return Some("image/jpeg");
     }
-    if bytes.starts_with(&[0x47, 0x49, 0x46, 0x38]) {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
         return Some("image/gif");
     }
     if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" {
@@ -720,32 +740,34 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.len() >= 12 && &bytes[0..4] == b"FORM" && matches!(&bytes[8..12], b"AIFF" | b"AIFC") {
         return Some("audio/aiff");
     }
-    if bytes.starts_with(&[0x25, 0x50, 0x44, 0x46]) {
+    if bytes.starts_with(b"%PDF-") {
         return Some("application/pdf");
     }
     if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let brand = &bytes[8..12];
         let box_size = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-        let box_end = box_size.min(bytes.len());
-        let compat_count = box_end.saturating_sub(16) / 4;
-        let has_compat =
-            |needle: &[u8; 4]| (0..compat_count).any(|i| &bytes[16 + i * 4..20 + i * 4] == needle);
-        let generic = matches!(brand, b"mif1" | b"msf1");
-        if matches!(brand, b"avif" | b"avis")
-            || (generic && (has_compat(b"avif") || has_compat(b"avis")))
-        {
-            return Some("image/avif");
+        if (12..=MAX_FTYP_BOX_SIZE).contains(&box_size) && box_size.is_multiple_of(4) {
+            let brand = &bytes[8..12];
+            let box_end = box_size.min(bytes.len());
+            let (compat, _) = bytes[16.min(box_end)..box_end].as_chunks::<4>();
+            let generic = matches!(brand, b"mif1" | b"msf1");
+            if matches!(brand, b"avif" | b"avis")
+                || (generic && (compat.contains(b"avif") || compat.contains(b"avis")))
+            {
+                return Some("image/avif");
+            }
+            if generic || matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx") {
+                return Some("image/heic");
+            }
+            if brand == b"qt  " {
+                return Some("video/quicktime");
+            }
+            if brand == b"M4A " {
+                return Some("audio/mp4");
+            }
+            if is_mp4_brand(brand) || compat.iter().any(|c| is_mp4_brand(c)) {
+                return Some("video/mp4");
+            }
         }
-        if generic || matches!(brand, b"heic" | b"heix" | b"hevc" | b"hevx") {
-            return Some("image/heic");
-        }
-        if brand == b"qt  " {
-            return Some("video/quicktime");
-        }
-        if brand == b"M4A " {
-            return Some("audio/mp4");
-        }
-        return Some("video/mp4");
     }
     if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
         let head = &bytes[4..bytes.len().min(64)];
@@ -777,7 +799,12 @@ pub fn detect_media_type(bytes: &[u8]) -> Option<&'static str> {
         }
         return Some("audio/ogg");
     }
-    if bytes.starts_with(&[0x66, 0x4c, 0x61, 0x43]) {
+    // FLAC stream marker followed by the mandatory 34-byte STREAMINFO metadata block header (RFC 9639 §8.1).
+    if bytes.len() >= 8
+        && &bytes[0..4] == b"fLaC"
+        && (bytes[4] & 0x7f) == 0
+        && &bytes[5..8] == b"\x00\x00\x22"
+    {
         return Some("audio/flac");
     }
     None
@@ -819,19 +846,19 @@ const EXTENSION_ALIASES: &[(&str, &str)] = &[
     ("audio/webm", "webm"),
     ("audio/wave", "wav"),
     ("audio/x-wav", "wav"),
-    ("audio/wave", "wav"),
-    ("audio/mp3", "mp3"),
-    ("audio/m4a", "m4a"),
-    ("audio/x-m4a", "m4a"),
     ("audio/x-flac", "flac"),
     ("audio/aiff", "aiff"),
-    ("audio/x-flac", "flac"),
 ];
 
 /// Media type of a file's contents: sniffed magic bytes first, then the path's extension.
 pub(crate) fn file_media_type(bytes: &[u8], path: &str) -> Option<&'static str> {
     detect_media_type(bytes).or_else(|| {
-        let ext = path.rsplit('.').next()?.to_ascii_lowercase();
+        let name = path.rsplit(['/', '\\']).next()?;
+        let (stem, ext) = name.rsplit_once('.')?;
+        if stem.is_empty() || ext.is_empty() {
+            return None;
+        }
+        let ext = ext.to_ascii_lowercase();
         EXTENSIONS
             .iter()
             .find(|(e, _)| *e == ext)

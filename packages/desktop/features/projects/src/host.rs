@@ -138,14 +138,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     fn tabs(&self) -> Vec<TabSummary> {
         Vec::new()
     }
-    /// Currently selected window tab, if any.
-    fn current_tab(&self) -> Option<TabSummary> {
-        None
-    }
-    /// Selects open window tab `uid`.
-    fn select_tab(&mut self, uid: &str, tx: &mut Tx) {
-        let _ = (uid, tx);
-    }
 
     // --- Directories & routes ---
 
@@ -285,8 +277,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
         let _ = write;
         false
     }
-    /// Triggers a `/api/project` refresh request on the active live server.
-    fn request_projects(&self) {}
     /// Retries server health probes and offline launch reconnection.
     fn retry_servers(&mut self, tx: &mut Tx) {
         let _ = tx;
@@ -319,10 +309,6 @@ pub trait ProjectsHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
     }
     /// Shows a failure toast.
     fn toast_fail(&mut self, title: &str, description: &str) {
-        let _ = (title, description);
-    }
-    /// Shows an informational/success toast.
-    fn toast_say(&mut self, title: &str, description: &str) {
         let _ = (title, description);
     }
     /// Shows a persistent waiting toast and returns its dismissible ID.

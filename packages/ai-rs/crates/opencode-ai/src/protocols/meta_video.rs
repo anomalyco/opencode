@@ -19,7 +19,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::{ImageMeter, Usage, UsageFlow, VideoMeter};
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos";
@@ -43,6 +43,7 @@ const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// Typed native options for Meta Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MetaVideoOptions {
     /// Clip to continue from its last frame: `{ "video_url" }`, `{ "file_id" }` or, for a finished
     /// Muse Video job, `{ "video_id" }`.
@@ -56,7 +57,32 @@ pub struct MetaVideoOptions {
     pub moderation: Option<String>,
 }
 
-impl From<MetaVideoOptions> for NativeOptions {
+impl MetaVideoOptions {
+    /// Create a new `MetaVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set previous video.
+    pub fn previous_video(mut self, previous_video: Value) -> Self {
+        self.previous_video = Some(previous_video);
+        self
+    }
+
+    /// Set safety identifier.
+    pub fn safety_identifier(mut self, safety_identifier: impl Into<String>) -> Self {
+        self.safety_identifier = Some(safety_identifier.into());
+        self
+    }
+
+    /// Set moderation.
+    pub fn moderation(mut self, moderation: impl Into<String>) -> Self {
+        self.moderation = Some(moderation.into());
+        self
+    }
+}
+
+impl From<MetaVideoOptions> for NativeMap {
     fn from(options: MetaVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -227,19 +253,21 @@ impl VideoRouteProtocol for MetaVideoProtocol {
             body.insert("ratio".into(), Value::String(aspect.as_str().to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            let value = match res {
+                Resolution::K4 => "4k",
+                _ => res.as_str(),
+            };
+            body.insert("resolution".into(), Value::String(value.to_owned()));
         }
 
         let native_out: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(_, v)| !v.is_null())
             .map(|(k, v)| (k.clone(), v.clone()))
             .collect();
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -259,7 +287,7 @@ impl VideoRouteProtocol for MetaVideoProtocol {
                     )
                 })?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

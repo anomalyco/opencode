@@ -541,7 +541,8 @@ impl EngineManager {
             }
             self.release_preview(tab_id, tab.preview.as_ref());
             tab.menu.cancel_all();
-            tab.prompts.dismiss_all();
+            tab.prompts.dismiss_for_close();
+            tab.input_guard.lock().unwrap().reset_all(tab_id, &self.out_tx, "The tab was closed.");
             tab.download_alive.store(false, Ordering::Release);
             tab.close_cef(true, &self.events);
             self.downloads.close_tab(tab_id, tab.download_gen);

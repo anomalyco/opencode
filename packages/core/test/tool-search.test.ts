@@ -261,6 +261,27 @@ describe("search tools", () => {
     ),
   )
 
+  for (const [pattern, detail] of [
+    ["foo\\nbar", 'the literal "\\n" is not allowed in a regex'],
+    ["a{1000}{1000}{1000}", "exceeds size limit"],
+  ] as const) {
+    it.live(`reports grep patterns ripgrep refuses to build: ${pattern}`, () =>
+      withTempDir((tmp) =>
+        Effect.promise(() => fs.writeFile(path.join(tmp.path, "file.txt"), "foo\nbar\n")).pipe(
+          Effect.andThen(withTools(tmp.path, (registry) => executeTool(registry, call("grep", { pattern })))),
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              expect(result).toMatchObject({ status: "error", error: { type: "tool.execution" } })
+              if (result.status !== "error" || !result.error) return
+              expect(result.error.message).toStartWith("Invalid regex pattern:")
+              expect(result.error.message).toContain(detail)
+            }),
+          ),
+        ),
+      ),
+    )
+  }
+
   it.live("requires external_directory approval for external grep files and directories", () =>
     Effect.acquireUseRelease(
       Effect.promise(() => Promise.all([tmpdir(), tmpdir()])),

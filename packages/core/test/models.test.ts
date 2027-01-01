@@ -23,7 +23,7 @@ import { SessionUsage } from "@opencode/core/session/usage"
 import { location } from "./fixture/location"
 import { it } from "./lib/effect"
 
-const cacheKey = "models-dev:v10:catalog"
+const cacheKey = "models-dev:v11:catalog"
 const metaKey = `${cacheKey}:meta`
 
 test("normalizes permissive interleaved values to compatibility", () => {
@@ -72,14 +72,6 @@ const fixture = {
   },
 }
 
-const zeroCost = [
-  {
-    input: Money.USDPerMillionTokens.zero,
-    output: Money.USDPerMillionTokens.zero,
-    cache: { read: Money.USDPerMillionTokens.zero, write: Money.USDPerMillionTokens.zero },
-  },
-]
-
 const fixtureSnapshot = [
   {
     info: {
@@ -103,7 +95,7 @@ const fixtureSnapshot = [
         capabilities: { tools: true, input: ["text"], output: ["text"], temperature: true },
         variants: [],
         time: { released: Date.parse("2026-01-01") },
-        cost: zeroCost,
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 128000, input: undefined, output: 8192 },
@@ -154,7 +146,7 @@ const fixture2Snapshot = [
         capabilities: { tools: false, input: ["text"], output: ["text"], temperature: false },
         variants: [],
         time: { released: Date.parse("2026-02-01") },
-        cost: zeroCost,
+        cost: [],
         status: "active",
         enabled: true,
         limit: { context: 64000, input: undefined, output: 4096 },
@@ -368,11 +360,14 @@ describe("ModelsDev Service", () => {
       expect(acmeModel("acme-responses")?.variants.map((variant) => String(variant.id))).toEqual(["high", "persistent"])
       expect(acmeModel("acme-responses")?.variants.at(-1)?.settings?.reasoningEffort).toBe("disabled")
       expect(acmeModel("acme-chat")?.variants.map((variant) => String(variant.id))).toEqual(["low"])
-      expect(acmeModel("acme-responses")?.settings).toBeUndefined()
+      // All four chat packages appear once, so lexicographical tie-breaking picks `anthropic` and pairs its baseURL.
+      expect(acme?.info.package).toBe("@opencode/ai/providers/anthropic")
+      expect(acme?.info.settings).toEqual({ baseURL: "https://claude.acme.test/v1" })
+      expect(acmeModel("acme-responses")?.settings).toEqual({ baseURL: "https://api.acme.test/v1" })
       expect(acmeModel("acme-responses")?.capabilities.freeform).toEqual(["text", "lark"])
       expect(acmeModel("acme-1")?.capabilities.freeform).toBeUndefined()
-      // Without an opencode package, the AI SDK package maps to the native one as before.
-      expect(acmeModel("acme-fallback")?.package).toBe("@opencode/ai/providers/anthropic")
+      // Without an opencode package, the AI SDK package maps to the native one as before (inherited from `acme.info`).
+      expect(acmeModel("acme-fallback")?.package).toBeUndefined()
       expect(acmeModel("acme-fallback")?.capabilities.freeform).toEqual([])
       // Only a yes on the model's API is passed on; false leaves the protocol's own detection.
       expect(acmeModel("acme-responses")?.compatibility).toMatchObject({
@@ -380,14 +375,14 @@ describe("ModelsDev Service", () => {
         supportsSystemUpdates: true,
       })
       expect(acmeModel("acme-fallback")?.compatibility?.supportsEffortUpdates).toBeUndefined()
-      expect(acmeModel("acme-fallback")?.settings).toEqual({ baseURL: "https://claude.acme.test/v1" })
+      expect(acmeModel("acme-fallback")?.settings).toBeUndefined()
 
       const azureModel = (id: string) => azure?.models.find((model) => model.id === id)
-      expect(azure?.info.package).toBe("@opencode/ai/providers/azure/responses")
+      expect(azure?.info.package).toBe("@opencode/ai/providers/azure/chat")
       expect(azure?.info.settings).toBeUndefined()
-      expect(azureModel("gpt-5")?.package).toBeUndefined()
+      expect(azureModel("gpt-5")?.package).toBe("@opencode/ai/providers/azure/responses")
       expect(azureModel("gpt-5")?.settings).toBeUndefined()
-      expect(azureModel("custom-chat")?.package).toBe("@opencode/ai/providers/azure/chat")
+      expect(azureModel("custom-chat")?.package).toBeUndefined()
       expect(azureModel("custom-chat")?.settings).toBeUndefined()
       expect(azureModel("claude")?.settings).toEqual({
         baseURL: "https://${AZURE_RESOURCE_NAME}.services.ai.azure.com/anthropic/v1",
@@ -574,13 +569,16 @@ describe("ModelsDev Service", () => {
         ["next", "sdk-fallback", "image-known"].map((id) => Model.ID.make(id)),
       )
       expect(acme?.info).toMatchObject({
-        package: "@opencode/ai/providers/openai-compatible",
-        settings: { baseURL: "https://api.example.test/v1" },
-      })
-      expect(model("next")).toMatchObject({ package: undefined, settings: { provider: "acme" } })
-      expect(model("sdk-fallback")).toMatchObject({
         package: "@opencode/ai/providers/anthropic",
         settings: { baseURL: "https://claude.acme.test/v1" },
+      })
+      expect(model("next")).toMatchObject({
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://api.example.test/v1", provider: "acme" },
+      })
+      expect(model("sdk-fallback")).toMatchObject({
+        package: undefined,
+        settings: undefined,
       })
       expect(model("image-known")).toMatchObject({
         package: "@opencode/ai/providers/openai-compatible/images",
@@ -677,6 +675,19 @@ describe("ModelsDev Service", () => {
                     },
                   },
                 }),
+                "acme-2": sourceModel("acme-2", {
+                  cost: {
+                    text: {
+                      input: { price: 2, overrides: [{ when: { context: { gt: 200_000 } }, price: 4 }] },
+                      output: { price: 10 },
+                    },
+                  },
+                  experimental: {
+                    modes: {
+                      audio: { cost: { text: { input: { unit: "character", price: 3 } } } },
+                    },
+                  },
+                }),
               },
             },
           }),
@@ -684,8 +695,9 @@ describe("ModelsDev Service", () => {
         true,
       )
       const model = (id: string) => acme?.models.find((item) => item.id === id)
-      expect(model("acme-1")?.cost).toEqual(zeroCost)
-      expect(model("acme-1-flex")?.cost).toEqual(zeroCost)
+      expect(model("acme-1")?.cost).toEqual([])
+      expect(model("acme-1-flex")?.cost).toEqual([])
+      expect(model("acme-2-audio")?.cost).toEqual([])
     }),
   )
 
@@ -1065,7 +1077,7 @@ describe("ModelsDev Service", () => {
             doc: "https://ai.google.dev",
             env: ["GEMINI_API_KEY"],
             models: {
-              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+              "custom-image-model": sourceModel("custom-image-model", {
                 type: "image",
                 modalities: { input: ["text", "image/png"], output: ["image/png"] },
                 api: {
@@ -1112,7 +1124,7 @@ describe("ModelsDev Service", () => {
             doc: "https://cloud.google.com/vertex-ai",
             env: ["GOOGLE_VERTEX_PROJECT"],
             models: {
-              "paper-volcano-eap": sourceModel("paper-volcano-eap", {
+              "custom-image-model": sourceModel("custom-image-model", {
                 type: "image",
                 modalities: { input: ["text", "image/png"], output: ["image/png"] },
                 api: {
@@ -1130,7 +1142,7 @@ describe("ModelsDev Service", () => {
       const google = snapshots.find((s) => s.info.id === Provider.ID.make("google"))
       const vertex = snapshots.find((s) => s.info.id === Provider.ID.googleVertex)
       expect(google?.models.map((item) => [item.id, item.type, item.package ?? google.info.package])).toEqual([
-        [Model.ID.make("paper-volcano-eap"), "image", "@opencode/ai/providers/google/interactions-images"],
+        [Model.ID.make("custom-image-model"), "image", "@opencode/ai/providers/google/interactions-images"],
         [Model.ID.make("gemini-nano-banana-3"), "image", "@opencode/ai/providers/google/images"],
         [Model.ID.make("gemini-nano-banana-explicit"), "image", "@opencode/ai/providers/google/interactions-images"],
       ])
@@ -1838,6 +1850,7 @@ describe("ModelsDev Service", () => {
         "models-dev:v2:catalog",
         "models-dev:v3:catalog",
         "models-dev:v4:catalog",
+        "models-dev:v10:catalog",
       ]) {
         cache.values.set(old, { updatedAt: Date.now(), digest: "old", body: "{}" })
         cache.values.set(`${old}:meta`, { updatedAt: Date.now(), digest: "old" })

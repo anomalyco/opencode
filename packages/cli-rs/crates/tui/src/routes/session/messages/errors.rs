@@ -10,6 +10,8 @@ use crate::dialogs::{go_upsell, usage};
 use crate::prelude::*;
 
 const DAY_MS: f64 = 86_400_000.0;
+const FREE_LIMIT_GO_URL: &str =
+    "https://opencode.ai/go?utm_source=opencode-tui&utm_medium=app&utm_campaign=free-limit-notice";
 
 pub fn message(error: &SessionStructuredError) -> String {
     if !error.message.is_empty() {
@@ -123,19 +125,26 @@ impl StepError {
                 );
             }
             Notice::FreeLimit => {
-                let first = "You've used today's free messages.";
-                let second = vec![
-                    Span::styled("Upgrade to OpenCode Go → ", Style::new().fg(muted)),
+                let link = Text::new(app, vec!["opencode.ai/go".fg(base).link(FREE_LIMIT_GO_URL)]).wrap(WrapMode::None);
+                let upgrade = View::new(app)
+                    .row()
+                    .flex_wrap(Wrap::Wrap)
+                    .column_gap(1)
+                    .child(&Text::new(app, "Upgrade to OpenCode Go →").fg(muted))
+                    .child(&link);
+                let actions = vec![
+                    Span::styled("Sign in → ", Style::new().fg(muted)),
                     Span::styled("/connect", Style::new().fg(base)),
-                    Span::styled(" · Switch model → ", Style::new().fg(muted)),
+                    Span::styled(" → OpenCode · Switch model → ", Style::new().fg(muted)),
                     Span::styled("/models", Style::new().fg(base)),
                 ];
                 self.notice.add(
                     &View::new(app)
                         .column()
                         .padding_edge(Edge::Left, 3)
-                        .child(&Text::new(app, first).fg(muted))
-                        .child(&Text::new(app, second).fg(muted)),
+                        .child(&Text::new(app, "You've used today's free messages.").fg(muted).wrap(WrapMode::Word))
+                        .child(&upgrade)
+                        .child(&Text::new(app, actions).fg(muted).wrap(WrapMode::Word)),
                 );
             }
             Notice::Limit(limit) => {
@@ -249,7 +258,7 @@ impl RetryInner {
     }
 }
 
-/// `useLimitNotice`: why a turn stopped at a usage limit or for lack of credits, and how to go on.
+/// `useLimitNotice`: why a turn stopped at a usage limit or for lack of balance, and how to go on.
 fn limit_notice(
     cx: &Context<'_>,
     message: &SessionMessageAssistant,
@@ -280,8 +289,8 @@ fn limit_notice(
     }
     match error.r#type.as_str() {
         "provider.go-limit" => {
-            let title = match body.and_then(|body| json_string(body, "limitName")) {
-                Some(limit) => format!("OpenCode Go {limit} usage limit reached"),
+            let title = match body.and_then(|body| json_string(body, "limitName")).filter(|name| !name.is_empty()) {
+                Some(limit) => format!("OpenCode Go {} usage limit reached", go_window_name(limit)),
                 None => "OpenCode Go usage limit reached".to_owned(),
             };
             let link = match body.and_then(|body| json_string(body, "workspace")).filter(|id| valid_workspace(id)) {
@@ -292,7 +301,7 @@ fn limit_notice(
                 title,
                 body: format!("{resets}Switch to a free model with"),
                 key,
-                links: vec![("Or turn on Extra Usage on your Go page to keep going now:".to_owned(), link)],
+                links: vec![("Or turn on Use balance on your Go page to keep going now:".to_owned(), link)],
             })
         }
         "provider.model-budget-limit" => Some(LimitNotice {
@@ -312,10 +321,11 @@ fn limit_notice(
         {
             let workspace = local.usage().flatten().and_then(|info| info.workspace.name.clone());
             Some(LimitNotice {
-                title: format!("{} is out of credits", workspace.as_deref().unwrap_or("Your workspace")),
-                body: "Paid models are paused until an admin adds credits in OpenCode Console.".to_owned(),
-                key: None,
-                links: Vec::new(),
+                title: format!("{} is out of balance", workspace.as_deref().unwrap_or("Your workspace")),
+                body: "Paid models are paused until an admin adds balance in OpenCode Console. Switch to a free model with"
+                    .to_owned(),
+                key,
+                links: vec![("Add balance in OpenCode Console:".to_owned(), "https://opencode.ai/console".to_owned())],
             })
         }
         _ => None,
@@ -329,7 +339,7 @@ fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -
     // Go model, not a step in Console's metadata.
     if error.r#type == "provider.go-active" {
         return Some(LimitNotice {
-            title: "OpenCode Go is active".to_owned(),
+            title: "Free usage limit reached".to_owned(),
             body: "Switch to an OpenCode Go model with".to_owned(),
             key: None,
             links: Vec::new(),
@@ -370,8 +380,7 @@ fn go_notice(error: &SessionStructuredError, resets: &str, from_console: bool) -
             return None;
         }
         let title = match refusal.limit_name.as_deref().filter(|name| !name.is_empty()) {
-            Some("5 hour") => format!("OpenCode {plan} 5-hour limit reached"),
-            Some(name) => format!("OpenCode {plan} {name} limit reached"),
+            Some(name) => format!("OpenCode {plan} {} limit reached", go_window_name(name)),
             None => format!("OpenCode {plan} limit reached"),
         };
         return Some(LimitNotice {
@@ -500,6 +509,10 @@ fn console_action(value: Option<&serde_json::Value>) -> Option<GoAction> {
     }
     let host = url.host_str()?;
     (host == "opencode.ai" || host.ends_with(".opencode.ai")).then(|| GoAction { kind, url: url.to_string() })
+}
+
+fn go_window_name(name: &str) -> &str {
+    if name == "5 hour" { "5-hour" } else { name }
 }
 
 /// `GoRefusal`'s workspace: an `org_` or `wrk_` ID.
@@ -670,7 +683,7 @@ mod tests {
     #[test]
     fn a_go_active_refusal_names_the_model_switch() {
         let notice = go_notice(&refusal("provider.go-active", 429, ""), "", false).unwrap();
-        assert_eq!(notice.title, "OpenCode Go is active");
+        assert_eq!(notice.title, "Free usage limit reached");
         assert_eq!(notice.body, "Switch to an OpenCode Go model with");
         assert!(notice.links.is_empty());
     }

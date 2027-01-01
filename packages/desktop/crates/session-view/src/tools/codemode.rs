@@ -8,9 +8,11 @@
 //! - `codemode_llm_tool`: `Model <label>` row
 //! - `repeated_read_tool`: repeated `Read <file> offset=… limit=… ×N` row
 
+use std::rc::Rc;
+
 use opencode_kit::model::ToolStatus;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
-use rune::{El, TextStyle, col, el, row, text};
+use rune::{ColorSpan, El, TextStyle, col, el, row, text};
 use serde_json::Value;
 
 use super::lists::read_args_summary;
@@ -31,7 +33,7 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
 /// Localized `×N` repeat label when `count > 1`.
 pub(super) fn repeat_label(count: Option<u64>) -> Option<String> {
     let n = count.filter(|&n| n > 1)?;
-    Some(opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string()))
+    Some(opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n))
 }
 
 /// The repeat badge and its 6 pt gap, when present.
@@ -67,34 +69,29 @@ pub fn repeat_badge(p: &Pal, count: Option<u64>) -> Option<El> {
 /// `13/20` `UI` font (keeping `g/p/y` descenders clear across fractional scales, matching
 /// `opencode-pickers/src/view.rs`) with `p.text` ink and an `"MCP tool"` hover tooltip.
 pub fn namespace_chip(p: &Pal, name: &str) -> El {
-    micro_badge(
-        p,
-        format!("ns-{name}"),
-        whisper_tint(p),
-        p.border,
-        text(name.to_owned())
-            .font(UI.lh(crate::activity::BADGE_H))
-            .color(p.text),
-    )
-    .help(opencode_i18n::t!("rune.timeline.mcpTool"))
-    .help_above()
+    // `micro_badge` takes `impl Into<String>`; pass `""` and apply `El::key` inline.
+    let badge = micro_badge(p, "", whisper_tint(p), p.border, text(name).font(UI.lh(crate::activity::BADGE_H)).color(p.text));
+    with_prefixed_key("ns-", name, |k| badge.key(k))
+        .help(opencode_i18n::t!("rune.timeline.mcpTool"))
+        .help_above()
 }
 
 /// Expanded `Called` row chip: borderless whisper-tint monospace pill styling `namespace` in
 /// `p.muted`, `.` in `p.faint`, and `method` in `p.text`.
 fn called_chip(p: &Pal, name: &str) -> El {
-    let mut lbl = text(name.to_owned())
+    let mut lbl = text(name)
         .dir(rune::Direction::Ltr)
         .font(CHIP_FONT)
         .color(p.text);
     if let Some((ns, _)) = split_tool_namespace(name) {
-        let dot = ns.len();
-        lbl = lbl.spans(vec![
-            rune::Span::new(0, dot).color(p.muted),
-            rune::Span::new(dot, dot + 1).color(p.faint),
-        ]);
+        let dot = ns.len() as u32;
+        lbl = lbl.color_spans_shared(Rc::from([
+            ColorSpan::new(0, dot, p.muted),
+            ColorSpan::new(dot, dot + 1, p.faint),
+        ]));
     }
-    micro_badge(p, format!("ns-{name}"), whisper_tint(p), p.border, lbl)
+    let badge = micro_badge(p, "", whisper_tint(p), p.border, lbl);
+    with_prefixed_key("ns-", name, |k| badge.key(k))
 }
 
 /// Unflattened `Script` row (`ScriptTool`, `timeline-next/tools/script.tsx`), used for 0-call
@@ -276,8 +273,6 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
     let ci = sum.input.custom();
     let arg_count = ci.map_or(0, |x| x.arg_count);
     let repeat = sum.repeat_count();
-    let id = format!("tool-{}", c.id);
-    let called = opencode_i18n::t!("ui.timeline.codemode.called");
     let mut words = row()
         .key("words")
         .gap(6.0)
@@ -289,75 +284,79 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
     if split_tool_namespace(c.name).is_some() {
         words = words.child(called_chip(p, c.name));
     }
-    let mut inline_args = None;
-    if let Some(ci) = ci.filter(|_| arg_count > 0 && !(expandable && d.open())) {
+    let show_inline = !(expandable && d.open());
+    let mut label = expandable.then(|| format!("{} {}", opencode_i18n::t!("ui.timeline.codemode.called"), c.name));
+    if let Some(ci) = ci.filter(|ci| arg_count > 0 && (show_inline || (expandable && !ci.mcp_args.is_empty()))) {
         // Build the entire `(k1: v1, k2: v2, ...)` preview as one styled text run so earlier
         // arguments stay intact and truncation/fade occurs only once at the far right edge
         // (`codemode-tools.tsx:161-177`, `timeline-next.css:760-769`).
-        let mut buf = String::from("(");
-        let mut spans: Vec<rune::Span> = vec![rune::Span::new(0, 1).color(p.faint)];
+        let mut inline_buf = String::new();
+        let (buf, mut spans) = match (show_inline, &mut label) {
+            (true, _) => (&mut inline_buf, Some(Vec::with_capacity(ci.mcp_args.len() * 3 + 2))),
+            (false, Some(lbl)) => {
+                lbl.push(' ');
+                (lbl, None)
+            }
+            (false, None) => (&mut inline_buf, None),
+        };
+        let push_span = |spans: &mut Option<Vec<ColorSpan>>, start: usize, end: usize, color| {
+            if let Some(v) = spans {
+                v.push(ColorSpan::new(start as u32, end as u32, color));
+            }
+        };
+        buf.push('(');
+        push_span(&mut spans, 0, 1, p.faint);
         for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
             if idx > 0 {
                 let at = buf.len();
                 buf.push_str(", ");
-                spans.push(rune::Span::new(at, buf.len()).color(p.faint));
+                push_span(&mut spans, at, buf.len(), p.faint);
             }
             let key_at = buf.len();
             buf.push_str(k);
-            spans.push(rune::Span::new(key_at, buf.len()).color(p.muted));
+            if !k.is_empty() {
+                push_span(&mut spans, key_at, buf.len(), p.muted);
+            }
             let colon_at = buf.len();
             buf.push_str(": ");
-            spans.push(rune::Span::new(colon_at, buf.len()).color(p.faint));
+            push_span(&mut spans, colon_at, buf.len(), p.faint);
             buf.push_str(preview);
         }
         if arg_count > 3 {
             let at = buf.len();
             buf.push_str(", \u{2026}");
-            spans.push(rune::Span::new(at, buf.len()).color(p.faint));
+            push_span(&mut spans, at, buf.len(), p.faint);
         }
         let close_at = buf.len();
         buf.push(')');
-        spans.push(rune::Span::new(close_at, buf.len()).color(p.faint));
-        if expandable && !ci.mcp_args.is_empty() {
-            inline_args = Some(buf.clone());
-        }
-        words = words.child(crate::style::align_baseline(
-            readable(
-                p,
-                text(buf)
-                    .key("codemode-inline-args")
-                    .dir(rune::Direction::Ltr)
-                    .font(CHIP_FONT)
-                    .color(p.text)
-                    .spans(spans)
-                    .truncate_fade(),
-            )
-            .shrink()
-            .min_w(0.0),
-            UI,
-            CHIP_FONT,
-        ));
-    } else if expandable && let Some(ci) = ci.filter(|ci| arg_count > 0 && !ci.mcp_args.is_empty()) {
-        let mut buf = String::from("(");
-        for (idx, (k, preview)) in ci.mcp_args.iter().enumerate() {
-            if idx > 0 {
-                buf.push_str(", ");
+        push_span(&mut spans, close_at, buf.len(), p.faint);
+        if let Some(spans) = spans {
+            if let Some(lbl) = &mut label && !ci.mcp_args.is_empty() {
+                lbl.push(' ');
+                lbl.push_str(&inline_buf);
             }
-            buf.push_str(k);
-            buf.push_str(": ");
-            buf.push_str(preview);
+            words = words.child(crate::style::align_baseline(
+                readable(
+                    p,
+                    text(inline_buf)
+                        .key("codemode-inline-args")
+                        .dir(rune::Direction::Ltr)
+                        .font(CHIP_FONT)
+                        .color(p.text)
+                        .color_spans_shared(Rc::from(spans))
+                        .truncate_fade(),
+                )
+                .shrink()
+                .min_w(0.0),
+                UI,
+                CHIP_FONT,
+            ));
         }
-        if arg_count > 3 {
-            buf.push_str(", \u{2026}");
-        }
-        buf.push(')');
-        inline_args = Some(buf);
     }
     if let Some(badge) = repeat_badge(p, repeat) {
         words = words.child(badge);
     }
-    let mut button = row()
-        .key(id)
+    let mut button = with_prefixed_key("tool-", c.id, |k| row().key(k))
         .h(28.0)
         .gap(6.0)
         .center_y()
@@ -365,7 +364,7 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
         .min_w(0.0)
         .frame_motion(INSTANT)
         .child(words);
-    if expandable {
+    if let Some(mut label) = label {
         let a = el()
             .key("arrow")
             .w(16.0)
@@ -373,11 +372,6 @@ fn mcp_trigger_button_face(p: &Pal, c: &Call, d: Display, expandable: bool, titl
             .center()
             .frame_motion(INSTANT)
             .child(arrow(p, d.open()));
-        let mut label = format!("{called} {}", c.name);
-        if let Some(args) = inline_args.filter(|s| !s.is_empty()) {
-            label.push(' ');
-            label.push_str(&args);
-        }
         if let Some(rep) = repeat_label(repeat) {
             label.push(' ');
             label.push_str(&rep);
@@ -526,7 +520,7 @@ mod ops {
         fn knobs(&self) -> &Knobs;
         fn copy_button(&self, p: &Pal, copy_id: String, raw_json: String) -> El;
         fn large_body(&self, p: &Pal, pretty: &str) -> El;
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El;
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)], kind: Option<&str>) -> El;
     }
 
     const _: Option<&dyn CodemodeOps> = None;
@@ -542,7 +536,7 @@ mod ops {
             button.on_press(crate::disclosure::set::<S>(
                 super::super::key(c.id),
                 super::super::default_open(self, c),
-                format!("tool-{}", c.id),
+                ["tool-", c.id].concat(),
             ))
         }
         fn source_execute_code_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
@@ -554,15 +548,16 @@ mod ops {
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
         fn copy_button(&self, p: &Pal, copy_id: String, raw_json: String) -> El {
             let glyph = crate::copied::glyph_of(self, &copy_id, 14.0, p.text, &rune_theme_opencode::icons::COPY);
+            let copied = crate::copied::is_copied(self, &copy_id);
             crate::copied::icon_button::<S>(
-                p, "copy-btn", copy_id.clone(), crate::copied::is_copied(self, &copy_id),
+                p, "copy-btn", copy_id, copied,
                 opencode_i18n::t!("ui.message.copy"), true, glyph, raw_json,
             )
         }
         fn large_body(&self, p: &Pal, pretty: &str) -> El {
             super::super::log::visible::<S>(p, pretty, CHIP_FONT, p.text, false, 16.0)
         }
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El {
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)], kind: Option<&str>) -> El {
             loaded_item(self, p, label, values, kind)
         }
     }
@@ -593,7 +588,7 @@ fn mcp_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) 
     let content = d.mounted().then(|| {
         let inp = c.payload.input();
         let raw_json = serde_json::to_string_pretty(&inp).unwrap_or_else(|_| "{}".into());
-        let copy_btn = s.copy_button(p, format!("codemode-params-{}", c.id), raw_json);
+        let copy_btn = s.copy_button(p, ["codemode-params-", c.id].concat(), raw_json);
         let large_body = |pretty: &str| s.large_body(p, pretty);
         mcp_params_card(p, &inp, copy_btn, &large_body)
     });
@@ -648,12 +643,12 @@ fn codemode_search_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c:
         let item = s.loaded_item(
             p,
             before.trim(),
-            &[(ns.to_owned(), d.busy())],
+            &[(ns, d.busy())],
             Some(after.trim()).filter(|a| !a.is_empty()),
         );
         row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item)
     } else {
-        let query = sum.query().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let query = sum.query().map(str::trim).filter(|s| !s.is_empty());
         let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
         let title = if d.busy() {
             s.shimmer(p, label, UI).key("title")

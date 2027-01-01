@@ -15,6 +15,7 @@ pub type WsBoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Where a WebSocket connects: URL, requested subprotocols, and handshake headers.
 #[derive(Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketHandshake {
     /// Target URL of the request or resource.
     pub url: String,
@@ -39,6 +40,35 @@ impl WebSocketHandshake {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
     }
+
+    /// Build a handshake from compiled HTTP POST headers, omitting `content-length` and the
+    /// default `content-type: application/json` unless explicitly set in model or request headers.
+    pub(crate) fn from_http_headers(
+        url: impl Into<String>,
+        http_headers: &BTreeMap<String, String>,
+        model_headers: &BTreeMap<String, String>,
+        request_headers: &BTreeMap<String, String>,
+    ) -> Self {
+        let is_explicit = |name: &str| {
+            request_headers
+                .keys()
+                .chain(model_headers.keys())
+                .any(|k| k.eq_ignore_ascii_case(name))
+        };
+        let explicit_content_type = is_explicit("content-type");
+        let explicit_content_encoding = is_explicit("content-encoding");
+        let mut handshake = Self::new(url);
+        for (k, v) in http_headers {
+            if k == "content-length"
+                || (k == "content-type" && !explicit_content_type)
+                || (k == "content-encoding" && !explicit_content_encoding)
+            {
+                continue;
+            }
+            handshake.set_header(k.clone(), v.clone());
+        }
+        handshake
+    }
 }
 
 impl std::fmt::Debug for WebSocketHandshake {
@@ -53,6 +83,7 @@ impl std::fmt::Debug for WebSocketHandshake {
 
 /// One WebSocket message frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum WebSocketFrame {
     /// Text variant.
     Text(String),
@@ -62,6 +93,7 @@ pub enum WebSocketFrame {
 
 /// Per-call WebSocket session options (e.g. OpenAI Responses WS session pooling).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketOptions {
     /// Session.
     pub session: String,
@@ -107,6 +139,7 @@ pub trait WebSocketStream: Send {
 }
 
 /// Split full-duplex WebSocket channel enabling concurrent background reads and writes.
+#[non_exhaustive]
 pub struct SplitWebSocketChannel {
     /// Sink.
     pub sink: Box<dyn WebSocketSink>,
@@ -114,6 +147,23 @@ pub struct SplitWebSocketChannel {
     pub stream: Box<dyn WebSocketStream>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: Option<HttpContext>,
+}
+
+impl SplitWebSocketChannel {
+    /// Create a new `SplitWebSocketChannel`.
+    pub fn new(sink: Box<dyn WebSocketSink>, stream: Box<dyn WebSocketStream>) -> Self {
+        Self {
+            sink,
+            stream,
+            http: None,
+        }
+    }
+
+    /// Attach HTTP handshake diagnostics.
+    pub fn http(mut self, http: HttpContext) -> Self {
+        self.http = Some(http);
+        self
+    }
 }
 
 /// One open WebSocket channel.

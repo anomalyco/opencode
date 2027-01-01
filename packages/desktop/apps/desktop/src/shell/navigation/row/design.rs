@@ -117,7 +117,7 @@ impl Design {
         }
         let server = server.filter(|_| self.shows_server());
         let project = self.shows_project().then_some(project);
-        let age = age.filter(|_| self.shows_time()).map(|a| text(a.to_owned()).key("time").font(TIME).color(meta));
+        let age = age.filter(|_| self.shows_time()).map(|a| text(a).key("time").font(TIME).color(meta));
         let line = row().key("line2").w_full().h(16.0).gap(8.0).center_y();
         if server.is_none() && project.is_none() {
             return Some(line.children(age));
@@ -143,7 +143,7 @@ impl Design {
 /// and right-aligned, so it ends where the slot does.
 pub(crate) fn slot_age_el(age: &str, slot_w: f32, color: Color) -> El {
     let w = slot_age_width(age).max(slot_w);
-    row().key("age").w(w).h(16.0).center_y().justify_end().a11y_hidden().child(text(age.to_owned()).font(TIME).color(color))
+    row().key("age").w(w).h(16.0).center_y().justify_end().a11y_hidden().child(text(age).font(TIME).color(color))
 }
 
 const AGE_WIDTH_CACHE_CAP: usize = 64;
@@ -185,5 +185,5 @@ pub(crate) fn slot_age_width(age: &str) -> f32 {
 }
 
 fn meta_text(s: &str, color: Color) -> El {
-    fade(text(s.to_owned()).font(SUB_META).color(color).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto)
+    fade(text(s).font(SUB_META).color(color).shrink().min_w(0.0), SUB_META).dir(rune::Direction::Auto)
 }

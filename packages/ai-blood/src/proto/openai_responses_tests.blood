@@ -1,0 +1,1588 @@
+/// Regression tests for `proto_openai_responses` multimodal input and tool-output encoding (`prefix oarrt_`).
+namespace ai
+
+test "oar encodes user, assistant, and tool result media while preserving plain parity" {
+    let cfg = provider_openai_responses("k")
+    let plain_req = Request {
+        model: "gpt-5.5",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", content: "sunny" }] },
+        ],
+    }
+    let plain: str = openai_responses_encode_request(plain_req, cfg)
+    assert plain == "{\"model\":\"gpt-5.5\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"sunny\"}]}"
+
+    let media_req = Request {
+        model: "gpt-5.5",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "check" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "image/jpeg", url: "https://example.com/a.jpg", detail: .Some("low") } },
+                    .Media { media: MediaPart { media_type: "image/webp", file_uri: "file-img" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "JVBERg==", filename: .Some("spec.pdf") } },
+                    .Media { media: MediaPart { media_type: "application/pdf", url: "https://example.com/b.pdf" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file-pdf" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,REVG" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "data:image/png;base64,R0hJ" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "data:application/pdf;base64,JVBERg==" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file:/tmp/a.pdf" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "file:/tmp/a.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "data:image/png,raw" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", url: "data:image/png;base64,file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:data:image/png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:file:///tmp/private.png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "https://example.com/no-mt.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "iVBO\nRw0KGgo=" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "YQ" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "dir/img-1" } },
+                    .Media { media: MediaPart { media_type: "audio/mpeg", data_base64: "SUQz" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:audio/wav;base64,UklG" } },
+                    .Media { media: MediaPart { media_type: "audio/mpeg", file_uri: "file-aud" } },
+                    .Media { media: MediaPart { media_type: "audio/mpeg", url: "https://example.com/remote.mp3" } },
+                    .Media { media: MediaPart { media_type: "audio/mpeg", file_uri: "dir/aud-1" } },
+                    .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/v.mp4" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "gs://bucket/skip.pdf" } },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Text { text: "generated" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "AQID" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    content: "capture",
+                    parts: [
+                        .Media { media: MediaPart { media_type: "image/jpeg", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG" } },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c2",
+                    parts: [
+                        .Text { text: "one" },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "R0hJ" } },
+                        .Text { text: "two" },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c3",
+                    content: "fallback",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/v.mp4" } }],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c4",
+                    parts: [.Text { text: "a" }, .Text { text: "b" }],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c5",
+                    parts: [
+                        .Media { media: MediaPart { media_type: "audio/mpeg", data_base64: "SUQz" } },
+                        .Media { media: MediaPart { media_type: "audio/mpeg", file_uri: "file-aud-2" } },
+                        .Media { media: MediaPart { media_type: "audio/mpeg", url: "https://example.com/tool-remote.mp3" } },
+                    ],
+                }],
+            },
+        ],
+    }
+    let body: str = openai_responses_encode_request(media_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body.contains("{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,QUJD\",\"detail\":\"auto\"}")
+    assert body.contains("{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,REVG\",\"detail\":\"auto\"}")
+    assert body.contains("{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,R0hJ\",\"detail\":\"auto\"}")
+    assert !body.contains("data:image/png;base64,data:")
+    assert body.contains("{\"type\":\"input_image\",\"image_url\":\"https://example.com/a.jpg\",\"detail\":\"low\"}")
+    assert body.contains("{\"type\":\"input_image\",\"file_id\":\"file-img\",\"detail\":\"auto\"}")
+    assert body.contains("{\"type\":\"input_file\",\"filename\":\"spec.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}")
+    assert body.contains("{\"type\":\"input_file\",\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}")
+    assert !body.contains("{\"type\":\"input_file\",\"file_data\":")
+    assert body.contains("{\"type\":\"input_file\",\"file_url\":\"https://example.com/b.pdf\"}")
+    assert body.contains("{\"type\":\"input_file\",\"file_id\":\"file-pdf\"}")
+    assert !body.contains("\"file_id\":\"data:")
+    assert !body.contains("file:/tmp/")
+    assert !body.contains("private.png")
+    assert !body.contains("no-mt.png")
+    assert !body.contains("data:data:")
+    assert !body.contains("data:file:")
+    assert body.contains("{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,iVBORw0KGgo=\",\"detail\":\"auto\"}")
+    assert body.contains("{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,YQ==\",\"detail\":\"auto\"}")
+    assert !body.contains("dir/img-1")
+    assert body.contains("{\"type\":\"input_audio\",\"audio_url\":\"data:audio/mpeg;base64,SUQz\"}")
+    assert body.contains("{\"type\":\"input_audio\",\"audio_url\":\"data:audio/wav;base64,UklG\"}")
+    assert body.contains("{\"type\":\"input_audio\",\"file_id\":\"file-aud\"}")
+    assert !body.contains("\"input_audio\":{")
+    assert !body.contains("remote.mp3")
+    assert !body.contains("dir/aud-1")
+    assert !body.contains("gs://bucket/")
+    assert body.contains("{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,AQID\",\"detail\":\"auto\"}]}")
+    assert body.contains("{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":[{\"type\":\"input_text\",\"text\":\"capture\"},{\"type\":\"input_image\",\"image_url\":\"data:image/jpeg;base64,QUJD\",\"detail\":\"auto\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,REVG\",\"detail\":\"auto\"}]}")
+    assert body.contains("{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"output\":[{\"type\":\"input_text\",\"text\":\"one\"},{\"type\":\"input_image\",\"image_url\":\"data:image/png;base64,R0hJ\",\"detail\":\"auto\"},{\"type\":\"input_text\",\"text\":\"two\"}]}")
+    assert body.contains("{\"type\":\"function_call_output\",\"call_id\":\"c3\",\"output\":\"fallback\"}")
+    assert body.contains("{\"type\":\"function_call_output\",\"call_id\":\"c4\",\"output\":\"ab\"}")
+    assert body.contains("{\"type\":\"function_call_output\",\"call_id\":\"c5\",\"output\":[{\"type\":\"input_audio\",\"audio_url\":\"data:audio/mpeg;base64,SUQz\"},{\"type\":\"input_audio\",\"file_id\":\"file-aud-2\"}]}")
+}
+
+test "oar encodes remote HTTP(S) audio URLs as input_audio only for meta" {
+    let req = Request {
+        model: "meta-test",
+        messages: [
+            Message {
+                role: .User,
+                parts: [.Media { media: MediaPart { media_type: "audio/mpeg", url: "https://example.com/a.mp3" } }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    parts: [.Media { media: MediaPart { media_type: "audio/wav", url: "https://example.com/b.wav" } }],
+                }],
+            },
+        ],
+    }
+    let meta_cfg = provider_with_protocol("meta", .OpenAiResponses, "https://api.meta.ai/v1", "k")
+    let meta_body = openai_responses_encode_request(req, meta_cfg)
+    assert meta_body.contains("{\"type\":\"input_audio\",\"audio_url\":\"https://example.com/a.mp3\"}")
+    assert meta_body.contains("{\"type\":\"input_audio\",\"audio_url\":\"https://example.com/b.wav\"}")
+    assert !meta_body.contains("input_file")
+
+    let oai_body = openai_responses_encode_request(req, provider_openai_responses("k"))
+    assert !oai_body.contains("a.mp3")
+    assert !oai_body.contains("b.wav")
+}
+
+test "oar defaults inline file filename and omits filename on file_url and file_id" {
+    let cfg = provider_openai_responses("k")
+    let req = Request {
+        model: "gpt-5.5",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "REVG", filename: .Some("") } },
+                    .Media { media: MediaPart { media_type: "APPLICATION/PDF", data_base64: "R0hJ" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "SktM", filename: .Some("custom.pdf") } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "TU5P" } },
+                    .Media { media: MediaPart { media_type: "application/zip", data_base64: "UFFS", filename: .Some("") } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "U1RV", filename: .Some("notes.txt") } },
+                    .Media { media: MediaPart { media_type: "application/pdf", url: "https://example.com/a.pdf", filename: .Some("a.pdf") } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file-abc", filename: .Some("a.pdf") } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    parts: [
+                        .Media { media: MediaPart { media_type: "application/pdf", url: "https://example.com/tool.pdf", filename: .Some("drop-tool-url.pdf") } },
+                        .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file-tool", filename: .Some("drop-tool-id.pdf") } },
+                        .Media { media: MediaPart { media_type: "application/pdf", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "text/plain", data_base64: "REVG", filename: .Some("") } },
+                    ],
+                }],
+            },
+        ],
+    }
+    let body: str = openai_responses_encode_request(req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert !body.contains("\"filename\":\"a.pdf\"")
+    assert !body.contains("drop-tool-url.pdf")
+    assert !body.contains("drop-tool-id.pdf")
+    assert body == "{\"model\":\"gpt-5.5\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_file\",\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,QUJD\"},{\"type\":\"input_file\",\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,REVG\"},{\"type\":\"input_file\",\"filename\":\"document.pdf\",\"file_data\":\"data:APPLICATION/PDF;base64,R0hJ\"},{\"type\":\"input_file\",\"filename\":\"custom.pdf\",\"file_data\":\"data:application/pdf;base64,SktM\"},{\"type\":\"input_file\",\"filename\":\"file\",\"file_data\":\"data:text/plain;base64,TU5P\"},{\"type\":\"input_file\",\"filename\":\"file\",\"file_data\":\"data:application/zip;base64,UFFS\"},{\"type\":\"input_file\",\"filename\":\"notes.txt\",\"file_data\":\"data:text/plain;base64,U1RV\"},{\"type\":\"input_file\",\"file_url\":\"https://example.com/a.pdf\"},{\"type\":\"input_file\",\"file_id\":\"file-abc\"}]},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":[{\"type\":\"input_file\",\"file_url\":\"https://example.com/tool.pdf\"},{\"type\":\"input_file\",\"file_id\":\"file-tool\"},{\"type\":\"input_file\",\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,QUJD\"},{\"type\":\"input_file\",\"filename\":\"file\",\"file_data\":\"data:text/plain;base64,REVG\"}]}]}"
+}
+
+priv fn oarrt_err_is(err_opt: Option<Error>, kind: ErrorKind, status: u16, retryable: bool, msg: str) -> bool {
+    match err_opt {
+        .Some(e) => e.kind == kind && e.status == status && e.retryable == retryable && e.message == msg,
+        .None => false,
+    }
+}
+
+priv struct OarrtRetryCase {
+    frame: str,
+    kind: ErrorKind,
+    status: u16,
+    msg: str,
+}
+
+test "oar replays latched retryable provider error on repeated feed and strict finish directly and via CodecState" {
+    let cases: Vec<OarrtRetryCase> = [
+        OarrtRetryCase {
+            frame: "{\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"error\":{\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\",\"status\":429,\"message\":\"rate limited\"}}}",
+            kind: .RateLimit,
+            status: 429u16,
+            msg: "rate limited",
+        },
+        OarrtRetryCase {
+            frame: "{\"type\":\"error\",\"error\":{\"code\":\"server_error\",\"status\":503,\"message\":\"unavailable\"}}",
+            kind: .ProviderInternal,
+            status: 503u16,
+            msg: "unavailable",
+        },
+    ]
+    let follow: str = "{\"type\":\"response.output_text.delta\",\"delta\":\"late\"}"
+    for ci: u64 in 0u64..cases.len() {
+        let st = ResponsesStreamState.new()
+        let out: Vec<StreamEvent> = []
+        assert oarrt_err_is(oart_try_feed(mut st, cases[ci].frame, mut out), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+        let expected_term: OarTerminalKind = if ci == 0u64 { .Failed } else { .Pending }
+        assert st.terminal_kind == expected_term
+        assert oart_try_feed(mut st, "   \n", mut out).is_none()
+        assert oarrt_err_is(oart_try_feed(mut st, follow, mut out), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+        assert oarrt_err_is(oart_try_feed(mut st, "[DONE]", mut out), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+        assert oarrt_err_is(oart_try_finish(mut st, mut out, .RequireReason), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+
+        let cs = CodecState.new(.OpenAiResponses)
+        let cout: Vec<StreamEvent> = []
+        assert oarrt_err_is(ait_try_feed(mut cs, cases[ci].frame, mut cout), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+        assert oarrt_err_is(ait_try_feed(mut cs, follow, mut cout), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+        assert oarrt_err_is(ait_try_feed(mut cs, "[DONE]", mut cout), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+        assert oarrt_err_is(ait_try_finish(mut cs, mut cout), cases[ci].kind, cases[ci].status, true, cases[ci].msg)
+    }
+}
+
+test "oar doc parity: escaped long event type, duplicate keys, and repeated terminal output" {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_\\u0074ext.delta\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"delta\":\"drop\",\"delta\":\"kept\\n\"}", mut out)?
+    assert oart_collect_text(out) == "kept\n"
+    let term: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"m1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"kept\\n\"}]}]}}"
+    openai_responses_feed_data(mut st, term, mut out)?
+    openai_responses_feed_data(mut st, term, mut out)?
+    let conflict: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"m1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"other\"}]}]}}"
+    openai_responses_feed_data(mut st, conflict, mut out)?
+    assert oart_collect_text(out) == "kept\n"
+}
+
+test "oar validates nonterminal frames before emitting StepStart, closing blocks, or mutating state" {
+    // Fresh stream: malformed delta or content_index must not set step_started, emit StepStart, or register slots.
+    let st0 = ResponsesStreamState.new()
+    let out0: Vec<StreamEvent> = []
+    assert oarrt_err_is(oart_try_feed(mut st0, "{\"type\":\"response.output_text.delta\",\"delta\":42}", mut out0), .InvalidOutput, 0u16, false, "invalid delta type")
+    assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64 && st0.output_slots.len() == 0u64 && st0.tparts.len() == 0u64
+
+    let st1 = ResponsesStreamState.new()
+    let out1: Vec<StreamEvent> = []
+    assert oarrt_err_is(oart_try_feed(mut st1, "{\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":\"bad\",\"delta\":\"hi\"}", mut out1), .InvalidOutput, 0u16, false, "invalid content_index")
+    assert st1.failed_error.is_some() && !st1.step_started && out1.len() == 0u64 && st1.output_slots.len() == 0u64 && st1.tparts.len() == 0u64
+
+    // Fresh stream: valid first nonterminal emits StepStart before its own events.
+    let st_ok = ResponsesStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", mut out_ok)?
+    assert st_ok.step_started && out_ok.len() == 3u64 && (out_ok[0u64] is .StepStart)
+
+    // Midstream: invalid encrypted_content on reasoning item B must not close open reasoning item A or register B.
+    let st_r = ResponsesStreamState.new()
+    let out_r: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_r, "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"item_id\":\"rs_a\",\"summary_index\":0,\"delta\":\"think\"}", mut out_r)?
+    let before_r: u64 = out_r.len()
+    let bad_b: str = "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_b\",\"encrypted_content\":42}}"
+    assert oarrt_err_is(oart_try_feed(mut st_r, bad_b, mut out_r), .InvalidOutput, 0u16, false, "invalid encrypted_content type")
+    assert st_r.failed_error.is_some() && out_r.len() == before_r && st_r.active_reasoning_item == "rs_a"
+    assert st_r.rparts.len() == 1u64 && st_r.rparts[0u64].state == .Active
+    assert st_r.ritems.len() == 1u64 && st_r.output_slots.len() == 1u64
+
+    // Midstream: contradictory tool call name must not bind output_index or register an output slot.
+    let st_c = ResponsesStreamState.new()
+    let out_c: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_c, "{\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"right\",\"arguments\":\"\"}}", mut out_c)?
+    let before_c: u64 = out_c.len()
+    let bad_c: str = "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"name\":\"wrong\",\"delta\":\"{\"}"
+    assert oarrt_err_is(oart_try_feed(mut st_c, bad_c, mut out_c), .InvalidOutput, 0u16, false, "contradictory tool call name")
+    assert st_c.failed_error.is_some() && out_c.len() == before_c && st_c.calls[0u64].output_index.is_none() && st_c.output_slots.len() == 0u64
+}
+
+test "oar content_part.done registers output slot after validation and deduplicates re-identified terminal text" {
+    let part_done: str = "{\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"hello\"}}"
+    let completed: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}"
+
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, part_done, mut out)?
+    assert st.output_slots.len() == 1u64
+    assert st.output_slots[0u64].output_index == 0u64
+    assert st.output_slots[0u64].item_kind == "message"
+    assert st.output_slots[0u64].item_id == "m1"
+    openai_responses_feed_data(mut st, completed, mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert oart_collect_text(out) == "hello" && oart_text_delta_count(out) == 1u64
+
+    // Same sequence through CodecState.new(.OpenAiResponses).
+    let cs = CodecState.new(.OpenAiResponses)
+    let cs_out: Vec<StreamEvent> = []
+    cs.feed(part_done, mut cs_out)?
+    cs.feed(completed, mut cs_out)?
+    cs.finish(mut cs_out, .RequireReason)?
+    assert oart_collect_text(cs_out) == "hello" && oart_text_delta_count(cs_out) == 1u64
+
+    // Refusal content_part.done also registers slot 0 and deduplicates terminal refusal under a new id.
+    let st_ref = ResponsesStreamState.new()
+    let out_ref: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ref, "{\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"refusal\",\"refusal\":\"no\"}}", mut out_ref)?
+    assert st_ref.output_slots.len() == 1u64 && st_ref.output_slots[0u64].item_id == "m1"
+    openai_responses_feed_data(mut st_ref, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"no\"}]}]}}", mut out_ref)?
+    openai_responses_finish(mut st_ref, mut out_ref, .RequireReason)?
+    assert st_ref.refused && oart_collect_text(out_ref) == "no" && oart_text_delta_count(out_ref) == 1u64
+
+    // Malformed content_part.done does not register an output slot.
+    let st_bad = ResponsesStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    let .Some(e_bad) = oart_try_feed(mut st_bad, "{\"type\":\"response.content_part.done\",\"output_index\":0,\"item_id\":\"m1\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":123}}", mut out_bad) else { assert false; return }
+    assert e_bad.kind == .InvalidOutput && st_bad.output_slots.len() == 0u64 && out_bad.len() == 0u64
+
+}
+test "oar rejects mistyped output_item.added string fields while a tool call is pending" {
+    let setup: str = "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc0\",\"call_id\":\"c0\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"in_progress\"}}"
+    let done: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}"
+    let bad: Vec<str> = [
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"m1\",\"status\":123}}",
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":123}}",
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"reasoning\",\"id\":\"rs1\",\"encrypted_content\":123}}",
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":true}}",
+        "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":[],\"name\":\"w\"}}",
+    ]
+    for bi: u64 in 0u64..bad.len() {
+        let st = ResponsesStreamState.new()
+        let out: Vec<StreamEvent> = []
+        openai_responses_feed_data(mut st, setup, mut out)?
+        let .Some(e_bad) = oart_try_feed(mut st, bad[bi], mut out) else { assert false; return }
+        assert e_bad.kind == .InvalidOutput && !e_bad.retryable
+        let .Some(e_done) = oart_try_feed(mut st, done, mut out) else { assert false; return }
+        assert e_done.kind == .InvalidOutput && !e_done.retryable
+        let .Some(e_fin) = oart_try_finish(mut st, mut out, .RequireReason) else { assert false; return }
+        assert e_fin.kind == .InvalidOutput && !e_fin.retryable
+        assert !ait_has_tool_call(out)
+    }
+}
+
+priv fn oart_try_feed(mut st: ResponsesStreamState, data: str, mut out: Vec<StreamEvent>) -> Option<Error> {
+    let r: Option<Error> = try {
+        openai_responses_feed_data(mut st, data, mut out)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    r
+}
+
+priv fn oart_collect_text(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..evs.len() {
+        if evs[i] is .TextDelta { text, .. } {
+            buf.push_str(text)
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn oart_text_delta_count(evs: Vec<StreamEvent>) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        if evs[i] is .TextDelta {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn oart_text_open_close_counts(evs: Vec<StreamEvent>) -> (u64, u64) {
+    let starts: u64 = 0
+    let ends: u64 = 0
+    for i in 0..evs.len() {
+        if evs[i] is .TextStart { starts += 1 }
+        if evs[i] is .TextEnd { ends += 1 }
+    }
+    (starts, ends)
+}
+
+test "oar reconciles terminal message text without duplication and rejects feeds after finish" {
+    // Completed snapshot alone emits the full answer once and finishes cleanly with Stop.
+    let st_snap = ResponsesStreamState.new()
+    let out_snap: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_snap, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_snap\",\"output\":[{\"type\":\"message\",\"id\":\"m1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_snap)?
+    openai_responses_finish(mut st_snap, mut out_snap, .RequireReason)?
+    assert oart_collect_text(out_snap) == "hello world"
+    assert oart_text_delta_count(out_snap) == 1
+    let (s_snap, e_snap): (u64, u64) = oart_text_open_close_counts(out_snap)
+    assert s_snap == 1 && e_snap == 1
+    assert ait_finish_reason(out_snap) == .Some(.Stop)
+
+    // Completed snapshot after a matching delta emits no duplicate text (same id and adopted blank id).
+    let st_match = ResponsesStreamState.new()
+    let out_match: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_match, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m2\",\"content_index\":0,\"delta\":\"hello world\"}", mut out_match)?
+    openai_responses_feed_data(mut st_match, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_match\",\"output\":[{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_match)?
+    openai_responses_finish(mut st_match, mut out_match, .RequireReason)?
+    assert oart_collect_text(out_match) == "hello world"
+    assert oart_text_delta_count(out_match) == 1
+    let (s_match, e_match): (u64, u64) = oart_text_open_close_counts(out_match)
+    assert s_match == 1 && e_match == 1
+    assert ait_finish_reason(out_match) == .Some(.Stop)
+
+    let st_adopt = ResponsesStreamState.new()
+    let out_adopt: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_adopt, "{\"type\":\"response.output_text.delta\",\"delta\":\"hello world\"}", mut out_adopt)?
+    openai_responses_feed_data(mut st_adopt, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_adopt\",\"output\":[{\"type\":\"message\",\"id\":\"m_adopt\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_adopt)?
+    openai_responses_finish(mut st_adopt, mut out_adopt, .RequireReason)?
+    assert oart_collect_text(out_adopt) == "hello world"
+    assert oart_text_delta_count(out_adopt) == 1
+
+    // Completed snapshot after a prefix delta emits only the missing suffix.
+    let st_pref = ResponsesStreamState.new()
+    let out_pref: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_pref, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m3\",\"content_index\":0,\"delta\":\"hello\"}", mut out_pref)?
+    let before_done: u64 = out_pref.len()
+    openai_responses_feed_data(mut st_pref, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_pref\",\"output\":[{\"type\":\"message\",\"id\":\"m3\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello world\"}]}]}}", mut out_pref)?
+    openai_responses_finish(mut st_pref, mut out_pref, .RequireReason)?
+    assert oart_collect_text(out_pref) == "hello world"
+    assert oart_text_delta_count(out_pref) == 2
+    let got_suf: bool = if out_pref[before_done] is .TextDelta { text, .. } { text == " world" } else { false }
+    assert got_suf
+    let (s_pref, e_pref): (u64, u64) = oart_text_open_close_counts(out_pref)
+    assert s_pref == 1 && e_pref == 1
+    assert ait_finish_reason(out_pref) == .Some(.Stop)
+
+    // After finish(..., .AllowPartial), blank feeds are ignored and nonempty deltas fail InvalidOutput without mutating state or events.
+    let st_fin = ResponsesStreamState.new()
+    let out_fin: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_fin, "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", mut out_fin)?
+    openai_responses_finish(mut st_fin, mut out_fin, .AllowPartial)?
+    let len_after_fin: u64 = out_fin.len()
+    openai_responses_feed_data(mut st_fin, "   ", mut out_fin)?
+    assert out_fin.len() == len_after_fin
+    let .Some(late_err) = oart_try_feed(mut st_fin, "{\"type\":\"response.output_text.delta\",\"delta\":\"late\"}", mut out_fin) else { assert false; return }
+    assert late_err.kind == .InvalidOutput && late_err.message == "stream already finished"
+    assert out_fin.len() == len_after_fin
+    assert st_fin.finished && st_fin.failed_error.is_none() && !st_fin.text_open
+    assert oart_collect_text(out_fin) == "hi"
+    openai_responses_finish(mut st_fin, mut out_fin, .AllowPartial)?
+    assert out_fin.len() == len_after_fin
+}
+
+priv fn oart_try_finish(mut st: ResponsesStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) -> Option<Error> {
+    let r: Option<Error> = try {
+        openai_responses_finish(mut st, mut out, mode)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    r
+}
+
+priv fn oart_collect_reasoning(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningDelta { text, .. } {
+            buf.push_str(text)
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn oart_reasoning_delta_count(evs: Vec<StreamEvent>) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningDelta {
+            n += 1
+        }
+    }
+    n
+}
+
+priv fn oart_assert_divergent(
+    f0: str,
+    f1: str,
+    f2: str,
+    bad_frame: str,
+    expected_msg: str,
+    expect_text: str,
+    expect_reasoning: str,
+) fails { Error } {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    if f0.len() > 0 { openai_responses_feed_data(mut st, f0, mut out)? }
+    if f1.len() > 0 { openai_responses_feed_data(mut st, f1, mut out)? }
+    if f2.len() > 0 { openai_responses_feed_data(mut st, f2, mut out)? }
+    let before_bad: u64 = out.len()
+    let .Some(e_bad) = oart_try_feed(mut st, bad_frame, mut out) else { assert false; return }
+    assert e_bad.kind == .InvalidOutput && !e_bad.retryable && e_bad.message == expected_msg
+    assert match st.failed_error { .Some(e) => e.kind == .InvalidOutput, .None => false }
+    assert st.terminal_kind == .Pending && st.finish_reason.is_none()
+    assert st.calls.len() == 1 && st.calls[0].status == .Incomplete
+    assert out.len() == before_bad
+    let .Some(e_late) = oart_try_feed(mut st, "[DONE]", mut out) else { assert false; return }
+    assert e_late.kind == .InvalidOutput
+    assert out.len() == before_bad
+    let .Some(e_fin) = oart_try_finish(mut st, mut out, .RequireReason) else { assert false; return }
+    assert e_fin.kind == .InvalidOutput && !e_fin.retryable && e_fin.message == expected_msg
+    assert out.len() == before_bad
+    let flush: Vec<StreamEvent> = []
+    openai_responses_finish(mut st, mut flush, .AllowPartial)?
+    assert !ait_has_tool_call(flush)
+    assert !st.calls[0].started || st.calls[0].ended
+    assert ait_finish_reason(flush) == .Some(.Error)
+    assert oart_collect_text(out) == expect_text
+    assert oart_collect_reasoning(out) == expect_reasoning
+    assert oart_collect_text(flush) == ""
+    assert oart_collect_reasoning(flush) == ""
+}
+
+priv fn oart_reasoning_balanced(evs: Vec<StreamEvent>) -> bool {
+    let open_id: str = ""
+    let is_open: bool = false
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningStart { id, .. } {
+            if is_open { return false }
+            open_id = id.clone()
+            is_open = true
+        } else if evs[i] is .ReasoningDelta { id, .. } {
+            if !is_open || id != open_id { return false }
+        } else if evs[i] is .ReasoningEnd { id, .. } {
+            if !is_open || id != open_id { return false }
+            open_id = ""
+            is_open = false
+        }
+    }
+    !is_open
+}
+
+priv fn oart_reasoning_signatures(evs: Vec<StreamEvent>) -> Vec<str> {
+    let sigs: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningEnd { signature: .Some(s), .. } {
+            sigs.push(s.clone())
+        }
+    }
+    sigs
+}
+
+priv fn oart_reasoning_span_count(evs: Vec<StreamEvent>) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningStart {
+            n += 1
+        }
+    }
+    n
+}
+
+test "oar reconciles closed reasoning suffix extensions, late signatures, and conflicts" {
+    let done_cat: str = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}}"
+    let done_cat_sig1: str = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}}"
+    let call_done: str = "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
+
+    // Closed "cat" followed by completed "cats" + late signature emits one balanced continuation carrying both.
+    let st_ext = ResponsesStreamState.new()
+    let out_ext: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ext, done_cat, mut out_ext)?
+    let before_comp: u64 = out_ext.len()
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_LATE\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cats\"}]}]}}", mut out_ext)?
+    assert out_ext.len() == before_comp + 3
+    let got_start: bool = out_ext[before_comp] is .ReasoningStart
+    let got_delta: bool = if out_ext[before_comp + 1] is .ReasoningDelta { text, .. } { text == "s" } else { false }
+    let got_end: bool = if out_ext[before_comp + 2] is .ReasoningEnd { signature, .. } { signature == .Some("SIG_LATE") } else { false }
+    assert got_start && got_delta && got_end
+    openai_responses_finish(mut st_ext, mut out_ext, .RequireReason)?
+    assert oart_reasoning_balanced(out_ext) && oart_reasoning_span_count(out_ext) == 2
+    assert oart_collect_reasoning(out_ext) == "cats" && oart_reasoning_delta_count(out_ext) == 2
+    let ext_sigs: Vec<str> = oart_reasoning_signatures(out_ext)
+    assert ext_sigs.len() == 1 && ext_sigs[0] == "SIG_LATE"
+    assert ait_finish_reason(out_ext) == .Some(.Stop)
+
+    // Identical completed repeat with matching signature emits nothing.
+    let st_rep = ResponsesStreamState.new()
+    let out_rep: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_rep, done_cat_sig1, mut out_rep)?
+    let before_rep: u64 = out_rep.len()
+    openai_responses_feed_data(mut st_rep, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}", mut out_rep)?
+    assert out_rep.len() == before_rep
+    openai_responses_finish(mut st_rep, mut out_rep, .RequireReason)?
+    assert oart_reasoning_balanced(out_rep) && oart_reasoning_span_count(out_rep) == 1
+    assert oart_collect_reasoning(out_rep) == "cat" && oart_reasoning_delta_count(out_rep) == 1
+    let rep_sigs: Vec<str> = oart_reasoning_signatures(out_rep)
+    assert rep_sigs.len() == 1 && rep_sigs[0] == "SIG_1"
+    assert ait_finish_reason(out_rep) == .Some(.Stop)
+
+    // Absent encrypted_content on completed after emitted signature also emits nothing.
+    let st_abs = ResponsesStreamState.new()
+    let out_abs: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_abs, done_cat_sig1, mut out_abs)?
+    let before_abs: u64 = out_abs.len()
+    openai_responses_feed_data(mut st_abs, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r3\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}", mut out_abs)?
+    assert out_abs.len() == before_abs
+    openai_responses_finish(mut st_abs, mut out_abs, .RequireReason)?
+    assert ait_finish_reason(out_abs) == .Some(.Stop)
+
+    // Late signature with identical summary emits a balanced start/end carrying the signature without a delta.
+    let st_sig = ResponsesStreamState.new()
+    let out_sig: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_sig, done_cat, mut out_sig)?
+    let before_sig: u64 = out_sig.len()
+    openai_responses_feed_data(mut st_sig, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r4\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_ONLY\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}", mut out_sig)?
+    assert out_sig.len() == before_sig + 2
+    openai_responses_finish(mut st_sig, mut out_sig, .RequireReason)?
+    assert oart_reasoning_balanced(out_sig) && oart_collect_reasoning(out_sig) == "cat"
+    let only_sigs: Vec<str> = oart_reasoning_signatures(out_sig)
+    assert only_sigs.len() == 1 && only_sigs[0] == "SIG_ONLY"
+    assert ait_finish_reason(out_sig) == .Some(.Stop)
+
+    // Suffix extension with matching already-emitted signature emits only the suffix without duplicating the signature.
+    let st_dup = ResponsesStreamState.new()
+    let out_dup: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_dup, done_cat_sig1, mut out_dup)?
+    openai_responses_feed_data(mut st_dup, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r5\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cats\"}]}]}}", mut out_dup)?
+    openai_responses_finish(mut st_dup, mut out_dup, .RequireReason)?
+    assert oart_reasoning_balanced(out_dup) && oart_collect_reasoning(out_dup) == "cats"
+    let dup_sigs: Vec<str> = oart_reasoning_signatures(out_dup)
+    assert dup_sigs.len() == 1 && dup_sigs[0] == "SIG_1"
+    assert ait_finish_reason(out_dup) == .Some(.Stop)
+
+    // Late standalone reasoning_summary_text.done on a closed item emits a balanced suffix continuation.
+    let st_late = ResponsesStreamState.new()
+    let out_late: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_late, done_cat, mut out_late)?
+    let before_late: u64 = out_late.len()
+    openai_responses_feed_data(mut st_late, "{\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs_1\",\"summary_index\":0,\"text\":\"cats\"}", mut out_late)?
+    assert out_late.len() == before_late + 3
+    assert oart_reasoning_balanced(out_late) && oart_collect_reasoning(out_late) == "cats"
+
+    // Re-encrypted non-empty encrypted_content on completed (fresh AEAD nonce) keeps the emitted signature;
+    // an explicit empty wipe latches InvalidOutput before emitting any suffix.
+    let sig_msg: str = "contradictory reasoning encrypted_content"
+    let comp_sig2: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r6\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_2\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}"
+    let comp_ext_sig2: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r7\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"SIG_2\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cats\"}]}]}}"
+    let comp_sig_empty: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r8\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_1\",\"encrypted_content\":\"\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"cat\"}]}]}}"
+    let st_re = ResponsesStreamState.new()
+    let out_re: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_re, done_cat_sig1, mut out_re)?
+    openai_responses_feed_data(mut st_re, comp_sig2, mut out_re)?
+    openai_responses_finish(mut st_re, mut out_re, .RequireReason)?
+    let re_sigs: Vec<str> = oart_reasoning_signatures(out_re)
+    assert re_sigs.len() == 1 && re_sigs[0] == "SIG_1" && oart_collect_reasoning(out_re) == "cat"
+    let st_re2 = ResponsesStreamState.new()
+    let out_re2: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_re2, done_cat_sig1, mut out_re2)?
+    openai_responses_feed_data(mut st_re2, comp_ext_sig2, mut out_re2)?
+    openai_responses_finish(mut st_re2, mut out_re2, .RequireReason)?
+    let re2_sigs: Vec<str> = oart_reasoning_signatures(out_re2)
+    assert re2_sigs.len() == 1 && re2_sigs[0] == "SIG_1" && oart_collect_reasoning(out_re2) == "cats"
+    oart_assert_divergent(done_cat_sig1, call_done, "", comp_sig_empty, sig_msg, "", "cat")?
+
+}
+
+test "oar reconciles response.content_part.done for text and refusal parts" {
+    let call_done: str = "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
+    // Matching and extending output_text through content_part.done emits each byte once.
+    let st_ext = ResponsesStreamState.new()
+    let out_ext: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m2\",\"content_index\":0,\"delta\":\"ca\"}", mut out_ext)?
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_text.done\",\"item_id\":\"m2\",\"content_index\":0,\"text\":\"cat\"}", mut out_ext)?
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.content_part.done\",\"item_id\":\"m2\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"cats\"}}", mut out_ext)?
+    let before_match: u64 = out_ext.len()
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.content_part.done\",\"item_id\":\"m2\",\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"cats\"}}", mut out_ext)?
+    assert out_ext.len() == before_match
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"cats\"}]}}", mut out_ext)?
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}", mut out_ext)?
+    openai_responses_finish(mut st_ext, mut out_ext, .RequireReason)?
+    assert oart_collect_text(out_ext) == "cats" && oart_text_delta_count(out_ext) == 3
+    let (ts, te): (u64, u64) = oart_text_open_close_counts(out_ext)
+    assert ts == 1 && te == 1 && ait_finish_reason(out_ext) == .Some(.Stop)
+
+    // Snapshot-only refusal in content_part.done emits text, marks refused, vetoes subsequent tool calls, and finishes ContentFilter.
+    let st_ref = ResponsesStreamState.new()
+    let out_ref: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ref, "{\"type\":\"response.content_part.done\",\"item_id\":\"m3\",\"content_index\":0,\"part\":{\"type\":\"refusal\",\"refusal\":\"no\"}}", mut out_ref)?
+    openai_responses_feed_data(mut st_ref, "{\"type\":\"response.content_part.done\",\"item_id\":\"m3\",\"content_index\":0,\"part\":{\"type\":\"refusal\",\"refusal\":\"nope\"}}", mut out_ref)?
+    openai_responses_feed_data(mut st_ref, call_done, mut out_ref)?
+    openai_responses_feed_data(mut st_ref, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[]}}", mut out_ref)?
+    openai_responses_finish(mut st_ref, mut out_ref, .RequireReason)?
+    assert st_ref.refused && oart_collect_text(out_ref) == "nope" && oart_text_delta_count(out_ref) == 2
+    assert !ait_has_tool_call(out_ref) && ait_finish_reason(out_ref) == .Some(.ContentFilter)
+
+    // Non-object non-null part fails InvalidOutput.
+    let st_bad = ResponsesStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    let .Some(e_bad) = oart_try_feed(mut st_bad, "{\"type\":\"response.content_part.done\",\"item_id\":\"m4\",\"content_index\":0,\"part\":123}", mut out_bad) else { assert false; return }
+    assert e_bad.kind == .InvalidOutput && e_bad.message == "content part must be an object"
+}
+
+priv fn oart_assert_bad_refusal(bad_frame: str) fails { Error } {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m1\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"in_progress\"}}", mut out)?
+    let .Some(err) = oart_try_feed(mut st, bad_frame, mut out) else { assert false; return }
+    assert err.kind == .InvalidOutput && !err.retryable && st.failed_error.is_some()
+    let .Some(fin_err) = oart_try_finish(mut st, mut out, .RequireReason) else { assert false; return }
+    assert fin_err.kind == .InvalidOutput && !ait_has_tool_call(out)
+    let flush: Vec<StreamEvent> = []
+    openai_responses_finish(mut st, mut flush, .AllowPartial)?
+    assert !ait_has_tool_call(flush) && ait_finish_reason(flush) == .Some(.Error)
+}
+
+priv fn oart_assert_bad_tool_json(raw_args_json_literal: str, fragmented: bool) fails { Error } {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_ok\",\"call_id\":\"c_ok\",\"name\":\"read\",\"arguments\":\"{\\\"q\\\":\\\"ok\\\"}\",\"status\":\"completed\"}}", mut out)?
+    if fragmented {
+        openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_bad\",\"call_id\":\"c_bad\",\"name\":\"read\",\"arguments\":\"\"}}", mut out)?
+        openai_responses_feed_data(mut st, "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":1,\"item_id\":\"fc_bad\",\"delta\":${raw_args_json_literal}}", mut out)?
+        openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_bad\",\"call_id\":\"c_bad\",\"name\":\"read\",\"status\":\"completed\"}}", mut out)?
+    } else {
+        openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_bad\",\"call_id\":\"c_bad\",\"name\":\"read\",\"arguments\":${raw_args_json_literal},\"status\":\"completed\"}}", mut out)?
+    }
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_bad\",\"output\":[]}}", mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert st.failed_error.is_none() && oart_count_tool_calls(out) == 1 && oart_count_tool_input_errors(out) == 1
+    assert ait_finish_reason(out) == .Some(.ToolCalls)
+    let got_ok: bool = false
+    let got_err: bool = false
+    for i in 0..out.len() {
+        if out[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c_ok" && arguments_json == "{\"q\":\"ok\"}" { got_ok = true }
+        }
+        if out[i] is .ToolInputError { id, name, error, .. } {
+            if id == "c_bad" && name == "read" && error.len() > 0 { got_err = true }
+        }
+    }
+    assert got_ok && got_err
+    assert st.calls[1].started && st.calls[1].ended
+}
+
+priv fn oart_count_tool_input_errors(evs: Vec<StreamEvent>) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        if evs[i] is .ToolInputError { n += 1 }
+    }
+    n
+}
+
+priv fn oart_count_tool_calls(evs: Vec<StreamEvent>) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { n += 1 }
+    }
+    n
+}
+
+priv fn oart_first_sig_id(evs: Vec<StreamEvent>) -> Option<str> {
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningEnd { id, signature } {
+            if signature.is_some() { return .Some(id.clone()) }
+        }
+    }
+    .None
+}
+
+test "oar rejects malformed refusal events and latches InvalidOutput" {
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.delta\",\"output_index\":0,\"delta\":\"no\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.delta\",\"item_id\":null,\"delta\":\"no\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.delta\",\"item_id\":1,\"delta\":\"no\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.delta\",\"item_id\":\"m1\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.delta\",\"item_id\":\"m1\",\"delta\":null}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.delta\",\"item_id\":\"m1\",\"delta\":7}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.done\",\"output_index\":0,\"refusal\":\"no\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.done\",\"item_id\":null,\"refusal\":\"no\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.done\",\"item_id\":\"m1\"}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.done\",\"item_id\":\"m1\",\"refusal\":null}")?
+    oart_assert_bad_refusal("{\"type\":\"response.refusal.done\",\"item_id\":\"m1\",\"refusal\":true}")?
+
+    // Explicit empty string refusal delta with valid item_id is accepted without setting refused.
+    let st_ok = ResponsesStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.refusal.delta\",\"item_id\":\"m1\",\"delta\":\"\"}", mut out_ok)?
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_ok\",\"output\":[]}}", mut out_ok)?
+    openai_responses_finish(mut st_ok, mut out_ok, .RequireReason)?
+    assert !st_ok.refused && ait_finish_reason(out_ok) == .Some(.Stop)
+}
+
+test "oar validates finalized tool-call JSON and allows empty or custom calls" {
+    oart_assert_bad_tool_json("\"{\\\"q\\\":\\\"partial\"", false)?
+    oart_assert_bad_tool_json("\"{\\\"q\\\":\\\"partial\"", true)?
+    oart_assert_bad_tool_json("\"{\\\"a\\\":1} extra\"", false)?
+    oart_assert_bad_tool_json("\"NaN\"", false)?
+
+    // Empty and whitespace-only function call arguments and freeform custom tool input succeed; incomplete call is dropped.
+    let st_ok = ResponsesStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_0\",\"call_id\":\"c_0\",\"name\":\"ping\",\"arguments\":\"\",\"status\":\"completed\"}}", mut out_ok)?
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct_1\",\"call_id\":\"c_1\",\"name\":\"patch\",\"input\":\"not json {\",\"status\":\"completed\"}}", mut out_ok)?
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"drop\",\"arguments\":\"{\\\"cut\",\"status\":\"incomplete\"}}", mut out_ok)?
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.output_item.done\",\"output_index\":3,\"item\":{\"type\":\"function_call\",\"id\":\"fc_3\",\"call_id\":\"c_3\",\"name\":\"ws\",\"arguments\":\"   \",\"status\":\"completed\"}}", mut out_ok)?
+    openai_responses_feed_data(mut st_ok, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_ok\",\"output\":[]}}", mut out_ok)?
+    openai_responses_finish(mut st_ok, mut out_ok, .RequireReason)?
+    let ws_ok: bool = false
+    for i in 0..out_ok.len() {
+        if out_ok[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c_3" && arguments_json == "{}" { ws_ok = true }
+        }
+    }
+    assert oart_count_tool_calls(out_ok) == 3 && ws_ok && ait_finish_reason(out_ok) == .Some(.ToolCalls)
+}
+
+test "oar reconciles sparse re-indexed message content parts without duplication" {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"m1\",\"status\":\"in_progress\",\"content\":[]}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"m1\",\"content_index\":1,\"delta\":\"hello\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.done\",\"output_index\":1,\"item_id\":\"m1\",\"content_index\":1,\"text\":\"hello\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.content_part.done\",\"output_index\":1,\"item_id\":\"m1\",\"content_index\":1,\"part\":{\"type\":\"output_text\",\"text\":\"hello\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"m1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"message\",\"id\":\"m1\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"}]}]}}", mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert oart_collect_text(out) == "hello" && oart_text_delta_count(out) == 1
+
+    // Shifted prefix plus trailing snapshot-only part emits each byte once across done and completed.
+    let st_ext = ResponsesStreamState.new()
+    let out_ext: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_text.delta\",\"item_id\":\"m2\",\"content_index\":1,\"delta\":\"hel\"}", mut out_ext)?
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"},{\"type\":\"output_text\",\"text\":\"!\"}]}}", mut out_ext)?
+    openai_responses_feed_data(mut st_ext, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[{\"type\":\"message\",\"id\":\"m2\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hello\"},{\"type\":\"output_text\",\"text\":\"!\"}]}]}}", mut out_ext)?
+    openai_responses_finish(mut st_ext, mut out_ext, .RequireReason)?
+    assert oart_collect_text(out_ext) == "hello!" && oart_text_delta_count(out_ext) == 3
+
+}
+
+test "oar prefers registered output_index slot id over changing supplier ids" {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs-added\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_part.added\",\"output_index\":0,\"item_id\":\"rs-part\",\"summary_index\":0}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"item_id\":\"rs-delta\",\"summary_index\":0,\"delta\":\"Thinking\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs-done\",\"encrypted_content\":\"opaque\",\"summary\":[]}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"msg-added\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg-delta\",\"delta\":\"Hello\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"id\":\"msg-done\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc-added\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":2,\"item_id\":\"fc-delta\",\"delta\":\"{\\\"k\\\":1}\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc-done\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"k\\\":1}\",\"status\":\"completed\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs-comp\",\"encrypted_content\":\"opaque\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Thinking\"}]},{\"type\":\"message\",\"id\":\"msg-comp\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}]}}", mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert oart_reasoning_span_count(out) == 1 && oart_collect_reasoning(out) == "Thinking"
+    let sigs: Vec<str> = oart_reasoning_signatures(out)
+    assert sigs.len() == 1 && sigs[0] == "opaque" && oart_first_sig_id(out) == .Some("rs-added:0")
+    assert oart_collect_text(out) == "Hello" && oart_text_delta_count(out) == 1
+    assert oart_count_tool_calls(out) == 1
+}
+
+test "oar separates raw reasoning from summary index 0" {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"First\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_1\",\"content_index\":0,\"delta\":\"Raw\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"summary_index\":1,\"delta\":\"Second\"}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"First\"},{\"type\":\"summary_text\",\"text\":\"Second\"}]}}", mut out)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}", mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert oart_reasoning_balanced(out) && oart_collect_reasoning(out) == "FirstSecond"
+    assert ait_finish_reason(out) == .Some(.Stop)
+
+    // Raw-only stream mirrored verbatim into output_item.done.summary[0] is emitted once without duplication.
+    let st_mir = ResponsesStreamState.new()
+    let out_mir: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st_mir, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_m\"}}", mut out_mir)?
+    openai_responses_feed_data(mut st_mir, "{\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_m\",\"content_index\":0,\"delta\":\"Think\"}", mut out_mir)?
+    openai_responses_feed_data(mut st_mir, "{\"type\":\"response.reasoning_text.done\",\"item_id\":\"rs_m\",\"content_index\":0,\"text\":\"Think\"}", mut out_mir)?
+    openai_responses_feed_data(mut st_mir, "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_m\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Think\"}]}}", mut out_mir)?
+    openai_responses_feed_data(mut st_mir, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r_m\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_m\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Think\"}]}]}}", mut out_mir)?
+    openai_responses_finish(mut st_mir, mut out_mir, .RequireReason)?
+    assert oart_reasoning_balanced(out_mir) && oart_collect_reasoning(out_mir) == "Think" && oart_reasoning_delta_count(out_mir) == 1
+
+}
+
+test "oar encodes store, include override, reasoning, and prompt_cache_key with default parity" {
+    let cfg = provider_openai_responses("k")
+    let def_req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let def_body: str = openai_responses_encode_request(def_req, cfg)
+    assert def_body == "{\"model\":\"gpt-5.5\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}]}"
+
+    let empty_inc: Vec<str> = []
+    let full_req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        store: .Some(true),
+        include: .Some(empty_inc),
+        reasoning: .Some(RequestReasoning { effort: "high", summary: "auto" }),
+        prompt_cache_key: "sess-42",
+    }
+    let full_body: str = openai_responses_encode_request(full_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(full_body)?
+    assert full_body == "{\"model\":\"gpt-5.5\",\"stream\":true,\"store\":true,\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"},\"prompt_cache_key\":\"sess-42\"}"
+
+    let custom_inc_req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        include: .Some(["file_search_call.results"]),
+        reasoning: .Some(RequestReasoning { effort: "medium" }),
+    }
+    assert openai_responses_encode_request(custom_inc_req, cfg) == "{\"model\":\"gpt-5.5\",\"stream\":true,\"store\":false,\"include\":[\"file_search_call.results\"],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"reasoning\":{\"effort\":\"medium\"}}"
+
+    let sum_only_req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { effort: "", summary: "auto" }),
+    }
+    assert openai_responses_encode_request(sum_only_req, cfg) == "{\"model\":\"gpt-5.5\",\"stream\":true,\"store\":false,\"include\":[\"reasoning.encrypted_content\"],\"input\":[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"reasoning\":{\"summary\":\"auto\"}}"
+
+    let off_req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, effort: "high", summary: "auto" }),
+    }
+    assert openai_responses_encode_request(off_req, cfg) == def_body
+    let empty_r_req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning {}),
+    }
+    assert openai_responses_encode_request(empty_r_req, cfg) == def_body
+}
+
+test "oar gates response.completed tool recovery on Stop or ToolCalls finish reason" {
+    let fc1_head = "{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\","
+    let fc1_add_item = "${fc1_head}\"name\":\"lookup\",\"arguments\":\"\"}"
+    let fc1_full = "${fc1_head}\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}"
+    let fc2_head = "{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"call_2\","
+    let fc2_full = "${fc2_head}\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}"
+    let add_typ = "response.output_item.added"
+    let added = "{\"type\":\"${add_typ}\",\"output_index\":0,\"item\":${fc1_add_item}}"
+    let dt = "response.function_call_arguments.delta"
+    let part_delta = "{\"type\":\"${dt}\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"q\\\":\"}"
+
+    // max_output_tokens on response.completed skips recovery, suffix sync, and ToolCall emission.
+    let st_len = ResponsesStreamState.new()
+    let out_len = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_len, added, mut out_len)?
+    openai_responses_feed_data(mut st_len, part_delta, mut out_len)?
+    let before_len = out_len.len()
+    let inc_len = "\"incomplete_details\":{\"reason\":\"max_output_tokens\"}"
+    let resp_len = "{\"id\":\"resp_1\",${inc_len},\"output\":[${fc1_full},${fc2_full}]}"
+    let comp_len = "{\"type\":\"response.completed\",\"response\":${resp_len}}"
+    openai_responses_feed_data(mut st_len, comp_len, mut out_len)?
+    assert out_len.len() == before_len && st_len.calls.len() == 1u64
+    openai_responses_finish(mut st_len, mut out_len, .RequireReason)?
+    assert !ait_has_tool_call(out_len)
+    assert ait_finish_reason(out_len) == .Some(.Length)
+    assert st_len.raw_finish == "max_output_tokens"
+
+    // Unknown incomplete_details.reason on response.completed also skips recovery and finalization.
+    let st_unk = ResponsesStreamState.new()
+    let out_unk = Vec.new<StreamEvent>()
+    let inc_unk = "\"incomplete_details\":{\"reason\":\"paused\"}"
+    let resp_unk = "{\"id\":\"resp_2\",${inc_unk},\"output\":[${fc1_full}]}"
+    let comp_unk = "{\"type\":\"response.completed\",\"response\":${resp_unk}}"
+    openai_responses_feed_data(mut st_unk, comp_unk, mut out_unk)?
+    assert st_unk.calls.len() == 0u64
+    openai_responses_finish(mut st_unk, mut out_unk, .RequireReason)?
+    assert !ait_has_tool_call(out_unk)
+    assert ait_finish_reason(out_unk) == .Some(.Unknown)
+    assert st_unk.raw_finish == "paused"
+
+    // incomplete_details.reason: null still recovers and finalizes eligible tool calls.
+    let st_null = ResponsesStreamState.new()
+    let out_null = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_null, added, mut out_null)?
+    openai_responses_feed_data(mut st_null, part_delta, mut out_null)?
+    let inc_null = "\"incomplete_details\":{\"reason\":null}"
+    let resp_null = "{\"id\":\"resp_3\",${inc_null},\"output\":[${fc1_full}]}"
+    let comp_null = "{\"type\":\"response.completed\",\"response\":${resp_null}}"
+    openai_responses_feed_data(mut st_null, comp_null, mut out_null)?
+    openai_responses_finish(mut st_null, mut out_null, .RequireReason)?
+    let ids = ait_tool_call_ids(out_null)
+    assert ids.len() == 1u64 && ids[0u64] == "call_1"
+    assert ait_finish_reason(out_null) == .Some(.ToolCalls)
+
+    // Same with output_item.done and no response.output when incomplete_details.reason is null.
+    let st_done = ResponsesStreamState.new()
+    let out_done = Vec.new<StreamEvent>()
+    let done_ev = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":${fc1_full}}"
+    openai_responses_feed_data(mut st_done, done_ev, mut out_done)?
+    let resp_4 = "{\"id\":\"resp_4\",${inc_null}}"
+    let comp_no_out = "{\"type\":\"response.completed\",\"response\":${resp_4}}"
+    openai_responses_feed_data(mut st_done, comp_no_out, mut out_done)?
+    openai_responses_finish(mut st_done, mut out_done, .RequireReason)?
+    assert oart_count_tool_calls(out_done) == 1u64
+    assert ait_finish_reason(out_done) == .Some(.ToolCalls)
+
+    // Gated-off recovery skips resolving existing slots even when terminal call_id differs.
+    let st_diff = ResponsesStreamState.new()
+    let out_diff = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_diff, added, mut out_diff)?
+    let resp_diff = "{\"id\":\"resp_5\",${inc_len},\"output\":[${fc2_full}]}"
+    let comp_diff = "{\"type\":\"response.completed\",\"response\":${resp_diff}}"
+    openai_responses_feed_data(mut st_diff, comp_diff, mut out_diff)?
+    assert st_diff.calls.len() == 1u64 && st_diff.calls[0u64].call_id == "call_1"
+    openai_responses_finish(mut st_diff, mut out_diff, .RequireReason)?
+    assert !ait_has_tool_call(out_diff)
+    assert ait_finish_reason(out_diff) == .Some(.Length)
+
+    // Empty-string incomplete_details.reason stays distinct from null and maps to Unknown.
+    let st_emp = ResponsesStreamState.new()
+    let out_emp = Vec.new<StreamEvent>()
+    let inc_emp = "\"incomplete_details\":{\"reason\":\"\"}"
+    let resp_emp = "{\"id\":\"resp_6\",${inc_emp},\"output\":[${fc1_full}]}"
+    let comp_emp = "{\"type\":\"response.completed\",\"response\":${resp_emp}}"
+    openai_responses_feed_data(mut st_emp, comp_emp, mut out_emp)?
+    assert st_emp.calls.len() == 0u64
+    openai_responses_finish(mut st_emp, mut out_emp, .RequireReason)?
+    assert !ait_has_tool_call(out_emp)
+    assert ait_finish_reason(out_emp) == .Some(.Unknown)
+
+    // Terminal [function_call, message(refusal)] skips tool sync for still-pending calls.
+    let st_trf = ResponsesStreamState.new()
+    let out_trf = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_trf, added, mut out_trf)?
+    openai_responses_feed_data(mut st_trf, part_delta, mut out_trf)?
+    let before_trf = out_trf.len()
+    let ref_msg = "{\"type\":\"message\",\"id\":\"m_ref\",\"status\":\"completed\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"nope\"}]}"
+    let resp_trf = "{\"id\":\"resp_7\",\"output\":[${fc1_full},${ref_msg}]}"
+    let comp_trf = "{\"type\":\"response.completed\",\"response\":${resp_trf}}"
+    openai_responses_feed_data(mut st_trf, comp_trf, mut out_trf)?
+    let saw_suffix = for i in before_trf..out_trf.len() {
+        if out_trf[i] is .ToolInputDelta { break true }
+    } else {
+        false
+    }
+    assert !saw_suffix
+    openai_responses_finish(mut st_trf, mut out_trf, .RequireReason)?
+    assert !ait_has_tool_call(out_trf)
+    assert ait_finish_reason(out_trf) == .Some(.ContentFilter)
+
+    // Completed output_item.done is emitted immediately (matching open-responses.ts), so a later
+    // response.incomplete (reasoning_deadline_exceeded) keeps the emitted call and finishes ToolCalls.
+    let fc1_comp = "${fc1_head}\"name\":\"lookup\",\"status\":\"completed\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}"
+    let fc1_inc = "${fc1_head}\"name\":\"lookup\",\"status\":\"incomplete\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}"
+    let fc1_comp_done = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":${fc1_comp}}"
+    let inc_dl = "\"incomplete_details\":{\"reason\":\"reasoning_deadline_exceeded\"}"
+    let st_dl = ResponsesStreamState.new()
+    let out_dl = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_dl, fc1_comp_done, mut out_dl)?
+    assert st_dl.calls[0u64].done
+    let resp_dl = "{\"id\":\"resp_8\",${inc_dl},\"output\":[${fc1_inc}]}"
+    let ev_dl = "{\"type\":\"response.incomplete\",\"response\":${resp_dl}}"
+    openai_responses_feed_data(mut st_dl, ev_dl, mut out_dl)?
+    openai_responses_finish(mut st_dl, mut out_dl, .RequireReason)?
+    assert oart_count_tool_calls(out_dl) == 1u64
+    assert ait_finish_reason(out_dl) == .Some(.ToolCalls)
+
+    let st_dld = ResponsesStreamState.new()
+    let out_dld = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_dld, fc1_comp_done, mut out_dld)?
+    let fc2_inc = "${fc2_head}\"name\":\"lookup\",\"status\":\"incomplete\",\"arguments\":\"{\\\"q\\\":\\\"b\\\"}\"}"
+    let resp_dld = "{\"id\":\"resp_9\",${inc_dl},\"output\":[${fc2_inc}]}"
+    let ev_dld = "{\"type\":\"response.incomplete\",\"response\":${resp_dld}}"
+    openai_responses_feed_data(mut st_dld, ev_dld, mut out_dld)?
+    assert st_dld.calls.len() == 1u64 && st_dld.calls[0u64].call_id == "call_1"
+    assert st_dld.calls[0u64].status == .Completed
+    openai_responses_finish(mut st_dld, mut out_dld, .RequireReason)?
+    assert oart_count_tool_calls(out_dld) == 1u64
+    assert ait_finish_reason(out_dld) == .Some(.ToolCalls)
+}
+
+test "oar seals completed output_item.done arguments against late deltas" {
+    let comp_empty = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}"
+    let done_ok = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
+    let late_delta = "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"delta\":\"x\"}"
+    let late_args_done = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"x\"}"
+    let late_args_ext = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"{}x\"}"
+
+    // Completed output_item.done seals arguments so late delta and arguments.done cannot corrupt it.
+    let st = ResponsesStreamState.new()
+    let out = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st, done_ok, mut out)?
+    assert st.calls[0u64].saw_args_done
+    let before_late = out.len()
+    openai_responses_feed_data(mut st, late_delta, mut out)?
+    openai_responses_feed_data(mut st, late_args_done, mut out)?
+    assert out.len() == before_late
+    openai_responses_feed_data(mut st, comp_empty, mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert oart_count_tool_calls(out) == 1u64
+    assert oart_count_tool_input_errors(out) == 0u64
+    let saw_empty = for i in 0u64..out.len() {
+        if out[i] is .ToolCall { id, name, arguments_json, .. } {
+            if id == "c1" && name == "read" && arguments_json == "{}" { break true }
+        }
+    } else {
+        false
+    }
+    assert saw_empty && ait_finish_reason(out) == .Some(.ToolCalls)
+
+    // Started call with duplicate output_item.done, late delta, and extending arguments.done emits no stray delta.
+    let st_dup = ResponsesStreamState.new()
+    let out_dup = Vec.new<StreamEvent>()
+    let added = "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"\",\"status\":\"in_progress\"}}"
+    openai_responses_feed_data(mut st_dup, added, mut out_dup)?
+    openai_responses_feed_data(mut st_dup, done_ok, mut out_dup)?
+    let before_dup = out_dup.len()
+    openai_responses_feed_data(mut st_dup, done_ok, mut out_dup)?
+    openai_responses_feed_data(mut st_dup, late_delta, mut out_dup)?
+    openai_responses_feed_data(mut st_dup, late_args_ext, mut out_dup)?
+    assert out_dup.len() == before_dup
+    openai_responses_feed_data(mut st_dup, comp_empty, mut out_dup)?
+    openai_responses_finish(mut st_dup, mut out_dup, .RequireReason)?
+    assert oart_count_tool_calls(out_dup) == 1u64
+    assert oart_count_tool_input_errors(out_dup) == 0u64
+
+    // Completed and status-omitted output_item.done without arguments still seal prior streamed deltas.
+    let seed_delta = "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"delta\":\"{}\"}"
+    let no_args_dones = [
+        "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\"}}",
+        "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\"}}",
+    ]
+    for di in 0u64..no_args_dones.len() {
+        let st_na = ResponsesStreamState.new()
+        let out_na = Vec.new<StreamEvent>()
+        openai_responses_feed_data(mut st_na, added, mut out_na)?
+        openai_responses_feed_data(mut st_na, seed_delta, mut out_na)?
+        openai_responses_feed_data(mut st_na, no_args_dones[di], mut out_na)?
+        assert st_na.calls[0u64].saw_args_done
+        let before_na = out_na.len()
+        openai_responses_feed_data(mut st_na, late_delta, mut out_na)?
+        openai_responses_feed_data(mut st_na, late_args_done, mut out_na)?
+        assert out_na.len() == before_na
+        openai_responses_feed_data(mut st_na, comp_empty, mut out_na)?
+        openai_responses_finish(mut st_na, mut out_na, .RequireReason)?
+        assert oart_count_tool_calls(out_na) == 1u64
+        assert oart_count_tool_input_errors(out_na) == 0u64
+    }
+
+    // Sparse completed output_item.done with no prior args (or only an empty added placeholder
+    // and/or empty delta) stays unsealed so a following arguments.done can supply the first real
+    // snapshot, then seals.
+    let empty_delta = "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"delta\":\"\"}"
+    let args_done_a1 = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"{\\\"a\\\":1}\"}"
+    for mode in 0u64..4u64 {
+        let st_sp = ResponsesStreamState.new()
+        let out_sp = Vec.new<StreamEvent>()
+        if mode == 1u64 || mode == 3u64 {
+            openai_responses_feed_data(mut st_sp, added, mut out_sp)?
+        }
+        if mode == 2u64 || mode == 3u64 {
+            openai_responses_feed_data(mut st_sp, empty_delta, mut out_sp)?
+        }
+        openai_responses_feed_data(mut st_sp, no_args_dones[0u64], mut out_sp)?
+        assert !st_sp.calls[0u64].saw_args_done
+        openai_responses_feed_data(mut st_sp, args_done_a1, mut out_sp)?
+        assert st_sp.calls[0u64].saw_args_done
+        let before_sp = out_sp.len()
+        openai_responses_feed_data(mut st_sp, late_args_done, mut out_sp)?
+        openai_responses_feed_data(mut st_sp, late_delta, mut out_sp)?
+        assert out_sp.len() == before_sp
+        openai_responses_feed_data(mut st_sp, comp_empty, mut out_sp)?
+        openai_responses_finish(mut st_sp, mut out_sp, .RequireReason)?
+        let saw_sp = for i in 0u64..out_sp.len() {
+            if out_sp[i] is .ToolCall { id, arguments_json, .. } {
+                if id == "c1" && arguments_json == "{\"a\":1}" { break true }
+            }
+        } else {
+            false
+        }
+        assert oart_count_tool_calls(out_sp) == 1u64 && oart_count_tool_input_errors(out_sp) == 0u64 && saw_sp
+    }
+
+    // Explicit empty arguments snapshot on completed output_item.done is sealed against late arguments.done.
+    let st_emp = ResponsesStreamState.new()
+    let out_emp = Vec.new<StreamEvent>()
+    let done_empty_str = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"\",\"status\":\"completed\"}}"
+    openai_responses_feed_data(mut st_emp, added, mut out_emp)?
+    openai_responses_feed_data(mut st_emp, done_empty_str, mut out_emp)?
+    assert st_emp.calls[0u64].saw_args_done
+    let before_emp = out_emp.len()
+    openai_responses_feed_data(mut st_emp, args_done_a1, mut out_emp)?
+    assert out_emp.len() == before_emp
+    openai_responses_feed_data(mut st_emp, comp_empty, mut out_emp)?
+    openai_responses_finish(mut st_emp, mut out_emp, .RequireReason)?
+    let saw_emp = for i in 0u64..out_emp.len() {
+        if out_emp[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" && arguments_json == "{}" { break true }
+        }
+    } else {
+        false
+    }
+    assert oart_count_tool_calls(out_emp) == 1u64 && oart_count_tool_input_errors(out_emp) == 0u64 && saw_emp
+
+    // Explicit empty arguments.done snapshot after an empty delta and sparse output_item.done also seals.
+    let st_emp_done = ResponsesStreamState.new()
+    let out_emp_done = Vec.new<StreamEvent>()
+    let args_done_empty = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"\"}"
+    openai_responses_feed_data(mut st_emp_done, added, mut out_emp_done)?
+    openai_responses_feed_data(mut st_emp_done, empty_delta, mut out_emp_done)?
+    openai_responses_feed_data(mut st_emp_done, no_args_dones[0u64], mut out_emp_done)?
+    assert !st_emp_done.calls[0u64].saw_args_done
+    openai_responses_feed_data(mut st_emp_done, args_done_empty, mut out_emp_done)?
+    assert st_emp_done.calls[0u64].saw_args_done
+    let before_emp_done = out_emp_done.len()
+    openai_responses_feed_data(mut st_emp_done, args_done_a1, mut out_emp_done)?
+    assert out_emp_done.len() == before_emp_done
+    openai_responses_feed_data(mut st_emp_done, comp_empty, mut out_emp_done)?
+    openai_responses_finish(mut st_emp_done, mut out_emp_done, .RequireReason)?
+    let saw_emp_done = for i in 0u64..out_emp_done.len() {
+        if out_emp_done[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" && arguments_json == "{}" { break true }
+        }
+    } else {
+        false
+    }
+    assert oart_count_tool_calls(out_emp_done) == 1u64 && oart_count_tool_input_errors(out_emp_done) == 0u64 && saw_emp_done
+
+    // Normal arguments.done -> output_item.done still reconciles to the item snapshot.
+    let st_ord = ResponsesStreamState.new()
+    let out_ord = Vec.new<StreamEvent>()
+    let args_done_early = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"arguments\":\"{}\"}"
+    let done_a1 = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1}\",\"status\":\"completed\"}}"
+    openai_responses_feed_data(mut st_ord, args_done_early, mut out_ord)?
+    openai_responses_feed_data(mut st_ord, done_a1, mut out_ord)?
+    openai_responses_feed_data(mut st_ord, comp_empty, mut out_ord)?
+    openai_responses_finish(mut st_ord, mut out_ord, .RequireReason)?
+    let saw_ord = for i in 0u64..out_ord.len() {
+        if out_ord[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" && arguments_json == "{\"a\":1}" { break true }
+        }
+    } else {
+        false
+    }
+    assert oart_count_tool_calls(out_ord) == 1u64 && saw_ord
+
+    // Completed custom_tool_call output_item.done seals both input and field against late delta/done.
+    let st_ct = ResponsesStreamState.new()
+    let out_ct = Vec.new<StreamEvent>()
+    let ct_done = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct1\",\"call_id\":\"cc1\",\"name\":\"patch\",\"input\":\"ok\",\"status\":\"completed\"}}"
+    let ct_late = "{\"type\":\"response.custom_tool_call_input.delta\",\"output_index\":0,\"item_id\":\"ct1\",\"field\":\"other\",\"delta\":\"!\"}"
+    let ct_late_done = "{\"type\":\"response.custom_tool_call_input.done\",\"output_index\":0,\"item_id\":\"ct1\",\"field\":\"other\",\"input\":\"stale\"}"
+    openai_responses_feed_data(mut st_ct, ct_done, mut out_ct)?
+    let before_ct = out_ct.len()
+    openai_responses_feed_data(mut st_ct, ct_late, mut out_ct)?
+    openai_responses_feed_data(mut st_ct, ct_late_done, mut out_ct)?
+    assert out_ct.len() == before_ct
+    openai_responses_feed_data(mut st_ct, comp_empty, mut out_ct)?
+    openai_responses_finish(mut st_ct, mut out_ct, .RequireReason)?
+    assert oart_count_tool_calls(out_ct) == 1u64
+    let saw_ct = for i in 0u64..out_ct.len() {
+        if out_ct[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "cc1" && arguments_json == "{\"input\":\"ok\"}" { break true }
+        }
+    } else {
+        false
+    }
+    assert saw_ct
+
+    // Incomplete output_item.done does not seal arguments and is dropped if never completed.
+    let done_inc = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":\",\"status\":\"incomplete\"}}"
+    let st_inc = ResponsesStreamState.new()
+    let out_inc = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_inc, done_inc, mut out_inc)?
+    assert !st_inc.calls[0u64].saw_args_done
+    openai_responses_feed_data(mut st_inc, late_delta, mut out_inc)?
+    openai_responses_feed_data(mut st_inc, comp_empty, mut out_inc)?
+    openai_responses_finish(mut st_inc, mut out_inc, .RequireReason)?
+    assert oart_count_tool_calls(out_inc) == 0u64
+    assert oart_count_tool_input_errors(out_inc) == 0u64
+    assert ait_finish_reason(out_inc) == .Some(.Stop)
+
+    // Incomplete output_item.done superseded by a completed output_item.done seals the final snapshot.
+    let st_rec = ResponsesStreamState.new()
+    let out_rec = Vec.new<StreamEvent>()
+    openai_responses_feed_data(mut st_rec, done_inc, mut out_rec)?
+    openai_responses_feed_data(mut st_rec, done_a1, mut out_rec)?
+    assert st_rec.calls[0u64].saw_args_done
+    openai_responses_feed_data(mut st_rec, late_delta, mut out_rec)?
+    openai_responses_feed_data(mut st_rec, comp_empty, mut out_rec)?
+    openai_responses_finish(mut st_rec, mut out_rec, .RequireReason)?
+    assert oart_count_tool_calls(out_rec) == 1u64
+    assert oart_count_tool_input_errors(out_rec) == 0u64
+    let saw_full = for i in 0u64..out_rec.len() {
+        if out_rec[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" && arguments_json == "{\"a\":1}" { break true }
+        }
+    } else {
+        false
+    }
+    assert saw_full
+
+    // Sealed nameless output_item.done recovers a missing name from late arguments.done or delta
+    // while keeping sealed argument bytes immutable; a conflicting name is still rejected.
+    let done_nameless = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
+    let late_named = [
+        "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"name\":\"read\",\"arguments\":\"{\\\"a\\\":1}\"}",
+        "{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc1\",\"name\":\"read\",\"delta\":\"x\"}",
+    ]
+    for ni in 0u64..late_named.len() {
+        let st_nm = ResponsesStreamState.new()
+        let out_nm = Vec.new<StreamEvent>()
+        openai_responses_feed_data(mut st_nm, done_nameless, mut out_nm)?
+        assert st_nm.calls[0u64].saw_args_done
+        let before_nm = out_nm.len()
+        openai_responses_feed_data(mut st_nm, late_named[ni], mut out_nm)?
+        assert out_nm.len() == before_nm
+        openai_responses_feed_data(mut st_nm, comp_empty, mut out_nm)?
+        openai_responses_finish(mut st_nm, mut out_nm, .RequireReason)?
+        let saw_nm = for i in 0u64..out_nm.len() {
+            if out_nm[i] is .ToolCall { id, name, arguments_json, .. } {
+                if id == "c1" && name == "read" && arguments_json == "{}" { break true }
+            }
+        } else {
+            false
+        }
+        assert oart_count_tool_calls(out_nm) == 1u64 && oart_count_tool_input_errors(out_nm) == 0u64 && saw_nm
+    }
+    let st_conflict = ResponsesStreamState.new()
+    let out_conflict = Vec.new<StreamEvent>()
+    let late_wrong_name = "{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"item_id\":\"fc1\",\"name\":\"write\",\"arguments\":\"{}\"}"
+    openai_responses_feed_data(mut st_conflict, done_ok, mut out_conflict)?
+    let e_conflict = oart_try_feed(mut st_conflict, late_wrong_name, mut out_conflict)
+    assert oarrt_err_is(e_conflict, .InvalidOutput, 0u16, false, "contradictory tool call name")
+
+    // Sealed nameless custom_tool_call recovers its missing name without mutating input or field.
+    let st_ct_nm = ResponsesStreamState.new()
+    let out_ct_nm = Vec.new<StreamEvent>()
+    let ct_done_nameless = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"custom_tool_call\",\"id\":\"ct1\",\"call_id\":\"cc1\",\"input\":\"ok\",\"status\":\"completed\"}}"
+    let ct_late_named = "{\"type\":\"response.custom_tool_call_input.done\",\"output_index\":0,\"item_id\":\"ct1\",\"name\":\"patch\",\"field\":\"other\",\"input\":\"stale\"}"
+    openai_responses_feed_data(mut st_ct_nm, ct_done_nameless, mut out_ct_nm)?
+    assert st_ct_nm.calls[0u64].saw_args_done
+    let before_ct_nm = out_ct_nm.len()
+    openai_responses_feed_data(mut st_ct_nm, ct_late_named, mut out_ct_nm)?
+    assert out_ct_nm.len() == before_ct_nm
+    openai_responses_feed_data(mut st_ct_nm, comp_empty, mut out_ct_nm)?
+    openai_responses_finish(mut st_ct_nm, mut out_ct_nm, .RequireReason)?
+    let saw_ct_nm = for i in 0u64..out_ct_nm.len() {
+        if out_ct_nm[i] is .ToolCall { id, name, arguments_json, .. } {
+            if id == "cc1" && name == "patch" && arguments_json == "{\"input\":\"ok\"}" { break true }
+        }
+    } else {
+        false
+    }
+    assert oart_count_tool_calls(out_ct_nm) == 1u64 && saw_ct_nm
+}
+
+test "oar validates temperature_raw and tool parameters_json" {
+    let config = provider_openai_responses("k")
+    let bad_temps: Vec<str> = ["Infinity", "not-a-num"]
+    for i in 0u64..bad_temps.len() {
+        let req = Request {
+            model: "gpt-4o",
+            messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+            temperature_raw: .Some(bad_temps[i].clone()),
+        }
+        let body = openai_responses_encode_request(req, config)
+        let root = std.json.decode<std.json.Value>(body)?
+        assert ai.internal.json_get(root, "temperature").is_none()
+    }
+
+    let ok_req = Request {
+        model: "gpt-4o",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        temperature_raw: .Some("0.25"),
+        tools: [
+            ToolDef { name: "bad", description: "d", parameters_json: "{bad" },
+            ToolDef { name: "arr", description: "d", parameters_json: "[1]" },
+            ToolDef { name: "ok", description: "d", parameters_json: " { \"type\" : \"object\" , \"properties\" : { \"q\" : { \"type\" : \"string\" } } } " },
+        ],
+    }
+    let ok_body = openai_responses_encode_request(ok_req, config)
+    let ok_root = std.json.decode<std.json.Value>(ok_body)?
+    let .Some(temp_v) = ai.internal.json_get(ok_root, "temperature") else { assert false; return }
+    assert std.json.encode<std.json.Value>(temp_v) == "0.25"
+    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(t0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
+    let .Some(t1) = ais_opt_at(tools_v, 1u64) else { assert false; return }
+    let .Some(t2) = ais_opt_at(tools_v, 2u64) else { assert false; return }
+    let .Some(s0) = ai.internal.json_get(t0, "parameters") else { assert false; return }
+    let .Some(s1) = ai.internal.json_get(t1, "parameters") else { assert false; return }
+    let .Some(s2) = ai.internal.json_get(t2, "parameters") else { assert false; return }
+    assert std.json.encode<std.json.Value>(s0) == "{}"
+    assert std.json.encode<std.json.Value>(s1) == "{}"
+    assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
+}
+
+test "oar latched failure preserves every Error field across repeated feed and strict finish" {
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    let first = Error {
+        kind: .RateLimit,
+        status: 429u16,
+        message: "slow down",
+        retryable: true,
+        retry_after_ms: .Some(1500u64),
+    }
+    let second = Error {
+        kind: .InvalidOutput,
+        status: 500u16,
+        message: "later failure",
+        retryable: false,
+        retry_after_ms: .None,
+    }
+    let r1 = oar_latch_failure(mut st, first)
+    let r2 = oar_latch_failure(mut st, second)
+    assert st.failed_error.is_some()
+
+    let .Some(e1) = oart_try_feed(mut st, "{\"type\":\"response.output_text.delta\",\"delta\":\"x\"}", mut out) else { assert false; return }
+    let .Some(e2) = oart_try_feed(mut st, "[DONE]", mut out) else { assert false; return }
+    let .Some(e3) = oart_try_finish(mut st, mut out, .RequireReason) else { assert false; return }
+    let errs: Vec<Error> = [r1, r2, e1, e2, e3]
+    for i in 0u64..errs.len() {
+        assert errs[i].kind == .RateLimit
+        assert errs[i].status == 429u16
+        assert errs[i].message == "slow down"
+        assert errs[i].retryable
+        assert errs[i].retry_after_ms == .Some(1500u64)
+    }
+    assert out.len() == 0u64
+}
+
+test "oar_assign_final_ids skips supplied and reserved IDs and wraps across u64 MAX" {
+    let st = ResponsesStreamState.new()
+    st.calls.push(OarCallSlot { output_index: .Some(0u64), name: "anon", args: std.bytes.Bytes.new(), status: .Completed })
+    st.calls.push(OarCallSlot {
+        output_index: .Some(1u64),
+        call_id: "call_0",
+        item_id: "call_1",
+        item_aliases: ["call_2"],
+        name: "supplied",
+        args: std.bytes.Bytes.new(),
+        status: .Completed,
+    })
+    st.calls.push(OarCallSlot { output_index: .Some(2u64), item_id: "call_3", name: "by_item", args: std.bytes.Bytes.new(), status: .Completed })
+    oar_assign_final_ids(mut st)
+    assert st.calls[0u64].published_id == "call_4" && st.calls[0u64].id_is_synthetic
+    assert st.calls[1u64].published_id == "call_0" && !st.calls[1u64].id_is_synthetic
+    assert st.calls[2u64].published_id == "call_3" && !st.calls[2u64].id_is_synthetic
+
+    let st_wrap = ResponsesStreamState.new()
+    st_wrap.calls.push(OarCallSlot { output_index: .Some(std.u64.MAX), name: "wrap", args: std.bytes.Bytes.new(), status: .Completed })
+    st_wrap.calls.push(OarCallSlot { output_index: .Some(0u64), call_id: "call_18446744073709551615", name: "max", args: std.bytes.Bytes.new(), status: .Completed })
+    st_wrap.calls.push(OarCallSlot { output_index: .Some(1u64), item_id: "call_0", name: "zero", args: std.bytes.Bytes.new(), status: .Completed })
+    oar_assign_final_ids(mut st_wrap)
+    assert st_wrap.calls[0u64].published_id == "call_1" && st_wrap.calls[0u64].id_is_synthetic
+    assert st_wrap.calls[1u64].published_id == "call_18446744073709551615" && !st_wrap.calls[1u64].id_is_synthetic
+    assert st_wrap.calls[2u64].published_id == "call_0" && !st_wrap.calls[2u64].id_is_synthetic
+}
+
+test "oar encodes ToolChoice Auto, Disabled, and Named and handles response.in_progress" {
+    let cfg = provider_openai_responses("k")
+    let choices: Vec<ToolChoice> = [.Auto, .Disabled, .Named { name: "lookup" }]
+    let wants: Vec<str> = [
+        "\"tool_choice\":\"auto\"",
+        "\"tool_choice\":\"none\"",
+        "\"tool_choice\":{\"type\":\"function\",\"name\":\"lookup\"}",
+    ]
+    for i in 0u64..choices.len() {
+        let req = Request {
+            model: "gpt-5.5",
+            messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+            tools: [ToolDef { name: "lookup", description: "d", parameters_json: "{}" }],
+            tool_choice: .Some(choices[i].clone()),
+        }
+        assert openai_responses_encode_request(req, cfg).contains(wants[i])
+    }
+
+    let st = ResponsesStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.in_progress\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\",\"tools\":[{\"type\":\"custom\",\"name\":\"patch\",\"field\":\"code\"}]}}", mut out)?
+    assert st.step_started && out.len() == 1u64 && (out[0u64] is .StepStart)
+    assert st.finish_reason.is_none() && st.custom_fields.len() == 1u64
+    assert st.custom_fields[0u64].name == "patch" && st.custom_fields[0u64].field == "code"
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"status\":\"completed\",\"output\":[]}}", mut out)?
+    openai_responses_finish(mut st, mut out, .RequireReason)?
+    assert st.failed_error.is_none() && ait_finish_reason(out) == .Some(.Stop)
+}
+
+test "oar skips empty error message strings when selecting fallback message" {
+    let frames: Vec<str> = [
+        "{\"type\":\"error\",\"message\":\"\",\"error\":{\"message\":\"from error\"},\"response\":{\"error\":{\"message\":\"from resp\"}}}",
+        "{\"type\":\"response.failed\",\"message\":\"\",\"error\":{\"message\":\"\"},\"response\":{\"error\":{\"message\":\"from resp\"}}}",
+        "{\"type\":\"response.failed\",\"message\":\"\",\"error\":{\"message\":\"\"},\"response\":{\"error\":{\"message\":\"\"}}}",
+    ]
+    let wants: Vec<str> = ["from error", "from resp", "provider error"]
+    for i: u64 in 0u64..frames.len() {
+        let st = ResponsesStreamState.new()
+        let out: Vec<StreamEvent> = []
+        let .Some(err) = oart_try_feed(mut st, frames[i], mut out) else {
+            assert false
+            return
+        }
+        assert err.message == wants[i] && st.failed_error.is_some()
+    }
+}
+
+test "oar clamps prompt_cache_key to 64 code points and suppresses when cache_policy is Disabled" {
+    let cfg = provider_openai_responses("k")
+    let kb = std.bytes.Bytes.new()
+    for _ in 0u64..66u64 { kb.push_str("🚀") }
+    let req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        prompt_cache_key: kb.to_str() ?? "",
+    }
+    let root = std.json.decode<std.json.Value>(openai_responses_encode_request(req, cfg))?
+    let .Some(pck) = ai.internal.json_str(root, "prompt_cache_key") else { assert false; return }
+    assert pck.len() == 64u64 * 4u64
+
+    let off = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        prompt_cache_key: "ck-1",
+        cache_policy: .Some(.Disabled),
+    }
+    assert !openai_responses_encode_request(off, cfg).contains("prompt_cache_key")
+}
+
+test "oar stops at first terminal event and ignores stale reasoning deltas and divergent snapshots" {
+    let st = ResponsesStreamState.new()
+    let ev: Vec<StreamEvent> = []
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_1\"}}", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"think\"}", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_part.done\",\"output_index\":0,\"item_id\":\"rs_1\",\"summary_index\":0,\"part\":{\"text\":\"other\"}}", mut ev)?
+    // Stale delta on a concluded reasoning part is ignored rather than failing.
+    openai_responses_feed_data(mut st, "{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"item_id\":\"rs_1\",\"summary_index\":0,\"delta\":\"late\"}", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_1\",\"content_index\":0,\"delta\":\"hello\"}", mut ev)?
+    // Divergent/shorter/empty done snapshots are ignored without failing.
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.done\",\"output_index\":1,\"item_id\":\"msg_1\",\"content_index\":0,\"text\":\"hi\"}", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.done\",\"output_index\":1,\"item_id\":\"msg_1\",\"content_index\":0,\"text\":\"\"}", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[],\"usage\":{\"input_tokens\":2,\"output_tokens\":3,\"total_tokens\":5}}}", mut ev)?
+    // Trailing events after the first terminal frame are ignored (matching open-responses.ts).
+    openai_responses_feed_data(mut st, "{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[],\"usage\":{\"input_tokens\":99,\"output_tokens\":99,\"total_tokens\":198}}}", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.output_text.delta\",\"output_index\":1,\"item_id\":\"msg_1\",\"delta\":\"ignored\"}", mut ev)?
+    openai_responses_feed_data(mut st, "[DONE]", mut ev)?
+    openai_responses_feed_data(mut st, "{\"type\":\"response.in_progress\"}", mut ev)?
+    openai_responses_finish(mut st, mut ev, .RequireReason)?
+    let text = std.bytes.Bytes.new()
+    let reason = std.bytes.Bytes.new()
+    for i in 0..ev.len() {
+        match ev[i] {
+            .TextDelta { text: t, .. } => text.push_str(t),
+            .ReasoningDelta { text: t, .. } => reason.push_str(t),
+            _ => (),
+        }
+    }
+    assert (text.to_str() ?? "") == "hello"
+    assert (reason.to_str() ?? "") == "think"
+    assert st.usage.input_tokens == 2u64 && st.usage.total_tokens == 5u64
+}

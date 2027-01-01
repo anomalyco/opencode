@@ -316,6 +316,16 @@ fn filter_addrs(addrs: Vec<SocketAddr>, family: IpFamily) -> Result<ResolvedSock
 
 impl Server {
     fn preview_agent(&self, abort: &PreviewAbort) -> ureq::Agent {
+        if let Some(p2p_cfg) = self.p2p_config() {
+            return super::p2p::p2p_agent_with_timeouts(
+                p2p_cfg,
+                0,
+                Some(PREVIEW_CONNECT_TIMEOUT),
+                Some(PREVIEW_HEADER_TIMEOUT),
+                Some(PREVIEW_PER_READ_TIMEOUT),
+                http::IDLE_REUSE,
+            );
+        }
         let cfg = net_trust::agent_config_for(&self.base)
             .http_status_as_error(false)
             .max_redirects(0)
@@ -382,7 +392,7 @@ impl Server {
         let Some(_lease) = abort.register_agent(&agent) else {
             return false;
         };
-        let url = format!("{}{path}", self.base);
+        let url = self.endpoint_url(path);
         let is_head = method.eq_ignore_ascii_case("HEAD");
         let mut resp = if is_head {
             let mut req = agent.head(&url).header("Accept-Encoding", "identity");

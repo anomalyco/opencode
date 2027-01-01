@@ -9,8 +9,8 @@ use std::sync::LazyLock;
 use crate::api::ApiKind;
 use crate::protocols::{cohere_chat, openai_chat};
 use crate::provider::{AuthSource, Provider};
+pub use crate::schema::native_options::{CohereOptions, CohereThinking};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
-pub use crate::schema::provider_options::{CohereOptions, CohereThinking};
 
 pub(crate) const DEFAULT_BASE_URL: &str = cohere_chat::DEFAULT_BASE_URL;
 pub(crate) const COMPATIBILITY_BASE_URL: &str = "https://api.cohere.ai/compatibility/v1";
@@ -37,6 +37,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         pb = pb.api(crate::protocols::openai_embeddings::api().with(|o| {
             o.base_url = Some(COMPATIBILITY_BASE_URL.to_owned());
         }));
+    }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::cohere());
     }
     pb.build_builtin()
 });

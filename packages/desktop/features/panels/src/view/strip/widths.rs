@@ -2,7 +2,6 @@
 //! and flex width distribution (`tabs.css:501`).
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -53,7 +52,7 @@ struct MeasureEntry {
 
 struct MeasureCache {
     font_epoch: u64,
-    entries: VecDeque<MeasureEntry>,
+    entries: Vec<MeasureEntry>,
     /// Locale- and scale-keyed natural width for the `"New tab"` pill.
     new_tab: Option<(u32, &'static str, f32)>,
 }
@@ -62,7 +61,7 @@ thread_local! {
     static MEASURE_CACHE: RefCell<MeasureCache> = const {
         RefCell::new(MeasureCache {
             font_epoch: 0,
-            entries: VecDeque::new(),
+            entries: Vec::new(),
             new_tab: None,
         })
     };
@@ -120,18 +119,17 @@ fn cached_advance(text: &str, style_tag: StyleTag, style: TextStyle) -> f32 {
         }) {
             let advance = cache.entries[idx].advance;
             let len = cache.entries.len();
-            if idx + 1 < len
-                && let Some(item) = cache.entries.remove(idx)
-            {
-                cache.entries.push_back(item);
+            if idx + 1 < len {
+                let item = cache.entries.remove(idx);
+                cache.entries.push(item);
             }
             return advance;
         }
         let advance = rune::text::measure(text, &[], style, None).0;
         if cache.entries.len() >= CACHE_CAP {
-            cache.entries.pop_front();
+            cache.entries.remove(0);
         }
-        cache.entries.push_back(MeasureEntry {
+        cache.entries.push(MeasureEntry {
             style_tag,
             scale_bits,
             text_hash,
@@ -171,7 +169,8 @@ pub(super) fn new_tab_natural() -> f32 {
 /// The width tab `entry`'s content takes unshrunk (CSS `max-content`), as `tab_trigger` lays
 /// it out: 10 in, the icon and 6, the title, the badge, then 8 to the close button and 4 from the
 /// end, or 10 without one. A panel's own label (`lead`) is taken as the icon and the title it shows; a
-/// terminal's or browser's title stops at 160 (`TerminalTabLabel`, `browser/renderer.tsx` `max-w-40`).
+/// terminal's, browser's, or `/btw`'s title stops at 160 (`TerminalTabLabel`, `browser/renderer.tsx`
+/// `max-w-40`, `plugins/btw/panel.js`).
 pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     let (style_tag, style) = if !lead && entry.tab.file.is_some() {
         (StyleTag::FileTabUi, FILE_TAB_UI)
@@ -180,7 +179,9 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     };
     let title = cached_advance(&one_line(&entry.tab.title), style_tag, style).ceil();
     let body = match (lead, entry.tab.icon.as_ref()) {
-        (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser") => 22.0 + title.min(160.0),
+        (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser" | "btw") => {
+            22.0 + title.min(160.0)
+        }
         // `packages/gui-plugins/src/context/renderer.tsx:23`: `gap-2` (8 pt) between 16 pt ring and title.
         (true, _) if entry.plugin == "context" => 24.0 + title,
         (true, _) => 22.0 + title,

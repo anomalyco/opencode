@@ -13,7 +13,7 @@ use rune::task::Queue;
 
 use super::{
     EndpointKey, FolderKey, RoutedCall, RuneMcpHub, SESSION_NOT_OPEN_ERROR, WindowEntry, clean_dir,
-    folder_key, is_browser_tool, is_host_control_tool, lock, parents,
+    folder_key, is_host_control_tool, lock, parents,
 };
 
 /// Cached `(endpoint_key, session_id) -> parent_id` entries discovered via `/api/session/<id>`,
@@ -66,15 +66,6 @@ fn route(
     let fk: FolderKey = (server.endpoint_key(), folder_key(&clean_dir(&call.directory)));
     if !hub.is_connection_active(&fk) {
         call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
-        return ControlFlow::Continue(());
-    }
-    // Hard enforcement at execution time (not merely hiding from `tools/list`): refuse `browser_*`
-    // and raw `browser_cdp` unconditionally on remote servers, and per session on local servers
-    // when that session is attached via `experimental.browser` v4.
-    if is_browser_tool(&call.name)
-        && let Some(reason) = hub.browser_tools_refusal(server, call.session_id.as_deref())
-    {
-        call.respond(McpResult::error(reason));
         return ControlFlow::Continue(());
     }
     if is_host_control_tool(&call.name)

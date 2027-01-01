@@ -4,16 +4,17 @@ import {
   ai,
   AI,
   AIError,
-  type LLMRequest,
+  type TextRequest,
   Media,
   MediaPart,
   Message,
   type StreamOptions,
   SystemPart,
   TextPart,
+  type Usage,
   type VideoAspectRatio,
-  type VideoModel,
-  type VideoStatus,
+  type Model as AIModel,
+  type JobStatus,
 } from "@opencode/ai/effect"
 import type {
   DecisionRequest,
@@ -37,6 +38,9 @@ import { Integration } from "./integration.js"
 import { ModelResolver } from "./model-resolver.js"
 import { Model } from "./model.js"
 import { ModelRetry } from "./model-retry.js"
+import { Provider } from "./provider.js"
+import { SessionModelRequest } from "./session/model-request.js"
+import { Token } from "./util/token.js"
 
 export interface TextInput {
   readonly prompt: string
@@ -153,7 +157,7 @@ export interface Interface {
    */
   readonly video: {
     readonly start: (input: VideoInput) => Effect.Effect<{ readonly id: string }, Error>
-    readonly status: (model: Model.Ref, id: string) => Effect.Effect<VideoStatus, Error>
+    readonly status: (model: Model.Ref, id: string) => Effect.Effect<JobStatus, Error>
     readonly result: (model: Model.Ref, id: string) => Effect.Effect<readonly VideoFile[], Error>
     /** Fails with `InvalidRequestError` when the provider has no way to cancel a job. */
     readonly cancel: (model: Model.Ref, id: string) => Effect.Effect<void, Error>
@@ -163,6 +167,25 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/Generate") {}
 
 const OUTPUT_TOOL = "respond"
+const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
+
+const defaultMaxTokens = (
+  model: ModelResolver.Resolved,
+  input: { readonly prompt: string; readonly system?: string; readonly output?: JsonSchema.JsonSchema },
+) => {
+  // Stateless generation skips session hooks (#62096), so mirror the provider hooks in openai.ts and
+  // claude-agent/session.ts: the ChatGPT backend rejects a requested output limit (and OpenAI counts one against rate
+  // limits), and claude-agent leaves unconfigured models to its own default instead of pinning them to the 32k fallback.
+  if (model.ref.providerID === Provider.ID.openai) return undefined
+  if (model.ref.providerID === Provider.ID.claudeAgent && model.limit.output <= 0) return undefined
+  const estimated =
+    Token.estimate(input.prompt) +
+    (input.system ? Token.estimate(input.system) : 0) +
+    (input.output === undefined
+      ? 0
+      : Token.estimate(OUTPUT_TOOL + OUTPUT_TOOL_DESCRIPTION + JSON.stringify(input.output)))
+  return SessionModelRequest.outputLimit(model.limit, { measured: 0, estimated }, SessionModelRequest.WINDOW_HEADROOM)
+}
 
 /** Stateless text generation shared by generate.text and Code Mode llm(). */
 export const text = Effect.fn("Generate.text")(function* (
@@ -172,13 +195,14 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prompt: string
     readonly system?: string
     readonly output?: JsonSchema.JsonSchema
-    readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
+    readonly prepare?: (base: TextRequest) => Effect.Effect<{ request: TextRequest; options: StreamOptions }>
   },
 ) {
   const base = ai.request({
     model: model.model,
     prompt: input.prompt,
     system: input.system,
+    maxTokens: defaultMaxTokens(model, input),
     // Gateways require session attribution even for a stateless call; no Session is stored.
     http: { headers: { "x-opencode-session": SessionID.create() }, fetch: model.fetch },
     tools:
@@ -188,14 +212,15 @@ export const text = Effect.fn("Generate.text")(function* (
             {
               type: "tool",
               name: OUTPUT_TOOL,
-              description: "Return your answer by calling this tool.",
+              description: OUTPUT_TOOL_DESCRIPTION,
               inputSchema: input.output,
             },
           ],
     toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
   })
   const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
-  const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
+  const send = (request: TextRequest) =>
+    llm.generate(request, { ...prepared.options, retry: false }).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
@@ -212,7 +237,7 @@ export const text = Effect.fn("Generate.text")(function* (
     ),
   )
   const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
-  return { text: Message.text(response.message), output: call?.input, usage: response.usage }
+  return { text: Message.text(response.message), output: call?.input, usage: response.usage, finish: response.finish }
 })
 
 const isToolChoiceRejected = (error: AIError) => {
@@ -292,33 +317,34 @@ export const layer = Layer.effect(
       if (!model) return yield* missing(input.model, "image")
       // `ai.image.generate` turns an invalid request into a typed error; building it with `ai.image.request` would throw.
       const response = yield* retryBeforeSecondRequest(
-        ai.image.generate({
-          model,
-          prompt: input.prompt,
-          images: input.images?.map((file) => Media.base64(file.data, file.mime)),
-          n: input.n,
-          aspect: input.aspect,
-          resolution: input.resolution,
-        }),
+        ai.image.generate(
+          {
+            model,
+            prompt: input.prompt,
+            images: input.images?.map((file) => Media.base64(file.data, file.mime)),
+            n: input.n,
+            aspect: input.aspect,
+            resolution: input.resolution,
+          },
+          { retry: false },
+        ),
       ).pipe(Effect.mapError((error) => providerError(input.model, error)))
       // URL results are downloaded so every image comes back inline, like the request's own files.
       // Materializing also detects the type of a downloaded image from its bytes when the URL didn't say.
       const outputs = yield* Effect.forEach(response.images, (asset) =>
-        ai.materialize(asset).pipe(
+        ai.media.materialize(asset).pipe(
           Effect.flatMap((image) =>
-            ai.base64(image).pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
+            ai.media
+              .base64(image)
+              .pipe(Effect.map((data) => ({ type: "image" as const, data, mime: image.mediaType }))),
           ),
           Effect.provideService(HttpClient.HttpClient, http),
           Effect.mapError((error) => providerError(input.model, error)),
         ),
       )
-      const usage = response.usage
       return {
         images: outputs,
-        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
-          ? {}
-          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
-        ...(response.native ? { native: plainJson(response.native) } : {}),
+        ...textResult(response.usage, response.native, false),
         ...(response.warnings?.length ? { warnings: response.warnings } : {}),
       } satisfies ImageResult
     })
@@ -328,30 +354,28 @@ export const layer = Layer.effect(
         .resolveDecision(input.model)
         .pipe(Effect.mapError((error) => resolutionError(input.model, "decision", error)))
       if (!model) return yield* missing(input.model, "decision")
-      const response = yield* ai.decision
-        .generate({
-          model,
-          input: input.input.map((part) =>
-            part.type === "file"
-              ? { type: "media" as const, media: Media.base64(part.data, part.mime), filename: part.name }
-              : part,
-          ),
-          questions: input.questions,
-          http: { headers: { "User-Agent": App.useragent(app) } },
-        })
+      const response = yield* ai
+        .decide(
+          {
+            model,
+            input: input.input.map((part) =>
+              part.type === "file"
+                ? { type: "media" as const, media: Media.base64(part.data, part.mime), filename: part.name }
+                : part,
+            ),
+            questions: input.questions,
+            http: { headers: { "User-Agent": App.useragent(app) } },
+          },
+          { retry: false },
+        )
         .pipe(
           Effect.provideService(AI.Service, llm),
           ModelRetry.retryOneShot,
           Effect.mapError((error) => providerError(input.model, error)),
         )
-      const usage = response.usage
       return {
         answers: response.answers,
-        ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
-        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
-          ? {}
-          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
-        ...(response.native ? { native: plainJson(response.native) } : {}),
+        ...textResult(response.usage, response.native),
       } satisfies DecisionResult
     })
 
@@ -429,6 +453,7 @@ export const layer = Layer.effect(
             // Gateways require session attribution even for a stateless call; no Session is stored.
             http: { headers: { "x-opencode-session": SessionID.create() }, fetch: resolved.fetch },
           }),
+          { retry: false },
         )
         .pipe(
           ModelRetry.retryOneShot,
@@ -443,13 +468,9 @@ export const layer = Layer.effect(
           message: `${input.model.providerID}/${input.model.id} withheld its response (${raw})`,
         })
       }
-      const usage = response.usage
       return {
         text: Message.text(response.message),
-        ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
-        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
-          ? {}
-          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
+        ...textResult(response.usage),
       } satisfies TranscriptionResult
     })
 
@@ -495,15 +516,17 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "transcription", error)))
       if (!model) return yield* missing(input.model, "transcription")
       const response = yield* retryBeforeSecondRequest(
-        ai.transcription.generate({
-          model,
-          audio: Media.base64(input.audio.data, input.audio.mime),
-          language: input.language,
-          prompt: input.prompt,
-          timestamps: input.timestamps,
-        }),
+        ai.transcription.generate(
+          {
+            model,
+            audio: Media.base64(input.audio.data, input.audio.mime),
+            language: input.language,
+            prompt: input.prompt,
+            timestamps: input.timestamps,
+          },
+          { retry: false },
+        ),
       ).pipe(Effect.mapError((error) => providerError(input.model, error)))
-      const usage = response.usage
       return {
         text: response.text,
         ...(response.language === undefined ? {} : { language: response.language }),
@@ -515,11 +538,7 @@ export const layer = Layer.effect(
         ...(input.timestamps === undefined || response.words === undefined
           ? {}
           : { words: response.words.map(timing) }),
-        ...(usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
-        ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
-          ? {}
-          : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
-        ...(response.native ? { native: plainJson(response.native) } : {}),
+        ...textResult(response.usage, response.native),
       } satisfies TranscriptionResult
     })
 
@@ -529,16 +548,19 @@ export const layer = Layer.effect(
         .pipe(Effect.mapError((error) => resolutionError(input.model, "speech", error)))
       if (!model) return yield* missing(input.model, "speech")
       const audio = ai.speech
-        .stream({
-          model,
-          text: input.text,
-          voice: input.voice,
-          format: input.format,
-          speed: input.speed,
-          language: input.language,
-          instructions: input.instructions,
-          http: { headers: { "User-Agent": App.useragent(app) } },
-        })
+        .stream(
+          {
+            model,
+            text: input.text,
+            voice: input.voice,
+            format: input.format,
+            speed: input.speed,
+            language: input.language,
+            instructions: input.instructions,
+            http: { headers: { "User-Agent": App.useragent(app) } },
+          },
+          { retry: false },
+        )
         .pipe(
           Stream.filter((event) => event.type === "audio-delta"),
           Stream.map((event) => event.chunk),
@@ -561,7 +583,7 @@ export const layer = Layer.effect(
 
     const video = Effect.fnUntraced(function* <A, R>(
       ref: Model.Ref,
-      run: (model: VideoModel) => Effect.Effect<A, AIError, R>,
+      run: (model: AIModel<"video">) => Effect.Effect<A, AIError, R>,
     ) {
       const model = yield* resolver
         .resolveVideo(ref)
@@ -586,7 +608,7 @@ export const layer = Layer.effect(
           mime: file.mediaType,
           width: file.info?.width,
           height: file.info?.height,
-          stream: ai.chunks(file).pipe(
+          stream: ai.media.chunks(file).pipe(
             Stream.provideService(HttpClient.HttpClient, http),
             Stream.mapError((error) => providerError(ref, error)),
           ),
@@ -610,15 +632,19 @@ export const layer = Layer.effect(
       speech: (input) => credentials(speech(input)),
       video: {
         // Submitting is paid and not idempotent, so it is never retried.
-        start: (input) => credentials(video(input.model, (model) => ai.video.start({ ...input, model }))),
+        start: (input) =>
+          credentials(video(input.model, (model) => ai.video.start({ ...input, model }, { retry: false }))),
         status: (model, id) =>
           credentials(
             video(model, (resolved) =>
               ai.video.status(resolved, id).pipe(
                 // A read the provider refuses fails the same way on the next poll; a timed-out one may not.
-                Effect.catchIf(
-                  (error) => !error.isRetryable && error.reason._tag !== "Timeout",
-                  (error) => Effect.succeed<VideoStatus>({ status: "failed", error }),
+                Effect.catchReason(
+                  "AI.Error",
+                  "Timeout",
+                  (_, error) => Effect.fail(error),
+                  (_, error) =>
+                    error.isRetryable ? Effect.fail(error) : Effect.succeed<JobStatus>({ status: "failed", error }),
                 ),
               ),
             ),
@@ -629,6 +655,16 @@ export const layer = Layer.effect(
     })
   }),
 )
+
+function textResult(usage: Usage | undefined, native?: Record<string, unknown>, includeCost = true) {
+  return {
+    ...(includeCost && usage?.cost?.source === "provider" ? { cost: Money.USD.make(usage.cost.usd) } : {}),
+    ...(usage?.inputTokens === undefined && usage?.outputTokens === undefined
+      ? {}
+      : { tokens: { input: usage.inputTokens, output: usage.outputTokens } }),
+    ...(native ? { native: plainJson(native) } : {}),
+  }
+}
 
 // Provider metadata may hold undefined fields, which the JSON response schema rejects.
 function plainJson(value: Record<string, unknown>): Record<string, unknown> {

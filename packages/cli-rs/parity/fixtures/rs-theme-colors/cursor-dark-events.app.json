@@ -16,16 +16,16 @@
   {"path":"/api/session/ses_b/inbox","json":{"data":[]}}
  ],
  "steps": [
-  {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/home"},
+  {"checkpoint":"home","until":"Ask anything","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/home"},
   {"event":{"id":"evt_1","created":3,"type":"tui.toast.show","location":{"directory":"/somewhere/else"},"data":{"title":"Elsewhere","message":"Not for this location","variant":"error"}}},
   {"event":{"id":"evt_2","created":3,"type":"tui.toast.show","location":{"directory":"/tmp/opencode/packages/tui"},"data":{"message":"Deployed to staging","variant":"success"}}},
-  {"checkpoint":"toast","until":"Deployed to staging","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/toast"},
+  {"checkpoint":"toast","until":"Deployed to staging","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/toast"},
   {"event":{"id":"evt_3","created":3,"type":"tui.session.select","location":{"directory":"/tmp/opencode/packages/tui"},"data":{"sessionID":"ses_b"}}},
   {"checkpoint":"selected","until":"The parser drops the last token.","fixture":"rs-theme-colors/cursor-dark-events/selected"},
   {"event":{"id":"evt_4","created":4,"type":"session.deleted","durable":{"aggregateID":"ses_b","seq":1,"version":1},"location":{"directory":"/tmp/opencode/packages/tui"},"data":{"sessionID":"ses_b"}}},
-  {"checkpoint":"deleted","until":"was deleted","masks":[{"x":16,"y":16,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/deleted"},
+  {"checkpoint":"deleted","until":"was deleted","masks":[{"x":16,"y":14,"width":84,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/deleted"},
   {"event":{"id":"evt_5","created":3,"type":"tui.command.execute","location":{"directory":"/tmp/opencode/packages/tui"},"data":{"command":"help.show"}}},
-  {"checkpoint":"command","until":"Help","masks":[{"x":16,"y":16,"width":3,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/command"}
+  {"checkpoint":"command","until":"Help","masks":[{"x":16,"y":14,"width":3,"height":1,"reason":"the placeholder example: random in TS and Rust"}],"fixture":"rs-theme-colors/cursor-dark-events/command"}
  ],
  "requests": {
   "writes": [],
@@ -33,6 +33,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_b"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},
    {"method":"GET","path":"/api/experimental/session/ses_b/terminal","query":{},"status":200,"json":{"data":[]}},

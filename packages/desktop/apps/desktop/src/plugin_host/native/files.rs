@@ -138,37 +138,32 @@ pub(crate) fn open_file_spec(
         // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
         // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
         #[cfg(not(target_arch = "wasm32"))]
-        if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
-            let win_rules = browser_policy::preview::root_is_windows(&dir);
-            if browser_policy::preview::is_hidden_or_secret_path(&path, win_rules) {
-                return Err(JsError::runtime(
-                    "Hidden or secret files cannot be opened as a browser preview by an agent.",
-                ));
+        let agent_page = is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path);
+        #[cfg(not(target_arch = "wasm32"))]
+        if agent_page && browser_policy::preview::is_hidden_or_secret_path(&path, browser_policy::preview::root_is_windows(&dir)) {
+            return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if in_tool && app.can_reveal_outside() && app.live() && !dir.is_empty() {
+            match std::fs::metadata(opencode_kit::path::absolute(&dir, &path)) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Err(JsError::runtime(format!("Not a file: {path}"))),
+                Err(_) => return Err(JsError::runtime(format!("File not found: {path}"))),
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if agent_page {
             match app.resolve_workspace_file_target(&sid, &path, true) {
                 crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
                     app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                         tx.instant();
-                        s.open_resolved_preview_tab(
-                            Some(&sid),
-                            &display_url,
-                            spec,
-                            None,
-                            true,
-                            Some(browser_pane::TabDriver::Agent),
-                        );
+                        s.open_resolved_preview_tab(Some(&sid), &display_url, spec, None, true, Some(browser_pane::TabDriver::Agent));
                     }));
                     return Ok(());
                 }
-                crate::browser::preview::PreviewTarget::Refused("browser.address.home")
-                | crate::browser::preview::PreviewTarget::Refused("browser.address.broad_workspace") => {
-                    // Broad session folder: fall through to the Files source viewer below.
-                }
-                crate::browser::preview::PreviewTarget::Refused(_)
-                | crate::browser::preview::PreviewTarget::NotPreview => {
-                    return Err(JsError::runtime(
-                        "Hidden or secret files cannot be opened as a browser preview by an agent.",
-                    ));
+                crate::browser::preview::PreviewTarget::Refused("browser.address.home" | "browser.address.broad_workspace") => {}
+                crate::browser::preview::PreviewTarget::Refused(_) | crate::browser::preview::PreviewTarget::NotPreview => {
+                    return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
                 }
             }
         }
@@ -192,6 +187,10 @@ pub(crate) fn open_file_spec(
                 // Tool-scoped non-preview open (e.g. non-HTML, line-ranged, or older engine):
                 // open strictly in Files source viewer so it can never mint a non-agent preview.
                 s.open_workspace_file_source(&sid, &path, preview, lines, false, tx);
+                return;
+            }
+            if caller.as_deref() == Some(PLUGIN) && lines.is_none() {
+                s.open_workspace_file_from(&sid, &path, preview, None, false, crate::files::ops::OpenOrigin::Sidebar, tx);
                 return;
             }
             s.open_workspace_file_for_session(&sid, &path, preview, lines, false, tx);
@@ -397,12 +396,7 @@ pub fn build(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     method(ctx, obj, "OpenFileSource", |ctx, args| {
         let sid = arg_str(ctx, args, 0)?;
         let path = arg_str(ctx, args, 1)?;
-        let caller_vmx = vmx_of(ctx);
-        super::super::services::require_active_server(
-            caller_vmx.as_ref().and_then(|v| v.half.server.as_deref()),
-            "Workspace.OpenFileSource",
-        )?;
-        let caller = caller_vmx.map(|v| v.half.id.to_string());
+        let caller = vmx_of(ctx).map(|v| v.half.id.to_string());
         let scope = capture_tool_scope(ctx);
         with_app("Workspace.OpenFileSource", |app| {
             let (sid, _, path) = resolve_confined_session_path(app, "Workspace.OpenFileSource", &sid, &path, &scope)?;
@@ -723,6 +717,7 @@ pub(crate) fn doc_version_impl(app: &App, session: &str, path: &str) -> u64 {
             plugins.dialog_open().hash(&mut h);
         }
         if let Some(pdf) = w.pdfs.get(path) { hash_pdf_state(app, session, path, pdf, &mut h); }
+        crate::surfaces::files::html_preview::doc_version_stamp(app, session, path).hash(&mut h);
         if w.images.contains_key(path) || w.videos.contains_key(path) || w.pdfs.contains_key(path) {
             files.stage_size.get().map(f32::to_bits).hash(&mut h);
         }
@@ -776,7 +771,9 @@ pub fn poll(app: &mut App, tx: &mut Tx) -> bool {
     crate::files::split::ready_module(app).is_some_and(|m| (m.poll_files)(app, tx))
 }
 pub(crate) fn poll_impl(app: &mut App, tx: &mut Tx) -> bool {
-    let mut changed = crate::files::poll_files(app, tx) | crate::surfaces::files::pdf::poll(app, tx);
+    let mut changed = crate::files::poll_files(app, tx)
+        | crate::surfaces::files::pdf::poll(app, tx)
+        | crate::surfaces::files::html_preview::poll(app, tx);
     if opencode_code_view::any_pending_docs() { changed |= poll_custom_diff_highlights(app, tx); }
     changed
 }

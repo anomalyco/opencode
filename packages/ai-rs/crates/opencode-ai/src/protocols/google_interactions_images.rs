@@ -12,18 +12,18 @@ use crate::error::{AiError, Result};
 use crate::generation::GenerationStatus;
 use crate::media::image::{ImageRequest, ImageResponse};
 use crate::media::protocol::{
-    DecodeContext, FailureKind, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode,
-    MediaProtocolKind, PollContext, StartedToken, StatusState, TextOutput, decoded_asset,
-    encode_uri_component, inline_required, is_gemini_content_filtered, map_failure, modality_usage,
-    ref_id, total_tokens,
+    DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
+    PollContext, StartedToken,
 };
-use crate::protocols::shared::{subtract_tokens, sum_tokens};
-use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::protocols::interactions_job::{
+    self, InteractionDoc, interactions_media_content, is_blocked, job_status, model_outputs,
+    reported_errors, to_usage,
+};
+use crate::schema::media::MediaAsset;
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
-pub const PATH: &str = "/interactions";
+pub use crate::protocols::interactions_job::PATH;
 
 const ROUTE: MediaIdentity = MediaIdentity::new(
     "google-interactions-images",
@@ -31,42 +31,9 @@ const ROUTE: MediaIdentity = MediaIdentity::new(
     "google",
 );
 
-const STATUS_TABLE: &[(&str, StatusState)] = &[
-    ("queued", StatusState::Running),
-    ("in_progress", StatusState::Running),
-    ("requires_continuation", StatusState::Running),
-    ("requires_action", StatusState::Completed),
-    ("completed", StatusState::Completed),
-    ("incomplete", StatusState::Completed),
-    ("idle", StatusState::Completed),
-    ("budget_exceeded", StatusState::Completed),
-    ("failed", StatusState::Failed),
-    ("cancelled", StatusState::Cancelled),
-];
-
-const FAILURES: &[(&str, FailureKind)] = &[
-    ("INVALID_ARGUMENT", FailureKind::InvalidRequest),
-    ("FAILED_PRECONDITION", FailureKind::InvalidRequest),
-    ("OUT_OF_RANGE", FailureKind::InvalidRequest),
-    ("PERMISSION_DENIED", FailureKind::Authentication),
-    ("UNAUTHENTICATED", FailureKind::Authentication),
-    ("RESOURCE_EXHAUSTED", FailureKind::RateLimit),
-];
-
-const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.spreadsheet",
-];
-
 /// Per-image annotation on an Interactions `image` input item (e.g. binary mask editing).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsImageAnnotation {
     /// Annotation type.
     #[serde(rename = "type")]
@@ -76,8 +43,25 @@ pub struct GoogleInteractionsImageAnnotation {
     pub reference_type: Option<String>,
 }
 
+impl GoogleInteractionsImageAnnotation {
+    /// Create a new `GoogleInteractionsImageAnnotation`.
+    pub fn new(annotation_type: impl Into<String>) -> Self {
+        Self {
+            annotation_type: annotation_type.into(),
+            reference_type: None,
+        }
+    }
+
+    /// Set the reference type.
+    pub fn reference_type(mut self, reference_type: impl Into<String>) -> Self {
+        self.reference_type = Some(reference_type.into());
+        self
+    }
+}
+
 /// `response_format` entry for image output on the Interactions API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsImageResponseFormat {
     /// Format type.
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
@@ -102,8 +86,58 @@ pub struct GoogleInteractionsImageResponseFormat {
     pub gcs_uri: Option<String>,
 }
 
+impl GoogleInteractionsImageResponseFormat {
+    /// Create a new `GoogleInteractionsImageResponseFormat`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set format type.
+    pub fn format_type(mut self, format_type: impl Into<String>) -> Self {
+        self.format_type = Some(format_type.into());
+        self
+    }
+
+    /// Set mime type.
+    pub fn mime_type(mut self, mime_type: impl Into<String>) -> Self {
+        self.mime_type = Some(mime_type.into());
+        self
+    }
+
+    /// Set background.
+    pub fn background(mut self, background: impl Into<String>) -> Self {
+        self.background = Some(background.into());
+        self
+    }
+
+    /// Set delivery.
+    pub fn delivery(mut self, delivery: impl Into<String>) -> Self {
+        self.delivery = Some(delivery.into());
+        self
+    }
+
+    /// Set aspect ratio.
+    pub fn aspect_ratio(mut self, aspect_ratio: impl Into<String>) -> Self {
+        self.aspect_ratio = Some(aspect_ratio.into());
+        self
+    }
+
+    /// Set image size.
+    pub fn image_size(mut self, image_size: impl Into<String>) -> Self {
+        self.image_size = Some(image_size.into());
+        self
+    }
+
+    /// Set gcs uri.
+    pub fn gcs_uri(mut self, gcs_uri: impl Into<String>) -> Self {
+        self.gcs_uri = Some(gcs_uri.into());
+        self
+    }
+}
+
 /// Typed provider-native options for Google Interactions Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleInteractionsImageOptions {
     /// Mask.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -140,7 +174,83 @@ pub struct GoogleInteractionsImageOptions {
     pub tools: Option<Vec<Value>>,
 }
 
-impl From<GoogleInteractionsImageOptions> for NativeOptions {
+impl GoogleInteractionsImageOptions {
+    /// Create a new `GoogleInteractionsImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set mask.
+    pub fn mask(mut self, mask: MediaAsset) -> Self {
+        self.mask = Some(mask);
+        self
+    }
+
+    /// Set image annotations.
+    pub fn image_annotations(
+        mut self,
+        image_annotations: Vec<Option<Vec<GoogleInteractionsImageAnnotation>>>,
+    ) -> Self {
+        self.image_annotations = Some(image_annotations);
+        self
+    }
+
+    /// Set previous interaction id.
+    pub fn previous_interaction_id(mut self, previous_interaction_id: impl Into<String>) -> Self {
+        self.previous_interaction_id = Some(previous_interaction_id.into());
+        self
+    }
+
+    /// Set store.
+    pub fn store(mut self, store: bool) -> Self {
+        self.store = Some(store);
+        self
+    }
+
+    /// Set background.
+    pub fn background(mut self, background: bool) -> Self {
+        self.background = Some(background);
+        self
+    }
+
+    /// Set system instruction.
+    pub fn system_instruction(mut self, system_instruction: impl Into<String>) -> Self {
+        self.system_instruction = Some(system_instruction.into());
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: Value) -> Self {
+        self.response_format = Some(response_format);
+        self
+    }
+
+    /// Set generation config.
+    pub fn generation_config(mut self, generation_config: Value) -> Self {
+        self.generation_config = Some(generation_config);
+        self
+    }
+
+    /// Set service tier.
+    pub fn service_tier(mut self, service_tier: impl Into<String>) -> Self {
+        self.service_tier = Some(service_tier.into());
+        self
+    }
+
+    /// Set webhook config.
+    pub fn webhook_config(mut self, webhook_config: Value) -> Self {
+        self.webhook_config = Some(webhook_config);
+        self
+    }
+
+    /// Set tools.
+    pub fn tools(mut self, tools: Vec<Value>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+}
+
+impl From<GoogleInteractionsImageOptions> for NativeMap {
     fn from(options: GoogleInteractionsImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -156,55 +266,6 @@ pub fn api() -> Api {
         "interactions-images",
         Arc::new(GoogleInteractionsImagesProtocol),
     )
-}
-
-fn interactions_media_content(asset: &MediaAsset, provider: &str) -> Result<Map<String, Value>> {
-    if let Some(uri) = ref_id(asset, provider) {
-        let mut obj = Map::new();
-        obj.insert("type".into(), Value::String("image".into()));
-        obj.insert("uri".into(), Value::String(uri.to_owned()));
-        obj.insert("mime_type".into(), Value::String(asset.media_type.clone()));
-        return Ok(obj);
-    }
-
-    let kind = asset.kind();
-    let allowed = matches!(kind, MediaKind::Image | MediaKind::Audio | MediaKind::Video)
-        || asset.media_type == "application/pdf"
-        || asset.media_type == "text/csv"
-        || OFFICE_DOCUMENT_MIME_TYPES.contains(&asset.media_type.as_str());
-    if !allowed {
-        return Err(AiError::invalid_request(format!(
-            "Google Interactions does not support {} document input",
-            asset.media_type
-        )));
-    }
-    let content_type = match kind {
-        MediaKind::Image => "image",
-        MediaKind::Audio => "audio",
-        MediaKind::Video => "video",
-        _ => "document",
-    };
-    let uri = if kind == MediaKind::Video
-        && let MediaSource::Url { url } = &asset.source
-        && (url.starts_with("http://") || url.starts_with("https://"))
-    {
-        Some(url.as_str())
-    } else {
-        ref_id(asset, "google")
-    };
-    let mut obj = Map::new();
-    obj.insert("type".into(), Value::String(content_type.into()));
-    if let Some(u) = uri {
-        obj.insert("uri".into(), Value::String(u.to_owned()));
-        obj.insert("mime_type".into(), Value::String(asset.media_type.clone()));
-        return Ok(obj);
-    }
-    let Some(inline) = asset.inline() else {
-        return Err(inline_required("Google Interactions", asset));
-    };
-    obj.insert("data".into(), Value::String(inline.base64));
-    obj.insert("mime_type".into(), Value::String(inline.media_type));
-    Ok(obj)
 }
 
 fn build_response_format(request: &ImageRequest, native_format: Option<&Value>) -> Value {
@@ -252,7 +313,7 @@ fn build_response_format(request: &ImageRequest, native_format: Option<&Value>) 
     }
 }
 
-fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
+fn extract_mask(native: &NativeMap) -> Result<Option<MediaAsset>> {
     let Some(val) = native.get("mask") else {
         return Ok(None);
     };
@@ -267,7 +328,7 @@ fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
     Ok(Some(asset))
 }
 
-fn extract_annotations(native: &NativeOptions) -> Vec<Option<Vec<Value>>> {
+fn extract_annotations(native: &NativeMap) -> Vec<Option<Vec<Value>>> {
     native
         .get("imageAnnotations")
         .and_then(Value::as_array)
@@ -305,7 +366,7 @@ fn build_media_inputs(
         .iter()
         .enumerate()
         .map(|(index, image)| {
-            let mut content = interactions_media_content(image, provider)?;
+            let mut content = interactions_media_content(image, Some(provider))?;
             let extra = annotations
                 .get(index)
                 .and_then(|v| v.as_ref())
@@ -324,7 +385,7 @@ fn build_media_inputs(
         .collect::<Result<Vec<_>>>()?;
 
     if let Some(mask_asset) = mask {
-        let mut mask_content = interactions_media_content(mask_asset, provider)?;
+        let mut mask_content = interactions_media_content(mask_asset, Some(provider))?;
         mask_content.insert(
             "annotations".into(),
             json!([{ "type": "image_metadata", "reference_type": "mask" }]),
@@ -332,110 +393,6 @@ fn build_media_inputs(
         items.push(Value::Object(mask_content));
     }
     Ok(items)
-}
-
-fn normalize_error_code(code: Option<&str>) -> Option<String> {
-    let last = code?.rsplit('/').next()?.trim();
-    if last.is_empty() {
-        return None;
-    }
-    Some(last.to_ascii_uppercase().replace('-', "_"))
-}
-
-fn reported_errors(doc: &InteractionDoc) -> (Vec<String>, Vec<String>) {
-    let mut codes = Vec::new();
-    let mut messages = Vec::new();
-    for err in doc.errors.as_deref().unwrap_or(&[]) {
-        if let Some(c) = normalize_error_code(err.code.as_deref()) {
-            codes.push(c);
-        }
-        if let Some(m) = err
-            .message
-            .as_deref()
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        {
-            messages.push(m.to_owned());
-        }
-    }
-    (codes, messages)
-}
-
-fn is_blocked(codes: &[String]) -> bool {
-    codes
-        .iter()
-        .any(|c| c == "CONTENT_BLOCKED" || is_gemini_content_filtered(c))
-}
-
-fn map_job_status(output: &TextOutput, doc: &InteractionDoc) -> Result<GenerationStatus> {
-    output.map_status(STATUS_TABLE, &doc.status, || {
-        let (codes, messages) = reported_errors(doc);
-        let codes_part = if codes.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", codes.join(", "))
-        };
-        let msg_part = if messages.is_empty() {
-            String::new()
-        } else {
-            format!(": {}", messages.join("\n"))
-        };
-        let message = format!("{} generation failed{codes_part}{msg_part}", ROUTE.name);
-        if is_blocked(&codes) {
-            return output.content_policy(message);
-        }
-        output.failed(
-            message,
-            map_failure(FAILURES, codes.first().map(String::as_str)),
-        )
-    })
-}
-
-fn parse_usage(raw: &Map<String, Value>, metadata_key: &str) -> Usage {
-    let input = raw.get("total_input_tokens").and_then(Value::as_u64);
-    let raw_output = raw.get("total_output_tokens").and_then(Value::as_u64);
-    let thoughts = raw.get("total_thought_tokens").and_then(Value::as_u64);
-    let cached = raw.get("total_cached_tokens").and_then(Value::as_u64);
-    let reported_total = raw.get("total_tokens").and_then(Value::as_u64);
-    let output = sum_tokens(raw_output, thoughts);
-
-    let parse_mod = |key: &str| -> Vec<(String, Option<u64>)> {
-        raw.get(key)
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(|item| {
-                        let obj = item.as_object()?;
-                        let modality = obj.get("modality")?.as_str()?.to_owned();
-                        let tokens = obj.get("tokens").and_then(Value::as_u64);
-                        Some((modality, tokens))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    };
-    let mod_usage = modality_usage(
-        &parse_mod("input_tokens_by_modality"),
-        &parse_mod("output_tokens_by_modality"),
-    );
-
-    let mut native = NativeMetadata::new();
-    native.insert(metadata_key.to_owned(), raw.clone());
-
-    Usage {
-        input_tokens: input,
-        non_cached_input_tokens: subtract_tokens(input, cached),
-        cache_read_input_tokens: cached,
-        output_tokens: output,
-        reasoning_tokens: thoughts,
-        total_tokens: total_tokens(input, output, reported_total),
-        image: mod_usage.image,
-        audio: mod_usage.audio,
-        video: mod_usage.video,
-        native: Some(native),
-        ..Usage::default()
-    }
 }
 
 impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
@@ -464,14 +421,15 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
             ));
         }
 
-        let mask = extract_mask(&request.native)?;
-        let annotations = extract_annotations(&request.native);
+        let mask = extract_mask(&request.native_raw)?;
+        let annotations = extract_annotations(&request.native_raw);
         let mut input = build_media_inputs(request, mask.as_ref(), &annotations)?;
         if !request.prompt.is_empty() {
             input.push(json!({ "type": "text", "text": request.prompt }));
         }
 
-        let response_format = build_response_format(request, request.native.get("response_format"));
+        let response_format =
+            build_response_format(request, request.native_raw.get("response_format"));
 
         let mut body = Map::new();
         body.insert(
@@ -486,7 +444,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
         body.insert("response_format".into(), response_format);
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if matches!(k.as_str(), "mask" | "imageAnnotations" | "response_format") {
                 continue;
             }
@@ -495,9 +453,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -506,22 +462,11 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
         response: ExecutedResponse,
         _context: DecodeContext<ImageRequest>,
     ) -> BoxFuture<'static, Result<StartedToken>> {
-        Box::pin(async move {
-            let (output, decoded): (_, InteractionDoc) = ROUTE.decode_json(response).await?;
-            let status = if STATUS_TABLE.iter().any(|(k, _)| *k == decoded.status) {
-                map_job_status(&output, &decoded)?
-            } else {
-                GenerationStatus::Running { progress: None }
-            };
-            Ok(StartedToken {
-                token: decoded.id,
-                status,
-            })
-        })
+        Box::pin(interactions_job::decode_start(&ROUTE, response))
     }
 
     fn status_path(&self, token: &str) -> String {
-        format!("{PATH}/{}", encode_uri_component(token))
+        interactions_job::item_path(token)
     }
 
     fn decode_status(
@@ -529,14 +474,11 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
         response: ExecutedResponse,
         _context: PollContext,
     ) -> BoxFuture<'static, Result<GenerationStatus>> {
-        Box::pin(async move {
-            let (output, decoded): (_, InteractionDoc) = ROUTE.decode_json(response).await?;
-            map_job_status(&output, &decoded)
-        })
+        Box::pin(interactions_job::decode_status(&ROUTE, response))
     }
 
     fn result_path(&self, token: &str) -> String {
-        format!("{PATH}/{}", encode_uri_component(token))
+        interactions_job::item_path(token)
     }
 
     fn decode_result(
@@ -546,60 +488,21 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
     ) -> BoxFuture<'static, Result<ImageResponse>> {
         Box::pin(async move {
             let (output, decoded): (_, InteractionDoc) = ROUTE.decode_json(response).await?;
-            let status = map_job_status(&output, &decoded)?;
+            let status = job_status(&ROUTE, &output, &decoded)?;
             if !status.is_completed() {
                 return Err(output.unfinished(status, &context.token, None));
             }
             let (codes, messages) = reported_errors(&decoded);
-
-            let contents: Vec<&InteractionContent> = decoded
-                .steps
-                .as_deref()
-                .unwrap_or(&[])
-                .iter()
-                .filter(|step| step.step_type == "model_output")
-                .flat_map(|step| step.content.as_deref().unwrap_or(&[]).iter())
-                .collect();
-
-            let mut images = Vec::new();
-            for (index, content) in contents
-                .iter()
-                .filter(|c| c.content_type == "image")
-                .enumerate()
-            {
-                let mt = content.mime_type.as_deref();
-                if let Some(data) = content.data.as_deref().filter(|d| !d.is_empty()) {
-                    images.push(decoded_asset(
-                        |msg| output.invalid(msg),
-                        &format!("{} image {index}", ROUTE.name),
-                        data,
-                        mt,
-                        None,
-                        None,
-                    )?);
-                    continue;
-                }
-                if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
-                    let asset = if uri.starts_with("http://") || uri.starts_with("https://") {
-                        let creds = context.credentials(uri).await?;
-                        MediaAsset::url_opt(uri, mt, None)
-                            .with_download_headers(creds.headers)
-                            .with_download_middlewares(creds.middlewares)
-                    } else {
-                        match mt {
-                            Some(m) => MediaAsset::from_provider_ref(context.model.provider(), uri)
-                                .media_type(m),
-                            None => MediaAsset::from_provider_ref(context.model.provider(), uri),
-                        }
-                    };
-                    images.push(asset);
-                    continue;
-                }
-                return Err(output.invalid(format!(
-                    "{} returned an image without data or a URI",
-                    ROUTE.name
-                )));
-            }
+            let contents = model_outputs(&decoded);
+            let images = interactions_job::decode_assets(
+                &ROUTE,
+                &output,
+                &contents,
+                "image",
+                &context,
+                context.model.provider(),
+            )
+            .await?;
 
             let text_parts: Vec<&str> = contents
                 .iter()
@@ -633,7 +536,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
                 .usage
                 .as_ref()
                 .and_then(Value::as_object)
-                .map(|raw| parse_usage(raw, key));
+                .map(|raw| to_usage(raw, key));
 
             let mut meta = Map::new();
             meta.insert("interactionId".into(), Value::String(decoded.id));
@@ -657,42 +560,97 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
     }
 
     fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
-        Some((
-            "POST",
-            format!("{PATH}/{}/cancel", encode_uri_component(token)),
-        ))
+        interactions_job::cancel_request(token)
     }
 }
 
-#[derive(Debug, Deserialize)]
-struct InteractionDoc {
-    id: String,
-    status: String,
-    model: Option<String>,
-    steps: Option<Vec<InteractionStep>>,
-    usage: Option<Value>,
-    errors: Option<Vec<InteractionError>>,
-}
+#[cfg(all(test, feature = "google"))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
 
-#[derive(Debug, Deserialize)]
-struct InteractionStep {
-    #[serde(rename = "type")]
-    step_type: String,
-    content: Option<Vec<InteractionContent>>,
-}
+    use bytes::Bytes;
 
-#[derive(Debug, Deserialize)]
-struct InteractionContent {
-    #[serde(rename = "type")]
-    content_type: String,
-    data: Option<String>,
-    uri: Option<String>,
-    mime_type: Option<String>,
-    text: Option<String>,
-}
+    use super::interactions_media_content;
+    use crate::Client;
+    use crate::providers::google::Google;
+    use crate::schema::media::{MediaAsset, MediaSource};
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 
-#[derive(Debug, Deserialize)]
-struct InteractionError {
-    code: Option<String>,
-    message: Option<String>,
+    struct StaticTransport(String);
+
+    impl Transport for StaticTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            let body = Bytes::from(self.0.clone());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "application/json".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_case_insensitive_http_scheme() {
+        let video = MediaAsset::from_url("HTTPS://example.com/in.mp4").media_type("video/mp4");
+        let lowered = interactions_media_content(&video, Some("google")).expect("lower video url");
+        assert_eq!(
+            lowered.get("uri").and_then(serde_json::Value::as_str),
+            Some("HTTPS://example.com/in.mp4")
+        );
+
+        let payload = serde_json::json!({
+            "id": "int_1",
+            "status": "completed",
+            "steps": [{
+                "type": "model_output",
+                "content": [
+                    { "type": "image", "uri": "HTTPS://example.com/a.png", "mime_type": "image/png" },
+                    { "type": "image", "uri": "files/abc", "mime_type": "image/png" }
+                ]
+            }]
+        })
+        .to_string();
+        let client = Client::builder()
+            .transport(Arc::new(StaticTransport(payload)))
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions_image("imagen-4.0");
+        let resp = client
+            .image()
+            .result(&model, "int_1")
+            .await
+            .expect("decode image result");
+        assert_eq!(resp.images.len(), 2);
+        assert!(matches!(
+            &resp.images[0].source,
+            MediaSource::Url { url } if url == "HTTPS://example.com/a.png"
+        ));
+        assert!(matches!(
+            &resp.images[1].source,
+            MediaSource::Ref { id, .. } if id == "files/abc"
+        ));
+    }
+
+    #[test]
+    fn accepts_dotx_document_mime_type() {
+        let asset = MediaAsset::from_bytes(
+            Bytes::from_static(b"PK"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        );
+        let lowered = interactions_media_content(&asset, Some("google")).expect("lower dotx");
+        assert_eq!(
+            lowered.get("type").and_then(serde_json::Value::as_str),
+            Some("document")
+        );
+    }
 }

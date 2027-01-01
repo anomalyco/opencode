@@ -16,6 +16,7 @@ use crate::schema::tools::ToolResultValue;
 
 /// Usage meter for image modality billing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ImageMeter {
     /// Tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -30,6 +31,7 @@ pub struct ImageMeter {
 
 /// Usage meter for audio modality billing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AudioMeter {
     /// Tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,6 +43,7 @@ pub struct AudioMeter {
 
 /// Usage meter for video modality billing.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct VideoMeter {
     /// Tokens.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -52,6 +55,10 @@ pub struct VideoMeter {
 
 /// Input/output modality meter flow attached to [`Usage`].
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct UsageFlow<T> {
     /// Input payload or arguments.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -63,6 +70,7 @@ pub struct UsageFlow<T> {
 
 /// Experimental provider-reported usage units (character-metered TTS, plan credits).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ExperimentalUsage {
     /// Input characters.
     #[serde(rename = "inputCharacters", skip_serializing_if = "Option::is_none")]
@@ -75,6 +83,7 @@ pub struct ExperimentalUsage {
 /// Usage cost source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum UsageCostSource {
     /// Provider variant.
     Provider,
@@ -84,11 +93,19 @@ pub enum UsageCostSource {
 
 /// Usage cost.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct UsageCost {
     /// Usd.
     pub usd: f64,
-    /// Backing media source (bytes, base64, URL, or provider reference).
+    /// Whether this cost was reported by the provider or estimated.
     pub source: UsageCostSource,
+}
+
+impl UsageCost {
+    /// Create a new `UsageCost`.
+    pub fn new(usd: f64, source: UsageCostSource) -> Self {
+        Self { usd, source }
+    }
 }
 
 /// Token and modality usage reported by a provider.
@@ -97,6 +114,7 @@ pub struct UsageCost {
 /// `non_cached_input_tokens + cache_read_input_tokens + cache_write_input_tokens == input_tokens`
 /// and `reasoning_tokens <= output_tokens`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct Usage {
     /// Full prompt context size in tokens when distinct from `input_tokens`.
     #[serde(rename = "contextTokens", skip_serializing_if = "Option::is_none")]
@@ -146,7 +164,7 @@ pub struct Usage {
     /// Experimental modality-specific usage meters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<ExperimentalUsage>,
-    /// Optional pricing metadata from the bundled catalog.
+    /// Total USD cost for this usage, when reported or estimated.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<UsageCost>,
     /// Provider-native metadata returned by or replayed to the provider.
@@ -155,6 +173,11 @@ pub struct Usage {
 }
 
 impl Usage {
+    /// Create an empty `Usage`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Non-reasoning output tokens: `output_tokens.saturating_sub(reasoning_tokens)`.
     pub fn visible_output_tokens(&self) -> u64 {
         self.output_tokens
@@ -165,108 +188,16 @@ impl Usage {
     /// Combine two optional [`Usage`] records across steps or batched requests (mirrors TS `addUsage`).
     #[cfg(feature = "embedding")]
     pub(crate) fn add(left: Option<Self>, right: Option<Self>) -> Option<Self> {
-        let (Some(a), Some(b)) = (left.as_ref(), right.as_ref()) else {
-            return left.or(right);
-        };
-        let sum_u64 = |x: Option<u64>, y: Option<u64>| match (x, y) {
-            (None, None) => None,
-            (l, r) => Some(l.unwrap_or(0).saturating_add(r.unwrap_or(0))),
-        };
-        let sum_f64 = |x: Option<f64>, y: Option<f64>| match (x, y) {
-            (None, None) => None,
-            (l, r) => Some(l.unwrap_or(0.0) + r.unwrap_or(0.0)),
-        };
-        let add_image = |x: Option<&ImageMeter>, y: Option<&ImageMeter>| match (x, y) {
-            (None, None) => None,
-            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
-            (Some(l), Some(r)) => Some(ImageMeter {
-                tokens: sum_u64(l.tokens, r.tokens),
-                images: sum_u64(l.images, r.images),
-                megapixels: sum_f64(l.megapixels, r.megapixels),
-            }),
-        };
-        let add_audio = |x: Option<&AudioMeter>, y: Option<&AudioMeter>| match (x, y) {
-            (None, None) => None,
-            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
-            (Some(l), Some(r)) => Some(AudioMeter {
-                tokens: sum_u64(l.tokens, r.tokens),
-                seconds: sum_f64(l.seconds, r.seconds),
-            }),
-        };
-        let add_video = |x: Option<&VideoMeter>, y: Option<&VideoMeter>| match (x, y) {
-            (None, None) => None,
-            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
-            (Some(l), Some(r)) => Some(VideoMeter {
-                tokens: sum_u64(l.tokens, r.tokens),
-                seconds: sum_f64(l.seconds, r.seconds),
-            }),
-        };
-        let add_image_flow =
-            |x: Option<&UsageFlow<ImageMeter>>, y: Option<&UsageFlow<ImageMeter>>| match (x, y) {
-                (None, None) => None,
-                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
-                (Some(l), Some(r)) => Some(UsageFlow {
-                    input: add_image(l.input.as_ref(), r.input.as_ref()),
-                    output: add_image(l.output.as_ref(), r.output.as_ref()),
-                }),
-            };
-        let add_audio_flow =
-            |x: Option<&UsageFlow<AudioMeter>>, y: Option<&UsageFlow<AudioMeter>>| match (x, y) {
-                (None, None) => None,
-                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
-                (Some(l), Some(r)) => Some(UsageFlow {
-                    input: add_audio(l.input.as_ref(), r.input.as_ref()),
-                    output: add_audio(l.output.as_ref(), r.output.as_ref()),
-                }),
-            };
-        let add_video_flow =
-            |x: Option<&UsageFlow<VideoMeter>>, y: Option<&UsageFlow<VideoMeter>>| match (x, y) {
-                (None, None) => None,
-                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
-                (Some(l), Some(r)) => Some(UsageFlow {
-                    input: add_video(l.input.as_ref(), r.input.as_ref()),
-                    output: add_video(l.output.as_ref(), r.output.as_ref()),
-                }),
-            };
-        let cost = match (&a.cost, &b.cost) {
-            (Some(l), Some(r)) => Some(UsageCost {
-                usd: l.usd + r.usd,
-                source: if l.source == UsageCostSource::Provider
-                    && r.source == UsageCostSource::Provider
-                {
-                    UsageCostSource::Provider
-                } else {
-                    UsageCostSource::Estimate
-                },
-            }),
-            (Some(c), None) | (None, Some(c)) => Some(c.clone()),
-            (None, None) => None,
-        };
-        Some(Self {
-            context_tokens: b.context_tokens.or(a.context_tokens),
-            input_tokens: sum_u64(a.input_tokens, b.input_tokens),
-            output_tokens: sum_u64(a.output_tokens, b.output_tokens),
-            non_cached_input_tokens: sum_u64(a.non_cached_input_tokens, b.non_cached_input_tokens),
-            cache_read_input_tokens: sum_u64(a.cache_read_input_tokens, b.cache_read_input_tokens),
-            cache_write_input_tokens: sum_u64(
-                a.cache_write_input_tokens,
-                b.cache_write_input_tokens,
-            ),
-            reasoning_tokens: sum_u64(a.reasoning_tokens, b.reasoning_tokens),
-            total_tokens: sum_u64(a.total_tokens, b.total_tokens),
-            web_searches: sum_u64(a.web_searches, b.web_searches),
-            image: add_image_flow(a.image.as_ref(), b.image.as_ref()),
-            audio: add_audio_flow(a.audio.as_ref(), b.audio.as_ref()),
-            video: add_video_flow(a.video.as_ref(), b.video.as_ref()),
-            experimental: None,
-            cost,
-            native: None,
-        })
+        match (left.as_ref(), right.as_ref()) {
+            (Some(_), Some(_)) => crate::agent_loop::add_usage(left.as_ref(), right.as_ref()),
+            _ => left.or(right),
+        }
     }
 }
 
 /// Stream event payload for text start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TextStartEvent {
     /// Unique identifier.
     pub id: String,
@@ -277,6 +208,7 @@ pub struct TextStartEvent {
 
 /// Stream event payload for text delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TextDeltaEvent {
     /// Unique identifier.
     pub id: String,
@@ -289,6 +221,7 @@ pub struct TextDeltaEvent {
 
 /// Stream event payload for text end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TextEndEvent {
     /// Unique identifier.
     pub id: String,
@@ -302,6 +235,7 @@ pub struct TextEndEvent {
 
 /// Stream event payload for reasoning start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReasoningStartEvent {
     /// Unique identifier.
     pub id: String,
@@ -312,6 +246,7 @@ pub struct ReasoningStartEvent {
 
 /// Stream event payload for reasoning delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReasoningDeltaEvent {
     /// Unique identifier.
     pub id: String,
@@ -324,6 +259,7 @@ pub struct ReasoningDeltaEvent {
 
 /// Stream event payload for reasoning end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ReasoningEndEvent {
     /// Unique identifier.
     pub id: String,
@@ -337,6 +273,7 @@ pub struct ReasoningEndEvent {
 
 /// Stream event payload for tool input start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolInputStartEvent {
     /// Unique identifier.
     pub id: String,
@@ -355,6 +292,7 @@ pub struct ToolInputStartEvent {
 
 /// Stream event payload for tool input delta.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolInputDeltaEvent {
     /// Unique identifier.
     pub id: String,
@@ -365,13 +303,11 @@ pub struct ToolInputDeltaEvent {
     pub namespace: Option<String>,
     /// Text content.
     pub text: String,
-    /// Input payload or arguments.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input: Option<Value>,
 }
 
 /// Stream event payload for tool input end.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolInputEndEvent {
     /// Unique identifier.
     pub id: String,
@@ -387,6 +323,7 @@ pub struct ToolInputEndEvent {
 
 /// Stream event payload for tool input error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolInputErrorEvent {
     /// Unique identifier.
     pub id: String,
@@ -401,6 +338,7 @@ pub struct ToolInputErrorEvent {
 
 /// Stream event payload for tool call.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolCallEvent {
     /// Unique identifier.
     pub id: String,
@@ -421,6 +359,7 @@ pub struct ToolCallEvent {
 
 /// Stream event payload for tool result.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ToolResultEvent {
     /// Unique identifier.
     pub id: String,
@@ -441,6 +380,7 @@ pub struct ToolResultEvent {
 
 /// Stream event payload for step start.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StepStartEvent {
     /// Index.
     pub index: usize,
@@ -448,6 +388,7 @@ pub struct StepStartEvent {
 
 /// Stream event payload for step finish.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct StepFinishEvent {
     /// Index.
     pub index: usize,
@@ -464,6 +405,7 @@ pub struct StepFinishEvent {
 
 /// Stream event payload for finish.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct FinishEvent {
     /// Finish reason and provider-reported stop details.
     #[serde(flatten)]
@@ -481,6 +423,7 @@ pub struct FinishEvent {
 
 /// Stream event payload for media.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MediaEvent {
     /// Attached media asset.
     pub media: MediaAsset,
@@ -491,9 +434,361 @@ pub struct MediaEvent {
 
 /// Stream event payload for raw.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct RawEvent {
     /// Data.
     pub data: Value,
+}
+
+impl TextStartEvent {
+    /// Create a new `TextStartEvent`.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            native: None,
+        }
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl TextDeltaEvent {
+    /// Create a new `TextDeltaEvent`.
+    pub fn new(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            native: None,
+        }
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl TextEndEvent {
+    /// Create a new `TextEndEvent`.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            text: None,
+            native: None,
+        }
+    }
+
+    /// Set the authoritative complete text.
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ReasoningStartEvent {
+    /// Create a new `ReasoningStartEvent`.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            native: None,
+        }
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ReasoningDeltaEvent {
+    /// Create a new `ReasoningDeltaEvent`.
+    pub fn new(id: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            text: text.into(),
+            native: None,
+        }
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ReasoningEndEvent {
+    /// Create a new `ReasoningEndEvent`.
+    pub fn new(id: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            text: None,
+            native: None,
+        }
+    }
+
+    /// Set the authoritative complete reasoning text.
+    pub fn text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ToolInputStartEvent {
+    /// Create a new `ToolInputStartEvent`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+            provider_executed: None,
+            native: None,
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    /// Set whether the provider executed this tool server-side.
+    pub fn provider_executed(mut self, provider_executed: bool) -> Self {
+        self.provider_executed = Some(provider_executed);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ToolInputDeltaEvent {
+    /// Create a new `ToolInputDeltaEvent`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+            text: text.into(),
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+}
+
+impl ToolInputEndEvent {
+    /// Create a new `ToolInputEndEvent`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+            native: None,
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ToolInputErrorEvent {
+    /// Create a new `ToolInputErrorEvent`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, raw: impl Into<String>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+            raw: raw.into(),
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+}
+
+impl ToolCallEvent {
+    /// Create a new `ToolCallEvent`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, input: Value) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+            input,
+            provider_executed: None,
+            native: None,
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    /// Set whether the provider executed this tool server-side.
+    pub fn provider_executed(mut self, provider_executed: bool) -> Self {
+        self.provider_executed = Some(provider_executed);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl ToolResultEvent {
+    /// Create a new `ToolResultEvent`.
+    pub fn new(id: impl Into<String>, name: impl Into<String>, result: ToolResultValue) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            namespace: None,
+            result,
+            provider_executed: None,
+            native: None,
+        }
+    }
+
+    /// Set the tool namespace prefix.
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+
+    /// Set whether the provider executed this tool server-side.
+    pub fn provider_executed(mut self, provider_executed: bool) -> Self {
+        self.provider_executed = Some(provider_executed);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl StepStartEvent {
+    /// Create a new `StepStartEvent`.
+    pub fn new(index: usize) -> Self {
+        Self { index }
+    }
+}
+
+impl StepFinishEvent {
+    /// Create a new `StepFinishEvent`.
+    pub fn new(index: usize, finish: FinishDetails) -> Self {
+        Self {
+            index,
+            finish,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for this step.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl FinishEvent {
+    /// Create a new `FinishEvent`.
+    pub fn new(finish: FinishDetails) -> Self {
+        Self {
+            finish,
+            usage: None,
+            message: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach the assembled assistant message.
+    pub fn message(mut self, message: AssistantMessage) -> Self {
+        self.message = Some(message);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl MediaEvent {
+    /// Create a new `MediaEvent`.
+    pub fn new(media: MediaAsset) -> Self {
+        Self {
+            media,
+            native: None,
+        }
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
+impl RawEvent {
+    /// Create a new `RawEvent`.
+    pub fn new(data: Value) -> Self {
+        Self { data }
+    }
 }
 
 /// Provider-neutral streaming event emitted by `ai::stream` and `ai::agent_loop`.
@@ -575,6 +870,7 @@ impl StreamEvent {
 
 /// The result of a single model call: assembled `message`, optional `usage`, and `finish`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct TextResponse {
     /// Human-readable message.
     pub message: AssistantMessage,
@@ -585,9 +881,27 @@ pub struct TextResponse {
     pub finish: FinishDetails,
 }
 
+impl TextResponse {
+    /// Create a new `TextResponse`.
+    pub fn new(message: AssistantMessage, finish: FinishDetails) -> Self {
+        Self {
+            message,
+            usage: None,
+            finish,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+}
+
 /// Which compaction mechanism to invoke on a model's API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum CompactionMechanism {
     /// Dedicated compaction endpoint (e.g. `POST /responses/compact`).
     Endpoint,
@@ -599,6 +913,7 @@ pub enum CompactionMechanism {
 ///
 /// Replaces the whole input window; do not append to prior history.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CompactionResponse {
     /// Replacement.
     pub replacement: Vec<Message>,
@@ -607,10 +922,27 @@ pub struct CompactionResponse {
     pub usage: Option<Usage>,
 }
 
+impl CompactionResponse {
+    /// Create a new `CompactionResponse`.
+    pub fn new(replacement: Vec<Message>) -> Self {
+        Self {
+            replacement,
+            usage: None,
+        }
+    }
+
+    /// Attach usage reported for the compaction call.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+}
+
 /// A single encrypted checkpoint returned by trigger compaction (`compaction_trigger`).
 ///
 /// Retained history and replacement-window construction belong to the caller.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CompactionCheckpointResponse {
     /// Checkpoint.
     pub checkpoint: CompactionPart,
@@ -620,6 +952,23 @@ pub struct CompactionCheckpointResponse {
     /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+}
+
+impl CompactionCheckpointResponse {
+    /// Create a new `CompactionCheckpointResponse`.
+    pub fn new(checkpoint: CompactionPart, response_id: impl Into<String>) -> Self {
+        Self {
+            checkpoint,
+            response_id: response_id.into(),
+            usage: None,
+        }
+    }
+
+    /// Attach usage reported for the compaction call.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
 }
 
 /// Provider-neutral stream of [`StreamEvent`] items with convenience folding methods.
@@ -646,7 +995,7 @@ impl EventStream {
     /// model finishes with any reason other than [`crate::FinishReason::Stop`].
     pub async fn collect_text(self) -> Result<String> {
         let response = self.collect_response().await?;
-        if let Some(err) = crate::loop_runner::incomplete_answer_error(&response) {
+        if let Some(err) = crate::agent_loop::incomplete_answer_error(&response) {
             return Err(err);
         }
         Ok(response.message.text())
@@ -657,9 +1006,23 @@ impl EventStream {
     /// On a mid-stream failure, attaches any partial text received so far to [`AiError::partial`].
     pub async fn collect_response(mut self) -> Result<TextResponse> {
         let mut fold = ResponseFold::new();
+        let mut finished = false;
         while let Some(item) = self.inner.next().await {
             match item {
-                Ok(event) => fold.push(event),
+                Ok(event) => {
+                    if finished && !matches!(event, StreamEvent::Raw(_)) {
+                        return Err(AiError::invalid_output(
+                            "stream",
+                            "Provider emitted event after the terminal finish event",
+                            None,
+                        )
+                        .with_partial(fold.partial()));
+                    }
+                    if matches!(event, StreamEvent::Finish(_)) {
+                        finished = true;
+                    }
+                    fold.push(event);
+                }
                 Err(err) => return Err(err.with_partial(fold.partial())),
             }
         }
@@ -676,9 +1039,9 @@ impl EventStream {
         })
     }
 
-    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::Collected`].
-    pub async fn collect_loop(self) -> Result<crate::loop_runner::Collected> {
-        crate::loop_runner::collect_stream(self).await
+    /// Consume a `stream` or `agent_loop` and fold all steps and tool results into [`crate::LoopResponse`].
+    pub async fn collect_loop(self) -> Result<crate::agent_loop::LoopResponse> {
+        crate::agent_loop::collect_stream(self).await
     }
 }
 
@@ -687,5 +1050,58 @@ impl Stream for EventStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.inner.as_mut().poll_next(cx)
+    }
+}
+
+#[cfg(all(test, feature = "embedding"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_add_sums_experimental_fields() {
+        let left = Usage {
+            input_tokens: Some(10),
+            experimental: Some(ExperimentalUsage {
+                input_characters: Some(40),
+                plan_credits: Some(1.5),
+            }),
+            ..Usage::default()
+        };
+        let right = Usage {
+            input_tokens: Some(5),
+            experimental: Some(ExperimentalUsage {
+                input_characters: Some(20),
+                plan_credits: Some(2.25),
+            }),
+            ..Usage::default()
+        };
+        let sum = Usage::add(Some(left), Some(right)).unwrap();
+        assert_eq!(sum.input_tokens, Some(15));
+        assert_eq!(
+            sum.experimental,
+            Some(ExperimentalUsage {
+                input_characters: Some(60),
+                plan_credits: Some(3.75),
+            })
+        );
+
+        let one_sided = Usage::add(
+            Some(Usage {
+                experimental: Some(ExperimentalUsage {
+                    input_characters: Some(7),
+                    plan_credits: None,
+                }),
+                ..Usage::default()
+            }),
+            Some(Usage::default()),
+        )
+        .unwrap();
+        assert_eq!(
+            one_sided.experimental,
+            Some(ExperimentalUsage {
+                input_characters: Some(7),
+                plan_credits: None,
+            })
+        );
     }
 }

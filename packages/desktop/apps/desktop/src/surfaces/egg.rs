@@ -8,6 +8,33 @@ use opencode_kernel::Slot;
 
 pub(crate) static EGG: Slot<Egg> = Slot::new();
 
+const WORDMARK_COUNTER_BIT: u8 = 0x80;
+
+const fn wordmark_entry(x: u8, y: u8, w: u8, h: u8, counter: bool) -> [u8; 4] {
+    assert!(h < WORDMARK_COUNTER_BIT);
+    [x, y, w, if counter { h | WORDMARK_COUNTER_BIT } else { h }]
+}
+
+/// Shared 40-rect `234×42` OpenCode wordmark in `[x, y, w, h | counter_bit]` layout (`160 B`),
+/// pinned in `.rodata` for the `wasm32` draft wordmark and `connect_screen` (which lives in the
+/// lazy `connect_servers` split chunk).
+pub(crate) static WORDMARK_RECTS: [[u8; 4]; 40] = [
+    wordmark_entry(0, 6, 24, 6, false), wordmark_entry(0, 12, 6, 24, false), wordmark_entry(18, 12, 6, 24, false), wordmark_entry(6, 30, 12, 6, false), wordmark_entry(6, 18, 12, 12, true),
+    wordmark_entry(30, 6, 24, 6, false), wordmark_entry(30, 12, 6, 30, false), wordmark_entry(48, 12, 6, 24, false), wordmark_entry(36, 30, 12, 6, false), wordmark_entry(36, 18, 12, 12, true),
+    wordmark_entry(60, 6, 24, 6, false), wordmark_entry(60, 12, 6, 24, false), wordmark_entry(78, 12, 6, 12, false), wordmark_entry(66, 18, 12, 6, false), wordmark_entry(66, 30, 18, 6, false), wordmark_entry(66, 24, 18, 6, true),
+    wordmark_entry(90, 6, 18, 6, false), wordmark_entry(90, 12, 6, 24, false), wordmark_entry(108, 12, 6, 24, false), wordmark_entry(96, 18, 12, 18, true),
+    wordmark_entry(120, 6, 24, 6, false), wordmark_entry(120, 12, 6, 18, false), wordmark_entry(120, 30, 24, 6, false), wordmark_entry(126, 18, 18, 12, true),
+    wordmark_entry(150, 6, 24, 6, false), wordmark_entry(150, 12, 6, 24, false), wordmark_entry(168, 12, 6, 24, false), wordmark_entry(156, 30, 12, 6, false), wordmark_entry(156, 18, 12, 12, true),
+    wordmark_entry(180, 6, 18, 6, false), wordmark_entry(198, 0, 6, 36, false), wordmark_entry(180, 12, 6, 24, false), wordmark_entry(186, 30, 12, 6, false), wordmark_entry(186, 18, 12, 12, true),
+    wordmark_entry(210, 6, 24, 6, false), wordmark_entry(210, 12, 6, 24, false), wordmark_entry(228, 12, 6, 12, false), wordmark_entry(216, 18, 12, 6, false), wordmark_entry(216, 30, 18, 6, false), wordmark_entry(216, 24, 18, 6, true),
+];
+
+/// Unpacks one [`WORDMARK_RECTS`] entry into `(x, y, w, h, counter)` in `234×42` units.
+#[inline]
+pub(crate) fn wordmark_rect([x, y, w, h]: [u8; 4]) -> (f32, f32, f32, f32, bool) {
+    (f32::from(x), f32::from(y), f32::from(w), f32::from(h & !WORDMARK_COUNTER_BIT), (h & WORDMARK_COUNTER_BIT) != 0)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     pub use opencode_feature_egg::*;
@@ -102,6 +129,7 @@ mod web {
         use opencode_ui::palette::Pal;
         use rune::{El, el, row};
 
+        use super::super::{WORDMARK_RECTS, wordmark_rect};
         use crate::App;
 
         /// The flat new-session OpenCode wordmark (`new-session/view.tsx:105-113`,
@@ -128,18 +156,9 @@ mod web {
         }
 
         fn logo_at(k: f32, stem: rune::Color, weak: rune::Color) -> El {
-            const RECTS: [(f32, f32, f32, f32, bool); 40] = [
-                (0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true),
-                (30., 6., 24., 6., false), (30., 12., 6., 30., false), (48., 12., 6., 24., false), (36., 30., 12., 6., false), (36., 18., 12., 12., true),
-                (60., 6., 24., 6., false), (60., 12., 6., 24., false), (78., 12., 6., 12., false), (66., 18., 12., 6., false), (66., 30., 18., 6., false), (66., 24., 18., 6., true),
-                (90., 6., 18., 6., false), (90., 12., 6., 24., false), (108., 12., 6., 24., false), (96., 18., 12., 18., true),
-                (120., 6., 24., 6., false), (120., 12., 6., 18., false), (120., 30., 24., 6., false), (126., 18., 18., 12., true),
-                (150., 6., 24., 6., false), (150., 12., 6., 24., false), (168., 12., 6., 24., false), (156., 30., 12., 6., false), (156., 18., 12., 12., true),
-                (180., 6., 18., 6., false), (198., 0., 6., 36., false), (180., 12., 6., 24., false), (186., 30., 12., 6., false), (186., 18., 12., 12., true),
-                (210., 6., 24., 6., false), (210., 12., 6., 24., false), (228., 12., 6., 12., false), (216., 18., 12., 6., false), (216., 30., 18., 6., false), (216., 24., 18., 6., true),
-            ];
             let mut logo = el().size(78.0 * 3.0 * k, 14.0 * 3.0 * k).dir(rune::Direction::Ltr);
-            for (x, y, w, h, counter) in RECTS {
+            for &packed in &WORDMARK_RECTS {
+                let (x, y, w, h, counter) = wordmark_rect(packed);
                 logo = logo.child(
                     el().absolute(x * k, y * k).size(w * k, h * k).fill(if counter { weak } else { stem }),
                 );

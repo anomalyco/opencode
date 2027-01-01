@@ -7,14 +7,14 @@ import {
   CompactionPart,
   CompactionResponse,
   StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   Message,
   ProviderID,
 } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { XAI } from "../src/providers/xai.js"
 import { OpenAIChat } from "../src/protocols/openai-chat.js"
-import { TestAI, TestLLM } from "../src/testing.js"
+import { TestAI, TestLLM } from "./lib/testing.js"
 import { Cause, Effect, Exit, Fiber, Latch, Stream } from "effect"
 import { testEffect } from "./lib/effect.js"
 import { languageModel } from "./lib/model.js"
@@ -126,7 +126,7 @@ describe("TestLLM first-class client", () => {
   it.effect("prioritizes queued replies over request-dependent and constant fallbacks", () =>
     Effect.gen(function* () {
       const llm = yield* TestLLM.Test
-      const served: LLMRequest[] = []
+      const served: TextRequest[] = []
       yield* llm.always(TestLLM.text("old fallback", "old"))
       yield* llm.push(TestLLM.text("first", "first"), TestLLM.text("second", "second"))
       yield* llm.serve((request) => {
@@ -399,7 +399,7 @@ describe("TestAI", () => {
       const input = { model: request.model, prompt: "Say hello" }
       expect(yield* ai.text(input)).toBe("mocked")
       expect(Message.text((yield* ai.generate(input)).message)).toBe("mocked")
-      expect(Message.text((yield* ai.collect(ai.loop({ ...input, tools: [] }))).message)).toBe("mocked")
+      expect(Message.text((yield* ai.loop({ ...input, tools: [] }).pipe(StreamEvent.collect)).message)).toBe("mocked")
     }).pipe(
       Effect.provide(
         TestAI.layer({

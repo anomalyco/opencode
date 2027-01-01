@@ -528,21 +528,13 @@ pub(crate) fn unique_session_server_key(host: &dyn ServerRuntimeHost, sid: &str)
     found
 }
 
-/// True when any server half other than `except` still targets `base`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn other_server_uses_base(host: &dyn ServerRuntimeHost, except: &ServerKey, base: &str) -> bool {
-    let slot = &host.checkout().slot;
-    (slot.active != *except && slot.meta.base == base)
-        || slot.parked.iter().any(|(k, meta, _)| k != except && meta.base == base)
-}
-
 /// Exact copyable stamp of every input read by [`desired`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DesiredStamp { pub(crate) route: (u64, u64), pub(crate) draft_tabs: (u64, u64), pub(crate) home: (u64, u64), pub(crate) settings_open: bool, pub(crate) settings_pages: (u64, u64), pub(crate) runtime_ver: u64 }
 /// Exact copyable stamp of every input read by `windows::sync_shown`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) focus_gen: u64 }
+pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) fork: (u64, u64), pub(crate) focus_gen: u64 }
 /// Per-window steady-turn stamps stored in `StateSlots` (adds zero fields to `App`).
 #[derive(Default)]
 pub(crate) struct TurnStamp { enter: Cell<Option<(DesiredStamp, u64, u64, u64)>>, #[cfg(not(target_arch = "wasm32"))] pub(crate) shown: Cell<Option<ShownStamp>> }

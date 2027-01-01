@@ -1,8 +1,5 @@
 //! Delete automation confirmation dialog (packages/app/src/automations/route.tsx:confirmDelete).
 
-#[cfg(target_arch = "wasm32")]
-use std::any::Any;
-
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::TITLE;
@@ -27,7 +24,6 @@ const _: Option<&dyn DeleteDialogOps> = None;
 
 struct HostDeleteDialog<'a, H>(&'a Cx<H>);
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<H: AutomationsHost + 'static> DeleteDialogOps for HostDeleteDialog<'_, H> {
     fn wire_cancel(&self, btn: Button) -> Button {
         btn.on_press(|s: &mut H, tx: &mut Tx| { super::cancel_delete(s, tx); tx.animated(); })
@@ -46,57 +42,7 @@ impl<H: AutomationsHost + 'static> DeleteDialogOps for HostDeleteDialog<'_, H> {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl<H: 'static> DeleteDialogOps for HostDeleteDialog<'_, H> {
-    fn wire_cancel(&self, btn: Button) -> Button {
-        btn.on_press(|s: &mut H, tx: &mut Tx| {
-            super::inspector_bridge::with_host_mut(s, |h| {
-                super::inspector_bridge::cancel_delete(h, tx);
-            });
-            tx.animated();
-        })
-    }
-
-    fn wire_confirm(&self, btn: Button, key: String, server: ServerKey, id: String) -> Button {
-        btn.on_press(move |s: &mut H, tx: &mut Tx| {
-            super::inspector_bridge::with_host_mut(s, |h| {
-                super::confirm_delete(h, &key, &server, &id, tx);
-            });
-            tx.animated();
-        })
-    }
-
-    fn wire_modal(&self, card: El) -> El {
-        card.modal_tx(true, |s: &mut H, tx: &mut Tx| {
-            super::inspector_bridge::with_host_mut(s, |h| {
-                super::inspector_bridge::cancel_delete(h, tx);
-            });
-            tx.animated();
-        })
-    }
-
-    fn window(&self, zoom: f32) -> [f32; 2] {
-        dialog_window(self.0, zoom)
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
-    view_inner(s, p, &HostDeleteDialog(cx))
-}
-
-/// Renders the delete confirmation modal, or a compact loading/retry dialog while the
-/// `automations_inspector` chunk loads.
-#[cfg(target_arch = "wasm32")]
-pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
-    super::inspector_bridge::delete_dialog_view(s, p, cx)
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn view_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
-    let Some(s) = super::inspector_bridge::as_host(host) else {
-        return Vec::new();
-    };
     view_inner(s, p, &HostDeleteDialog(cx))
 }
 

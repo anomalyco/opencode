@@ -14,10 +14,17 @@
 //! whole outline copies it as plain indented lines (`rune_parts::to_plain`).
 
 pub mod inline;
+mod width;
+
+pub use width::{diagram_width, width};
+pub(crate) use width::{
+    block_width_for, column_frame_key, column_frame_key_for, diagram_width_for,
+    is_primary_session, pane_width_for, table_width_for, width_for,
+};
 
 use std::ops::Range;
 
-use opencode_ui::virtual_key::{format_index_key, with_prefixed_key, with_u64_key};
+use opencode_ui::virtual_key::{format_index_key, with_u64_key};
 use rune::{El, col};
 use rune_kit::markdown::{self, Block, Case};
 use rune_parts::Node;
@@ -150,32 +157,44 @@ fn folded() -> Case {
     Case::Folded(rune_kit::search::Fold::for_language(opencode_i18n::locale().tag()))
 }
 
+/// Function pointer matching `rune_kit::markdown::find_with`, supplied by `find` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub type MarkdownFindFn = fn(&str, &str, Case, markdown::Dialect) -> Vec<Vec<Range<usize>>>;
+
 /// Matches of `query` in a reply's text as drawn, folded as the interface's language searches:
 /// source byte ranges per match, as `markdown::find` gives them, with an outline's matches in the
 /// words it shows.
-pub fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-    { find_impl(body, query) }
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    { split_bridge::find(body, query) }
+#[cfg(not(target_arch = "wasm32"))]
+pub fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> { find_impl(body, query) }
+
+/// Matches of `query` in a reply's text as drawn, using caller-supplied `find_md` on `wasm32`.
+#[cfg(target_arch = "wasm32")]
+pub fn find_with(body: &str, query: &str, find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
+    #[cfg(not(rune_wasm_split))] { find_impl(body, query, find_md) }
+    #[cfg(rune_wasm_split)] { split_bridge::find(body, query, find_md) }
 }
 
-fn find_impl(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
+fn find_impl(body: &str, query: &str, #[cfg(target_arch = "wasm32")] find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let find_md = markdown::find_with;
     let case = folded();
     let Some(segs) = split_impl(body, false) else {
-        return markdown::find_with(body, query, case, crate::style::REPLY_DIALECT);
+        return find_md(body, query, case, crate::style::REPLY_DIALECT);
     };
     let mut out = Vec::new();
     for seg in segs {
         match seg {
             Seg::Md(r) => out.extend(
-                markdown::find_with(&body[r.clone()], query, case, crate::style::REPLY_DIALECT)
+                find_md(&body[r.clone()], query, case, crate::style::REPLY_DIALECT)
                     .into_iter()
                     .map(|m| shift(m, r.start)),
             ),
             Seg::Ui { src_at, nodes, .. } => {
                 for (at, piece) in inline::pieces(body, src_at, &nodes) {
+                    #[cfg(not(target_arch = "wasm32"))]
                     out.extend(inline::find(piece, query).into_iter().map(|m| shift(m, at)));
+                    #[cfg(target_arch = "wasm32")]
+                    out.extend(inline::find(piece, query, find_md).into_iter().map(|m| shift(m, at)));
                 }
             }
         }
@@ -467,118 +486,6 @@ fn md_edges(src: &str) -> (f32, f32) {
     (edge(blocks.first()).0, edge(blocks.last()).1)
 }
 
-/// Floor-bucket step for Mermaid diagram `max_width` when the chat column narrows below
-/// `content_w`. Diagrams sit inside a horizontal scroll box and scale to fit `<= max_width`,
-/// so flooring prevents spurious horizontal scrollbars while cutting full SVG re-layouts 16x.
-const DIAGRAM_STEP: f32 = 16.0;
-/// Floor-bucket step for table and wide-table bleed widths (matches `row_height::col_bucket`).
-const TABLE_STEP: f32 = 4.0;
-
-fn clamped_column_bits(r: [f32; 4]) -> u32 {
-    let max_w = crate::style::content_w().max(0.0);
-    (r[2] - crate::style::sides()).clamp(0.0, max_w).to_bits()
-}
-
-fn bucketed_diagram_bits(r: [f32; 4]) -> u32 {
-    let max_w = crate::style::content_w().max(0.0);
-    let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
-    let snapped = if w >= max_w { max_w } else { (w / DIAGRAM_STEP).floor() * DIAGRAM_STEP };
-    snapped.to_bits()
-}
-
-fn bucketed_block_bits(r: [f32; 4]) -> u32 {
-    let max_w = crate::style::content_w().max(0.0);
-    let w = (r[2] - crate::style::sides()).clamp(0.0, max_w);
-    (if w >= max_w { max_w } else { (w / TABLE_STEP).floor() * TABLE_STEP }).to_bits()
-}
-
-fn pane_inner_bits(r: [f32; 4]) -> u32 {
-    let w = (r[2] - crate::style::sides()).max(0.0);
-    ((w / TABLE_STEP).floor() * TABLE_STEP).to_bits()
-}
-
-fn timeline_layout_bits<S: TimelineHost, F: Fn([f32; 4]) -> u32 + Copy + 'static>(
-    s: &S,
-    session: Option<&str>,
-    f: F,
-) -> Option<u32> {
-    if let Some(held_w) = crate::timeline::held_width() {
-        if !crate::timeline::keep_layout_rect("timeline-area") {
-            match s.timeline_frame() {
-                Some(frame) => {
-                    let _ = crate::timeline::keep_layout_rect(frame);
-                }
-                None => {
-                    if let Some(id) = session.or_else(|| s.active_session_id()) {
-                        let _ = with_prefixed_key("scroll-", id, crate::timeline::keep_layout_rect);
-                    }
-                }
-            }
-        }
-        return Some(f([0.0, 0.0, held_w, 0.0]));
-    }
-    rune::memo::layout_with("timeline-area", f).or_else(|| match s.timeline_frame() {
-        Some(frame) => rune::memo::layout_with(frame, f),
-        None => session
-            .or_else(|| s.active_session_id())
-            .and_then(|id| with_prefixed_key("scroll-", id, |key| rune::memo::layout_with(key, f))),
-    })
-}
-
-/// Full inner width of the timeline pane (`pane_w - sides`), floor-bucketed to [`TABLE_STEP`] and
-/// unclamped above `content_w` for wide-table bleed modes (`TableWidth::BleedRight`,
-/// `TableWidth::BleedSymmetric`).
-pub(crate) fn pane_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    let col_w = crate::style::content_w().max(0.0);
-    timeline_layout_bits(s, session, pane_inner_bits).map_or(col_w, f32::from_bits)
-}
-
-/// Layout key of the timeline column container (`timeline_frame` when exposed, else `scroll-{id}`).
-pub(crate) fn column_frame_key_for<S: TimelineHost>(
-    s: &S,
-    session: Option<&str>,
-) -> Option<std::rc::Rc<str>> {
-    match s.timeline_frame() {
-        Some(frame) => Some(std::rc::Rc::from(frame)),
-        None => session
-            .or_else(|| s.active_session_id())
-            .map(|id| std::rc::Rc::from(format!("scroll-{id}"))),
-    }
-}
-
-pub(crate) fn column_frame_key<S: TimelineHost>(s: &S) -> Option<std::rc::Rc<str>> {
-    column_frame_key_for(s, None)
-}
-
-/// Like [`width`], preferring `session` over `active_session_id` when `timeline_frame` is absent.
-pub(crate) fn width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, clamped_column_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
-}
-
-/// The width an outline lays out in: the timeline's content column, narrower in a narrow window.
-/// Prefers the persistent host frame (`timeline_frame`, e.g. `"session"`) and clamps inside
-/// `layout_with` so switching tabs never registers an uncached per-session `scroll-{id}` key
-/// (which forces `settle_layout_reads` to discard Pass 1 and run a second full view pass) and
-/// side-pane resizes while the chat pane stays wider than `content_w + sides` invalidate zero
-/// row memos. Layout rects are in the zoomed shell's points already.
-pub fn width<S: TimelineHost>(s: &S) -> f32 { width_for(s, None) }
-
-/// Like [`width_for`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid sizing.
-pub(crate) fn diagram_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, bucketed_diagram_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
-}
-
-/// Like [`width`], floor-bucketed to [`DIAGRAM_STEP`] below `content_w` for Mermaid diagram sizing.
-pub fn diagram_width<S: TimelineHost>(s: &S) -> f32 { diagram_width_for(s, None) }
-
-/// Like [`width_for`], floor-bucketed to [`TABLE_STEP`] below `content_w` for table sizing.
-pub(crate) fn block_width_for<S: TimelineHost>(s: &S, session: Option<&str>) -> f32 {
-    timeline_layout_bits(s, session, bucketed_block_bits)
-        .map_or_else(crate::style::content_w, f32::from_bits)
-}
-
 /// Parts in the timeline's colours: status tones from the theme's diff and state colours, frames
 /// with the plain ring panels use, and your bubble as the prompt's.
 pub fn theme(p: &Pal) -> PartsTheme {
@@ -613,8 +520,7 @@ mod split_bridge {
     use std::rc::Rc;
     use opencode_ui::virtual_key::with_u64_key;
     use rune::{El, Tracked, Tx, col, row, text};
-    use rune_kit::markdown;
-    use super::{ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl};
+    use super::{MarkdownFindFn, ReplyInArgs, Seg, find_impl, folded, has_ui_fence, reply_in_impl, split_impl, standalone_impl};
     use crate::focus::FocusExt;
     use crate::palette::Pal;
     use crate::style::{UI, markdown_style, markdown_styled};
@@ -624,11 +530,12 @@ mod split_bridge {
     pub enum GenuiLoadState { #[default] Idle, Loading, Ready, Failed { stale: bool } }
 
     type ReplyInFn = fn(&dyn Any, &Pal, ReplyInArgs<'_>, &mut dyn FnMut() -> f32) -> Option<El>;
+    type FindFn = fn(&str, &str, MarkdownFindFn) -> Vec<Vec<Range<usize>>>;
 
     #[derive(Clone, Copy)]
     struct GenuiHooks {
         split: fn(&str, bool) -> Option<Vec<Seg>>,
-        find: fn(&str, &str) -> Vec<Vec<Range<usize>>>,
+        find: FindFn,
         reply_in: ReplyInFn,
         standalone: fn(&Pal, &str, f32, bool) -> Option<El>,
     }
@@ -716,10 +623,10 @@ mod split_bridge {
         None
     }
 
-    pub(super) fn find(body: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-        if let Some(h) = HOOKS.get() { return (h.find)(body, query); }
+    pub(super) fn find(body: &str, query: &str, find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
+        if let Some(h) = HOOKS.get() { return (h.find)(body, query, find_md); }
         if has_ui_fence(body) { DEFERRED_FIND.set(true); defer_load(); }
-        markdown::find_with(body, query, folded(), crate::style::REPLY_DIALECT)
+        find_md(body, query, folded(), crate::style::REPLY_DIALECT)
     }
 
     pub(super) fn reply_in<S: TimelineHost>(s: &S, p: &Pal, a: ReplyInArgs<'_>, fade: impl FnOnce() -> f32) -> Option<El> {

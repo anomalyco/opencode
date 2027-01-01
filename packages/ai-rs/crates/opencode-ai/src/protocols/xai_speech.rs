@@ -18,7 +18,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
     timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 
 /// xAI's text-to-speech path under its API base URL.
@@ -28,6 +28,7 @@ const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
 /// Typed provider-native options for xAI Speech.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct XaiSpeechOptions {
     /// Output sample rate in Hz; 24000 when unset.
     #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
@@ -47,6 +48,11 @@ pub struct XaiSpeechOptions {
 }
 
 impl XaiSpeechOptions {
+    /// Create a new `XaiSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set the output sample rate in Hz.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = Some(rate);
@@ -58,9 +64,27 @@ impl XaiSpeechOptions {
         self.bit_rate = Some(rate);
         self
     }
+
+    /// Set text normalization.
+    pub fn text_normalization(mut self, text_normalization: bool) -> Self {
+        self.text_normalization = Some(text_normalization);
+        self
+    }
+
+    /// Set optimize streaming latency.
+    pub fn optimize_streaming_latency(mut self, optimize_streaming_latency: u8) -> Self {
+        self.optimize_streaming_latency = Some(optimize_streaming_latency);
+        self
+    }
+
+    /// Set replace.
+    pub fn replace(mut self, replace: Map<String, Value>) -> Self {
+        self.replace = Some(replace);
+        self
+    }
 }
 
-impl From<XaiSpeechOptions> for NativeOptions {
+impl From<XaiSpeechOptions> for NativeMap {
     fn from(options: XaiSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -128,7 +152,7 @@ fn codec(request: &SpeechRequest) -> Result<Codec> {
 
 fn sample_rate(request: &SpeechRequest) -> u32 {
     request
-        .native
+        .native_raw
         .get("sampleRate")
         .and_then(Value::as_u64)
         .and_then(|rate| u32::try_from(rate).ok())
@@ -217,7 +241,7 @@ impl SpeechProtocol for XaiSpeechProtocol {
         let mut output_format = Map::new();
         output_format.insert("codec".into(), Value::String(codec.as_str().to_owned()));
         output_format.insert("sample_rate".into(), json!(sample_rate(request)));
-        if let (Codec::Mp3, Some(bit_rate)) = (codec, request.native.get("bitRate")) {
+        if let (Codec::Mp3, Some(bit_rate)) = (codec, request.native_raw.get("bitRate")) {
             output_format.insert("bit_rate".into(), bit_rate.clone());
         }
 
@@ -252,7 +276,7 @@ impl SpeechProtocol for XaiSpeechProtocol {
         }
 
         let native: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(key, _)| !matches!(key.as_str(), "sampleRate" | "bitRate"))
             .map(|(key, value)| (key.clone(), value.clone()))
@@ -260,9 +284,7 @@ impl SpeechProtocol for XaiSpeechProtocol {
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -305,14 +327,13 @@ impl SpeechProtocol for XaiSpeechProtocol {
                             };
                             match decoded {
                                 Ok((audio, events)) => {
-                                    let finish = finish_audio(
-                                        &route_id,
-                                        vec![audio],
-                                        desc,
-                                        None,
-                                        None,
-                                        None,
-                                    );
+                                    let chunks = if audio.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        vec![audio]
+                                    };
+                                    let finish =
+                                        finish_audio(&route_id, chunks, desc, None, None, None);
                                     let mut pending: VecDeque<SpeechEvent> = events.into();
                                     match pending.pop_front() {
                                         Some(first) => {

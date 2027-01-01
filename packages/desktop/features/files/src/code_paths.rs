@@ -4,9 +4,11 @@
 //! yes. In a previewed Markdown file the path resolves against the file's folder and is checked
 //! by listing that folder (`artifact-view.tsx`'s `links.exists`). In a finished reply it is
 //! checked as Desktop's file plugin checks a link with no base (`resolve-link.ts`
-//! `checkFileLinkExists`): an absolute path by listing its folder, any other by the server's file
-//! search, where the path itself or a unique or several files ending with it count; a click
-//! searches again and opens the file, or the Open file picker on the path when several match.
+//! `checkFileLinkExists`): an absolute path by listing its folder, any other by listing its
+//! parent folder via `/api/fs/list` first and, only outside a home or filesystem-root workspace,
+//! falling back to the server's file search (`/api/fs/find`), where the path itself or a unique or
+//! several files ending with it count; a click resolves again and opens the file, or the Open file
+//! picker on the path when several match.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -15,7 +17,7 @@ use std::time::Duration;
 use rune::Tx;
 
 use super::links::{
-    Link, classify, is_workspace_root, link_directory, open_link, open_workspace_directory,
+    Link, classify, is_workspace_root, link_directory, open_link_from, open_workspace_directory,
     reveal_outside_file,
 };
 use crate::{FilesHost, FilesJob, ResolvedCodeLink};
@@ -310,9 +312,19 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
 
 /// A click on reply code naming a file (`code`): a plugin's link handler takes it first, as
 /// any link; else the file opens at its lines, or the Open file picker on the path when several
-/// files end with it; a path the search doesn't find still opens as written, which covers
-/// files the search skips (an ignored `.env`).
+/// files end with it. The path is resolved by exact `/api/fs/list` first (directories and
+/// gitignored files included); only outside home/root directories does it fall back to
+/// `/api/fs/find`. A path neither finds still opens as written.
 pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
+    open_code_path_from(host, code, crate::ops::OpenOrigin::Timeline, tx);
+}
+
+pub(crate) fn open_code_path_from(
+    host: &mut dyn FilesHost,
+    code: &str,
+    origin: crate::ops::OpenOrigin,
+    tx: &mut Tx,
+) {
     if browser_policy::is_raw_unc_href(code) {
         host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), code.trim().to_owned());
         return;
@@ -330,19 +342,22 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
         || path.starts_with('~')
         || path.starts_with("//")
     {
-        return open_link(host, &sid, None, code, tx);
+        return open_link_from(host, &sid, None, code, origin, tx);
     }
     let Some(server_base) = host.live_server().map(|s| s.base.clone()).filter(|b| !b.is_empty()) else {
         return;
     };
     let dir = link_directory(host, &sid);
+    let home = host.home_directory().into_owned();
     host.spawn_job(FilesJob::ResolveCodeLink {
         session_id: sid,
         server_base,
         directory: dir,
+        home,
         path,
         code: code.to_owned(),
         lines,
+        origin,
     });
 }
 
@@ -354,6 +369,7 @@ pub(crate) fn apply_code_link_resolved(
     directory: &str,
     code: &str,
     lines: Option<(u32, u32)>,
+    origin: crate::ops::OpenOrigin,
     target: Option<ResolvedCodeLink>,
     tx: &mut Tx,
 ) {
@@ -378,9 +394,9 @@ pub(crate) fn apply_code_link_resolved(
                 Some((a, b)) => format!("{file}:{a}-{b}"),
                 None => file,
             };
-            open_link(host, sid, None, &href, tx);
+            open_link_from(host, sid, None, &href, origin, tx);
         }
-        None => open_link(host, sid, None, code, tx),
+        None => open_link_from(host, sid, None, code, origin, tx),
     }
 }
 

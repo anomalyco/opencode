@@ -27,24 +27,24 @@ pub(super) fn deliver_one(subs: &mut Vec<Sub>, m: Incoming) -> (Wakes, Vec<Sub>,
     let mut dead = Vec::new();
     let mut i = 0;
     while i < last_want {
-        match subs[i].send_one_cloned(&m, &mut retired) {
+        match subs[i].send_one_cloned(&m, barrier, &mut retired) {
             SendOutcome::Sent => {
                 wakes.push(subs[i].wake.clone());
                 i += 1;
             }
-            SendOutcome::Quiet => i += 1,
+            SendOutcome::Deferred | SendOutcome::Quiet => i += 1,
             SendOutcome::Closed => {
                 dead.push(subs.remove(i));
                 last_want -= 1;
             }
         }
     }
-    let tail_start = match subs[last_want].send_one_owned(m, &mut retired) {
+    let tail_start = match subs[last_want].send_one_owned(m, barrier, &mut retired) {
         SendOutcome::Sent => {
             wakes.push(subs[last_want].wake.clone());
             last_want + 1
         }
-        SendOutcome::Quiet => last_want + 1,
+        SendOutcome::Deferred | SendOutcome::Quiet => last_want + 1,
         SendOutcome::Closed => {
             dead.push(subs.remove(last_want));
             last_want
@@ -88,19 +88,19 @@ pub(super) fn deliver_batch(
                 wakes.push(subs[i].wake.clone());
                 i += 1;
             }
-            SendOutcome::Quiet => i += 1,
+            SendOutcome::Deferred | SendOutcome::Quiet => i += 1,
             SendOutcome::Closed => {
                 dead.push(subs.remove(i));
                 last_want -= 1;
             }
         }
     }
-    let tail_start = match subs[last_want].send_owned(batch, &mut retired) {
+    let tail_start = match subs[last_want].send_owned(batch, any_barrier, &mut retired) {
         SendOutcome::Sent => {
             wakes.push(subs[last_want].wake.clone());
             last_want + 1
         }
-        SendOutcome::Quiet => last_want + 1,
+        SendOutcome::Deferred | SendOutcome::Quiet => last_want + 1,
         SendOutcome::Closed => {
             dead.push(subs.remove(last_want));
             last_want

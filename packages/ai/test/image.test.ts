@@ -90,7 +90,7 @@ describe("Image", () => {
         data: Uint8Array.from([1, 2, 3]),
         mediaType: "image/webp",
       })
-      expect(yield* ai.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
+      expect(yield* ai.media.bytes(response.images[0])).toEqual(Uint8Array.from([1, 2, 3]))
       expect(response.images[0].info).toEqual({ format: "webp", width: 2048, height: 2048 })
       expect(response.usage).toMatchObject({ inputTokens: 4, outputTokens: 8, totalTokens: 12 })
       expect(response.native).toEqual({
@@ -251,6 +251,51 @@ describe("Image", () => {
       }),
     )
   })
+
+  it.effect("maps OpenAI svg output_format to image/svg+xml and preserves svg_usage in usage.native", () =>
+    Effect.gen(function* () {
+      const model = OpenAI.openai({ apiKey: "test", baseURL: "https://openai.test/v1" }).image("gpt-image-2", {
+        api: "openai-images",
+      })
+      const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>').toString("base64")
+      const svgUsage = {
+        model: "gpt-5",
+        input_tokens: 100,
+        output_tokens: 200,
+        reasoning_tokens: 50,
+        total_tokens: 300,
+      }
+      const generate = (body: unknown) =>
+        ai.image
+          .generate({ model, prompt: "An icon", native: { outputFormat: "svg" } })
+          .pipe(Effect.provide(layer((input) => Effect.succeed(json(input, body)))))
+
+      const both = yield* generate({
+        data: [{ b64_json: svg }],
+        output_format: "svg",
+        usage: { input_tokens: 10, output_tokens: 20, total_tokens: 30 },
+        svg_usage: svgUsage,
+      })
+      expect(both.images[0].mediaType).toBe("image/svg+xml")
+      expect(both.images[0].info?.format).toBe("svg")
+      expect(both.usage).toMatchObject({
+        inputTokens: 10,
+        outputTokens: 20,
+        totalTokens: 30,
+        native: {
+          openai: { input_tokens: 10, output_tokens: 20, total_tokens: 30, svg_usage: svgUsage },
+        },
+      })
+
+      const svgOnly = yield* generate({
+        data: [{ b64_json: svg }],
+        output_format: "svg",
+        svg_usage: svgUsage,
+      })
+      expect(svgOnly.usage?.inputTokens).toBeUndefined()
+      expect(svgOnly.usage?.native).toEqual({ openai: { svg_usage: svgUsage } })
+    }),
+  )
 
   it.effect("classifies an OpenAI stream moderation error event as a content policy rejection", () =>
     Effect.gen(function* () {
@@ -893,7 +938,7 @@ describe("Image", () => {
       })
 
       expect(response.images).toHaveLength(3)
-      expect(yield* Effect.forEach(response.images, (image) => ai.bytes(image))).toEqual([
+      expect(yield* Effect.forEach(response.images, (image) => ai.media.bytes(image))).toEqual([
         Uint8Array.from([1, 2, 3]),
         Uint8Array.from([4, 5, 6]),
         Uint8Array.from([7, 8, 9]),

@@ -194,8 +194,8 @@ export const FileCall = Schema.Union([
 export type FileCall = typeof FileCall.Type
 
 /**
- * Peer requests: the home links two workers over Iroh, then grants single file transfers and port forwards on that link.
- * `key` is the other worker's key, which is also its Iroh endpoint id. Nothing on a link runs without a grant.
+ * Peer requests: the home links two workers over P2P, then grants single file transfers and port forwards on that link.
+ * `key` is the other worker's key, which is also its P2P endpoint id. Nothing on a link runs without a grant.
  */
 export const PeerCall = Schema.Union([
   /** Accepts one connection from `key` naming `link`. Answered once it is up, or after 30 seconds without one. */

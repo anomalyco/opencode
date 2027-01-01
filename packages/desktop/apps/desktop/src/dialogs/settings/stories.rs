@@ -47,6 +47,129 @@ rune_register::register!(crate::stories::STORY_LIST: crate::stories::Story = [
     crate::stories::Story { path: "Settings/Layout switch", scene: |_| {}, knobs: &[], keys: LAYOUT_KEYS, variants: &[] },
 ]);
 
+fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::machine::PairTab>, show_remove: bool) {
+    use crate::settings::pages::devices::{
+        machine::{LoadPhase, PairCodeData, PairPhase, RemovePhase},
+        qr::{build_qr_icon, qr_payload},
+        wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus},
+    };
+    on(s, Page::Devices);
+    let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
+    let server = sp.server.key.clone();
+    let hailmary = DeviceInfo {
+        id: "hailmary".into(),
+        name: Some("hailmary".into()),
+        role: "worker".into(),
+        kind: DeviceKind::Worker,
+        platform: Some("darwin/arm64".into()),
+        paired_at: None,
+        last_seen: None,
+        current: false,
+        running_processes: Some(2),
+        status: DeviceStatus::Online {
+            version: Some("0.0.0-dev-1650".into()),
+            os: Some("darwin".into()),
+            arch: Some("arm64".into()),
+            connection: Some(DeviceConnection::BloodP2p { path: Some("direct".into()), rtt: Some(12) }),
+        },
+    };
+    let devices = vec![
+        DeviceInfo {
+            id: "apollo".into(),
+            name: Some("apollo".into()),
+            role: "worker".into(),
+            kind: DeviceKind::Worker,
+            platform: Some("linux/x64".into()),
+            paired_at: None,
+            last_seen: None,
+            current: false,
+            running_processes: None,
+            status: DeviceStatus::Online {
+                version: Some("0.0.0-dev-1650".into()),
+                os: Some("linux".into()),
+                arch: Some("x64".into()),
+                connection: Some(DeviceConnection::BloodP2p { path: Some("direct".into()), rtt: Some(6) }),
+            },
+        },
+        hailmary.clone(),
+        DeviceInfo {
+            id: "serenity".into(),
+            name: Some("serenity".into()),
+            role: "worker".into(),
+            kind: DeviceKind::Worker,
+            platform: Some("darwin/arm64".into()),
+            paired_at: None,
+            last_seen: None,
+            current: false,
+            running_processes: None,
+            status: DeviceStatus::Offline,
+        },
+        DeviceInfo {
+            id: "dev_9k2mPq1x".into(),
+            name: Some("iPhone 16".into()),
+            role: "client".into(),
+            kind: DeviceKind::Client,
+            platform: Some("iOS 19".into()),
+            paired_at: None,
+            last_seen: None,
+            current: false,
+            running_processes: None,
+            status: DeviceStatus::Online {
+                version: None,
+                os: None,
+                arch: None,
+                connection: Some(DeviceConnection::Http),
+            },
+        },
+        DeviceInfo {
+            id: "old_dzVNGC74aRXVhjTy".into(),
+            name: None,
+            role: "client".into(),
+            kind: DeviceKind::Legacy,
+            platform: Some("ureq/3.5.0".into()),
+            paired_at: None,
+            last_seen: None,
+            current: true,
+            running_processes: None,
+            status: DeviceStatus::Online {
+                version: None,
+                os: None,
+                arch: None,
+                connection: Some(DeviceConnection::Http),
+            },
+        },
+    ];
+    sp.devices.load = LoadPhase::Ready { server, devices };
+    sp.devices.pair = match pair_tab {
+        Some(tab) => {
+            let code = "violin-garden-tiger-lamp".to_owned();
+            let urls = vec!["https://romulus.example.com".to_owned()];
+            let payload = qr_payload(&code, &urls, Some("romulus"));
+            PairPhase::PairCode(Box::new(PairCodeData {
+                id: Some("pair_demo123".into()),
+                code,
+                urls,
+                hostname: Some("romulus".into()),
+                version: Some("0.0.0-dev-1650".into()),
+                expires_in: 300,
+                qr: build_qr_icon(&payload),
+                tab,
+                copied: None,
+                poll: crate::settings::pages::devices::machine::PollState::Unarmed,
+            }))
+        }
+        None => PairPhase::Idle,
+    };
+    sp.devices.remove = if show_remove {
+        RemovePhase::Confirming { device: Box::new(hailmary) }
+    } else {
+        RemovePhase::Idle
+    };
+    if pair_tab.is_some() {
+        opencode_kernel::AppOverlays::on_overlay_opened(s, crate::settings::DEVICE_PAIR_OVERLAY_ID, None);
+    }
+}
+
 fn providers_with_accounts(s: &mut App) {
     use crate::connect::catalog::ProviderInfo;
     use opencode_kit::integration::{Connection, Integration};
@@ -168,6 +291,11 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
     ("settings-server", |s| on(s, Page::Servers)),
+    ("settings-devices", |s| seed_devices(s, None, false)),
+    ("settings-devices-pair-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
+    ("settings-devices-pair-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
+    ("settings-devices-pair-worker", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Worker), false)),
+    ("settings-devices-remove", |s| seed_devices(s, None, true)),
     ("settings-experimental", |s| on(s, Page::Experimental)),
     ("settings-about", |s| on(s, Page::About)),
     // Settings search for "notif": its results in the rail, Preferences beside them.

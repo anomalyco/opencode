@@ -18,9 +18,10 @@ use crate::media::transcription::{
     TranscriptionSegment, TranscriptionTimestamps, TranscriptionWord,
 };
 use crate::media::{MediaBody, MediaMode, MediaSender};
+use crate::protocols::shared::encode_uri_component;
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::{MediaAsset, MediaSource};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
@@ -29,6 +30,7 @@ pub const UPLOAD_PATH: &str = "/v2/upload";
 
 /// Typed provider-native options for AssemblyAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AssemblyAiTranscriptionOptions {
     /// Keyterms prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,9 +61,74 @@ pub struct AssemblyAiTranscriptionOptions {
     pub speech_models: Option<Vec<String>>,
 }
 
-impl AssemblyAiTranscriptionOptions {}
+impl AssemblyAiTranscriptionOptions {
+    /// Create a new `AssemblyAiTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-impl From<AssemblyAiTranscriptionOptions> for NativeOptions {
+    /// Set keyterms prompt.
+    pub fn keyterms_prompt(
+        mut self,
+        keyterms_prompt: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.keyterms_prompt = Some(keyterms_prompt.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set punctuate.
+    pub fn punctuate(mut self, punctuate: bool) -> Self {
+        self.punctuate = Some(punctuate);
+        self
+    }
+
+    /// Set format text.
+    pub fn format_text(mut self, format_text: bool) -> Self {
+        self.format_text = Some(format_text);
+        self
+    }
+
+    /// Set disfluencies.
+    pub fn disfluencies(mut self, disfluencies: bool) -> Self {
+        self.disfluencies = Some(disfluencies);
+        self
+    }
+
+    /// Set filter profanity.
+    pub fn filter_profanity(mut self, filter_profanity: bool) -> Self {
+        self.filter_profanity = Some(filter_profanity);
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Set speaker options.
+    pub fn speaker_options(mut self, speaker_options: Value) -> Self {
+        self.speaker_options = Some(speaker_options);
+        self
+    }
+
+    /// Set language detection options.
+    pub fn language_detection_options(mut self, language_detection_options: Value) -> Self {
+        self.language_detection_options = Some(language_detection_options);
+        self
+    }
+
+    /// Set speech models.
+    pub fn speech_models(
+        mut self,
+        speech_models: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.speech_models = Some(speech_models.into_iter().map(Into::into).collect());
+        self
+    }
+}
+
+impl From<AssemblyAiTranscriptionOptions> for NativeMap {
     fn from(options: AssemblyAiTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -115,7 +182,7 @@ fn parse_status(
     http: &HttpContext,
 ) -> Result<JobStatus> {
     match transcript.status.as_str() {
-        "queued" | "processing" => Ok(JobStatus::Running { progress: None }),
+        "queued" | "processing" => Ok(JobStatus::running()),
         "completed" => Ok(JobStatus::Completed),
         "error" => {
             let suffix = transcript
@@ -244,12 +311,10 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
             body.insert("speakers_expected".into(), Value::from(speakers.get()));
         }
 
-        if !request.native.is_empty() {
-            deep_merge_json(&mut body, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut body, request.native_raw.clone());
         }
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }
@@ -275,7 +340,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                 "queued" | "processing" | "completed" | "error" => {
                     parse_status(&route_id, &transcript, &raw, &http)?
                 }
-                _ => JobStatus::Running { progress: None },
+                _ => JobStatus::running(),
             };
             Ok(StartedJob {
                 id: transcript.id,
@@ -285,7 +350,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn status_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_status(
@@ -310,7 +375,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn result_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_result(
@@ -335,7 +400,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
             match status {
                 JobStatus::Completed => {}
                 JobStatus::Failed { error } => return Err(error),
-                JobStatus::Running { .. } => {
+                JobStatus::Running(_) => {
                     let msg = format!(
                         "AssemblyAI generation {job_id} has not finished; await it before reading the result"
                     );

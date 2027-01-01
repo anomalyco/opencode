@@ -251,17 +251,7 @@ pub(super) fn refit(f: Frame) -> Option<Frame> {
 #[cfg(not(target_arch = "wasm32"))]
 fn display_scale(frame: Option<&Frame>) -> Option<f32> {
     let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
-    let bounds = |d: &Display| [d.position.0, d.position.1, d.size.0 as i32, d.size.1 as i32];
-    let by_frame = frame.and_then(|f| {
-        let by_pos = f.x.zip(f.y).and_then(|(x, y)| {
-            let (cx, cy) = (x + f.width as i32 / 2, y + f.height as i32 / 2);
-            displays.iter().find(|d| {
-                let b = bounds(d);
-                cx >= b[0] && cy >= b[1] && cx < b[0] + b[2] && cy < b[1] + b[3]
-            })
-        });
-        by_pos.or_else(|| f.display.and_then(|saved| displays.iter().find(|d| bounds(d) == saved)))
-    });
+    let by_frame = frame.and_then(|f| super::placement::target_display(f, &displays));
     by_frame.or_else(|| displays.iter().find(|d| d.primary)).or_else(|| displays.first()).map(|d| d.scale as f32)
 }
 
@@ -663,10 +653,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
             if !focused {
                 crate::popup::dismiss_rune_fallback(s, tx);
             }
-            crate::view::tab_preview::on_window_focus(s, focused, tx);
             let was_hidden = s.window.hidden;
-            s.window.hidden &= !focused;
             s.window.focused = focused;
+            crate::view::tab_preview::on_window_focus(s, focused, tx);
+            s.window.hidden &= !focused;
             super::set_focused(&s.window.id, focused);
             if focused {
                 if was_hidden {
@@ -782,7 +772,10 @@ fn window_with_boot(mut w: Window, frame: Option<Frame>, boot: BootHandoff) -> W
     if is_settings {
         spec.options.min_size = Some((420.0, 360.0));
     }
-    spec = super::placement::apply_frame(spec, frame, wayland);
+    {
+        let displays = DISPLAYS.lock().unwrap_or_else(|e| e.into_inner());
+        spec = super::placement::apply_frame(spec, frame, &displays, wayland);
+    }
     if life == super::life::Life::Torn { spec = super::tear::configure_preview(spec); }
     #[cfg(target_os = "linux")]
     if wayland {

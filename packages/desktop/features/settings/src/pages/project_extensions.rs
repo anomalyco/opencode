@@ -410,7 +410,7 @@ fn names(mut v: Vec<String>) -> Vec<String> {
 
 /// Pill tabs, as Extensions' (`tabs-v2` pill).
 fn tabs<H: ConsoleHost>(p: &Pal, on: Tab) -> El {
-    let mut list = row().key("settings-project-extensions-tabs").role("tablist").focus_group().gap(6.0).pb(8.0);
+    let mut list = row().key("settings-project-extensions-tabs").role("tablist").label_static(t!("settings.tab.extensions")).focus_group().gap(6.0).pb(8.0);
     for (tab, id, label) in [
         (Tab::Mcps, "mcps", t!("settings.extensions.tab.mcps")),
         (Tab::Plugins, "plugins", t!("settings.extensions.tab.plugins")),

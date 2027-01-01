@@ -4,7 +4,9 @@
 
 pub mod about;
 pub mod appearance;
+pub mod chat;
 pub mod console_link;
+pub mod devices;
 pub mod experimental;
 pub mod extensions;
 pub mod general;
@@ -21,6 +23,8 @@ mod route;
 pub mod servers;
 pub mod shortcuts;
 pub mod sidebar_nav;
+pub(crate) mod subtabs;
+pub mod terminal;
 pub mod theme_picker;
 
 pub mod timeline;
@@ -28,6 +32,7 @@ pub mod worktrees;
 
 use opencode_i18n::t;
 use opencode_ui::popup::{self, Menu, MenuButton as _, PopupHost};
+use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 use rune::{El, Icon, Key, KeyEvent, TextEdit, TextStyle, Tx, col, el, icon, row, rule, text};
 use rune_kit::{Select, TextInput};
 use rune_theme_opencode::icons as ic;
@@ -77,6 +82,7 @@ pub struct State {
     pub projects: projects::State,
     pub worktrees: worktrees::State,
     pub servers: servers::State,
+    pub devices: devices::State,
     /// The server the per-server pages show, and their Retry while it can't be reached.
     pub server: servers::Scope,
     /// Preferences' Timeline section.
@@ -84,7 +90,9 @@ pub struct State {
     /// A project's own pages.
     pub project: project::State,
     /// Explicit save state machine for the server-backed Settings › Experimental › MCP Apps toggle.
-    pub mcp_apps: experimental::McpAppsState,
+    pub mcp_apps: experimental::ServerFlagState,
+    /// Explicit save state machine for the server-backed Settings › Extensions › Allow remote plugins toggle.
+    pub remote_gui_plugins: experimental::ServerFlagState,
 }
 
 impl State {
@@ -93,7 +101,8 @@ impl State {
     pub fn has_background_work(&self) -> bool {
         self.worktrees.has_pending_work()
             || matches!(self.server.wait, servers::unavailable::Wait::Armed { .. })
-            || matches!(self.mcp_apps, experimental::McpAppsState::Saving { .. })
+            || matches!(self.mcp_apps, experimental::ServerFlagState::Saving { .. })
+            || matches!(self.remote_gui_plugins, experimental::ServerFlagState::Saving { .. })
     }
 
     /// Takes focus out of every field on the pages.
@@ -108,6 +117,7 @@ impl State {
         self.project.name.focused = false;
         self.project.startup.focused = false;
         self.project.rename.focused = false;
+        self.devices.blur();
     }
 }
 
@@ -129,7 +139,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     } else {
         page
     };
-    if host.settings_pages().page == Page::Appearance {
+    if matches!(host.settings_pages().page, Page::Appearance | Page::Terminal) {
         appearance::commit_terminal_font_on_leave(host);
     }
     let was_confirm = matches!(host.settings_pages().accounts, providers::Accounts::Confirm(_));
@@ -169,9 +179,15 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
             #[cfg(target_arch = "wasm32")]
             opencode_ui::themes::retry_load();
         }
+        Page::Terminal => {
+            let fields = appearance::Fields::from(host.settings());
+            host.settings_pages_mut().fonts = fields;
+            servers::load(host);
+        }
         #[cfg(target_arch = "wasm32")]
         Page::About => about::request_brush_on_open(host.waker()),
         Page::Servers => servers::load(host),
+        Page::Devices => devices::load(host),
         Page::Worktrees => {
             host.settings_pages_mut().worktrees.filter = worktrees::Filter::All;
             worktrees::load(host);
@@ -184,6 +200,9 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     }
     if host.settings_pages().page == Page::Providers && page != Page::Providers {
         go_usage::close(host);
+    }
+    if host.settings_pages().page == Page::Devices && page != Page::Devices {
+        devices::leave(host);
     }
     if host.settings_pages().page == Page::Appearance && page != Page::Appearance {
         theme_picker::dispose(host);
@@ -236,9 +255,9 @@ pub fn header_with(p: &Pal, title: &str, description: &str, actions: Option<El>)
                 .shrink()
                 .min_w(0.0)
                 .gap(4.0)
-                .child(text(title.to_owned()).role("heading").level(1).font(TITLE).color(p.text))
+                .child(text(title).role("heading").level(1).font(TITLE).color(p.text))
                 // `SettingsLayout` draws no description line for a page without one (a plugin's).
-                .children((!description.is_empty()).then(|| text(description.to_owned()).font(DESCRIPTION).color(p.muted).w_full().wrap())),
+                .children((!description.is_empty()).then(|| text(description).font(DESCRIPTION).color(p.muted).w_full().wrap())),
         )
         .children(actions.map(|a| row().key("settings-tab-header-actions").h(20.0).gap(8.0).center_y().self_start().child(a)))
 }
@@ -251,10 +270,10 @@ pub fn header_beside(p: &Pal, title: &str, description: &str, action: El) -> El 
 /// `.settings-section`: its title over its content, 16 pt apart.
 pub fn section(p: &Pal, key: &str, title: Option<&str>, content: El) -> El {
     col()
-        .key(key.to_owned())
+        .key(key)
         .w_full()
         .gap(16.0)
-        .children(title.map(|t| text(t.to_owned()).role("heading").level(2).font(NAME).color(p.text)))
+        .children(title.map(|t| text(t).role("heading").level(2).font(NAME).color(p.text)))
         .child(content)
 }
 
@@ -269,7 +288,7 @@ pub fn catalog(p: &Pal, key: &str, rows: Vec<El>) -> El {
 #[inline(never)]
 pub fn catalog_with(p: &Pal, key: &str, rows: Vec<El>, rules: bool) -> El {
     let n = rows.len();
-    let mut list = col().key(key.to_owned()).w_full().px(16.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted));
+    let mut list = col().key(key).w_full().px(16.0).radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted));
     for (at, r) in rows.into_iter().enumerate() {
         list = list.child(r);
         if rules && at + 1 < n {
@@ -293,7 +312,7 @@ pub fn page_with(p: &Pal, key: &str, header: El, body: El, sectioned: bool) -> E
         .h(24.0)
         .gradient(p.bg_base, p.bg_base.alpha(0.0));
     col()
-        .key(key.to_owned())
+        .key(key)
         .w_full()
         .px(4.0)
         .child(
@@ -306,7 +325,7 @@ pub fn page_with(p: &Pal, key: &str, header: El, body: El, sectioned: bool) -> E
                 .child(header)
                 .child(fade),
         )
-        .child(col().key(format!("{key}-body")).w_full().gap(32.0).pt(if sectioned { 32.0 } else { 24.0 }).pb(80.0).child(body))
+        .child(with_prefixed_key(key, "-body", |k| col().key(k)).w_full().gap(32.0).pt(if sectioned { 32.0 } else { 24.0 }).pb(80.0).child(body))
 }
 
 type SelectPick = std::rc::Rc<dyn Fn(&mut dyn SettingsHost, &str, &mut Tx)>;
@@ -327,8 +346,8 @@ fn enable_all_options(options: Vec<(String, String)>) -> Vec<(String, String, bo
 
 #[inline(never)]
 fn select_trigger_face(p: &Pal, key: &str, label: &str, options: &[(String, String, bool)], current: &str, open: bool) -> El {
-    let shown = options.iter().find(|(id, _, _)| id == current).map_or_else(String::new, |(_, l, _)| l.clone());
-    Select::new(key.to_owned(), &[shown.as_str()]).current(Some(&shown)).label(label.to_owned()).open(open).trigger(&kit(p))
+    let shown = options.iter().find(|(id, _, _)| id == current).map_or("", |(_, l, _)| l.as_str());
+    Select::new(key.to_owned(), &[shown]).current(Some(shown)).label(label.to_owned()).open(open).trigger(&kit(p))
 }
 
 /// Desktop's `Select` in a settings row.
@@ -476,7 +495,7 @@ pub(crate) fn filter_clear_face(p: &Pal, inset_right: bool) -> El {
 
 #[inline(never)]
 fn filter_input_face(p: &Pal, key: &str, placeholder: &str, edit: &TextEdit) -> El {
-    opencode_ui::style::field(edit, NAME_REGULAR).key(format!("{key}-input")).single_line().grow(1.0).shrink().min_w(0.0)
+    with_prefixed_key(key, "-input", |k| opencode_ui::style::field(edit, NAME_REGULAR).key(k)).single_line().grow(1.0).shrink().min_w(0.0)
         .color(p.text).placeholder(placeholder.to_owned(), p.faint).caret(p.text, p.selection)
         .selection_style(p.field_selection).label(placeholder.to_owned())
 }
@@ -484,7 +503,7 @@ fn filter_input_face(p: &Pal, key: &str, placeholder: &str, edit: &TextEdit) -> 
 #[inline(never)]
 pub(crate) fn filter_box(p: &Pal, key: &str, focused: bool, typed: bool, input: El, clear: Option<El>, trailing: Option<El>) -> El {
     let (pr, gap) = if trailing.is_some() { (6.0, 6.0) } else { (8.0, 8.0) };
-    let mut box_el = row().key(key.to_owned()).w_full().h(36.0).pr(pr).gap(gap).center_y().radius(6.0)
+    let mut box_el = row().key(key).w_full().h(36.0).pr(pr).gap(gap).center_y().radius(6.0)
         .fill(if focused || typed { p.layer2 } else { p.search_bg }).hover(p.layer2)
         .child(el().pl(16.0).child(icon(&ic::MAGNIFYING_GLASS, 16.0).color(p.icon_muted)))
         .child(input).children(clear).children(trailing);
@@ -573,7 +592,7 @@ fn text_field_inner<H: SettingsHost + 'static>(
             .build(&kit(p)),
         None => input.build(&kit(p)),
     };
-    built.key(key.to_owned())
+    built.key(key)
 }
 
 type GhostPress = Box<dyn Fn(&mut dyn SettingsHost, &mut Tx)>;
@@ -632,7 +651,7 @@ fn ghost_face(p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, mut
     let ink = if muted && !open { p.muted } else { p.text };
     let glyph_ink = if open { p.icon } else { p.icon_muted };
     let b = row()
-        .key(key.to_owned())
+        .key(key)
         .role("button")
         .label(label.to_owned())
         .h(28.0)
@@ -642,7 +661,7 @@ fn ghost_face(p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, mut
         .center_y()
         .radius(6.0)
         .children(glyph.map(|g| icon(g, 16.0).color(glyph_ink)))
-        .child(text(label.to_owned()).font(if muted { UI } else { UI_MED }.features("\"tnum\"")).color(ink));
+        .child(text(label).font(if muted { UI } else { UI_MED }.features("\"tnum\"")).color(ink));
     if !enabled {
         // `[data-component="button-v2"][data-variant="ghost|ghost-muted"]:disabled` (`button.css:256-297`).
         return b.disabled(true).opacity(0.5).hit().cursor(rune::Cursor::NotAllowed);
@@ -655,12 +674,12 @@ fn ghost_face(p: &Pal, key: &str, label: &str, glyph: Option<&'static Icon>, mut
 
 /// `SettingsSearchEmpty`: centred "No results for" and the query in quotes (`search.css:62-66`).
 pub fn no_results(p: &Pal, key: &str, query: &str) -> El {
-    row().key(key.to_owned()).w_full().h(28.0).px(18.0).gap(4.0).center().children(no_results_words(p, query))
+    row().key(key).w_full().h(28.0).px(18.0).gap(4.0).center().children(no_results_words(p, query))
 }
 
 /// `.settings-tab-search-empty` (`settings.css:1405-1417`): centered empty state for page filters.
 pub fn tab_no_results(p: &Pal, key: &str, query: &str) -> El {
-    row().key(key.to_owned()).w_full().py(48.0).px(24.0).gap(4.0).center().children(no_results_words(p, query))
+    row().key(key).w_full().py(48.0).px(24.0).gap(4.0).center().children(no_results_words(p, query))
 }
 
 /// `settings.search.empty`'s words, muted, around the query in quotes, which truncates.
@@ -668,8 +687,8 @@ pub fn no_results_words(p: &Pal, query: &str) -> Vec<El> {
     let quoted = t!("settings.search.empty.query", query = query.trim());
     opencode_i18n::parts(t!("settings.search.empty"))
         .filter_map(|part| match part {
-            opencode_i18n::Part::Text(words) => (!words.trim().is_empty()).then(|| text(words.trim().to_owned()).font(NAME_REGULAR).color(p.muted)),
-            opencode_i18n::Part::Arg(_) => Some(text(quoted.clone()).font(NAME_REGULAR).color(p.text).truncate()),
+            opencode_i18n::Part::Text(words) => (!words.trim().is_empty()).then(|| text(words.trim()).font(NAME_REGULAR).color(p.muted)),
+            opencode_i18n::Part::Arg(_) => Some(text(quoted.as_str()).font(NAME_REGULAR).color(p.text).truncate()),
         })
         .collect()
 }
@@ -690,7 +709,7 @@ pub(crate) fn resolved_page(s: &dyn SettingsHost) -> Page {
 }
 
 /// Whether `page` embeds plugin-contributed surfaces whose internal revisions live outside
-/// `SettingsHost`'s tracked cells (`General`, `Servers`, `Extensions`, `Plugin`).
+/// `SettingsHost`'s tracked cells (`System`, `Servers`, `Extensions`, `Plugin`).
 pub(crate) fn page_uses_plugin_surfaces(page: &Page) -> bool {
     matches!(page, Page::General | Page::Servers | Page::Extensions | Page::Plugin(_))
 }
@@ -706,6 +725,7 @@ fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static 
         Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
         Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
         Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
+        Page::Devices => ("settings-devices-page", t!("rune.settings.tab.devices"), t!("rune.settings.devices.description")),
         _ => ("settings-projects-page", t!("settings.projects.title"), t!("settings.projects.description")),
     })
 }
@@ -726,9 +746,12 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Worktrees => worktrees::view(s, p),
         Page::General => general::view(s, p),
         Page::Appearance => appearance::view(s, p),
+        Page::Chat => chat::view(s, p),
         Page::Notifications => notifications::view(s, p),
         Page::Shortcuts => shortcuts::view(s, p),
+        Page::Terminal => terminal::view(s, p),
         Page::Servers => servers::view(s, p),
+        Page::Devices => devices::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),
         Page::Plugin(id) => plugin_page(s, p, id),
@@ -739,7 +762,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
 /// A plugin's own page: its title, description, optional header actions, and body.
 fn plugin_page(s: &dyn SettingsHost, p: &Pal, id: &str) -> El {
     let (title, description, body, actions) = s.plugin_page_view(p, id).unwrap_or_else(|| (id.to_owned(), String::new(), el(), None));
-    page_with(p, &format!("settings-{}-page", id.rsplit('.').next().unwrap_or(id)), header_with(p, &title, &description, actions), body, true)
+    with_stack_key_parts(&["settings-", id.rsplit('.').next().unwrap_or(id), "-page"], |k| page_with(p, k, header_with(p, &title, &description, actions), body, true))
 }
 
 /// `row` with the settings search's highlight behind it once a result revealed `target`.

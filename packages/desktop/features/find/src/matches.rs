@@ -220,4 +220,8 @@ pub fn seek_active(s: &mut dyn FindHost, tx: &mut Tx) {
     } else {
         tx.scroll_center_in_instant(&scroll_key, ACTIVE_KEY);
     }
+    let count = s.find().count();
+    if count > 0 && tx.system_screen_reader() {
+        tx.announce(opencode_i18n::t!("rune.a11y.find.match", at = s.find().active_index() + 1, count = count), rune::LiveRegion::Polite);
+    }
 }

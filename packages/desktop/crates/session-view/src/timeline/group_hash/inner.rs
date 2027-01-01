@@ -32,7 +32,7 @@ pub(super) trait Host {
     fn timeline_tiles(&self) -> bool;
     fn is_session_executing(&self, session: &str) -> bool;
     fn width_for(&self, session: Option<&str>) -> f32;
-    fn block_width_for(&self, session: Option<&str>) -> f32;
+    fn table_width_for(&self, session: Option<&str>) -> f32;
     fn diagram_width_for(&self, session: Option<&str>) -> f32;
     fn tool_row_action_version(&self, id: &str) -> u64;
     fn job_stamp(&self, name: &str, payload: &ToolPayload) -> Option<u64>;
@@ -80,8 +80,8 @@ impl<S: TimelineHost> Host for S {
     fn width_for(&self, session: Option<&str>) -> f32 {
         crate::genui::width_for(self, session)
     }
-    fn block_width_for(&self, session: Option<&str>) -> f32 {
-        crate::genui::block_width_for(self, session)
+    fn table_width_for(&self, session: Option<&str>) -> f32 {
+        crate::genui::table_width_for(self, session)
     }
     fn diagram_width_for(&self, session: Option<&str>) -> f32 {
         crate::genui::diagram_width_for(self, session)
@@ -147,7 +147,6 @@ pub(super) struct CacheKey {
     pub(super) source_id: u64,
     pub(super) version: u64,
     pub(super) edits: bool,
-    pub(super) script_diffs: bool,
     pub(super) flatten_cm: bool,
 }
 
@@ -159,14 +158,13 @@ fn sync_entry(
     change_since: &dyn Fn(u64) -> Option<(usize, usize)>,
 ) {
     let same_flags = entry.edits == key.edits
-        && entry.script_diffs == key.script_diffs
         && entry.flatten_cm == key.flatten_cm;
     if !(same_flags && entry.version == key.version && entry.same_shape(t)) {
         if same_flags {
             match change_since(entry.version) {
                 Some((0, usize::MAX)) if entry.same_shape(t) => entry.version = key.version,
                 Some((0, usize::MAX)) => {
-                    entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t);
+                    entry.reset(key.version, key.edits, key.flatten_cm, t);
                 }
                 Some((by, dirty))
                     if super::super::lru::prepend_matches(
@@ -186,10 +184,10 @@ fn sync_entry(
                 {
                     entry.invalidate_from(at, key.version, t);
                 }
-                _ => entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t),
+                _ => entry.reset(key.version, key.edits, key.flatten_cm, t),
             }
         } else {
-            entry.reset(key.version, key.edits, key.script_diffs, key.flatten_cm, t);
+            entry.reset(key.version, key.edits, key.flatten_cm, t);
         }
     }
 }
@@ -209,7 +207,7 @@ pub(super) fn with_entry<R>(
     super::super::lru::ensure_rest_hook();
     let entry = cache.insert_or_evict(
         OwnedSessionKey(key.source_id, t.session.clone()),
-        SessionCache::new(key.version, key.edits, key.script_diffs, key.flatten_cm, t),
+        SessionCache::new(key.version, key.edits, key.flatten_cm, t),
     );
     f(entry)
 }
@@ -221,10 +219,9 @@ pub(super) fn of(
     range: Range<usize>,
     group: bool,
     detail: &Detail,
-    script_diffs: bool,
     flatten_cm: bool,
 ) -> u64 {
-    let edits = script_diffs && detail.placement(Category::Edit) != Placement::Hidden;
+    let edits = detail.placement(Category::Edit) != Placement::Hidden;
     // Stop changes foreground ownership before any part changes. Keep this bit
     // outside the transcript cache; a closed step already hashes its completion.
     let executing = group
@@ -239,7 +236,6 @@ pub(super) fn of(
             source_id: s.transcript_source_id(),
             version,
             edits,
-            script_diffs,
             flatten_cm,
         };
         with_entry(
@@ -289,10 +285,9 @@ pub(super) fn detail_of(
     t: &Transcript,
     range: Range<usize>,
     detail: &Detail,
-    script_diffs: bool,
     flatten_cm: bool,
 ) -> u64 {
-    let edits = script_diffs && detail.placement(Category::Edit) != Placement::Hidden;
+    let edits = detail.placement(Category::Edit) != Placement::Hidden;
     let Some(version) = s.transcript_version(&t.session) else {
         let mut h = DefaultHasher::new();
         range.len().hash(&mut h);
@@ -306,7 +301,6 @@ pub(super) fn detail_of(
             source_id: s.transcript_source_id(),
             version,
             edits,
-            script_diffs,
             flatten_cm,
         };
         with_entry(
@@ -453,10 +447,10 @@ fn message_hash(m: &Message, trailing_from: Option<usize>) -> u64 {
 #[inline(never)]
 pub(super) fn markdown_width_for(s: &dyn Host, session: Option<&str>, body: &str) -> (f32, bool) {
     let has_fence = body.contains("```") || body.contains("~~~");
-    if may_display_math(body, has_fence) || (has_fence && has_indented_fence(body)) {
+    if may_have_table(body) {
+        (s.table_width_for(session), false)
+    } else if may_display_math(body, has_fence) || (has_fence && has_indented_fence(body)) {
         (s.width_for(session), false)
-    } else if may_have_table(body) {
-        (s.block_width_for(session), false)
     } else if has_fence && has_mermaid_fence(body) {
         (s.diagram_width_for(session), false)
     } else {
@@ -518,7 +512,6 @@ pub(super) fn events_tile_stamp(
     open: bool,
     locs: &[turns::Loc],
     messages: &[Message],
-    script_diffs: bool,
 ) -> Option<u64> {
     let mut h = DefaultHasher::new();
     let expanded = s.expanded();
@@ -530,7 +523,7 @@ pub(super) fn events_tile_stamp(
     if open || any_sub {
         s.copied_stamp().hash(&mut h);
     }
-    if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
+    if let Some(steps) = steps_from_locs(locs, messages) {
         let is_solo =
             s.timeline_tiles() && crate::timeline::steps_render_solo(&steps, row_key.contains(":events:"));
         let sub_prefix = if is_solo { ":solo:" } else { ":item-" };

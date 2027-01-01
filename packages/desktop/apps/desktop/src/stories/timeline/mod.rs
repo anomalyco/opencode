@@ -2,6 +2,7 @@ pub(crate) mod agent;
 pub(crate) mod agent_start;
 pub(crate) mod command_count;
 pub(crate) mod compaction;
+pub(crate) mod diff_toggle;
 pub(crate) mod find;
 pub(crate) mod gallery;
 pub(crate) mod fold;

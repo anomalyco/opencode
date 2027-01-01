@@ -8,18 +8,18 @@ import {
   SystemMessage,
   ToolDefinition,
   ToolMessage,
-  type LLMRequest,
+  type TextRequest,
   type Message,
   type ToolEntry,
   type ToolResultPart,
 } from "./schema/messages.js"
 
 /** Whether the request's route sends async tools: its protocol lowers them and its model takes them. */
-export const asyncToolsEnabled = (request: LLMRequest) =>
+export const asyncToolsEnabled = (request: TextRequest) =>
   httpApi(request.model)?.protocol.asyncTools === true && request.model.capabilities?.tools?.async === true
 
 /** The request as its route sends it: unchanged where async tools are enabled, folded into ordinary calls elsewhere. */
-export const applyAsyncTools = (request: LLMRequest): LLMRequest => {
+export const applyAsyncTools = (request: TextRequest): TextRequest => {
   if (asyncToolsEnabled(request)) return request
   const messages = foldResults(request.messages)
   const declared = [...request.tools, ...request.messages.flatMap((message) => toolsUpdate(message)?.add ?? [])]

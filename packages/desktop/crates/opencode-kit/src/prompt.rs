@@ -21,6 +21,8 @@ pub struct Prompt {
     /// `metadata.displayText`: the text as typed when `text` differs (session mentions go out as
     /// `@session:ses_…` tokens but read as their titles).
     pub display_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub catalog_mentions: Vec<crate::mention::CatalogMention>,
     /// Files the server reads by path, which reach the model as `Attached file:` lines in
     /// `text` and the message view through `metadata.attachments`.
     pub attachments: Vec<PathAttachment>,
@@ -150,13 +152,16 @@ impl Prompt {
         }
         let display = self.display_text.as_ref().filter(|d| **d != self.text);
         let mut metadata = serde_json::Map::new();
-        if display.is_some() || !self.attachments.is_empty() || !self.comments.is_empty() {
+        if !self.catalog_mentions.is_empty() || display.is_some() || !self.attachments.is_empty() || !self.comments.is_empty() {
             // Desktop reads `displayText` only beside a `comments` list.
             let attachments: Vec<Value> = self.attachments.iter().map(PathAttachment::json).collect();
             let comments: Vec<Value> = self.comments.iter().map(crate::quote::PromptComment::json).collect();
             metadata.insert("displayText".into(), display.unwrap_or(&self.text).clone().into());
             metadata.insert("comments".into(), comments.into());
             metadata.insert("attachments".into(), attachments.into());
+            if !self.catalog_mentions.is_empty() {
+                metadata.insert("catalogMentions".into(), serde_json::json!(self.catalog_mentions));
+            }
         }
         // The choice the prompt was sent with, as Desktop records it: a queued prompt runs with
         // the session's choice when it's delivered, so only here does it say what was meant.
@@ -288,7 +293,7 @@ struct NoteCommentRef<'a> {
 
 fn estimated_body_bytes(prompt: &Prompt) -> usize {
     let display = prompt.display_text.as_deref().filter(|&d| d != prompt.text.as_str());
-    let has_text_meta = display.is_some() || !prompt.attachments.is_empty() || !prompt.comments.is_empty();
+    let has_text_meta = !prompt.catalog_mentions.is_empty() || display.is_some() || !prompt.attachments.is_empty() || !prompt.comments.is_empty();
     let files_cap = prompt.files.iter().fold(0usize, |acc, f| {
         let base = acc.saturating_add(f.name.len()).saturating_add(f.mime.as_ref().map_or(0, |m| m.len().saturating_add(10))).saturating_add(32);
         match &f.inline {
@@ -306,7 +311,7 @@ fn estimated_body_bytes(prompt: &Prompt) -> usize {
 }
 
 fn write_field<T: Serialize + ?Sized>(out: &mut Vec<u8>, prefix: &[u8], value: &T) -> serde_json::Result<()> {
-    out.extend_from_slice(prefix); serde_json::to_writer(out, value)
+    out.extend_from_slice(prefix); crate::json::to_writer_dyn(out, value)
 }
 
 fn write_seq<T>(out: &mut Vec<u8>, prefix: &[u8], items: &[T], write: fn(&T, &mut Vec<u8>) -> serde_json::Result<()>) -> serde_json::Result<()> {
@@ -320,7 +325,7 @@ fn write_json_str_contents(value: &str, out: &mut Vec<u8>) -> serde_json::Result
     // Matches `serde_json`'s `CompactFormatter` escape table (only `< 0x20`, `"`, and `\`).
     if value.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\') { out.extend_from_slice(value.as_bytes()); return Ok(()); }
     let start = out.len();
-    serde_json::to_writer(&mut *out, value)?;
+    crate::json::to_writer_dyn(&mut *out, value)?;
     if out.len() >= start + 2 { out.pop(); out.copy_within(start + 1.., start); out.pop(); }
     Ok(())
 }
@@ -329,14 +334,14 @@ fn write_file_input(file: &FileInput, out: &mut Vec<u8>) -> serde_json::Result<(
     // Destructure exhaustively so adding a field to `FileInput` updates this serializer.
     let FileInput { uri, name, mime, mention, inline } = file;
     let Some(Inline { mime: inline_mime, bytes }) = inline else {
-        return serde_json::to_writer(out, &FileRef { uri, name, mime: mime.as_deref(), mention: mention.as_ref() });
+        return crate::json::to_writer_dyn(out, &FileRef { uri, name, mime: mime.as_deref(), mention: mention.as_ref() });
     };
     out.extend_from_slice(b"{\"uri\":\"data:");
     write_json_str_contents(inline_mime, out)?;
     out.extend_from_slice(b";base64,");
     crate::client::base64_into(bytes, out);
-    write_field(out, b"\",\"name\":", name)?;
-    if let Some(mime) = mime { write_field(out, b",\"mime\":", mime)?; }
+    write_field(out, b"\",\"name\":", name.as_str())?;
+    if let Some(mime) = mime { write_field(out, b",\"mime\":", mime.as_str())?; }
     if let Some(mention) = mention { write_field(out, b",\"mention\":", mention)?; }
     out.push(b'}');
     Ok(())
@@ -347,32 +352,32 @@ fn write_comment(comment: &crate::quote::PromptComment, out: &mut Vec<u8>) -> se
     match comment {
         PromptComment::Quote(q) => {
             let Quote { text, comment: _, source } = q;
-            serde_json::to_writer(out, &QuoteRef { kind: "quote", text, comment: q.comment(), source: source.as_ref() })
+            crate::json::to_writer_dyn(out, &QuoteRef { kind: "quote", text, comment: q.comment(), source: source.as_ref() })
         }
         PromptComment::File(FileComment { path, lines, side, end_side, comment, preview, origin, id: _ }) => {
             let selection = lines.map(|(start_line, end_line)| SelectionRef { start_line, end_line, start_char: 0, end_char: 0, side: *side, end_side: *end_side });
-            serde_json::to_writer(out, &FileCommentRef { path, selection, comment: comment.trim(), preview: preview.as_deref(), origin: *origin })
+            crate::json::to_writer_dyn(out, &FileCommentRef { path, selection, comment: comment.trim(), preview: preview.as_deref(), origin: *origin })
         }
         PromptComment::Note(NoteComment { origin, label, title, subtitle, icon, subject, comment, href, live_subject: _, live_href: _ }) =>
-            serde_json::to_writer(out, &NoteCommentRef { kind: "note", origin, label, subject, comment: comment.trim(), title: title.as_deref(), subtitle: subtitle.as_deref(), icon: icon.as_deref(), href: href.as_deref() }),
+            crate::json::to_writer_dyn(out, &NoteCommentRef { kind: "note", origin, label, subject, comment: comment.trim(), title: title.as_deref(), subtitle: subtitle.as_deref(), icon: icon.as_deref(), href: href.as_deref() }),
     }
 }
 
 fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<()> {
     // Destructure exhaustively so adding a field to `Prompt` updates this serializer.
-    let Prompt { id, text, files, delivery, agents, skills, display_text, attachments, command: _, comments, agent, model } = prompt;
+    let Prompt { id, text, files, delivery, agents, skills, display_text, catalog_mentions, attachments, command: _, comments, agent, model } = prompt;
     let text = text.as_str();
     write_field(out, b"{\"text\":", text)?;
     if !files.is_empty() { write_seq(out, b",\"files\":[", files, write_file_input)?; }
     if !agents.is_empty() {
-        write_seq(out, b",\"agents\":[", agents, |a: &AgentInput, out: &mut Vec<u8>| { let AgentInput { name, mention } = a; serde_json::to_writer(out, &AgentRef { name, mention: mention.as_ref() }) })?;
+        write_seq(out, b",\"agents\":[", agents, |a: &AgentInput, out: &mut Vec<u8>| { let AgentInput { name, mention } = a; crate::json::to_writer_dyn(out, &AgentRef { name, mention: mention.as_ref() }) })?;
     }
     if !skills.is_empty() {
-        write_seq(out, b",\"skills\":[", skills, |s: &SkillInput, out: &mut Vec<u8>| { let SkillInput { id, name, mention } = s; serde_json::to_writer(out, &SkillRef { id, name, mention: mention.as_ref() }) })?;
+        write_seq(out, b",\"skills\":[", skills, |s: &SkillInput, out: &mut Vec<u8>| { let SkillInput { id, name, mention } = s; crate::json::to_writer_dyn(out, &SkillRef { id, name, mention: mention.as_ref() }) })?;
     }
-    if let Some(id) = id { write_field(out, b",\"id\":", id)?; }
+    if let Some(id) = id { write_field(out, b",\"id\":", id.as_str())?; }
     let display = display_text.as_deref().filter(|&d| d != text);
-    let has_text_meta = display.is_some() || !attachments.is_empty() || !comments.is_empty();
+    let has_text_meta = !catalog_mentions.is_empty() || display.is_some() || !attachments.is_empty() || !comments.is_empty();
     let model_wire = model.as_ref().map(|m| {
         let model::ModelRef { id, provider, variant } = m;
         let variant = variant.as_str();
@@ -385,9 +390,12 @@ fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<(
             write_field(out, b"\"displayText\":", display.unwrap_or(text))?;
             write_seq(out, b",\"comments\":[", comments, write_comment)?;
             write_field(out, b",\"attachments\":", attachments)?;
+            if !catalog_mentions.is_empty() {
+                write_field(out, b",\"catalogMentions\":", catalog_mentions)?;
+            }
             sep = true;
         }
-        if let Some(agent) = agent { if sep { out.push(b','); } write_field(out, b"\"agent\":", agent)?; sep = true; }
+        if let Some(agent) = agent { if sep { out.push(b','); } write_field(out, b"\"agent\":", agent.as_str())?; sep = true; }
         if let Some(m) = model_wire { if sep { out.push(b','); } write_field(out, b"\"model\":", &m)?; }
         out.push(b'}');
     }
@@ -458,6 +466,36 @@ pub fn attachment_inputs_with_mentions(
             None => FileInput::inline(&f.name, &f.mime, f.bytes.clone()),
         };
         let key = inline_attachment_key(f);
+        match mentions.get(&key).filter(|list| !list.is_empty()) {
+            Some(list) => {
+                for m in list {
+                    let mut entry = base.clone();
+                    entry.mention = Some(m.clone());
+                    out.push(entry);
+                }
+            }
+            None => out.push(base),
+        }
+    }
+    out
+}
+
+/// Path-referenced [`PathAttachment`]s as `file://` `PromptInput.FileAttachment` values for
+/// `POST …/command`, which accepts `files` rather than `metadata.attachments`.
+pub fn path_attachment_inputs(
+    directory: &str,
+    paths: &[PathAttachment],
+    mentions: &std::collections::HashMap<String, Vec<Mention>>,
+) -> Vec<FileInput> {
+    let mut out = Vec::with_capacity(paths.len());
+    for r in paths {
+        let base = FileInput {
+            uri: format!("file://{}", crate::path::encode_path(&crate::path::absolute(directory, &r.path))),
+            name: r.name.clone(),
+            mime: (!r.mime.is_empty()).then(|| r.mime.clone()),
+            ..Default::default()
+        };
+        let key = path_attachment_key(&r.path);
         match mentions.get(&key).filter(|list| !list.is_empty()) {
             Some(list) => {
                 for m in list {

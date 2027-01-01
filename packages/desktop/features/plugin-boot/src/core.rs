@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use opencode_plugin_runtime::boot::{Boot, BootEffect, BootEvent, Doze};
 use opencode_plugin_runtime::dormant::Record;
-use opencode_plugin_runtime::machines::{LifeEvent, Trust, TrustEvent};
+use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::{Found, Tier};
 use opencode_plugin_spec::Manifest;
 use rune::{Tx, Waker};
@@ -63,7 +63,7 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
     if host.query(HostQuery::Headless) && !host.query(HostQuery::Realtime) {
         host.run(BootAction::JoinStorageForHeadless);
     }
-    // What the user turned off and trusted: in memory, or in the boot record. A launch whose
+    // What the user turned off: in memory, or in the boot record. A launch whose
     // plugin files weren't imported yet knows them only from stage B, so nothing starts before it.
     let known = ensure_records_known(host);
     // Plugins resolve commands via the host resolver (`OnceLock` fn pointer, zero threads or
@@ -73,13 +73,16 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
     host.run(BootAction::ReadOwnVersion);
     // The built-ins this launch's first screen shows start now, the rest after its first frame
     // (`first_screen`). A headless run drops `on_ready` unless realtime, so it plans first-screen
-    // built-ins only for static native captures (plus loaded-transcript code blocks) where frame 0
-    // is self-contained; eager, scripted, indexed, profiled, realtime, writable, and overlay-open
-    // headless runs keep starting every built-in up front.
+    // built-ins only for non-realtime native captures and playback runs (plus loaded-transcript
+    // and queued-playback code blocks) and settles owed dormant records before frame 0; eager,
+    // scripted, indexed, profiled, realtime, writable, and overlay-open headless runs keep
+    // starting every built-in up front.
     let builtins = host.load_found(FoundQuery::Builtins);
     host.run(BootAction::EnsureDormantRead);
     let first = (!host.query(HostQuery::Headless) || can_plan_headless(host))
         .then(|| host.plan_first_screen(&builtins));
+    #[cfg(not(target_arch = "wasm32"))]
+    let planned = first.is_some();
     let (now, later): (Vec<_>, Vec<_>) = builtins
         .into_iter()
         .partition(|f| first.as_ref().is_none_or(|p| p.full.contains(&f.manifest.id.as_str())));
@@ -110,26 +113,44 @@ pub fn setup(host: &mut dyn PluginBootHost, waker: Waker) {
         host.run(BootAction::BootAppHalves(plan.app_only));
     }
     // A desktop side panel open on New tab lists the sleeping built-ins' entries from their
-    // records (`first_screen`): those go to sleep before this frame, not after it.
-    if !host.query(HostQuery::Narrow)
+    // records (`first_screen`): those go to sleep before this frame, not after it. Non-realtime
+    // headless runs drop `on_ready` (so `first_frame` never calls `doze_owed`), so settle owed
+    // records here too once initial stores can answer (otherwise `start_later` below settles them).
+    #[cfg(not(target_arch = "wasm32"))]
+    let deferred_browser_tab = !host.query(HostQuery::PluginsEager)
+        && host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == "browser")
+        && host
+            .text(TextQuery::ActiveSessionId)
+            .map(str::to_owned)
+            .is_some_and(|sid| {
+                host.string_list(StringListQuery::VisibleTabPlugins(&sid))
+                    .iter()
+                    .any(|id| id == "browser")
+            });
+    // Overlap deferred `"browser"` precompilation (runtime image init + entry/mount modules) with
+    // `doze_owed`, Frame 0 layout, and GPU present when first-screen planning deferred a visible
+    // browser tab; skipped when no browser tab is visible or before records are known.
+    #[cfg(not(target_arch = "wasm32"))]
+    if planned
+        && known
+        && deferred_browser_tab
         && !host.query(HostQuery::SettingsOpen)
-        && host.query(HostQuery::ActiveSessionShowsLaunchers)
+        && !host.query(HostQuery::IsDisabled { id: "browser", mode: ReadMode::Untracked })
     {
-        // Keep deferred `"browser"` in `boot.later()` when a visible tab (e.g. open bottom pane
-        // or alongside a New-tab overlay) is present so pre-frame-0 dormancy polling cannot wake
-        // it synchronously; `finish_start_later` calls `settle_later(host, None)` after frame 0.
+        host.run(BootAction::PrecompileDormant("browser"));
+    }
+    if (!host.query(HostQuery::Narrow)
+        && !host.query(HostQuery::SettingsOpen)
+        && host.query(HostQuery::ActiveSessionShowsLaunchers))
+        || (host.query(HostQuery::Headless) && !host.query(HostQuery::Realtime) && start_now)
+    {
+        // Keep deferred `"browser"` in `boot.later()` when a visible tab (e.g. open bottom pane,
+        // alongside a New-tab overlay, or on a multi-frame headless launch) is present so
+        // pre-frame-0 dormancy polling cannot wake it synchronously; `finish_start_later` calls
+        // `settle_later(host, None)` after frame 0, and non-realtime headless multi-frame runs
+        // wake it on frame 1 via `browser_fallback_panel_render` -> `ensure_plugin_running`.
         #[cfg(not(target_arch = "wasm32"))]
-        let skip = (!host.query(HostQuery::PluginsEager)
-            && host.boot(ReadMode::Untracked).later().iter().any(|f| f.manifest.id == "browser")
-            && host
-                .text(TextQuery::ActiveSessionId)
-                .map(str::to_owned)
-                .is_some_and(|sid| {
-                    host.string_list(StringListQuery::VisibleTabPlugins(&sid))
-                        .iter()
-                        .any(|id| id == "browser")
-                }))
-        .then_some("browser");
+        let skip = deferred_browser_tab.then_some("browser");
         #[cfg(target_arch = "wasm32")]
         let skip: Option<&str> = None;
         doze_owed_inner(host, skip);
@@ -171,7 +192,7 @@ fn can_plan_headless(_host: &dyn PluginBootHost) -> bool {
     false
 }
 
-/// Takes the plugins' enabled overrides and trust from the storage (memory or the boot record);
+/// Takes the plugins' enabled overrides from the storage (memory or the boot record);
 /// false when neither knows them yet.
 fn refresh_records(host: &mut dyn PluginBootHost) -> bool {
     host.run_bool(BoolAction::RefreshRecords)
@@ -286,11 +307,9 @@ fn enqueue_start_later_slices(host: &mut dyn PluginBootHost) {
 
 /// Continuation invoked on the window thread once [`start_later`]'s batch store hydration finishes.
 pub fn finish_start_later(host: &mut dyn PluginBootHost, tx: &mut Tx) {
-    // Stage B is in: what the record couldn't say about overrides and trust, it does now.
+    // Stage B is in: what the record couldn't say about overrides, it does now.
     refresh_records(host);
     settle_later(host, None);
-    #[cfg(not(target_arch = "wasm32"))]
-    host.run(BootAction::OnBrowserPluginChanged);
     #[cfg(not(target_arch = "wasm32"))]
     if !is_headless_sync(host) {
         enqueue_start_later_slices(host);
@@ -489,20 +508,11 @@ fn adopt_pipelined(host: &mut dyn PluginBootHost, found: Vec<Found>) {
             if existing.is_some() && replaces.is_none() && !shadows {
                 continue;
             }
-            let saved = ro
-                .text(TextQuery::TrustedHash { id, mode: ReadMode::Tracked })
-                .map(str::to_owned);
-            let trust = Trust::at_launch(
-                f.tier.needs_trust(),
-                f.hash.as_deref().unwrap_or_default(),
-                saved.as_ref(),
-            );
             if f.error.is_some()
                 || shadows
                 || id == "opencode"
                 || !runs_here(ro, &f.manifest)
-                || ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Tracked })
-                || !trust.allows()
+                || (f.tier != Tier::Bundled && ro.query(HostQuery::IsDisabled { id, mode: ReadMode::Tracked }))
             {
                 continue;
             }
@@ -641,44 +651,20 @@ pub fn adopt_one(
         return;
     }
     let rec_key = opencode_plugin_runtime::sources::record_key(&id, found.server.as_deref());
-    let saved = host
-        .text(TextQuery::TrustedHash { id: &rec_key, mode: ReadMode::Tracked })
-        .map(str::to_owned);
-    let mut trust = Trust::at_launch(
-        found.tier.needs_trust(),
-        found.hash.as_deref().unwrap_or_default(),
-        saved.as_ref(),
-    );
-    if matches!(
-        &trust,
-        Trust::Unknown { hash }
-            if host.query(HostQuery::IsTrustDeferred {
-                id: &id,
-                tier: found.tier,
-                dir: found.origin.dir(),
-                hash,
-            })
-    ) {
-        let (deferred, _) = trust.step(TrustEvent::Later);
-        trust = deferred;
-    }
     let first = if let Some(e) = found.error.take() {
         LifeEvent::Refuse(e)
     } else if shadows || id == "opencode" {
         LifeEvent::Refuse("A built-in plugin already has this id".to_owned())
     } else if !runs_here(host, &found.manifest) {
         LifeEvent::Refuse("Not for this operating system".to_owned())
-    } else if host.query(HostQuery::IsDisabled { id: &rec_key, mode: ReadMode::Tracked }) {
+    } else if found.tier != Tier::Bundled && host.query(HostQuery::IsDisabled { id: &rec_key, mode: ReadMode::Tracked }) {
         LifeEvent::Disable
-    } else if !trust.allows() {
-        LifeEvent::NeedTrust
     } else {
         LifeEvent::Load
     };
     let precompiled = precompiled.filter(|_| matches!(first, LifeEvent::Load));
     host.run(BootAction::CommitAdopted(Box::new(AdoptedPlugin {
         found,
-        trust,
         precompiled,
         replaces,
         first,

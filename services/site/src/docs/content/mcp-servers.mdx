@@ -60,7 +60,7 @@ Servers connect automatically. Use `disabled`, not an `enabled` field, to keep o
 }
 ```
 
-A higher-precedence project config replaces the entire server object with the same name. Use different names for separate connections or accounts; otherwise repeat every required field in the override:
+A higher-precedence project config replaces the entire server object with the same name, except `{ "disabled": true }`, which disables an inherited server without repeating its other fields. Use different names for separate connections or accounts; otherwise repeat every required field in the override:
 
 ```jsonc title="opencode.jsonc"
 {

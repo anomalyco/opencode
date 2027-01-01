@@ -33,7 +33,7 @@ rune = { workspace = true, features = ["bmp", "gif", "icc", "ico", "jpeg", "png"
 wasm-bindgen = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
-rune = { workspace = true, features = ["accessibility", "dbus", "metal-backend", "svg", "x11"] }
+rune = { workspace = true, features = ["accessibility", "dbus", "dx12-backend", "metal-backend", "svg", "x11"] }
 rune-knobs = { workspace = true, features = ["panel"] }
 
 [features]

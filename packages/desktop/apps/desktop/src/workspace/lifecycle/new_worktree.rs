@@ -80,6 +80,12 @@ fn nw_mut(s: &mut App) -> &mut NewWorktree {
 
 fn send_request_live(s: &App, req: Request) {
     if let Source::Live { requests: Some(r), .. } = &*s.source {
+        let req = match req {
+            Request::Projects { epoch: 0 } => Request::Projects {
+                epoch: rune::Tracked::untracked(&s.stops).active_sync.next_projects_epoch(),
+            },
+            other => other,
+        };
         let _sent = r.send(req);
     }
 }
@@ -114,10 +120,6 @@ impl NewWorktreeHost for App {
 
     fn draft_project(&self) -> Option<&Project> {
         App::draft_project(self)
-    }
-
-    fn projects(&self) -> &[Project] {
-        &self.projects
     }
 
     fn project(&self, id: &str) -> Option<&Project> {
@@ -432,7 +434,7 @@ impl App {
             (m.worktree_updated)(self, project);
         } else {
             self.list_worktrees(project);
-            send_request_live(self, Request::Projects);
+            send_request_live(self, Request::Projects { epoch: 0 });
         }
     }
 
@@ -589,7 +591,7 @@ impl App {
                         opencode_kit::model::add_project_sandbox(&loc.project_id, dir_owned.clone());
                     }
                     if s.project(&loc.project_id).is_none() {
-                        send_request_live(s, Request::Projects);
+                        send_request_live(s, Request::Projects { epoch: 0 });
                     } else {
                         s.ensure_project_worktrees(&loc.project_id);
                     }
@@ -698,10 +700,11 @@ impl Feature<App> for WorkspaceToolsFeature {
             .register_slot(&NEW_WORKTREE)
             .register_slot(&DRAFT_WORKTREE_STAMP)
             .register_slot(&crate::start_location::SERVER_DIRECTORIES)
-            .register_slot(&crate::fulltext::FULLTEXT)
             .register_slot(&crate::home_search::HOME_SEARCH)
             .register_slot(&crate::rune_mcp::RUNE_MCP)
             .register_slot(&crate::rune_mcp::RUNE_MCP_STAMP);
+        #[cfg(not(target_arch = "wasm32"))]
+        builder.register_slot(&crate::fulltext::FULLTEXT);
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "session.location.select",

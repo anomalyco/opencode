@@ -12,10 +12,10 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{El, TextStyle, Tx, col, el, icon, row, text};
+use rune::{Drag, El, Phase, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, RECENT};
+use super::{FREE, Item, Kind, ModelAction, PickerHost};
 
 /// A row's name (`settings-row-title`): 13 / 16 at 440.
 const ROW: TextStyle = TextStyle::new(13.0, 440.0).lh(16.0);
@@ -32,10 +32,29 @@ pub const SHEET: &str = "picker-drawer";
 pub fn layer<S: PickerHost>(s: &S, p: &Pal, win_h: f32) -> Vec<El> {
     let Some(kind) = s.pickers().open() else { return Vec::new() };
     let content = if kind == Kind::Model { models(s, p) } else { menu(s, p, kind) };
-    opencode_ui::sheet::sheet(p, SHEET, false, win_h, win_h, content, |s: &mut S, tx: &mut Tx| {
-        tx.instant();
-        s.close_picker(true);
-    })
+    // The handle drags the sheet down as the narrow window's tabs and More drawers do
+    // (`features/narrow/src/sheet.rs`), past halfway (or fast enough) closing it.
+    let travel = rune::memo::layout_with(SHEET, |r| r[3]).unwrap_or(win_h);
+    let mut handle = opencode_ui::sheet::handle(p);
+    if opencode_ui::style::touch_controls() {
+        handle = handle.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+            let zoom = s.picker_zoom();
+            if s.pickers_mut().drawer_pull.step(SHEET, d, travel, zoom) {
+                dismiss(s, tx);
+            } else if d.phase == Phase::Up {
+                tx.animated();
+            } else {
+                tx.instant();
+            }
+        });
+    }
+    let dy = s.pickers().drawer_pull.offset(SHEET);
+    opencode_ui::sheet::draggable_sheet(p, SHEET, false, travel, win_h, content, dismiss::<S>, dy, handle)
+}
+
+fn dismiss<S: PickerHost>(s: &mut S, tx: &mut Tx) {
+    tx.instant();
+    s.close_picker(true);
 }
 
 fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
@@ -53,12 +72,12 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
         .pr(8.0)
         .center_y()
         .radius(6.0)
-        .fill(p.bg_base)
+        .fill(if opencode_ui::glass::is_active() { p.hover } else { p.bg_base })
         .elevate(p.raised)
         .child(field);
     let searching = !s.pickers().search.text.trim().is_empty();
-    let selected = s.picker_current(Kind::Model);
-    let items: Vec<Item> = s.picker_items().into_iter().filter(|i| i.group != FAVORITES && i.group != RECENT).collect();
+    let selected = pk.standard_key(&s.picker_current(Kind::Model));
+    let items = s.picker_items();
     let mut groups = col().key("picker-drawer-groups").w_full().gap(12.0).pt(4.0).pb(16.0);
     let mut at = 0;
     while at < items.len() {
@@ -175,7 +194,7 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
     let n = items.len();
     let card = open.then(|| {
         items.iter().enumerate().fold(
-            col().key("card").w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted)),
+            col().key("card").w_full().radius(8.0).fill(if opencode_ui::glass::is_active() { p.hover } else { p.layer1 }).box_shadow(Pal::ring_in(p.border_muted)),
             |card, (i, item)| {
                 let pick = item.key.clone();
                 let starred = s.pickers().prefs.is_favorite(&item.key);
@@ -196,11 +215,15 @@ fn provider_inner(s: &dyn provider_ops::ProviderOps, p: &Pal, items: &[Item], se
                 let mut opt = opt
                     .child(row().key("name").grow(1.0).shrink().min_w(0.0).gap(6.0).center_y()
                         .child(text(item.label.clone()).font(ROW).color(p.text).truncate().shrink().min_w(0.0))
+                        .children((!item.note.is_empty()).then(|| text(item.note.clone()).key("note").font(ROW).color(p.faint).dir(rune::Direction::Ltr).truncate_middle().shrink().min_w(0.0)))
                         // The drawer leaves Favorites out, so every favorite shows its star here.
                         .children(starred.then(|| super::dialog::favorite_star(p))))
                     .children((item.key == selected).then(|| icon(&ic::CHECK, 14.0).color(p.icon)));
-                if starred {
-                    opt = opt.description_static(opencode_i18n::t!("rune.model.favorited"));
+                let favorited = opencode_i18n::t!("rune.model.favorited");
+                if !item.note.is_empty() {
+                    opt = opt.description(if starred { [favorited, ", ", &item.note].concat() } else { item.note.clone() });
+                } else if starred {
+                    opt = opt.description_static(favorited);
                 }
                 card.child(opt).children((i + 1 < n).then(|| el().h(0.5).mx(12.0).fill(p.border)))
             },
@@ -267,7 +290,13 @@ pub(crate) const fn menu_scroll_key(kind: Kind) -> &'static str {
 fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
     let selected = s.picker_current(kind);
     let list = s.picker_items().into_iter().fold(
-        col().key("picker-drawer-options").w_full().gap(2.0).padding(2.0),
+        col()
+            .key("picker-drawer-options")
+            .role("listbox")
+            .label_static(kind.choose_label())
+            .w_full()
+            .gap(2.0)
+            .padding(2.0),
         |list, item| {
             let pick = item.key.clone();
             let on = item.key == selected;
@@ -275,6 +304,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
                 with_prefixed_key("option-", item.key.as_str(), |k| row().key(k))
                     .role("option")
                     .label(item.label.clone())
+                    .checked(on)
                     .w_full()
                     .min_h(44.0)
                     .py(4.0)
@@ -302,7 +332,7 @@ fn menu<S: PickerHost>(s: &S, p: &Pal, kind: Kind) -> El {
         .shrink()
         .min_h(0.0)
         .radius(6.0)
-        .fill(if p.dark { p.layer1 } else { p.bg_base })
+        .fill(if opencode_ui::glass::is_active() { p.hover } else if p.dark { p.layer1 } else { p.bg_base })
         .elevate(p.raised)
         .child(opencode_ui::scroller::scroller(menu_scroll_key(kind)).hidden(viewport, list))
 }

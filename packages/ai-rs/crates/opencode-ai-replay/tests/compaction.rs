@@ -12,14 +12,18 @@ use opencode_ai::providers::openai::{
 };
 use opencode_ai::providers::openai_compatible;
 
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
-use opencode_ai::{
-    AiErrorReason, Api, AssistantContentPart, AssistantMessage, Client, CompactionMechanism,
-    CompactionPart, CompactionResponse, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
-    ModelDefinition, NativeMetadata, ReasoningEffort, Request, RunOptions, StreamEvent, TextPart,
-    ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
+use opencode_ai::transport::{
     WebSocketChannel, WebSocketConnector, WebSocketFallback, WebSocketFrame, WebSocketHandshake,
-    WebSocketOptions, WebSocketPool, WebSocketPoolSettings, middleware_fn,
+    WebSocketPool, WebSocketPoolSettings,
+};
+use opencode_ai::{
+    AiErrorReason, Api, AssistantContentPart, AssistantMessage, CacheOptions, CachePolicy, Client,
+    CompactionMechanism, CompactionPart, CompactionResponse, HttpOptions, MediaAsset, MediaPart,
+    Message, MessagePhase, NativeMetadata, ReasoningEffort, RunOptions, StreamEvent, TextPart,
+    TextRequest, ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue,
+    UserContentPart, WebSocketOptions, middleware_fn,
 };
 use serde_json::{Map, Value, json};
 
@@ -50,25 +54,25 @@ impl Transport for MockTransport {
 fn json_response(status: u16, body: Value) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move {
+        Box::pin(futures_util::stream::once(async move {
             Ok(Bytes::from(serde_json::to_vec(&body).unwrap()))
         })),
-    }
+    )
 }
 
 fn text_response(status: u16, content_type: &str, body: String) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(
+        Box::pin(futures_util::stream::once(
             async move { Ok(Bytes::from(body)) },
         )),
-    }
+    )
 }
 
 fn sse_events(events: &[Value]) -> HttpResponse {
@@ -114,32 +118,32 @@ async fn runtime_capability_checks_and_unsupported_compaction() {
         .unwrap();
 
     assert!(client.can_compact(
-        &Request::prompt(responses_model.clone(), "hi"),
+        &TextRequest::prompt(responses_model.clone(), "hi"),
         CompactionMechanism::Endpoint
     ));
     assert!(client.can_compact(
-        &Request::prompt(responses_model, "hi"),
+        &TextRequest::prompt(responses_model, "hi"),
         CompactionMechanism::Trigger
     ));
 
     for unsupported in [chat_model.clone(), custom_model, open_resp_model] {
         assert!(!client.can_compact(
-            &Request::prompt(unsupported.clone(), "hi"),
+            &TextRequest::prompt(unsupported.clone(), "hi"),
             CompactionMechanism::Endpoint
         ));
         assert!(!client.can_compact(
-            &Request::prompt(unsupported.clone(), "hi"),
+            &TextRequest::prompt(unsupported.clone(), "hi"),
             CompactionMechanism::Trigger
         ));
         let err = client
-            .compact(Request::prompt(unsupported.clone(), "hi"))
+            .compact(TextRequest::prompt(unsupported.clone(), "hi"))
             .await
             .unwrap_err();
         assert!(
             matches!(err.reason(), AiErrorReason::Unsupported { operation, .. } if operation == "compact")
         );
         let err_trig = client
-            .compact_checkpoint(Request::prompt(unsupported, "hi"))
+            .compact_checkpoint(TextRequest::prompt(unsupported, "hi"))
             .await
             .unwrap_err();
         assert!(
@@ -175,12 +179,9 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
 
     let stream = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter([
         Ok(StreamEvent::Compaction(encrypted.clone())),
-        Ok(StreamEvent::Finish(opencode_ai::FinishEvent {
-            finish: opencode_ai::FinishDetails::new(opencode_ai::FinishReason::Stop),
-            usage: None,
-            message: None,
-            native: None,
-        })),
+        Ok(StreamEvent::Finish(opencode_ai::FinishEvent::new(
+            opencode_ai::FinishDetails::new(opencode_ai::FinishReason::Stop),
+        ))),
     ])));
     let res = stream.collect_response().await.unwrap();
     // Compaction part must never bleed into visible assistant text.
@@ -192,10 +193,7 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
     ));
 
     // CompactionResponse serializes `replacement` without a `messages` alias.
-    let resp = CompactionResponse {
-        replacement: vec![Message::assistant(res.message)],
-        usage: None,
-    };
+    let resp = CompactionResponse::new(vec![Message::assistant(res.message)]);
     let val = serde_json::to_value(&resp).unwrap();
     assert!(val.get("replacement").is_some());
     assert!(val.get("messages").is_none());
@@ -242,7 +240,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
+        .generate(TextRequest::prompt(model.clone(), "hello").native(opts.clone()))
         .await
         .unwrap();
     // Round-trip message through JSON serialization.
@@ -251,7 +249,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
 
     let second = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::user("hello"),
@@ -259,7 +257,7 @@ async fn in_band_compaction_survives_generation_serialization_and_replay() {
                     Message::user("continue"),
                 ],
             )
-            .provider_options(opts),
+            .native(opts),
         )
         .await
         .unwrap();
@@ -296,7 +294,7 @@ async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incom
         .build()
         .unwrap();
     let res = client
-        .generate(Request::prompt(model.clone(), "hi"))
+        .generate(TextRequest::prompt(model.clone(), "hi"))
         .await
         .unwrap();
     match &res.message.content[0] {
@@ -325,7 +323,7 @@ async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incom
         .build()
         .unwrap();
     let err = client
-        .generate(Request::prompt(model.clone(), "hi"))
+        .generate(TextRequest::prompt(model.clone(), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -341,14 +339,14 @@ async fn recovers_terminal_compaction_mints_missing_id_and_rejects_late_or_incom
         .build()
         .unwrap();
     let err = client
-        .generate(Request::prompt(model.clone(), "hi"))
+        .generate(TextRequest::prompt(model.clone(), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 
     // 4. Rejects replaying a compaction part belonging to a different provider.
     let err = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [Message::assistant_parts([
                 AssistantContentPart::Compaction(CompactionPart::encrypted(
@@ -396,8 +394,8 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
             // Generation-only keys from http.body must not leak into /compact.
             assert!(body.get("store").is_none());
             assert!(body.get("stream").is_none());
-            // Unknown keys are also filtered out of /compact's strict contract.
-            assert!(body.get("custom_native_flag").is_none());
+            // Custom http.body overlay keys are merged after filtering to the /compact contract.
+            assert_eq!(body["custom_native_flag"], true);
             json_response(
                 200,
                 json!({
@@ -426,7 +424,7 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         )
         .unwrap();
 
-    let req = Request::prompt(model, "hello")
+    let req = TextRequest::prompt(model, "hello")
         .system("system instructions")
         .http(
             HttpOptions::default()
@@ -463,6 +461,39 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         *seen_paths.lock().unwrap(),
         vec!["/v1/responses", "/v1/responses/compact"]
     );
+}
+
+#[tokio::test]
+async fn explicit_compaction_lowers_cache_ttl() {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let transport = MockTransport::new(move |req| {
+        seen_clone.lock().unwrap().push(parse_body(&req));
+        json_response(
+            200,
+            json!({
+                "object": "response.compaction",
+                "output": [{ "type": "compaction", "id": "cmp_1", "encrypted_content": "opaque" }]
+            }),
+        )
+    });
+    let client = Client::builder().transport(transport).build().unwrap();
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.4-mini");
+
+    for secs in [24 * 3600, 3600] {
+        let req = TextRequest::prompt(model.clone(), "hello").cache(CachePolicy::Custom(
+            CacheOptions::new().ttl(std::time::Duration::from_secs(secs)),
+        ));
+        client.compact(req).await.unwrap();
+    }
+
+    let bodies = seen.lock().unwrap();
+    assert_eq!(bodies[0]["prompt_cache_retention"], "24h");
+    assert!(bodies[0].get("prompt_cache_options").is_none());
+    assert_eq!(bodies[1]["prompt_cache_options"], json!({ "ttl": "1h" }));
+    assert!(bodies[1].get("prompt_cache_retention").is_none());
 }
 
 #[tokio::test]
@@ -537,7 +568,7 @@ async fn explicit_compaction_retains_messages_reasoning_media_detail_and_strict_
         .model("gpt-5.3-codex");
 
     let compacted = client
-        .compact(Request::prompt(model.clone(), "hello"))
+        .compact(TextRequest::prompt(model.clone(), "hello"))
         .await
         .unwrap();
     assert_eq!(compacted.replacement.len(), 6);
@@ -550,7 +581,7 @@ async fn explicit_compaction_retains_messages_reasoning_media_detail_and_strict_
     let round_tripped: Vec<Message> =
         serde_json::from_str(&serde_json::to_string(&compacted.replacement).unwrap()).unwrap();
     client
-        .generate(Request::messages(model, round_tripped))
+        .generate(TextRequest::messages(model, round_tripped))
         .await
         .unwrap();
 
@@ -618,7 +649,7 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
             .build()
             .unwrap();
         let err = client
-            .compact(Request::prompt(model.clone(), "hi"))
+            .compact(TextRequest::prompt(model.clone(), "hi"))
             .await
             .unwrap_err();
         assert!(
@@ -645,12 +676,12 @@ async fn explicit_compaction_rejects_invalid_outputs_and_preserves_http_context(
 
     let bad_tool = ToolDefinition::hosted("bad", "bad", "unsupported", json!({}));
     let err = client
-        .compact(Request::prompt(model.clone(), "hi").tools([bad_tool]))
+        .compact(TextRequest::prompt(model.clone(), "hi").tools([bad_tool]))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
-    let req = Request::prompt(model, "hi");
+    let req = TextRequest::prompt(model, "hi");
     let ok = client.compact(req).await.unwrap();
     assert_eq!(ok.replacement.len(), 1);
 }
@@ -702,13 +733,13 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
     );
     overlay.insert("tool_choice".into(), json!("required"));
 
-    let req = Request::prompt(model.clone(), "hello")
+    let req = TextRequest::prompt(model.clone(), "hello")
         .system("Keep the context")
         .affinity("session-key")
         .max_tokens(20_000)
         .tools([ToolDefinition::new("lookup", "Lookup", schema)])
         .tool_choice(ToolChoice::tool("lookup"))
-        .provider_options(
+        .native(
             OpenAiResponsesOptions::default()
                 .store(true)
                 .text_verbosity(opencode_ai::providers::openai::TextVerbosity::Low),
@@ -749,7 +780,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         bad.insert(k.into(), v);
         let err = client
             .compact_checkpoint(
-                Request::prompt(model.clone(), "hi").http(HttpOptions::default().body(bad)),
+                TextRequest::prompt(model.clone(), "hi").http(HttpOptions::default().body(bad)),
             )
             .await
             .unwrap_err();
@@ -772,7 +803,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
         .build()
         .unwrap();
     let res = idless_client
-        .compact_checkpoint(Request::prompt(model.clone(), "hi"))
+        .compact_checkpoint(TextRequest::prompt(model.clone(), "hi"))
         .await
         .unwrap();
     assert_eq!(res.checkpoint.encrypted_data(), Some("opaque"));
@@ -817,7 +848,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
             .build()
             .unwrap();
         let err = c
-            .compact_checkpoint(Request::prompt(model.clone(), "hi"))
+            .compact_checkpoint(TextRequest::prompt(model.clone(), "hi"))
             .await
             .unwrap_err();
         assert!(
@@ -832,6 +863,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
 // =============================================================================
 
 struct ScriptedWsConnector {
+    handshakes: Arc<Mutex<Vec<WebSocketHandshake>>>,
     sent: Arc<Mutex<Vec<Value>>>,
     responses: Arc<Mutex<Vec<Vec<Value>>>>,
 }
@@ -846,9 +878,10 @@ impl WebSocketConnector for ScriptedWsConnector {
     fn connect(
         &self,
         _session: &str,
-        _handshake: WebSocketHandshake,
+        handshake: WebSocketHandshake,
     ) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>>
     {
+        self.handshakes.lock().unwrap().push(handshake);
         let sent = self.sent.clone();
         let responses = self.responses.clone();
         Box::pin(async move {
@@ -894,8 +927,10 @@ impl WebSocketChannel for ScriptedWsChannel {
 #[tokio::test]
 async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_baseline() {
     let checkpoint = json!({ "type": "compaction", "id": "cmp_ws", "encrypted_content": "opaque" });
+    let handshakes = Arc::new(Mutex::new(Vec::new()));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let connector = Arc::new(ScriptedWsConnector {
+        handshakes: handshakes.clone(),
         sent: sent.clone(),
         responses: Arc::new(Mutex::new(vec![
             // Call 1: normal generation emitting in-band compaction
@@ -940,7 +975,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         .context_management(vec![ContextManagementEntry::compaction(Some(100_000))]);
 
     let first = client
-        .generate(Request::prompt(model.clone(), "hello").provider_options(opts.clone()))
+        .generate(TextRequest::prompt(model.clone(), "hello").native(opts.clone()))
         .run_options(ws.clone())
         .await
         .unwrap();
@@ -951,7 +986,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
 
     let trigger_res = client
         .compact_checkpoint(
-            Request::messages(
+            TextRequest::messages(
                 model.clone(),
                 [
                     Message::user("hello"),
@@ -959,7 +994,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("continue"),
                 ],
             )
-            .provider_options(opts.clone()),
+            .native(opts.clone()),
         )
         .run_options(ws.clone())
         .await
@@ -968,7 +1003,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
 
     let third = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::assistant_parts([AssistantContentPart::Compaction(
@@ -977,7 +1012,7 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
                     Message::user("after"),
                 ],
             )
-            .provider_options(opts),
+            .native(opts),
         )
         .run_options(ws)
         .await
@@ -995,6 +1030,10 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         // Call 3 after trigger must NOT carry previous_response_id.
         assert!(frames[2].get("previous_response_id").is_none());
         assert_eq!(frames[2]["input"][0]["type"], "compaction");
+        // Generate, trigger compaction, and follow-up share one pooled socket (matching handshake affinity).
+        let seen = handshakes.lock().unwrap();
+        assert_eq!(seen.len(), 1, "expected pooled socket reuse, got {seen:?}");
+        assert!(!seen[0].headers.contains_key("content-type"));
     }
     pool.close_all().await;
 }
@@ -1077,7 +1116,7 @@ async fn endpoint_compaction_forwards_persistent_reasoning_and_drops_timing_item
 
     client
         .compact(
-            Request::messages(model.clone(), history.clone()).provider_options(
+            TextRequest::messages(model.clone(), history.clone()).native(
                 OpenAiResponsesOptions::default()
                     .reasoning_effort(ReasoningEffort::High)
                     .reasoning_summary("auto")
@@ -1088,7 +1127,7 @@ async fn endpoint_compaction_forwards_persistent_reasoning_and_drops_timing_item
         .unwrap();
     client
         .compact(
-            Request::messages(model, history).provider_options(
+            TextRequest::messages(model, history).native(
                 OpenAiResponsesOptions::default()
                     .reasoning_effort(ReasoningEffort::High)
                     .reasoning_summary("auto"),

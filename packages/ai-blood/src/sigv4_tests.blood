@@ -1,0 +1,622 @@
+/// Unit tests for `sigv4.blood` (official AWS SigV4 documentation/suite vectors + Bedrock).
+namespace ai
+
+priv const SIGV4_TEST_TS_2015: i64 = 1440938160i64 // 2015-08-30T12:36:00Z
+priv const SIGV4_TEST_TS_2026: i64 = 1768465845i64 // 2026-01-15T08:30:45Z
+
+priv fn example_aws_creds() -> AwsCredentials {
+    AwsCredentials {
+        access_key_id: "AKIDEXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+    }
+}
+
+priv fn header_value_ci(hs: Vec<Header>, name: str) -> Option<str> {
+    let want = std.text.ascii_lower_str(name)
+    for h in hs {
+        if std.text.ascii_lower_str(h.name) == want {
+            return .Some(h.value.clone())
+        }
+    }
+    .None
+}
+
+priv fn count_header_ci(hs: Vec<Header>, name: str) -> u64 {
+    let want = std.text.ascii_lower_str(name)
+    let count = 0u64
+    for h in hs {
+        if std.text.ascii_lower_str(h.name) == want {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn expect_invalid_sigv4(req: SigV4Request, creds: AwsCredentials) -> bool {
+    try {
+        let _ = sigv4_sign(req, creds)?
+        false
+    } catch {
+        Error { kind, .. } => kind == .InvalidRequest,
+    }
+}
+
+test "sigv4_format_amz_date formats UTC timestamps deterministically" {
+    assert sigv4_format_amz_date(0i64) == "19700101T000000Z"
+    assert sigv4_format_amz_date(-1i64) == "19691231T235959Z"
+    assert sigv4_format_amz_date(-9_223_372_036i64) == "16770921T001244Z"
+    assert sigv4_format_amz_date(9_223_372_036i64) == "22620411T234716Z"
+    assert sigv4_format_amz_date(-9_223_372_037i64) == "16770921T001244Z"
+    assert sigv4_format_amz_date(9_223_372_037i64) == "22620411T234716Z"
+    assert sigv4_format_amz_date(SIGV4_TEST_TS_2015) == "20150830T123600Z"
+    assert sigv4_format_amz_date(SIGV4_TEST_TS_2026) == "20260115T083045Z"
+}
+
+test "sigv4 matches official AWS IAM GET documentation vector" {
+    let req = SigV4Request {
+        method: "GET",
+        url: "https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08",
+        headers: [
+            Header {
+                name: "Content-Type",
+                value: "application/x-www-form-urlencoded; charset=utf-8",
+            },
+        ],
+        service: "iam",
+        r#region: "us-east-1",
+        timestamp_unix_s: SIGV4_TEST_TS_2015,
+    }
+    let signed = sigv4_sign(req, example_aws_creds())?
+    let want_sig = "5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7"
+    let want_auth = "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, "
+    want_auth.push("SignedHeaders=content-type;host;x-amz-date, Signature=${want_sig}")
+    assert signed.amz_date == "20150830T123600Z"
+    assert signed.payload_hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert signed.authorization == want_auth
+    assert header_value_ci(signed.headers, "authorization") == .Some(want_auth)
+    assert signed.host == "iam.amazonaws.com"
+    assert header_value_ci(signed.headers, "host") is .None
+    assert header_value_ci(signed.headers, "x-amz-date") == .Some("20150830T123600Z")
+    assert header_value_ci(signed.headers, "x-amz-content-sha256") is .None
+}
+
+test "sigv4 matches official AWS test-suite get-vanilla and post-vanilla vectors" {
+    let get_req = SigV4Request {
+        method: "get",
+        url: "https://example.amazonaws.com/",
+        service: "service",
+        r#region: "us-east-1",
+        timestamp_unix_s: SIGV4_TEST_TS_2015,
+    }
+    let get_signed = sigv4_sign(get_req, example_aws_creds())?
+    let get_sig = "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+    assert get_signed.authorization.ends_with("SignedHeaders=host;x-amz-date, Signature=${get_sig}")
+
+    let post_req = SigV4Request {
+        method: "POST",
+        url: "https://example.amazonaws.com",
+        service: "service",
+        r#region: "us-east-1",
+        timestamp_unix_s: SIGV4_TEST_TS_2015,
+    }
+    let post_signed = sigv4_sign(post_req, example_aws_creds())?
+    let post_sig = "5da7c1a2acd57cee7505fc6676e4e544621c30862966e37dddb68e92efbe5d6b"
+    assert post_signed.authorization.ends_with(
+        "SignedHeaders=host;x-amz-date, Signature=${post_sig}",
+    )
+}
+
+test "sigv4 double-encodes Bedrock model ID colon and supports session tokens" {
+    let body = "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"}]}]}"
+    let host = "https://bedrock-runtime.us-west-2.amazonaws.com"
+    let url = "${host}/model/vendor.model-v1%3A0/converse-stream"
+    let req = SigV4Request {
+        method: "POST",
+        url,
+        headers: [Header { name: "content-type", value: "application/json" }],
+        body,
+        service: "bedrock",
+        r#region: "us-west-2",
+        timestamp_unix_s: SIGV4_TEST_TS_2026,
+    }
+    let signed = sigv4_sign(req, example_aws_creds())?
+    let want_sig = "8fc58096bb7f8099b6cefdec246c20f9dabff0681bcff13af69c4cc0ddcbb574"
+    assert signed.payload_hash == "c3335e07d6e89650bf94cb98664be69f8774dbc3198df221f113db0a59ea14f0"
+    assert signed.authorization.ends_with(
+        "SignedHeaders=content-type;host;x-amz-date, Signature=${want_sig}",
+    )
+    assert header_value_ci(signed.headers, "x-amz-security-token") is .None
+
+    let sess_creds = AwsCredentials {
+        access_key_id: "AKIDEXAMPLE",
+        secret_access_key: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+        session_token: .Some("IQoJb3JpZ2luX2VjEXAMPLE"),
+    }
+    let sess_signed = sigv4_sign(req, sess_creds)?
+    let sess_sig = "6549b6214229810979707393dc466e9264f7dd4d0f45af240a8c673c23cb8491"
+    let sess_hdrs = "content-type;host;x-amz-date;x-amz-security-token"
+    assert sess_signed.authorization.ends_with("SignedHeaders=${sess_hdrs}, Signature=${sess_sig}")
+    let got_tok = header_value_ci(sess_signed.headers, "x-amz-security-token")
+    assert got_tok == .Some("IQoJb3JpZ2luX2VjEXAMPLE")
+}
+
+test "sigv4 sorts query params, collapses header whitespace, merges duplicates, and strips ports" {
+    let req = SigV4Request {
+        method: "GET",
+        url: "https://EXAMPLE.amazonaws.com:8443/a//b/../c/?b=hello+world&a=1&empty&c=1%2B2&a=0#f",
+        headers: [
+            Header { name: "Host", value: "stale.example" },
+            Header { name: "X-Custom", value: "  one   \t two  " },
+            Header { name: "x-custom", value: "three " },
+            Header { name: "Authorization", value: "Bearer stale" },
+            Header { name: "User-Agent", value: "test-agent/1" },
+            Header { name: "Connection", value: "keep-alive" },
+            Header { name: "Content-Length", value: "0" },
+        ],
+        service: "service",
+        r#region: "eu-west-1",
+        timestamp_unix_s: SIGV4_TEST_TS_2015,
+    }
+    let signed = sigv4_sign(req, example_aws_creds())?
+    let want_sig = "a99fe2dab9b4483a796e462f6f14e8949df3a981ad7daf242ffb8dd9f5d43ddc"
+    assert signed.authorization.ends_with(
+        "SignedHeaders=host;x-amz-date;x-custom, Signature=${want_sig}",
+    )
+    assert signed.host == "example.amazonaws.com:8443"
+    assert header_value_ci(signed.headers, "host") is .None
+    assert count_header_ci(signed.headers, "x-custom") == 2u64
+    assert header_value_ci(signed.headers, "user-agent") == .Some("test-agent/1")
+
+    // Default ports (:443 for https, :80 for http) are stripped to match the bare host.
+    let https_default = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "https://example.amazonaws.com:443/",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2015,
+        },
+        example_aws_creds(),
+    )?
+    let http_default = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "http://example.amazonaws.com:80/",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2015,
+        },
+        example_aws_creds(),
+    )?
+    let vanilla_sig = "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31"
+    assert https_default.authorization.ends_with(vanilla_sig)
+    assert http_default.authorization.ends_with(vanilla_sig)
+    assert https_default.host == "example.amazonaws.com"
+    assert http_default.host == "example.amazonaws.com"
+    assert header_value_ci(https_default.headers, "host") is .None
+    assert header_value_ci(http_default.headers, "host") is .None
+}
+
+test "sigv4 matches WHATWG URL normalization, payload hash override, and timestamp bounds" {
+    let cafe = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "https://example.com:0443/café",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2015,
+        },
+        example_aws_creds(),
+    )?
+    assert cafe.host == "example.com"
+    let cafe_sig = "ab98c24753d56e986aeef152f7f22f639d286b9b0c8595b8ad3edd8b73103c93"
+    assert cafe.authorization.ends_with("SignedHeaders=host;x-amz-date, Signature=${cafe_sig}")
+
+    let slash_dot = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "https://example.com:08443/a/b//../c",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2015,
+        },
+        example_aws_creds(),
+    )?
+    assert slash_dot.host == "example.com:8443"
+    let slash_sig = "f15991a6122c280ee6944d180d6fb6cf1d7e4eda0c1a8e66b58dd825b278a310"
+    assert slash_dot.authorization.ends_with(
+        "SignedHeaders=host;x-amz-date, Signature=${slash_sig}",
+    )
+
+    let pct_dot = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "https://example.com/a/b/%2e%2e/c",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2015,
+        },
+        example_aws_creds(),
+    )?
+    let pct_sig = "8ec7e26f86ef1560cf63150ff2a311f5f935bffab4f009b9d758640e8c6ccf91"
+    assert pct_dot.authorization.ends_with("SignedHeaders=host;x-amz-date, Signature=${pct_sig}")
+
+    let unsigned = sigv4_sign(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "X-Amz-Content-Sha256", value: " UNSIGNED-PAYLOAD " }],
+            body: "ignored-when-overridden",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2015,
+        },
+        example_aws_creds(),
+    )?
+    let u_sig = "05e1b307416f2cbcf15dd86269efd55537182ee4416101af58762e96bba470bb"
+    let u_hdrs = "host;x-amz-content-sha256;x-amz-date"
+    assert unsigned.payload_hash == "UNSIGNED-PAYLOAD"
+    assert unsigned.authorization.ends_with("SignedHeaders=${u_hdrs}, Signature=${u_sig}")
+
+    let min_ts = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "https://example.amazonaws.com/",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: -9_223_372_036i64,
+        },
+        example_aws_creds(),
+    )?
+    let max_ts = sigv4_sign(
+        SigV4Request {
+            method: "GET",
+            url: "https://example.amazonaws.com/",
+            service: "service",
+            r#region: "us-east-1",
+            timestamp_unix_s: 9_223_372_036i64,
+        },
+        example_aws_creds(),
+    )?
+    assert min_ts.amz_date == "16770921T001244Z"
+    assert max_ts.amz_date == "22620411T234716Z"
+}
+
+test "sigv4 rejects invalid credentials, scope, URL, headers, and timestamps" {
+    let base = SigV4Request {
+        method: "POST",
+        url: "https://example.amazonaws.com/",
+        service: "bedrock",
+        r#region: "us-east-1",
+        timestamp_unix_s: SIGV4_TEST_TS_2026,
+    }
+    assert expect_invalid_sigv4(
+        base,
+        AwsCredentials { access_key_id: "", secret_access_key: "secret" },
+    )
+    assert expect_invalid_sigv4(
+        base,
+        AwsCredentials { access_key_id: "AKID", secret_access_key: "   " },
+    )
+    assert expect_invalid_sigv4(
+        base,
+        AwsCredentials {
+            access_key_id: "AKID",
+            secret_access_key: "secret",
+            session_token: .Some("bad\ntok"),
+        },
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            service: "",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            service: "bedrock",
+            r#region: " ",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "ftp://example.amazonaws.com/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https:///path",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com:abc/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "x-bad", value: "a\r\nb" }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://\\path",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com:65536/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com:99999/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "x/bad", value: "ok" }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "x-é", value: "ok" }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "x-nul", value: "a\u{0000}b" }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [
+                Header { name: "x-amz-content-sha256", value: "h1" },
+                Header { name: "X-Amz-Content-Sha256", value: "h2" },
+            ],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "x-amz-content-sha256", value: "" }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "X-Amz-Content-Sha256", value: "  \t " }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: -9_223_372_037i64,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: 9_223_372_037i64,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: -9_999_999_999i64,
+        },
+        example_aws_creds(),
+    )
+    assert expect_invalid_sigv4(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: 9_999_999_999i64,
+        },
+        example_aws_creds(),
+    )
+}
+
+test "sigv4_sign rejects ASCII control bytes and DEL in header values while allowing HTAB" {
+    let bad_values: Vec<str> = ["a\u{0001}b", "a\u{000b}b", "a\u{001f}b", "a\u{007f}b"]
+    for val in bad_values {
+        assert expect_invalid_sigv4(
+            SigV4Request {
+                method: "POST",
+                url: "https://example.amazonaws.com/",
+                headers: [Header { name: "x-ctl", value: val.clone() }],
+                service: "bedrock",
+                r#region: "us-east-1",
+                timestamp_unix_s: SIGV4_TEST_TS_2026,
+            },
+            example_aws_creds(),
+        )
+    }
+    let bad_names: Vec<str> = ["x\u{0001}a", "x\u{007f}a", "x a", "x:a"]
+    for name in bad_names {
+        assert expect_invalid_sigv4(
+            SigV4Request {
+                method: "POST",
+                url: "https://example.amazonaws.com/",
+                headers: [Header { name: name.clone(), value: "ok" }],
+                service: "bedrock",
+                r#region: "us-east-1",
+                timestamp_unix_s: SIGV4_TEST_TS_2026,
+            },
+            example_aws_creds(),
+        )
+    }
+    let signed = sigv4_sign(
+        SigV4Request {
+            method: "POST",
+            url: "https://example.amazonaws.com/",
+            headers: [Header { name: "x-tab", value: "a\tb" }],
+            service: "bedrock",
+            r#region: "us-east-1",
+            timestamp_unix_s: SIGV4_TEST_TS_2026,
+        },
+        example_aws_creds(),
+    )?
+    assert signed.authorization.contains("x-tab")
+}
+
+test "sigv4_sign rejects control bytes in credentials and scope delimiters in akid, region, and service" {
+    let base = SigV4Request {
+        method: "POST",
+        url: "https://example.amazonaws.com/",
+        service: "bedrock",
+        r#region: "us-east-1",
+        timestamp_unix_s: SIGV4_TEST_TS_2026,
+    }
+    let bad_ctls: Vec<str> = ["a\u{0001}b", "a\u{000b}b", "a\u{001f}b", "a\rb", "a\nb", "a\u{007f}b"]
+    for val in bad_ctls {
+        assert expect_invalid_sigv4(
+            base,
+            AwsCredentials { access_key_id: val.clone(), secret_access_key: "secret" },
+        )
+        assert expect_invalid_sigv4(
+            base,
+            AwsCredentials { access_key_id: "AKID", secret_access_key: val.clone() },
+        )
+        assert expect_invalid_sigv4(
+            base,
+            AwsCredentials {
+                access_key_id: "AKID",
+                secret_access_key: "secret",
+                session_token: .Some(val.clone()),
+            },
+        )
+    }
+    // HTAB is allowed in header-bound secrets (require_secret rejects only non-HTAB CTL and DEL).
+    let tab_tok = sigv4_sign(
+        base,
+        AwsCredentials {
+            access_key_id: "AKID",
+            secret_access_key: "secret",
+            session_token: .Some("tok\t1"),
+        },
+    )?
+    assert tab_tok.authorization.contains("x-amz-security-token")
+
+    let bad_akids: Vec<str> = ["AK/ID", "AK,ID", "AK ID", "AK\tID", " AKID"]
+    for akid in bad_akids {
+        assert expect_invalid_sigv4(
+            base,
+            AwsCredentials { access_key_id: akid.clone(), secret_access_key: "secret" },
+        )
+    }
+    let bad_scope: Vec<str> = ["a/b", "a,b", "a b", "a\tb", "a\u{0001}b", "a\u{007f}b"]
+    for part in bad_scope {
+        assert expect_invalid_sigv4(
+            SigV4Request {
+                method: "POST",
+                url: "https://example.amazonaws.com/",
+                service: part.clone(),
+                r#region: "us-east-1",
+                timestamp_unix_s: SIGV4_TEST_TS_2026,
+            },
+            example_aws_creds(),
+        )
+        assert expect_invalid_sigv4(
+            SigV4Request {
+                method: "POST",
+                url: "https://example.amazonaws.com/",
+                service: "bedrock",
+                r#region: part.clone(),
+                timestamp_unix_s: SIGV4_TEST_TS_2026,
+            },
+            example_aws_creds(),
+        )
+    }
+}

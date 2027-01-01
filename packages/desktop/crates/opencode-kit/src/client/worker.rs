@@ -12,6 +12,9 @@ use rune_core::machine::Effects;
 use crate::async_task::{AsyncQueue, async_queue};
 
 use self::writes::handle_write_boxed;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use self::writes::{install_rewind_write_hook, install_session_menu_write_hook};
 
 use super::{Incoming, Request, Server, Write, list};
 use crate::wire_error::{WireError, WireKind};
@@ -379,12 +382,17 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
     let ok = match r {
         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).await.map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
         Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).await.map(|sessions| Incoming::Sessions { sessions, epoch })),
-        Request::Projects => send_res(server.projects().await.map(Incoming::Projects)),
+        Request::Projects { epoch } => send_res(server.projects().await.map(|projects| Incoming::Projects { projects, epoch })),
         Request::DefaultDirectory(seq) => send(Incoming::DefaultDirectory(seq, server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().map_or_else(String::new, |loc| loc.directory))),
         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()).await; send(Incoming::Flags { directory, req, outcome }) }
-        Request::Info(id) => send_res(server.fetch_session(&id).await.map(Incoming::Info)),
-        Request::Lookup(id) => match server.fetch_session(&id).await {
-            Ok(info) => send(Incoming::Info(info)),
+        Request::Info(id) => match server.listed_session(&id).await {
+            Ok(Some(info)) => send(Incoming::Info(info)),
+            Ok(None) => true,
+            Err(e) => send(Incoming::Failed(e)),
+        },
+        Request::Lookup(id) => match server.listed_session(&id).await {
+            Ok(None) => send(Incoming::LookupMissing(id)),
+            Ok(Some(info)) => send(Incoming::Info(info)),
             Err(e) if e.is_session_not_found() => send(Incoming::LookupMissing(id)),
             Err(_) => true,
         },

@@ -14,7 +14,7 @@ use crate::host::PanelsHost;
 use crate::resize::DragAxis;
 use crate::state::{
     BOTTOM_DEFAULT_H, SPLIT_DEFAULT_RATIO, SessionSideState, all_panels, bottom_open,
-    live_new_tabs, shown_new_tab,
+    live_new_tabs, shown_new_tab, side_open,
 };
 use crate::tabs::{session_pane_tab, session_tab_pane};
 
@@ -322,6 +322,9 @@ pub fn side_wide(host: &dyn PanelsHost) -> bool {
 
 /// The chat panel's width beside an open side region (`resizedWidth`).
 pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
+    if host.timeline_hidden() {
+        return 0.0;
+    }
     let avail = session_row_available(host, zoomed_w);
     if active_compact_in_pane(host, SessionPane::Side).is_some() {
         let min_total = SESSION_MIN_W + COMPACT_SIDE_W;
@@ -334,10 +337,59 @@ pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
     clamp_session_width(width, avail, side_wide(host), resized)
 }
 
-/// The side region's open width: what the chat panel leaves of the row.
+/// The side region's open width: what the chat panel leaves of the row (or the full row width
+/// inside the normal outer left/right insets when the timeline is hidden).
 pub fn side_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
+    if host.timeline_hidden() {
+        return (zoomed_w - host.sidebar_shown_w() - ROW_INSET * 2.0).max(0.0);
+    }
     let avail = session_row_available(host, zoomed_w);
     (avail - chat_width(host, zoomed_w)).max(0.0)
+}
+
+/// Layout key published by [`crate::view::resize_handle`] while a host-driven sidebar or
+/// side-region width transition (not an interactive drag) is in flight.
+pub const TARGET_WIDTH_KEY: &str = "timeline-target-width";
+
+fn target_width_bits(r: [f32; 4]) -> u32 {
+    r[2].to_bits()
+}
+
+/// Reads the in-flight target `"timeline-area"` width published under [`TARGET_WIDTH_KEY`].
+///
+/// Uses a single non-capturing projection so `rune::memo` callers (where `Tracked` reads are
+/// paused) share one `LayoutRead` entry and invalidate on flight entry, reversal, drag
+/// interruption, and landing.
+#[inline]
+pub fn read_target_timeline_width() -> Option<f32> {
+    rune::memo::layout_with(TARGET_WIDTH_KEY, target_width_bits)
+        .map(f32::from_bits)
+        .filter(|w| w.is_finite() && *w > 0.0)
+}
+
+/// Target outer width of `"timeline-area"` in logical points while a docked sidebar or
+/// side-region width spring is in flight (and no horizontal divider drag is active).
+///
+/// Matches the non-narrow shell row: `window-main` (`zoomed_w`) less the docked sidebar
+/// (`sidebar_shown_w`), the target `side-region` slot (`side_slot_width`), and the panel's two
+/// `ROW_INSET` (8 pt) horizontal margins.
+pub fn target_timeline_width(host: &dyn PanelsHost, zoomed_w: f32) -> Option<f32> {
+    if host.narrow() || !zoomed_w.is_finite() || zoomed_w <= 0.0 {
+        return None;
+    }
+    let side = host.side();
+    let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
+    if resizing_w || !(host.sidebar_flying() || side.is_side_flying()) {
+        return None;
+    }
+    let on_session = host.active_session_id().is_some() && !host.settings_open();
+    let slot_w = if on_session && side_open(host) {
+        side_slot_width(side_width(host, zoomed_w))
+    } else {
+        0.0
+    };
+    let target = (zoomed_w - host.sidebar_shown_w() - slot_w - ROW_INSET * 2.0).max(0.0);
+    (target > 0.0).then_some(target)
 }
 
 /// The widest a drag takes the chat panel (`panel.max`).

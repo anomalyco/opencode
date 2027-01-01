@@ -315,6 +315,14 @@ fn seal() -> HostFunction {
 /// A host function the program calls with its own values: they cross within [`value::Crossing`] before `f` reads
 /// them, and its value is made in place. A value past the bounds is refused ([`refuse`]).
 pub(crate) fn direct(f: impl Fn(&[HostValue]) -> HostResult + Send + Sync + 'static) -> HostFunction {
+    direct_mapped(f, value::to_val)
+}
+
+/// As [`direct`], building the returned [`Val`] with `encode` (used for deep-frozen cached snapshots).
+pub(crate) fn direct_mapped<T>(
+    f: impl Fn(&[HostValue]) -> Result<T, HostValue> + Send + Sync + 'static,
+    encode: impl for<'a> Fn(&mut HostCtx<'a>, &T) -> Result<Val<'a>, Val<'a>> + Send + Sync + 'static,
+) -> HostFunction {
     HostFunction::direct(move |ctx, args| {
         if let Some(reason) = with_running(|shared| shared.refused.clone()).flatten() {
             return Err(ctx.error(&reason));
@@ -330,7 +338,7 @@ pub(crate) fn direct(f: impl Fn(&[HostValue]) -> HostResult + Send + Sync + 'sta
             }
         }
         match f(&copied) {
-            Ok(made) => value::to_val(ctx, &made),
+            Ok(made) => encode(ctx, &made),
             Err(error) => Err(thrown(ctx, error)),
         }
     })

@@ -11,14 +11,14 @@ use opencode_ai::transport::{HttpRequest, HttpResponse, WebSocketHandshake};
 #[test]
 fn compiled_request_debug_does_not_print_the_api_key() {
     use opencode_ai::providers::OpenAi;
-    use opencode_ai::{Client, Request};
+    use opencode_ai::{Client, TextRequest};
 
     let model = OpenAi::builder()
         .api_key("sk-live-SECRET123")
         .build()
         .model("gpt-5.4");
     let compiled = Client::default()
-        .compile_request(&Request::prompt(model, "hi"))
+        .compile_request(&TextRequest::prompt(model, "hi"))
         .expect("compiles");
     let debug = format!("{compiled:?}");
     assert!(
@@ -108,21 +108,17 @@ fn http_context_response_and_media_url_debug_redact_secrets() {
     headers.insert("set-cookie".into(), "sid=cookie-SECRET".into());
     headers.insert("x-request-id".into(), "req-999".into());
 
-    let ctx = HttpContext {
-        url: "https://api.example.com/v1?key=ctx-SECRET&alt=sse".into(),
-        status: 401,
-        headers: headers.clone(),
-    };
+    let ctx = HttpContext::new(
+        "https://api.example.com/v1?key=ctx-SECRET&alt=sse",
+        401,
+        headers.clone(),
+    );
     let ctx_debug = format!("{ctx:?}");
     assert!(!ctx_debug.contains("ctx-SECRET"), "{ctx_debug}");
     assert!(!ctx_debug.contains("cookie-SECRET"), "{ctx_debug}");
     assert!(ctx_debug.contains("req-999"), "{ctx_debug}");
 
-    let resp = HttpResponse {
-        status: 200,
-        headers,
-        body: Box::pin(futures_util::stream::empty()),
-    };
+    let resp = HttpResponse::new(200, headers, Box::pin(futures_util::stream::empty()));
     let resp_debug = format!("{resp:?}");
     assert!(!resp_debug.contains("cookie-SECRET"), "{resp_debug}");
     assert!(resp_debug.contains("req-999"), "{resp_debug}");

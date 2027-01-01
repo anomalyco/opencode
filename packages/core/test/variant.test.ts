@@ -44,6 +44,30 @@ test("spells Messages variants for each provider", () => {
   ])
 
   expect(
+    resolve(model("@opencode/ai/providers/minimax/messages", "MiniMax-M4"), [
+      { type: "effort", values: ["low", "medium", "high", "xhigh", "max"] },
+    ]),
+  ).toEqual([
+    { id: "low", settings: { effort: "low", thinking: { type: "adaptive" } } },
+    { id: "medium", settings: { effort: "medium", thinking: { type: "adaptive" } } },
+    { id: "high", settings: { effort: "high", thinking: { type: "adaptive" } } },
+    { id: "xhigh", settings: { effort: "xhigh", thinking: { type: "adaptive" } } },
+    { id: "max", settings: { effort: "max", thinking: { type: "adaptive" } } },
+  ])
+
+  expect(
+    resolve(model("@opencode/ai/providers/minimax/messages", "DeepSeek-Flash"), [
+      { type: "toggle" },
+      { type: "effort", values: ["low", "high", "max"] },
+    ]),
+  ).toEqual([
+    { id: "none", settings: { thinking: { type: "disabled" } } },
+    { id: "low", settings: { effort: "low", thinking: { type: "adaptive" } } },
+    { id: "high", settings: { effort: "high", thinking: { type: "adaptive" } } },
+    { id: "max", settings: { effort: "max", thinking: { type: "adaptive" } } },
+  ])
+
+  expect(
     resolve(model("@opencode/ai/providers/moonshot/messages", "k3"), [
       { type: "toggle" },
       { type: "effort", values: ["low", "high", "max"] },
@@ -298,13 +322,16 @@ test("spells Bedrock Converse Claude budgets as a thinking setting", () => {
   ])
 })
 
-test("spells Bedrock Converse effort for Grok and Nova", () => {
+test("spells Bedrock Converse effort and toggle per model family", () => {
+  const pkg = "@opencode/ai/providers/amazon-bedrock"
   const supports: Variant.Support[] = [{ type: "effort", values: ["low", "xhigh"] }]
-  expect(resolve(model("@opencode/ai/providers/amazon-bedrock", "us.xai.grok-4.6"), supports)).toEqual([
-    { id: "low", body: { additionalModelRequestFields: { reasoning: { effort: "low" } } } },
-    { id: "xhigh", body: { additionalModelRequestFields: { reasoning: { effort: "xhigh" } } } },
-  ])
-  expect(resolve(model("@opencode/ai/providers/amazon-bedrock", "us.amazon.nova-2-lite-v1:0"), supports)).toEqual([
+  for (const id of ["us.xai.grok-4.6", "us.amazon.ergo-1.0", "us.openai.gpt-5.6-sol"]) {
+    expect(resolve(model(pkg, id), supports)).toEqual([
+      { id: "low", body: { additionalModelRequestFields: { reasoning: { effort: "low" } } } },
+      { id: "xhigh", body: { additionalModelRequestFields: { reasoning: { effort: "xhigh" } } } },
+    ])
+  }
+  expect(resolve(model(pkg, "us.amazon.nova-2-lite-v1:0"), supports)).toEqual([
     {
       id: "low",
       body: { additionalModelRequestFields: { reasoningConfig: { type: "enabled", maxReasoningEffort: "low" } } },
@@ -314,6 +341,22 @@ test("spells Bedrock Converse effort for Grok and Nova", () => {
       body: { additionalModelRequestFields: { reasoningConfig: { type: "enabled", maxReasoningEffort: "xhigh" } } },
     },
   ])
+  for (const id of ["openai.gpt-oss-120b-1:0", "us.moonshotai.kimi-k3.1", "us.zai.glm-5.3"]) {
+    expect(resolve(model(pkg, id), supports)).toEqual([
+      { id: "low", body: { additionalModelRequestFields: { reasoning_effort: "low" } } },
+      { id: "xhigh", body: { additionalModelRequestFields: { reasoning_effort: "xhigh" } } },
+    ])
+  }
+  expect(resolve(model(pkg, "us.amazon.nova-2-lite-v1:0"), [{ type: "toggle" }])).toEqual([
+    { id: "none", body: { additionalModelRequestFields: { reasoningConfig: { type: "disabled" } } } },
+    { id: "thinking", body: { additionalModelRequestFields: { reasoningConfig: { type: "enabled" } } } },
+  ])
+  for (const id of ["qwen.qwen3-32b-v1:0", "deepseek.v3.2"]) {
+    expect(resolve(model(pkg, id), [{ type: "toggle" }])).toEqual([
+      { id: "none", body: { additionalModelRequestFields: { reasoning_effort: "none" } } },
+      { id: "thinking", body: { additionalModelRequestFields: { reasoning_effort: "high" } } },
+    ])
+  }
 })
 
 test("caps Alibaba thinking budget variants at 64k", () => {

@@ -15,9 +15,8 @@ use opencode_kernel::{OverlayRegistration, Slot};
 use opencode_ui::palette::{Elevate as _, Pal, kit};
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_ui::widgets::{self, DialogSize, Fit, dialog_window, sized};
-use rune::Tx;
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{Cx, El, Key, KeyEvent, TextStyle, col, row, spacer, text};
+use rune::{Cx, El, Key, KeyEvent, TextStyle, Tx, col, row, spacer, text};
 #[cfg(not(target_arch = "wasm32"))]
 use rune_kit::ButtonVariant;
 
@@ -140,13 +139,6 @@ pub fn relaunch(tx: &mut Tx) {
         tx.quit();
         return;
     }
-    tx.relaunch();
-}
-
-/// Restarts the app on `wasm32`, where no native background service or staged updater exists.
-#[cfg(target_arch = "wasm32")]
-#[inline]
-pub fn relaunch(tx: &mut Tx) {
     tx.relaunch();
 }
 

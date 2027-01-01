@@ -25,7 +25,7 @@ use crate::media::protocol::{
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::{BoxFuture, ExecutedResponse, TimedBodyStream};
 
@@ -68,6 +68,7 @@ pub type OpenAiImageSizing = Arc<dyn Fn(&ImageRequest) -> Option<Map<String, Val
 
 /// Typed options for OpenAI Images. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiImageOptions {
     /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -99,6 +100,11 @@ pub struct OpenAiImageOptions {
 }
 
 impl OpenAiImageOptions {
+    /// Create a new `OpenAiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set size.
     pub fn size(mut self, size: impl Into<String>) -> Self {
         self.size = Some(size.into());
@@ -146,9 +152,15 @@ impl OpenAiImageOptions {
         self.partial_images = Some(count);
         self
     }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
 }
 
-impl From<OpenAiImageOptions> for NativeOptions {
+impl From<OpenAiImageOptions> for NativeMap {
     fn from(options: OpenAiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -281,6 +293,37 @@ pub fn api() -> Api {
     Api::image("openai-images", Arc::new(OpenAiImagesProtocol::default()))
 }
 
+/// OpenRouter image sizing: sends `aspect_ratio` and a supported `resolution` tier instead of a
+/// pixel `size` (matching `openRouterSizing` in `packages/ai/src/protocols/openai-images.ts`).
+#[cfg(any(feature = "openrouter", feature = "opencode"))]
+pub(crate) fn openrouter_sizing(
+    request: &crate::media::image::ImageRequest,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    const OPENROUTER_IMAGE_RESOLUTIONS: &[&str] = &["512", "768", "1K", "1.5K", "2K", "4K"];
+    let mut map = serde_json::Map::new();
+    if let Some(aspect) = &request.aspect {
+        map.insert(
+            "aspect_ratio".into(),
+            serde_json::Value::String(aspect.as_str().to_owned()),
+        );
+    }
+    if let Some(res) = &request.resolution {
+        let upper = res.as_str().to_ascii_uppercase();
+        let mapped = match upper.as_str() {
+            "0.5K" => "512",
+            "0.75K" => "768",
+            other => other,
+        };
+        if OPENROUTER_IMAGE_RESOLUTIONS.contains(&mapped) {
+            map.insert(
+                "resolution".into(),
+                serde_json::Value::String(mapped.to_owned()),
+            );
+        }
+    }
+    (!map.is_empty()).then_some(map)
+}
+
 /// OpenAI Images API variant for hosts with custom sizing, edit transport, or upload field names.
 pub fn variant(
     sizing: Option<OpenAiImageSizing>,
@@ -308,7 +351,7 @@ fn is_edit(request: &ImageRequest) -> bool {
     !request.images.is_empty()
 }
 
-fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
+fn extract_mask(native: &NativeMap) -> Result<Option<MediaAsset>> {
     let Some(val) = native.get("mask") else {
         return Ok(None);
     };
@@ -321,7 +364,7 @@ fn extract_mask(native: &NativeOptions) -> Result<Option<MediaAsset>> {
     Ok(Some(asset))
 }
 
-fn normalize_native(native: &NativeOptions) -> Map<String, Value> {
+fn normalize_native(native: &NativeMap) -> Map<String, Value> {
     let mut out = Map::new();
     // Apply camelCase aliases first so explicit snake_case keys in `native` win over aliases.
     if let Some(v) = native.get("outputCompression")
@@ -378,7 +421,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     }
 
     fn encode_request(&self, request: &ImageRequest, mode: MediaMode) -> Result<MediaBody> {
-        let mask = extract_mask(&request.native)?;
+        let mask = extract_mask(&request.native_raw)?;
         if self.image_input == OpenAiImageInput::References && mask.is_some() {
             return Err(AiError::new(
                 crate::error::AiErrorReason::Unsupported {
@@ -411,7 +454,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             aspect: request.aspect.as_ref().map(|a| a.as_str()),
             resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
-        if request.native.get("size").is_some_and(|v| !v.is_null())
+        if request.native_raw.get("size").is_some_and(|v| !v.is_null())
             && image_sizing::is_requested(shape)
         {
             return Err(AiError::invalid_request(
@@ -439,7 +482,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
                 ));
             }
             let partial_images = request
-                .native
+                .native_raw
                 .get("partialImages")
                 .and_then(Value::as_u64)
                 .unwrap_or(2);
@@ -447,7 +490,7 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
             fields.insert("partial_images".into(), json!(partial_images));
         }
 
-        let native_fields = normalize_native(&request.native);
+        let native_fields = normalize_native(&request.native_raw);
         deep_merge_json(&mut fields, native_fields);
         if let Some(overlay) = request.http.body_object()? {
             deep_merge_json(&mut fields, overlay.clone());
@@ -550,20 +593,15 @@ impl ImageRouteProtocol for OpenAiImagesProtocol {
     ) -> ImageEventStream {
         let http = response.http_context();
         let provider = context.request.model.provider().as_str().to_owned();
-        let is_sse = response
-            .header("content-type")
-            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-
-        let state = if is_sse {
-            OpenAiImageStreamState::Sse {
+        let state = match context.mode {
+            MediaMode::Stream => OpenAiImageStreamState::Sse {
                 sse: SseStream::new(response.body, SseOptions::default()),
                 phase: ImageStreamPhase::AwaitingImages,
-            }
-        } else {
-            OpenAiImageStreamState::Json {
+            },
+            MediaMode::Generate => OpenAiImageStreamState::Json {
                 text_fut: Box::pin(async move { response.text().await }),
                 phase: ImageStreamPhase::AwaitingImages,
-            }
+            },
         };
 
         ImageEventStream::new(OpenAiImageStream {
@@ -710,6 +748,7 @@ struct CompletedImageMeta {
     background: Option<String>,
     usage: Option<NativeUsage>,
     usage_raw: Option<Map<String, Value>>,
+    svg_usage: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -735,6 +774,14 @@ struct OpenAiImageDocument {
     quality: Option<String>,
     background: Option<String>,
     usage: Option<Value>,
+    svg_usage: Option<Map<String, Value>>,
+}
+
+fn format_media_type(format: &str) -> Cow<'static, str> {
+    match format {
+        "svg" => Cow::Borrowed("image/svg+xml"),
+        other => Cow::Owned(format!("image/{other}")),
+    }
 }
 
 fn parse_size_info(format: Option<&str>, size: Option<&str>) -> Option<MediaInfo> {
@@ -780,7 +827,7 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
         ));
     }
     let format = decoded.output_format.clone();
-    let media_type = format.as_deref().map(|f| format!("image/{f}"));
+    let media_type = format.as_deref().map(format_media_type);
     let info = parse_size_info(format.as_deref(), decoded.size.as_deref());
     let mut events = Vec::with_capacity(decoded.data.len());
     for (index, item) in decoded.data.iter().enumerate() {
@@ -807,19 +854,34 @@ fn handle_json_document(phase: &mut ImageStreamPhase, body: &str) -> Result<Vec<
         background: decoded.background,
         usage,
         usage_raw,
+        svg_usage: decoded.svg_usage,
     }));
     Ok(events)
 }
 
 #[derive(Debug, Deserialize)]
-struct OpenAiImageSseFrame<'a> {
+struct OpenAiImageSseTag<'a> {
     #[serde(rename = "type", borrow)]
     event_type: Cow<'a, str>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImagePartialFrame<'a> {
     #[serde(borrow)]
-    b64_json: Option<Cow<'a, str>>,
-    partial_image_index: Option<usize>,
+    b64_json: Cow<'a, str>,
+    partial_image_index: usize,
     #[serde(borrow)]
-    output_format: Option<Cow<'a, str>>,
+    output_format: Cow<'a, str>,
+    #[serde(borrow)]
+    size: Option<Cow<'a, str>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImageCompletedFrame<'a> {
+    #[serde(borrow)]
+    b64_json: Cow<'a, str>,
+    #[serde(borrow)]
+    output_format: Cow<'a, str>,
     #[serde(borrow)]
     size: Option<Cow<'a, str>>,
     #[serde(borrow)]
@@ -827,6 +889,11 @@ struct OpenAiImageSseFrame<'a> {
     #[serde(borrow)]
     background: Option<Cow<'a, str>>,
     usage: Option<Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OpenAiImageErrorFrame<'a> {
+    #[serde(borrow)]
     error: Option<OpenAiImageSseError<'a>>,
 }
 
@@ -837,51 +904,50 @@ struct OpenAiImageSseError<'a> {
 }
 
 fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<ImageEvent>> {
-    let invalid = || {
-        ROUTE.frame_error(
-            format!("{} sent an invalid stream event", ROUTE.name),
-            Some(frame.to_owned()),
-        )
-    };
-    let parsed: OpenAiImageSseFrame<'_> = serde_json::from_str(frame).map_err(|err| {
+    let invalid = |err: serde_json::Error| {
         ROUTE
             .frame_error(
                 format!("{} sent an invalid stream event", ROUTE.name),
                 Some(frame.to_owned()),
             )
             .with_source(err)
-    })?;
+    };
+    let tag: OpenAiImageSseTag<'_> = serde_json::from_str(frame).map_err(invalid)?;
 
-    match parsed.event_type.as_ref() {
+    match tag.event_type.as_ref() {
         "image_generation.partial_image" | "image_edit.partial_image" => {
-            let b64 = parsed.b64_json.as_deref().ok_or_else(invalid)?;
-            let index = parsed.partial_image_index.ok_or_else(invalid)?;
-            let format = parsed.output_format.as_deref().ok_or_else(invalid)?;
-            let media_type = format!("image/{format}");
+            let parsed: OpenAiImagePartialFrame<'_> =
+                serde_json::from_str(frame).map_err(invalid)?;
+            let format = parsed.output_format.as_ref();
+            let media_type = format_media_type(format);
             let info = parse_size_info(Some(format), parsed.size.as_deref());
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
                 &format!("{} partial image", ROUTE.name),
-                b64,
+                parsed.b64_json.as_ref(),
                 Some(&media_type),
                 info,
                 None,
             )?;
-            Ok(vec![ImageEvent::ImagePartial { index, image }])
+            Ok(vec![ImageEvent::ImagePartial {
+                index: parsed.partial_image_index,
+                image,
+            }])
         }
         "image_generation.completed" | "image_edit.completed" => {
-            let b64 = parsed.b64_json.as_deref().ok_or_else(invalid)?;
-            let format = parsed.output_format.as_deref().ok_or_else(invalid)?;
+            let parsed: OpenAiImageCompletedFrame<'_> =
+                serde_json::from_str(frame).map_err(invalid)?;
+            let format = parsed.output_format.as_ref();
             let size = parsed.size.map(Cow::into_owned);
             let quality = parsed.quality.map(Cow::into_owned);
             let background = parsed.background.map(Cow::into_owned);
-            let media_type = format!("image/{format}");
+            let media_type = format_media_type(format);
             let info = parse_size_info(Some(format), size.as_deref());
             let idx = phase.completed_count();
             let image = decoded_asset(
                 |msg| ROUTE.frame_error(msg, Some(frame.to_owned())),
                 &format!("{} result {idx}", ROUTE.name),
-                b64,
+                parsed.b64_json.as_ref(),
                 Some(&media_type),
                 info,
                 None,
@@ -895,10 +961,12 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
                 background,
                 usage,
                 usage_raw,
+                svg_usage: None,
             }));
             Ok(vec![ImageEvent::Image { index: idx, image }])
         }
         "error" => {
+            let parsed: OpenAiImageErrorFrame<'_> = serde_json::from_str(frame).map_err(invalid)?;
             let msg = parsed
                 .error
                 .and_then(|e| e.message)
@@ -920,34 +988,45 @@ fn handle_sse_frame(phase: &mut ImageStreamPhase, frame: &str) -> Result<Vec<Ima
 }
 
 fn build_finish_event(state: CompletedImageMeta, provider: &str) -> ImageEvent {
-    let usage = state.usage.and_then(|u| {
-        if u.input_tokens.is_none() && u.output_tokens.is_none() && u.total_tokens.is_none() {
-            return None;
+    // `svg_usage` tracks a separate SVG-authoring model, so preserve it in `usage.native` without mixing token totals.
+    let counts = state.usage.filter(|u| {
+        u.input_tokens.is_some() || u.output_tokens.is_some() || u.total_tokens.is_some()
+    });
+    let usage = if counts.is_none() && state.svg_usage.is_none() {
+        None
+    } else {
+        let in_img = counts
+            .as_ref()
+            .and_then(|u| u.input_tokens_details.as_ref())
+            .and_then(|d| d.get("image_tokens"))
+            .and_then(Value::as_u64);
+        let out_img = counts
+            .as_ref()
+            .and_then(|u| u.output_tokens_details.as_ref())
+            .and_then(|d| d.get("image_tokens"))
+            .and_then(Value::as_u64);
+        let mut raw = if counts.is_some() {
+            state.usage_raw.unwrap_or_default()
+        } else {
+            Map::new()
+        };
+        if let Some(svg_usage) = state.svg_usage {
+            raw.insert("svg_usage".into(), Value::Object(svg_usage));
         }
-        let in_img = u
-            .input_tokens_details
-            .as_ref()
-            .and_then(|d| d.get("image_tokens"))
-            .and_then(Value::as_u64);
-        let out_img = u
-            .output_tokens_details
-            .as_ref()
-            .and_then(|d| d.get("image_tokens"))
-            .and_then(Value::as_u64);
-        let native = state.usage_raw.map(|raw| {
+        let native = (!raw.is_empty()).then(|| {
             let mut m = NativeMetadata::new();
             m.insert(provider.to_owned(), raw);
             m
         });
         Some(Usage {
-            input_tokens: u.input_tokens,
-            output_tokens: u.output_tokens,
-            total_tokens: u.total_tokens,
+            input_tokens: counts.as_ref().and_then(|u| u.input_tokens),
+            output_tokens: counts.as_ref().and_then(|u| u.output_tokens),
+            total_tokens: counts.as_ref().and_then(|u| u.total_tokens),
             image: image_token_flow(in_img, out_img),
             native,
             ..Usage::default()
         })
-    });
+    };
 
     let mut provider_meta = Map::new();
     if let Some(v) = state.format {

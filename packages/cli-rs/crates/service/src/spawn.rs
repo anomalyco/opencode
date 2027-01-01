@@ -18,8 +18,6 @@ const APPIMAGE_ENV: [&str; 4] = ["APPIMAGE", "APPDIR", "ARGV0", "OWD"];
 
 // Process creation flags (`winbase.h`).
 #[cfg(windows)]
-const DETACHED_PROCESS: u32 = 0x0000_0008;
-#[cfg(windows)]
 const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 #[cfg(windows)]
 pub(crate) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -116,13 +114,11 @@ fn build_command(command: &[OsString], env: &[(String, Option<String>)]) -> std:
     unsafe {
         std::os::unix::process::CommandExt::pre_exec(&mut process, own_session);
     }
-    // On Windows, libuv's `detached` and `windowsHide`: no console, so closing the terminal does not end it, its
-    // own group for Ctrl+Break, and no window.
+    // On Windows, give the service its own private windowless console and process group (matching Desktop's
+    // trampoline). Omit DETACHED_PROCESS so unhidden children inherit the hidden console instead of flashing a
+    // window, and so AttachConsole + CTRL_BREAK_EVENT still work; closing the parent terminal does not end it.
     #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(
-        &mut process,
-        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW,
-    );
+    std::os::windows::process::CommandExt::creation_flags(&mut process, CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
     Ok(process)
 }
 

@@ -258,15 +258,6 @@ pub fn close(s: &mut App, r: &PinRef, tx: &mut Tx) {
     }
 }
 
-pub fn new_group(s: &mut App, r: PinRef) {
-    let id = crate::windows::store::new_id();
-    update(s, |d| {
-        let name = d.next_name();
-        let color = d.next_color();
-        d.create_group(r, id, name, color)
-    });
-}
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HiddenMark {
     Attention,
@@ -357,49 +348,13 @@ pub fn menu_lines(s: &App, server: &ServerKey, session_id: &str) -> Vec<Line> {
     ))]
 }
 
-fn reveal_pin(s: &App, r: &PinRef, tx: &mut Tx) {
-    if crate::servers::registry::is_hidden(s, &r.server) {
-        return;
-    }
-    if !crate::tabs::sections::on(s) {
-        return;
-    }
-    let scope = crate::tabs::sections::SCROLL_KEY;
-    if let Some(g) = state(s).doc.group_of(r) {
-        tx.scroll_into_view_in(scope, format!("pin-group-row-{}", g.id));
-    }
-    tx.scroll_into_view_in(scope, format!("pin-{}", r.key()));
-}
-
-pub fn run_menu(s: &mut App, server: &ServerKey, session_id: &str, id: &str, tx: &mut Tx) -> bool {
+pub fn run_menu(s: &mut App, server: &ServerKey, session_id: &str, id: &str, _tx: &mut Tx) -> bool {
     let Some(rest) = id.strip_prefix("pin:") else { return false };
     let r = PinRef::new(server.clone(), session_id);
     match rest {
         "pin" => update(s, |d| d.pin(r)),
         "unpin" => update(s, |d| d.unpin(&r)),
-        "group-new" => {
-            new_group(s, r.clone());
-            reveal_pin(s, &r, tx);
-        }
-        "group-out" => update(s, |d| d.remove_from_group(&r)),
-        _ => match rest.strip_prefix("group-in:") {
-            Some(gid) => {
-                let already = state(s).doc.group_of(&r).is_some_and(|g| g.id == gid);
-                if already {
-                    update(s, |d| d.remove_from_group(&r));
-                } else {
-                    let mut moved = false;
-                    update(s, |d| {
-                        moved = d.move_to_group(r.clone(), gid);
-                        moved
-                    });
-                    if moved {
-                        reveal_pin(s, &r, tx);
-                    }
-                }
-            }
-            None => return false,
-        },
+        _ => return false,
     }
     true
 }

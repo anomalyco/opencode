@@ -4,7 +4,6 @@
 
 use std::collections::BTreeMap;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -12,20 +11,22 @@ use serde_json::{Map, Value};
 use crate::api::{ApiImpl, ApiKind, EmbeddingProtocol};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::protocols::shared::join_url;
+use crate::media::merge_native_defaults;
+use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
-use crate::schema::provider_options::EmbeddingProviderOptions;
+use crate::schema::native_options::EmbeddingNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
-use crate::transport::{HttpRequest, RequestExecutor};
+use crate::transport::RequestExecutor;
 
 const BATCH_CONCURRENCY: usize = 4;
 
 /// One value to embed: text, or a media asset for hosts with multimodal embedding APIs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum EmbeddingValue {
     /// Text variant.
     Text(String),
@@ -56,6 +57,7 @@ impl From<MediaAsset> for EmbeddingValue {
 /// Hosts without such a field embed both identically and ignore it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum EmbeddingInputType {
     /// Query variant.
     Query,
@@ -75,12 +77,12 @@ pub struct EmbeddingRequest {
     /// Semantic role of the embedding inputs (query vs document).
     pub input_type: Option<EmbeddingInputType>,
     /// Typed, protocol-validated per-provider embedding options.
-    pub provider_options: Option<EmbeddingProviderOptions>,
+    pub native: Option<EmbeddingNativeOptions>,
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
-    pub(crate) native: NativeOptions,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl EmbeddingRequest {
@@ -91,10 +93,10 @@ impl EmbeddingRequest {
             values: values.into_iter().map(Into::into).collect(),
             dimensions: None,
             input_type: None,
-            provider_options: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
-            native: NativeOptions::new(),
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -111,8 +113,8 @@ impl EmbeddingRequest {
     }
 
     /// Attach typed, protocol-checked per-provider embedding options.
-    pub fn provider_options(mut self, options: impl Into<EmbeddingProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<EmbeddingNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
@@ -131,6 +133,7 @@ impl EmbeddingRequest {
 
 /// Embedding vectors returned in input value order, with optional token usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct EmbeddingResponse {
     /// Generated embedding vectors in input order.
     pub embeddings: Vec<Vec<f64>>,
@@ -142,10 +145,35 @@ pub struct EmbeddingResponse {
     pub native: Option<NativeMetadata>,
 }
 
+impl EmbeddingResponse {
+    /// Create a new `EmbeddingResponse`.
+    pub fn new(embeddings: impl IntoIterator<Item = Vec<f64>>) -> Self {
+        Self {
+            embeddings: embeddings.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
 /// Validate and execute an [`EmbeddingRequest`], splitting across requests when `values` exceeds
 /// the API's `max_values` batch limit.
 pub(crate) async fn execute_embedding(
     executor: &RequestExecutor,
+    retry: &crate::retry::RetryOptions,
+    clock: &std::sync::Arc<dyn crate::media::job::Clock>,
     request: EmbeddingRequest,
     options: RunOptions,
 ) -> Result<EmbeddingResponse> {
@@ -171,9 +199,9 @@ pub(crate) async fn execute_embedding(
     };
 
     let mut request = request;
-    if let Some(opts) = &request.provider_options {
+    if let Some(opts) = &request.native {
         opts.validate_for(protocol.id())?;
-        deep_merge_json(&mut request.native, opts.to_wire_map());
+        deep_merge_json(&mut request.native_raw, opts.to_wire_map());
     }
     let expected_len = request.values.len();
     let max_values = request
@@ -208,7 +236,17 @@ pub(crate) async fn execute_embedding(
             let mut stream = futures_util::stream::iter(chunks.into_iter().map(|part| {
                 let protocol = protocol.clone();
                 let options = options.clone();
-                async move { execute_single(executor, protocol.as_ref(), part, &options).await }
+                let retry = retry.clone();
+                let clock = clock.clone();
+                async move {
+                    crate::retry::retry_future(
+                        &retry,
+                        crate::retry::RetryKind::Standard,
+                        clock.as_ref(),
+                        || execute_single(executor, protocol.as_ref(), part.clone(), &options),
+                    )
+                    .await
+                }
             }))
             .buffered(BATCH_CONCURRENCY);
 
@@ -217,7 +255,15 @@ pub(crate) async fn execute_embedding(
             }
             merge_responses(part_responses)
         }
-        _ => execute_single(executor, protocol.as_ref(), request, &options).await?,
+        _ => {
+            crate::retry::retry_future(
+                retry,
+                crate::retry::RetryKind::Standard,
+                clock.as_ref(),
+                || execute_single(executor, protocol.as_ref(), request.clone(), &options),
+            )
+            .await?
+        }
     };
 
     if response.embeddings.len() != expected_len {
@@ -261,68 +307,29 @@ async fn execute_single(
     request: EmbeddingRequest,
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
-    let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: request.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                request.model.provider(),
-                request.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = request.model.require_base_url()?;
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
-    let mut query = request.model.query().clone();
     let merged_http = request.model.http().merge(&request.http);
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
-    if !request.model.native_defaults().is_empty() {
-        let mut effective = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective, request.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!("Failed to serialize embedding request body: {err}"))
-    })?;
-
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    for (k, v) in request.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    http_request.body = Some(Bytes::from(bytes));
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_request, request.api_key.as_ref())?;
+    let http_request = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path: &path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers: protocol.fixed_headers(),
+        text_request: None,
+        body: &body,
+        body_label: "embedding request body",
+    })
+    .await?;
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor
@@ -455,7 +462,7 @@ mod tests {
             req: HttpRequest,
         ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
             *self.seen_auth.lock().unwrap() = req.headers.get("authorization").cloned();
-            let body = Bytes::from_static(self.body.as_bytes());
+            let body = bytes::Bytes::from_static(self.body.as_bytes());
             Box::pin(async move {
                 Ok(HttpResponse {
                     status: 200,

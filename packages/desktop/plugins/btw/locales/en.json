@@ -15,5 +15,13 @@
   "error": "Couldn’t answer that question",
   "error.empty": "The model replied without any text.",
   "retry": "Retry",
-  "copy": "Copy answer"
+  "copy": "Copy answer",
+  "thread.description": "Ask a side question, or open side threads with /btw",
+  "thread.followUp": "Ask a follow-up…",
+  "thread.label": "/btw · Side thread",
+  "thread.history": "Side threads",
+  "thread.empty": "No side threads yet. Start one with /btw followed by a question.",
+  "thread.delete": "Delete side thread",
+  "thread.tip": "Ask this thread to tell the main agent what to change. You’ll approve the message first.",
+  "thread.dismiss": "Dismiss tip"
 }

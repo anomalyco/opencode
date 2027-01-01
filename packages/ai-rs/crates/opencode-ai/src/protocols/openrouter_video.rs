@@ -19,7 +19,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos";
@@ -38,6 +38,7 @@ const STATUS_TABLE: &[(&str, StatusState)] = &[
 
 /// Typed native options for OpenRouter Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenRouterVideoOptions {
     /// Canonical provider identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -62,7 +63,56 @@ pub struct OpenRouterVideoOptions {
     pub session_id: Option<String>,
 }
 
-impl From<OpenRouterVideoOptions> for NativeOptions {
+impl OpenRouterVideoOptions {
+    /// Create a new `OpenRouterVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set provider.
+    pub fn provider(mut self, provider: Value) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    /// Set previous job id.
+    pub fn previous_job_id(mut self, previous_job_id: impl Into<String>) -> Self {
+        self.previous_job_id = Some(previous_job_id.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
+
+    /// Set user.
+    pub fn user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+
+    /// Set session id.
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+}
+
+impl From<OpenRouterVideoOptions> for NativeMap {
     fn from(options: OpenRouterVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -202,15 +252,13 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -225,7 +273,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
                 output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  log out of a saved account
+  Log out of a saved account
 
 [1mUSAGE[0m
   [36mopencode auth logout [flags] [<target>] [<credential>][0m

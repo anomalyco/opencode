@@ -1,6 +1,7 @@
-//! Losslessly compresses the 45 embedded desktop sound clips into `OUT_DIR/sounds.pack` with
-//! zero build dependencies, emitting empty slices on `wasm32` and packaged macOS `bundle_assets`
-//! builds (matching `apps/desktop/build.rs`).
+//! Losslessly compresses the 45 desktop sound clips into `sounds.pack` with zero build
+//! dependencies: embedded via `OUT_DIR/sounds.pack` on native non-bundle builds, staged beside the
+//! executable (with `DATA = &[]` and populated `OFFS`) on packaged macOS `bundle_assets` builds,
+//! and omitted on `wasm32` (matching `apps/desktop/build.rs`).
 
 #![forbid(unsafe_code)]
 
@@ -43,7 +44,7 @@ fn main() -> io::Result<()> {
     let embed = !is_wasm && !bundle_assets;
 
     let mut offs = [0u32; SOUND_IDS.len() + 1];
-    if embed {
+    if !is_wasm {
         let hann = build_hann();
         let mut packed = Vec::new();
         for (idx, id) in SOUND_IDS.iter().enumerate() {
@@ -53,7 +54,19 @@ fn main() -> io::Result<()> {
             packed.extend_from_slice(&encode_clip(&wav, &hann)?);
             offs[idx + 1] = to_u32(packed.len(), "packed sound archive")?;
         }
-        write_if_changed(&out_dir.join("sounds.pack"), &packed)?;
+        if embed {
+            write_if_changed(&out_dir.join("sounds.pack"), &packed)?;
+        } else {
+            let profile_dir = out_dir.ancestors().nth(3).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("could not derive target profile directory from OUT_DIR={}", out_dir.display()),
+                )
+            })?;
+            // Leave any existing `sounds.pack` untouched on unbundled builds so sibling cached
+            // bundled builds keep their staged file and Cargo never hits an mtime rebuild loop.
+            write_if_changed_atomic(&profile_dir.join("sounds.pack"), &packed)?;
+        }
     }
 
     write_if_changed(&out_dir.join("sounds_table.rs"), build_table(embed, &offs).as_bytes())
@@ -62,6 +75,31 @@ fn main() -> io::Result<()> {
 fn write_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::read(path).ok().as_deref() != Some(bytes) {
         fs::write(path, bytes)?;
+    }
+    Ok(())
+}
+
+fn write_if_changed_atomic(dest: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(dest).ok().as_deref() == Some(bytes) {
+        return Ok(());
+    }
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let name = dest
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid staging path"))?;
+    let tmp = dest.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
+    if let Err(err) = fs::write(&tmp, bytes) {
+        fs::remove_file(&tmp).ok();
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp, dest) {
+        fs::remove_file(&tmp).ok();
+        if fs::read(dest).ok().as_deref() != Some(bytes) {
+            return Err(err);
+        }
     }
     Ok(())
 }

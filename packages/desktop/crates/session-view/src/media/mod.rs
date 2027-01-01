@@ -9,6 +9,8 @@ pub mod gallery;
 pub mod index;
 pub mod knobs;
 pub mod parse;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
 pub mod tools;
 pub mod turn;
 
@@ -450,7 +452,7 @@ pub(crate) fn inline_play_pill(
     loading: bool,
 ) -> El {
     let lead = if loading {
-        rune_kit::Loader::new().size(14.0).color(p.text).build(&crate::palette::kit(p))
+        opencode_ui::widgets::loader().size(14.0).color(p.text).build(&crate::palette::kit(p))
     } else {
         icon(glyph, 14.0).color(p.text)
     };
@@ -535,7 +537,21 @@ impl UiState {
         self.version.set(self.version.get().wrapping_add(1));
     }
 
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    #[inline]
+    fn invalidate(&self) {
+        self.version.set(self.version.get().wrapping_add(1));
+    }
+
+    #[inline]
     pub(crate) fn estimated_bytes(&self) -> usize {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.estimated_bytes_impl() }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { split_bridge::ui_state_estimated_bytes(self) }
+    }
+
+    fn estimated_bytes_impl(&self) -> usize {
         let mut total = 0usize;
         if let Ok(folded) = self.folded.try_borrow() {
             total = total.saturating_add(folded.capacity().saturating_mul(size_of::<String>() + 1));

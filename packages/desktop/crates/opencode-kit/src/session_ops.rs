@@ -13,8 +13,10 @@ use crate::wire_error::{WireError, WireKind};
 
 /// `REVERT_TIMEOUT_MS = 30_000` (`packages/app/src/session/revert.ts`).
 const REVERT_TIMEOUT: Duration = Duration::from_secs(30);
-/// `FORK_TIMEOUT_MS = 30_000` (`packages/app/src/session/fork.ts`).
-const FORK_TIMEOUT: Duration = Duration::from_secs(30);
+/// The server commits a fork even when its client stops waiting, and copying a long history can take
+/// minutes, so this only bounds a server that never answers. Matches `TIMEOUT_SECS` in
+/// `opencode-runtime`'s fork machine.
+const FORK_TIMEOUT: Duration = Duration::from_secs(600);
 /// Default HTTP GET timeout matching `Server::get` (`client.rs`).
 const SESSION_GET_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -411,6 +413,20 @@ impl Server {
                 .await
                 .map(|opt| opt.unwrap_or_else(SessionInfo::empty_wire))
         })
+    }
+
+    /// SSE activity can trigger an individual read even for sessions excluded from
+    /// the index. An older server without the experimental endpoint only has ordinary forks.
+    pub(crate) async fn listed_session(&self, id: &str) -> Result<Option<SessionInfo>, WireError> {
+        let info = self.fetch_session(id).await?;
+        if info.fork_source().is_some() {
+            match self.get(&format!("/api/experimental/session/{}/side/metadata", encode_component(id))).await {
+                Ok(meta) if meta["data"]["mainSessionID"].is_string() => return Ok(None),
+                Err(e) if e.status() != Some(404) => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(Some(info))
     }
 
     /// Every direct subagent session of `session`, newest first, in pages of 200 (Desktop's

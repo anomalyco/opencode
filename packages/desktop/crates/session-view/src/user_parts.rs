@@ -45,6 +45,11 @@ pub fn mention_glyph(kind: MentionKind) -> &'static Icon {
         MentionKind::Directory => &ic::FOLDER,
         MentionKind::Skill => &ic::POST_SKILL,
         MentionKind::Session => &SESSION,
+        MentionKind::Catalog(target) => match target.as_ref() {
+            mention::CatalogRef::Project { .. } => &ic::FOLDER,
+            mention::CatalogRef::Model { provider, id, .. } => opencode_ui::provider_mark::icon_for(provider, None, Some(id))
+                .unwrap_or(&opencode_ui::provider_mark::CUSTOM),
+        },
     }
 }
 
@@ -115,9 +120,16 @@ pub fn session_tip(id: &str, title: Option<&str>) -> String {
     }
 }
 
+pub struct BubblePill {
+    pub range: Range<usize>,
+    pub style: PillStyle,
+    pub image: Option<rune::Pixels>,
+    pub help: Option<String>,
+}
+
 pub type BubbleBadges = (
     String,
-    Vec<(Range<usize>, PillStyle)>,
+    Vec<BubblePill>,
     Vec<Span>,
     Vec<rune::Link>,
     Vec<Range<usize>>,
@@ -160,6 +172,7 @@ mod ops {
         fn session_ref(&self, id: &str) -> Option<SessionRef>;
         fn session_title(&self, id: &str) -> Option<String>;
         fn can_open_session(&self) -> bool;
+        fn project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels>;
         fn has_chip_preview(&self) -> bool;
         fn reply_link_help(&self, url: &str) -> Option<String>;
     }
@@ -173,6 +186,10 @@ mod ops {
 
         fn session_title(&self, id: &str) -> Option<String> {
             <S as TimelineHost>::session_title(self, id)
+        }
+
+        fn project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
+            self.mention_project_image(directory, dark)
         }
 
         fn can_open_session(&self) -> bool {
@@ -235,14 +252,10 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
                 continue;
             }
             let url = &text[r.clone()];
-            let tip = s.reply_link_help(url).unwrap_or_else(|| url.to_owned());
-            spans.push(Span::new(r.start, r.end).underline(ink.alpha(0.4)));
-            links.push((
-                r.start,
-                rune::Link::new(r.clone(), url)
-                    .hover(LinkPaint::new().underline(ink))
-                    .help(tip),
-            ));
+            let start = r.start;
+            let (span, link) = plain_url_item(r, url, ink, s.reply_link_help(url));
+            spans.push(span);
+            links.push((start, link));
         }
     }
     if links.len() > 1 {
@@ -256,9 +269,41 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
         .collect();
     let pills = marks
         .into_iter()
-        .map(|m| (m.range, mention_style(p, m.kind).fg(ink)))
+        .map(|m| {
+            let (image, help) = match &m.kind {
+                MentionKind::Catalog(target) => {
+                    let image = match target.as_ref() {
+                        mention::CatalogRef::Project { directory, .. } => s.project_image(directory, p.dark),
+                        _ => None,
+                    };
+                    (image, Some(target.expansion()))
+                }
+                _ => (None, None),
+            };
+            BubblePill { range: m.range, style: mention_style(p, m.kind).fg(ink), image, help }
+        })
         .collect();
     (text, pills, spans, links, paths)
+}
+
+fn plain_url_item(r: Range<usize>, url: &str, ink: Color, help: Option<String>) -> (Span, rune::Link) {
+    let span = Span::new(r.start, r.end).underline(ink.alpha(0.4));
+    (span, rune::Link::new(r, url).hover(LinkPaint::new().underline(ink)).help(help.unwrap_or_else(|| url.to_owned())))
+}
+
+/// Plain http(s) URL spans and links for `display` without `@mention` or `ses_` rewriting
+/// (preserving raw-text `Find` offsets), skipping a trailing URL cut mid-token in `body`.
+pub(crate) fn plain_url_badges(display: &str, body: &str, ink: Color, help: fn(&str) -> Option<String>) -> BubbleBadges {
+    let (mut spans, mut links) = (Vec::new(), Vec::new());
+    let cut = body.get(display.len()..).is_some_and(|rest| rest.starts_with(|c: char| !c.is_whitespace()));
+    for r in crate::tools::plain::urls(display) {
+        if cut && display[r.end..].bytes().all(|b| b",.;:!?)]".contains(&b)) { continue; }
+        let url = &display[r.clone()];
+        let (span, link) = plain_url_item(r, url, ink, help(url));
+        spans.push(span);
+        links.push(link);
+    }
+    (display.to_owned(), Vec::new(), spans, links, Vec::new())
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -327,13 +372,26 @@ fn note_card(p: &Pal, n: &opencode_kit::model::NoteComment, active: bool, wide: 
 }
 
 fn comment_card_frame(p: &Pal, active: bool, wide: bool, title: El, subtitle: El) -> El {
+    let glass = opencode_ui::glass::is_active();
+    let fill = if glass {
+        if active { p.row_active } else { p.hover }
+    } else if p.dark {
+        p.hover
+    } else {
+        p.bg_base
+    };
+    let ring = if active && glass {
+        rune::Shadow { spread: 1.0, color: p.q.border_strong, inset: true, ..rune::Shadow::default() }
+    } else {
+        Pal::ring_in(if active { p.q.border_strong } else { p.border })
+    };
     let c = col()
         .key("card")
         .padding(8.0)
         .gap(6.0)
         .radius(6.0)
-        .fill(if p.dark { p.hover } else { p.bg_base })
-        .box_shadow(Pal::ring_in(if active { p.q.border_strong } else { p.border }))
+        .fill(fill)
+        .box_shadow(ring)
         .child(title)
         .child(subtitle);
     if wide { c.w_full() } else { c.w(160.0) }
@@ -365,7 +423,7 @@ fn file_card(p: &Pal, f: &FileComment, active: bool, wide: bool) -> El {
         .gap(4.0)
         .center_y()
         .min_w(0.0)
-        .child(icon(rune_theme_opencode::file_icons::file(&f.path), 12.0))
+        .child(icon(rune_theme_opencode::file_icons::file(&f.path), 12.0).color(p.text))
         .child(rune::el::text_fmt(format_args!("{}{}", filename_truncated(&f.path, 14), f.lines_label())).font(CARD_SUBTITLE).color(p.muted).truncate());
     comment_card_frame(p, active, wide, title, subtitle).help(f.comment.clone()).help_above()
 }

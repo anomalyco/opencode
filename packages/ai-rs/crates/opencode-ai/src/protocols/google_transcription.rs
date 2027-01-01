@@ -17,12 +17,13 @@ use crate::media::transcription::{
 };
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, read_document};
 use crate::protocols::google_media::{self, GeminiChunk, GeminiMetadata};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
 /// Typed provider-native `generationConfig` options for Google Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleTranscriptionOptions {
     #[serde(
         rename = "audioTranscriptionConfig",
@@ -32,9 +33,20 @@ pub struct GoogleTranscriptionOptions {
     pub audio_transcription_config: Option<Value>,
 }
 
-impl GoogleTranscriptionOptions {}
+impl GoogleTranscriptionOptions {
+    /// Create a new `GoogleTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-impl From<GoogleTranscriptionOptions> for NativeOptions {
+    /// Set audio transcription config.
+    pub fn audio_transcription_config(mut self, audio_transcription_config: Value) -> Self {
+        self.audio_transcription_config = Some(audio_transcription_config);
+        self
+    }
+}
+
+impl From<GoogleTranscriptionOptions> for NativeMap {
     fn from(options: GoogleTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -196,8 +208,8 @@ impl TranscriptionProtocol for GoogleTranscriptionProtocol {
             "audioTranscriptionConfig".to_owned(),
             Value::Object(tx_config),
         )]);
-        if !request.native.is_empty() {
-            deep_merge_json(&mut gen_config, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut gen_config, request.native_raw.clone());
         }
 
         let mut body = Map::from_iter([
@@ -207,9 +219,7 @@ impl TranscriptionProtocol for GoogleTranscriptionProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }

@@ -3,14 +3,21 @@
 //! parses and draws their screens and takes their keys and IME. The terminal plugin lists them
 //! as tabs and says what each is called; the engine does the rest.
 
+use std::borrow::Borrow;
+use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use opencode_plugin_runtime::bindings::{
     Encoded, HostHandle, TypedCompleter, services::terminal as binding,
 };
-use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, method};
+use opencode_plugin_runtime::js::{
+    HostCtx, JsError, JsObj, JsResult, Session, Val, arg_str, method,
+};
 use opencode_plugin_spec as spec;
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Ime, KeyEvent, Tx};
 use rune_psychoscript::NodeArgs;
 
@@ -164,15 +171,234 @@ pub fn build(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
     binding::register(ctx, obj, spec_half(vmx.half.kind), Rc::new(TerminalServiceHost))
 }
 
-/// A `PtySession` for terminal `id` of session `sid`.
+const MAX_CACHED_PTYS: usize = 64;
+const MAX_KEY_BYTES: usize = 256;
+const MAX_CACHED_BYTES: usize = 16 * 1024;
+
+/// Total live retained bytes across all per-VM [`PtyHandles`] caches.
+static PTY_HANDLES_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Owned composite key for [`PtyHandles`] (`(sid, id)`), sharing the handle's `Arc<str>` IDs and
+/// enabling zero-allocation borrowed lookup via `&(sid, id)`.
+#[derive(Clone, PartialEq, Eq)]
+struct PtyKey {
+    sid: Arc<str>,
+    id: Arc<str>,
+}
+
+trait PtyKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl PtyKeyRef for PtyKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.sid, &self.id)
+    }
+}
+
+impl PtyKeyRef for (&str, &str) {
+    fn parts(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> Borrow<dyn PtyKeyRef + 'a> for PtyKey {
+    fn borrow(&self) -> &(dyn PtyKeyRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn PtyKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn PtyKeyRef + '_ {}
+
+impl Hash for dyn PtyKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+impl Hash for PtyKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+/// Logical retained bytes for one cached `(PtyKey, JsObj)` slot plus its `sid` and `id` string
+/// bytes (including 1 SwissTable control byte; excludes `HashMap` bucket slack and `ArcInner`
+/// headers). Always `>= 1`, so `PTY_HANDLES_BYTES == 0` iff every VM cache is empty.
+#[inline]
+const fn entry_bytes(sid_len: usize, id_len: usize) -> usize {
+    std::mem::size_of::<(PtyKey, JsObj)>()
+        .saturating_add(1)
+        .saturating_add(sid_len)
+        .saturating_add(id_len)
+}
+
+/// Per-VM cache of frozen `PtySession` handles keyed by server/plugin-supplied `(sid, id)` using
+/// SipHash (`std::collections::HashMap`), bounded by [`MAX_CACHED_PTYS`], [`MAX_KEY_BYTES`], and
+/// [`MAX_CACHED_BYTES`]. Every method reads live `App` state on invocation, and pinned roots drop
+/// on close, eviction, idle trim, or VM teardown.
+#[derive(Default)]
+struct PtyHandles {
+    map: HashMap<PtyKey, JsObj>,
+    bytes: usize,
+}
+
+impl PtyHandles {
+    fn sub_bytes(&mut self, n: usize) {
+        let delta = self.bytes.min(n);
+        self.bytes -= delta;
+        if delta > 0 {
+            PTY_HANDLES_BYTES.fetch_sub(delta, Ordering::Relaxed);
+        }
+    }
+
+    fn shrink_slack(&mut self) {
+        if self.map.is_empty() {
+            if self.map.capacity() > 0 {
+                self.map.shrink_to_fit();
+            }
+        } else if self.map.capacity() > self.map.len().saturating_mul(2).max(16) {
+            self.map.shrink_to(self.map.len().max(16));
+        }
+    }
+
+    fn retain_running(&mut self, app: &App, is_running: fn(&App, &str, &str) -> bool) {
+        let mut removed = 0usize;
+        self.map.retain(|k, _| {
+            if is_running(app, &k.sid, &k.id) {
+                true
+            } else {
+                removed = removed.saturating_add(entry_bytes(k.sid.len(), k.id.len()));
+                false
+            }
+        });
+        if removed > 0 {
+            self.sub_bytes(removed);
+        }
+    }
+
+    fn remove(&mut self, lookup: &(dyn PtyKeyRef + '_)) {
+        if let Some((old, _)) = self.map.remove_entry(lookup) {
+            self.sub_bytes(entry_bytes(old.sid.len(), old.id.len()));
+            self.shrink_slack();
+        }
+    }
+
+    fn clear(&mut self) {
+        if self.map.is_empty() {
+            return;
+        }
+        self.map.clear();
+        let all = self.bytes;
+        self.sub_bytes(all);
+        self.shrink_slack();
+    }
+
+    fn insert(&mut self, key: PtyKey, pin: JsObj) {
+        let added = entry_bytes(key.sid.len(), key.id.len());
+        if added > MAX_CACHED_BYTES {
+            return;
+        }
+        if !self.map.contains_key(&key)
+            && (self.map.len() >= MAX_CACHED_PTYS
+                || self.bytes.saturating_add(added) > MAX_CACHED_BYTES)
+        {
+            cx::with_app(|app| {
+                if let Some(m) = crate::terminal::split::ready_module(app) {
+                    self.retain_running(app, m.terminal_running);
+                }
+            });
+            while self.map.len() >= MAX_CACHED_PTYS
+                || self.bytes.saturating_add(added) > MAX_CACHED_BYTES
+            {
+                let Some(evict) = self.map.keys().next().cloned() else {
+                    break;
+                };
+                if self.map.remove(&evict).is_some() {
+                    self.sub_bytes(entry_bytes(evict.sid.len(), evict.id.len()));
+                }
+            }
+            self.shrink_slack();
+        }
+        if self.map.insert(key, pin).is_none() {
+            self.bytes += added;
+            PTY_HANDLES_BYTES.fetch_add(added, Ordering::Relaxed);
+        }
+    }
+}
+
+impl Drop for PtyHandles {
+    fn drop(&mut self) {
+        let all = self.bytes;
+        self.sub_bytes(all);
+    }
+}
+
+/// Whether any plugin VM currently caches at least one `PtySession` handle.
+#[inline]
+pub(crate) fn has_cached_handles() -> bool {
+    PTY_HANDLES_BYTES.load(Ordering::Relaxed) != 0
+}
+
+/// Trims stale `PtySession` handles from `session`'s per-VM cache without entering JS.
+///
+/// For a window VM (`Some(app)`), retains only handles whose terminal is currently running (and
+/// clears on `full_rest` when the split terminal chunk is unloaded). For a shared app-half VM
+/// (`None`), clears all cached handles because terminals may belong to another window.
+pub(crate) fn trim_session(session: &Session, app: Option<&App>, full_rest: bool) {
+    session.with_user_data_mut::<PtyHandles, _>(|c| match app {
+        Some(app) => {
+            if let Some(m) = crate::terminal::split::ready_module(app) {
+                c.retain_running(app, m.terminal_running);
+                c.shrink_slack();
+            } else if full_rest {
+                c.clear();
+            }
+        }
+        None => c.clear(),
+    });
+}
+
+/// Approximate process-wide heap bytes retained across all per-VM `PtySession` handle caches
+/// (sum of `size_of::<(PtyKey, JsObj)>() + 1 + sid.len() + id.len()`; disjoint from
+/// `app.plugins.vm_*`, `app.plugins.host_tables`, off-allocator rows, and `memory.residency`).
+#[cfg(feature = "perf-monitor")]
+#[inline]
+pub(crate) fn estimated_bytes() -> usize {
+    PTY_HANDLES_BYTES.load(Ordering::Relaxed)
+}
+
+/// Returns a frozen `PtySession` for terminal `id` of session `sid`, reusing the per-VM cache when
+/// present (oversized keys over [`MAX_KEY_BYTES`] are still frozen and returned uncached).
 fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
+    let cacheable = sid.len().checked_add(id.len()).is_some_and(|n| n <= MAX_KEY_BYTES);
+    if cacheable {
+        let cached = {
+            let lookup: &(dyn PtyKeyRef + '_) = &(sid, id);
+            ctx.with_user_data::<PtyHandles, _>(|c| c.map.get(lookup).cloned())
+                .flatten()
+        };
+        if let Some(found) = cached {
+            return found.val(ctx);
+        }
+    }
+
     let obj = ctx.new_object(6);
     set_str_field(ctx, obj, "Id", id);
     set_str_field(ctx, obj, "sessionId", sid);
 
-    let (s_title, i_title) = (sid.to_owned(), id.to_owned());
+    let sid_arc: Arc<str> = Arc::from(sid);
+    let id_arc: Arc<str> = Arc::from(id);
+
+    let (s_title, i_title) = (Arc::clone(&sid_arc), Arc::clone(&id_arc));
     method(ctx, obj, "Title", move |ctx, _| {
-        cx::read(Dep::Terminals(s_title.clone()));
+        cx::read(Dep::Terminals(s_title.as_ref().to_owned()));
         let title = with_app("PtySession.Title", |app| {
             Ok(crate::terminal::split::ready_module(app)
                 .map_or_else(String::new, |m| (m.terminal_title)(app, &s_title, &i_title)))
@@ -180,9 +406,9 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
         Ok(ctx.new_str(&title))
     });
 
-    let (s_run, i_run) = (sid.to_owned(), id.to_owned());
+    let (s_run, i_run) = (Arc::clone(&sid_arc), Arc::clone(&id_arc));
     method(ctx, obj, "Running", move |_, _| {
-        cx::read(Dep::Terminals(s_run.clone()));
+        cx::read(Dep::Terminals(s_run.as_ref().to_owned()));
         let running = with_app("PtySession.Running", |app| {
             Ok(crate::terminal::split::ready_module(app)
                 .is_some_and(|m| (m.terminal_running)(app, &s_run, &i_run)))
@@ -190,9 +416,9 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
         Ok(Val::bool(running))
     });
 
-    let (s_close, i_close) = (sid.to_owned(), id.to_owned());
-    method(ctx, obj, "Close", move |_, _| {
-        let (sid, id) = (s_close.clone(), i_close.clone());
+    let (s_close, i_close) = (Arc::clone(&sid_arc), Arc::clone(&id_arc));
+    method(ctx, obj, "Close", move |ctx, _| {
+        let (sid, id) = (Arc::clone(&s_close), Arc::clone(&i_close));
         with_app("PtySession.Close", |app| {
             let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&sid));
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
@@ -202,13 +428,15 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
             }));
             Ok(())
         })?;
+        let lookup: &(dyn PtyKeyRef + '_) = &(s_close.as_ref(), i_close.as_ref());
+        ctx.with_user_data_mut::<PtyHandles, _>(|c| c.remove(lookup));
         Ok(Val::UNDEFINED)
     });
 
-    let (s_write, i_write) = (sid.to_owned(), id.to_owned());
+    let (s_write, i_write) = (Arc::clone(&sid_arc), Arc::clone(&id_arc));
     method(ctx, obj, "Write", move |ctx, args| {
         let text = arg_str(ctx, args, 0)?;
-        let (sid, id) = (s_write.clone(), i_write.clone());
+        let (sid, id) = (Arc::clone(&s_write), Arc::clone(&i_write));
         with_app("PtySession.Write", |app| {
             let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&sid));
             app.later(Box::new(move |s: &mut App, _: &mut Tx| {
@@ -220,6 +448,15 @@ fn session(ctx: &mut HostCtx<'_>, sid: &str, id: &str) -> Val {
         })?;
         Ok(Val::UNDEFINED)
     });
+
+    if ctx.obj_freeze(obj)
+        && cacheable
+        && let Some(pin) = JsObj::pin(ctx, obj)
+    {
+        ctx.with_user_data_or_default::<PtyHandles, _>(|c| {
+            c.insert(PtyKey { sid: sid_arc, id: id_arc }, pin);
+        });
+    }
 
     obj
 }
@@ -350,16 +587,16 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                 .map(str::to_owned)
                 .or_else(|| app.active_session_id().map(str::to_owned))
                 .unwrap_or_default();
-            cx::read(Dep::TerminalScreen(sid.clone()));
             crate::terminal::split::request_load_from_render(app);
-            return Ok(crate::terminal::split::render_lazy(app, &pal, "terminal-narrow-split", |m| {
+            let el = crate::terminal::split::render_lazy(app, &pal, "terminal-narrow-split", |m| {
                 (m.render_narrow)(app, &pal, &sid)
-            }));
+            });
+            cx::read(Dep::TerminalScreen(sid));
+            return Ok(el);
         }
         let sid = handle_field(a, "session", "sessionId")
             .ok_or("ui.terminalSurface needs a session from Terminal.Attach")?;
         let id = handle_field(a, "session", "Id").unwrap_or_default();
-        cx::read(Dep::TerminalScreen(sid.clone()));
         let size = (
             a.number("width").unwrap_or(0.0) as f32,
             a.number("height").unwrap_or(0.0) as f32,
@@ -367,10 +604,13 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let scale = rune::Tracked::untracked(&app.plugins).panel_scale.get();
         let focused = a.flag("focused");
         crate::terminal::split::request_load_from_render(app);
-        let key = format!("terminal-split-{id}");
-        Ok(crate::terminal::split::render_lazy(app, &pal, &key, |m| {
-            (m.render_surface)(app, &pal, &sid, &id, size, scale, focused)
-        }))
+        let el = with_prefixed_key("terminal-split-", &id, |key| {
+            crate::terminal::split::render_lazy(app, &pal, key, |m| {
+                (m.render_surface)(app, &pal, &sid, &id, size, scale, focused)
+            })
+        });
+        cx::read(Dep::TerminalScreen(sid));
+        Ok(el)
     })
     .ok_or_else(|| "ui.terminalSurface draws only in a render".to_owned())?
 }

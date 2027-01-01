@@ -229,6 +229,7 @@ fn auth_choices(servers: &[McpServer], integrations: &[IntegrationInfo]) -> Vec<
                         McpServerStatus::Disabled(_) => Some("disabled".to_owned()),
                         _ => None,
                     },
+                    keywords: &[],
                 }
             })
         })

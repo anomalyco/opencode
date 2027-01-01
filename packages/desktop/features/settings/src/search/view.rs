@@ -1,5 +1,7 @@
 //! Rail search input and result list views for Settings search (`settings/search.tsx`, `search.css`).
 
+use std::rc::Rc;
+
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
@@ -131,6 +133,16 @@ fn field_inner(s: &dyn SettingsHost, p: &Pal, narrow: bool, ops: &dyn field_ops:
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .label_static(t!("settings.search.placeholder"));
+    let searching = super::active(s);
+    let active_id = searching
+        .then(|| {
+            let (list, _) = shown(s);
+            (!list.is_empty()).then(|| format!("settings-result-{}", active_index(&list, s.settings_pages().find.highlighted.as_deref())))
+        })
+        .flatten();
+    let empty = searching && active_id.is_none();
+    let input = opencode_ui::dialog::combobox_field(input, active_id);
+    let input = if empty { input.described_by("settings-search-empty") } else { input };
     field
         // `search.css`: the page rows below inset their icons 6; the other 2 goes after the icon,
         // so the text still starts where it did.
@@ -185,7 +197,7 @@ fn results_with_inner(
     let active = active_index(&list, s.settings_pages().find.highlighted.as_deref());
     let active_fill = if p.dark { rune::Color::WHITE.alpha(0.10) } else { p.hover };
     let fold = rune_kit::search::Fold::for_language(opencode_i18n::locale().tag());
-    let mut body = col().key("settings-results-list").w_full().pt(6.0).px(6.0).pb(8.0);
+    let mut body = col().key("settings-results-list").role("listbox").label_static(t!("settings.search.placeholder")).w_full().pt(6.0).px(6.0).pb(8.0);
     let mut at = 0;
     let groups: Vec<&'static str> = list.iter().map(category).fold(Vec::new(), |mut v, c| {
         if !v.contains(&c) {
@@ -198,6 +210,8 @@ fn results_with_inner(
         let icons = entries.iter().any(|e| e.top || e.project.is_some());
         let mut section = col()
             .key(format!("settings-results-{group}"))
+            .role("group")
+            .label_static(category_label(group))
             .w_full()
             .gap(1.0)
             .pb(16.0)
@@ -220,6 +234,7 @@ fn results_with_inner(
                     .role("option")
                     .label(e.title.clone())
                     .focus_selected(at == active)
+                    .position_in_set(at + 1, list.len())
                     .w_full()
                     .h(36.0)
                     .px(12.0)
@@ -273,9 +288,11 @@ fn results_with_inner(
 
 /// A title with the query's first match in the accent (`SearchHighlight`).
 fn highlight(p: &Pal, fold: &rune_kit::search::Fold, title: &str, query: &str) -> El {
-    let t = text(title.to_owned()).font(ROW).color(p.text).truncate().shrink().min_w(0.0);
-    match fold.find(title, query).first() {
-        Some(r) => t.spans(vec![rune::Span::new(r.start, r.end).color(p.accent)]),
-        None => t,
+    let t = text(title).font(ROW).color(p.text).truncate().shrink().min_w(0.0);
+    let matches = fold.find(title, query);
+    let Some(r) = matches.first() else { return t };
+    if let (Ok(start), Ok(end)) = (u32::try_from(r.start), u32::try_from(r.end)) {
+        return t.color_spans_shared(Rc::from([rune::ColorSpan::new(start, end, p.accent)]));
     }
+    t
 }

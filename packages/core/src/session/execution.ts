@@ -1,13 +1,13 @@
 export * as SessionExecution from "./execution.js"
 
-import { Cause, Clock, Context, Effect, Exit, Layer, Option } from "effect"
+import { Cause, Clock, Context, Effect, Exit, Layer } from "effect"
 import { Bus } from "../bus.js"
 import { CodeModeJob } from "../codemode/job.js"
 import { Database } from "../database/database.js"
-import { Flag } from "../flag.js"
 import { Job } from "../job.js"
 import { Instance } from "../instance/service.js"
 import { SessionBackground } from "./background.js"
+import { SessionCompaction } from "./compaction.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionDoorbell } from "./doorbell.js"
 import { SessionEvent } from "./event.js"
@@ -17,6 +17,7 @@ import { SessionProjector } from "./projector.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
+import { SessionStopTree } from "./stop-tree.js"
 import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
 import { toSessionError } from "./to-session-error.js"
@@ -65,7 +66,10 @@ export interface Interface {
   readonly silenceIdle?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
   /** Rechecks every held subagent report after blocking inbox work is cancelled. */
   readonly recheckSubagentReports?: () => Effect.Effect<void>
-  /** Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart. */
+  /**
+   * Restores held-report bookkeeping for a rehydrated unclaimed subagent row after restart.
+   * Global rechecks skip the entry until `recheckSubagent(sessionID, { restart: true })` runs.
+   */
   readonly restoreHeldSubagent?: (sessionID: SessionSchema.ID, afterSeq?: number) => Effect.Effect<void>
   /** Stops a cancelled idle held subagent's tree and optionally delivers its cancelled report. */
   readonly cancelIdleSubagent?: (
@@ -160,9 +164,35 @@ export const layer = Layer.effect(
     // poke and draining dependencies bind late to the coordinator the hooks belong to.
     const holder: {
       coordinator?: SessionRunCoordinator.Coordinator<SessionSchema.ID, SessionRunner.RunError, InterruptReason>
+      interrupt?: (sessionID: SessionSchema.ID) => Effect.Effect<boolean>
+      recheckAll?: () => Effect.Effect<void>
     } = {}
     const poke = (sessionID: SessionSchema.ID) =>
       Effect.suspend(() => (holder.coordinator ? holder.coordinator.poke(sessionID) : Effect.void))
+    const awaitIdle = (sessionID: SessionSchema.ID) =>
+      Effect.suspend<void, never, never>(() =>
+        holder.coordinator ? holder.coordinator.awaitIdle(sessionID) : Effect.void,
+      )
+    const interruptHeld = (sessionID: SessionSchema.ID) =>
+      Effect.suspend<boolean, never, never>(() =>
+        holder.interrupt ? holder.interrupt(sessionID) : Effect.succeed(false),
+      )
+    const { stopTree } = SessionStopTree.make(
+      {
+        inbox: (sessionID) => inbox.list(sessionID),
+        cancelInbox: ({ sessionID, inboxID }) =>
+          inbox
+            .cancel({ sessionID, id: inboxID })
+            .pipe(Effect.tap(() => (holder.recheckAll ? holder.recheckAll() : Effect.void))),
+        list: (filter) => store.list(filter).pipe(Effect.map((data) => ({ data }))),
+        interrupt: interruptHeld,
+        wait: awaitIdle,
+        active: Effect.suspend<ReadonlySet<SessionSchema.ID>, never, never>(() =>
+          holder.coordinator ? holder.coordinator.active : Effect.succeed(new Set<SessionSchema.ID>()),
+        ),
+      },
+      jobs,
+    )
     const background = CodeModeJob.make(jobs, SessionSynthetic.make(store, inbox, poke), scope)
     const subagentReport = SubagentReport.make({
       store,
@@ -180,19 +210,32 @@ export const layer = Layer.effect(
         Effect.suspend<boolean, never, never>(() =>
           holder.coordinator ? holder.coordinator.isActive(sessionID) : Effect.succeed(false),
         ),
-      awaitIdle: (sessionID) =>
-        Effect.suspend<void, never, never>(() =>
-          holder.coordinator ? holder.coordinator.awaitIdle(sessionID) : Effect.void,
-        ),
-      // SessionExecution is Global-scoped while Flag.Service is Location-scoped; resolve the predicate
-      // through the Session's Location. Tests without a Flag location default to the flag off.
-      subagentJoinEnabled: SubagentReport.subagentJoinEnabledFor(store, instances),
-      pending: (sessionID) => SessionBackground.pendingInbox(db, store, sessionID),
+      awaitIdle,
+      pending: (sessionID) => SessionBackground.pendingInbox(db, store, sessionID, { skipIdleNotices: true }),
+      stopTree,
+      interrupt: interruptHeld,
     })
+    holder.recheckAll = () => subagentReport.recheckAll()
     yield* Effect.acquireRelease(
       jobs.onSettled(() => subagentReport.recheckAll()),
       (unsubscribe) => unsubscribe,
     )
+    // Stops the Session's background summary without booting an instance that holds none. Forked, so an interrupt
+    // never waits on an instance still booting, but only after reading the Session: a removal deletes it next.
+    const cancelCompaction = (sessionID: SessionSchema.ID) =>
+      Effect.gen(function* () {
+        const session = yield* store.get(sessionID)
+        if (!session) return
+        yield* Effect.gen(function* () {
+          if (instances.live && !(yield* instances.live(session))) return
+          yield* SessionCompaction.Service.use((compaction) => compaction.cancel(sessionID)).pipe(
+            instances.provide(session),
+          )
+        }).pipe(
+          Effect.ignoreCause({ log: "Warn", message: "Failed to stop background compaction" }),
+          Effect.forkIn(scope),
+        )
+      })
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
     // Stops a running execution as a user's stop, silencing its doorbell without resuming control work.
@@ -212,11 +255,6 @@ export const layer = Layer.effect(
       const session = yield* store.get(sessionID)
       if (!session) return yield* Effect.die(new Error(`Session not found: ${sessionID}`))
       const result = yield* Effect.gen(function* () {
-        const subagentJoin = Option.match(yield* Effect.serviceOption(Flag.Service), {
-          onNone: () => false,
-          onSome: (flags) => flags.current().subagent_join.enabled,
-        })
-        subagentReport.setJoin(sessionID, subagentJoin)
         return yield* SessionRunner.Service.use((runner) =>
           runner.drain({
             sessionID,
@@ -297,6 +335,9 @@ export const layer = Layer.effect(
           return yield* exit
         }),
       silenceIdle,
+      // Recheck once a session leaves activeNonStopping so held ancestors waiting on a descendant
+      // that emitted no report (e.g. compaction-only or empty wake) do not stay held.
+      idle: () => subagentReport.recheckAll(),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>
         reportLifecycle(
@@ -345,29 +386,33 @@ export const layer = Layer.effect(
     holder.coordinator = coordinator
 
     interruption = coordinator.interruption
+    const interrupt: Interface["interrupt"] = (sessionID, options) =>
+      Effect.gen(function* () {
+        const { interrupted, resumable } = yield* db
+          .transaction(() =>
+            Effect.gen(function* () {
+              // `resume` checks the control boundary to decide whether to ring. Once rung, the
+              // boolean doorbell drains queued prompts in order after the control work finishes.
+              const next = options?.resume ? yield* SessionInbox.boundary(db, sessionID, "control") : undefined
+              const resumable = next?._tag === "Control" || next?._tag === "Promote"
+              yield* SessionDoorbell.silence(db, sessionID)
+              if (resumable) yield* SessionDoorbell.ring(db, sessionID)
+              return { interrupted: yield* coordinator.interrupt(sessionID, "user"), resumable }
+            }),
+          )
+          .pipe(Effect.orDie)
+        // An interrupted execution starts the successor when it settles. Otherwise the Session
+        // was idle, settling or already stopping: poke it so the ring is heard.
+        if (resumable) yield* coordinator.poke(sessionID)
+        // A background summary outlives the turn that started it, so stop it even when the Session is idle.
+        yield* cancelCompaction(sessionID)
+        return interrupted
+      })
+    holder.interrupt = (sessionID) => interrupt(sessionID)
     return Service.of({
       active: coordinator.active,
       isActive: coordinator.isActive,
-      interrupt: (sessionID, options) =>
-        Effect.gen(function* () {
-          const { interrupted, resumable } = yield* db
-            .transaction(() =>
-              Effect.gen(function* () {
-                // `resume` checks the control boundary to decide whether to ring. Once rung, the
-                // boolean doorbell drains queued prompts in order after the control work finishes.
-                const next = options?.resume ? yield* SessionInbox.boundary(db, sessionID, "control") : undefined
-                const resumable = next?._tag === "Control" || next?._tag === "Promote"
-                yield* SessionDoorbell.silence(db, sessionID)
-                if (resumable) yield* SessionDoorbell.ring(db, sessionID)
-                return { interrupted: yield* coordinator.interrupt(sessionID, "user"), resumable }
-              }),
-            )
-            .pipe(Effect.orDie)
-          // An interrupted execution starts the successor when it settles. Otherwise the Session
-          // was idle, settling or already stopping: poke it so the ring is heard.
-          if (resumable) yield* coordinator.poke(sessionID)
-          return interrupted
-        }),
+      interrupt,
       resume: coordinator.run,
       wake: coordinator.wake,
       poke: coordinator.poke,

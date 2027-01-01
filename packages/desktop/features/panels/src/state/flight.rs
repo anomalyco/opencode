@@ -64,6 +64,9 @@ pub(super) fn step(host: &dyn PanelsHost, event: PaneFlightEvent) -> Option<Pane
 
 /// Records that a pane opened or closed so same-frame poll passes keep the commit animated.
 pub fn note_moved(host: &dyn PanelsHost) {
+    if host.reduced_motion() || opencode_ui::style::settled_software() {
+        return;
+    }
     step(host, PaneFlightEvent::Moved);
 }
 

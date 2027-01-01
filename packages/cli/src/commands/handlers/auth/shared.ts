@@ -16,13 +16,20 @@ export function request<A>(run: (signal: AbortSignal) => Promise<A>) {
 }
 
 export const loadIntegrations = Effect.fn("cli.auth.integrations")(function* (client: OpenCodeClient) {
-  yield* waitForPlugins(client, location.directory)
+  // Auth flows work with the integrations loaded so far rather than failing on a slow plugin.
+  yield* waitForPlugins(client, location.directory).pipe(Effect.ignore)
   return yield* request((signal) => client.integration.list({ location }, { signal })).pipe(
     Effect.map((response) =>
       response.data.toSorted((a, b) => Number(b.id === "opencode-go") - Number(a.id === "opencode-go")),
     ),
   )
 })
+
+const integrationAliases = new Map([
+  ["console", "opencode"],
+  ["zen", "opencode"],
+  ["go", "opencode"],
+])
 
 export const resolveIntegration = Effect.fn("cli.auth.resolve-integration")(function* (
   integrations: IntegrationInfo[],
@@ -40,6 +47,9 @@ export const resolveIntegration = Effect.fn("cli.auth.resolve-integration")(func
       ),
     )
   }
+  const alias = integrationAliases.get(normalized.toLowerCase())
+  const byAlias = alias ? integrations.find((integration) => integration.id === alias) : undefined
+  if (byAlias) return byAlias
   return yield* Effect.fail(new Error(`Integration not found: ${target}`))
 })
 

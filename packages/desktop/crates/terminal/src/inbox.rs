@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Sender;
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::persistent_pty::{Socket, tcp};
+use crate::persistent_pty::Socket;
 use crate::pty::WorkerCmd;
 
 #[derive(Clone)]
@@ -73,15 +73,19 @@ impl SocketWait {
 
     /// Starts watching `socket` (non-blocking from here on) and returns an owning guard that
     /// deregisters it before `socket` is dropped, including when the worker unwinds.
-    pub(crate) fn watch(&self, socket: Socket) -> std::io::Result<WatchedSocket<'_>> {
-        let stream = tcp(&socket);
-        stream.set_nonblocking(true)?;
-        // SAFETY: `WatchedSocket` owns `socket`, never exposes `&mut Socket` while registered so
-        // the underlying `TcpStream` cannot be swapped or closed early, and calls `poller.delete`
-        // in `deregister` (invoked from both `close_blocking` and `Drop`) before Rust drops
-        // `self.socket`. If `WatchedSocket` is leaked via `mem::forget`, `socket` leaks with it.
-        #[allow(unsafe_code)]
-        unsafe { self.poller.add(stream, polling::Event::readable(Self::KEY)) }?;
+    pub(crate) fn watch(self: &Arc<Self>, socket: Socket) -> std::io::Result<WatchedSocket<'_>> {
+        socket.set_nonblocking(true)?;
+        if let Some(stream) = socket.tcp_ref() {
+            // SAFETY: `WatchedSocket` owns `socket`, never exposes `&mut Socket` while registered so
+            // the underlying `TcpStream` cannot be swapped or closed early, and calls `poller.delete`
+            // in `deregister` (invoked from both `close_blocking` and `Drop`) before Rust drops
+            // `self.socket`. If `WatchedSocket` is leaked via `mem::forget`, `socket` leaks with it.
+            #[allow(unsafe_code)]
+            unsafe { self.poller.add(stream, polling::Event::readable(Self::KEY)) }?;
+        } else {
+            let wake_wait = Arc::clone(self);
+            socket.set_readiness_waker(Some(Arc::new(move || wake_wait.notify())));
+        }
         Ok(WatchedSocket {
             reg: Registration::Registered(self),
             socket,
@@ -125,7 +129,11 @@ impl WatchedSocket<'_> {
         let Registration::Registered(wait) = self.reg else {
             return;
         };
-        if wait.poller.modify(tcp(&self.socket), polling::Event::new(SocketWait::KEY, true, write)).is_err() {
+        if let Some(stream) = self.socket.tcp_ref() {
+            if wait.poller.modify(stream, polling::Event::new(SocketWait::KEY, true, write)).is_err() {
+                return;
+            }
+        } else if self.socket.p2p_has_readable() {
             return;
         }
         self.events.clear();
@@ -134,7 +142,11 @@ impl WatchedSocket<'_> {
 
     fn deregister(&mut self) {
         if let Registration::Registered(wait) = std::mem::replace(&mut self.reg, Registration::Detached) {
-            wait.poller.delete(tcp(&self.socket)).ok();
+            if let Some(stream) = self.socket.tcp_ref() {
+                wait.poller.delete(stream).ok();
+            } else {
+                self.socket.set_readiness_waker(None);
+            }
         }
     }
 
@@ -144,10 +156,9 @@ impl WatchedSocket<'_> {
     pub(crate) fn close_blocking(mut self) {
         const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
         self.deregister();
-        let stream = tcp(&self.socket);
-        stream.set_write_timeout(Some(CLOSE_TIMEOUT)).ok();
-        stream.set_read_timeout(Some(CLOSE_TIMEOUT)).ok();
-        stream.set_nonblocking(false).ok();
+        self.socket.set_write_timeout(Some(CLOSE_TIMEOUT)).ok();
+        self.socket.set_read_timeout(Some(CLOSE_TIMEOUT)).ok();
+        self.socket.set_nonblocking(false).ok();
         self.socket.close(None).ok();
     }
 }
@@ -175,7 +186,9 @@ impl SocketWait {
     }
 
     pub(crate) fn notify(&self) {
-        self.woken.store(true, std::sync::atomic::Ordering::Release);
+        if self.woken.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
         let task = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(task) = task {
             task.wake();
@@ -186,18 +199,37 @@ impl SocketWait {
     pub(crate) async fn wait(&self, timeout: Option<std::time::Duration>) {
         use std::sync::atomic::Ordering;
         use std::task::Poll;
+        if self.woken.swap(false, Ordering::AcqRel) {
+            return;
+        }
         let mut timer: Option<TimerGuard> = None;
-        let expired = std::rc::Rc::new(std::cell::Cell::new(false));
         std::future::poll_fn(|cx| {
-            if self.woken.swap(false, Ordering::AcqRel) || expired.get() {
+            if self.woken.swap(false, Ordering::AcqRel) {
                 return Poll::Ready(());
             }
-            let prev = self.task.lock().unwrap_or_else(|e| e.into_inner()).replace(cx.waker().clone());
+            if timer.as_ref().is_some_and(|t| t.expired.get()) {
+                let prev = self.task.lock().unwrap_or_else(|e| e.into_inner()).take();
+                drop(prev);
+                return Poll::Ready(());
+            }
+            let (ready, prev) = {
+                let mut slot = self.task.lock().unwrap_or_else(|e| e.into_inner());
+                if self.woken.swap(false, Ordering::AcqRel) {
+                    (true, None)
+                } else if slot.as_ref().is_some_and(|w| w.will_wake(cx.waker())) {
+                    (false, None)
+                } else {
+                    (false, slot.replace(cx.waker().clone()))
+                }
+            };
             drop(prev);
+            if ready {
+                return Poll::Ready(());
+            }
             if timer.is_none()
                 && let Some(delay) = timeout
             {
-                timer = set_timer(delay, expired.clone(), cx.waker().clone());
+                timer = set_timer(delay, cx.waker().clone());
             }
             Poll::Pending
         })
@@ -226,18 +258,15 @@ impl Drop for TimerGuard {
 
 /// Schedules `task` to wake once `delay` has passed; returns a guard that cancels on drop.
 #[cfg(target_arch = "wasm32")]
-fn set_timer(
-    delay: std::time::Duration,
-    expired: std::rc::Rc<std::cell::Cell<bool>>,
-    task: std::task::Waker,
-) -> Option<TimerGuard> {
+fn set_timer(delay: std::time::Duration, task: std::task::Waker) -> Option<TimerGuard> {
     use wasm_bindgen::JsCast;
-    let fired = expired.clone();
+    let window = web_sys::window()?;
+    let expired = std::rc::Rc::new(std::cell::Cell::new(false));
+    let fired = std::rc::Rc::clone(&expired);
     let callback = wasm_bindgen::closure::Closure::once(move || {
         fired.set(true);
         task.wake();
     });
-    let window = web_sys::window()?;
     let id = window
         .set_timeout_with_callback_and_timeout_and_arguments_0(
             callback.as_ref().unchecked_ref(),

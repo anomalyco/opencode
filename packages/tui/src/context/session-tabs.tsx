@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal, on, onCleanup } from "solid-js"
+import { createEffect, createMemo, createSignal, mapArray, on, onCleanup } from "solid-js"
 import { createStore } from "solid-js/store"
 import { useKeyboard, useRenderer } from "@opentui/solid"
 import { isDeepEqual } from "remeda"
@@ -118,7 +118,14 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       )
     }
 
-    const root = (sessionID: string) => data.session.root(sessionID)
+    // A direct link may open a side thread before we have listed its parent's threads.
+    createEffect(() => {
+      if (route.data.type !== "session") return
+      void data.session.syncSideParent(route.data.sessionID).catch(() => undefined)
+    })
+
+    // A /btw side thread stays in its session's tab.
+    const root = (sessionID: string) => data.session.root(data.session.sideParent(sessionID) ?? sessionID)
     const title = (sessionID: string, persisted?: string, fallback?: string) => {
       const session = data.session.get(sessionID)
       return session?.title ?? persisted ?? fallback ?? (session ? withTimestampedFallback(session) : undefined)
@@ -140,10 +147,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       unread: {},
     })
     const current = () => (route.data.type === "session" ? root(route.data.sessionID) : undefined)
+    // Sessions mounted beside the routed one (such as an open /btw side panel) stay retained until unmounted.
+    const [held, setHeld] = createSignal<readonly string[]>([])
     createSessionRetention({
       session: data.session,
       current: () => (route.data.type === "session" ? route.data.sessionID : undefined),
-      keep: () => (enabled() ? state().tabs.map((tab) => tab.sessionID) : []),
+      keep: () => [...(enabled() ? state().tabs.map((tab) => tab.sessionID) : []), ...held()],
       limit: 3,
     })
     const newTab = createMemo((open = false) => {
@@ -161,7 +170,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
       if (index !== -1) return { sessionID, index }
       if (previous?.sessionID === sessionID) return previous
     })
-    const status = (sessionID: string) => {
+    const computeStatus = (sessionID: string) => {
       const session = root(sessionID)
       const members = family(session)
       return {
@@ -179,14 +188,25 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
             ? ("question" as const)
             : (false as const),
         // Parked synthetic context (user shells, plan reminders) stays pending without execution; only work counts as busy.
-        busy: members.some(
-          (id) =>
-            data.session.status(id) === "running" ||
-            data.session.pending.list(id).some((item) => item.type !== "synthetic"),
-        ),
+        // An input admitted before the latest idle was left behind by a run that settled without it (e.g. one that
+        // failed before promotion), so nothing is working on it.
+        busy: members.some((id) => {
+          if (data.session.status(id) === "running") return true
+          const idle = data.session.get(id)?.time.idle
+          return data.session.pending
+            .list(id)
+            .some((item) => item.type !== "synthetic" && (idle === undefined || item.time.created > idle))
+        }),
         renaming: data.session.title.pending(session),
       }
     }
+    // One memo per open tab, shared by the tab strip and program status, so each family is scanned once per change.
+    const tabStatuses = mapArray(
+      () => (enabled() ? state().tabs.map((tab) => tab.sessionID) : []),
+      (sessionID) => [sessionID, createMemo(() => computeStatus(sessionID))] as const,
+    )
+    const tabStatus = createMemo(() => new Map(tabStatuses()))
+    const status = (sessionID: string) => tabStatus().get(sessionID)?.() ?? computeStatus(sessionID)
 
     // The tab strip is shared between terminals. Only keep visits while the tab stays open here.
     const programSessions = createMemo<Set<string>>((previous) => {
@@ -197,6 +217,7 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         if (tab.sessionID === viewed || previous?.has(tab.sessionID)) ids.add(tab.sessionID)
       })
       if (viewed) ids.add(viewed)
+      if (previous?.size === ids.size && Array.from(ids).every((id) => previous.has(id))) return previous
       return ids
     })
     createProgramStatus({
@@ -366,6 +387,8 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
     )
     onCleanup(
       event.on("session.deleted", (evt) => {
+        // Deleting a side thread leaves its session's tab open.
+        if (data.session.sideParent(evt.data.sessionID)) return
         const target = root(evt.data.sessionID)
         setClosedTabs((entries) => entries.filter((entry) => entry.tab.sessionID !== target))
         remove(evt.data.sessionID, enabled())
@@ -423,6 +446,15 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         const target = root(sessionID)
         if (!state().tabs.some((tab) => tab.sessionID === target)) return
         return scrollAnchors.get(sessionID)
+      },
+      retain(sessionID: string) {
+        setHeld((list) => [...list, sessionID])
+        return () =>
+          setHeld((list) => {
+            const index = list.indexOf(sessionID)
+            if (index === -1) return list
+            return [...list.slice(0, index), ...list.slice(index + 1)]
+          })
       },
       setScrollAnchor(sessionID: string, anchor: ScrollAnchor | undefined) {
         const target = root(sessionID)

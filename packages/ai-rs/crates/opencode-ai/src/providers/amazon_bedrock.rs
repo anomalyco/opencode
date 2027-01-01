@@ -2,7 +2,6 @@
 //!
 //! Port of `packages/ai/src/providers/amazon-bedrock.ts` and `amazon-bedrock/mantle/*`.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -19,10 +18,9 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
 use crate::schema::options::{
-    ExplicitCacheCapability, HttpOptions, NativeOptions, TimeoutConfig, ToolUpdateKind,
-    deep_merge_json,
+    ExplicitCacheCapability, HttpOptions, NativeMap, TimeoutOptions, deep_merge_json,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 
@@ -31,6 +29,10 @@ use crate::transport::{BoxFuture, ExecutedResponse, RequestExecutor};
 struct MantleMessagesProtocol;
 
 impl LanguageProtocol for MantleMessagesProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(&AnthropicMessagesProtocol)
+    }
+
     fn id(&self) -> &'static str {
         AnthropicMessagesProtocol.id()
     }
@@ -39,56 +41,36 @@ impl LanguageProtocol for MantleMessagesProtocol {
         anthropic_messages::PATH
     }
 
-    fn path_for(&self, _request: &Request) -> Cow<'static, str> {
-        Cow::Borrowed(anthropic_messages::PATH)
-    }
-
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        AnthropicMessagesProtocol.fixed_headers()
-    }
-
-    fn extra_headers(
-        &self,
-        request: &Request,
-        body: &Map<String, Value>,
-        existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        AnthropicMessagesProtocol.extra_headers(request, body, existing_headers)
-    }
-
-    fn supports_effort_updates(&self, request: &Request) -> bool {
+    fn supports_effort_updates(&self, request: &TextRequest) -> bool {
         if !AnthropicMessagesProtocol.supports_effort_updates(request) {
             return false;
         }
-        if request.model.capabilities().reasoning_updates.is_some() {
+        if request
+            .model
+            .capabilities()
+            .effective_reasoning_updates()
+            .is_some()
+        {
             return true;
         }
         claude_version(request.model.id())
             .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
     }
 
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        AnthropicMessagesProtocol.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
-        AnthropicMessagesProtocol.tool_update_placeable(request, index)
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         AnthropicMessagesProtocol.encode_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         AnthropicMessagesProtocol.decode_stream(request, response)
     }
 
     fn execute_stream<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         compiled: CompiledRequest,
         executor: &'a RequestExecutor,
-        timeouts: TimeoutConfig,
+        timeouts: TimeoutOptions,
         options: &'a RunOptions,
     ) -> BoxFuture<'a, Result<EventStream>> {
         AnthropicMessagesProtocol.execute_stream(request, compiled, executor, timeouts, options)
@@ -167,7 +149,7 @@ pub struct AmazonBedrockBuilder {
     top_p: Option<f64>,
     headers: BTreeMap<String, String>,
     http: HttpOptions,
-    native_defaults: NativeOptions,
+    native_defaults: NativeMap,
 }
 
 /// Credential configuration of an `AmazonBedrockBuilder`.
@@ -440,6 +422,10 @@ impl AmazonBedrockBuilder {
             pb = pb.header(k, v);
         }
 
+        #[cfg(feature = "catalog")]
+        {
+            pb = pb.catalog(crate::catalog::amazon_bedrock());
+        }
         pb.build_builtin()
     }
 }
@@ -448,7 +434,7 @@ impl AmazonBedrockBuilder {
 mod tests {
     use super::*;
     use crate::client::compile_request_standalone;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
     #[test]
     fn no_auth_builds_without_aws_credentials_and_keeps_caller_authorization() {
@@ -467,7 +453,7 @@ mod tests {
             provider.messages("anthropic.claude-local"),
         ] {
             assert!(matches!(model.auth(), AuthSource::None));
-            let compiled = compile_request_standalone(&Request::prompt(model, "hi"))
+            let compiled = compile_request_standalone(&TextRequest::prompt(model, "hi"))
                 .expect("compiled request");
             assert_eq!(
                 compiled

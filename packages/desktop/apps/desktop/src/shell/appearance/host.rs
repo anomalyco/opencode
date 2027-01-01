@@ -10,8 +10,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::SystemTime;
 
-use opencode_feature_settings::Settings;
+use opencode_feature_settings::{HardwareGpu, Settings};
 #[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
 use opencode_kit::model::Transcript;
@@ -19,7 +21,13 @@ use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
 use rune::{Direction, Tx};
-#[cfg(feature = "knobs")]
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
 use rune_knobs::{Group, Knob};
 use rune_knobs::Knobs;
 use serde_json::Value;
@@ -32,6 +40,18 @@ use super::custom_themes::ObservedDir;
 use super::knobs::SavedKnobs;
 use super::language::Applied;
 use super::text_rendering::Rendering;
+
+/// Classification of `<data>/last-exit.bin`, read only when a leftover GPU startup probe marker
+/// is present at launch.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviousExitKind {
+    Clean,
+    Interrupted,
+    OsException,
+    OutOfMemory,
+    OtherFatal,
+}
 
 /// Process-wide launch and storage callbacks used before a window (`App`) exists.
 ///
@@ -50,20 +70,28 @@ pub(super) struct LaunchEnv {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) data_dir: fn() -> Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
+    pub(super) logs_dir: fn() -> Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) read_previous_exit: fn() -> Option<(PreviousExitKind, SystemTime)>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_on_disk: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_boot_writes_drained: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_flush_close_confirmed: fn() -> bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) eager_fonts: fn() -> &'static [&'static [u8]],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) lazy_pua_fonts: fn() -> &'static [&'static [u8]],
     #[cfg(target_os = "linux")]
     pub(super) saved_appearance_dark: fn() -> Option<bool>,
 }
 
 /// Focused control that fades out or unmounts when blocking work moves to the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackgroundFocusOrigin {
-    Hint,
-    Timeline { was_screen_reader: bool, ring: bool },
+    Hint { prior: Option<String> },
+    Timeline { prior: Option<String>, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,
@@ -77,7 +105,7 @@ pub(crate) trait AppearanceHost {
     #[cfg(feature = "knobs")]
     fn settings_stamp(&self) -> (u64, u64);
     fn change_settings_dyn(&mut self, edit: &mut dyn FnMut(&mut Settings));
-    #[cfg(feature = "knobs")]
+    #[cfg(any(feature = "knobs", not(target_arch = "wasm32")))]
     fn persists(&self) -> bool;
 
     // --- Knobs & experimental preference mirrors ---
@@ -99,7 +127,13 @@ pub(crate) trait AppearanceHost {
     fn write_preference_switch(&mut self, write: SwitchWrite, on: bool, tx: &mut Tx);
     #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool;
-    #[cfg(feature = "knobs")]
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
+    ))]
     fn story_knob(&self, name: &str) -> Option<(&'static Group, &'static Knob)>;
     fn dev_storage_json(&self, key: &str) -> Option<Value>;
     fn dev_storage_set_json_owned(&self, key: &str, value: Value);
@@ -144,8 +178,11 @@ pub(crate) trait AppearanceHost {
 
     fn text_rendering(&self) -> Rendering;
     fn text_rendering_mut(&mut self) -> &mut Rendering;
+    fn hardware_gpu(&self) -> HardwareGpu;
     fn trace_text_renderer(&self, name: &'static str);
     fn announce_text_renderer(&mut self, title: String);
+    #[cfg(not(target_arch = "wasm32"))]
+    fn announce_cpu_renderer_recovery(&mut self);
 
     // --- Background blocking-work hint & steer dispatch ---
 

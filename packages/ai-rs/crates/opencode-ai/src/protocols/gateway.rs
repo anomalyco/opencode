@@ -4,7 +4,6 @@
 //! `provider_metadata.gateway` from streamed wire frames onto the terminal [`StreamEvent::Finish`].
 
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -12,20 +11,18 @@ use serde_json::{Map, Value};
 use crate::api::LanguageProtocol;
 use crate::error::Result;
 use crate::schema::events::{EventStream, StreamEvent};
-use crate::schema::options::{
-    NativeMetadata, ToolSchemaSanitizer, ToolUpdateKind, deep_merge_json,
-};
-use crate::schema::request::Request;
-use crate::schema::tools::ToolEntry;
+use crate::schema::options::{NativeMetadata, deep_merge_json};
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
 
 /// Output of a gateway protocol's `prepare` hook.
 pub struct PreparedGatewayRequest {
-    pub request: Request,
+    pub request: TextRequest,
     pub body_overlay: Map<String, Value>,
 }
 
-pub type GatewayPrepareFn = Arc<dyn Fn(&Request) -> Result<PreparedGatewayRequest> + Send + Sync>;
+pub type GatewayPrepareFn =
+    Arc<dyn Fn(&TextRequest) -> Result<PreparedGatewayRequest> + Send + Sync>;
 
 /// Wrapper protocol delegating to an inner [`LanguageProtocol`] while applying gateway
 /// body transforms and capturing `provider_metadata.gateway` on `Finish`.
@@ -39,7 +36,7 @@ impl GatewayProtocol {
     pub fn new(
         id: &'static str,
         inner: Arc<dyn LanguageProtocol>,
-        prepare: impl Fn(&Request) -> Result<PreparedGatewayRequest> + Send + Sync + 'static,
+        prepare: impl Fn(&TextRequest) -> Result<PreparedGatewayRequest> + Send + Sync + 'static,
     ) -> Self {
         Self {
             id,
@@ -50,6 +47,10 @@ impl GatewayProtocol {
 }
 
 impl LanguageProtocol for GatewayProtocol {
+    fn base(&self) -> Option<&dyn LanguageProtocol> {
+        Some(self.inner.as_ref())
+    }
+
     fn id(&self) -> &'static str {
         self.id
     }
@@ -58,52 +59,15 @@ impl LanguageProtocol for GatewayProtocol {
         self.inner.path()
     }
 
-    fn path_for(&self, request: &Request) -> Cow<'static, str> {
+    fn path_for(&self, request: &TextRequest) -> Cow<'static, str> {
         self.inner.path_for(request)
     }
 
-    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         self.inner.request_path(request, body)
     }
 
-    fn fixed_headers(&self) -> &'static [(&'static str, &'static str)] {
-        self.inner.fixed_headers()
-    }
-
-    fn extra_headers(
-        &self,
-        request: &Request,
-        body: &Map<String, Value>,
-        existing_headers: &BTreeMap<String, String>,
-    ) -> BTreeMap<String, String> {
-        self.inner.extra_headers(request, body, existing_headers)
-    }
-
-    fn sanitizer(&self) -> Option<ToolSchemaSanitizer> {
-        self.inner.sanitizer()
-    }
-
-    fn supports_effort_updates(&self, request: &Request) -> bool {
-        self.inner.supports_effort_updates(request)
-    }
-
-    fn supports_async_tools(&self) -> bool {
-        self.inner.supports_async_tools()
-    }
-
-    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
-        self.inner.tool_update_kinds()
-    }
-
-    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
-        self.inner.tool_update_placeable(request, index)
-    }
-
-    fn tool_update_declarable(&self, tool: &ToolEntry) -> bool {
-        self.inner.tool_update_declarable(tool)
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         let prepared = (self.prepare)(request)?;
         let mut body = self.inner.encode_request(&prepared.request)?;
         for (k, v) in prepared.body_overlay {
@@ -112,7 +76,7 @@ impl LanguageProtocol for GatewayProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let caller_wants_raw = request.include_raw;
         let mut inner_req = request.clone();
         inner_req.include_raw = true;
@@ -189,9 +153,9 @@ mod tests {
     use crate::protocols::{anthropic_messages, open_responses};
     use crate::provider::{ModelDefinition, Provider};
     use crate::schema::options::Capabilities;
-    use crate::schema::request::Request;
+    use crate::schema::request::TextRequest;
 
-    fn model_with_updates(api: crate::api::Api, id: &str, updates: bool) -> Request {
+    fn model_with_updates(api: crate::api::Api, id: &str, updates: bool) -> TextRequest {
         let provider = Provider::builder("test")
             .base_url("https://example.test/v1")
             .api(api)
@@ -201,7 +165,7 @@ mod tests {
             reasoning_updates: Some(updates),
             ..Capabilities::default()
         });
-        Request::prompt(provider.try_model_with(id, def).unwrap(), "hi")
+        TextRequest::prompt(provider.try_model_with(id, def).unwrap(), "hi")
     }
 
     #[test]
@@ -241,16 +205,21 @@ mod tests {
             anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
         );
         assert!(!gw_anth.supports_async_tools());
-        let gw_openai = GatewayProtocol::new(
-            "gw-openai-responses",
-            Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
-            |req| {
-                Ok(PreparedGatewayRequest {
-                    request: req.clone(),
-                    body_overlay: Map::new(),
-                })
-            },
-        );
-        assert!(gw_openai.supports_async_tools());
+        assert!(!gw_anth.supports_namespaces());
+        #[cfg(feature = "openai-responses")]
+        {
+            let gw_openai = GatewayProtocol::new(
+                "gw-openai-responses",
+                Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
+                |req| {
+                    Ok(PreparedGatewayRequest {
+                        request: req.clone(),
+                        body_overlay: Map::new(),
+                    })
+                },
+            );
+            assert!(gw_openai.supports_async_tools());
+            assert!(gw_openai.supports_namespaces());
+        }
     }
 }

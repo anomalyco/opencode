@@ -8,6 +8,7 @@ use std::rc::Rc;
 use opencode_kit::model::effort_label;
 use opencode_search::case_fold::{contains_fold, lower_query};
 use opencode_ui::palette::Pal;
+use opencode_ui::popover as pop;
 use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{Color, El, PointerEvent, Span, TextStyle, Tx, col, el, icon, rich, row, text};
 use rustc_hash::FxHasher;
@@ -27,6 +28,8 @@ const KEY_SLOT: TextStyle = TextStyle::new(11.0, 530.0).lh(14.0).features("\"tnu
 pub(super) struct PresetRowData<'a> {
     pub(super) r: &'a Row<'a>,
     pub(super) number: Option<usize>,
+    /// The model's id, where another model of its provider has the same name.
+    pub(super) model_id: Option<&'a str>,
     pub(super) provider: Option<&'a str>,
     pub(super) is_active: bool,
     pub(super) is_cur: bool,
@@ -51,7 +54,7 @@ fn preset_row_hash(
         RowKind::Model => (0u8, 0),
     };
     let mut h = FxHasher::default();
-    (type_id, p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (type_id, p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::glass::stamp()).hash(&mut h);
     (
         opencode_i18n::locale().id(),
         opencode_i18n::direction() as u8,
@@ -62,12 +65,14 @@ fn preset_row_hash(
         kind_tag,
         d.r.model.key.as_ref(),
         d.r.model.name.as_ref(),
+        d.r.model.latest(),
         pk.catalog.models.family(&d.r.model.key),
     )
         .hash(&mut h);
     (
         &d.r.preset,
         d.number,
+        d.model_id,
         d.provider,
         opencode_ui::style::hover_none(),
         d.is_active,
@@ -135,6 +140,23 @@ fn preset_row_inner(
     if let Some(sp) = d.r.preset.speed.as_deref() {
         name_group = name_group.child(speed_mark(p, sp, bolts_of(sp, d.offered)));
     }
+    if let Some(id) = d.model_id {
+        // Colliding IDs differ at either end (e.g. `-value` vs `-fast`, or `bytedance/` vs
+        // `volcengine/`), so elide the middle and keep the separator dot outside it.
+        name_group = name_group
+            .child(text("·").font(ROW_TEXT).color(p.faint))
+            .child(
+                text(id)
+                    .key("preset-model-id")
+                    .font(ROW_TEXT)
+                    .color(p.faint)
+                    .dir(rune::Direction::Ltr)
+                    .truncate_middle()
+                    .shrink()
+                    .help_when_truncated(id)
+                    .help_above(),
+            );
+    }
     if let Some(provider) = d.provider {
         name_group = name_group.child(
             text(["·  ", provider].concat())
@@ -154,6 +176,9 @@ fn preset_row_inner(
         }
         name_group = name_group.child(tag);
     }
+    if d.r.model.latest() {
+        name_group = name_group.child(pop::badge(p, opencode_i18n::t!("model.tag.latest")));
+    }
 
     let fav_label = if is_preset {
         opencode_i18n::t!("model.presets.unfavorite")
@@ -167,7 +192,10 @@ fn preset_row_inner(
         p.icon_faint
     };
     let star_btn = (hooks.wire_star)(
+        // Hidden from assistive tech: a button can't live inside a listbox option. The option's
+        // description says what Mod+F does to it instead.
         el().key("preset-star")
+            .a11y_hidden()
             .role("button")
             .label_static(fav_label)
             .help(fav_label)
@@ -240,7 +268,8 @@ fn preset_row_inner(
         if matches!(placement, Placement::Lifted(_)) {
             slot = slot.raise();
             // The normal pressed fill is translucent; keep passing labels behind the row.
-            line = line.fill(p.layer3).box_shadow(Pal::ring_in(p.border));
+            let lifted = if opencode_ui::glass::is_active() { p.layer1.alpha(0.96) } else { p.layer3 };
+            line = line.fill(lifted).box_shadow(Pal::ring_in(p.border));
         }
         line = slot
             .child(
@@ -257,6 +286,10 @@ fn preset_row_inner(
     if let Some(sp) = d.r.preset.speed.as_deref() {
         crate::view::push_label_part(&mut row_label, &speed_name(Some(sp)));
     }
+    if let Some(id) = d.model_id {
+        row_label.push_str(", ");
+        row_label.push_str(id);
+    }
     if let Some(provider) = d.provider {
         row_label.push_str(", ");
         row_label.push_str(provider);
@@ -265,10 +298,15 @@ fn preset_row_inner(
         row_label.push_str(", ");
         row_label.push_str(&short_offer_label(offer));
     }
+    if d.r.model.latest() {
+        row_label.push_str(", ");
+        row_label.push_str(opencode_i18n::t!("model.tag.latest"));
+    }
     (hooks.wire_row)(
         line.role("option")
             .label(row_label)
             .position_in_set(d.pos, d.total)
+            .description(format!("{fav_label} ({})", keys_label(&[mod_label(), "F"])))
             .hover_group()
             .checked(d.is_cur)
             .preserve_focus_on_press(true),

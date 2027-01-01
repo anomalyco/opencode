@@ -596,7 +596,15 @@ pub fn run(host: &mut dyn SessionMenuHost, t: &Target, id: &str, tx: &mut Tx) {
                 }
             });
         }
-        "delete" => ask_delete_on(host, &t.server, &t.id),
+        "delete" => {
+            ask_delete_on(host, &t.server, &t.id);
+            if tx.system_screen_reader() && let Some(asked) = host.menus().asked() {
+                let title = opencode_i18n::t!("session.delete.title");
+                let confirm = opencode_i18n::t!("session.delete.confirm", name = asked.title.as_str());
+                let msg = if confirm.starts_with(title) { confirm } else { format!("{title}. {confirm}") };
+                tx.announce(msg, rune::LiveRegion::Assertive);
+            }
+        }
         _ => {}
     }
 }

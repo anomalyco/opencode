@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{
-    Data, HostCtx, JsResult, Val, arg_opt_str, arg_str, data_to_val, map, method,
+    HostCtx, JsResult, Key, Val, arg_opt_str, arg_str, method, record,
 };
 use opencode_plugin_spec as spec;
 use rune_kit::diff::FileStatus;
@@ -39,22 +39,38 @@ pub(super) fn document(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, id: u64) -> JsResul
                 .or_else(|| crate::files::split::pending_custom_diff_totals(app, &p_tot, id))
                 .unwrap_or((0, 0, 0)))
         })?;
-        Ok(data_to_val(ctx, &map([("files", Data::Integer(files as i64)), ("added", Data::Integer(added as i64)), ("removed", Data::Integer(removed as i64))])))
+        Ok(record(ctx, 3, |r| {
+            r.int("files", files as i64);
+            r.int("added", added as i64);
+            r.int("removed", removed as i64);
+        }))
     });
 
     let p_files = plugin.clone();
     method(ctx, obj, "Files", move |ctx, _| {
+        const KEY_PATH: Key = Key::new("path");
+        const KEY_STATUS: Key = Key::new("status");
+        const KEY_ADDED: Key = Key::new("added");
+        const KEY_REMOVED: Key = Key::new("removed");
         cx::read(Dep::CustomDiff(id));
         let list = with_app("DiffDocument.Files", |app| {
             Ok(crate::files::split::ready_module(app)
                 .map(|m| (m.custom_diff_files)(app, &p_files, id))
                 .or_else(|| crate::files::split::pending_custom_diff_files(app, &p_files, id))
-                .unwrap_or_default()
-                .into_iter()
-                .map(|f| map([("path", Data::String(f.path)), ("status", Data::String(file_status_str(f.status).into())), ("added", Data::Integer(f.additions as i64)), ("removed", Data::Integer(f.deletions as i64))]))
-                .collect::<Vec<_>>())
+                .unwrap_or_default())
         })?;
-        Ok(data_to_val(ctx, &Data::List(list)))
+        let arr = ctx.new_array(list.len());
+        for f in list {
+            let item = ctx.new_object(4);
+            let path = ctx.new_str(&f.path);
+            ctx.obj_set(item, KEY_PATH, path);
+            let status = ctx.new_str(file_status_str(f.status));
+            ctx.obj_set(item, KEY_STATUS, status);
+            ctx.obj_set(item, KEY_ADDED, Val::from(f.additions as i64));
+            ctx.obj_set(item, KEY_REMOVED, Val::from(f.deletions as i64));
+            ctx.array_push(arr, item);
+        }
+        Ok(arr)
     });
 
     method(ctx, obj, "Source", |ctx, _| Ok(ctx.new_str(spec::DiffSource::Custom.as_str())));

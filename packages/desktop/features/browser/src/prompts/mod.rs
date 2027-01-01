@@ -65,6 +65,8 @@ pub struct PromptUiState {
     pub(super) dialogs: BTreeMap<u64, DialogForm>,
     /// Per-tab HTTP auth credential drafts keyed by `tab_id`.
     pub(super) auths: BTreeMap<u64, AuthForm>,
+    /// One-click external browser pairing banner state and worker channel.
+    pub pairing: crate::browse::PairingRuntime,
 }
 
 impl PromptUiState {

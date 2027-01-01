@@ -2,21 +2,23 @@
 //! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
 //! motion, Smooth timeline, Text rendering, and Renderer.
 
+use std::rc::Rc;
+
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::terminal_font::{
     ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
 };
-use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, col, el, text};
+use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
 
-use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
+use super::{BODY, header, page_with, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
     CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
 };
-use crate::{Settings, list, setting, setting_with};
+use crate::{Settings, TitlebarPosition, list, setting, setting_with};
 
 /// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
 /// `terminalDefault`, `packages/app/src/settings/model.tsx:41-45`, `opencode#64797`).
@@ -228,18 +230,67 @@ const SCREEN_READER: PreferenceRow = PreferenceRow::select(
 )
 .keywords("accessibility assistive nvda jaws voiceover narrator orca talkback speech");
 
-const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
+const PINCH_ZOOM: PreferenceRow = PreferenceRow::switch_host_tx(
     PreferencePage::Appearance,
-    PreferenceKey::new("settings-smooth-timeline", "smooth-timeline-switch"),
-    key!("rune.settings.experimental.row.smoothTimeline.title"),
-    key!("rune.settings.experimental.row.smoothTimeline.description"),
-    Settings::smooth_timeline,
-    |x, on| x.smooth_timeline = Some(on),
+    PreferenceKey::new("settings-pinch-zoom", "pinch-zoom-switch"),
+    key!("settings.general.row.pinchZoom.title"),
+    key!("settings.general.row.pinchZoom.description"),
+    |s| s.pinch_zoom,
+    |s, on, tx| s.set_pinch_zoom(on, tx),
 )
-.read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
-.keywords("motion animation pending working queue steer tray delivery");
+.omit_search_description();
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SCREEN_READER, SMOOTH_TIMELINE];
+const SHARED_SIDE_PANEL: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-shared-side-panel", "shared-side-panel-switch"),
+    key!("settings.general.row.sharedSidePanel.title"),
+    key!("settings.general.row.sharedSidePanel.description"),
+    |s| s.shared_side_panel,
+    |x, on| x.shared_side_panel = on,
+)
+.keywords("right side panel review sidebar persist keep open sessions switch window layout");
+
+const MOBILE_TITLEBAR_BOTTOM: PreferenceRow = PreferenceRow::switch(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-mobile-titlebar-bottom", "mobile-titlebar-bottom-switch"),
+    key!("settings.general.row.mobileTitlebarBottom.title"),
+    key!("settings.general.row.mobileTitlebarBottom.description"),
+    |s| s.mobile_titlebar == TitlebarPosition::Bottom,
+    |x, on| x.mobile_titlebar = if on { TitlebarPosition::Bottom } else { TitlebarPosition::Top },
+)
+.visible(|_, s| s.narrow())
+.unindexed();
+
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[
+    COLOR_SCHEME,
+    SHARED_SIDE_PANEL,
+    MOBILE_TITLEBAR_BOTTOM,
+    PINCH_ZOOM,
+    REDUCE_MOTION,
+    SCREEN_READER,
+];
+
+/// Terminal Font row, rendered on Settings › Terminal while sharing [`Fields`] commit logic.
+pub(crate) fn terminal_font_row<H: SettingsHost + 'static>(s: &H, p: &Pal) -> (&'static str, El) {
+    let mut style = TextStyle::new(13.0, 440.0).lh(16.0).tracking(-0.04);
+    style.family = terminal_preview_family(s.settings());
+    let edit = &s.settings_pages().fonts.terminal;
+    let field = text_field_with_commit::<H>(
+        p,
+        "settings-terminal-font-input",
+        t!("settings.general.row.terminalFont.title"),
+        TERMINAL_DEFAULT,
+        edit,
+        style,
+        |st| &mut st.fonts.terminal,
+        terminal_changed,
+        terminal_commit,
+    );
+    (
+        "settings-terminal-font",
+        setting(p, "settings-terminal-font", t!("rune.settings.terminal.row.font"), t!("settings.general.row.terminalFont.description"), field),
+    )
+}
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -281,6 +332,7 @@ trait AppearanceOps {
     fn select_row(&self, p: &Pal, args: SelectArgs<'_, (String, String)>) -> El;
     fn select_some_row(&self, p: &Pal, args: SelectArgs<'_, (String, String, bool)>) -> El;
     fn renderer_about_el(&self, p: &Pal) -> El;
+    fn nav_mode_rows(&self, p: &Pal) -> Vec<(&'static str, El)>;
 }
 
 impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
@@ -314,6 +366,10 @@ impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
     fn renderer_about_el(&self, p: &Pal) -> El {
         renderer_about(self, p)
     }
+
+    fn nav_mode_rows(&self, p: &Pal) -> Vec<(&'static str, El)> {
+        super::sidebar_nav::rows(self, p)
+    }
 }
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
@@ -329,14 +385,15 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
     let more = t!("common.learnMore");
     let theme_text = format!("{desc} {more}");
     let more_start = desc.len() + 1;
+    let more_end = more_start + more.len();
+    let theme_about = text(theme_text).key("settings-theme-docs").font(BODY).color(p.muted).wrap();
+    let theme_about = if let (Ok(start), Ok(end)) = (u32::try_from(more_start), u32::try_from(more_end)) {
+        theme_about.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        theme_about
+    };
     let theme_about = ops.wire_theme_link(
-        text(theme_text)
-            .key("settings-theme-docs")
-            .font(BODY)
-            .color(p.muted)
-            .wrap()
-            .spans(vec![Span::new(more_start, more_start + more.len()).color(p.accent)])
-            .link(Link::new(more_start..more_start + more.len(), "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
+        theme_about.link(Link::new(more_start..more_end, "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
     );
     let current_zoom = s.zoom_level();
     let zoom_pct = st.zoom_percent(current_zoom);
@@ -345,7 +402,10 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
         .map(|l| (format!("{}", (l * 100.0).round() as i32), opencode_i18n::percent(f64::from(*l))))
         .collect();
     if !levels.iter().any(|(id, _)| *id == zoom_pct) {
-        levels.push((zoom_pct.clone(), opencode_i18n::percent(f64::from(current_zoom))));
+        // Round in f32 like `zoom_percent` and `save_zoom` so halfway values (e.g. 1.1 * 1.05)
+        // never pair a "116" option id with a "115%" label.
+        let rounded = f64::from((current_zoom * 100.0).round()) / 100.0;
+        levels.push((zoom_pct.clone(), opencode_i18n::percent(rounded)));
         levels.sort_by_key(|(id, _)| id.parse::<i32>().unwrap_or(0));
     }
     let (current_theme, current_theme_name) = themes
@@ -356,7 +416,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
         t.family = family;
         t
     };
-    let rows = vec![
+    let theme_rows = vec![
         ops.pref_row(p, &COLOR_SCHEME),
         (
             "settings-theme",
@@ -407,25 +467,13 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 }),
             ),
         ),
-        (
-            "settings-terminal-font",
-            setting(
-                p,
-                "settings-terminal-font",
-                t!("settings.general.row.terminalFont.title"),
-                t!("settings.general.row.terminalFont.description"),
-                ops.font_field(p, FontFieldSpec {
-                    key: "settings-terminal-font-input",
-                    label: t!("settings.general.row.terminalFont.title"),
-                    placeholder: TERMINAL_DEFAULT,
-                    edit: &f.terminal,
-                    style: face(terminal_preview_family(st)),
-                    field: |st| &mut st.fonts.terminal,
-                    change: terminal_changed,
-                    commit: Some(terminal_commit),
-                }),
-            ),
-        ),
+    ];
+    let mut window_rows = ops.nav_mode_rows(p);
+    window_rows.push(ops.pref_row(p, &SHARED_SIDE_PANEL));
+    if MOBILE_TITLEBAR_BOTTOM.is_visible(s) {
+        window_rows.push(ops.pref_row(p, &MOBILE_TITLEBAR_BOTTOM));
+    }
+    window_rows.extend([
         (
             "settings-zoom",
             setting(
@@ -442,9 +490,13 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 }),
             ),
         ),
+        ops.pref_row(p, &PINCH_ZOOM),
+    ]);
+    let a11y_rows = vec![
         ops.pref_row(p, &REDUCE_MOTION),
         ops.pref_row(p, &SCREEN_READER),
-        ops.pref_row(p, &SMOOTH_TIMELINE),
+    ];
+    let render_rows = vec![
         (
             "settings-text-renderer",
             setting(
@@ -455,13 +507,16 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 ops.select_some_row(p, SelectArgs {
                     key: "settings-text-renderer-select",
                     label: t!("rune.textRendering.title"),
-                    options: TextRenderer::ALL
-                        .iter()
-                        .map(|r| match r.support() {
-                            rune::SmoothingSupport::No(reason) => (r.name().to_owned(), format!("{} \u{2014} {reason}", r.label()), false),
-                            _ => (r.name().to_owned(), r.label().to_owned(), true),
-                        })
-                        .collect(),
+                    options: {
+                        let hardware_gpu = s.hardware_gpu();
+                        TextRenderer::ALL
+                            .iter()
+                            .map(|r| match r.support(hardware_gpu) {
+                                rune::SmoothingSupport::No(reason) => (r.name().to_owned(), format!("{} \u{2014} {reason}", r.label()), false),
+                                _ => (r.name().to_owned(), r.label().to_owned(), true),
+                            })
+                            .collect()
+                    },
                     current: st.text_renderer.name(),
                     pick: pick_text_renderer,
                 }),
@@ -485,8 +540,14 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
             ),
         ),
     ];
-    let card = list(p, "appearance-list", super::rows(s, p, 20.0, rows));
-    page(p, "settings-appearance-page", header(p, t!("settings.general.section.appearance"), t!("settings.appearance.description")), card)
+    let body = col()
+        .w_full()
+        .gap(32.0)
+        .child(super::section(p, "settings-appearance-theme", Some(t!("rune.settings.appearance.section.theme")), list(p, "appearance-list", super::rows(s, p, 20.0, theme_rows))))
+        .child(super::section(p, "settings-appearance-window", Some(t!("rune.settings.appearance.section.window")), list(p, "appearance-window-list", super::rows(s, p, 20.0, window_rows))))
+        .child(super::section(p, "settings-appearance-a11y", Some(t!("rune.settings.appearance.section.accessibility")), list(p, "appearance-a11y-list", super::rows(s, p, 20.0, a11y_rows))))
+        .child(super::section(p, "settings-appearance-rendering", Some(t!("rune.settings.appearance.section.rendering")), list(p, "appearance-rendering-list", super::rows(s, p, 20.0, render_rows))));
+    page_with(p, "settings-appearance-page", header(p, t!("settings.general.section.appearance"), t!("settings.appearance.description")), body, true)
 }
 
 /// Text rendering's description, and what the choice falls back to here when it does.

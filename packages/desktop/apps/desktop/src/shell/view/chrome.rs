@@ -87,16 +87,17 @@ pub(crate) fn layout_titlebar_height(layout: TabLayout, zoom: f32) -> f32 {
     base * zoom.max(1.0)
 }
 
-/// The titlebar macOS declares for `layout` at `zoom` (`titlebar.tsx`): top tabs' 36pt band
-/// with the traffic lights at its start, 14pt in and centred on its controls; at the window's
-/// top edge, `(14, 14)`, while a narrow window keeps the row along its foot (`bottom`); or the
-/// sidebar header's 48pt line, the buttons centred 27pt in and 32pt down at every zoom, as the
-/// sidebar's icons are (`macVerticalTrafficLights`).
-pub(crate) fn mac_titlebar(layout: TabLayout, zoom: f32, bottom: bool) -> Titlebar {
-    match layout {
-        TabLayout::Horizontal if bottom => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, 14.0),
-        TabLayout::Horizontal => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, (22.0 * zoom - 7.0).round()),
-        TabLayout::Vertical => Titlebar::new(TITLEBAR_H).traffic_lights((27.0 * zoom - 7.0).round(), (32.0 * zoom - 7.0).round()),
+/// The titlebar macOS declares at `zoom` (`titlebar.tsx`): the 36pt titlebar row (`has_row`,
+/// for top tabs or a row reserved by persistent plugin items) with the traffic lights at its
+/// start, 14pt in and centred on its controls; at the window's top edge, `(14, 14)`, while a
+/// narrow window keeps the row along its foot (`bottom`); or the sidebar header's 48pt line,
+/// the buttons centred 27pt in and 32pt down at every zoom, as the sidebar's icons are
+/// (`macVerticalTrafficLights`).
+pub(crate) fn mac_titlebar(has_row: bool, zoom: f32, bottom: bool) -> Titlebar {
+    match (has_row, bottom) {
+        (true, true) => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, 14.0),
+        (true, false) => Titlebar::new((TOP_ROW_H * zoom).round()).traffic_lights(14.0, (22.0 * zoom - 7.0).round()),
+        (false, _) => Titlebar::new(TITLEBAR_H).traffic_lights((27.0 * zoom - 7.0).round(), (32.0 * zoom - 7.0).round()),
     }
 }
 
@@ -118,7 +119,7 @@ pub(crate) fn saved_mac_titlebar() -> Titlebar {
     let layout = crate::arg("--tab-layout").map_or_else(|| settings.effective_tab_layout(), |layout| TabLayout::parse(Some(&layout)));
     let zoom = crate::tabs::load_zoom().or_else(|| crate::arg("--zoom").and_then(|z| z.parse::<f32>().ok())).unwrap_or(1.0);
     let eff = super::active_zoom(zoom.clamp(crate::shortcuts::ZOOM_MIN, crate::shortcuts::ZOOM_MAX));
-    mac_titlebar(layout, eff, false)
+    mac_titlebar(layout == TabLayout::Horizontal, eff, false)
 }
 
 /// Notes the window's chrome for this frame's view (`view::app`), drawn at the app's `zoom`.
@@ -219,7 +220,7 @@ impl WindowChrome {
     }
 
     /// Where the main area starts (`<main>`, `shell.tsx`): right under the titlebar row, above
-    /// the inset the panels keep in it. A plugin's server cover fills it from there.
+    /// the inset the panels keep in it.
     pub fn main_top(&self) -> f32 {
         let bar = if self.bottom { 0.0 } else { self.row_h };
         bar + self.top_slot_h

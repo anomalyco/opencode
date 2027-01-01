@@ -1,0 +1,1940 @@
+/// Regression tests for `proto_openai_chat` message-level thought signatures (`prefix oacrt_`).
+namespace ai
+
+priv fn oacrt_try_feed(mut st: ChatStreamState, data: str, mut out: Vec<StreamEvent>) -> Option<ErrorKind> {
+    let res: Option<ErrorKind> = try {
+        openai_chat_feed_data(mut st, data, mut out)?
+        .None
+    } catch {
+        err => .Some(err.kind),
+    }
+    res
+}
+
+priv fn oacrt_join_text(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextDelta { text, .. } {
+            buf.push_str(text)
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn oacrt_last_text_sig(evs: Vec<StreamEvent>) -> Option<str> {
+    let out: Option<str> = .None
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextEnd { thought_signature, .. } {
+            if thought_signature.is_some() {
+                out = thought_signature.clone()
+            }
+        }
+    }
+    out
+}
+
+priv fn oacrt_count_text_end(evs: Vec<StreamEvent>) -> u64 {
+    let n: u64 = 0u64
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextEnd {
+            n += 1u64
+        }
+    }
+    n
+}
+
+test "oac captures nested google message thought_signature with direct fallback" {
+    // Final text delta carrying only nested extra_content.google.thought_signature alongside stop.
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":\"Sunny in Paris,\",\"role\":\"assistant\"},\"index\":0}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":\" cool in Tokyo.\",\"role\":\"assistant\"},\"index\":0}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"sig_nested_final\"}},\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out)?
+    openai_chat_feed_data(mut st, "[DONE]", mut out)?
+    openai_chat_finish(mut st, mut out, .RequireReason)?
+    assert oacrt_join_text(out) == "Sunny in Paris, cool in Tokyo."
+    assert oacrt_count_text_end(out) == 1u64
+    assert oacrt_last_text_sig(out) == .Some("sig_nested_final")
+
+    // Nested signature takes precedence over direct signature on the same delta.
+    let st_both = ChatStreamState.new()
+    let out_both: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_both, "{\"choices\":[{\"delta\":{\"content\":\"ok\",\"extra_content\":{\"google\":{\"thought_signature\":\"sig_nested\"}},\"thought_signature\":\"sig_direct\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out_both)?
+    openai_chat_finish(mut st_both, mut out_both, .RequireReason)?
+    assert oacrt_last_text_sig(out_both) == .Some("sig_nested")
+
+    // Empty nested signature falls back to direct thought_signature.
+    let st_fb = ChatStreamState.new()
+    let out_fb: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_fb, "{\"choices\":[{\"delta\":{\"content\":\"ok\",\"extra_content\":{\"google\":{\"thought_signature\":\"\"}},\"thought_signature\":\"sig_direct_fb\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out_fb)?
+    openai_chat_finish(mut st_fb, mut out_fb, .RequireReason)?
+    assert oacrt_last_text_sig(out_fb) == .Some("sig_direct_fb")
+
+    // Signature-only nested delta still flushes on a synthetic TextEnd.
+    let st_only = ChatStreamState.new()
+    let out_only: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_only, "{\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"sig_only\"}},\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"index\":0}]}", mut out_only)?
+    openai_chat_finish(mut st_only, mut out_only, .RequireReason)?
+    assert oacrt_count_text_end(out_only) == 1u64
+    assert oacrt_last_text_sig(out_only) == .Some("sig_only")
+
+    // Non-string direct thought_signature is still rejected even when nested signature is present.
+    let st_bad = ChatStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    let bad_err: Option<ErrorKind> = oacrt_try_feed(
+        mut st_bad,
+        "{\"choices\":[{\"delta\":{\"extra_content\":{\"google\":{\"thought_signature\":\"sig_nested\"}},\"thought_signature\":123},\"index\":0}]}",
+        mut out_bad,
+    )
+    assert bad_err == .Some(.InvalidOutput)
+}
+test "oac encodes user and tool result media parts while preserving plain text parity" {
+    let cfg = provider_opencode("k")
+    let plain_req = Request {
+        model: "test-model",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hello" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", content: "sunny" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c2", content: "" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c3", tool_name: "lookup_weather", content: "sunny" }] },
+        ],
+    }
+    let plain: str = openai_chat_encode_request(plain_req, cfg)
+    assert plain == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"sunny\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"\"},{\"role\":\"tool\",\"tool_call_id\":\"c3\",\"content\":\"sunny\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+    let user_only = Request { model: "test-model", messages: [Message { role: .User, parts: [.Text { text: "hello" }] }] }
+    assert openai_chat_encode_request(user_only, cfg) == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    let media_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "inspect" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "image/jpeg", url: "https://example.com/a.jpg", detail: .Some("high") } },
+                    .Media { media: MediaPart { media_type: "audio/mpeg", data_base64: "SUQz" } },
+                    .Media { media: MediaPart { media_type: "audio/x-wav", data_base64: "UklG" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "JVBERg==", filename: .Some("doc.pdf") } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file-abc" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,REVG" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "data:image/png;base64,R0hJ" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "data:application/pdf;base64,JVBERg==" } },
+                    .Media { media: MediaPart { media_type: "audio/mpeg", data_base64: "data:audio/mpeg;base64,YWJj" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file:/tmp/a.pdf" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "dir/file-1" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64," } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", url: "data:image/png;base64,file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:data:image/png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:file:///tmp/private.png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "https://example.com/no-mt.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "iVBO\nRw0KGgo=" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "YQ" } },
+                    .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/v.mp4" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    tool_name: "screen",
+                    content: "capture",
+                    parts: [
+                        .Media { media: MediaPart { media_type: "image/jpeg", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG" } },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c2",
+                    parts: [
+                        .Text { text: "one" },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "R0hJ" } },
+                        .Text { text: "two" },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c3",
+                    tool_name: "screen",
+                    content: "fallback",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/v.mp4" } }],
+                }],
+            },
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "still-plain" },
+                    .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/v.mp4" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c4",
+                    tool_name: "lookup_weather",
+                    parts: [.Text { text: "a" }, .Text { text: "b" }],
+                }],
+            },
+        ],
+    }
+    let body: str = openai_chat_encode_request(media_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body.contains("{\"type\":\"text\",\"text\":\"inspect\"}")
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}")
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,REVG\"}}")
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,R0hJ\"}}")
+    assert !body.contains("data:image/png;base64,data:")
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":{\"url\":\"https://example.com/a.jpg\",\"detail\":\"high\"}}")
+    assert body.contains("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"SUQz\",\"format\":\"mp3\"}}")
+    assert body.contains("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"YWJj\",\"format\":\"mp3\"}}")
+    assert !body.contains("data:audio")
+    assert body.contains("{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"UklG\",\"format\":\"wav\"}}")
+    assert body.contains("{\"type\":\"file\",\"file\":{\"filename\":\"doc.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}}")
+    assert body.contains("{\"type\":\"file\",\"file\":{\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}}")
+    assert !body.contains("{\"file_data\":")
+    assert body.contains("{\"type\":\"file\",\"file\":{\"file_id\":\"file-abc\"}}")
+    assert !body.contains("\"file_id\":\"data:")
+    assert !body.contains("file:/tmp/a.pdf")
+    assert !body.contains("dir/file-1")
+    assert !body.contains("private.png")
+    assert !body.contains("no-mt.png")
+    assert !body.contains("data:data:")
+    assert !body.contains("data:file:")
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,iVBORw0KGgo=\"}}")
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,YQ==\"}}")
+    assert !body.contains("gs://bucket/v.mp4")
+    assert body.contains("{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"capture\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"onetwo\"},{\"role\":\"tool\",\"tool_call_id\":\"c3\",\"content\":\"fallback\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/jpeg;base64,QUJD\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,REVG\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,R0hJ\"}}]},{\"role\":\"user\",\"content\":\"still-plain\"},{\"role\":\"tool\",\"tool_call_id\":\"c4\",\"content\":\"ab\"}")
+
+    // Parallel tool results flush deferred media once at end of messages, labeling named non-file parts.
+    let par_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c2", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c3", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [
+                    .ToolResult {
+                        call_id: "c1",
+                        tool_name: "read",
+                        content: "img",
+                        parts: [
+                            .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD", filename: .Some("shot.png") } },
+                            .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG", filename: .Some("") } },
+                            .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/drop.mp4", filename: .Some("drop.mp4") } },
+                        ],
+                    },
+                    .ToolResult {
+                        call_id: "c2",
+                        tool_name: "read",
+                        content: "aud",
+                        parts: [.Media { media: MediaPart { media_type: "audio/mpeg", data_base64: "SUQz", filename: .Some("clip.mp3") } }],
+                    },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c3",
+                    tool_name: "read",
+                    content: "doc",
+                    parts: [.Media { media: MediaPart { media_type: "application/pdf", data_base64: "JVBERg==", filename: .Some("report.pdf") } }],
+                }],
+            },
+        ],
+    }
+    let par_body: str = openai_chat_encode_request(par_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(par_body)?
+    assert par_body == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"img\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"aud\"},{\"role\":\"tool\",\"tool_call_id\":\"c3\",\"content\":\"doc\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"shot.png\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,REVG\"}},{\"type\":\"text\",\"text\":\"clip.mp3\"},{\"type\":\"input_audio\",\"input_audio\":{\"data\":\"SUQz\",\"format\":\"mp3\"}},{\"type\":\"file\",\"file\":{\"filename\":\"report.pdf\",\"file_data\":\"data:application/pdf;base64,JVBERg==\"}}]}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+}
+
+test "oac holds system updates and deferred tool media across parallel tool runs" {
+    let cfg = provider_opencode("k")
+
+    // Interleaved System update between parallel tool results must not flush deferred media early.
+    let interleaved_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c2", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    content: "first",
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "update" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c2", content: "second" }] },
+        ],
+    }
+    let interleaved: str = openai_chat_encode_request(interleaved_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(interleaved)?
+    assert interleaved == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"first\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"second\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]},{\"role\":\"system\",\"content\":\"update\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    // Contiguous tool results without a preceding assistant message still hold interleaved system updates.
+    let orphan_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    content: "first",
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "mid" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c2", content: "second" }] },
+        ],
+    }
+    let orphan: str = openai_chat_encode_request(orphan_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(orphan)?
+    assert orphan == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"first\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"second\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]},{\"role\":\"system\",\"content\":\"mid\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    // Leading and interleaved system updates wait until all replies and deferred media are emitted.
+    let lead_mid_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c2", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message { role: .System, parts: [.Text { text: "pre-1" }] },
+            Message { role: .System, parts: [.Text { text: "pre-2" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    content: "first",
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "mid" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c2", content: "second" }] },
+            Message { role: .System, parts: [.Text { text: "post" }] },
+            Message { role: .User, parts: [.Text { text: "next" }] },
+        ],
+    }
+    let lead_mid: str = openai_chat_encode_request(lead_mid_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(lead_mid)?
+    assert lead_mid == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"first\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"second\"},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}]},{\"role\":\"system\",\"content\":\"pre-1\"},{\"role\":\"system\",\"content\":\"pre-2\"},{\"role\":\"system\",\"content\":\"mid\"},{\"role\":\"system\",\"content\":\"post\"},{\"role\":\"user\",\"content\":\"next\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    // Leading system update between assistant tool calls and text-only tool results waits past the run.
+    let lead_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c2", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message { role: .System, parts: [.Text { text: "pre" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", content: "first" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c2", content: "second" }] },
+        ],
+    }
+    let lead: str = openai_chat_encode_request(lead_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(lead)?
+    assert lead == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"first\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"second\"},{\"role\":\"system\",\"content\":\"pre\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    // System updates not bridging a tool call or tool result to a following tool result stay in place.
+    let no_hold_req = Request {
+        model: "test-model",
+        messages: [
+            Message { role: .Assistant, parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }] },
+            Message { role: .System, parts: [.Text { text: "before-user" }] },
+            Message { role: .User, parts: [.Text { text: "interrupt" }] },
+            Message { role: .System, parts: [.Text { text: "after-user" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", content: "late" }] },
+            Message { role: .Assistant, parts: [.ToolCall { id: "c2", name: "read", arguments_json: "{}" }] },
+            Message { role: .System, parts: [.Text { text: "tail" }] },
+        ],
+    }
+    let no_hold: str = openai_chat_encode_request(no_hold_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(no_hold)?
+    assert no_hold == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"system\",\"content\":\"before-user\"},{\"role\":\"user\",\"content\":\"interrupt\"},{\"role\":\"system\",\"content\":\"after-user\"},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"late\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"system\",\"content\":\"tail\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+}
+
+test "oac defaults inline file filename and omits filename on file_id" {
+    let cfg = provider_opencode("k")
+    let req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "REVG", filename: .Some("") } },
+                    .Media { media: MediaPart { media_type: "APPLICATION/PDF", data_base64: "R0hJ" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", data_base64: "SktM", filename: .Some("custom.pdf") } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "TU5P" } },
+                    .Media { media: MediaPart { media_type: "application/zip", data_base64: "UFFS", filename: .Some("") } },
+                    .Media { media: MediaPart { media_type: "text/plain", data_base64: "U1RV", filename: .Some("notes.txt") } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file-abc", filename: .Some("drop-id.pdf") } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    content: "doc",
+                    parts: [
+                        .Media { media: MediaPart { media_type: "application/pdf", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "text/plain", data_base64: "REVG", filename: .Some("") } },
+                    ],
+                }],
+            },
+        ],
+    }
+    let body: str = openai_chat_encode_request(req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert !body.contains("drop-id.pdf")
+    assert body == "{\"model\":\"test-model\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"file\":{\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,QUJD\"}},{\"type\":\"file\",\"file\":{\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,REVG\"}},{\"type\":\"file\",\"file\":{\"filename\":\"document.pdf\",\"file_data\":\"data:APPLICATION/PDF;base64,R0hJ\"}},{\"type\":\"file\",\"file\":{\"filename\":\"custom.pdf\",\"file_data\":\"data:application/pdf;base64,SktM\"}},{\"type\":\"file\",\"file\":{\"filename\":\"file\",\"file_data\":\"data:text/plain;base64,TU5P\"}},{\"type\":\"file\",\"file\":{\"filename\":\"file\",\"file_data\":\"data:application/zip;base64,UFFS\"}},{\"type\":\"file\",\"file\":{\"filename\":\"notes.txt\",\"file_data\":\"data:text/plain;base64,U1RV\"}},{\"type\":\"file\",\"file\":{\"file_id\":\"file-abc\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"doc\"},{\"role\":\"user\",\"content\":[{\"type\":\"file\",\"file\":{\"filename\":\"document.pdf\",\"file_data\":\"data:application/pdf;base64,QUJD\"}},{\"type\":\"file\",\"file\":{\"filename\":\"file\",\"file_data\":\"data:text/plain;base64,REVG\"}}]}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+}
+
+priv struct OacrtDeltaCase {
+    delta_json: str,
+    ok_before: bool,
+    ok_after: bool,
+}
+
+test "oac encodes required and named tool_choice when tools are present" {
+    let cfg = provider_opencode("k")
+    let req_req = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+        tools: [ToolDef { name: "lookup", description: "Look up a value", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Required),
+    }
+    let root_req: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_req, cfg))?
+    assert ai.internal.json_str(root_req, "tool_choice") == .Some("required")
+
+    let req_named = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+        tools: [ToolDef { name: "lookup", description: "Look up a value", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Named { name: "lookup" }),
+    }
+    let root_named: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_named, cfg))?
+    let named_ok: bool = match root_named.get_view("tool_choice") {
+        .Some(tc) => ai.internal.json_str(tc, "type") == .Some("function") && match tc.get_view("function") {
+            .Some(fn_obj) => ai.internal.json_str(fn_obj, "name") == .Some("lookup"),
+            .None => false,
+        },
+        .None => false,
+    }
+    assert named_ok
+
+    let req_auto = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+        tools: [ToolDef { name: "lookup", description: "Look up a value", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Auto),
+    }
+    let root_auto: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_auto, cfg))?
+    assert ai.internal.json_str(root_auto, "tool_choice") == .Some("auto")
+
+    let req_none = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+        tools: [ToolDef { name: "lookup", description: "Look up a value", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Disabled),
+    }
+    let root_none: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_none, cfg))?
+    assert ai.internal.json_str(root_none, "tool_choice") == .Some("none")
+
+    let req_no_tools = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+        tool_choice: .Some(.Named { name: "lookup" }),
+    }
+    let root_no_tools: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(req_no_tools, cfg))?
+    assert root_no_tools.get_view("tool_choice") is .None
+}
+
+test "oac compares every supported delta field before and after terminal finish" {
+    let cases: Vec<OacrtDeltaCase> = [
+        OacrtDeltaCase { delta_json: "{\"content\":\"hi\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"content\":[{\"type\":\"thinking\",\"thinking\":\"th\"}]}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"refusal\":\"no\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"reasoning_content\":\"rc\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"reasoning\":\"r\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"reasoning_text\":\"rt\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"reasoning_opaque\":\"op\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"d\"}]}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"reasoning_details\":{\"type\":\"reasoning.text\",\"text\":\"d\"}}", ok_before: true, ok_after: true },
+        OacrtDeltaCase { delta_json: "{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"f\",\"arguments\":\"{}\"}}]}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"thought_signature\":\"sig\"}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"extra_content\":{\"google\":{\"thought_signature\":\"gsig\"}}}", ok_before: true, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"function_call\":{\"name\":\"f\",\"arguments\":\"{}\"}}", ok_before: false, ok_after: false },
+        OacrtDeltaCase { delta_json: "{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[]}", ok_before: true, ok_after: true },
+        OacrtDeltaCase { delta_json: "null", ok_before: true, ok_after: true },
+    ]
+    let term: str = "{\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}"
+    for ci: u64 in 0u64..cases.len() {
+        let frame: str = "{\"choices\":[{\"delta\":${cases[ci].delta_json}}]}"
+        let st_pre = ChatStreamState.new()
+        let out_pre: Vec<StreamEvent> = []
+        let pre_res: Option<ErrorKind> = oacrt_try_feed(mut st_pre, frame, mut out_pre)
+        if cases[ci].ok_before {
+            assert pre_res.is_none()
+        } else {
+            assert pre_res == .Some(.InvalidOutput)
+        }
+
+        let st_post = ChatStreamState.new()
+        let out_post: Vec<StreamEvent> = []
+        assert oacrt_try_feed(mut st_post, term, mut out_post).is_none()
+        let post_res: Option<ErrorKind> = oacrt_try_feed(mut st_post, frame, mut out_post)
+        if cases[ci].ok_after {
+            assert post_res.is_none()
+        } else {
+            assert post_res == .Some(.InvalidOutput)
+        }
+    }
+}
+
+test "oac keeps explicit-zero choice selection, root usage precedence, and later-choice validation" {
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":\"imp\"},\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":1}},{\"index\":0,\"delta\":{\"content\":\"exp\"},\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}]}", mut out)?
+    assert oacrt_join_text(out) == "exp" && st.usage.input_tokens == 7u64 && st.usage.output_tokens == 3u64 && st.usage.total_tokens == 10u64
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"index\":0,\"delta\":{},\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":50}}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":4}}", mut out)?
+    assert st.usage.input_tokens == 8u64 && st.usage.output_tokens == 4u64 && st.usage.total_tokens == 12u64
+
+    let st_bad = ChatStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    assert oacrt_try_feed(mut st_bad, "{\"choices\":[{\"index\":0,\"delta\":{}},\"bad\"]}", mut out_bad) == .Some(.InvalidOutput)
+}
+
+test "oac doc parity: duplicate keys, escapes, invalid numeric indices, and trailing tokens" {
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"index\":0,\"delta\":{\"content\":\"old\",\"content\":\"hi\\n\\\"ok\\\"\\ud83d\\ude00\"}}],\"usage\":{\"prompt_tokens\":1,\"prompt_tokens\":9,\"completion_tokens\":2}}", mut out)?
+    assert oacrt_join_text(out) == "hi\n\"ok\"\u{1f600}"
+    assert st.usage.input_tokens == 9u64 && st.usage.output_tokens == 2u64 && st.usage.total_tokens == 11u64
+
+    let bad_frames: Vec<str> = [
+        "{\"choices\":[{\"index\":-0,\"delta\":{}}]}",
+        "{\"choices\":[{\"index\":1.0,\"delta\":{}}]}",
+        "{\"choices\":[{\"index\":1e2,\"delta\":{}}]}",
+        "{\"choices\":[{\"index\":18446744073709551616,\"delta\":{}}]}",
+        "{\"choices\":[]} trailing",
+    ]
+    for bi: u64 in 0u64..bad_frames.len() {
+        let sb = ChatStreamState.new()
+        let ob: Vec<StreamEvent> = []
+        assert oacrt_try_feed(mut sb, bad_frames[bi], mut ob) == .Some(.InvalidOutput)
+    }
+}
+
+test "oac doc parity: preserves exact decimal text in retained reasoning_details" {
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"index\":1,\"delta\":{}},null,{\"index\":0,\"delta\":{\"reasoning_details\":[{\"type\":\"ignored\",\"x\":1.50},{\"type\":\"reasoning.text\",\"text\":\"step\",\"score\": 1.00000000000000000001 ,\"trail\":1.50},{\"type\":\"reasoning.encrypted\",\"data\":\"enc\",\"ratio\":1e2}]}}]}", mut out)?
+    assert st.reasoning_details_json.len() == 2u64
+    assert st.reasoning_details_json[0u64] == "{\"type\":\"reasoning.text\",\"text\":\"step\",\"score\":1.00000000000000000001,\"trail\":1.50}"
+    assert st.reasoning_details_json[1u64] == "{\"type\":\"reasoning.encrypted\",\"data\":\"enc\",\"ratio\":1e2}"
+}
+
+test "oac rejects malformed choice frames atomically without emitting text or usage" {
+    let bad_frames: Vec<str> = [
+        "{\"usage\":{\"prompt_tokens\":9},\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"x\"},false]}}]}",
+        "{\"usage\":{\"prompt_tokens\":9},\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"t\"},false]}]}}]}",
+        "{\"usage\":{\"prompt_tokens\":9},\"choices\":[{\"delta\":{\"content\":\"x\",\"refusal\":123}}]}",
+        "{\"usage\":{\"prompt_tokens\":9},\"choices\":[{\"delta\":{\"content\":\"x\",\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\"}},{\"index\":1,\"id\":123}]}}]}",
+    ]
+    for i: u64 in 0u64..bad_frames.len() {
+        let st = ChatStreamState.new()
+        let out: Vec<StreamEvent> = []
+        assert oacrt_try_feed(mut st, bad_frames[i], mut out) == .Some(.InvalidOutput)
+        assert st.failed_error.is_some() && !st.step_started && !st.text_open
+        assert st.usage.input_tokens == 0u64 && st.usage.total_tokens == 0u64
+        assert out.len() == 0u64 && st.tools.len() == 0u64
+        openai_chat_finish(mut st, mut out, .AllowPartial)?
+        assert oacrt_join_text(out) == ""
+        assert st.usage.input_tokens == 0u64 && ait_finish_reason(out) == .Some(.Error)
+    }
+
+    // Valid single-part text and streaming tool-call argument continuation still commit cleanly.
+    let st_ok = ChatStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}", mut out_ok)?
+    openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\"}}]}}]}", mut out_ok)?
+    openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2}}", mut out_ok)?
+    openai_chat_finish(mut st_ok, mut out_ok, .RequireReason)?
+    assert st_ok.failed_error.is_none() && oacrt_join_text(out_ok) == "hi" && st_ok.usage.total_tokens == 6u64
+}
+
+test "oac queues consecutive system updates in linear time during tool runs" {
+    let msgs: Vec<Message> = []
+    msgs.push(Message {
+        role: .Assistant,
+        parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+    })
+    let sys_count: u64 = 512u64
+    for i: u64 in 0u64..sys_count {
+        msgs.push(Message { role: .System, parts: [.Text { text: "u${i}" }] })
+    }
+    msgs.push(Message {
+        role: .Tool,
+        parts: [.ToolResult {
+            call_id: "c1",
+            content: "done",
+            parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+        }],
+    })
+    msgs.push(Message { role: .User, parts: [.Text { text: "after" }] })
+    let body: str = openai_chat_encode_request(Request { model: "m", messages: msgs }, provider_opencode("k"))
+    let root: std.json.Value = std.json.decode<std.json.Value>(body)?
+    let .Some(arr) = ai.internal.json_get(root, "messages") else { assert false; return }
+    let arr_len: u64 = match arr { .List { items } => items.len(), _ => 0u64 }
+    assert arr_len == sys_count + 4u64
+    assert match ais_opt_at(arr, 0u64) { .Some(m) => ai.internal.json_str(m, "role") == .Some("assistant"), .None => false }
+    assert match ais_opt_at(arr, 1u64) { .Some(m) => ai.internal.json_str(m, "role") == .Some("tool"), .None => false }
+    assert match ais_opt_at(arr, 2u64) { .Some(m) => ai.internal.json_str(m, "role") == .Some("user"), .None => false }
+    assert match ais_opt_at(arr, 3u64) { .Some(m) => ai.internal.json_str(m, "content") == .Some("u0"), .None => false }
+    assert match ais_opt_at(arr, 2u64 + sys_count) { .Some(m) => ai.internal.json_str(m, "content") == .Some("u511"), .None => false }
+    assert match ais_opt_at(arr, 3u64 + sys_count) { .Some(m) => ai.internal.json_str(m, "content") == .Some("after"), .None => false }
+}
+
+test "oac unified tool-slot resolution handles sparse continuations, index collisions, and atomic late id conflicts" {
+    // Sparse wire indices + indexless batch collision against an existing slot at index 1.
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c_one\",\"function\":{\"name\":\"first\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":5,\"id\":\"c_five\",\"function\":{\"name\":\"fifth\",\"arguments\":\"{\\\"b\\\":\"}}]}}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":5,\"function\":{\"arguments\":\"5}\"}}]}}]}", mut out)?
+    // In a 2-call indexless batch, pos 0 claims free index 0; pos 1 collides with index 1 (has id c_one) so it gets next_tool_index = 6.
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c_zero\",\"function\":{\"name\":\"zero\",\"arguments\":\"{\\\"z\\\":0}\"}},{\"id\":\"c_six\",\"function\":{\"name\":\"sixth\",\"arguments\":\"{\\\"s\\\":6}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out)?
+    openai_chat_finish(mut st, mut out, .RequireReason)?
+    assert st.tools.len() == 4u64
+    assert st.tools[0u64].index == 1u64 && st.tools[1u64].index == 5u64
+    assert st.tools[2u64].index == 0u64 && st.tools[3u64].index == 6u64
+    let seen_five: bool = false
+    let seen_six: bool = false
+    for i: u64 in 0u64..out.len() {
+        if out[i] is .ToolCall { id, name, arguments_json, .. } {
+            if id == "c_five" && name == "fifth" && arguments_json == "{\"b\":5}" { seen_five = true }
+            if id == "c_six" && name == "sixth" && arguments_json == "{\"s\":6}" { seen_six = true }
+        }
+    }
+    assert seen_five && seen_six
+
+    // Malformed entry after an index reuse leaves prior tools, aliases, usage, and events unchanged.
+    let st_bad = ChatStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_bad, "{\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1},\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"p\\\":\"}}]}}]}", mut out_bad)?
+    let before_events: u64 = out_bad.len()
+    let before_args: str = st_bad.tools[0u64].args.to_str() ?? ""
+    let bad_head = "{\"usage\":{\"prompt_tokens\":99,\"completion_tokens\":44},\"choices\":["
+    let bad_t0 = "{\"index\":0,\"function\":{\"arguments\":\"\\\"ok\\\"}\"}}"
+    let bad_t1 = "{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"read\"}}"
+    let bad_t2 = "{\"index\":0,\"function\":{\"name\":123}}"
+    let bad_frame = "${bad_head}{\"delta\":{\"tool_calls\":[${bad_t0},${bad_t1},${bad_t2}]}}]}"
+    assert oacrt_try_feed(mut st_bad, bad_frame, mut out_bad) == .Some(.InvalidOutput)
+    assert st_bad.failed_error.is_some() && out_bad.len() == before_events
+    assert st_bad.tool_index_aliases.len() == 0u64
+    assert st_bad.tools.len() == 1u64 && st_bad.tools[0u64].id == "c1" && st_bad.tools[0u64].name == "read"
+    assert (st_bad.tools[0u64].args.to_str() ?? "") == before_args
+    assert st_bad.usage.input_tokens == 3u64 && st_bad.usage.output_tokens == 1u64 && st_bad.usage.total_tokens == 4u64
+}
+
+test "oac rejects mistyped start fields while a tool call is pending" {
+    let setup: str = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}"
+    let stop: str = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+    let bad: Vec<str> = [
+        "{\"choices\":[{\"delta\":123}]}",
+        "{\"choices\":[{\"index\":\"0\",\"delta\":{\"content\":\"hi\"}}]}",
+        "{\"choices\":[{\"index\":-1,\"delta\":{\"content\":\"hi\"}}]}",
+        "{\"choices\":[{\"delta\":{\"content\":123}}]}",
+        "{\"choices\":[{\"delta\":{\"refusal\":123}}]}",
+        "{\"choices\":[{\"delta\":{\"reasoning_content\":true}}]}",
+        "{\"choices\":[{\"delta\":{\"thought_signature\":[]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":\"1\",\"id\":\"c1\",\"function\":{\"name\":\"w\",\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":-1,\"id\":\"c1\",\"function\":{\"name\":\"w\",\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1.5,\"id\":\"c1\",\"function\":{\"name\":\"w\",\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":18446744073709551616,\"id\":\"c1\",\"function\":{\"name\":\"w\",\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":123,\"function\":{\"name\":\"w\",\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":123}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":true,\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{}}],\"usage\":\"bad\"}",
+    ]
+    for bi: u64 in 0u64..bad.len() {
+        let st = ChatStreamState.new()
+        let out: Vec<StreamEvent> = []
+        openai_chat_feed_data(mut st, setup, mut out)?
+        assert oacrt_try_feed(mut st, bad[bi], mut out) == .Some(.InvalidOutput)
+        assert oacrt_try_feed(mut st, stop, mut out) == .Some(.InvalidOutput)
+        assert oact_is_invalid_output(oact_try_finish(mut st, mut out, .RequireReason))
+        assert !ait_has_tool_call(out)
+    }
+}
+
+priv fn oacrt_find_tool_args(evs: Vec<StreamEvent>, target_id: str, target_name: str) -> Option<str> {
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { id, name, arguments_json, .. } {
+            if id == target_id && name == target_name {
+                return .Some(arguments_json.clone())
+            }
+        }
+    }
+    .None
+}
+
+test "oac_slot_alloc_index wraps past occupied index 0 to index 1 in single and multi-call frames" {
+    // Single-call frames: occupy index 0, then u64.MAX, then indexless fresh ID -> index 1, then continue at index 1.
+    let st_one = ChatStreamState.new()
+    let out_one: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_one, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_zero\",\"function\":{\"name\":\"fn_zero\",\"arguments\":\"{\\\"z\\\":0}\"}}]}}]}", mut out_one)?
+    openai_chat_feed_data(mut st_one, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":18446744073709551615,\"id\":\"c_max\",\"function\":{\"name\":\"fn_max\",\"arguments\":\"{\\\"m\\\":1}\"}}]}}]}", mut out_one)?
+    openai_chat_feed_data(mut st_one, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c_fresh\",\"function\":{\"name\":\"fn_fresh\",\"arguments\":\"{\\\"f\\\":\"}}]}}]}", mut out_one)?
+    openai_chat_feed_data(mut st_one, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"42}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_one)?
+    openai_chat_finish(mut st_one, mut out_one, .RequireReason)?
+    assert st_one.tools.len() == 3u64
+    assert st_one.tools[0u64].index == 0u64 && st_one.tools[1u64].index == std.u64.MAX && st_one.tools[2u64].index == 1u64
+    assert oacrt_find_tool_args(out_one, "c_fresh", "fn_fresh") == .Some("{\"f\":42}")
+
+    // Multi-call frames across turns: pos 0 collides with c_zero so alloc wraps 0 -> 1.
+    let st_many = ChatStreamState.new()
+    let out_many: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_many, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_zero\",\"function\":{\"name\":\"fn_zero\",\"arguments\":\"{\\\"z\\\":\"}},{\"index\":18446744073709551615,\"id\":\"c_max\",\"function\":{\"name\":\"fn_max\",\"arguments\":\"{\\\"m\\\":1}\"}}]}}]}", mut out_many)?
+    openai_chat_feed_data(mut st_many, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"c_fresh\",\"function\":{\"name\":\"fn_fresh\",\"arguments\":\"{\\\"f\\\":\"}},{\"index\":0,\"function\":{\"arguments\":\"0}\"}}]}}]}", mut out_many)?
+    openai_chat_feed_data(mut st_many, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"9}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_many)?
+    openai_chat_finish(mut st_many, mut out_many, .RequireReason)?
+    assert st_many.tools.len() == 3u64
+    assert st_many.tools[0u64].index == 0u64 && st_many.tools[1u64].index == std.u64.MAX && st_many.tools[2u64].index == 1u64
+    assert oacrt_find_tool_args(out_many, "c_zero", "fn_zero") == .Some("{\"z\":0}")
+    assert oacrt_find_tool_args(out_many, "c_fresh", "fn_fresh") == .Some("{\"f\":9}")
+
+    // Same multi-call frame wrap: u64.MAX wraps ctx.next_idx to 0 mid-batch; pos 2 collides with index 2 -> index 1.
+    let st_mid = ChatStreamState.new()
+    let out_mid: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_mid, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"c_two\",\"function\":{\"name\":\"fn_two\",\"arguments\":\"{\\\"t\\\":2}\"}}]}}]}", mut out_mid)?
+    openai_chat_feed_data(mut st_mid, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_zero\",\"function\":{\"name\":\"fn_zero\",\"arguments\":\"{\\\"z\\\":0}\"}},{\"index\":18446744073709551615,\"id\":\"c_max\",\"function\":{\"name\":\"fn_max\",\"arguments\":\"{\\\"m\\\":1}\"}},{\"id\":\"c_fresh\",\"function\":{\"name\":\"fn_fresh\",\"arguments\":\"{\\\"f\\\":\"}}]}}]}", mut out_mid)?
+    openai_chat_feed_data(mut st_mid, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"7}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_mid)?
+    openai_chat_finish(mut st_mid, mut out_mid, .RequireReason)?
+    assert st_mid.tools.len() == 4u64
+    assert st_mid.tools[1u64].index == 0u64 && st_mid.tools[2u64].index == std.u64.MAX && st_mid.tools[3u64].index == 1u64
+    assert oacrt_find_tool_args(out_mid, "c_fresh", "fn_fresh") == .Some("{\"f\":7}")
+}
+
+test "oac terminal frame requires tool call names on all pending slots" {
+    // Singleton terminal frame accepts a call named on that frame and rejects an unnamed existing or new call.
+    let st_ok = ChatStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{\\\"x\\\":\"}}]}}]}", mut out_ok)?
+    openai_chat_feed_data(mut st_ok, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"fn_a\",\"arguments\":\"1}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_ok)?
+    openai_chat_finish(mut st_ok, mut out_ok, .RequireReason)?
+    assert oacrt_find_tool_args(out_ok, "call_a", "fn_a") == .Some("{\"x\":1}")
+
+    let st_ex = ChatStreamState.new()
+    let out_ex: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_ex, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}}]}}]}", mut out_ex)?
+    assert oacrt_try_feed(mut st_ex, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_ex) == .Some(.InvalidOutput)
+
+    let st_nw = ChatStreamState.new()
+    let out_nw: Vec<StreamEvent> = []
+    assert oacrt_try_feed(mut st_nw, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_nw) == .Some(.InvalidOutput)
+
+    // Naming slot 1 on a singleton terminal frame still rejects an unnamed sibling slot 0, and a
+    // delta-less terminal frame also rejects an unnamed pending tool call.
+    let st_sib = ChatStreamState.new()
+    let out_sib: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_sib, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"call_b\",\"function\":{\"arguments\":\"{}\"}}]}}]}", mut out_sib)?
+    assert oacrt_try_feed(mut st_sib, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"fn_b\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_sib) == .Some(.InvalidOutput)
+
+    let st_nd = ChatStreamState.new()
+    let out_nd: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_nd, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"{}\"}}]}}]}", mut out_nd)?
+    assert oacrt_try_feed(mut st_nd, "{\"choices\":[{\"finish_reason\":\"tool_calls\"}]}", mut out_nd) == .Some(.InvalidOutput)
+}
+
+test "oac encodes send_developer_role, store, and reasoning wire variants with default parity" {
+    let cfg = provider_opencode("k")
+    let def_req = Request {
+        model: "gpt-5",
+        system: "Be brief.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    assert openai_chat_encode_request(def_req, cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"system\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    let dev_cfg = provider_opencode("k")
+    dev_cfg.send_developer_role = true
+    let dev_req = Request {
+        model: "gpt-5",
+        system: "Be brief.",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .System, parts: [.Text { text: "Note" }] },
+        ],
+    }
+    assert openai_chat_encode_request(dev_req, dev_cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"developer\",\"content\":\"Be brief.\"},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"developer\",\"content\":\"Note\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    let dev_defer_req = Request {
+        model: "gpt-5",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c2", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", content: "first" }] },
+            Message { role: .System, parts: [.Text { text: "Note" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c2", content: "second" }] },
+        ],
+    }
+    assert openai_chat_encode_request(dev_defer_req, dev_cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},{\"role\":\"tool\",\"tool_call_id\":\"c1\",\"content\":\"first\"},{\"role\":\"tool\",\"tool_call_id\":\"c2\",\"content\":\"second\"},{\"role\":\"developer\",\"content\":\"Note\"}],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+
+    let base_body: str = "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+    let store_false = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        store: .Some(false),
+    }
+    assert openai_chat_encode_request(store_false, cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false}"
+    let store_true = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        store: .Some(true),
+    }
+    assert openai_chat_encode_request(store_true, cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":true}"
+
+    let auto_r = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { effort: "medium" }),
+    }
+    assert openai_chat_encode_request(auto_r, cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"medium\"}"
+
+    let oai_r = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { effort: "high", wire: .OpenAiEffort }),
+    }
+    assert openai_chat_encode_request(oai_r, cfg) == "{\"model\":\"gpt-5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\"}"
+    let oai_off = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, effort: "high", wire: .OpenAiEffort }),
+    }
+    assert openai_chat_encode_request(oai_off, cfg) == base_body
+
+    let ds_on = Request {
+        model: "deepseek-r1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { effort: "high", wire: .DeepSeekThinking }),
+    }
+    assert openai_chat_encode_request(ds_on, cfg) == "{\"model\":\"deepseek-r1\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning_effort\":\"high\",\"thinking\":{\"type\":\"enabled\"}}"
+    let ds_no_eff = Request {
+        model: "deepseek-r1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { wire: .DeepSeekThinking }),
+    }
+    assert openai_chat_encode_request(ds_no_eff, cfg) == "{\"model\":\"deepseek-r1\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"enabled\"}}"
+    let ds_off = Request {
+        model: "deepseek-r1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, effort: "high", wire: .DeepSeekThinking }),
+    }
+    assert openai_chat_encode_request(ds_off, cfg) == "{\"model\":\"deepseek-r1\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"disabled\"}}"
+
+    let or_on = Request {
+        model: "openrouter/auto",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { effort: "low", wire: .OpenRouter }),
+    }
+    assert openai_chat_encode_request(or_on, cfg) == "{\"model\":\"openrouter/auto\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"reasoning\":{\"effort\":\"low\"}}"
+    let or_off = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, effort: "low", wire: .OpenRouter }),
+    }
+    assert openai_chat_encode_request(or_off, cfg) == base_body
+}
+
+// --- Extracted from src/proto_openai_chat.blood ---
+
+priv fn oact_try_feed(mut st: ChatStreamState, data: str, mut out: Vec<StreamEvent>) -> Option<Error> {
+    let r: Option<Error> = try {
+        openai_chat_feed_data(mut st, data, mut out)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    r
+}
+
+priv fn oact_try_finish(mut st: ChatStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) -> Option<Error> {
+    let r: Option<Error> = try {
+        openai_chat_finish(mut st, mut out, mode)?
+        .None
+    } catch {
+        e => .Some(e)
+    }
+    r
+}
+
+priv fn oact_count_kind(evs: Vec<StreamEvent>, kind: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..evs.len() {
+        let hit: bool = match evs[i] {
+            .ToolInputStart => kind == 0,
+            .ToolInputEnd => kind == 1,
+            .ToolCall => kind == 2,
+            .ToolInputError => kind == 3,
+            _ => false,
+        }
+        if hit { n += 1 }
+    }
+    n
+}
+
+test "oac freezes first terminal reason, seals DONE, and latches feed errors" {
+    let tc: str = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}"
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, tc, mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}", mut out)?
+    let conflict_err: Option<Error> = oact_try_feed(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", mut out)
+    let conflict_ok: bool = match conflict_err {
+        .Some(e) => e.kind == .InvalidOutput,
+        .None => false,
+    }
+    assert conflict_ok
+    assert st.failed_error.is_some()
+    assert oact_try_finish(mut st, mut out, .RequireReason).is_some()
+    assert st.finish_reason == .Some(.Length)
+    openai_chat_finish(mut st, mut out, .AllowPartial)?
+    assert oact_count_kind(out, 0) == 1
+    assert oact_count_kind(out, 1) == 1
+    assert oact_count_kind(out, 2) == 0
+    assert st.finish_reason == .Some(.Length)
+
+    let st_rep = ChatStreamState.new()
+    let out_rep: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_rep, "{\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}", mut out_rep)?
+    openai_chat_feed_data(mut st_rep, "{\"choices\":[{\"delta\":{\"content\":\"\"},\"finish_reason\":\"stop\"}]}", mut out_rep)?
+    openai_chat_feed_data(mut st_rep, "{\"choices\":[],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":2}}", mut out_rep)?
+    openai_chat_feed_data(mut st_rep, "[DONE]", mut out_rep)?
+    let after_done: Option<Error> = oact_try_feed(mut st_rep, "{\"choices\":[]}", mut out_rep)
+    assert after_done.is_some()
+    openai_chat_finish(mut st_rep, mut out_rep, .AllowPartial)?
+    assert st_rep.usage.total_tokens == 5
+
+    let st_content = ChatStreamState.new()
+    let out_content: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_content, "{\"choices\":[{\"delta\":{\"content\":\"a\"},\"finish_reason\":\"stop\"}]}", mut out_content)?
+    assert oact_try_feed(mut st_content, "{\"choices\":[{\"delta\":{\"content\":\"b\"}}]}", mut out_content).is_some()
+
+    let st_done = ChatStreamState.new()
+    let out_done: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_done, "[DONE]", mut out_done)?
+    let inc_ok: bool = match oact_try_finish(mut st_done, mut out_done, .RequireReason) {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable,
+        .None => false,
+    }
+    assert inc_ok
+
+    let st_err = ChatStreamState.new()
+    let out_err: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_err, tc, mut out_err)?
+    openai_chat_feed_data(mut st_err, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut out_err)?
+    assert oact_try_feed(mut st_err, "{\"broken\":", mut out_err).is_some()
+    assert oact_try_feed(mut st_err, "[DONE]", mut out_err).is_some()
+    assert oact_try_finish(mut st_err, mut out_err, .RequireReason).is_some()
+    openai_chat_finish(mut st_err, mut out_err, .AllowPartial)?
+    assert oact_count_kind(out_err, 0) == 1
+    assert oact_count_kind(out_err, 1) == 1
+    assert oact_count_kind(out_err, 2) == 0
+}
+
+test "oac enforces tool index-id bindings, batch position, sparse continuation, and u64 max wrap" {
+    // Reusing an occupied wire index with a new id allocates a fresh slot and aliases the index.
+    let st_chg = ChatStreamState.new()
+    let out_chg: Vec<StreamEvent> = []
+    let chg_1 = "{\"choices\":[{\"delta\":{\"tool_calls\":"
+    let chg_c1 = "${chg_1}[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\"}}]}}]}"
+    let chg_c2 = "${chg_1}[{\"index\":0,\"id\":\"c2\",\"function\":{\"name\":\"a\"}}]}}]}"
+    openai_chat_feed_data(mut st_chg, chg_c1, mut out_chg)?
+    assert oact_try_feed(mut st_chg, chg_c2, mut out_chg).is_none()
+    assert st_chg.tools.len() == 2u64
+    assert st_chg.tools[0u64].id == "c1" && st_chg.tools[1u64].id == "c2"
+    assert st_chg.tools[1u64].index == 1u64
+
+    // Matches openai-chat.ts: first non-empty tool name wins on a subsequent delta for the same slot.
+    let st_nm = ChatStreamState.new()
+    let out_nm: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_nm, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"a\"}}]}}]}", mut out_nm)?
+    assert oact_try_feed(mut st_nm, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"b\"}}]}}]}", mut out_nm).is_none()
+    assert st_nm.tools[0u64].name == "a"
+
+    let st_par = ChatStreamState.new()
+    let out_par: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_par, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"p1\",\"function\":{\"name\":\"f1\",\"arguments\":\"{\\\"k\\\":\"}},{\"id\":\"p2\",\"function\":{\"name\":\"f2\",\"arguments\":\"{\\\"m\\\":\"}}]}}]}", mut out_par)?
+    openai_chat_feed_data(mut st_par, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"1}\"}},{\"function\":{\"arguments\":\"2}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_par)?
+    openai_chat_finish(mut st_par, mut out_par, .RequireReason)?
+    let p1_ok: bool = false
+    let p2_ok: bool = false
+    for i in 0..out_par.len() {
+        if out_par[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "p1" && arguments_json == "{\"k\":1}" { p1_ok = true }
+            if id == "p2" && arguments_json == "{\"m\":2}" { p2_ok = true }
+        }
+    }
+    assert p1_ok && p2_ok
+
+    let st_sp = ChatStreamState.new()
+    let out_sp: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_sp, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"s1\",\"function\":{\"name\":\"f1\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut out_sp)?
+    openai_chat_feed_data(mut st_sp, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"s2\",\"function\":{\"name\":\"f2\",\"arguments\":\"{\\\"b\\\":\"}}]}}]}", mut out_sp)?
+    openai_chat_feed_data(mut st_sp, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"function\":{\"arguments\":\"2}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_sp)?
+    openai_chat_finish(mut st_sp, mut out_sp, .RequireReason)?
+    let s1_ok: bool = false
+    let s2_ok: bool = false
+    for i in 0..out_sp.len() {
+        if out_sp[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "s1" && arguments_json == "{\"a\":1}" { s1_ok = true }
+            if id == "s2" && arguments_json == "{\"b\":2}" { s2_ok = true }
+        }
+    }
+    assert s1_ok && s2_ok
+
+    let st_wrap = ChatStreamState.new()
+    let out_wrap: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_wrap, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_18446744073709551615\",\"function\":{\"name\":\"a\",\"arguments\":\"{}\"}}]}}]}", mut out_wrap)?
+    openai_chat_feed_data(mut st_wrap, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":18446744073709551615,\"function\":{\"name\":\"b\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_wrap)?
+    openai_chat_finish(mut st_wrap, mut out_wrap, .RequireReason)?
+    let wrapped_ok: bool = false
+    for i in 0..out_wrap.len() {
+        if out_wrap[i] is .ToolCall { id, name, .. } {
+            if name == "b" && id == "call_0" { wrapped_ok = true }
+        }
+    }
+    assert wrapped_ok
+}
+
+test "oac handles refusal, blank finish reasons, legacy function_call, and typed arguments" {
+    let st_ref = ChatStreamState.new()
+    let out_ref: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_ref, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"r1\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}", mut out_ref)?
+    openai_chat_feed_data(mut st_ref, "{\"choices\":[{\"delta\":{\"refusal\":\"\"}}]}", mut out_ref)?
+    assert !st_ref.refused
+    openai_chat_feed_data(mut st_ref, "{\"choices\":[{\"delta\":{\"refusal\":\"cannot do that\"},\"finish_reason\":\"stop\"}]}", mut out_ref)?
+    openai_chat_finish(mut st_ref, mut out_ref, .RequireReason)?
+    assert st_ref.refused
+    assert st_ref.finish_reason == .Some(.ContentFilter)
+    assert oact_count_kind(out_ref, 0) == 1
+    assert oact_count_kind(out_ref, 1) == 1
+    assert oact_count_kind(out_ref, 2) == 0
+    let saw_ref_text: bool = false
+    for i in 0..out_ref.len() {
+        if out_ref[i] is .TextDelta { text, .. } {
+            if text == "cannot do that" { saw_ref_text = true }
+        }
+    }
+    assert saw_ref_text
+
+    let st_blank = ChatStreamState.new()
+    let out_blank: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_blank, "{\"choices\":[{\"delta\":{\"content\":\"x\"},\"finish_reason\":\"   \"}]}", mut out_blank)?
+    assert st_blank.finish_reason.is_none()
+    assert oact_try_finish(mut st_blank, mut out_blank, .RequireReason).is_some()
+
+    let st_fc1 = ChatStreamState.new()
+    let out_fc1: Vec<StreamEvent> = []
+    assert oact_try_feed(mut st_fc1, "{\"choices\":[{\"delta\":{\"function_call\":{\"name\":\"f\",\"arguments\":\"{}\"}},\"finish_reason\":\"function_call\"}]}", mut out_fc1).is_some()
+
+    let st_fc2 = ChatStreamState.new()
+    let out_fc2: Vec<StreamEvent> = []
+    assert oact_try_feed(mut st_fc2, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"function_call\"}]}", mut out_fc2).is_some()
+
+    let st_arg_num = ChatStreamState.new()
+    let out_arg_num: Vec<StreamEvent> = []
+    assert oact_try_feed(mut st_arg_num, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a1\",\"function\":{\"name\":\"f\",\"arguments\":123}}]}}]}", mut out_arg_num).is_some()
+
+    let st_arg_obj = ChatStreamState.new()
+    let out_arg_obj: Vec<StreamEvent> = []
+    assert oact_try_feed(mut st_arg_obj, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a2\",\"function\":{\"name\":\"f\",\"arguments\":{\"k\":1}}}]}}]}", mut out_arg_obj).is_some()
+
+    let st_arg_ws = ChatStreamState.new()
+    let out_arg_ws: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_arg_ws, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a3\",\"function\":{\"name\":\"f\",\"arguments\":\"   \"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_arg_ws)?
+    openai_chat_finish(mut st_arg_ws, mut out_arg_ws, .RequireReason)?
+    assert st_arg_ws.failed_error.is_none() && oact_count_kind(out_arg_ws, 2) == 1 && oact_count_kind(out_arg_ws, 3) == 0
+    let ws_ok: bool = false
+    for i in 0..out_arg_ws.len() {
+        if out_arg_ws[i] is .ToolCall { arguments_json, .. } {
+            if arguments_json == "{}" { ws_ok = true }
+        }
+    }
+    assert ws_ok
+
+    let st_arg_abs = ChatStreamState.new()
+    let out_arg_abs: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_arg_abs, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"a4\",\"function\":{\"name\":\"f\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_arg_abs)?
+    openai_chat_finish(mut st_arg_abs, mut out_arg_abs, .RequireReason)?
+    let abs_ok: bool = false
+    for i in 0..out_arg_abs.len() {
+        if out_arg_abs[i] is .ToolCall { arguments_json, .. } {
+            if arguments_json == "{}" { abs_ok = true }
+        }
+    }
+    assert abs_ok
+}
+
+test "oac preserves reasoning field and metadata, validates cost, and normalizes usage" {
+    let st_r = ChatStreamState.new()
+    let out_r: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_r, "{\"choices\":[{\"delta\":{\"reasoning\":\"step 1\"}}]}", mut out_r)?
+    openai_chat_feed_data(mut st_r, "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"signature\":\"sig_r\"}]}}]}", mut out_r)?
+    openai_chat_feed_data(mut st_r, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_r)?
+    openai_chat_finish(mut st_r, mut out_r, .RequireReason)?
+    assert st_r.reasoning_field == .Some("reasoning")
+    assert st_r.reasoning_details_json.len() == 1
+    assert st_r.reasoning_signature == .Some("sig_r")
+    let rs_ok: bool = false
+    let re_ok: bool = false
+    for i in 0..out_r.len() {
+        if out_r[i] is .ReasoningStart { field, .. } {
+            if field == "reasoning" { rs_ok = true }
+        }
+        if out_r[i] is .ReasoningEnd { signature, .. } {
+            if signature == .Some("sig_r") { re_ok = true }
+        }
+    }
+    assert rs_ok && re_ok
+
+    let st_op = ChatStreamState.new()
+    let out_op: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"reasoning_opaque\":\"op_tok\"}}]}", mut out_op)?
+    openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"content\":\"done\"},\"finish_reason\":\"stop\"}]}", mut out_op)?
+    openai_chat_finish(mut st_op, mut out_op, .RequireReason)?
+    assert st_op.reasoning_opaque == .Some("op_tok")
+    let op_ok: bool = false
+    for i in 0..out_op.len() {
+        if out_op[i] is .ReasoningEnd { signature, .. } {
+            if signature == .Some("op_tok") { op_ok = true }
+        }
+    }
+    assert op_ok
+
+    let st_cost = ChatStreamState.new()
+    let out_cost: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_cost, "{\"choices\":[],\"usage\":{\"cost\":-0.5,\"opencode\":{\"list_cost\":1.25}}}", mut out_cost)?
+    assert !st_cost.usage.has_cost
+    openai_chat_feed_data(mut st_cost, "{\"choices\":[],\"usage\":{\"cost\":0}}", mut out_cost)?
+    assert st_cost.usage.has_cost && st_cost.usage.cost_usd == 0.0
+
+    let st_nano = ChatStreamState.new()
+    let out_nano: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_nano, "{\"choices\":[],\"copilot_usage\":{\"total_nano_aiu\":100000000000}}", mut out_nano)?
+    assert st_nano.usage.has_cost && st_nano.usage.cost_usd == 1.0
+
+    let st_u = ChatStreamState.new()
+    let out_u: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_u, "{\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170}}", mut out_u)?
+    assert st_u.usage.input_tokens == 100
+    assert st_u.usage.output_tokens == 70
+    assert st_u.usage.reasoning_tokens == 20
+    assert st_u.usage.total_tokens == 170
+
+    let st_sat = ChatStreamState.new()
+    let out_sat: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_sat, "{\"choices\":[],\"usage\":{\"prompt_tokens\":18446744073709551615,\"completion_tokens\":5,\"opencode\":{\"tokens\":{\"cache_write_5m\":18446744073709551615,\"cache_write_1h\":2}}}}", mut out_sat)?
+    assert st_sat.usage.total_tokens == std.u64.MAX
+    assert st_sat.usage.cache_write_tokens == std.u64.MAX
+}
+
+priv fn oact_is_invalid_output(err_opt: Option<Error>) -> bool {
+    match err_opt {
+        .Some(e) => e.kind == .InvalidOutput,
+        .None => false,
+    }
+}
+
+priv fn oact_join_deltas(evs: Vec<StreamEvent>, want_reasoning: bool) -> str {
+    let b = std.bytes.Bytes.new()
+    for i in 0..evs.len() {
+        match evs[i] {
+            .ReasoningDelta { text, .. } => if want_reasoning { b.push_str(text) },
+            .TextDelta { text, .. } => if !want_reasoning { b.push_str(text) },
+            _ => (),
+        }
+    }
+    b.to_str() ?? ""
+}
+
+priv fn oact_last_reasoning_sig(evs: Vec<StreamEvent>) -> Option<str> {
+    let out: Option<str> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .ReasoningEnd { signature, .. } {
+            if signature.is_some() { out = signature.clone() }
+        }
+    }
+    out
+}
+
+priv fn oact_last_text_sig(evs: Vec<StreamEvent>) -> Option<str> {
+    let out: Option<str> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .TextEnd { thought_signature, .. } {
+            if thought_signature.is_some() { out = thought_signature.clone() }
+        }
+    }
+    out
+}
+
+test "oac decodes mistral structured delta.content arrays and rejects invalid shapes" {
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[]}}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[]}]}}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"step 1\"}],\"closed\":true},{\"type\":\"thinking\",\"thinking\":\" step 2\"},{\"type\":\"text\",\"text\":\"ans\"}]}}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"other\"},{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"more\"}]},{\"type\":\"text\",\"text\":\"!\"}]},\"finish_reason\":\"stop\"}]}", mut out)?
+    openai_chat_feed_data(mut st, "{\"choices\":[{\"delta\":{\"content\":[]}}]}", mut out)?
+    openai_chat_finish(mut st, mut out, .RequireReason)?
+    assert oact_join_deltas(out, true) == "step 1 step 2more"
+    assert oact_join_deltas(out, false) == "ans!"
+
+    let st_late = ChatStreamState.new()
+    let out_late: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_late, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_late)?
+    assert oact_is_invalid_output(oact_try_feed(mut st_late, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":\"late\"}]}}]}", mut out_late))
+
+    let bad_contents: Vec<str> = [
+        "123",
+        "{}",
+        "true",
+        "[\"bad\"]",
+        "[{}]",
+        "[{\"type\":1}]",
+        "[{\"type\":\"\"}]",
+        "[{\"type\":\"text\",\"text\":1}]",
+        "[{\"type\":\"thinking\",\"thinking\":1}]",
+        "[{\"type\":\"thinking\",\"thinking\":[\"bad\"]}]",
+        "[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":1}]}]",
+        "[{\"type\":\"thinking\",\"thinking\":[{\"type\":1}]}]",
+    ]
+    let all_bad_ok: bool = true
+    for i in 0..bad_contents.len() {
+        let st_b = ChatStreamState.new()
+        let out_b: Vec<StreamEvent> = []
+        let raw_c: str = bad_contents[i]
+        let frame: str = "{\"choices\":[{\"delta\":{\"content\":${raw_c}}}]}"
+        if !oact_is_invalid_output(oact_try_feed(mut st_b, frame, mut out_b)) || st_b.failed_error.is_none() {
+            all_bad_ok = false
+        }
+    }
+    assert all_bad_ok
+}
+
+test "oac emits per-call ToolInputError while keeping valid siblings and blank zero-arg calls" {
+    let st_bad = ChatStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_bad, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"ok\\\"}\"}},{\"index\":1,\"id\":\"c1\",\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"partial\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_bad)?
+    openai_chat_finish(mut st_bad, mut out_bad, .RequireReason)?
+    assert st_bad.failed_error.is_none() && oact_count_kind(out_bad, 0) == 2 && oact_count_kind(out_bad, 1) == 2
+    assert oact_count_kind(out_bad, 2) == 1 && oact_count_kind(out_bad, 3) == 1
+    let got_ok: bool = false
+    let got_err: bool = false
+    for i in 0..out_bad.len() {
+        if out_bad[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c0" && arguments_json == "{\"q\":\"ok\"}" { got_ok = true }
+        }
+        if out_bad[i] is .ToolInputError { id, name, raw_input, error } {
+            if id == "c1" && name == "search" && raw_input == "{\"q\":\"partial" && error.len() > 0 { got_err = true }
+        }
+    }
+    assert got_ok && got_err
+
+    let st_trail = ChatStreamState.new()
+    let out_trail: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_trail, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1} extra\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_trail)?
+    openai_chat_finish(mut st_trail, mut out_trail, .RequireReason)?
+    assert st_trail.failed_error.is_none() && oact_count_kind(out_trail, 2) == 0 && oact_count_kind(out_trail, 3) == 1
+
+    let st_empty = ChatStreamState.new()
+    let out_empty: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_empty, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c0\",\"function\":{\"name\":\"ping\",\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_empty)?
+    openai_chat_finish(mut st_empty, mut out_empty, .RequireReason)?
+    let empty_ok: bool = false
+    for i in 0..out_empty.len() {
+        if out_empty[i] is .ToolCall { arguments_json, .. } {
+            if arguments_json == "{}" { empty_ok = true }
+        }
+    }
+    assert empty_ok
+}
+
+test "oac filters venice encrypted reasoning across marker splits and replays thought signatures" {
+    let marker: str = OAC_ENC_MARKER
+    let splits_ok: bool = true
+    for split: u64 in 0u64..(OAC_ENC_MARKER_LEN + 1u64) {
+        let head: str = if split > 0u64 { marker[0u64..split].clone() } else { "" }
+        let tail: str = if split < OAC_ENC_MARKER_LEN { marker[split..OAC_ENC_MARKER_LEN].clone() } else { "" }
+        let st = ChatStreamState.new()
+        let out: Vec<StreamEvent> = []
+        let f1: str = "{\"choices\":[{\"delta\":{\"reasoning_content\":\"Visible\\n${head}\"}}]}"
+        let f2: str = "{\"choices\":[{\"delta\":{\"reasoning_content\":\"${tail}id=r1\\n\",\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"payload\"}]}}]}"
+        let f3: str = "{\"choices\":[{\"delta\":{\"reasoning_content\":\"payload\"}}]}"
+        let f4: str = "{\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}]}"
+        let r1: Option<Error> = oact_try_feed(mut st, f1, mut out)
+        let r2: Option<Error> = oact_try_feed(mut st, f2, mut out)
+        let r3: Option<Error> = oact_try_feed(mut st, f3, mut out)
+        let r4: Option<Error> = oact_try_feed(mut st, f4, mut out)
+        let r5: Option<Error> = oact_try_finish(mut st, mut out, .RequireReason)
+        let vis: str = oact_join_deltas(out, true)
+        let txt: str = oact_join_deltas(out, false)
+        let sig: Option<str> = oact_last_reasoning_sig(out)
+        if !(r1.is_none() && r2.is_none() && r3.is_none() && r4.is_none() && r5.is_none() && vis == "Visible\n" && txt == "42" && sig == .Some("Visible\n__ENCRYPTED_REASONING__id=r1\npayload")) {
+            splits_ok = false
+        }
+    }
+    assert splits_ok
+
+    // Opaque-only encrypted reasoning hides text and preserves exact raw value on replay.
+    let st_op = ChatStreamState.new()
+    let out_op: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"__ENCRYPTED_REASONING__opaque\"}}]}", mut out_op)?
+    openai_chat_feed_data(mut st_op, "{\"choices\":[{\"delta\":{\"content\":\"42\"},\"finish_reason\":\"stop\"}]}", mut out_op)?
+    openai_chat_finish(mut st_op, mut out_op, .RequireReason)?
+    assert oact_join_deltas(out_op, true) == ""
+    assert oact_last_reasoning_sig(out_op) == .Some("__ENCRYPTED_REASONING__opaque")
+
+    // Incomplete marker prefix is flushed verbatim without marking encrypted.
+    let st_pre = ChatStreamState.new()
+    let out_pre: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_pre, "{\"choices\":[{\"delta\":{\"reasoning_content\":\"normal __ENCRYPTED_\"}}]}", mut out_pre)?
+    openai_chat_feed_data(mut st_pre, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_pre)?
+    openai_chat_finish(mut st_pre, mut out_pre, .RequireReason)?
+    assert oact_join_deltas(out_pre, true) == "normal __ENCRYPTED_"
+    assert oact_last_reasoning_sig(out_pre).is_none()
+
+    // Direct tool and message thought_signature capture and wire-location replay.
+    let st_sig = ChatStreamState.new()
+    let out_sig: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_sig, "{\"choices\":[{\"delta\":{\"content\":\"42\",\"tool_calls\":[{\"index\":0,\"id\":\"call_0\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"call_1\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{}\"}}]}}]}", mut out_sig)?
+    openai_chat_feed_data(mut st_sig, "{\"choices\":[{\"delta\":{\"thought_signature\":\"msg_sig\",\"tool_calls\":[{\"index\":0,\"thought_signature\":\"tool_sig\"}]}}]}", mut out_sig)?
+    openai_chat_feed_data(mut st_sig, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut out_sig)?
+    openai_chat_finish(mut st_sig, mut out_sig, .RequireReason)?
+    assert oact_last_text_sig(out_sig) == .Some("msg_sig")
+    let t0_sig: Option<str> = .None
+    let t1_has_sig: bool = false
+    for i in 0..out_sig.len() {
+        if out_sig[i] is .ToolCall { id, thought_signature, .. } {
+            if id == "call_0" { t0_sig = thought_signature.clone() }
+            if id == "call_1" && thought_signature.is_some() { t1_has_sig = true }
+        }
+    }
+    assert t0_sig == .Some("tool_sig") && !t1_has_sig
+
+    let replay_req = Request {
+        model: "test-model",
+        messages: [Message {
+            role: .Assistant,
+            parts: [
+                .Reasoning { text: "Visible\n", signature: .Some("Visible\n__ENCRYPTED_REASONING__id=r1\npayload") },
+                .Text { text: "42", thought_signature: .Some("msg_sig") },
+                .ToolCall { id: "call_0", name: "lookup", arguments_json: "{}", thought_signature: .Some("tool_sig") },
+            ],
+        }],
+    }
+    // Trailing message thought_signature attaches to open TextEnd before stop.
+    let st_ts = ChatStreamState.new()
+    let out_ts: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_ts, "{\"choices\":[{\"delta\":{\"content\":\"42\"}}]}", mut out_ts)?
+    openai_chat_feed_data(mut st_ts, "{\"choices\":[{\"delta\":{\"thought_signature\":\"tail_sig\"}}]}", mut out_ts)?
+    openai_chat_feed_data(mut st_ts, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", mut out_ts)?
+    openai_chat_finish(mut st_ts, mut out_ts, .RequireReason)?
+    assert oact_last_text_sig(out_ts) == .Some("tail_sig")
+
+    let ven_cfg = provider_with_protocol("venice", .OpenAiChat, "https://api.venice.ai/api/v1", "k")
+    let ven_root: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(replay_req, ven_cfg))?
+    let ven_ok: bool = match ai.internal.json_get(ven_root, "messages") {
+        .Some(ms) => match ais_opt_at(ms, 0) {
+            .Some(m0) => match ai.internal.json_get(m0, "tool_calls") {
+                .Some(tcs) => match ais_opt_at(tcs, 0) {
+                    .Some(tc0) => ai.internal.json_str(m0, "reasoning_content") == .Some("Visible\n__ENCRYPTED_REASONING__id=r1\npayload")
+                        && ai.internal.json_str(m0, "thought_signature") == .Some("msg_sig")
+                        && ai.internal.json_str(tc0, "thought_signature") == .Some("tool_sig")
+                        && ai.internal.json_get(tc0, "extra_content").is_none(),
+                    .None => false,
+                },
+                .None => false,
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+    assert ven_ok
+
+    let oc_root: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(replay_req, provider_opencode("k")))?
+    let oc_ok: bool = match ai.internal.json_get(oc_root, "messages") {
+        .Some(ms) => match ais_opt_at(ms, 0) {
+            .Some(m0) => match ai.internal.json_get(m0, "tool_calls") {
+                .Some(tcs) => match ais_opt_at(tcs, 0) {
+                    .Some(tc0) => match tc0.get_view("extra_content") {
+                        .Some(ec) => match ec.get_view("google") {
+                            .Some(gg) => match gg.get_view("thought_signature") {
+                                .Some(sv) => sv.as_str() == .Some("tool_sig") && (tc0.get_view("thought_signature") is .None),
+                                .None => false,
+                            },
+                            .None => false,
+                        },
+                        .None => false,
+                    },
+                    .None => false,
+                },
+                .None => false,
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+    assert oc_ok
+
+    // Opaque-only encrypted reasoning replays without being dropped as blank.
+    let op_req = Request {
+        model: "test-model",
+        messages: [Message {
+            role: .Assistant,
+            parts: [.Reasoning { text: "", signature: .Some("__ENCRYPTED_REASONING__opaque") }],
+        }],
+    }
+    let op_root: std.json.Value = std.json.decode<std.json.Value>(openai_chat_encode_request(op_req, ven_cfg))?
+    let op_ok: bool = match ai.internal.json_get(op_root, "messages") {
+        .Some(ms) => match ais_opt_at(ms, 0) {
+            .Some(m0) => ai.internal.json_str(m0, "reasoning_content") == .Some("__ENCRYPTED_REASONING__opaque"),
+            .None => false,
+        },
+        .None => false,
+    }
+    assert op_ok
+}
+
+test "oac emits empty assistant content on tool-call-only replay when required" {
+    let req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+        ],
+    }
+    let def_cfg = provider_opencode("k")
+    let def_body = openai_chat_encode_request(req, def_cfg)
+    assert def_body.contains("{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[")
+
+    let req_cfg = provider_opencode("k")
+    req_cfg.require_assistant_content = true
+    let req_body = openai_chat_encode_request(req, req_cfg)
+    assert req_body.contains("{\"role\":\"assistant\",\"content\":\"\",\"tool_calls\":[")
+}
+
+test "oac keeps parallel tool calls apart when new ids reuse index 0" {
+    let pre = "{\"choices\":[{\"delta\":{\"tool_calls\":["
+    let suf = "]}}]}"
+    let done = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}"
+
+    // Two parallel calls at index 0; id-less follow-up delta continues the newest call.
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    let p_fn = "{\"name\":\"lookup\",\"arguments\":\"{\\\"city\\\":\\\"Paris\\\"}\"}"
+    let l_fn = "{\"name\":\"lookup\",\"arguments\":\"{\\\"city\\\":\\\"\"}"
+    let l_tail = "{\"arguments\":\"London\\\"}\"}"
+    let p_call = "{\"index\":0,\"id\":\"call_paris\",\"function\":${p_fn}}"
+    let l_call = "{\"index\":0,\"id\":\"call_london\",\"function\":${l_fn}}"
+    openai_chat_feed_data(mut st, "${pre}${p_call}${suf}", mut out)?
+    openai_chat_feed_data(mut st, "${pre}${l_call}${suf}", mut out)?
+    openai_chat_feed_data(mut st, "${pre}{\"index\":0,\"function\":${l_tail}}${suf}", mut out)?
+    openai_chat_feed_data(mut st, done, mut out)?
+    openai_chat_finish(mut st, mut out, .RequireReason)?
+    let ids: Vec<str> = []
+    let args: Vec<str> = []
+    for ev in out {
+        if ev is .ToolCall { id, arguments_json, .. } {
+            ids.push(id.clone())
+            args.push(arguments_json.clone())
+        }
+    }
+    assert ids.len() == 2u64
+    assert ids[0u64] == "call_paris" && args[0u64] == "{\"city\":\"Paris\"}"
+    assert ids[1u64] == "call_london" && args[1u64] == "{\"city\":\"London\"}"
+
+    // Interleaved chunks returning to an earlier id re-point the alias for later id-less deltas.
+    let st_ret = ChatStreamState.new()
+    let out_ret: Vec<StreamEvent> = []
+    let fx = "{\"name\":\"f\",\"arguments\":\"{\\\"x\\\":\"}"
+    let fy = "{\"name\":\"f\",\"arguments\":\"{\\\"y\\\":\"}"
+    let a0 = "{\"index\":0,\"id\":\"call_a\",\"function\":${fx}}"
+    let b0 = "{\"index\":0,\"id\":\"call_b\",\"function\":${fy}}"
+    let b1 = "{\"index\":0,\"function\":{\"arguments\":\"2}\"}}"
+    let a1 = "{\"index\":0,\"id\":\"call_a\",\"function\":{\"arguments\":\"1\"}}"
+    let a2 = "{\"index\":0,\"function\":{\"arguments\":\"}\"}}"
+    openai_chat_feed_data(mut st_ret, "${pre}${a0}${suf}", mut out_ret)?
+    openai_chat_feed_data(mut st_ret, "${pre}${b0}${suf}", mut out_ret)?
+    openai_chat_feed_data(mut st_ret, "${pre}${b1}${suf}", mut out_ret)?
+    openai_chat_feed_data(mut st_ret, "${pre}${a1}${suf}", mut out_ret)?
+    openai_chat_feed_data(mut st_ret, "${pre}${a2}${suf}", mut out_ret)?
+    openai_chat_feed_data(mut st_ret, done, mut out_ret)?
+    openai_chat_finish(mut st_ret, mut out_ret, .RequireReason)?
+    let ret_ids: Vec<str> = []
+    let ret_args: Vec<str> = []
+    for ev in out_ret {
+        if ev is .ToolCall { id, arguments_json, .. } {
+            ret_ids.push(id.clone())
+            ret_args.push(arguments_json.clone())
+        }
+    }
+    assert ret_ids.len() == 2u64
+    assert ret_ids[0u64] == "call_a" && ret_args[0u64] == "{\"x\":1}"
+    assert ret_ids[1u64] == "call_b" && ret_args[1u64] == "{\"y\":2}"
+
+    // Same-batch reuse at index 0 routes a trailing id-less delta to the newly aliased call.
+    let st_batch = ChatStreamState.new()
+    let out_batch: Vec<StreamEvent> = []
+    let fa = "{\"name\":\"f\",\"arguments\":\"{\\\"a\\\":1}\"}"
+    let fb = "{\"name\":\"f\",\"arguments\":\"{\\\"b\\\":\"}"
+    let s0 = "{\"index\":0,\"id\":\"b1\",\"function\":${fa}}"
+    let s1 = "{\"index\":0,\"id\":\"b2\",\"function\":${fb}}"
+    let s2 = "{\"index\":0,\"function\":{\"arguments\":\"2}\"}}"
+    openai_chat_feed_data(mut st_batch, "${pre}${s0},${s1},${s2}${suf}", mut out_batch)?
+    openai_chat_feed_data(mut st_batch, done, mut out_batch)?
+    openai_chat_finish(mut st_batch, mut out_batch, .RequireReason)?
+    let b_ids: Vec<str> = []
+    let b_args: Vec<str> = []
+    for ev in out_batch {
+        if ev is .ToolCall { id, arguments_json, .. } {
+            b_ids.push(id.clone())
+            b_args.push(arguments_json.clone())
+        }
+    }
+    assert b_ids.len() == 2u64
+    assert b_ids[0u64] == "b1" && b_args[0u64] == "{\"a\":1}"
+    assert b_ids[1u64] == "b2" && b_args[1u64] == "{\"b\":2}"
+}
+
+test "oac bridges tool results and merges consecutive user turns for strict templates" {
+    let base_cfg = provider_opencode("k")
+    let strict_cfg = provider_opencode("k")
+    strict_cfg.require_assistant_after_tool = true
+    let head = "{\"model\":\"test-model\",\"messages\":["
+    let tail_tools = "],\"tools\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+    let tail_plain = "],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+    let tc_edit = "{\"id\":\"call_edit\",\"type\":\"function\","
+    let tc_edit_fn = "\"function\":{\"name\":\"edit\",\"arguments\":\"{}\"}}"
+    let tc_full = "${tc_edit}${tc_edit_fn}"
+    let asst_edit = "{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[${tc_full}]}"
+    let tool_ok = "{\"role\":\"tool\",\"tool_call_id\":\"call_edit\",\"content\":\"ok\"}"
+    let bridge = "{\"role\":\"assistant\",\"content\":\"Done.\"}"
+
+    // Bridges tool -> user when strict; default stays unchanged.
+    let user_req = Request {
+        model: "test-model",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "Edit." }] },
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "call_edit", name: "edit", arguments_json: "{}" }],
+            },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "call_edit", content: "ok" }] },
+            Message { role: .User, parts: [.Text { text: "Next." }] },
+        ],
+    }
+    let u_edit = "{\"role\":\"user\",\"content\":\"Edit.\"}"
+    let u_next = "{\"role\":\"user\",\"content\":\"Next.\"}"
+    let strict_user = openai_chat_encode_request(user_req, strict_cfg)
+    let want_user = "${head}${u_edit},${asst_edit},${tool_ok},${bridge},${u_next}${tail_tools}"
+    assert strict_user == want_user
+    let plain_user = openai_chat_encode_request(user_req, base_cfg)
+    assert plain_user == "${head}${u_edit},${asst_edit},${tool_ok},${u_next}${tail_tools}"
+
+    // Bridges tool -> wrapped user system update when strict (even with developer role);
+    // leading system stays native and default stays a raw system message without a bridge.
+    let sys_req = Request {
+        model: "test-model",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Lead." }] },
+            Message { role: .User, parts: [.Text { text: "Edit." }] },
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "call_edit", name: "edit", arguments_json: "{}" }],
+            },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "call_edit", content: "ok" }] },
+            Message { role: .System, parts: [.Text { text: "Instructions updated." }] },
+        ],
+    }
+    let s_lead = "{\"role\":\"system\",\"content\":\"Lead.\"}"
+    let d_lead = "{\"role\":\"developer\",\"content\":\"Lead.\"}"
+    let wrapped_upd = "<system-update>\\nInstructions updated.\\n</system-update>"
+    let u_upd = "{\"role\":\"user\",\"content\":\"${wrapped_upd}\"}"
+    let s_upd = "{\"role\":\"system\",\"content\":\"Instructions updated.\"}"
+    let strict_sys = openai_chat_encode_request(sys_req, strict_cfg)
+    let sys_mid = "${u_edit},${asst_edit},${tool_ok},${bridge},${u_upd}"
+    assert strict_sys == "${head}${s_lead},${sys_mid}${tail_tools}"
+    let strict_dev_cfg = provider_opencode("k")
+    strict_dev_cfg.require_assistant_after_tool = true
+    strict_dev_cfg.send_developer_role = true
+    let strict_dev = openai_chat_encode_request(sys_req, strict_dev_cfg)
+    assert strict_dev == "${head}${d_lead},${sys_mid}${tail_tools}"
+    let plain_sys = openai_chat_encode_request(sys_req, base_cfg)
+    let plain_mid = "${u_edit},${asst_edit},${tool_ok},${s_upd}"
+    assert plain_sys == "${head}${s_lead},${plain_mid}${tail_tools}"
+
+    // Bridges tool -> deferred tool media and merges the following user prompt into it.
+    let img1 = MediaPart { media_type: "image/png", data_base64: "AAEC" }
+    let img1_j = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,AAEC\"}}"
+    let media_req = Request {
+        model: "test-model",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "call_edit", name: "edit", arguments_json: "{}" }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "call_edit",
+                    content: "ok",
+                    parts: [.Media { media: img1 }],
+                }],
+            },
+            Message { role: .User, parts: [.Text { text: "Look:" }] },
+        ],
+    }
+    let t_look = "{\"type\":\"text\",\"text\":\"Look:\"}"
+    let u_merged_media = "{\"role\":\"user\",\"content\":[${img1_j},${t_look}]}"
+    let strict_media = openai_chat_encode_request(media_req, strict_cfg)
+    let want_media = "${head}${asst_edit},${tool_ok},${bridge},${u_merged_media}${tail_tools}"
+    assert strict_media == want_media
+
+    // Merges consecutive user messages: text+text (across reasoning-only assistant), wrapped
+    // system update + parts, parts+text, and parts+parts; default leaves them separate.
+    let img2 = MediaPart { media_type: "image/png", data_base64: "QUJD" }
+    let img2_j = "{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,QUJD\"}}"
+    let merge_req = Request {
+        model: "test-model",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "Before." }] },
+            Message { role: .Assistant, parts: [.Reasoning { text: "hidden" }] },
+            Message { role: .User, parts: [.Text { text: "Retry." }] },
+            Message { role: .Assistant, parts: [.Text { text: "Done." }] },
+            Message { role: .System, parts: [.Text { text: "Instructions updated." }] },
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "Look:" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "AAEC" } },
+                ],
+            },
+            Message { role: .User, parts: [.Text { text: "After." }] },
+            Message { role: .User, parts: [.Media { media: img2 }] },
+        ],
+    }
+    let u_br = "{\"role\":\"user\",\"content\":\"Before.\\nRetry.\"}"
+    let t_upd = "{\"type\":\"text\",\"text\":\"${wrapped_upd}\"}"
+    let t_after = "{\"type\":\"text\",\"text\":\"After.\"}"
+    let u_parts = "${t_upd},${t_look},${img1_j},${t_after},${img2_j}"
+    let u_all = "{\"role\":\"user\",\"content\":[${u_parts}]}"
+    let strict_merge = openai_chat_encode_request(merge_req, strict_cfg)
+    let _ = std.json.decode<std.json.Value>(strict_merge)?
+    assert strict_merge == "${head}${u_br},${bridge},${u_all}${tail_plain}"
+
+    let plain_merge = std.json.decode<std.json.Value>(openai_chat_encode_request(merge_req, base_cfg))?
+    let plain_count = match ai.internal.json_get(plain_merge, "messages") {
+        .Some(.List { items }) => items.len(),
+        _ => 0u64,
+    }
+    assert plain_count == 8u64
+}
+
+test "oac does not finalize pending tool calls on unrecognized finish_reason" {
+    let pre = "{\"choices\":[{\"delta\":{\"tool_calls\":["
+    let paused = "{\"choices\":[{\"delta\":{},\"finish_reason\":\"paused\"}]}"
+
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    let c1_fn = "{\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"a\\\"}\"}"
+    let c1 = "{\"index\":0,\"id\":\"call_1\",\"function\":${c1_fn}}"
+    openai_chat_feed_data(mut st, "${pre}${c1}]}}]}", mut out)?
+    openai_chat_feed_data(mut st, paused, mut out)?
+    openai_chat_finish(mut st, mut out, .RequireReason)?
+    let calls = 0u64
+    let saw_finish = false
+    for ev in out {
+        match ev {
+            .ToolCall => { calls += 1u64 },
+            .Finish { reason, raw_reason, .. } => {
+                if reason == .Unknown && raw_reason == "paused" { saw_finish = true }
+            },
+            _ => (),
+        }
+    }
+    assert calls == 0u64 && saw_finish
+
+    let st_anon = ChatStreamState.new()
+    let out_anon: Vec<StreamEvent> = []
+    let c2 = "{\"index\":0,\"id\":\"call_2\",\"function\":{\"arguments\":\"{}\"}}"
+    openai_chat_feed_data(mut st_anon, "${pre}${c2}]}}]}", mut out_anon)?
+    openai_chat_feed_data(mut st_anon, paused, mut out_anon)?
+    openai_chat_finish(mut st_anon, mut out_anon, .RequireReason)?
+    let anon_calls = 0u64
+    let anon_finish = false
+    for ev in out_anon {
+        match ev {
+            .ToolCall => { anon_calls += 1u64 },
+            .Finish { reason, raw_reason, .. } => {
+                if reason == .Unknown && raw_reason == "paused" { anon_finish = true }
+            },
+            _ => (),
+        }
+    }
+    assert anon_calls == 0u64 && anon_finish
+}
+
+test "oac validates temperature_raw and tool parameters_json" {
+    let config = provider_opencode("k")
+    let bad_temps: Vec<str> = ["Infinity", "not-a-num"]
+    for i in 0u64..bad_temps.len() {
+        let req = Request {
+            model: "test-model",
+            messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+            temperature_raw: .Some(bad_temps[i].clone()),
+        }
+        let body = openai_chat_encode_request(req, config)
+        let root = std.json.decode<std.json.Value>(body)?
+        assert ai.internal.json_get(root, "temperature").is_none()
+    }
+
+    let ok_req = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        temperature_raw: .Some("0.25"),
+        tools: [
+            ToolDef { name: "bad", description: "d", parameters_json: "{bad" },
+            ToolDef { name: "arr", description: "d", parameters_json: "[1]" },
+            ToolDef { name: "ok", description: "d", parameters_json: " { \"type\" : \"object\" , \"properties\" : { \"q\" : { \"type\" : \"string\" } } } " },
+        ],
+    }
+    let ok_body = openai_chat_encode_request(ok_req, config)
+    let ok_root = std.json.decode<std.json.Value>(ok_body)?
+    let .Some(temp_v) = ai.internal.json_get(ok_root, "temperature") else { assert false; return }
+    assert std.json.encode<std.json.Value>(temp_v) == "0.25"
+    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(t0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
+    let .Some(t1) = ais_opt_at(tools_v, 1u64) else { assert false; return }
+    let .Some(t2) = ais_opt_at(tools_v, 2u64) else { assert false; return }
+    let .Some(f0) = ai.internal.json_get(t0, "function") else { assert false; return }
+    let .Some(f1) = ai.internal.json_get(t1, "function") else { assert false; return }
+    let .Some(f2) = ai.internal.json_get(t2, "function") else { assert false; return }
+    let .Some(s0) = ai.internal.json_get(f0, "parameters") else { assert false; return }
+    let .Some(s1) = ai.internal.json_get(f1, "parameters") else { assert false; return }
+    let .Some(s2) = ai.internal.json_get(f2, "parameters") else { assert false; return }
+    assert std.json.encode<std.json.Value>(s0) == "{}"
+    assert std.json.encode<std.json.Value>(s1) == "{}"
+    assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
+}
+
+test "oac shares reasoning detail retention classifier between lossless check and apply" {
+    let items: Vec<str> = [
+        "{\"type\":\"reasoning.text\",\"text\":\"\",\"score\":1.5}",
+        "{\"type\":\"reasoning.summary\",\"summary\":\"\"}",
+        "{\"type\":\"reasoning.encrypted\",\"data\":\"\",\"score\":1.5}",
+        "{\"type\":\"reasoning.encrypted\",\"data\":\"enc\",\"score\":1.5}",
+        "{\"type\":\"summary\",\"summary\":\"\"}",
+        "{\"type\":\"summary\",\"summary\":\"s\"}",
+        "{\"type\":\"encrypted\",\"encrypted\":\"\"}",
+        "{\"type\":\"encrypted\",\"encrypted\":\"e\"}",
+        "{\"type\":\"unknown\",\"text\":\"x\",\"score\":1.5}",
+    ]
+    let expect_retain: Vec<bool> = [true, true, false, true, false, true, false, true, false]
+    let expect_lossless: Vec<bool> = [true, false, false, true, false, false, false, false, false]
+    for i in 0u64..items.len() {
+        let doc = std.json.Doc.parse(items[i])?
+        let node = doc.root()
+        let .Some(tn) = node.get("type") else { assert false; return }
+        let .Some(dtype) = tn.as_str_bytes() else { assert false; return }
+        assert oac_detail_is_retained(node, dtype) == expect_retain[i]
+        assert oac_detail_needs_lossless(node, dtype) == expect_lossless[i]
+    }
+
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    let frame = "{\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"\"},{\"type\":\"reasoning.summary\",\"summary\":\"\"},{\"type\":\"reasoning.encrypted\",\"data\":\"\"},{\"type\":\"reasoning.encrypted\",\"data\":\"enc\"},{\"type\":\"summary\",\"summary\":\"\"},{\"type\":\"summary\",\"summary\":\"s\"},{\"type\":\"encrypted\",\"encrypted\":\"\"},{\"type\":\"encrypted\",\"encrypted\":\"e\"},{\"type\":\"unknown\",\"text\":\"x\"}]}}]}"
+    openai_chat_feed_data(mut st, frame, mut out)?
+    assert st.reasoning_details_json.len() == 5u64
+}
+
+test "openai_chat_finish skips supplied fallback tool-call IDs including u64 wraparound" {
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    openai_chat_feed_data(
+        mut st,
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"first\",\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"call_0\",\"function\":{\"name\":\"second\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+        mut out,
+    )?
+    openai_chat_finish(mut st, mut out, .RequireReason)?
+    let ids = ait_tool_call_ids(out)
+    assert ids.len() == 2u64 && ids[0u64] == "call_1" && ids[1u64] == "call_0"
+
+    let st_wrap = ChatStreamState.new()
+    let out_wrap: Vec<StreamEvent> = []
+    openai_chat_feed_data(
+        mut st_wrap,
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":18446744073709551615,\"function\":{\"name\":\"wrap\",\"arguments\":\"{}\"}},{\"index\":0,\"id\":\"call_18446744073709551615\",\"function\":{\"name\":\"at_max\",\"arguments\":\"{}\"}},{\"index\":1,\"id\":\"call_0\",\"function\":{\"name\":\"at_zero\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}",
+        mut out_wrap,
+    )?
+    openai_chat_finish(mut st_wrap, mut out_wrap, .RequireReason)?
+    let wrap_ids = ait_tool_call_ids(out_wrap)
+    assert wrap_ids.len() == 3u64
+    assert wrap_ids[0u64] == "call_1"
+    assert wrap_ids[1u64] == "call_18446744073709551615"
+    assert wrap_ids[2u64] == "call_0"
+}
+
+test "oac honors use_max_tokens, emit_strict, include_stream_usage, and network_error" {
+    let req = Request {
+        model: "test-model",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "lookup", description: "d", parameters_json: "{}" }],
+        max_tokens: .Some(64u64),
+    }
+    let cfg = provider_opencode("k")
+    cfg.use_max_tokens = true
+    cfg.emit_strict = false
+    cfg.include_stream_usage = false
+    let body = openai_chat_encode_request(req, cfg)
+    assert body.contains("\"max_tokens\":64") && !body.contains("max_completion_tokens")
+    assert !body.contains("\"strict\"") && !body.contains("stream_options")
+
+    cfg.use_max_tokens = false
+    cfg.emit_strict = true
+    cfg.include_stream_usage = true
+    let body_def = openai_chat_encode_request(req, cfg)
+    assert body_def.contains("\"max_completion_tokens\":64") && !body_def.contains("\"max_tokens\"")
+    assert body_def.contains("\"strict\":false") && body_def.contains("\"stream_options\":{\"include_usage\":true}")
+
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    let .Some(err) = oact_try_feed(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"network_error\"}]}", mut out) else {
+        assert false
+        return
+    }
+    assert err.kind == .ProviderInternal && err.retryable && err.message == "provider network error"
+    assert st.failed_error.is_some()
+    let .Some(fin_err) = oact_try_finish(mut st, mut out, .RequireReason) else {
+        assert false
+        return
+    }
+    assert fin_err.kind == .ProviderInternal && fin_err.retryable
+
+    let st_post = ChatStreamState.new()
+    let out_post: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_post, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_post)?
+    let .Some(post_err) = oact_try_feed(mut st_post, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"network_error\"}]}", mut out_post) else {
+        assert false
+        return
+    }
+    assert post_err.kind == .ProviderInternal && post_err.retryable && st_post.failed_error.is_some()
+}
+
+test "oac marks finish_reason error as retryable ProviderUnknown initially and post-terminal" {
+    let st = ChatStreamState.new()
+    let out: Vec<StreamEvent> = []
+    let .Some(err) = oact_try_feed(mut st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}", mut out) else {
+        assert false
+        return
+    }
+    assert err.kind == .ProviderUnknown && err.retryable && err.message == "provider stream error"
+    assert st.failed_error.is_some()
+    let .Some(fin_err) = oact_try_finish(mut st, mut out, .RequireReason) else {
+        assert false
+        return
+    }
+    assert fin_err.kind == .ProviderUnknown && fin_err.retryable && fin_err.message == "provider stream error"
+
+    let st_post = ChatStreamState.new()
+    let out_post: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut st_post, "{\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}", mut out_post)?
+    let .Some(post_err) = oact_try_feed(mut st_post, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}", mut out_post) else {
+        assert false
+        return
+    }
+    assert post_err.kind == .ProviderUnknown && post_err.retryable && post_err.message == "provider stream error"
+    assert st_post.failed_error.is_some()
+}
+
+test "oac encodes all optional Request sampling, cache, tier, parallel_tool_calls, and metadata fields" {
+    let cfg = provider_opencode("k")
+    let long_key = std.bytes.Bytes.new()
+    for _ in 0u64..70u64 { long_key.push_str("é") }
+    let req = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        top_p_raw: .Some("0.9"),
+        frequency_penalty_raw: .Some("0.2"),
+        presence_penalty_raw: .Some("-0.1"),
+        seed: .Some(7u64),
+        stop_sequences: ["END"],
+        disable_parallel_tool_use: true,
+        prompt_cache_key: long_key.to_str() ?? "",
+        service_tier: "priority",
+        metadata_user_id: "u-42",
+    }
+    let body = openai_chat_encode_request(req, cfg)
+    let root = std.json.decode<std.json.Value>(body)?
+    assert body.contains("\"top_p\":0.9")
+    assert body.contains("\"frequency_penalty\":0.2")
+    assert body.contains("\"presence_penalty\":-0.1")
+    assert body.contains("\"seed\":7")
+    assert body.contains("\"stop\":[\"END\"]")
+    assert body.contains("\"parallel_tool_calls\":false")
+    assert body.contains("\"service_tier\":\"priority\"")
+    assert body.contains("\"metadata\":{\"user_id\":\"u-42\"}")
+    // 64 'é' code points = 128 UTF-8 bytes.
+    let .Some(pck) = ai.internal.json_str(root, "prompt_cache_key") else { assert false; return }
+    assert pck.len() == 128u64
+
+    // parallel_tool_calls is omitted when no active tools are present; prompt_cache_key is omitted when cache disabled.
+    let no_tools = Request {
+        model: "gpt-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        disable_parallel_tool_use: true,
+        prompt_cache_key: "ck-1",
+        cache_policy: .Some(.Disabled),
+    }
+    let nt_body = openai_chat_encode_request(no_tools, cfg)
+    assert !nt_body.contains("parallel_tool_calls")
+    assert !nt_body.contains("prompt_cache_key")
+}

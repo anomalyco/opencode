@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::protocols::{anthropic_messages, open_responses, openai_chat};
+use crate::protocols::{anthropic_messages, open_responses, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::providers::cloudflare_shared::{
     GATEWAY_AUTH_ENV_VARS, ai_v1_base_url, encode_path_segment, gateway_compatibility,
@@ -19,7 +19,8 @@ use crate::providers::cloudflare_shared::{
 use crate::secret::Secret;
 
 /// Configuration for Cloudflare AI Gateway.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareAiGatewayConfig {
     /// Account ID.
     pub account_id: Option<String>,
@@ -39,6 +40,25 @@ pub struct CloudflareAiGatewayConfig {
     pub skip_cache: Option<bool>,
     /// Collect log.
     pub collect_log: Option<bool>,
+}
+
+impl std::fmt::Debug for CloudflareAiGatewayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareAiGatewayConfig")
+            .field("account_id", &self.account_id)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("gateway_id", &self.gateway_id)
+            .field("gateway_api_key", &self.gateway_api_key)
+            .field("metadata", &self.metadata)
+            .field("cache_ttl", &self.cache_ttl)
+            .field("cache_key", &self.cache_key)
+            .field("skip_cache", &self.skip_cache)
+            .field("collect_log", &self.collect_log)
+            .finish()
+    }
 }
 
 impl CloudflareAiGatewayConfig {
@@ -101,11 +121,12 @@ impl CloudflareAiGatewayConfig {
     }
 }
 
-/// Typed Cloudflare AI Gateway provider handle serving Chat Completions, Open Responses,
+/// Typed Cloudflare AI Gateway provider handle serving Chat Completions, OpenAI Responses,
 /// Anthropic Messages, and decisions.
 #[derive(Debug, Clone)]
 pub struct CloudflareAiGateway {
     inner: Provider,
+    gateway_id: String,
     native_passthrough: bool,
 }
 
@@ -128,56 +149,54 @@ impl CloudflareAiGateway {
     /// Build a Cloudflare AI Gateway provider from [`CloudflareAiGatewayConfig`].
     pub fn from_config(config: CloudflareAiGatewayConfig) -> Self {
         let native_passthrough = config.base_url.is_none();
+        let gateway_id = normalize_gateway_id(config.gateway_id.as_deref());
         Self {
-            inner: build_gateway_provider(config),
+            inner: build_gateway_provider(config, &gateway_id),
+            gateway_id,
             native_passthrough,
         }
     }
 
-    /// Set ID.
-    pub fn id(&self) -> &crate::schema::ids::ProviderId {
-        self.inner.id()
-    }
-
-    /// Set API key.
-    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        self.inner = self.inner.api_key(key);
-        self
-    }
-
-    /// Set no auth.
-    pub fn no_auth(mut self) -> Self {
-        self.inner = self.inner.no_auth();
-        self
-    }
-
-    /// Set auth.
-    pub fn auth(mut self, auth: AuthSource) -> Self {
-        self.inner = self.inner.auth(auth);
-        self
-    }
-
     /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
-        self.inner = self.inner.base_url(base_url);
-        self.native_passthrough = false;
+        let base_url = base_url.into();
+        #[cfg(feature = "decision")]
+        {
+            let run_base = crate::providers::cloudflare_shared::run_base_url(
+                None,
+                Some(&base_url),
+                "CloudflareAIGateway",
+            );
+            self.inner.update_api_overrides(
+                crate::api::ApiKind::Decision,
+                "cloudflare-run-decisions",
+                |o| match run_base {
+                    Ok(url) => {
+                        o.base_url = Some(url);
+                        o.config_error = None;
+                    }
+                    Err(msg) => {
+                        o.base_url = None;
+                        o.config_error = Some(msg);
+                    }
+                },
+            );
+        }
+        self.inner.set_default_base_url(Some(base_url));
+        if self.native_passthrough {
+            for name in ["responses", "messages"] {
+                self.inner
+                    .update_api_overrides(crate::api::ApiKind::Language, name, |o| {
+                        o.base_url = None;
+                        o.auth = None;
+                        o.http
+                            .headers
+                            .insert("cf-aig-gateway-id".into(), self.gateway_id.clone());
+                    });
+            }
+            self.native_passthrough = false;
+        }
         self
-    }
-
-    /// Set header.
-    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
-        self.inner = self.inner.header(name, value);
-        self
-    }
-
-    /// Return as provider.
-    pub fn as_provider(&self) -> &Provider {
-        &self.inner
-    }
-
-    /// Into provider.
-    pub fn into_provider(self) -> Provider {
-        self.inner
     }
 
     /// Build a language [`Model`], routing `openai/*` -> Responses, `anthropic/*` -> Messages,
@@ -246,7 +265,7 @@ impl CloudflareAiGateway {
         )
     }
 
-    /// Build a Cloudflare AI Gateway Open Responses model.
+    /// Build a Cloudflare AI Gateway OpenAI Responses model.
     pub fn responses(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
         self.inner.expect_model_for_kind(
             crate::api::ApiKind::Language,
@@ -287,17 +306,7 @@ impl CloudflareAiGateway {
     }
 }
 
-impl AsRef<Provider> for CloudflareAiGateway {
-    fn as_ref(&self) -> &Provider {
-        &self.inner
-    }
-}
-
-impl From<CloudflareAiGateway> for Provider {
-    fn from(provider: CloudflareAiGateway) -> Self {
-        provider.inner
-    }
-}
+impl_provider_handle_methods!(CloudflareAiGateway);
 
 impl CloudflareAiGatewayConfig {
     /// Finalize this configuration into a [`CloudflareAiGateway`] provider handle.
@@ -306,14 +315,16 @@ impl CloudflareAiGatewayConfig {
     }
 }
 
-fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
-    let gateway = config
-        .gateway_id
-        .as_deref()
+fn normalize_gateway_id(gateway_id: Option<&str>) -> String {
+    gateway_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("default")
-        .to_owned();
+        .to_owned()
+}
+
+fn build_gateway_provider(config: CloudflareAiGatewayConfig, gateway: &str) -> Provider {
+    let gateway = gateway.to_owned();
     let native = config.base_url.is_none();
 
     let passthrough = |upstream: &str| -> Option<String> {
@@ -337,7 +348,7 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
         o.model_compatibility = Some(Arc::new(gateway_compatibility));
     });
 
-    let responses_api = open_responses::api().with(|o| {
+    let responses_api = openai_responses::api().with(|o| {
         o.native_defaults = open_responses::stateless_responses();
         if native {
             o.base_url = passthrough("openai");
@@ -407,6 +418,10 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
         builder = builder.header("cf-aig-collect-log", log.to_string());
     }
 
+    #[cfg(feature = "catalog")]
+    {
+        builder = builder.catalog(crate::catalog::cloudflare_ai_gateway());
+    }
     let built = builder.build_builtin();
 
     match config.gateway_api_key {
@@ -415,11 +430,23 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
     }
 }
 
-#[cfg(all(test, feature = "decision"))]
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::AiErrorReason;
 
+    #[test]
+    fn config_debug_redacts_base_url_credentials() {
+        let cfg = CloudflareAiGatewayConfig::base_url(
+            "https://proxy.example.com/ai/v1?api_key=secret123",
+        );
+        let rendered = format!("{cfg:?}");
+        assert!(
+            !rendered.contains("secret123"),
+            "leaked secret in {rendered}"
+        );
+    }
+
+    #[cfg(feature = "decision")]
     #[test]
     fn cloudflare_ai_gateway_decision_without_account_does_not_panic() {
         let err = CloudflareAiGateway::builder()
@@ -428,7 +455,47 @@ mod tests {
             .unwrap_err();
         assert!(matches!(
             err.reason(),
-            AiErrorReason::ProviderConfiguration { .. }
+            crate::error::AiErrorReason::ProviderConfiguration { .. }
+        ));
+    }
+
+    #[cfg(feature = "decision")]
+    #[test]
+    fn post_build_base_url_derives_decision_run_url() {
+        let gw = CloudflareAiGateway::account("acct")
+            .build()
+            .base_url("https://proxy.example.com/ai/v1/");
+        assert_eq!(
+            gw.chat("llama").base_url(),
+            Some("https://proxy.example.com/ai/v1/")
+        );
+        assert_eq!(
+            gw.responses("gpt-5").base_url(),
+            Some("https://proxy.example.com/ai/v1/")
+        );
+        assert_eq!(
+            gw.decision("@cf/meta/llama-guard-3-8b").unwrap().base_url(),
+            Some("https://proxy.example.com/ai/run")
+        );
+
+        let from_empty = CloudflareAiGateway::builder()
+            .build()
+            .base_url("https://proxy.example.com/ai/v1");
+        assert_eq!(
+            from_empty
+                .decision("@cf/meta/llama-guard-3-8b")
+                .unwrap()
+                .base_url(),
+            Some("https://proxy.example.com/ai/run")
+        );
+
+        let invalid = gw
+            .base_url("https://proxy.example.com/custom")
+            .decision("@cf/meta/llama-guard-3-8b")
+            .unwrap_err();
+        assert!(matches!(
+            invalid.reason(),
+            crate::error::AiErrorReason::ProviderConfiguration { .. }
         ));
     }
 }

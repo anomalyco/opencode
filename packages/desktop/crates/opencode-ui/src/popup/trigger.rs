@@ -62,10 +62,15 @@ pub fn step(state: &mut Press, event: Event<'_>) -> Effect {
 
 /// Square `⋯` ("More options") face: `label` names its menu for assistive technology, `open`
 /// lights it while its menu is open, and `size` is its box (20, 24 or 32).
-#[inline(never)]
+#[inline]
 pub fn dots_menu_button_face(p: &Pal, anchor: &str, label: impl Into<String>, size: f32, open: bool) -> El {
+    dots_menu_button_face_inner(p, anchor, label.into(), size, open)
+}
+
+#[inline(never)]
+fn dots_menu_button_face_inner(p: &Pal, anchor: &str, label: String, size: f32, open: bool) -> El {
     el()
-        .key(anchor.to_owned())
+        .key(anchor)
         .role("button")
         .label(label)
         .expanded(open)
@@ -80,11 +85,18 @@ pub fn dots_menu_button_face(p: &Pal, anchor: &str, label: impl Into<String>, si
 }
 
 /// Square `⋯` ("More options") popup menu trigger (`size × size`), anchored at its own key.
+#[inline]
 pub fn dots_menu_button<S: PopupHost + 'static>(
     p: &Pal, anchor: impl Into<String>, label: impl Into<String>, size: f32, open: bool, on_open: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let anchor = anchor.into();
-    dots_menu_button_face(p, &anchor, label, size, open).menu_button(anchor, on_open)
+    let base = dots_menu_button_base::<S>(p, &anchor, label.into(), size, open);
+    attach_menu_press(base, anchor, on_open)
+}
+
+#[inline(never)]
+fn dots_menu_button_base<S: PopupHost + 'static>(p: &Pal, anchor: &str, label: String, size: f32, open: bool) -> El {
+    menu_button_drag::<S>(dots_menu_button_face_inner(p, anchor, label, size, open), anchor)
 }
 
 /// `el` as the menu button anchoring menus at `anchor` (its key): `open` builds and opens the
@@ -96,7 +108,13 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
 
 #[inline]
 fn menu_button_inner<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
-    menu_button_drag::<S>(el, &anchor).on_press(move |s: &mut S, tx: &mut Tx| {
+    let el = menu_button_drag::<S>(el, &anchor);
+    attach_menu_press(el, anchor, open)
+}
+
+#[inline]
+fn attach_menu_press<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    el.on_press(move |s: &mut S, tx: &mut Tx| {
         if !dismiss_if_open(s, &anchor, tx) {
             open(s, tx);
         }

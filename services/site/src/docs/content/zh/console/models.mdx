@@ -108,14 +108,14 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | MiniMax M2.5                | minimax-m2.5                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3 Flash               | glm-5.3-flash               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | GLM 5.3                     | glm-5.3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| GLM 5.3 Fast                | glm-5.3-fast                | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.5                   | kimi-k2.5                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K2.6                   | kimi-k2.6                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3                     | kimi-k3                     | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Kimi K3.1 Pro               | kimi-k3.1-pro               | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| SubQ Savant 1.4             | subq-savant-1.4             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
@@ -137,12 +137,13 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | Qwen3 Embedding 8B          | qwen3-embedding-8b          | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | BGE M3                      | bge-m3                      | `https://opencode.ai/inference/openai/v1/embeddings`                                        | `@ai-sdk/openai-compatible` |
 | Big Pickle                  | big-pickle                  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Crux-Alpha Free             | crux-alpha-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Tidepool Alpha Free         | tidepool-alpha-free         | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Iceman Free                 | iceman-free                 | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Hy4.1 flash Free            | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL Free  | nemotron-3.5-super-vl-free  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -288,12 +289,13 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | 模型                               | 输入           | 输出            | 缓存读取        | 缓存写入 |
 | ----------------------------------- | --------------- | ----------------- | ------------------ | ------------ |
 | Big Pickle                          | 免费            | 免费              | 免费               | -            |
+| Crux-Alpha Free                     | 免费            | 免费              | 免费               | -            |
 | Tidepool Alpha Free                 | 免费            | 免费              | 免费               | -            |
 | Iceman Free                         | 免费            | 免费              | 免费               | -            |
 | DeepSeek V4.1 Flash 1214 Free            | 免费            | 免费              | 免费               | -            |
 | Beam Free                           | 免费            | 免费              | 免费               | -            |
 | Flint 1.1 Free                      | 免费            | 免费              | 免费               | -            |
-| Hy4 flash Free                      | 免费            | 免费              | 免费               | -            |
+| Hy4.1 flash Free                    | 免费            | 免费              | 免费               | -            |
 | MiMo-V2.6-Flash Free                | 免费            | 免费              | 免费               | -            |
 | Nemotron 3.5 Lightning Free         | 免费            | 免费              | 免费               | -            |
 | Nemotron 3.5 Super VL Free          | 免费            | 免费              | 免费               | -            |
@@ -310,14 +312,14 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | MiniMax M2.5                        | $0.30           | $1.20             | $0.06              | -            |
 | GLM 5.3 Flash                       | $0.15           | $0.50             | $0.03              | -            |
 | GLM 5.3 (60% off)                   | ~~$1.40~~ $0.56 | ~~$4.40~~ $1.76   | ~~$0.26~~ $0.104   | -            |
-| GLM 5.3 Fast                        | $2.80           | $8.80             | $0.52              | -            |
 | Kimi K3.1 Pro                       | $2.00           | $10.00            | $0.20              | $2.00        |
-| Kimi K3.1 Pro Fast                  | $4.00           | $20.00            | $0.40              | $4.00        |
 | Kimi K3                             | $3.00           | $15.00            | $0.30              | $3.00        |
 | Kimi K2.6                           | $0.95           | $4.00             | $0.16              | -            |
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
 | Mistral Large 4 (50% off)           | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
 | Nemotron 3.5 Super VL               | $0.15           | $0.50             | $0.02              | -            |
+| SubQ Savant 1.5                     | $0.10           | $0.50             | $0.01              | -            |
+| SubQ Savant 1.4                     | $0.10           | $0.50             | $0.01              | -            |
 | Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
@@ -347,9 +349,9 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Gemini 4 Carbon                     | $4.00           | $20.00            | $0.20              | -            |
 | Gemini 4 Argon                      | $4.00           | $20.00            | $0.20              | -            |
 | Gemini 4 Hydrogen                   | $1.50           | $7.50             | $0.075             | -            |
-| Gemini 3.8 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
-| Gemini 3.7 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
-| Gemini 3.6 Flash (50% off)          | ~~$1.50~~ $0.75 | ~~$7.50~~ $3.75   | ~~$0.15~~ $0.075   | -            |
+| Gemini 3.8 Flash                    | $1.50           | $7.50             | $0.15              | -            |
+| Gemini 3.7 Flash                    | $1.50           | $7.50             | $0.15              | -            |
+| Gemini 3.6 Flash                    | $1.50           | $7.50             | $0.15              | -            |
 | Gemini 3.5 Flash                    | $1.50           | $9.00             | $0.15              | -            |
 | Gemini 3.5 Flash Lite               | $0.30           | $2.50             | $0.03              | -            |
 | Grok 4.7 (≤ 200K tokens)            | $2.00           | $6.00             | $0.50              | -            |
@@ -404,15 +406,9 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 </div>
 
-**Gemini 3.8 Flash、Gemini 3.7 Flash 和 Gemini 3.6 Flash：** 50% 折扣有效期至 2026 年 12 月 31 日。
-
 **DeepSeek V4.1 Flash 1214 Ultra Fast：** 此超快版本为临时提供，仅限时可用。
 
 **DeepSeek V4.1 Flash 1214 Fast：** 此快速版本为临时提供，仅限时可用。
-
-**GLM 5.3 Fast：** 此快速版本为临时提供，仅限时可用。
-
-**Kimi K3.1 Pro Fast：** 此快速版本为临时提供，仅限时可用。
 
 你可能会在用量历史中看到 [低成本模型](/models)，例如 Haiku、Nano 或 Flash。OpenCode 使用这些模型生成会话标题。
 
@@ -453,12 +449,13 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - MiMo-V2.6-Flash Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈。
 - Nemotron 3.5 Lightning Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈并改进模型。
 - Nemotron 3.5 Super VL Free 限时在 OpenCode 上提供。团队会利用这段时间收集反馈并改进模型。
+- Crux-Alpha Free 是一款隐身模型，限时在 OpenCode 上免费提供。团队会利用这段时间收集反馈并改进模型，你的数据可能会用于训练。
 - Big Pickle 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Tidepool Alpha Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Iceman Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Beam Free 限时在 OpenCode 上免费。其提供商不会使用你的数据训练模型，并出于安全原因保留 30 天。该模型不在以下国家或地区提供：安哥拉、白俄罗斯、柬埔寨、中国（包括香港和澳门）、古巴、刚果民主共和国、赤道几内亚、伊朗、伊拉克、老挝、利比亚、尼日利亚、朝鲜、俄罗斯、叙利亚、土库曼斯坦、乌兹别克斯坦、委内瑞拉，以及乌克兰的克里米亚、顿涅茨克和卢甘斯克地区。
 - Flint 1.1 Free 限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
-- Hy4 flash Free 限时在 OpenCode 上免费。其提供商遵循零留存政策，不使用你的数据训练模型。
+- Hy4.1 flash Free 限时在 OpenCode 上免费。其提供商遵循零留存政策，不使用你的数据训练模型。
 - Jev 1.13 Free 限时在 OpenCode 上提供。
 
 要在 OpenCode 中隐藏免费模型，请设置 `OPENCODE_DISABLE_FREE_MODELS=1`。请参阅[免费模型](/models#free-models)。
@@ -473,6 +470,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 | 模型                   | 弃用日期  |
 | ----------------------- | ----------------- |
+| Kimi K3.1 Pro Fast        | 2026 年 12 月 30 日 |
+| GLM 5.3 Fast              | 2026 年 12 月 30 日 |
 | Claude Sonnet 4.5       | 2026 年 12 月 7 日  |
 | Kimi K2.7 Code          | 2026 年 12 月 1 日  |
 | LongCat-2.0             | 2026 年 11 月 22 日 |
@@ -502,8 +501,9 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 
 ## 隐私
 
-我们的所有模型都托管在美国和欧盟。我们的提供商遵循零留存政策，不使用你的数据训练模型，以下情况除外：
+除非下文另有说明，我们的所有模型都托管在美国和欧盟。我们的提供商遵循零留存政策，不使用你的数据训练模型，以下情况除外：
 
+- Crux-Alpha Free：仅供试用 — 请勿提交个人或机密数据。在免费期间，收集的数据可能会被保留并用于改进模型。托管在美国和欧盟以外地区；不适用于美国。
 - Big Pickle：在免费期间，收集的数据可能会用于改进模型。
 - Tidepool Alpha Free：在免费期间，收集的数据会被保留并用于改进模型。
 - Iceman Free：在免费期间，收集的数据会被保留并用于改进模型。
@@ -515,6 +515,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Mistral API：提示词和其他输入不会用于训练。数据会按照 [Mistral 的数据保留政策](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention)保留。
 - Google API：请求最多保留 55 天，用于滥用监控，依据 [Google 的 Gemini API 条款](https://ai.google.dev/gemini-api/terms)。
 - xAI API：请求会根据 [xAI 隐私政策](https://x.ai/legal/privacy-policy)保留 30 天。
+- SubQ Savant 1.5：不用于模型训练。数据保留 30 天；被标记进行安全审查的内容可能会保留更长时间。
+- SubQ Savant 1.4：不用于模型训练。数据保留 30 天；被标记进行安全审查的内容可能会保留更长时间。
 - Beam Free：提示词和其他输入不会用于训练。出于安全原因，数据会保留 30 天。
 
 订阅模型的隐私说明请参阅 [Go 隐私](/console/go#privacy)。

@@ -6,6 +6,8 @@
 //! `crate::new_worktree::split`. `HOME_SEARCH` and its synchronous readers remain eager.
 
 pub use opencode_feature_workspace_tools::home_search::{HOME_SESSION_LIMIT, HomeHold};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_workspace_tools::home_search::HomePages;
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_feature_workspace_tools::home_search::Status;
 use opencode_feature_workspace_tools::home_search::{HomeSearch, HomeSearchHost};
@@ -121,6 +123,7 @@ impl HomeSearchHost for App {
         self.find_sessions(scope, query, limit)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn fulltext_home_rows(&self) -> &[crate::fulltext::Row] {
         self.fulltext_rows(crate::fulltext::Surface::Home)
     }
@@ -154,6 +157,9 @@ fn poll_home_search_unloaded(s: &mut App, tx: &mut Tx) -> bool {
         changed |= !off;
     }
     if *s.route != crate::Route::Home {
+        if s.home_list_len() > HOME_SESSION_LIMIT {
+            s.kernel.slots.get_mut(&HOME_SEARCH).pages = HomePages::default();
+        }
         if !s.search.text.is_empty() {
             s.search.clear();
             s.search.cancel_composition();
@@ -215,13 +221,18 @@ impl App {
         }
     }
 
+    /// How many of a person's sessions Home lists for its current scope.
+    pub(crate) fn home_list_len(&self) -> usize {
+        self.kernel.slots.get(&HOME_SEARCH).pages.shown(&home_search_scope(self).0)
+    }
+
     pub fn home_sessions<'a>(&'a self, selected: Option<&Project>) -> Vec<&'a SessionInfo> {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         { (split::eager_module().home_sessions)(self, selected) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         match split::lazy::ready_tracked(self) {
             Some(m) => (m.home_sessions)(self, selected),
-            None => self.home_roots(selected).filter(|s| !s.title.starts_with("flow:")).take(HOME_SESSION_LIMIT).collect(),
+            None => self.home_roots(selected).filter(|s| !s.title.starts_with("flow:")).take(self.home_list_len()).collect(),
         }
     }
 
@@ -290,11 +301,11 @@ impl App {
         }
     }
 
-    pub fn home_search_active(&self, ids: &[String]) -> Option<String> {
+    pub fn home_search_active(&self, results: &[&SessionInfo]) -> Option<usize> {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
-        { (split::eager_module().home_search_active)(self, ids) }
+        { (split::eager_module().home_search_active)(self, results) }
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        split::lazy::ready_tracked(self).and_then(|m| (m.home_search_active)(self, ids))
+        split::lazy::ready_tracked(self).and_then(|m| (m.home_search_active)(self, results))
     }
 
     pub fn home_search_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {

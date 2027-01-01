@@ -52,7 +52,6 @@ pub(super) fn project_inner(
     let fork_at = inp.fork_at();
     let messages = &t.messages[..shown];
     let detail = &inp.detail;
-    let script_diffs = inp.full_codemode();
     let flatten_cm = inp.flatten_code_mode();
     let turn_diffs = inp.turn_diffs();
     let mut turn_build = TurnBuild::Idle;
@@ -81,7 +80,7 @@ pub(super) fn project_inner(
         .peekable();
     while let Some((mi, m)) = at.next() {
         if fork_at == Some(mi) {
-            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, script_diffs, flatten_cm, turn_diffs, !open.reply_emitted);
+            turn_build.flush(&host.cache, t, &mut out, mi, false, detail, flatten_cm, turn_diffs, !open.reply_emitted);
             seal(host.sources_enabled, t, &mut out, &open, inp.hint_footer);
             out.push(RowSpec { key: super::super::fork_origin::ROW_KEY.to_owned(), content: RowContent::ForkOrigin(Run::default()), streaming: false });
             open = Open {
@@ -106,7 +105,6 @@ pub(super) fn project_inner(
                         mi,
                         false,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         false,
@@ -120,7 +118,6 @@ pub(super) fn project_inner(
                         mi,
                         range.end,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         run.as_mut().filter(|_| turn_diffs).map(|r| &mut r.1),
@@ -165,13 +162,12 @@ pub(super) fn project_inner(
                         mi + 1,
                         false,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         !open.reply_emitted,
                     );
                     out.push(RowSpec {
-                        key: format!("d-{}", a.id),
+                        key: ["d-", a.id.as_str()].concat(),
                         content: RowContent::TurnDivider(Run::default()),
                         streaming: false,
                     });
@@ -194,7 +190,6 @@ pub(super) fn project_inner(
                         mi,
                         false,
                         detail,
-                        script_diffs,
                         flatten_cm,
                         turn_diffs,
                         !open.reply_emitted,
@@ -203,14 +198,14 @@ pub(super) fn project_inner(
                         let reply_head = open.can_reply && !open.reply_emitted;
                         open.reply_emitted |= reply_head;
                         out.push(RowSpec {
-                            key: format!("e-{}", n.id),
+                            key: ["e-", n.id.as_str()].concat(),
                             content: RowContent::Error { message: mi, pt: 24.0, reply_head },
                             streaming: false,
                         });
                     }
                     if let Some((from, files)) = diff {
                         out.push(RowSpec {
-                            key: format!("td-{}", n.id),
+                            key: ["td-", n.id.as_str()].concat(),
                             content: RowContent::TurnDiff {
                                 from: from.into_boxed_str(),
                                 detail: Box::new(TurnDiffDetail {
@@ -245,7 +240,6 @@ pub(super) fn project_inner(
                             mi,
                             false,
                             detail,
-                            script_diffs,
                             flatten_cm,
                             turn_diffs,
                             !open.reply_emitted,
@@ -256,7 +250,7 @@ pub(super) fn project_inner(
                             rhythm::NOTICE_PT
                         };
                         out.push(RowSpec {
-                            key: format!("n-{}", n.id),
+                            key: ["n-", n.id.as_str()].concat(),
                             content: RowContent::Notice {
                                 message: mi as u32,
                                 alongside: None,
@@ -277,7 +271,7 @@ pub(super) fn project_inner(
                         rhythm::NOTICE_PT
                     };
                     out.push(RowSpec {
-                        key: format!("n-{}", n.id),
+                        key: ["n-", n.id.as_str()].concat(),
                         content: RowContent::Notice {
                             message: mi as u32,
                             alongside: None,
@@ -314,7 +308,6 @@ pub(super) fn project_inner(
                     end,
                     false,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
                     !open.reply_emitted,
@@ -354,7 +347,6 @@ pub(super) fn project_inner(
                     mi,
                     false,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
                     !open.reply_emitted,
@@ -384,7 +376,6 @@ pub(super) fn project_inner(
                     mi,
                     false,
                     detail,
-                    script_diffs,
                     flatten_cm,
                     turn_diffs,
                     !open.reply_emitted,
@@ -425,7 +416,6 @@ pub(super) fn project_inner(
             end,
             false,
             detail,
-            script_diffs,
             flatten_cm,
             turn_diffs,
             !open.reply_emitted,
@@ -443,7 +433,6 @@ pub(super) fn project_inner(
         shown,
         trailing_live,
         detail,
-        script_diffs,
         flatten_cm,
         turn_diffs,
         !open.reply_emitted,
@@ -506,7 +495,7 @@ pub(super) fn project_inner(
             out.pending.insert(
                 at,
                 RowSpec {
-                    key: format!("tail-{}", open.turn),
+                    key: ["tail-", &open.turn].concat(),
                     content: RowContent::TurnTail {
                         reply: open.reply.map(MsgIx::get_u32),
                         anchor: last_ix.get_u32(),
@@ -555,7 +544,7 @@ pub(super) fn project_inner(
     }
     if let Some(id) = inp.queued {
         out.push(RowSpec {
-            key: format!("cmpq-{id}"),
+            key: ["cmpq-", id].concat(),
             content: RowContent::CompactionQueued(Run::default()),
             streaming: false,
         });
@@ -581,7 +570,7 @@ pub(super) fn project_inner(
             || !super::super::attachments::any(&item.id)
         {
             out.push(RowSpec {
-                key: format!("u-{}", item.id),
+                key: ["u-", item.id.as_str()].concat(),
                 content: RowContent::Pending {
                     id: item.id.clone(),
                     above,
@@ -595,7 +584,7 @@ pub(super) fn project_inner(
     }
     if !pending.is_empty() {
         out.push(RowSpec {
-            key: format!("pending-footer-{}", t.session),
+            key: ["pending-footer-", t.session.as_str()].concat(),
             content: RowContent::PendingFooter,
             streaming: false,
         });
@@ -639,7 +628,7 @@ fn seal(
     out.pending.insert(
         at,
         RowSpec {
-            key: format!("tail-{}", open.turn),
+            key: ["tail-", &open.turn].concat(),
             content: RowContent::TurnFooter {
                 reply: open.reply.map(MsgIx::get_u32),
                 anchor,

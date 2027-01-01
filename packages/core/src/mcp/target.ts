@@ -50,10 +50,8 @@ export const remote = (
 const invalid = (server: string, message: string) => Result.fail(new McpError.InvalidConfigError({ server, message }))
 
 /** Keeps each variant's config paired with its type. */
-export const withProtocol = (target: Target, protocol: Mcp.Protocol): Target =>
-  target.type === "local"
-    ? { ...target, config: { ...target.config, protocol } }
-    : { ...target, config: { ...target.config, protocol } }
+export const withProtocol = <T extends Target>(target: T, protocol: Mcp.Protocol): T =>
+  Object.assign({}, target, { config: { ...target.config, protocol } })
 
 /**
  * Servers that bundle their own Code Mode (Cloudflare and others) expose raw tools when dialed with ?codemode=false,

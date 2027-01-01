@@ -2,10 +2,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use opencode_ai::providers::openai;
-use opencode_ai::{
-    Client, Message, Request, Result, WebSocketConnector, WebSocketFallback, WebSocketOptions,
-    WebSocketPool, WebSocketPoolSettings,
+use opencode_ai::transport::{
+    WebSocketConnector, WebSocketFallback, WebSocketPool, WebSocketPoolSettings,
 };
+use opencode_ai::{Client, Message, Result, TextRequest, WebSocketOptions};
 
 async fn run(
     provider: openai::OpenAi,
@@ -34,13 +34,13 @@ async fn run(
     let model = provider.model("gpt-4.1-mini");
     let mut messages = vec![Message::user("Remember the number 7. Reply with ok.")];
     let first = client
-        .generate(Request::messages(model.clone(), messages.clone()))
+        .generate(TextRequest::messages(model.clone(), messages.clone()))
         .websocket(WebSocketOptions::session("chat-123"))
         .await?;
     messages.push(Message::assistant(first.message));
     messages.push(Message::user("Which number did I ask you to remember?"));
     let second = client
-        .generate(Request::messages(model, messages))
+        .generate(TextRequest::messages(model, messages))
         .websocket(WebSocketOptions::session("chat-123").idle_timeout(Duration::from_secs(60)))
         .await?;
 

@@ -260,7 +260,7 @@ pub(super) fn idle_tick<S: TimelineHost>(s: &S, tx: &mut Tx) -> bool {
     let turns_due = crate::turns::next_settle_due();
     if turns_due.is_some_and(|u| clock >= u) { return false; }
     if LOAD_STATE.get() == STATE_IDLE && !LOAD_REQ.get() && (has_unloaded_state(w, s.active_session_id()) || s.line_hold().next_wake_due().is_some()) { return false; }
-    super::arm_due(w, clock, turns_due, None, tx);
+    if tx.window_visible() { super::arm_due(w, clock, turns_due, None, tx); } else { ops::disarm_wake(w, tx); }
     true
 }
 
@@ -289,19 +289,20 @@ pub(super) fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut Tx, check_tracked: 
         let w = s.working_state_mut();
         if let Some(sid) = active.as_deref() { w.bump_session(sid); } else { w.transitions = w.transitions.wrapping_add(1); }
     }
-    super::arm_due(s.working_state(), clock, crate::turns::next_settle_due(), None, tx);
+    let w = s.working_state();
+    if tx.window_visible() { super::arm_due(w, clock, crate::turns::next_settle_due(), None, tx); } else { ops::disarm_wake(w, tx); }
     labels_settled
 }
 
 pub(super) fn row<S: TimelineHost>(s: &S, p: &Pal, session: &str, live: bool, words: &'static str, drum_key: Option<&str>) -> El {
     if let Some(h) = HOOKS.get() { return (h.row)(s, p, session, live, words, drum_key); }
     if live || !words.is_empty() { defer_render(); }
-    static_row(p, live, s.reduced_motion() || s.software_decorative_reduced(), words)
+    static_row(p, live, s.software_decorative_reduced(), words)
 }
 
 pub(super) fn shimmer<S: TimelineHost>(s: &S, p: &Pal, words: &str, font: TextStyle) -> El {
     if let Some(h) = HOOKS.get() { return (h.shimmer)(s, p, words, font); }
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let quiet = s.software_decorative_reduced();
     if !quiet && !words.is_empty() { defer_render(); }
     static_shimmer(p, words, font, quiet)
 }

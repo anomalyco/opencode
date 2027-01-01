@@ -1,11 +1,6 @@
 import type { Stream } from "effect"
-import { Media } from "../src/effect.js"
-import {
-  Transcription,
-  type TranscriptionModel,
-  type TranscriptionEvent,
-  type TranscriptionOptions,
-} from "../src/transcription.js"
+import { Media, type Model } from "../src/effect.js"
+import { Transcription, type TranscriptionEvent, type TranscriptionOptions } from "../src/transcription.js"
 import { AssemblyAI } from "../src/providers/assemblyai.js"
 import { Deepgram } from "../src/providers/deepgram.js"
 import { OpenAI } from "../src/providers/openai.js"
@@ -17,8 +12,8 @@ type Assert<T extends true> = T
 const audio = Media.url("https://example.com/call.mp3")
 const deepgram = Deepgram.deepgram({ apiKey: "test" }).transcription("nova-3", { api: "deepgram-transcription" })
 const widenTranscription = <Options extends TranscriptionOptions>(
-  model: TranscriptionModel<Options>,
-): TranscriptionModel => model
+  model: Model<"transcription", Options>,
+): Model<"transcription"> => model
 void widenTranscription
 
 Transcription.generate({

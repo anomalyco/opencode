@@ -5,7 +5,8 @@
 
 mod view;
 
-use std::collections::BTreeSet;
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::ops::Range;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
@@ -50,7 +51,8 @@ opencode_kit::pack_raw_deflate!(packed, (if super::BUNDLE_NOTICES { "" } else { 
 #[derive(Default)]
 pub struct NoticesState {
     pub open: bool,
-    pub expanded: BTreeSet<usize>,
+    /// Sorted, deduplicated IDs of expanded license disclosures.
+    expanded: Vec<usize>,
     #[cfg(target_arch = "wasm32")]
     rev: u64,
 }
@@ -99,9 +101,12 @@ fn close_tx(host: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn toggle_disclosure(host: &mut dyn SettingsHost, id: usize, tx: &mut Tx) {
     tx.instant();
-    let set = &mut host.settings_pages_mut().about_notices.expanded;
-    if !set.remove(&id) {
-        set.insert(id);
+    let expanded = &mut host.settings_pages_mut().about_notices.expanded;
+    match expanded.binary_search(&id) {
+        Ok(pos) => {
+            expanded.remove(pos);
+        }
+        Err(pos) => expanded.insert(pos, id),
     }
 }
 
@@ -187,8 +192,20 @@ fn sections() -> &'static [Section] {
 }
 
 /// The Third-party notices modal dialog, while open.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     view::dialog(s, p, cx)
+}
+
+/// The Third-party notices modal dialog, while open (delegates through `split_bridge` on `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    super::split_bridge::notices_dialog(s, p, cx)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    view::dialog_any(host, p, cx)
 }
 
 // Keep link and cursor styling builders in this file so `scripts/cursor-allow.txt` stays unchanged.
@@ -205,7 +222,7 @@ fn versioned_link_text(p: &Pal, name: &str, ver: &str, href: &str) -> El {
 }
 
 fn name_link_text(p: &Pal, key: &str, name: &str) -> El {
-    text(name.to_owned())
+    text(name)
         .key(key)
         .role("link")
         .label(name.to_owned())

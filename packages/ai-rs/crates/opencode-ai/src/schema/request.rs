@@ -2,25 +2,25 @@ use serde_json::Map;
 
 use crate::provider::Model;
 use crate::schema::messages::{Message, SystemPart, UserContentPart};
-use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions, ReasoningEffort};
-use crate::schema::provider_options::ProviderOptions;
+use crate::schema::native_options::NativeOptions;
+use crate::schema::options::{CachePolicy, HttpOptions, NativeMap, ReasoningEffort};
 use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::secret::Secret;
 use crate::tool::{IntoRequestTool, Tool};
 
-/// A language-model request built via [`Request::prompt`] or [`Request::messages`].
+/// A language-model request built via [`TextRequest::prompt`] or [`TextRequest::messages`].
 ///
 /// Invalid states (neither `prompt` nor `messages`, or both) are unrepresentable at compile time.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct Request {
+pub struct TextRequest {
     /// Target model selected from a configured provider.
     pub model: Model,
     /// System instructions sent alongside the conversation.
     pub system: Vec<SystemPart>,
     /// Ordered conversation history.
     pub messages: Vec<Message>,
-    /// Wire tool declarations sent to the model. Prefer [`Request::tools`] / [`Request::tool`]
+    /// Wire tool declarations sent to the model. Prefer [`TextRequest::tools`] / [`TextRequest::tool`]
     /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::agent_loop`].
     pub tools: Vec<ToolEntry>,
     /// Constraint controlling how the model may invoke tools.
@@ -45,23 +45,24 @@ pub struct Request {
     pub cache: Option<CachePolicy>,
     /// Routing/cache affinity key sent when supported by the provider.
     pub affinity: Option<String>,
-    /// Cross-provider reasoning effort hint lowered into the target model's protocol field.
-    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Portable reasoning level lowered into the target model's protocol field using its
+    /// declared `capabilities.reasoning`. Omitted uses the provider default.
+    pub reasoning: Option<ReasoningEffort>,
     /// Closed, protocol-validated per-provider options.
-    pub provider_options: Option<ProviderOptions>,
-    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
+    pub native: Option<NativeOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, raw body overlay).
     pub http: HttpOptions,
     /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
     /// Whether to emit raw provider JSON frames as `StreamEvent::Raw` events.
     pub include_raw: bool,
-    /// Internal resolved option map populated from model defaults, `reasoning_effort`, and
-    /// validated `provider_options` before protocol encoding.
-    pub(crate) native: NativeOptions,
+    /// Internal resolved option map populated from model defaults, `reasoning`, and
+    /// validated `native` before protocol encoding.
+    pub(crate) native_raw: NativeMap,
     pub(crate) tool_handlers: Vec<Tool>,
 }
 
-impl Request {
+impl TextRequest {
     /// Start a request with a single user prompt.
     pub fn prompt(model: Model, prompt: impl Into<String>) -> Self {
         Self::messages(model, vec![Message::user(prompt)])
@@ -90,12 +91,12 @@ impl Request {
             stop: None,
             cache: None,
             affinity: None,
-            reasoning_effort: None,
-            provider_options: None,
+            reasoning: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
             include_raw: false,
-            native: Map::new(),
+            native_raw: Map::new(),
             tool_handlers: Vec::new(),
         }
     }
@@ -212,9 +213,10 @@ impl Request {
         self
     }
 
-    /// Set a cross-provider reasoning effort hint (lowered to each protocol's reasoning field).
-    pub fn reasoning_effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
-        self.reasoning_effort = Some(effort.into());
+    /// Set a portable reasoning level, clamped to the model's declared capabilities and lowered
+    /// to each protocol's reasoning field. [`ReasoningEffort::Other`] passes through unclamped.
+    pub fn reasoning(mut self, reasoning: impl Into<ReasoningEffort>) -> Self {
+        self.reasoning = Some(reasoning.into());
         self
     }
 
@@ -222,8 +224,8 @@ impl Request {
     /// or `AnthropicOptions`).
     ///
     /// For raw unmapped wire fields, use [`HttpOptions::body`] instead.
-    pub fn provider_options(mut self, options: impl Into<ProviderOptions>) -> Self {
-        self.provider_options = Some(options.into());
+    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 

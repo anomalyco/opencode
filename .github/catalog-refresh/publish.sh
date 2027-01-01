@@ -106,7 +106,7 @@ fi
 # dev requires plus the Rust catalog drift check on the new head. check-test is scoped to the packages that
 # read the bundled catalogs so a daily refresh skips Windows, builds, and browser suites while still
 # reporting the required unit (linux) check.
-for workflow in check.yml check-ai-rs.yml check-bot-scope.yml; do
+for workflow in check.yml check-ai-rs.yml check-ai-blood.yml check-bot-scope.yml; do
   gh workflow run "$workflow" --repo "$GH_REPO" --ref "$branch"
 done
 gh workflow run check-test.yml --repo "$GH_REPO" --ref "$branch" -f packages="@opencode/ai @opencode/core"

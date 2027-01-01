@@ -120,7 +120,8 @@ pub struct Item {
     pub group: String,
     /// What the header says where that differs from the identity: a provider's name.
     pub heading: String,
-    /// Faint after the label: a model's provider in Favorites and Recent.
+    /// Faint after the label: a model's id where another model of its provider has the same name,
+    /// and its provider in Favorites and Recent.
     pub note: String,
     pub free: bool,
     pub latest: bool,
@@ -173,9 +174,16 @@ pub struct PickerCatalog {
     pub(crate) cache: cache::ParsedCache,
 }
 
+pub struct Target {
+    pub scope: String,
+    pub selection: Selection,
+}
+
 /// Window-scoped composer picker UI state (open overlay, highlight, picks, hover, prefs).
 #[derive(Default)]
 pub struct PickersState {
+    /// The non-routed composer that opened this overlay, cleared on close.
+    pub target: Option<Box<Target>>,
     /// Open popover menu from the model picker's OpenCode header (Account switcher or Go usage).
     pub header_menu: workspace::HeaderMenu,
     /// Explicit state machine for the open overlay (`Closed | Model | Menu`).
@@ -206,6 +214,8 @@ pub struct PickersState {
     pub manage: Option<manage::Manage>,
     /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
     pub collapsed_providers: HashSet<String>,
+    /// A hand on the narrow/mobile picker drawer's handle ([`opencode_ui::sheet::Pull`]).
+    pub drawer_pull: opencode_ui::sheet::Pull,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
     pub(crate) items_cache: items_cache::ModelItemsCache,
 }
@@ -373,9 +383,11 @@ impl Pickers {
         let st = Tracked::untracked(&self.state);
         let search = Tracked::untracked(&self.search);
         matches!(st.menu, menu::State::Closed)
+            && st.target.is_none()
             && st.provider_filter.is_none()
             && st.collapsed_providers.is_empty()
             && st.collapsed_providers.capacity() == 0
+            && matches!(st.drawer_pull, opencode_ui::sheet::Pull::Rest)
             && !st.header_menu.is_open()
             && !search.focused
             && !search.is_composing()

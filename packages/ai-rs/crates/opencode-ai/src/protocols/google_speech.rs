@@ -19,7 +19,7 @@ use crate::protocols::google_media::{self, GeminiChunk, GeminiMetadata};
 use crate::protocols::speech_common::{
     PcmEncoding, container, finish_audio, parse_sample_rate, pcm,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -27,6 +27,7 @@ const DEFAULT_SAMPLE_RATE: u32 = 24000;
 
 /// Typed provider-native `generationConfig` options for Google Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleSpeechOptions {
     /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -39,9 +40,32 @@ pub struct GoogleSpeechOptions {
     pub speech_config: Option<Value>,
 }
 
-impl GoogleSpeechOptions {}
+impl GoogleSpeechOptions {
+    /// Create a new `GoogleSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
 
-impl From<GoogleSpeechOptions> for NativeOptions {
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set speech config.
+    pub fn speech_config(mut self, speech_config: Value) -> Self {
+        self.speech_config = Some(speech_config);
+        self
+    }
+}
+
+impl From<GoogleSpeechOptions> for NativeMap {
     fn from(options: GoogleSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -179,8 +203,8 @@ impl SpeechProtocol for GoogleSpeechProtocol {
             ("responseModalities".to_owned(), json!(["AUDIO"])),
             ("speechConfig".to_owned(), Value::Object(speech_config)),
         ]);
-        if !request.native.is_empty() {
-            deep_merge_json(&mut gen_config, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut gen_config, request.native_raw.clone());
         }
 
         let mut body = Map::from_iter([
@@ -190,9 +214,7 @@ impl SpeechProtocol for GoogleSpeechProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }

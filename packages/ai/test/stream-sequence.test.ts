@@ -53,7 +53,7 @@ const layerForChunks = (bytes: Uint8Array, chunkSize: number) => {
 }
 
 const snapshotEvent = (event: StreamEvent) => ({
-  ...(event.type === "tool-input-delta" ? { ...event, input: event.input } : event),
+  ...event,
   __keys: Object.keys(event),
 })
 

@@ -1,6 +1,6 @@
-import { TestAI } from "@opencode/ai/testing"
+import { TestAI } from "../../ai/test/lib/testing"
 import { beforeEach, expect } from "bun:test"
-import { ai, AI, AIError, StreamEvent, Message, SystemPart, type LLMRequest } from "@opencode/ai/effect"
+import { ai, AI, AIError, StreamEvent, Message, SystemPart, type TextRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
 import { Agent } from "@opencode/core/agent"
@@ -15,6 +15,7 @@ import { SessionProjector } from "@opencode/core/session/projector"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { SessionUsage } from "@opencode/core/session/usage"
 import { SessionTitle } from "@opencode/core/session/title"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -27,12 +28,12 @@ import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Money } from "@opencode/schema/money"
-import { Deferred, Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, References, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
-let requests: LLMRequest[] = []
+let requests: TextRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
@@ -74,9 +75,9 @@ const successfulTitle = () =>
       },
     }),
   )
-let titleStream: (request: LLMRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
+let titleStream: (request: TextRequest) => Stream.Stream<StreamEvent, AIError> = successfulTitle
 const client = TestAI.layer({
-  stream: (request: LLMRequest) => {
+  stream: (request: TextRequest) => {
     requests.push(request)
     return titleStream(request)
   },
@@ -396,10 +397,11 @@ const primaryRef = (variant?: string) =>
     id: Model.ID.make("title-model"),
     ...(variant ? { variant: Model.VariantID.make(variant) } : {}),
   })
-const primaryInfo = (variants: string[]) =>
+const primaryInfo = (variants: string[], defaultVariant?: string) =>
   Model.Info.make({
     ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("title-model")),
     variants: variants.map((id) => ({ id: Model.VariantID.make(id) })),
+    ...(defaultVariant ? { experimental: { defaultVariant: Model.VariantID.make(defaultVariant) } } : {}),
   })
 
 const titleAttempts = (sessionID: Session.ID, text: string, variant?: string) =>
@@ -466,6 +468,19 @@ it.effect("keeps the primary default variant instead of a low variant that may e
       undefined,
     )
     expect(result.attempted).toEqual(["default"])
+    expect(result.title).toBe("Generated Title")
+  }),
+)
+
+it.effect("uses low when the primary default variant ranks above low", () =>
+  Effect.gen(function* () {
+    selectedPrimary = primaryInfo(["low", "medium", "high"], "high")
+    const result = yield* titleAttempts(
+      Session.ID.make("ses_title_primary_default_high"),
+      "Default already reasons",
+      undefined,
+    )
+    expect(result.attempted).toEqual(["low"])
     expect(result.title).toBe("Generated Title")
   }),
 )
@@ -617,8 +632,8 @@ it.effect("bounds regeneration context while preserving the original request and
     yield* enableTitleAgent
     const sessionID = Session.ID.make("ses_title_regenerate_bounded")
     yield* insertSession(sessionID, "Original title")
-    yield* prompt(sessionID, `ORIGINAL_GOAL ${"a".repeat(3_000)} OMITTED_ORIGINAL_END`)
-    yield* prompt(sessionID, `OMITTED_OLD_CONTEXT ${"b".repeat(9_000)} RECENT_GOAL`)
+    yield* prompt(sessionID, `ORIGINAL_GOAL ${"a".repeat(15_000)} OMITTED_ORIGINAL_END`)
+    yield* prompt(sessionID, `OMITTED_OLD_CONTEXT ${"b".repeat(18_000)} RECENT_GOAL`)
 
     const title = yield* SessionTitle.Service
     yield* title.generate(sessionID)
@@ -626,7 +641,7 @@ it.effect("bounds regeneration context while preserving the original request and
     const content = requests[0]?.messages[0]?.content[0]
     expect(content?.type).toBe("text")
     if (content?.type !== "text") return
-    expect(content.text.length).toBeLessThanOrEqual(8_000)
+    expect(content.text.length).toBeLessThanOrEqual(16_000)
     expect(content.text).toContain("ORIGINAL_GOAL")
     expect(content.text).toContain("RECENT_GOAL")
     expect(content.text).not.toContain("OMITTED_ORIGINAL_END")
@@ -640,8 +655,8 @@ it.effect("keeps the clipped regeneration context well formed", () =>
     const sessionID = Session.ID.make("ses_title_regenerate_emoji")
     yield* insertSession(sessionID, "Original title")
     // The leading x puts both cuts, the original request's head and the recent conversation's tail, inside an emoji.
-    yield* prompt(sessionID, `x${"😀".repeat(1_500)}`)
-    yield* prompt(sessionID, `x${"😀".repeat(5_000)}`)
+    yield* prompt(sessionID, `x${"😀".repeat(7_500)}`)
+    yield* prompt(sessionID, `x${"😀".repeat(10_000)}`)
 
     const title = yield* SessionTitle.Service
     yield* title.generate(sessionID)
@@ -649,8 +664,8 @@ it.effect("keeps the clipped regeneration context well formed", () =>
     const content = requests[0]?.messages[0]?.content[0]
     expect(content?.type).toBe("text")
     if (content?.type !== "text") return
-    expect(content.text.length).toBeLessThanOrEqual(8_000)
-    expect(content.text.length).toBeGreaterThan(7_900)
+    expect(content.text.length).toBeLessThanOrEqual(16_000)
+    expect(content.text.length).toBeGreaterThan(15_900)
     expect(content.text.isWellFormed()).toBe(true)
   }),
 )
@@ -792,5 +807,37 @@ it.effect("preserves a same-text manual rename completed while regeneration is i
     const store = yield* SessionStore.Service
     expect(requests).toHaveLength(1)
     expect((yield* store.get(sessionID))?.title).toBe("Same title")
+  }),
+)
+
+it.effect("saves the title when other session events commit while it is being saved", () =>
+  Effect.gen(function* () {
+    yield* enableTitleAgent
+    const sessionID = Session.ID.make("ses_title_concurrent_events")
+    yield* insertSession(sessionID)
+    yield* prompt(sessionID, "Generate this title")
+    const bus = yield* Bus.Service
+    const title = yield* SessionTitle.Service
+    // Yield often so the events below interleave with saving the title.
+    const fiber = yield* title
+      .generate(sessionID)
+      .pipe(Effect.provideService(References.MaxOpsBeforeYield, 16), Effect.forkScoped)
+    // Unrelated session events, like the end of a step, keep landing until the title is saved.
+    const noise = yield* Effect.gen(function* () {
+      for (let i = 0; i < 100; i++) {
+        yield* bus.publish(SessionEvent.UsageRecorded, {
+          sessionID,
+          source: "generate",
+          ...SessionUsage.record(undefined, cost),
+        })
+        yield* Effect.yieldNow
+      }
+    }).pipe(Effect.forkScoped)
+    yield* Fiber.join(noise)
+    yield* Fiber.join(fiber)
+
+    const store = yield* SessionStore.Service
+    expect(requests).toHaveLength(1)
+    expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
 )

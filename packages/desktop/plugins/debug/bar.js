@@ -103,11 +103,7 @@ function latest(Sessions, Server, sessionId) {
     if (newest.length === 0) {
         return null;
     }
-    const messages = [];
-    for (let i = newest.length - 1; i >= 0; i--) {
-        messages.push(newest[i]);
-    }
-    return getTurn().latest(messages);
+    return getTurn().latestDesc(newest);
 }
 
 debugBar.render = function (env, v, props, closable) {

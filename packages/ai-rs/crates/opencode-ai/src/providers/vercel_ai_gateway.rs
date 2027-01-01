@@ -21,9 +21,9 @@ use crate::protocols::gateway::{GatewayProtocol, PreparedGatewayRequest};
 use crate::protocols::shared::gateway_cache;
 use crate::protocols::{anthropic_messages, open_responses, openai_chat};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
+pub use crate::schema::native_options::VercelAiGatewayOptions;
 use crate::schema::options::{Capabilities, Compatibility};
-pub use crate::schema::provider_options::VercelAiGatewayOptions;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 
 pub(crate) const DEFAULT_BASE_URL: &str = "https://ai-gateway.vercel.sh/v1";
 
@@ -34,8 +34,8 @@ enum GatewayApiKind {
     Chat,
 }
 
-fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGatewayRequest> {
-    let native = &request.native;
+fn prepare_gateway(kind: GatewayApiKind, request: &TextRequest) -> Result<PreparedGatewayRequest> {
+    let native = &request.native_raw;
 
     let gateway = match native.get("gateway") {
         None => None,
@@ -130,17 +130,18 @@ fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGa
             if let Some(effort) = reasoning_effort {
                 let enabled = effort != "none";
                 if enabled {
-                    next.native.insert("effort".into(), Value::String(effort));
+                    next.native_raw
+                        .insert("effort".into(), Value::String(effort));
                 } else {
-                    next.native.remove("effort");
+                    next.native_raw.remove("effort");
                 }
-                if !next.native.contains_key("thinking") {
+                if !next.native_raw.contains_key("thinking") {
                     let mut th = Map::new();
                     th.insert(
                         "type".into(),
                         Value::String(if enabled { "adaptive" } else { "disabled" }.into()),
                     );
-                    next.native.insert("thinking".into(), Value::Object(th));
+                    next.native_raw.insert("thinking".into(), Value::Object(th));
                 }
             }
             Ok(PreparedGatewayRequest {
@@ -183,10 +184,10 @@ fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGa
 }
 
 fn affinity_header() -> RequestHeadersFn {
-    Arc::new(|request: &Request| {
+    Arc::new(|request: &TextRequest| {
         let mut map = BTreeMap::new();
-        if let Some(affinity) = &request.affinity {
-            map.insert("x-session-affinity".into(), affinity.clone());
+        if let Some(affinity) = request.affinity.as_deref().filter(|s| !s.is_empty()) {
+            map.insert("x-session-affinity".into(), affinity.to_owned());
         }
         map
     })
@@ -198,7 +199,9 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         "messages",
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-messages",
-            Arc::new(anthropic_messages::AnthropicMessagesProtocol),
+            Arc::new(anthropic_messages::PlainAnthropicMessagesProtocol {
+                version_header: anthropic_messages::VersionHeader::Omit,
+            }),
             |req| prepare_gateway(GatewayApiKind::Messages, req),
         )),
     )
@@ -299,6 +302,10 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     {
         pb = pb.api(crate::protocols::openai_decisions::api());
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::vercel_ai_gateway());
+    }
     pb.build_builtin()
 });
 
@@ -374,5 +381,28 @@ impl VercelAiGateway {
         definition: ModelDefinition,
     ) -> crate::error::Result<Model> {
         self.inner.try_model_with(model_id, definition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affinity_header_skips_empty_string() {
+        let model = VercelAiGateway::from_env().model("anthropic/claude-sonnet-4");
+        let header_fn = affinity_header();
+
+        let mut req = TextRequest::prompt(model.clone(), "hi");
+        req.affinity = Some(String::new());
+        assert!(header_fn(&req).is_empty());
+
+        req.affinity = Some("sess-1".to_owned());
+        assert_eq!(
+            header_fn(&req)
+                .get("x-session-affinity")
+                .map(String::as_str),
+            Some("sess-1")
+        );
     }
 }

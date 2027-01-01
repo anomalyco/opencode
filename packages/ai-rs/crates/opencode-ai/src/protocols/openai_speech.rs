@@ -19,7 +19,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
 };
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -29,6 +29,7 @@ const FORMATS: &[&str] = &["mp3", "opus", "aac", "flac", "wav", "pcm"];
 
 /// Typed provider-native options for OpenAI Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiSpeechOptions {
     /// Stream format.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -36,6 +37,11 @@ pub struct OpenAiSpeechOptions {
 }
 
 impl OpenAiSpeechOptions {
+    /// Create a new `OpenAiSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     /// Set stream format.
     pub fn stream_format(mut self, format: impl Into<String>) -> Self {
         self.stream_format = Some(format.into());
@@ -43,7 +49,7 @@ impl OpenAiSpeechOptions {
     }
 }
 
-impl From<OpenAiSpeechOptions> for NativeOptions {
+impl From<OpenAiSpeechOptions> for NativeMap {
     fn from(options: OpenAiSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -242,12 +248,10 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
             body.insert("stream_format".into(), Value::String("sse".into()));
         }
 
-        if !request.native.is_empty() {
-            deep_merge_json(&mut body, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut body, request.native_raw.clone());
         }
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }

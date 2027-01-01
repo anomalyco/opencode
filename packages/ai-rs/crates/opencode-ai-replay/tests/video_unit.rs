@@ -12,11 +12,13 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
+use opencode_ai::error::JobIncompleteState;
 use opencode_ai::providers::{byteplus, google, meta, minimax, openrouter, volcengine, xai};
+use opencode_ai::schema::events::UsageCostSource;
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Client, HttpOptions, JobIncompleteState, MediaAsset, MediaSource, PollConfig,
-    UsageCostSource, VideoEvent, VideoRequest, middleware_fn,
+    AiErrorReason, Client, HttpOptions, MediaAsset, MediaSource, PollOptions, VideoEvent,
+    VideoRequest, middleware_fn,
 };
 use opencode_ai_replay::ManualClock;
 use serde_json::{Value, json};
@@ -83,22 +85,22 @@ fn json_resp_headers(
 ) -> HttpResponse {
     headers.insert("content-type".into(), "application/json".into());
     let bytes = Bytes::from(serde_json::to_vec(&value).unwrap());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 fn bytes_resp(status: u16, content_type: &str, data: &[u8]) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
     let bytes = Bytes::copy_from_slice(data);
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
-    }
+        Box::pin(futures_util::stream::once(async move { Ok(bytes) })),
+    )
 }
 
 // ===========================================================================
@@ -198,12 +200,10 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     client
         .video()
         .start(
-            VideoRequest::new(model.clone(), "brighter").provider_options(
-                opencode_ai::providers::xai::XaiVideoOptions {
-                    mode: Some("edit".into()),
-                    video: Some(vid.clone()),
-                    ..Default::default()
-                },
+            VideoRequest::new(model.clone(), "brighter").native(
+                opencode_ai::providers::xai::XaiVideoOptions::new()
+                    .mode("edit")
+                    .video(vid.clone()),
             ),
         )
         .await
@@ -211,12 +211,10 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     client
         .video()
         .start(
-            VideoRequest::new(model.clone(), "keep going").provider_options(
-                opencode_ai::providers::xai::XaiVideoOptions {
-                    mode: Some("extend".into()),
-                    video: Some(vid.clone()),
-                    ..Default::default()
-                },
+            VideoRequest::new(model.clone(), "keep going").native(
+                opencode_ai::providers::xai::XaiVideoOptions::new()
+                    .mode("extend")
+                    .video(vid.clone()),
             ),
         )
         .await
@@ -307,6 +305,7 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
     let t_503 = ScriptedTransport::new(|_, _| json_resp(503, json!({ "error": "HTTP 503" })));
     let c_503 = Client::builder()
         .transport(Arc::new(t_503.clone()))
+        .no_retry()
         .build()
         .unwrap();
     let err = c_503
@@ -316,6 +315,226 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Provider { .. }));
     assert_eq!(t_503.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://xai.test/v1")
+        .video("grok-imagine-video-1.5");
+
+    let t_status = ScriptedTransport::new(|_, nth| match nth {
+        1 => json_resp(
+            200,
+            json!({
+                "status": "pending",
+                "progress": 43.5,
+                "window": 2,
+                "total_windows": 5,
+                "rendered_s": 13,
+                "eta_s": 82,
+                "phase": "refining",
+                "refine_step": 2,
+                "refine_total": 4,
+                "preview_urls": [
+                    "https://video.test/window-1.mp4",
+                    "https://video.test/window-2.mp4"
+                ]
+            }),
+        ),
+        2 => json_resp(
+            200,
+            json!({
+                "status": "queued",
+                "queue_position": 4,
+                "queue_wait_s": 12.5,
+                "step": 3,
+                "total_steps": 10
+            }),
+        ),
+        3 => json_resp(
+            200,
+            json!({
+                "status": "pending",
+                "progress": null,
+                "queue_position": null,
+                "queue_wait_s": null,
+                "step": null,
+                "total_steps": null,
+                "window": null,
+                "total_windows": null,
+                "rendered_s": null,
+                "eta_s": null,
+                "phase": null,
+                "refine_step": null,
+                "refine_total": null,
+                "preview_urls": null
+            }),
+        ),
+        4 => json_resp(
+            200,
+            json!({
+                "status": "running",
+                "queue_position": 4.0,
+                "step": -1,
+                "total_steps": 2.5,
+                "window": 1.0,
+                "total_windows": 1e30,
+                "refine_step": 0.0,
+                "refine_total": -3.5
+            }),
+        ),
+        5 => json_resp(
+            200,
+            json!({
+                "status": "running",
+                "step": "bad"
+            }),
+        ),
+        _ => json_resp(
+            200,
+            json!({
+                "status": "completed",
+                "video": { "url": "https://vidgen.x.ai/out.mp4", "duration": 10, "respect_moderation": true }
+            }),
+        ),
+    });
+    let c_status = Client::builder()
+        .transport(Arc::new(t_status))
+        .build()
+        .unwrap();
+
+    let running = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        running.as_running(),
+        Some(&{
+            let mut v = opencode_ai::JobProgress::default();
+            v.progress = Some(0.435);
+            v.window = Some(2);
+            v.total_windows = Some(5);
+            v.rendered_seconds = Some(13.0);
+            v.eta_seconds = Some(82.0);
+            v.phase = Some("refining".into());
+            v.refine_step = Some(2);
+            v.refine_total = Some(4);
+            v.preview_urls = Some(vec![
+                "https://video.test/window-1.mp4".into(),
+                "https://video.test/window-2.mp4".into(),
+            ]);
+            v
+        })
+    );
+
+    let queued = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        queued.as_running(),
+        Some(&{
+            let mut v = opencode_ai::JobProgress::default();
+            v.queue_position = Some(4);
+            v.queue_wait_seconds = Some(12.5);
+            v.step = Some(3);
+            v.total_steps = Some(10);
+            v
+        })
+    );
+
+    let nulls = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        nulls.as_running(),
+        Some(&opencode_ai::JobProgress::default())
+    );
+
+    let lenient = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        lenient.as_running(),
+        Some(&{
+            let mut v = opencode_ai::JobProgress::default();
+            v.queue_position = Some(4);
+            v.window = Some(1);
+            v.refine_step = Some(0);
+            v
+        })
+    );
+
+    assert!(c_status.video().status(&model, "req_1").await.is_err());
+
+    let completed = c_status.video().status(&model, "req_1").await.unwrap();
+    assert!(completed.is_completed());
+
+    // Stream forwards the ProgressEvent telemetry subset with camelCase serde keys.
+    let clock = ManualClock::new();
+    let t_stream = ScriptedTransport::new(|req, nth| {
+        if req.method == "POST" {
+            json_resp(200, json!({ "request_id": "req_1" }))
+        } else if nth == 2 {
+            json_resp(
+                200,
+                json!({
+                    "status": "pending",
+                    "progress": 43.5,
+                    "queue_position": 4,
+                    "queue_wait_s": 12.5,
+                    "step": 3,
+                    "total_steps": 10,
+                    "window": 2,
+                    "total_windows": 5,
+                    "rendered_s": 13.5,
+                    "eta_s": 82.0,
+                    "phase": "refining",
+                    "refine_step": 2,
+                    "refine_total": 4,
+                    "preview_urls": ["https://video.test/window-1.mp4"]
+                }),
+            )
+        } else {
+            json_resp(
+                200,
+                json!({
+                    "status": "completed",
+                    "video": { "url": "https://vidgen.x.ai/out.mp4", "duration": 10 }
+                }),
+            )
+        }
+    });
+    let c_stream = Client::builder()
+        .transport(Arc::new(t_stream))
+        .clock(Arc::new(clock.clone()))
+        .build()
+        .unwrap();
+    let mut stream = c_stream
+        .video()
+        .stream(VideoRequest::new(model, "x"))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
+        .await
+        .unwrap();
+    let handle = tokio::spawn(async move {
+        let mut evs = Vec::new();
+        while let Some(item) = stream.next().await {
+            evs.push(item.unwrap());
+        }
+        evs
+    });
+    let evs = clock
+        .drive(handle, Duration::from_secs(1), 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&evs[0]).unwrap(),
+        json!({
+            "type": "generation-progress",
+            "id": "req_1",
+            "progress": 0.435,
+            "window": 2,
+            "totalWindows": 5,
+            "renderedSeconds": 13.5,
+            "etaSeconds": 82.0,
+            "phase": "refining",
+            "refineStep": 2,
+            "refineTotal": 4,
+            "previewUrls": ["https://video.test/window-1.mp4"]
+        })
+    );
 }
 
 #[tokio::test]
@@ -471,16 +690,79 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         AiErrorReason::ContentFilter
     ));
 
-    // Cancel fails Unsupported without sending
-    let no_net = ScriptedTransport::new(|_, _| panic!("cancel must not send"));
-    let c_no = Client::builder()
-        .transport(Arc::new(no_net))
+    // Cancel sends DELETE /videos/:id (URL-encoded)
+    let t_cancel = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({ "request_id": "req_1", "status": "expired", "phase": "cancelled" }),
+        )
+    });
+    let c_cancel = Client::builder()
+        .transport(Arc::new(t_cancel.clone()))
+        .build()
+        .unwrap();
+    c_cancel.video().cancel(&model, "req/1").await.unwrap();
+    assert_eq!(t_cancel.calls().len(), 1);
+    assert_eq!(t_cancel.calls()[0].method, "DELETE");
+    assert_eq!(
+        t_cancel.calls()[0].url,
+        "https://xai.test/v1/videos/req%2F1"
+    );
+
+    // Additional job statuses, expired+cancelled phase, and video width/height
+    for raw in ["queued", "running", "processing", "in_progress"] {
+        let body = json!({ "status": raw });
+        let tt = ScriptedTransport::new(move |_, _| json_resp(200, body.clone()));
+        let cc = Client::builder().transport(Arc::new(tt)).build().unwrap();
+        let st = cc.video().status(&model, "req_1").await.unwrap();
+        assert!(
+            matches!(st, opencode_ai::JobStatus::Running(_)),
+            "expected Running for {raw}, got {st:?}"
+        );
+    }
+    for body in [
+        json!({ "status": "cancelled" }),
+        json!({ "status": "canceled" }),
+        json!({ "status": "expired", "phase": "cancelled" }),
+        json!({ "status": "expired", "phase": "CANCELED" }),
+    ] {
+        let b = body.clone();
+        let tt = ScriptedTransport::new(move |_, _| json_resp(200, b.clone()));
+        let cc = Client::builder().transport(Arc::new(tt)).build().unwrap();
+        let st = cc.video().status(&model, "req_1").await.unwrap();
+        assert!(
+            matches!(st, opencode_ai::JobStatus::Cancelled),
+            "expected Cancelled for {body}, got {st:?}"
+        );
+    }
+    let t_exp = ScriptedTransport::new(|_, _| json_resp(200, json!({ "status": "expired" })));
+    let c_exp = Client::builder()
+        .transport(Arc::new(t_exp))
         .build()
         .unwrap();
     assert!(matches!(
-        c_no.video().cancel(&model, "req_1").await.unwrap_err().reason(),
-        AiErrorReason::Unsupported { operation, .. } if operation == "video.cancel"
+        c_exp.video().status(&model, "req_1").await.unwrap(),
+        opencode_ai::JobStatus::Expired
     ));
+
+    let t_dim = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({
+                "status": "completed",
+                "video": { "url": "https://vidgen.x.ai/out.mp4", "width": 1280, "height": 720 }
+            }),
+        )
+    });
+    let c_dim = Client::builder()
+        .transport(Arc::new(t_dim))
+        .build()
+        .unwrap();
+    let dim_res = c_dim.video().result(&model, "req_1").await.unwrap();
+    let info = dim_res.videos[0].info.as_ref().unwrap();
+    assert_eq!(info.width, Some(1280));
+    assert_eq!(info.height, Some(720));
+    assert_eq!(info.duration_seconds, None);
 
     // 4. generate + stream + timeout with ManualClock
     let clock_gen = ManualClock::new();
@@ -504,7 +786,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         c_gen
             .video()
             .generate(VideoRequest::new(m_gen, "x"))
-            .poll(PollConfig::new().interval(Duration::from_secs(1)))
+            .poll(PollOptions::new().interval(Duration::from_secs(1)))
             .await
     });
     let gen_res = clock_gen
@@ -535,7 +817,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     let mut stream = c_st
         .video()
         .stream(VideoRequest::new(model.clone(), "x"))
-        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .poll(PollOptions::new().interval(Duration::from_secs(1)))
         .await
         .unwrap();
     let h_st = tokio::spawn(async move {
@@ -650,6 +932,12 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         Some("k")
     );
 
+    let c_no = Client::builder()
+        .transport(Arc::new(ScriptedTransport::new(|_, _| {
+            panic!("inline chunks must not send")
+        })))
+        .build()
+        .unwrap();
     let mut ch_inline = c_no
         .media()
         .chunks(&MediaAsset::from_bytes(vec![4, 5], "video/mp4"))
@@ -692,11 +980,11 @@ async fn google_interactions_video_full_lifecycle_and_errors() {
                 .aspect("9:16")
                 .resolution("4K")
                 .sound(true)
-                .provider_options(opencode_ai::providers::google::GoogleVideoOptions {
-                    service_tier: Some("flex".into()),
-                    response_format: Some(json!({ "delivery": "uri" })),
-                    ..Default::default()
-                })
+                .native(
+                    opencode_ai::providers::google::GoogleVideoOptions::new()
+                        .service_tier("flex")
+                        .response_format(json!({ "delivery": "uri" })),
+                )
                 .http(
                     HttpOptions::default()
                         .header("x-request", "yes")
@@ -985,10 +1273,10 @@ async fn minimax_video_start_base_url_stripping_flat_format_cancel_and_errors() 
                 .aspect("16:9")
                 .resolution("768p")
                 .sound(true)
-                .provider_options(opencode_ai::providers::minimax::MiniMaxVideoOptions {
-                    extra_config: Some(json!({ "prompt_expansion_mode": "disabled" })),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::minimax::MiniMaxVideoOptions::new()
+                        .extra_config(json!({ "prompt_expansion_mode": "disabled" })),
+                ),
         )
         .await
         .unwrap();
@@ -1127,11 +1415,11 @@ async fn openrouter_video_frames_refs_origin_credentials_and_scoped_middleware()
                 .aspect("16:9")
                 .resolution("4k")
                 .sound(false)
-                .provider_options(opencode_ai::providers::openrouter::OpenRouterVideoOptions {
-                    provider: Some(json!({ "only": ["seed"] })),
-                    seed: Some(7),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::openrouter::OpenRouterVideoOptions::new()
+                        .provider(json!({ "only": ["seed"] }))
+                        .seed(7),
+                ),
         )
         .await
         .unwrap();
@@ -1323,10 +1611,10 @@ async fn seedance_video_volcengine_byteplus_draft_task_frames_cancel_and_errors(
         .start(
             VideoRequest::new(volc.clone(), "")
                 .resolution("720p")
-                .provider_options(opencode_ai::providers::volcengine::SeedanceVideoOptions {
-                    draft_task: Some(json!({ "id": "cgt-draft" })),
-                    ..Default::default()
-                }),
+                .native(
+                    opencode_ai::providers::volcengine::SeedanceVideoOptions::new()
+                        .draft_task(json!({ "id": "cgt-draft" })),
+                ),
         )
         .await
         .unwrap();
@@ -1479,11 +1767,11 @@ async fn meta_video_references_gateway_billing_and_failures() {
                 .duration(Duration::from_secs(6))
                 .aspect("9:16")
                 .resolution("720p")
-                .provider_options(meta::MetaVideoOptions {
-                    previous_video: Some(json!({ "video_id": "video_before" })),
-                    safety_identifier: Some("user-1".into()),
-                    ..Default::default()
-                }),
+                .native(
+                    meta::MetaVideoOptions::new()
+                        .previous_video(json!({ "video_id": "video_before" }))
+                        .safety_identifier("user-1"),
+                ),
         )
         .await
         .unwrap();

@@ -54,6 +54,7 @@ import { SessionInbox } from "./session/inbox.js"
 import { InstructionState } from "./session/instruction-state.js"
 import { SessionGenerate } from "./session/generate.js"
 import { SessionCommand } from "./session/command.js"
+import { SessionSide } from "./session/side.js"
 import {
   SessionMove,
   DestinationNotFoundError,
@@ -149,6 +150,18 @@ export interface Interface {
     input: ForkInput,
   ) => Effect.Effect<SessionSchema.Info, NotFoundError | MessageNotFoundError | ForkEmptyError>
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info, NotFoundError>
+  /** Forks the session's current context into a /btw side thread titled and prompted with `question`. */
+  readonly createSide: (
+    input: SessionSide.CreateInput,
+  ) => Effect.Effect<
+    SessionSchema.Info,
+    | Effect.Error<ReturnType<Interface["fork"]>>
+    | Effect.Error<ReturnType<Interface["synthetic"]>>
+    | Effect.Error<ReturnType<Interface["prompt"]>>
+  >
+  /** The session's /btw side threads, newest first. */
+  readonly listSides: (sessionID: SessionSchema.ID) => Effect.Effect<SessionSchema.Info[], NotFoundError>
+  readonly sideParent: SessionStore.Interface["sideParent"]
   readonly environment: (input: {
     readonly sessionID: SessionSchema.ID
     readonly variables?: SessionEnvironment.Variables
@@ -319,6 +332,68 @@ const layer = Layer.effect(
     const isDurableSessionEvent = (item: Bus.LogItem): item is SessionEvent.DurableEvent =>
       Object.hasOwn(SessionEvent.Durable.cases, item.type)
 
+    const fork = Effect.fn("Session.fork")(function* (input: ForkInput, side = false) {
+      const parent = yield* sessions.operations.get(input.sessionID)
+      // A staged revert hides its message and everything after it, so a full fork stops before it.
+      const before = input.before ?? parent.revert?.messageID
+      const boundary = yield* db
+        .select({ id: SessionMessageTable.id })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, input.sessionID),
+            before ? eq(SessionMessageTable.id, before) : undefined,
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (!boundary && input.before)
+        return yield* new MessageNotFoundError({
+          sessionID: input.sessionID,
+          messageID: input.before,
+        })
+      if (!boundary) return yield* new ForkEmptyError({ sessionID: input.sessionID })
+      const sessionID = SessionSchema.ID.create()
+      const inherited = yield* db
+        .transaction(() =>
+          Effect.all({
+            instructions: InstructionState.current(db, parent.id),
+            instructionEntries: InstructionEntry.snapshot(db, parent.id),
+          }),
+        )
+        .pipe(Effect.orDie)
+      // The projector seeds the fork from the parent's instruction state at the boundary when it can; these newest
+      // values are its fallback.
+      // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
+      const media = yield* mediaBlob(parent)
+      yield* bus
+        .publish(
+          SessionEvent.Forked,
+          {
+            sessionID,
+            parentID: parent.id,
+            boundary: { type: before ? "before" : "through", messageID: boundary.id },
+            ...inherited,
+          },
+          side ? { metadata: { sideThread: true } } : undefined,
+        )
+        .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
+      const forked = yield* sessions.operations.get(sessionID).pipe(Effect.orDie)
+      // A side thread reads its own notice instead of the fork hooks' (see side.create).
+      if (side) return forked
+      yield* Effect.gen(function* () {
+        yield* Plugin.awaitActivation
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.trigger("session", "fork", { sessionID })
+      }).pipe(
+        instances.provide(forked),
+        Effect.catchCause((cause) => Effect.logWarning("fork hook failed", { sessionID, cause })),
+      )
+      return forked
+    })
+
     const result = Service.of({
       create: Effect.fn("Session.create")(function* (input) {
         const sessionID = input.id ?? SessionSchema.ID.create()
@@ -331,7 +406,10 @@ const layer = Layer.effect(
         const location = parent?.location ?? (input.location && LocationServiceMap.canonical(input.location))
         if (location === undefined)
           return yield* Effect.die(new Error("Session.create requires either location or an existing parentID"))
-        const project = yield* projects.resolve(location.directory)
+        const project = yield* projects.resolve(location.directory, {
+          local: location.workspaceID === undefined,
+          workspaceID: location.workspaceID,
+        })
         const projected = yield* bus
           .publish(
             SessionEvent.Created,
@@ -377,60 +455,26 @@ const layer = Layer.effect(
         // TODO: Restore recorded sessions onto replacement synchronized workspaces in a future API slice.
         return yield* result.get(sessionID).pipe(Effect.orDie)
       }),
-      fork: Effect.fn("Session.fork")(function* (input) {
-        const parent = yield* result.get(input.sessionID)
-        const boundary = yield* db
-          .select({ id: SessionMessageTable.id })
-          .from(SessionMessageTable)
-          .where(
-            and(
-              eq(SessionMessageTable.session_id, input.sessionID),
-              input.before ? eq(SessionMessageTable.id, input.before) : undefined,
-            ),
-          )
-          .orderBy(desc(SessionMessageTable.seq))
-          .limit(1)
-          .get()
-          .pipe(Effect.orDie)
-        if (!boundary && input.before)
-          return yield* new MessageNotFoundError({
-            sessionID: input.sessionID,
-            messageID: input.before,
-          })
-        if (!boundary) return yield* new ForkEmptyError({ sessionID: input.sessionID })
-        const sessionID = SessionSchema.ID.create()
-        const inherited = yield* db
-          .transaction(() =>
-            Effect.all({
-              instructions: InstructionState.current(db, parent.id),
-              instructionEntries: InstructionEntry.snapshot(db, parent.id),
-            }),
-          )
-          .pipe(Effect.orDie)
-        // The projector seeds the fork from the parent's instruction state at the boundary when it can; these newest
-        // values are its fallback.
-        // The parent's location, not the caller's, decides whether the copy's media is stored as blobs.
-        const media = yield* mediaBlob(parent)
-        yield* bus
-          .publish(SessionEvent.Forked, {
-            sessionID,
-            parentID: parent.id,
-            boundary: { type: input.before ? "before" : "through", messageID: boundary.id },
-            ...inherited,
-          })
-          .pipe(Effect.provideService(SessionBlob.ForkMedia, media))
-        const forked = yield* result.get(sessionID).pipe(Effect.orDie)
-        yield* Effect.gen(function* () {
-          yield* Plugin.awaitActivation
-          const hooks = yield* PluginHooks.Service
-          yield* hooks.trigger("session", "fork", { sessionID })
-        }).pipe(
-          instances.provide(forked),
-          Effect.catchCause((cause) => Effect.logWarning("fork hook failed", { sessionID, cause })),
-        )
-        return forked
-      }),
+      fork: (input) => fork(input),
       get: sessions.operations.get,
+      createSide: Effect.fn("Session.createSide")(function* (input) {
+        const thread = yield* fork({ sessionID: input.sessionID }, true)
+        yield* result.rename({ sessionID: thread.id, title: SessionSide.title(input.question) })
+        yield* result.synthetic({
+          sessionID: thread.id,
+          text: SessionSide.notice,
+          description: SessionSide.noticeDescription,
+          metadata: { notice: SessionSide.NOTICE_KIND },
+          resume: false,
+        })
+        yield* result.prompt({ sessionID: thread.id, text: input.question })
+        return yield* result.get(thread.id)
+      }),
+      sideParent: store.sideParent,
+      listSides: Effect.fn("Session.listSides")(function* (sessionID) {
+        yield* result.get(sessionID)
+        return yield* store.listSides(sessionID)
+      }),
       environment: Effect.fn("Session.environment")(function* (input) {
         yield* result.get(input.sessionID)
         if (input.variables !== undefined) yield* environments.set(input.sessionID, input.variables)
@@ -443,7 +487,7 @@ const layer = Layer.effect(
         yield* execution.awaitIdle(sessionID)
         yield* jobs.cancelSession(sessionID)
         yield* transport.close(sessionID)
-        const children = yield* store.list({ parentID: sessionID })
+        const children = [...(yield* store.list({ parentID: sessionID })), ...(yield* store.listSides(sessionID))]
         // Delete the parent before its children: an interrupted child settles through the report
         // path, and a report admitted just before the parent's deletion wakes an execution whose
         // lifecycle write then fails on the deleted row.
@@ -451,6 +495,7 @@ const layer = Layer.effect(
         yield* bus.publish(SessionEvent.Deleted, { sessionID })
         yield* bus.remove(sessionID)
         yield* Effect.forEach(children, (child) => result.remove(child.id), { concurrency: 1, discard: true })
+        yield* execution.recheckSubagentReports?.() ?? Effect.void
       }),
       list: Effect.fn("Session.list")(function* (input = {}) {
         const filter =

@@ -7,7 +7,7 @@ use std::cell::OnceCell;
 use std::rc::Rc;
 
 use opencode_ui::virtual_key::format_index_key;
-use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, el, row, text};
+use rune::{Color, ColorSpan, Direction, El, GrowthSpec, Tx, col, row, text};
 
 use super::super::diff::{Side, expand_tabs, syntax};
 use super::{CODE_FONT, CODE_PL, CODE_PR, GUTTER_FONT, LINE_H, MAX_SHAPED_LINE_BYTES, OVERSIZED_BANNER_H, PAD_Y};
@@ -86,35 +86,51 @@ fn char_cols(ch: char) -> usize {
 /// `{` or `=`, or before a `.` member access, when such a point lies in the last 60 % of the
 /// row; otherwise cuts at the column. Continuation rows hang `indent` columns in (the line's
 /// leading whitespace plus two, at most half the width) and drop their leading spaces.
-pub(super) fn wrap_line(line: &str, cols: usize) -> Vec<(usize, usize, u16)> {
+#[inline]
+fn wrap_line_each(line: &str, cols: usize, mut emit: impl FnMut(usize, usize, u16, usize)) {
+    wrap_line_each_inner(line, cols, &mut emit);
+}
+
+#[inline(never)]
+fn wrap_line_each_inner(line: &str, cols: usize, emit: &mut dyn FnMut(usize, usize, u16, usize)) {
     let cols = cols.max(8);
-    if display_cols(line) <= cols {
-        return vec![(0, line.len(), 0)];
+    let line_cols = display_cols(line);
+    if line_cols <= cols {
+        emit(0, line.len(), 0, line_cols);
+        return;
     }
     let lead = line.chars().take_while(|c| *c == ' ' || *c == '\t').map(char_cols).sum::<usize>();
     let indent = (lead + 2).min(cols / 2);
-    let mut out = Vec::new();
-    let (mut start, mut used, mut last_break) = (0usize, 0usize, None::<usize>);
+    // `used` drives break decisions (matching prior wrap points when `start > i` skips extra
+    // spaces); `row_cols` tracks exact `display_cols(&line[start..i])` so emitted widths need no
+    // second UTF-8 scan. `last_break` stores `(byte_end, row_cols_at_byte_end)`.
+    let (mut start, mut used, mut row_cols, mut last_break) = (0usize, 0usize, 0usize, None::<(usize, usize)>);
     // A path or URL (a word with a `/`) never splits before its `.ext`; a member chain does.
     let mut slashed = false;
     let mut budget = cols;
-    let mut iter = line.char_indices().peekable();
-    while let Some((i, c)) = iter.next() {
+    for (i, c) in line.char_indices() {
         let w = char_cols(c);
         if used + w > budget && i > start {
-            let cut = last_break.filter(|b| *b > start && used >= budget * 2 / 5).unwrap_or(i);
-            out.push((start, cut, if start == 0 { 0 } else { indent as u16 }));
+            let (cut, cut_cols) =
+                last_break.filter(|&(b, _)| b > start && used >= budget * 2 / 5).unwrap_or((i, row_cols));
+            emit(start, cut, if start == 0 { 0 } else { indent as u16 }, cut_cols);
             let resume = line[cut..].char_indices().find(|(_, c)| *c != ' ').map_or(line.len(), |(k, _)| cut + k);
             start = resume;
             budget = cols.saturating_sub(indent).max(8);
             last_break = None;
             if start > i {
                 used = 0;
+                row_cols = 0;
                 continue;
             }
-            used = display_cols(&line[start..i]);
+            // Every byte in `cut..start` is an ASCII space (1 byte, 1 display column).
+            row_cols -= cut_cols + (start - cut);
+            used = row_cols;
         }
         used += w;
+        if i >= start {
+            row_cols += w;
+        }
         let after = i + c.len_utf8();
         slashed = match c {
             ' ' => false,
@@ -123,13 +139,36 @@ pub(super) fn wrap_line(line: &str, cols: usize) -> Vec<(usize, usize, u16)> {
         };
         let member = line[after..].starts_with('.') && line[after + 1..].chars().next().is_some_and(|n| n.is_alphabetic() || n == '_');
         if matches!(c, ' ' | ',' | ';' | '(' | '[' | '{' | '=') || (member && !slashed && c.is_alphanumeric()) {
-            last_break = Some(after);
+            last_break = Some((after, row_cols));
         }
     }
     if start < line.len() {
-        out.push((start, line.len(), if start == 0 { 0 } else { indent as u16 }));
+        emit(start, line.len(), if start == 0 { 0 } else { indent as u16 }, row_cols);
     }
+}
+
+/// Kept for `details::tree`, which wraps one assembled JSON display line at a time.
+pub(super) fn wrap_line(line: &str, cols: usize) -> Vec<(usize, usize, u16)> {
+    let mut out = Vec::new();
+    wrap_line_each(line, cols, |s, e, indent, _| out.push((s, e, indent)));
     out
+}
+
+/// Soft-wraps `line` directly into `rows` (anchored at byte offset `at`) and updates `max_cols`
+/// in a single pass with no intermediate per-line `Vec` allocation or second width scan.
+pub(super) fn wrap_line_into(
+    line: &str,
+    at: usize,
+    first_mark: GutterMark,
+    cols: usize,
+    rows: &mut Vec<VisualRow>,
+    max_cols: &mut usize,
+) {
+    wrap_line_each(line, cols, |s, e, indent, width| {
+        *max_cols = (*max_cols).max(usize::from(indent) + width);
+        let mark = if s == 0 { first_mark } else { GutterMark::Blank };
+        rows.push(VisualRow { start: at + s, end: at + e, mark, indent });
+    });
 }
 
 fn expand_visual_rows(raw: &str, wrap: Option<usize>) -> (Vec<VisualRow>, usize) {
@@ -139,11 +178,7 @@ fn expand_visual_rows(raw: &str, wrap: Option<usize>) -> (Vec<VisualRow>, usize)
         let line_end = at + line.len();
         let first_mark = GutterMark::Number(phys_idx + 1);
         if let Some(cols) = wrap {
-            for (k, (s, e, indent)) in wrap_line(line, cols).into_iter().enumerate() {
-                max_cols = max_cols.max(indent as usize + display_cols(&line[s..e]));
-                let mark = if k == 0 { first_mark } else { GutterMark::Blank };
-                rows.push(VisualRow { start: at + s, end: at + e, mark, indent });
-            }
+            wrap_line_into(line, at, first_mark, cols, &mut rows, &mut max_cols);
         } else if line.len() <= MAX_SHAPED_LINE_BYTES {
             max_cols = max_cols.max(display_cols(line));
             rows.push(VisualRow { start: at, end: line_end, mark: first_mark, indent: 0 });
@@ -169,21 +204,22 @@ pub(super) fn gutter_cell(layout: LineLayout, mark: GutterMark) -> Option<El> {
     if layout.gutter_w <= 0.0 {
         return None;
     }
-    let label_str: Option<Cow<'static, str>> = match mark {
-        GutterMark::Glyph(g) => Some(Cow::Borrowed(g)),
-        GutterMark::Number(n) => Some(Cow::Owned(n.to_string())),
+    let label = match mark {
+        GutterMark::Glyph(g) => Some(text(g)),
+        GutterMark::Number(n) => Some(rune::el::text_fmt(format_args!("{n}"))),
         GutterMark::Blank => None,
     };
     let mut cell = row()
         .key("g").w(layout.gutter_w).h(LINE_H).pr(8.0).justify_end().center_y()
-        .fill(layout.rail_bg);
+        .fill(layout.rail_bg)
+        .border_sides([0.0, layout.hairline, 0.0, 0.0], layout.rail_rule);
     if layout.sticky_gutter {
         cell = cell.sticky_left(0.0);
     }
-    if let Some(s) = label_str {
-        cell = cell.child(align_baseline(text(s.into_owned()).font(GUTTER_FONT).color(layout.num_ink), CODE_FONT, GUTTER_FONT));
+    if let Some(t) = label {
+        cell = cell.child(align_baseline(t.font(GUTTER_FONT).color(layout.num_ink), CODE_FONT, GUTTER_FONT));
     }
-    Some(cell.child(el().pin(None, Some(0.0), Some(0.0), Some(0.0)).w(layout.hairline).fill(layout.rail_rule).inert()))
+    Some(cell)
 }
 
 fn shape_visual_row(
@@ -195,18 +231,109 @@ fn shape_visual_row(
     layout: LineLayout,
 ) -> El {
     let slice = &raw[vrow.start..vrow.end];
-    let spans: Vec<Span> = match (ink, paint) {
-        (None, Some((side, theme, limit))) if vrow.start < limit => {
-            theme.spans(&side.within(vrow.start..vrow.end.min(limit)), 0)
+    let content = match (ink, paint) {
+        (None, Some((side, theme, limit))) if !slice.is_empty() && vrow.start < limit => {
+            let end = vrow.end.min(limit);
+            let lo = side.0.partition_point(|(r, _)| r.end <= vrow.start);
+            let hi = lo + side.0[lo..].iter().take_while(|(r, _)| r.start < end).count();
+            let segs = &side.0[lo..hi];
+            if !slice.contains('\t') {
+                if segs.is_empty() {
+                    text(slice)
+                } else if !theme.has_weights_in(segs) && u32::try_from(end - vrow.start).is_ok() {
+                    let cspans: Rc<[ColorSpan]> = segs
+                        .iter()
+                        .map(|(r, kind)| {
+                            ColorSpan::new(
+                                (r.start.max(vrow.start) - vrow.start) as u32,
+                                (r.end.min(end) - vrow.start) as u32,
+                                theme.paint(*kind),
+                            )
+                        })
+                        .collect();
+                    text(slice).color_spans_shared(cspans)
+                } else {
+                    text(slice).spans(theme.spans(&side.within(vrow.start..end), 0))
+                }
+            } else if segs.is_empty() {
+                text(slice.replace('\t', "  "))
+            } else if let Some(el) = tabbed_color_text(slice, vrow.start, end, segs, theme) {
+                el
+            } else {
+                let (shown, spans) = expand_tabs(slice, theme.spans(&side.within(vrow.start..end), 0));
+                if spans.is_empty() { text(shown) } else { text(shown).spans(spans) }
+            }
         }
-        _ => Vec::new(),
+        _ if slice.contains('\t') => text(slice.replace('\t', "  ")),
+        _ => text(slice),
     };
-    let (shown, spans) = expand_tabs(slice, spans);
     let base_ink = ink.unwrap_or(p.syntax.parameter);
     row()
         .w_full().h(LINE_H).items_start()
         .children(gutter_cell(layout, vrow.mark))
-        .child(row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(vrow.indent)).pr(CODE_PR).center_y().child(readable(p, text(shown).font(CODE_FONT).color(base_ink).spans(spans).nowrap())))
+        .child(row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(vrow.indent)).pr(CODE_PR).center_y().child(readable(p, content.font(CODE_FONT).color(base_ink).nowrap())))
+}
+
+/// Expands each `\t` in `slice` to two spaces and shifts `segs` (clamped to `row_start..end`)
+/// into compact 24-byte [`ColorSpan`]s, matching [`expand_tabs`]'s strictly-before-endpoint rule.
+/// Returns `None` when `segs` carries a font-weight override or the expanded length exceeds `u32`.
+fn tabbed_color_text(
+    slice: &str,
+    row_start: usize,
+    end: usize,
+    segs: &[rune_kit::syntax::Highlight],
+    theme: &rune_kit::syntax::SyntaxTheme,
+) -> Option<El> {
+    if theme.has_weights_in(segs) {
+        return None;
+    }
+    let tab_count = slice.bytes().filter(|&b| b == b'\t').count();
+    let expanded = slice.len().checked_add(tab_count).filter(|&n| u32::try_from(n).is_ok())?;
+    let mut shown = String::with_capacity(expanded);
+    let mut last = 0usize;
+    for (t, _) in slice.match_indices('\t') {
+        shown.push_str(&slice[last..t]);
+        shown.push_str("  ");
+        last = t + 1;
+    }
+    shown.push_str(&slice[last..]);
+    let bytes = slice.as_bytes();
+    let (mut cur, mut tabs_before) = (0usize, 0usize);
+    let mut shift = |at: usize| -> u32 {
+        while cur > at {
+            cur -= 1;
+            tabs_before -= usize::from(bytes[cur] == b'\t');
+        }
+        while cur < at {
+            tabs_before += usize::from(bytes[cur] == b'\t');
+            cur += 1;
+        }
+        (at + tabs_before) as u32
+    };
+    let cspans: Rc<[ColorSpan]> = if segs.iter().all(|(r, _)| r.start.max(row_start) < r.end.min(end)) {
+        segs.iter()
+            .map(|(r, kind)| {
+                let start = shift(r.start.max(row_start) - row_start);
+                let stop = shift(r.end.min(end) - row_start);
+                ColorSpan::new(start, stop, theme.paint(*kind))
+            })
+            .collect()
+    } else {
+        let mut out = Vec::with_capacity(segs.len());
+        for (r, kind) in segs {
+            let (a, b) = (r.start.max(row_start), r.end.min(end));
+            if a < b {
+                let start = shift(a - row_start);
+                let stop = shift(b - row_start);
+                out.push(ColorSpan::new(start, stop, theme.paint(*kind)));
+            }
+        }
+        if out.is_empty() {
+            return Some(text(shown));
+        }
+        Rc::from(out)
+    };
+    Some(if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(cspans) })
 }
 
 /// `(physical_lines, visual_rows)` of `raw` as [`build_lines`] lays it out at `wrap` columns.

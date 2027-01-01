@@ -3,11 +3,12 @@
 //! own block numbered in the gutter.
 
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::rc::Rc;
 
 use opencode_ui::virtual_key::with_u64_key;
-use rune::{Color, Direction, El, GrowthSpec, Span, col, row, text};
-use serde_json::Value;
+use rune::{Color, ColorSpan, Direction, El, GrowthSpec, col, row, text};
+use serde_json::{Number, Value};
 
 use super::lines::{GutterMark, LineLayout, VIRTUAL_LINES, display_cols, gutter_cell, wrap_line};
 use super::{CODE_FONT, CODE_PL, CODE_PR, LINE_H, PAD_Y};
@@ -15,7 +16,7 @@ use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::style::readable;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Ink {
     Key,
     Str,
@@ -24,18 +25,25 @@ pub(super) enum Ink {
     Punct,
 }
 
+enum TreePaint {
+    Solid(Ink),
+    Runs(Box<[(u32, u32, Ink)]>),
+}
+
 pub(super) struct TreeLine {
     indent: u16,
     mark: GutterMark,
     text: String,
-    segs: Vec<(u32, u32, Ink)>,
+    paint: TreePaint,
 }
 
 impl TreeLine {
     pub(super) fn heap_bytes(&self) -> usize {
-        self.text
-            .capacity()
-            .saturating_add(self.segs.capacity().saturating_mul(std::mem::size_of::<(u32, u32, Ink)>()))
+        let paint_bytes = match &self.paint {
+            TreePaint::Solid(_) => 0,
+            TreePaint::Runs(runs) => runs.len().saturating_mul(std::mem::size_of::<(u32, u32, Ink)>()),
+        };
+        self.text.capacity().saturating_add(paint_bytes)
     }
 }
 
@@ -44,44 +52,78 @@ const DEPTH_COLS: usize = 2;
 struct Builder {
     cols: usize,
     out: Vec<TreeLine>,
+    buf: String,
+    segs: Vec<(u32, u32, Ink)>,
 }
 
 impl Builder {
-    fn line(&mut self, depth: usize, mark: &mut Option<GutterMark>, parts: &[(&str, Ink)]) {
-        let indent = depth * DEPTH_COLS;
-        let mut buf = String::new();
-        let mut segs = Vec::with_capacity(parts.len());
-        for (s, ink) in parts {
-            let start = buf.len() as u32;
-            buf.push_str(s);
-            segs.push((start, buf.len() as u32, *ink));
+    fn push_seg(&mut self, start: u32, end: u32, ink: Ink) {
+        if start == end {
+            return;
         }
-        let pieces = wrap_line(&buf, self.cols.saturating_sub(indent).max(16));
+        if let Some(last) = self.segs.last_mut() && last.2 == ink && last.1 == start {
+            last.1 = end;
+            return;
+        }
+        self.segs.push((start, end, ink));
+    }
+
+    fn begin_parts(&mut self, parts: &[(&str, Ink)]) {
+        self.buf.clear();
+        self.segs.clear();
+        for (s, ink) in parts {
+            let start = self.buf.len() as u32;
+            self.buf.push_str(s);
+            self.push_seg(start, self.buf.len() as u32, *ink);
+        }
+    }
+
+    fn finish_line(&mut self, depth: usize, mark: &mut Option<GutterMark>) {
+        let indent = depth * DEPTH_COLS;
+        let pieces = wrap_line(&self.buf, self.cols.saturating_sub(indent).max(16));
         for (k, (s, e, hang)) in pieces.into_iter().enumerate() {
             let (s32, e32) = (s as u32, e as u32);
-            let sub = segs
-                .iter()
-                .filter(|(a, b, _)| *b > s32 && *a < e32)
-                .map(|(a, b, ink)| ((*a).max(s32) - s32, (*b).min(e32) - s32, *ink))
-                .collect();
+            let lo = self.segs.iter().position(|(_, b, _)| *b > s32).unwrap_or(self.segs.len());
+            let hi = lo + self.segs[lo..].iter().take_while(|(a, _, _)| *a < e32).count();
+            let paint = match &self.segs[lo..hi] {
+                [] => TreePaint::Solid(Ink::Prose),
+                [(a, b, only)] if *a <= s32 && *b >= e32 => TreePaint::Solid(*only),
+                runs => TreePaint::Runs(
+                    runs.iter()
+                        .map(|(a, b, ink)| ((*a).max(s32) - s32, (*b).min(e32) - s32, *ink))
+                        .collect(),
+                ),
+            };
             self.out.push(TreeLine {
                 indent: (indent + usize::from(hang)) as u16,
                 mark: if k == 0 { mark.take().unwrap_or(GutterMark::Blank) } else { GutterMark::Blank },
-                text: buf[s..e].to_owned(),
-                segs: sub,
+                text: self.buf[s..e].to_owned(),
+                paint,
             });
         }
     }
 
+    fn line(&mut self, depth: usize, mark: &mut Option<GutterMark>, parts: &[(&str, Ink)]) {
+        self.begin_parts(parts);
+        self.finish_line(depth, mark);
+    }
+
+    fn line_num(&mut self, depth: usize, mark: &mut Option<GutterMark>, prefix: &[(&str, Ink)], n: &Number) {
+        self.begin_parts(prefix);
+        let start = self.buf.len() as u32;
+        if write!(&mut self.buf, "{n}").is_ok() {
+            self.push_seg(start, self.buf.len() as u32, Ink::Num);
+        }
+        self.finish_line(depth, mark);
+    }
+
     fn walk(&mut self, v: &Value, depth: usize, mark: &mut Option<GutterMark>, key: Option<&str>) {
-        let label = key.map(|k| format!("{k}:"));
-        let head = |ink: Ink| label.as_deref().map(|l| (l, ink));
         match v {
-            Value::Object(map) if map.is_empty() => self.scalar(depth, mark, head(Ink::Key), "{}", Ink::Punct),
-            Value::Array(arr) if arr.is_empty() => self.scalar(depth, mark, head(Ink::Key), "[]", Ink::Punct),
+            Value::Object(map) if map.is_empty() => self.scalar(depth, mark, key, "{}", Ink::Punct),
+            Value::Array(arr) if arr.is_empty() => self.scalar(depth, mark, key, "[]", Ink::Punct),
             Value::Object(map) => {
-                let inner = if let Some((l, ink)) = head(Ink::Key) {
-                    self.line(depth, mark, &[(l, ink)]);
+                let inner = if let Some(k) = key {
+                    self.line(depth, mark, &[(k, Ink::Key), (":", Ink::Key)]);
                     depth + 1
                 } else {
                     depth
@@ -91,8 +133,8 @@ impl Builder {
                 }
             }
             Value::Array(arr) => {
-                if let Some((l, ink)) = head(Ink::Key) {
-                    self.line(depth, mark, &[(l, ink)]);
+                if let Some(k) = key {
+                    self.line(depth, mark, &[(k, Ink::Key), (":", Ink::Key)]);
                 }
                 for (i, item) in arr.iter().enumerate() {
                     if depth == 0 && key.is_none() {
@@ -106,10 +148,10 @@ impl Builder {
             }
             Value::String(s) => {
                 let s = unix_breaks(s);
-                let avail = self.cols.saturating_sub(depth * DEPTH_COLS + label.as_ref().map_or(0, |l| l.len() + 1));
+                let avail = self.cols.saturating_sub(depth * DEPTH_COLS + key.map_or(0, |k| k.len() + 2));
                 if s.contains('\n') || display_cols(&s) > avail {
-                    let inner = if let Some((l, ink)) = head(Ink::Key) {
-                        self.line(depth, mark, &[(l, ink)]);
+                    let inner = if let Some(k) = key {
+                        self.line(depth, mark, &[(k, Ink::Key), (":", Ink::Key)]);
                         depth + 1
                     } else {
                         depth
@@ -118,12 +160,15 @@ impl Builder {
                         self.line(inner, mark, &[(ln, Ink::Prose)]);
                     }
                 } else {
-                    self.scalar(depth, mark, head(Ink::Key), &s, Ink::Str);
+                    self.scalar(depth, mark, key, &s, Ink::Str);
                 }
             }
-            Value::Number(n) => self.scalar(depth, mark, head(Ink::Key), &n.to_string(), Ink::Num),
-            Value::Bool(b) => self.scalar(depth, mark, head(Ink::Key), if *b { "true" } else { "false" }, Ink::Num),
-            Value::Null => self.scalar(depth, mark, head(Ink::Key), "null", Ink::Num),
+            Value::Number(n) => match key {
+                Some(k) => self.line_num(depth, mark, &[(k, Ink::Key), (":", Ink::Key), (" ", Ink::Punct)], n),
+                None => self.line_num(depth, mark, &[], n),
+            },
+            Value::Bool(b) => self.scalar(depth, mark, key, if *b { "true" } else { "false" }, Ink::Num),
+            Value::Null => self.scalar(depth, mark, key, "null", Ink::Num),
         }
     }
 
@@ -146,16 +191,15 @@ impl Builder {
                     self.line(depth, mark, &[(lead, Ink::Punct), (ln, Ink::Prose)]);
                 }
             }
-            _ => {
-                let s = v.to_string();
-                self.line(depth, mark, &[("- ", Ink::Punct), (&s, Ink::Num)]);
-            }
+            Value::Number(n) => self.line_num(depth, mark, &[("- ", Ink::Punct)], n),
+            Value::Bool(b) => self.line(depth, mark, &[("- ", Ink::Punct), (if *b { "true" } else { "false" }, Ink::Num)]),
+            Value::Null => self.line(depth, mark, &[("- ", Ink::Punct), ("null", Ink::Num)]),
         }
     }
 
-    fn scalar(&mut self, depth: usize, mark: &mut Option<GutterMark>, key: Option<(&str, Ink)>, val: &str, ink: Ink) {
+    fn scalar(&mut self, depth: usize, mark: &mut Option<GutterMark>, key: Option<&str>, val: &str, ink: Ink) {
         match key {
-            Some((k, kink)) => self.line(depth, mark, &[(k, kink), (" ", Ink::Punct), (val, ink)]),
+            Some(k) => self.line(depth, mark, &[(k, Ink::Key), (":", Ink::Key), (" ", Ink::Punct), (val, ink)]),
             None => self.line(depth, mark, &[(val, ink)]),
         }
     }
@@ -173,7 +217,7 @@ fn unix_breaks(s: &str) -> Cow<'_, str> {
 
 /// The tree's visual rows for `v`, wrapped at `cols` columns.
 pub(super) fn build_tree(v: &Value, cols: usize) -> Vec<TreeLine> {
-    let mut b = Builder { cols, out: Vec::new() };
+    let mut b = Builder { cols, out: Vec::new(), buf: String::new(), segs: Vec::new() };
     let mut mark = None;
     b.walk(v, 0, &mut mark, None);
     b.out
@@ -222,20 +266,22 @@ fn static_rows(p: &Pal, lines: &[TreeLine], layout: LineLayout, list: El) -> El 
 
 #[inline(never)]
 fn tree_row(p: &Pal, l: &TreeLine, layout: LineLayout) -> El {
-    let spans: Vec<Span> = l
-        .segs
-        .iter()
-        .map(|(a, b, i)| {
-            let mut sp = Span::new(*a as usize, *b as usize);
-            sp.color = Some(ink(p, *i));
-            sp
-        })
-        .collect();
+    let base = text(&l.text).font(CODE_FONT).nowrap();
+    let content = match &l.paint {
+        TreePaint::Solid(only) => base.color(ink(p, *only)),
+        TreePaint::Runs(runs) => {
+            let cspans: Rc<[ColorSpan]> = runs
+                .iter()
+                .map(|(a, b, i)| ColorSpan::new(*a, *b, ink(p, *i)))
+                .collect();
+            base.color(p.text).color_spans_shared(cspans)
+        }
+    };
     row()
         .w_full().h(LINE_H).items_start()
         .children(gutter_cell(layout, l.mark))
         .child(
             row().key("c").h(LINE_H).pl(CODE_PL + layout.ch * f32::from(l.indent)).pr(CODE_PR).center_y()
-                .child(readable(p, text(l.text.clone()).font(CODE_FONT).color(p.text).spans(spans).nowrap())),
+                .child(readable(p, content)),
         )
 }
