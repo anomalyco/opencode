@@ -3,7 +3,7 @@ title: "AI overview"
 description: "Call text, image, speech, and video models from 38 providers in TypeScript, Effect, Rust, or Blood."
 ---
 
-OpenCode's AI SDK calls text, image, speech, and video models from 38 providers.
+OpenCode's AI package calls text, image, speech, and video models from 38 providers.
 Pick a language to switch the examples on this page.
 
 <LangTabs label="SDK language" syncKey="ai-lang" param="lang" />
@@ -1260,41 +1260,41 @@ isn't supported yet.
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-For the rest of the API — `ai.generate`, `ai.request`, `AI.make`, `Media`,
+For the rest of the API (`ai.generate`, `ai.request`, `AI.make`, `Media`,
 queued media jobs (`start`, `status`, `result`, `cancel`), prompt caching,
 provider compaction (`ai.compact`, `ai.canCompact`), WebSocket mode, timeouts,
 HTTP middleware and overlays, custom providers, error reasons, and testing with
-a fake `fetch` — see the
+a fake `fetch`), see the
 [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
 and [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples).
 
 </div>
 <div slot="effect">
 
-For the rest of the API — `AI` layers (`AI.layer`, `AI.layerWith`,
+For the rest of the API (`AI` layers (`AI.layer`, `AI.layerWith`,
 `AI.layerMiddleware`, `AI.withMiddleware`, `AI.CurrentTls`), `ai.generate`,
 `ai.request`, `Media`, queued media jobs, prompt caching, provider compaction,
 WebSocket mode, timeouts, HTTP overlays, custom providers, error reasons, and
-testing — see the
+testing), see the
 [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
 and [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples).
 
 </div>
 <div slot="rust">
 
-For the rest of the API — `ClientBuilder`, queued media jobs, prompt caching,
+For the rest of the API (`ClientBuilder`, queued media jobs, prompt caching,
 provider compaction, WebSocket pooling (`websocket` feature), timeouts, HTTP
 middleware and overlays, custom providers and APIs, error reasons, and testing
-with a fake transport — see [docs.rs](https://docs.rs/opencode-ai), the
+with a fake transport), see [docs.rs](https://docs.rs/opencode-ai), the
 [crate README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-rs/README.md),
 and the [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs/crates/opencode-ai/examples).
 
 </div>
 <div slot="blood">
 
-For the full public surface — including compaction (`ai.build_compact_request_body`,
+For the full public surface (including compaction (`ai.build_compact_request_body`,
 `ai.decode_compact_response`), cache policy, cost calculation, polling helpers,
-and WebSocket/event-stream framing — see the
+and WebSocket/event-stream framing), see the
 [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
 and [INTERFACE.md](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/INTERFACE.md).
 
