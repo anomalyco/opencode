@@ -309,10 +309,13 @@ export const Plugin = {
     yield* ctx.tool
       .transform((editor) => {
         if (!enabled() || videoGenerate(loaded.entries) === false) return
-        editor.namespace(MediaModel.namespace)
+        editor.namespace({
+          name: "generate",
+          description: "Generate or edit media such as images and videos in the background.",
+        })
         editor.add({
           name: "video",
-          options: { namespace: MediaModel.namespace.name, codemode: { pinned: true } },
+          options: { namespace: "generate", codemode: { pinned: true } },
           description,
           input: Input,
           output: Output,

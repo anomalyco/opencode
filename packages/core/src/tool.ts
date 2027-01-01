@@ -950,7 +950,12 @@ function wrapExecute(execute: Tool.Execute): Tool.Execute {
 function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>) {
   for (const path of paths) {
     const tool = registered.get(path.replaceAll(".", "_"))
-    if (tool && defaultCodeMode(tool) && CodeModeTool.qualifiedName(tool) === path) yield [path, tool] as const
+    if (
+      tool &&
+      defaultCodeMode(tool) &&
+      (CodeModeTool.qualifiedName(tool) === path || CodeModeTool.legacyPaths.has(path))
+    )
+      yield [path, tool] as const
   }
 }
 
