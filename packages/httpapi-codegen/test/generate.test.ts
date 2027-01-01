@@ -566,6 +566,58 @@ describe("HttpApiCodegen.generate", () => {
     )
   })
 
+  test("keeps graduated namespace paths and type names as deprecated aliases", async () => {
+    const source = HttpApi.make("test").add(
+      HttpApiGroup.make("server.mcp")
+        .add(
+          HttpApiEndpoint.post("connect", "/mcp/:server/connect", {
+            params: { server: Schema.String },
+            success: Schema.String,
+          }),
+        )
+        .add(
+          HttpApiEndpoint.post("call", "/experimental/mcp/:server/call", {
+            params: { server: Schema.String },
+            success: Schema.String,
+          }).annotateMerge(OpenApi.annotations({ identifier: "experimental.mcp.call" })),
+        ),
+    )
+    const contract = compileContract(source, {
+      groupNames: { "server.mcp": "mcp" },
+      namespace: (endpoint) => (endpoint.path.startsWith("/experimental/") ? "experimental" : undefined),
+      aliases: new Set(["experimental.mcp.connect"]),
+    })
+    expect(contract.aliases?.map((alias) => [alias.from.join("."), alias.to.join(".")])).toEqual([
+      ["experimental.mcp.connect", "mcp.connect"],
+    ])
+
+    const paths: Array<string> = []
+    const promise = emitPromise(contract)
+    await using emitted = await emittedModule(promise)
+    const client = emitted.module.OpenCode.make({
+      baseUrl: "https://example.com",
+      fetch: async (input: RequestInfo | URL) => {
+        paths.push(new URL(input instanceof Request ? input.url : input).pathname)
+        return Response.json("ok")
+      },
+    })
+    expect(client.experimental.mcp.connect).toBe(client.mcp.connect)
+    expect(Object.keys(client.experimental.mcp)).toEqual(["call", "connect"])
+    expect(await client.experimental.mcp.connect({ server: "docs" })).toBe("ok")
+    expect(paths).toEqual(["/mcp/docs/connect"])
+
+    const promiseFile = (path: string) => promise.files.find((file) => file.path === path)?.content
+    expect(promiseFile("client.ts")).toContain("/** @deprecated Use `client.mcp.connect`. Removed in the next minor. */")
+    expect(promiseFile("types.ts")).toContain(
+      "/** @deprecated Use `McpConnectInput`. Removed in the next minor. */\nexport type ExperimentalMcpConnectInput = McpConnectInput",
+    )
+    const shape = emitEffectShape(contract).files.find((file) => file.path === "api.ts")?.content
+    expect(shape).toContain(
+      'export interface ExperimentalMcpApi<E = never> {\nreadonly "call": ExperimentalMcpCallOperation<E>\n\n/** @deprecated Use `client.mcp.connect`. Removed in the next minor. */\nreadonly "connect": McpConnectOperation<E>\n}',
+    )
+    expect(shape).toContain("export type ExperimentalMcpConnectOperation<E = never> = McpConnectOperation<E>")
+  })
+
   test("rejects an alias that collides with a client path", () => {
     const source = HttpApi.make("test").add(
       HttpApiGroup.make("session")

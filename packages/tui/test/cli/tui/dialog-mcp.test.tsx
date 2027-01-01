@@ -136,7 +136,7 @@ async function renderMcp(options?: {
       polls++
       return json({ location, data: { status: options?.complete && polls > 1 ? "complete" : "pending" } })
     }
-    if (url.pathname === "/api/experimental/mcp/linear/connect" && request.method === "POST") {
+    if (url.pathname === "/api/mcp/linear/connect" && request.method === "POST") {
       connect++
       return new Response(null, { status: 204 })
     }

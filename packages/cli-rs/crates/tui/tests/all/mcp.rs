@@ -54,10 +54,8 @@ fn fake(servers: Arc<Mutex<Value>>, skills: Option<Value>) -> Fake {
         },
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
         // `docs` fails to connect, so the error toast and the cleared loading state show.
-        ("POST", "/api/experimental/mcp/docs/connect") => {
-            (400, json!({ "_tag": "BadRequest", "message": "docs is disabled" }))
-        }
-        ("POST", path) if path.starts_with("/api/experimental/mcp/") => (204, Value::Null),
+        ("POST", "/api/mcp/docs/connect") => (400, json!({ "_tag": "BadRequest", "message": "docs is disabled" })),
+        ("POST", path) if path.starts_with("/api/mcp/") => (204, Value::Null),
         ("POST", "/api/session") => (200, json!({ "data": session(seen.body["id"].as_str().unwrap_or("ses_new")) })),
         ("GET", path) if path.ends_with("/message") => (200, json!({ "data": [], "cursor": {} })),
         _ => support::base(seen, DIRECTORY),
@@ -124,9 +122,9 @@ impl Kit {
         self.requests(method, prefix)
     }
 
-    /// Mutating requests under `/api/experimental/mcp`, in order.
+    /// Mutating requests under `/api/mcp`, in order.
     fn toggles(&self) -> Vec<String> {
-        self.requests("POST", "/api/experimental/mcp/").into_iter().map(|(_, url, _)| url).collect()
+        self.requests("POST", "/api/mcp/").into_iter().map(|(_, url, _)| url).collect()
     }
 }
 
@@ -278,16 +276,16 @@ fn mcp_dialog_reads_the_list_once_and_space_toggles_each_server() {
 
     space_at(2);
     kit.wait_for("disconnect space");
-    kit.wait_requests("POST", "/api/experimental/mcp/", 1);
+    kit.wait_requests("POST", "/api/mcp/", 1);
     // linear failed: retry connects. sentry needs sign-in without an integration: connect.
     space_at(3);
-    kit.wait_requests("POST", "/api/experimental/mcp/", 2);
+    kit.wait_requests("POST", "/api/mcp/", 2);
     space_at(5);
-    kit.wait_requests("POST", "/api/experimental/mcp/", 3);
+    kit.wait_requests("POST", "/api/mcp/", 3);
     // figma is pending: no request.
     space_at(1);
     space_at(0);
-    kit.wait_requests("POST", "/api/experimental/mcp/", 4);
+    kit.wait_requests("POST", "/api/mcp/", 4);
     kit.wait_for("docs is disabled");
     // Only figma, which is pending, still reads "Connecting".
     let settled = kit.app.wait_until(WAIT, || kit.app.text().matches("Connecting …").count() == 1);
@@ -295,13 +293,13 @@ fn mcp_dialog_reads_the_list_once_and_space_toggles_each_server() {
     assert_eq!(
         kit.toggles(),
         [
-            format!("/api/experimental/mcp/github/disconnect?{QUERY}"),
-            format!("/api/experimental/mcp/linear/connect?{QUERY}"),
-            format!("/api/experimental/mcp/sentry/connect?{QUERY}"),
-            format!("/api/experimental/mcp/docs/connect?{QUERY}"),
+            format!("/api/mcp/github/disconnect?{QUERY}"),
+            format!("/api/mcp/linear/connect?{QUERY}"),
+            format!("/api/mcp/sentry/connect?{QUERY}"),
+            format!("/api/mcp/docs/connect?{QUERY}"),
         ]
     );
-    assert!(kit.requests("POST", "/api/experimental/mcp/").iter().all(|(_, _, body)| body.is_null()));
+    assert!(kit.requests("POST", "/api/mcp/").iter().all(|(_, _, body)| body.is_null()));
     space_at(4);
     kit.wait_for("No integrations available");
     assert_eq!(kit.toggles().len(), 4);

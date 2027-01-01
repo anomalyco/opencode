@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::StreamExt;
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentID, ExperimentalMcpAddInput, ExperimentalMcpAddInputConfig, ExperimentalMcpRemoveInput, LocationQueryInput,
-    ModelRef, SessionID, SessionInfo, SessionSwitchAgentInput, SessionSwitchModelInput,
+    AgentID, LocationQueryInput, McpAddInput, McpAddInputConfig, McpRemoveInput, ModelRef, SessionID, SessionInfo,
+    SessionSwitchAgentInput, SessionSwitchModelInput,
 };
 use opencode_util::lock;
 use serde_json::{Map, Value, json};
@@ -373,10 +373,10 @@ impl Sessions {
             // A spawned task finishes even when the caller stops waiting (TS: uninterruptible).
             tokio::spawn(async move {
                 let result = client
-                    .experimental_mcp_add(&ExperimentalMcpAddInput {
+                    .mcp_add(&McpAddInput {
                         server: name.clone(),
                         location: Some(LocationQueryInput { directory: Some(cwd) }),
-                        config: ExperimentalMcpAddInputConfig::Unknown(config),
+                        config: McpAddInputConfig::Unknown(config),
                     })
                     .await;
                 (name, check(result))
@@ -422,7 +422,7 @@ impl Sessions {
             let directory = cwd.to_owned();
             async move {
                 let _ = client
-                    .experimental_mcp_remove(&ExperimentalMcpRemoveInput {
+                    .mcp_remove(&McpRemoveInput {
                         server,
                         location: Some(LocationQueryInput { directory: Some(directory) }),
                     })

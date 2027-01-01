@@ -284,7 +284,7 @@ async fn removes_mcp_servers_on_delete_and_failed_load_ignores_errors_and_skips_
         fetch: Some(Arc::new(move |_, request| {
             let method = request["method"].as_str().unwrap_or_default();
             let path = request["path"].as_str().unwrap_or_default();
-            if fd.load(Ordering::SeqCst) && method == "DELETE" && path == "/api/experimental/mcp/tools" {
+            if fd.load(Ordering::SeqCst) && method == "DELETE" && path == "/api/mcp/tools" {
                 return Some(Box::pin(async { crate::wire::json_response(500, json!({ "message": "boom" })) }));
             }
             if fm.load(Ordering::SeqCst) && method == "GET" && path == "/api/session/ses_saved/message" {
@@ -348,11 +348,11 @@ async fn waits_for_an_in_flight_mcp_removal_before_re_adding_for_a_new_session_i
                 }
                 return None;
             }
-            if method == "PUT" && path == "/api/experimental/mcp/tools" {
+            if method == "PUT" && path == "/api/mcp/tools" {
                 lock(&ord).push("PUT");
                 return None;
             }
-            if method == "DELETE" && path == "/api/experimental/mcp/tools" {
+            if method == "DELETE" && path == "/api/mcp/tools" {
                 let (ds, rd, ord) = (ds.clone(), rd.clone(), ord.clone());
                 return Some(Box::pin(async move {
                     ds.notify_one();

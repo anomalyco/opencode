@@ -76,8 +76,8 @@ export const allowed = [
   "GET /api/experimental/usage/limits",
   "GET /api/mcp",
   "GET /api/mcp/resource",
-  "POST /api/experimental/mcp/{server}/connect",
-  "POST /api/experimental/mcp/{server}/disconnect",
+  "POST /api/mcp/{server}/connect",
+  "POST /api/mcp/{server}/disconnect",
   "GET /api/plugin",
   "POST /api/plugin/check",
   // Generation (excluding the deprecated `POST /api/experimental/generate`), and the stored blobs it returns.

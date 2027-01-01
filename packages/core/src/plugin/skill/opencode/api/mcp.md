@@ -6,13 +6,13 @@ Retrieve configured MCP servers and their connection status.
 
 Returns: `{ location: Location.PublicRef; data: Mcp.Server[] }`
 
-## POST /api/experimental/mcp/{server}/connect (experimental)
+## POST /api/mcp/{server}/connect
 
 Connect an MCP server at runtime, overriding a disabled configuration until restart.
 
 Returns: nothing
 
-## POST /api/experimental/mcp/{server}/disconnect (experimental)
+## POST /api/mcp/{server}/disconnect
 
 Disconnect an MCP server at runtime, removing its tools until reconnected.
 

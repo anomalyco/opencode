@@ -7824,6 +7824,220 @@ pub struct McpListOutput {
     pub data: Vec<McpServer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpAddInputConfigLocalTimeout {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<i64>,
+}
+
+literal_enum! {
+/// `Mcp.Protocol`
+McpProtocol {
+    Legacy => "legacy",
+    Auto => "auto",
+    V20260728 => "2026-07-28",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpAddInputConfigLocal {
+    pub r#type: tag::Local,
+    pub command: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<IndexMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<McpAddInputConfigLocalTimeout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<McpProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpAddInputConfigRemoteOauthObject {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_port: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirect_uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_server_metadata_url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum McpAddInputConfigRemoteOauth {
+    Object(McpAddInputConfigRemoteOauthObject),
+    Bool(bool),
+    /// A shape this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for McpAddInputConfigRemoteOauth {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl McpAddInputConfigRemoteOauth {
+    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Object(member));
+        }
+        if let Ok(member) = raw.decode() {
+            return Ok(Self::Bool(member));
+        }
+        raw.unknown().map(Self::Unknown)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpAddInputConfigRemote {
+    pub r#type: tag::Remote,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<IndexMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth: Option<McpAddInputConfigRemoteOauth>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codemode: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<McpAddInputConfigLocalTimeout>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<McpProtocol>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum McpAddInputConfig {
+    Local(McpAddInputConfigLocal),
+    Remote(McpAddInputConfigRemote),
+    /// A member this client does not know, kept as it arrived.
+    Unknown(serde_json::Value),
+}
+
+impl<'de> Deserialize<'de> for McpAddInputConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        crate::de::union(deserializer, Self::from_raw)
+    }
+}
+
+impl McpAddInputConfig {
+    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
+        match raw.field("type").as_str() {
+            Some("local") => raw.variant().map(Self::Local),
+            Some("remote") => raw.variant().map(Self::Remote),
+            _ => raw.unknown().map(Self::Unknown),
+        }
+    }
+}
+
+impl McpAddInputConfig {
+    /// The `type` tag, also of an unknown member.
+    pub fn tag(&self) -> &str {
+        match self {
+            Self::Local(value) => value.r#type.as_str(),
+            Self::Remote(value) => value.r#type.as_str(),
+            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `disabled` field, of the members that have it.
+    pub fn disabled(&self) -> Option<bool> {
+        match self {
+            Self::Local(value) => value.disabled,
+            Self::Remote(value) => value.disabled,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `codemode` field, of the members that have it.
+    pub fn codemode(&self) -> Option<bool> {
+        match self {
+            Self::Local(value) => value.codemode,
+            Self::Remote(value) => value.codemode,
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `timeout` field, of the members that have it.
+    pub fn timeout(&self) -> Option<&McpAddInputConfigLocalTimeout> {
+        match self {
+            Self::Local(value) => value.timeout.as_ref(),
+            Self::Remote(value) => value.timeout.as_ref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `protocol` field, of the members that have it.
+    pub fn protocol(&self) -> Option<&McpProtocol> {
+        match self {
+            Self::Local(value) => value.protocol.as_ref(),
+            Self::Remote(value) => value.protocol.as_ref(),
+            Self::Unknown(_) => None,
+        }
+    }
+
+    /// The `pool` field, of the members that have it.
+    pub fn pool(&self) -> Option<bool> {
+        match self {
+            Self::Local(value) => value.pool,
+            Self::Remote(value) => value.pool,
+            Self::Unknown(_) => None,
+        }
+    }
+}
+
+/// Input of `Client::mcp_add`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct McpAddInput {
+    pub server: String,
+    pub location: Option<LocationQueryInput>,
+    pub config: McpAddInputConfig,
+}
+
+/// Input of `Client::mcp_remove`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct McpRemoveInput {
+    pub server: String,
+    pub location: Option<LocationQueryInput>,
+}
+
+/// Input of `Client::mcp_connect`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct McpConnectInput {
+    pub server: String,
+    pub location: Option<LocationQueryInput>,
+}
+
+/// Input of `Client::mcp_disconnect`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct McpDisconnectInput {
+    pub server: String,
+    pub location: Option<LocationQueryInput>,
+}
+
 /// Input of `Client::mcp_resource_catalog`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct McpResourceCatalogInput {
@@ -7863,220 +8077,6 @@ pub struct McpResourceCatalog {
 pub struct McpResourceCatalogOutput {
     pub location: LocationPublicRef,
     pub data: McpResourceCatalog,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalMcpAddInputConfigLocalTimeout {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub startup: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution: Option<i64>,
-}
-
-literal_enum! {
-/// `Mcp.Protocol`
-McpProtocol {
-    Legacy => "legacy",
-    Auto => "auto",
-    V20260728 => "2026-07-28",
-}
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalMcpAddInputConfigLocal {
-    pub r#type: tag::Local,
-    pub command: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cwd: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment: Option<IndexMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codemode: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<McpProtocol>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalMcpAddInputConfigRemoteOauthObject {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_secret: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub callback_port: Option<i64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub redirect_uri: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub auth_server_metadata_url: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum ExperimentalMcpAddInputConfigRemoteOauth {
-    Object(ExperimentalMcpAddInputConfigRemoteOauthObject),
-    Bool(bool),
-    /// A shape this client does not know, kept as it arrived.
-    Unknown(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for ExperimentalMcpAddInputConfigRemoteOauth {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::de::union(deserializer, Self::from_raw)
-    }
-}
-
-impl ExperimentalMcpAddInputConfigRemoteOauth {
-    fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::Object(member));
-        }
-        if let Ok(member) = raw.decode() {
-            return Ok(Self::Bool(member));
-        }
-        raw.unknown().map(Self::Unknown)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct ExperimentalMcpAddInputConfigRemote {
-    pub r#type: tag::Remote,
-    pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub headers: Option<IndexMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth: Option<ExperimentalMcpAddInputConfigRemoteOauth>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub identity: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub disabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub codemode: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub protocol: Option<McpProtocol>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pool: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum ExperimentalMcpAddInputConfig {
-    Local(ExperimentalMcpAddInputConfigLocal),
-    Remote(ExperimentalMcpAddInputConfigRemote),
-    /// A member this client does not know, kept as it arrived.
-    Unknown(serde_json::Value),
-}
-
-impl<'de> Deserialize<'de> for ExperimentalMcpAddInputConfig {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        crate::de::union(deserializer, Self::from_raw)
-    }
-}
-
-impl ExperimentalMcpAddInputConfig {
-    pub fn from_raw(raw: &crate::de::Raw) -> Result<Self, serde_json::Error> {
-        match raw.field("type").as_str() {
-            Some("local") => raw.variant().map(Self::Local),
-            Some("remote") => raw.variant().map(Self::Remote),
-            _ => raw.unknown().map(Self::Unknown),
-        }
-    }
-}
-
-impl ExperimentalMcpAddInputConfig {
-    /// The `type` tag, also of an unknown member.
-    pub fn tag(&self) -> &str {
-        match self {
-            Self::Local(value) => value.r#type.as_str(),
-            Self::Remote(value) => value.r#type.as_str(),
-            Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
-        }
-    }
-
-    /// The `disabled` field, of the members that have it.
-    pub fn disabled(&self) -> Option<bool> {
-        match self {
-            Self::Local(value) => value.disabled,
-            Self::Remote(value) => value.disabled,
-            Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `codemode` field, of the members that have it.
-    pub fn codemode(&self) -> Option<bool> {
-        match self {
-            Self::Local(value) => value.codemode,
-            Self::Remote(value) => value.codemode,
-            Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `timeout` field, of the members that have it.
-    pub fn timeout(&self) -> Option<&ExperimentalMcpAddInputConfigLocalTimeout> {
-        match self {
-            Self::Local(value) => value.timeout.as_ref(),
-            Self::Remote(value) => value.timeout.as_ref(),
-            Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `protocol` field, of the members that have it.
-    pub fn protocol(&self) -> Option<&McpProtocol> {
-        match self {
-            Self::Local(value) => value.protocol.as_ref(),
-            Self::Remote(value) => value.protocol.as_ref(),
-            Self::Unknown(_) => None,
-        }
-    }
-
-    /// The `pool` field, of the members that have it.
-    pub fn pool(&self) -> Option<bool> {
-        match self {
-            Self::Local(value) => value.pool,
-            Self::Remote(value) => value.pool,
-            Self::Unknown(_) => None,
-        }
-    }
-}
-
-/// Input of `Client::experimental_mcp_add`.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ExperimentalMcpAddInput {
-    pub server: String,
-    pub location: Option<LocationQueryInput>,
-    pub config: ExperimentalMcpAddInputConfig,
-}
-
-/// Input of `Client::experimental_mcp_remove`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMcpRemoveInput {
-    pub server: String,
-    pub location: Option<LocationQueryInput>,
-}
-
-/// Input of `Client::experimental_mcp_connect`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMcpConnectInput {
-    pub server: String,
-    pub location: Option<LocationQueryInput>,
-}
-
-/// Input of `Client::experimental_mcp_disconnect`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalMcpDisconnectInput {
-    pub server: String,
-    pub location: Option<LocationQueryInput>,
 }
 
 /// Input of `Client::experimental_mcp_app_resource`.
@@ -14368,7 +14368,7 @@ pub struct ConfigEntryDocumentInfoMcpServersValueObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
+    pub timeout: Option<McpAddInputConfigLocalTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<McpProtocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14382,7 +14382,7 @@ pub struct ConfigEntryDocumentInfoMcpServersValueObject2 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<IndexMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oauth: Option<ExperimentalMcpAddInputConfigRemoteOauth>,
+    pub oauth: Option<McpAddInputConfigRemoteOauth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14390,7 +14390,7 @@ pub struct ConfigEntryDocumentInfoMcpServersValueObject2 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
+    pub timeout: Option<McpAddInputConfigLocalTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<McpProtocol>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -14437,7 +14437,7 @@ impl ConfigEntryDocumentInfoMcpServersValue {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ConfigEntryDocumentInfoMcp {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout: Option<ExperimentalMcpAddInputConfigLocalTimeout>,
+    pub timeout: Option<McpAddInputConfigLocalTimeout>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub servers: Option<IndexMap<String, ConfigEntryDocumentInfoMcpServersValue>>,
 }

@@ -36,7 +36,7 @@ export type Contract = {
   readonly aliases?: ReadonlyArray<Alias>
 }
 
-/** A namespaced endpoint's pre-namespace client path and group, kept as a deprecated alias of its new location. */
+/** A moved endpoint's former client path and group, kept as a deprecated alias of its new location. */
 export type Alias = {
   readonly from: ReadonlyArray<string>
   readonly to: ReadonlyArray<string>
@@ -126,9 +126,9 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
      */
     readonly namespace?: (endpoint: HttpApiEndpoint.Top) => string | undefined
     /**
-     * Pre-namespace client paths that shipped, such as `generate.text`. Each keeps its path and generated type names
-     * as deprecated aliases of the namespaced endpoint, so moving it into a namespace does not break callers.
-     * Endpoints added after the move have no old path to keep.
+     * Former client paths that shipped before an endpoint moved into or out of a single-segment namespace, such as
+     * `generate.text` or `experimental.mcp.add`. Each keeps its path and generated type names as deprecated aliases of
+     * the endpoint's current location.
      */
     readonly aliases?: ReadonlySet<string>
   },
@@ -343,19 +343,20 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
   if (shipped === undefined) return { groups }
   const aliases = groups.flatMap((group) =>
     group.endpoints.flatMap((endpoint): Array<Alias> => {
+      const to = [...group.path, ...endpoint.clientPath]
       const previous = unnamespaced.get(endpoint)
-      if (previous === undefined) return []
-      const from = [...previous.path, ...endpoint.clientPath]
-      if (!shipped.has(from.join("."))) return []
-      return [
-        {
-          from,
-          to: [...group.path, ...endpoint.clientPath],
-          fromGroup: previous.group,
-          group,
-          endpoint,
-        },
-      ]
+      if (previous !== undefined) {
+        const from = [...previous.path, ...endpoint.clientPath]
+        return shipped.has(from.join(".")) ? [{ from, to, fromGroup: previous.group, group, endpoint }] : []
+      }
+      // Graduated endpoints: match a shipped `<namespace>.<to>` entry against this unnamespaced endpoint.
+      const suffix = `.${to.join(".")}`
+      return [...shipped].flatMap((entry): Array<Alias> => {
+        if (!entry.endsWith(suffix)) return []
+        const prefix = entry.slice(0, -suffix.length)
+        if (prefix === "" || prefix === "__proto__" || prefix.includes(".")) return []
+        return [{ from: [prefix, ...to], to, fromGroup: `${prefix}.${group.identifier}`, group, endpoint }]
+      })
     }),
   )
   const paths = groups.flatMap((group) => group.endpoints.map((endpoint) => [...group.path, ...endpoint.clientPath]))

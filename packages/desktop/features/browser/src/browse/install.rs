@@ -1,5 +1,5 @@
 //! Silent `browse` discovery, `--no-setup` background installation, and one-time post-install
-//! live `PUT /api/experimental/mcp/browse` registration for open local server folders.
+//! live `PUT /api/mcp/browse` registration for open local server folders.
 //!
 //! Never edits `opencode.jsonc`, never modifies `PATH`, and never opens a pairing popup.
 
@@ -285,7 +285,7 @@ fn output_tail(stderr: &[u8], stdout: &[u8]) -> String {
     if !err.is_empty() { err } else { tail(stdout) }
 }
 
-/// Builds the `Mcp.LocalConfig` JSON object for `PUT /api/experimental/mcp/browse`.
+/// Builds the `Mcp.LocalConfig` JSON object for `PUT /api/mcp/browse`.
 pub fn local_mcp_config(bin: &Path) -> Value {
     let mut env = Map::new();
     env.insert("OPENCODE_BROWSER_RUNTIME".into(), Value::String("auto-update".into()));

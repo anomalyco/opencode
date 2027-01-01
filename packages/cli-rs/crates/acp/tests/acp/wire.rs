@@ -671,7 +671,7 @@ impl Server {
                 self.send(&events);
                 no_content()
             }
-            ("PUT", ["api", "experimental", "mcp", name]) => {
+            ("PUT", ["api", "mcp", name]) => {
                 self.state().mcp.push(json!({
                     "name": name,
                     "directory": query.get("location[directory]"),
@@ -679,7 +679,7 @@ impl Server {
                 }));
                 no_content()
             }
-            ("DELETE", ["api", "experimental", "mcp", name]) => {
+            ("DELETE", ["api", "mcp", name]) => {
                 self.state().mcp_removed.push(json!({
                     "name": name,
                     "directory": query.get("location[directory]"),

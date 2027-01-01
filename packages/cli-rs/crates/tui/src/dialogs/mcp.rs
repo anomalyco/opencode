@@ -1,8 +1,6 @@
 //! MCP server status and actions.
 
-use opencode_api::generated::{
-    ExperimentalMcpConnectInput, ExperimentalMcpDisconnectInput, LocationQueryInput, McpServer, McpServerStatus,
-};
+use opencode_api::generated::{LocationQueryInput, McpConnectInput, McpDisconnectInput, McpServer, McpServerStatus};
 use opencode_store::{Catalog, Location};
 use opencode_tui_ui::select::{FooterHint, Group, Select, SelectAction};
 use std::collections::HashSet;
@@ -217,11 +215,11 @@ impl Mcp {
         tui.app.spawn(
             async move {
                 if connected {
-                    let input = ExperimentalMcpDisconnectInput { server, location };
-                    return client.experimental_mcp_disconnect(&input).await;
+                    let input = McpDisconnectInput { server, location };
+                    return client.mcp_disconnect(&input).await;
                 }
-                let input = ExperimentalMcpConnectInput { server, location };
-                client.experimental_mcp_connect(&input).await
+                let input = McpConnectInput { server, location };
+                client.mcp_connect(&input).await
             },
             {
                 let name = name.to_owned();
