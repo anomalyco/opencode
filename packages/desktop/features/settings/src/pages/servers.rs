@@ -261,22 +261,6 @@ fn build_add_server_menu(items: Vec<(String, String)>) -> Menu {
         .items(items.into_iter().map(|(key, title)| Item::new(key, title)))
 }
 
-/// Whether the `Servers` section on Settings › Link should stay hidden because the only server is
-/// the healthy, enabled, visible local sidecar (`This computer`).
-fn is_healthy_local_sidecar(s: &dyn SettingsHost, server: &Server) -> bool {
-    let is_local_own = server.key.is_sidecar()
-        && matches!(server.kind, Kind::Own { .. })
-        && server.connection.as_ref().is_some_and(ServerConn::is_local_builtin);
-    if !is_local_own || s.local_server_disabled() || s.server_is_hidden(&server.key) || s.can_page_sign_out() {
-        return false;
-    }
-    server.availability.pages_connection().is_some()
-        && matches!(
-            indicator(server.health.as_ref()),
-            Indicator::Healthy | Indicator::Unknown | Indicator::Connecting
-        )
-}
-
 /// `+ Add server` / `+ Join a server` ghost button that opens the server dialog directly, or a
 /// menu including plugin-contributed `server.add` items (such as SSH and WSL) when any exist.
 pub(crate) fn add_button<H: SettingsHost + PopupHost + 'static>(
@@ -313,13 +297,11 @@ fn servers_section_frame(p: &Pal, add: El, rows: Vec<El>) -> El {
         .child(list(p, "settings-server-list", rows))
 }
 
-/// Saved-server management section folded into Settings › Link. Hidden when the only listed server
-/// is the healthy local sidecar so single-server setups stay uncluttered.
+/// Saved-server management section folded into Settings › Link (kept visible for a single local
+/// server so its status, address, and `...` row menu — including Disable local server — stay reachable).
 pub(crate) fn section<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<El> {
     let servers = inventory::list(s);
-    if let [only] = servers.as_slice()
-        && is_healthy_local_sidecar(s, only)
-    {
+    if servers.is_empty() {
         return None;
     }
     let multi = servers.len() > 1;

@@ -314,7 +314,9 @@ function render(v, ctrl) {
             )
         );
     }
-    const section = [deprecationBanner(ctrl), ui.settingsList({ key: "pairing-list" }, rows)];
+    const section = view.devicesEnabled
+        ? [deprecationBanner(ctrl), ui.settingsList({ key: "pairing-list" }, rows)]
+        : [ui.settingsList({ key: "pairing-list" }, rows)];
     if (view.remoteError) {
         section.push(ui.text(I18n.T("remote.error"), ALERT));
     }
