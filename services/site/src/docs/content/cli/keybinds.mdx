@@ -195,6 +195,7 @@ The retired `diff.toggle`, `diff.expand`, `diff.expand_all`, `diff.collapse`, an
 | `session.tab.reopen`                  | `ctrl+shift+t`          | Reopen last closed session tab           |
 | `session.timeline`                    | `<leader>g`             | Show session timeline                    |
 | `session.find`                        | `<leader>f,super+f`     | Find in session                          |
+| `session.media.view`                  | `<leader>i`             | View session media                       |
 | `session.fork`                        | `none`                  | Fork session from message                |
 | `session.rename`                      | `ctrl+r`                | Rename session                           |
 | `session.delete`                      | `ctrl+d`                | Delete session                           |
@@ -257,25 +258,25 @@ The retired `diff.toggle`, `diff.expand`, `diff.expand_all`, `diff.collapse`, an
 
 ## Session navigation
 
-| ID                              | Default                | Description                       |
-| ------------------------------- | ---------------------- | --------------------------------- |
-| `session.page.up`               | `pageup,ctrl+alt+b`    | Scroll messages up by one page    |
-| `session.page.down`             | `pagedown,ctrl+alt+f`  | Scroll messages down by one page  |
-| `session.line.up`               | `ctrl+alt+y`           | Scroll messages up by one line    |
-| `session.line.down`             | `ctrl+alt+e`           | Scroll messages down by one line  |
-| `session.half.page.up`          | `ctrl+alt+u`           | Scroll messages up by half page   |
-| `session.half.page.down`        | `ctrl+alt+d`           | Scroll messages down by half page |
-| `session.first`                 | `ctrl+g,home,alt+home` | Navigate to first message         |
-| `session.last`                  | `ctrl+alt+g,end`       | Navigate to last message          |
-| `session.message.next`          | `none`                 | Navigate to next message          |
-| `session.message.previous`      | `none`                 | Navigate to previous message      |
-| `session.message.user.next`     | `super+alt+]`          | Navigate to next user message     |
-| `session.message.user.previous` | `super+alt+[`          | Navigate to previous user message |
-| `session.messages_last_user`    | `alt+end`              | Navigate to last user message     |
-| `messages.copy`                 | `<leader>y`            | Copy message                      |
-| `session.undo`                  | `<leader>u`            | Undo message                      |
-| `session.redo`                  | `<leader>r`            | Redo message                      |
-| `session.toggle.thinking`       | `none`                 | Toggle thinking blocks visibility |
+| ID                              | Default                          | Description                       |
+| ------------------------------- | -------------------------------- | --------------------------------- |
+| `session.page.up`               | `pageup,ctrl+alt+b,kppageup`     | Scroll messages up by one page    |
+| `session.page.down`             | `pagedown,ctrl+alt+f,kppagedown` | Scroll messages down by one page  |
+| `session.line.up`               | `ctrl+alt+y`                     | Scroll messages up by one line    |
+| `session.line.down`             | `ctrl+alt+e`                     | Scroll messages down by one line  |
+| `session.half.page.up`          | `ctrl+alt+u`                     | Scroll messages up by half page   |
+| `session.half.page.down`        | `ctrl+alt+d`                     | Scroll messages down by half page |
+| `session.first`                 | `ctrl+g,home,alt+home,kphome`    | Navigate to first message         |
+| `session.last`                  | `ctrl+alt+g,end,kpend`           | Navigate to last message          |
+| `session.message.next`          | `none`                           | Navigate to next message          |
+| `session.message.previous`      | `none`                           | Navigate to previous message      |
+| `session.message.user.next`     | `super+alt+]`                    | Navigate to next user message     |
+| `session.message.user.previous` | `super+alt+[`                    | Navigate to previous user message |
+| `session.messages_last_user`    | `alt+end`                        | Navigate to last user message     |
+| `messages.copy`                 | `<leader>y`                      | Copy message                      |
+| `session.undo`                  | `<leader>u`                      | Undo message                      |
+| `session.redo`                  | `<leader>r`                      | Redo message                      |
+| `session.toggle.thinking`       | `none`                           | Toggle thinking blocks visibility |
 
 ## Prompt commands
 
@@ -347,6 +348,9 @@ The retired `diff.toggle`, `diff.expand`, `diff.expand_all`, `diff.collapse`, an
 | `composer.shell.down`         | `down`   | Next shell           |
 | `composer.shell.select`       | `return` | View shell output    |
 | `composer.shell.kill`         | `ctrl+d` | Kill shell command   |
+| `composer.script.up`          | `up`     | Previous script      |
+| `composer.script.down`        | `down`   | Next script          |
+| `composer.script.cancel`      | `ctrl+d` | Cancel script        |
 | `composer.terminal.up`        | `up,k`   | Previous terminal    |
 | `composer.terminal.down`      | `down,j` | Next terminal        |
 | `composer.terminal.select`    | `return` | Select terminal      |
@@ -410,3 +414,13 @@ The viewer shows recent output and stays open after exit; output redirected to a
 | `which-key.page.down`      | `ctrl+alt+pagedown`         | Page which-key down              |
 | `which-key.home`           | `ctrl+alt+home`             | Jump to first which-key binding  |
 | `which-key.end`            | `ctrl+alt+end`              | Jump to last which-key binding   |
+
+## Media
+
+A video playing in the picture-in-picture player keeps playing while you work in other panes.
+
+| ID                 | Default     | Description                                           |
+| ------------------ | ----------- | ----------------------------------------------------- |
+| `media.pip.toggle` | `<leader>p` | Play or pause the picture-in-picture video            |
+| `media.pip.expand` | `<leader>o` | Open the picture-in-picture video in the media viewer |
+| `media.pip.close`  | `none`      | Close the picture-in-picture video                    |
