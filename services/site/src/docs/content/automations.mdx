@@ -6,17 +6,15 @@ description: "Run prompts, Code Mode scripts, and shell commands on timers, cron
 Automations run a prompt, a Code Mode script, or a fixed shell command on a
 schedule or when a connected MCP server sends an event.
 
-Create an automation in a session with the `/automation` slash command, or ask
-OpenCode:
+Ask OpenCode in a session to create, list, update, pause, resume, or delete
+automations:
 
 ```text
-/automation every weekday at 9am summarize open pull requests
+Every weekday at 9am, summarize open pull requests.
 ```
 
-Run `/automation` with no arguments to list the project's automations. You can
-also ask OpenCode to update, pause, resume, or delete them. Agents manage
-automations through the `automation` tool namespace (`create`, `list`, `update`,
-`pause`, `resume`, `delete`), scoped to the current project.
+Agents manage automations through the `automation` tool namespace (`create`,
+`list`, `update`, `pause`, `resume`, `delete`), scoped to the current project.
 
 ## Triggers
 
@@ -315,7 +313,7 @@ state. When resumed:
 ### Ownership and environments
 
 Automations require a local session. Sessions confined to a workspace
-environment do not expose the `automation` tools or `/automation` command and
+environment do not expose the `automation` tools and
 cannot create or update automations.
 
 Deleting the creating session does not delete its automations, but `code`,
@@ -341,8 +339,8 @@ Only the creating session, with its current agent, can update a `code`,
 ## Configuration
 
 Automations are enabled by default. Set `automations` to `false` in any
-[OpenCode configuration file](/config) to disable automations, their tools, and
-`/automation` in that directory. Set `timezone` to choose the default IANA time
+[OpenCode configuration file](/config) to disable automations and their tools
+in that directory. Set `timezone` to choose the default IANA time
 zone when a trigger omits `tz`:
 
 ```jsonc title="opencode.jsonc"
