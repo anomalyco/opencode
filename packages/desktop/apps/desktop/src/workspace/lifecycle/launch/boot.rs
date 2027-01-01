@@ -483,14 +483,17 @@ fn probe(server: &Server, discover: bool, grace: Duration, mut registered_up: Op
     }
 }
 
-/// Discards a stale `Ready` payload when the managed sidecar published a newer endpoint or
-/// credentials, rebinding `s.source`, `servers::runtime`, and the outbox to re-probe it.
-#[cfg(not(target_arch = "wasm32"))]
+/// Discards a stale `Ready` payload when the managed sidecar (or, on `wasm32`, the page server)
+/// published a newer endpoint or credentials, rebinding `s.source`, `servers::runtime`, and the
+/// outbox to re-probe it.
 pub(super) fn supersede_stale_sidecar(s: &mut App, ready: &Ready, grace: Duration, tx: &mut Tx) -> Option<(Receiver<Ready>, Accepted)> {
-    if !crate::servers::runtime::active(s).is_sidecar() || crate::servers::local_server_disabled() || !crate::servers::sidecar::managed() {
+    if !crate::servers::runtime::active(s).is_sidecar() || crate::servers::local_server_disabled() {
         return None;
     }
-    let published = crate::servers::sidecar::current()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let published = crate::servers::sidecar::managed().then(crate::servers::sidecar::current).flatten()?;
+    #[cfg(target_arch = "wasm32")]
+    let published = ready.server.as_ref().and_then(|_| crate::servers::runtime::own_server())?;
     if ready.server.as_ref().is_some_and(|a| a.base == published.base && a.auth_header() == published.auth_header()) {
         return None;
     }
