@@ -167,6 +167,51 @@ for (const [reason, expected] of [
   )
 }
 
+const person = { type: "object", properties: { name: { type: "string" } }, required: ["name"] }
+const list = { type: "array", items: { type: "string" } }
+
+for (const [name, schema, event, expected] of [
+  ["returns a checked object", person, TestLLM.toolCall("1", "respond", { name: "a" }), { output: { name: "a" } }],
+  ["unwraps a checked array", list, TestLLM.toolCall("1", "respond", { value: ["a"] }), { output: ["a"] }],
+  [
+    "fails on an object mismatch",
+    person,
+    TestLLM.toolCall("1", "respond", { name: 5 }),
+    { _tag: "Generate.ProviderRequestError", reason: "provider", message: expect.stringContaining("- name:") },
+  ],
+  [
+    "fails on a wrapped mismatch without exposing the wrapper",
+    list,
+    TestLLM.toolCall("1", "respond", { value: "a" }),
+    { _tag: "Generate.ProviderRequestError", reason: "provider", message: expect.stringContaining("- root:") },
+  ],
+  [
+    "fails when the output tool is never called",
+    person,
+    TestLLM.text("hi", "1"),
+    { _tag: "Generate.ProviderRequestError", reason: "provider" },
+  ],
+  [
+    "reports withheld output as content_filter",
+    person,
+    TestLLM.complete({ reason: "content-filter" }),
+    { _tag: "Generate.ProviderRequestError", reason: "content_filter" },
+  ],
+] as const) {
+  retryIt.effect(`structured text ${name}`, () =>
+    Effect.gen(function* () {
+      const generate = yield* Generate.Service
+      const llm = yield* TestLLM.Test
+      yield* llm.push(event)
+      const result = yield* generate
+        .text({ prompt: "Answer", model: reference, schema })
+        .pipe(Effect.catch((error) => Effect.succeed(error)))
+      expect(result).toMatchObject(expected)
+      expect(yield* llm.requests()).toHaveLength(1)
+    }),
+  )
+}
+
 retryIt.effect("honors provider backoff and cancels without another generation", () =>
   Effect.gen(function* () {
     const generate = yield* Generate.Service
