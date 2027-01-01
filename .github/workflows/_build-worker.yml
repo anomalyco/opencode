@@ -42,9 +42,12 @@ jobs:
           - key: linux_x86_64
             binary: opencode-worker-linux-x86_64
             runner: blacksmith-4vcpu-ubuntu-2404
+            blood_cpu: x86-64-v3
           - key: linux_aarch64
             binary: opencode-worker-linux-aarch64
             runner: blacksmith-4vcpu-ubuntu-2404-arm
+            # Omit -mcpu so binaries run on pre-ARMv8.2 devices without LSE atomics.
+            blood_cpu: generic
     outputs:
       digest_linux_x86_64: ${{ steps.digest.outputs.digest_linux_x86_64 }}
       digest_linux_aarch64: ${{ steps.digest.outputs.digest_linux_aarch64 }}
@@ -75,6 +78,7 @@ jobs:
         working-directory: packages/worker
         env:
           BINARY: ${{ matrix.binary }}
+          BLOOD_CPU: ${{ matrix.blood_cpu }}
         run: |
           set -euo pipefail
           [[ "$OPENCODE_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "Invalid OPENCODE_VERSION: $OPENCODE_VERSION" >&2; exit 1; }
