@@ -1,4 +1,4 @@
-/// Native `blood-p2p` transport + four-word `opencode-pair/1` joiner & multi-server `opencode-link/1` runner.
+/// Native `blood-p2p` transport + `opencode-pair-token/1` joiner & multi-server `opencode-link/1` runner.
 ///
 /// Imports `p2p_pair`, `p2p_conn`, `p2p_relay`, `p2p_ice`, `p2p_stun`, and `p2p_core` directly
 /// in pure Blood. Connects to Anomaly's `p2p-relay` (`wss://p2p.anoma.ly/ws`) via `http.WsConn`
@@ -259,65 +259,50 @@ priv fn verify_pair_found_sig(
     crypto.Crypto.ed25519_verify(lookup_pub, pre.view_of(), sig)
 }
 
-/// Queries `pair_lookup` on an authenticated relay WebSocket across `[cur, prev, next]` buckets.
+/// Queries `pair_lookup` on an authenticated relay WebSocket for a derived `lookup_pub`.
 pub fn signal_pair_lookup(
     mut ws: http.WsConn,
-    canon_code: str,
+    lookup_pub: [u8; 32],
 ) -> LookupHit needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
-    let buckets = p2p_pair.mp_lookup_buckets(now_unix_secs())
-    let cfg = p2p_pair.mp_lookup_config_default()
-    let saw_used = false
-    let saw_closed = false
-    for bi: u64 in 0u64..3u64 {
-        let lk = try {
-            p2p_pair.mp_derive_lookup_key(canon_code, buckets[bi], cfg)?
-        } catch {
-            _ => { fail P2pWorkerError.PairingFailed { message: "argon2 lookup key derivation failed" } }
+    let req = "{\"type\":\"pair_lookup\",\"lookup_pub_hex\":\"${std.enc.hex_32(lookup_pub)}\"}"
+    let _ = try { ws.send_text(req, deadline_after_ms(5000u64))? } catch {
+        _ => { fail P2pWorkerError.Disconnected { message: "failed to send pair_lookup" } }
+    }
+    let dl = deadline_after_ms(10000u64)
+    while true {
+        let ev = try { ws.next_event(dl)? } catch {
+            _ => { fail P2pWorkerError.Disconnected { message: "relay closed during lookup" } }
         }
-        let lookup_pub = lk.pub_key
-        lk.wipe()
-        let req = "{\"type\":\"pair_lookup\",\"lookup_pub_hex\":\"${std.enc.hex_32(lookup_pub)}\"}"
-        let _ = try { ws.send_text(req, deadline_after_ms(5000u64))? } catch {
-            _ => { fail P2pWorkerError.Disconnected { message: "failed to send pair_lookup" } }
-        }
-        let dl = deadline_after_ms(10000u64)
-        while true {
-            let ev = try { ws.next_event(dl)? } catch {
-                _ => { fail P2pWorkerError.Disconnected { message: "relay closed during lookup" } }
-            }
-            let .Some(e) = ev else { break }
-            if e is .Message(msg) {
-                if msg is .Text(txt) {
-                    let .Some(doc) = decode_json_opt(txt) else { continue }
-                    let .Some(tv) = doc.get_view("type") else { continue }
-                    if tv.as_str() == .Some("error") { break }
-                    if tv.as_str() == .Some("pair_found") {
-                        let .Some(pk_v) = doc.get_view("peer_key_hex") else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(st_v) = doc.get_view("status") else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(sq_v) = doc.get_view("seq") else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(sg_v) = doc.get_view("sig_hex") else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(pk_s) = pk_v.as_str() else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(st_s) = st_v.as_str() else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(seq) = sq_v.as_u64() else { fail P2pWorkerError.BadLookupSig }
-                        let .Some(sg_s) = sg_v.as_str() else { fail P2pWorkerError.BadLookupSig }
-                        let host_pub: [u8; 32] = [0u8; 32]
-                        let sig: [u8; 64] = [0u8; 64]
-                        let ok1 = try { std.enc.hex_decode(pk_s, mut host_pub)? == 32u64 } catch { std.Malformed { .. } => false }
-                        let ok2 = try { std.enc.hex_decode(sg_s, mut sig)? == 64u64 } catch { std.Malformed { .. } => false }
-                        if !ok1 || !ok2 { fail P2pWorkerError.BadLookupSig }
-                        let sb: u8 = if st_s == "open" { 1u8 } else if st_s == "used" { 2u8 } else if st_s == "closed" { 3u8 } else { fail P2pWorkerError.BadLookupSig }
-                        if !verify_pair_found_sig(lookup_pub, seq, sb, host_pub, sig) { fail P2pWorkerError.BadLookupSig }
-                        if sb == 1u8 { return LookupHit { host_pub, lookup_pub } }
-                        if sb == 2u8 { saw_used = true; break }
-                        if sb == 3u8 { saw_closed = true; break }
-                    }
+        let .Some(e) = ev else { break }
+        if e is .Message(msg) {
+            if msg is .Text(txt) {
+                let .Some(doc) = decode_json_opt(txt) else { continue }
+                let .Some(tv) = doc.get_view("type") else { continue }
+                if tv.as_str() == .Some("error") { break }
+                if tv.as_str() == .Some("pair_found") {
+                    let .Some(pk_v) = doc.get_view("peer_key_hex") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(st_v) = doc.get_view("status") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(sq_v) = doc.get_view("seq") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(sg_v) = doc.get_view("sig_hex") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(pk_s) = pk_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(st_s) = st_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(seq) = sq_v.as_u64() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(sg_s) = sg_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                    let host_pub: [u8; 32] = [0u8; 32]
+                    let sig: [u8; 64] = [0u8; 64]
+                    let ok1 = try { std.enc.hex_decode(pk_s, mut host_pub)? == 32u64 } catch { std.Malformed { .. } => false }
+                    let ok2 = try { std.enc.hex_decode(sg_s, mut sig)? == 64u64 } catch { std.Malformed { .. } => false }
+                    if !ok1 || !ok2 { fail P2pWorkerError.BadLookupSig }
+                    let sb: u8 = if st_s == "open" { 1u8 } else if st_s == "used" { 2u8 } else if st_s == "closed" { 3u8 } else { fail P2pWorkerError.BadLookupSig }
+                    if !verify_pair_found_sig(lookup_pub, seq, sb, host_pub, sig) { fail P2pWorkerError.BadLookupSig }
+                    if sb == 1u8 { return LookupHit { host_pub, lookup_pub } }
+                    if sb == 2u8 { fail P2pWorkerError.LookupUsed }
+                    if sb == 3u8 { fail P2pWorkerError.LookupClosed }
                 }
             }
-            if e is .Closed(_) { fail P2pWorkerError.Disconnected { message: "relay closed" } }
         }
+        if e is .Closed(_) { fail P2pWorkerError.Disconnected { message: "relay closed" } }
     }
-    if saw_used { fail P2pWorkerError.LookupUsed }
-    if saw_closed { fail P2pWorkerError.LookupClosed }
     fail P2pWorkerError.LookupNotFound
 }
 
@@ -345,7 +330,7 @@ priv fn relay_bin_matches_peer(raw: [u8], peer_pub: [u8; 32]) -> bool {
     true
 }
 
-pub const PROTOCOL_PAIR: str = "opencode-pair/1"
+pub const PROTOCOL_PAIR: str = p2p_pair.MP_TOKEN_PAIR_ALPN
 pub const PROTOCOL_LINK: str = "opencode-link/1"
 
 priv fn dispatch_p2p_actions(
@@ -578,17 +563,24 @@ priv fn close_p2p_conn_best_effort(
     let _ = close_res
 }
 
-/// Complete four-word `opencode-pair/1` pairing over `blood-p2p` + `p2p-relay`, returning `SavedHome`.
+/// Complete 1-RTT `opencode-pair-token/1` pairing over `blood-p2p` + `p2p-relay`, returning `SavedHome`.
 pub fn p2p_pair_join(
-    canon_code: str,
+    canon_token: str,
     identity_seed: [u8; 32],
     relay_url: str,
     proposed_name: str,
 ) -> worker_engine.SavedHome needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, http.HostLookup, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+    let keys = try {
+        p2p_pair.mp_derive_token_keys(canon_token)?
+    } catch {
+        _ => { fail P2pWorkerError.PairingFailed { message: "invalid pairing token" } }
+    }
+    defer keys.wipe()
+
     std.sys.Stdio.eprintln("Looking up server...")
     let ws = signal_connect_and_auth(relay_url, identity_seed)?
     let hit = try {
-        signal_pair_lookup(mut ws, canon_code)?
+        signal_pair_lookup(mut ws, keys.lookup_pub)?
     } catch {
         e => {
             ws.abort()
@@ -620,21 +612,25 @@ pub fn p2p_pair_join(
         _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "ed25519 pubkey error" } }
     }
     let joiner_start = try {
-        p2p_pair.mp_joiner_start(
-            canon_code,
-            hit.lookup_pub,
-            worker_pub,
-            hit.host_pub,
+        p2p_pair.mp_token_joiner_start_keys(
+            keys,
+            identity_seed,
+            p2p_pair.EnrollReq {
+                ed25519_pub: worker_pub,
+                role: "worker",
+                name: proposed_name.clone(),
+                platform: platform_name(),
+            },
             random_64(),
-            random_32(),
-            p2p_pair.mp_pair_config_default(),
         )?
     } catch {
-        _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "failed to initialize SPAKE2 joiner" } }
+        _ => { ws.abort(); fail P2pWorkerError.PairingFailed { message: "failed to initialize token pairing" } }
     }
-    let (joiner, hello_frame) = joiner_start
+    keys.wipe()
+    let (joiner, req_frame) = joiner_start
+    defer joiner.wipe()
     let stream_id: Option<u16> = .None
-    let stage: u8 = 0u8 // 0=connecting, 1=sent_hello, 2=sent_confirm, 3=sent_enroll
+    let stage: u8 = 0u8 // 0=connecting, 1=sent_req
     let dtls_authed = false
     let overall_dl = deadline_after_ms(30000u64)
 
@@ -658,7 +654,7 @@ pub fn p2p_pair_join(
                             }
                         }
                         stream_id = .Some(sid)
-                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, hello_frame.view_of(), now_mono_ns())
+                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, req_frame.view_of(), now_mono_ns())
                         let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
                             e => { joiner.wipe(); ws.abort(); fail e }
                         }
@@ -666,48 +662,17 @@ pub fn p2p_pair_join(
                     }
                 }
                 .Frame { bytes, .. } => {
-                    let .Some(sid) = stream_id else { continue }
+                    if stream_id is .None { continue }
                     if stage == 1u8 {
-                        let conf = try {
-                            p2p_pair.mp_joiner_recv_hello(mut joiner, hit.host_pub, bytes.view_of())?
-                        } catch {
-                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "code verification failed — check the four words" } }
-                        }
-                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, conf.view_of(), now_mono_ns())
-                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
-                            e => { joiner.wipe(); ws.abort(); fail e }
-                        }
-                        stage = 2u8
-                    } else if stage == 2u8 {
-                        try {
-                            p2p_pair.mp_joiner_recv_confirm(mut joiner, hit.host_pub, bytes.view_of())?
-                        } catch {
-                            _ => {
-                                joiner.wipe()
-                                ws.abort()
-                                fail P2pWorkerError.PairingFailed { message: "server confirmation failed — check the four words" }
-                            }
-                        }
-                        let enr_req = try {
-                            p2p_pair.mp_joiner_send_enroll(mut joiner, p2p_pair.EnrollReq {
-                                ed25519_pub: worker_pub,
-                                role: "worker",
-                                name: proposed_name.clone(),
-                                platform: platform_name(),
-                            })?
-                        } catch {
-                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "enroll encode failed" } }
-                        }
-                        let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, enr_req.view_of(), now_mono_ns())
-                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
-                            e => { joiner.wipe(); ws.abort(); fail e }
-                        }
-                        stage = 3u8
-                    } else if stage == 3u8 {
                         let resp = try {
-                            p2p_pair.mp_joiner_recv_enroll_resp(mut joiner, hit.host_pub, bytes.view_of())?
+                            p2p_pair.mp_token_joiner_finish(mut joiner, bytes.view_of())?
                         } catch {
-                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "enrollment rejected by server" } }
+                            _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "pairing verification failed — check the code" } }
+                        }
+                        if !p2p_pair.mp_ct_eq(resp.server_pub, hit.host_pub) {
+                            joiner.wipe()
+                            ws.abort()
+                            fail P2pWorkerError.PairingFailed { message: "server identity mismatch during pairing" }
                         }
                         joiner.wipe()
                         close_p2p_conn_best_effort(mut conn, p2p_conn.CloseReason.LocalClose, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)

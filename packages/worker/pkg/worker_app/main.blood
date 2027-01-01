@@ -2,7 +2,7 @@
 namespace worker_app
 
 priv fn read_stdin_line_prompt() -> Option<str> needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("Paste pairing link or four words:")
+    std.sys.Stdio.eprintln("Paste pairing link or code:")
     let b = std.bytes.Bytes.with_capacity(256u64)
     let read_res: Result<u64, std.sys.IoError> = try {
         .Ok(std.sys.Stdio.read_in(mut b)?)
@@ -185,13 +185,13 @@ pub fn main() fails { std.sys.IoError } {
                         return ()
                     }
                     let join_in: Option<worker_proto.JoinInput> = try { Option.Some(worker_proto.parse_join_input(raw_input)?) } catch {
-                        p2p_pair.PairErr.UnknownWord { pos } => {
-                            std.sys.Stdio.eprintln("error: word ${pos.to_u64() + 1u64} is not a valid code word")
+                        p2p_pair.PairErr.NonAscii => {
+                            std.sys.Stdio.eprintln("error: invalid pairing code (contains non-ASCII characters)")
                             std.sys.Process.exit(1u8)
                             Option.None
                         }
                         _ => {
-                            std.sys.Stdio.eprintln("error: invalid pairing code (expected four words or a pairing link)")
+                            std.sys.Stdio.eprintln("error: invalid pairing code (expected a 22-character token or pairing link)")
                             std.sys.Process.exit(1u8)
                             Option.None
                         }
@@ -199,10 +199,10 @@ pub fn main() fails { std.sys.IoError } {
                     let .Some(ji) = join_in else { return () }
                     match ji {
                         .LegacyOcJoin => {
-                            std.sys.Stdio.eprintln("error: legacy ocjoin_ links are no longer used; run `opencode pair` for a four-word link")
+                            std.sys.Stdio.eprintln("error: legacy ocjoin_ links are no longer used; run `opencode pair` for a pairing code")
                             std.sys.Process.exit(1u8)
                         }
-                        .Words { canonical } => {
+                        .Token { canonical } => {
                             let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
                                 _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                             }
@@ -214,7 +214,7 @@ pub fn main() fails { std.sys.IoError } {
                                 Option.Some(p2p_pair_join(canonical, seed, relay, prop)?)
                             } catch {
                                 P2pWorkerError.LookupNotFound => {
-                                    std.sys.Stdio.eprintln("error: pairing code not found or expired — check the four words")
+                                    std.sys.Stdio.eprintln("error: pairing code not found or expired — check the code")
                                     std.sys.Process.exit(1u8)
                                     Option.None
                                 }

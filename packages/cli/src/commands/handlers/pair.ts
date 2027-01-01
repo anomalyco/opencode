@@ -10,22 +10,16 @@ import { RemoteTunnel } from "../../services/remote-tunnel"
 import { ServiceConfig } from "../../services/service-config"
 import { isLoopback, serverURLs } from "../../services/service-urls"
 
-const FOUR_WORD_CODE = /^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/
-
-export function isFourWordCode(code: string) {
-  return FOUR_WORD_CODE.test(code)
-}
-
 export function formatPairOutput(input: {
   readonly urls: ReadonlyArray<string>
   readonly code: string
   readonly expiresIn: number
-  readonly words?: boolean
+  readonly devices?: boolean
 }) {
-  const devices = input.words === true || isFourWordCode(input.code)
+  const devices = input.devices === true
   const links = input.urls.map((url) => new URL(`/auth/connect/${input.code}`, url).href)
   // Prefer reachable non-loopback URLs in the QR code so scanning devices do not dial themselves.
-  // With four-word pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
+  // With device pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
   const remote = input.urls.filter((url) => !isLoopback(new URL(url).hostname))
   const qrUrls = devices ? (remote.length > 0 ? remote : input.urls) : remote
   return (
@@ -74,17 +68,17 @@ export default Runtime.handler(
     if (input.remote) yield* ServiceConfig.assertRemoteAllowed(client)
     const urls = yield* pairingURLs(client, input)
     const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
-    const words = ("words" in pairing && pairing.words === true) || isFourWordCode(pairing.code)
+    const devices = Boolean(pairing.id)
     process.stdout.write(
       formatPairOutput({
         urls,
         code: pairing.code,
         expiresIn: pairing.expires_in,
-        words,
+        devices,
       }),
     )
 
-    if (words || input.remote || Option.isSome(input.url)) return
+    if (devices || input.remote || Option.isSome(input.url)) return
     const url = new URL(endpoint.url)
     if (!["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) return
     process.stderr.write(

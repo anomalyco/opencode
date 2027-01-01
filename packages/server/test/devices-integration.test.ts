@@ -226,7 +226,7 @@ const bootRealEffectServer = Effect.fnUntraced(function* (options?: {
 
 describe("Devices Phase 1 real Effect server integration", () => {
   it.live(
-    "1. POST /api/pair (4 words) -> GET /auth/connect/<words> -> ocdev_ token -> device list -> DELETE revokes (401) & kills tracked streams",
+    "1. POST /api/pair (22-char token) -> GET /auth/connect/<token> -> ocdev_ token -> device list -> DELETE revokes (401) & kills tracked streams",
     () =>
       Effect.gen(function* () {
         const srv = yield* bootRealEffectServer({ devicesFlag: true })
@@ -242,7 +242,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         expect(typeof info.capabilities?.devices?.p2pPairing).toBe("boolean")
         expect(Array.isArray(info.relays)).toBe(true)
 
-        // Issue four-word pairing code.
+        // Issue 22-char pairing token.
         const pairRes = yield* srv.req("/api/pair", {
           method: "POST",
           headers: { authorization: PASSWORD_AUTH },
@@ -252,21 +252,19 @@ describe("Devices Phase 1 real Effect server integration", () => {
           id: string
           code: string
           expires_in: number
-          words: boolean
         }
         expect(pair.id).toMatch(/^pair_/)
-        expect(pair.words).toBe(true)
+        expect("words" in pair).toBe(false)
         expect(pair.expires_in).toBe(300)
-        expect(pair.code.split("-")).toHaveLength(4)
+        expect(pair.code).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/)
 
-        // HTML navigation canonicalizes mixed-case/space-separated words without consuming or counting misses.
-        const messy = pair.code.split("-").map((w) => w.toUpperCase()).join(" ")
+        // HTML navigation trims surrounding ASCII whitespace and preserves case without consuming the token.
+        const messy = `  ${pair.code}  `
         const redirectRes = yield* srv.req(`/auth/connect/${encodeURIComponent(messy)}`, {
           headers: { accept: "text/html" },
         })
         expect(redirectRes.status).toBe(302)
         expect(redirectRes.headers.get("location")).toBe(`/#pair=${encodeURIComponent(pair.code)}`)
-        expect(yield* srv.pairing.missCount()).toBe(0)
 
         // Redeem as JSON -> issues per-device ocdev_ token independent of server password.
         const connectRes = yield* srv.req(`/auth/connect/${pair.code}?name=${encodeURIComponent("Test Phone")}`, {
@@ -385,7 +383,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
   )
 
   it.live(
-    "3. POST /api/experimental/device/add issues worker-only code refused at GET /auth/connect/:code (401) without burning or counting misses",
+    "3. POST /api/experimental/device/add issues worker-only code refused at GET /auth/connect/:code (401) without consuming it",
     () =>
       Effect.gen(function* () {
         const srv = yield* bootRealEffectServer({ devicesFlag: true })
@@ -408,18 +406,17 @@ describe("Devices Phase 1 real Effect server integration", () => {
           data: { id: string; code: string; expires_in: number }
         }
         expect(added.data.id).toMatch(/^pair_/)
-        expect(added.data.code.split("-")).toHaveLength(4)
+        expect(added.data.code).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/)
         expect(added.data.expires_in).toBe(300)
 
-        // Hit /auth/connect with the worker-only code > MAX_MISSES (10) times: every attempt is 401,
-        // miss counter stays 0, and neither the worker invitation nor the normal invitation is burned.
+        // Repeated /auth/connect attempts with the worker-only token return 401 without consuming
+        // either the worker invitation or the normal invitation.
         for (let i = 0; i < 12; i++) {
           const attempt = yield* srv.req(`/auth/connect/${added.data.code}`, {
             headers: { accept: "application/json" },
           })
           expect(attempt.status).toBe(401)
         }
-        expect(yield* srv.pairing.missCount()).toBe(0)
 
         const workerStatus = yield* srv.req(`/api/experimental/pair/${added.data.id}`, {
           headers: { authorization: PASSWORD_AUTH },
@@ -603,11 +600,11 @@ describe("Devices Phase 1 real Effect server integration", () => {
       })
       expect(pairRes.status).toBe(200)
       const pair = (yield* Effect.promise(() => pairRes.json())) as {
+        id?: string
         code: string
         expires_in: number
-        words?: boolean
       }
-      expect(pair.words).toBeUndefined()
+      expect(pair.id).toBeUndefined()
       expect(pair.code).toMatch(/^[A-Za-z0-9_-]{22}$/)
 
       const connectRes = yield* srv.req(`/auth/connect/${pair.code}`, {
@@ -642,7 +639,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         config: { directory: tmp.path, project: false, content: JSON.stringify({ experimental: { devices: true } }) },
       })
       const base = HttpServer.formatAddress(server.address)
-      const secretCode = "violin-garden-tiger-lamp"
+      const secretCode = "ABEiM0RVZneImaq7zN3u_w"
       const res = yield* Effect.promise(() =>
         fetch(new URL(`/auth/connect/${secretCode}`, base), {
           headers: { accept: "application/json" },

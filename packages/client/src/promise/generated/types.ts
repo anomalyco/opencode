@@ -17,7 +17,7 @@ export type ServerInfo = {
   relays?: Array<string> | undefined
 }
 
-export type PairingCode = { code: string; expires_in: number; id?: string | undefined; words?: boolean | undefined }
+export type PairingCode = { code: string; expires_in: number; id?: string | undefined }
 
 export type PairingSession = { token: string }
 
@@ -513,7 +513,7 @@ export type MachineVersion = string
 
 export type MachineUpdateState = "downloading" | "draining" | "restarting" | "up-to-date"
 
-export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "guess_limit" | "policy"
+export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
 
 export type DeviceFileTicket = { url: string; expires?: number | undefined }
 

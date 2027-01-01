@@ -5,7 +5,7 @@ set -eu
 #
 # Usage:
 #   curl -fsSL https://opencode.ai/worker | sh
-#   curl -fsSL https://opencode.ai/worker | sh -s -- join amber-falcon-river-stone
+#   curl -fsSL https://opencode.ai/worker | sh -s -- join <pairing-code>
 #
 # Environment variables:
 #   OPENCODE_WORKER_VERSION / VERSION   Install a specific version (e.g. 0.2.0)
@@ -149,6 +149,9 @@ if [ "$#" -gt 0 ]; then
             continue
         fi
         case "$arg" in
+            --)
+                break
+                ;;
             --install|--no-install)
                 has_install_flag=true
                 ;;
@@ -168,7 +171,7 @@ if [ "$#" -gt 0 ]; then
         esac
     done
     if [ "$is_join" = "true" ] && [ "$has_install_flag" = "false" ]; then
-        set -- "$@" --install
+        set -- --install "$@"
     fi
     exec "$BIN_PATH" "$@"
 fi
@@ -179,6 +182,6 @@ case ":${PATH:-}:" in
         ;;
     *)
         printf '%bAdd %s to your PATH, or run:%b\n' "$MUTED" "$INSTALL_DIR" "$NC" >&2
-        printf '  %s join <four-words>\n' "$BIN_PATH" >&2
+        printf '  %s join <pairing-code>\n' "$BIN_PATH" >&2
         ;;
 esac

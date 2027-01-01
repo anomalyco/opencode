@@ -1,30 +1,14 @@
 import { describe, expect, test } from "bun:test"
 import { EOL } from "node:os"
 import { renderUnicodeCompact } from "@opencode/util/qr"
-import { formatPairOutput, isFourWordCode, remoteWarning } from "../src/commands/handlers/pair"
-
-describe("isFourWordCode", () => {
-  test("recognizes four lowercase hyphen-joined words", () => {
-    expect(isFourWordCode("violin-garden-tiger-lamp")).toBe(true)
-    expect(isFourWordCode("a-b-c-d")).toBe(true)
-  })
-
-  test("rejects legacy codes and malformed inputs", () => {
-    expect(isFourWordCode("PAIRCODE42")).toBe(false)
-    expect(isFourWordCode("XK7Q2M")).toBe(false)
-    expect(isFourWordCode("Violin-garden-tiger-lamp")).toBe(false)
-    expect(isFourWordCode("one-two-three")).toBe(false)
-    expect(isFourWordCode("one-two-three-four-five")).toBe(false)
-    expect(isFourWordCode("one-two-three-4")).toBe(false)
-    expect(isFourWordCode("one--three-four")).toBe(false)
-  })
-})
+import { formatPairOutput, remoteWarning } from "../src/commands/handlers/pair"
 
 describe("formatPairOutput", () => {
-  test("legacy code omits QR on loopback-only URLs and does not print words line", () => {
+  test("legacy code omits QR on loopback-only URLs and does not print code line (even for 22-char base64url)", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
     const out = formatPairOutput({
       urls: ["http://127.0.0.1:4096", "http://[::1]:4096/"],
-      code: "PAIRCODE42",
+      code,
       expiresIn: 600,
     })
     expect(out).toBe(
@@ -32,17 +16,17 @@ describe("formatPairOutput", () => {
         "",
         "  Open a link to connect. Links work once and expire in 10 minutes.",
         "",
-        "  http://127.0.0.1:4096/auth/connect/PAIRCODE42",
-        "  http://[::1]:4096/auth/connect/PAIRCODE42",
+        `  http://127.0.0.1:4096/auth/connect/${code}`,
+        `  http://[::1]:4096/auth/connect/${code}`,
         "",
       ].join(EOL) + EOL,
     )
   })
 
-  test("four-word code on loopback-only server shows links, QR with loopback URLs, and four words below QR", () => {
-    const code = "violin-garden-tiger-lamp"
+  test("device pairing code on loopback-only server shows links, QR with loopback URLs, and pairing code below QR", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
     const urls = ["http://127.0.0.1:4096", "http://[::1]:4096"]
-    const out = formatPairOutput({ urls, code, expiresIn: 300 })
+    const out = formatPairOutput({ urls, code, expiresIn: 300, devices: true })
     const expectedQr = renderUnicodeCompact(JSON.stringify({ code, urls }), { border: 2 })
       .split("\n")
       .map((line) => "  " + line)
@@ -64,10 +48,10 @@ describe("formatPairOutput", () => {
     )
   })
 
-  test("four-word code with reachable LAN URLs puts only non-loopback URLs in QR and prints four words below QR", () => {
-    const code = "violin-garden-tiger-lamp"
+  test("device pairing code with reachable LAN URLs puts only non-loopback URLs in QR and prints pairing code below QR", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
     const urls = ["http://127.0.0.1:4096", "http://192.168.1.20:4096", "https://example.com"]
-    const out = formatPairOutput({ urls, code, expiresIn: 300 })
+    const out = formatPairOutput({ urls, code, expiresIn: 300, devices: true })
     const expectedQr = renderUnicodeCompact(
       JSON.stringify({ code, urls: ["http://192.168.1.20:4096", "https://example.com"] }),
       { border: 2 },
@@ -83,9 +67,9 @@ describe("formatPairOutput", () => {
     expect(out.endsWith(`${EOL}${EOL}  ${code}${EOL}${EOL}`)).toBe(true)
   })
 
-  test("four-word code with no URLs still prints placeholder and four words", () => {
-    const code = "violin-garden-tiger-lamp"
-    const out = formatPairOutput({ urls: [], code, expiresIn: 300 })
+  test("device pairing code with no URLs still prints placeholder and pairing code", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
+    const out = formatPairOutput({ urls: [], code, expiresIn: 300, devices: true })
     expect(out).toBe(
       [
         "",

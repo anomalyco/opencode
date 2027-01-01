@@ -536,8 +536,8 @@ export function decodeDeviceList(payload: unknown): Array<DeviceInfo> {
 export function decodeDeviceAdd(payload: unknown): DeviceAddResult {
   const container = isRecord(payload) && isRecord(payload.data) ? payload.data : payload
   if (!isRecord(container)) throw new Error("Unexpected response from server when adding device")
-  const code = stringField(container, "code", "words")
-  if (!code) throw new Error("Server response did not include a four-word pairing code")
+  const code = stringField(container, "code")
+  if (!code) throw new Error("Server response did not include a pairing code")
   const id = stringField(container, "id")
   const name = stringField(container, "name")
   const expiresIn = numberField(container, "expires_in", "expiresIn")

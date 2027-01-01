@@ -1,40 +1,35 @@
 import { describe, expect, test } from "bun:test"
-import { buildPairView, isFourWordCode } from "../../../src/component/dialog-pair"
+import { buildPairView } from "../../../src/component/dialog-pair"
 
 describe("DialogPair.buildPairView", () => {
-  test("detects four-word pairing codes and uses reachable URLs in QR payload with loopback fallback", () => {
-    expect(isFourWordCode("violin-garden-tiger-lamp")).toBe(true)
-    expect(isFourWordCode("deadbeef01234567")).toBe(false)
-
+  test("detects device pairing via id and uses reachable URLs in QR payload with loopback fallback", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
     const loopback = buildPairView(
       { urls: ["http://127.0.0.1:4096"] },
-      { code: "violin-garden-tiger-lamp", expires_in: 300 },
+      { id: "pair_1", code, expires_in: 300 },
     )
-    expect(loopback.fourWords).toBe(true)
-    expect(loopback.code).toBe("violin-garden-tiger-lamp")
-    expect(loopback.links).toEqual(["http://127.0.0.1:4096/auth/connect/violin-garden-tiger-lamp"])
-    expect(loopback.qrPayload).toBe(
-      JSON.stringify({ code: "violin-garden-tiger-lamp", urls: ["http://127.0.0.1:4096"] }),
-    )
+    expect(loopback.devices).toBe(true)
+    expect(loopback.code).toBe(code)
+    expect(loopback.links).toEqual([`http://127.0.0.1:4096/auth/connect/${code}`])
+    expect(loopback.qrPayload).toBe(JSON.stringify({ code, urls: ["http://127.0.0.1:4096"] }))
 
     const mixed = buildPairView(
       { urls: ["http://127.0.0.1:4096", "http://192.168.1.20:4096"] },
-      { code: "violin-garden-tiger-lamp", expires_in: 300, words: true },
+      { id: "pair_2", code, expires_in: 300 },
     )
-    expect(mixed.fourWords).toBe(true)
-    expect(mixed.qrPayload).toBe(
-      JSON.stringify({ code: "violin-garden-tiger-lamp", urls: ["http://192.168.1.20:4096"] }),
-    )
+    expect(mixed.devices).toBe(true)
+    expect(mixed.qrPayload).toBe(JSON.stringify({ code, urls: ["http://192.168.1.20:4096"] }))
   })
 
-  test("preserves legacy pairing view when devices four-word mode is off", () => {
+  test("preserves legacy pairing view when id is absent (even for 22-char base64url codes)", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
     const legacy = buildPairView(
       { urls: ["http://127.0.0.1:4096"] },
-      { code: "AbCdEf0123456789", expires_in: 300 },
+      { code, expires_in: 300 },
     )
-    expect(legacy.fourWords).toBe(false)
+    expect(legacy.devices).toBe(false)
     expect(legacy.loopback).toBe(true)
-    expect(legacy.localhost).toBe("http://localhost:4096/auth/connect/AbCdEf0123456789")
-    expect(legacy.qrPayload).toBe("http://127.0.0.1:4096/auth/connect/AbCdEf0123456789")
+    expect(legacy.localhost).toBe(`http://localhost:4096/auth/connect/${code}`)
+    expect(legacy.qrPayload).toBe(`http://127.0.0.1:4096/auth/connect/${code}`)
   })
 })

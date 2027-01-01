@@ -13,7 +13,12 @@ import { Identity } from "@opencode/core/machine/identity"
 import { Join } from "@opencode/core/machine/join"
 import { Machines } from "@opencode/core/machine/machines"
 import { CloseReason, P2p } from "@opencode/core/machine/p2p"
-import { DEFAULT_RELAY_URL, type LookupKey, type PairTable } from "@opencode/core/machine/p2p-binding"
+import {
+  DEFAULT_RELAY_URL,
+  type TokenLookupKey,
+  type TokenPairId,
+  type TokenPairTable,
+} from "@opencode/core/machine/p2p-binding"
 import { PushList } from "@opencode/core/push/list"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Workspace } from "@opencode/core/workspace"
@@ -221,12 +226,16 @@ function deduplicateWorkerName(base: string, existing: ReadonlySet<string>): str
 }
 
 interface ActiveP2pPairing {
-  readonly pairId: bigint
+  readonly pairId: TokenPairId
   readonly invitationId: string
-  readonly lookupKey: LookupKey
+  readonly lookupKey: TokenLookupKey
   seq: number
   readonly workerOnly: boolean
   readonly workerName?: string
+}
+
+function pairIdKey(id: TokenPairId) {
+  return `${id.slot}:${id.gen}`
 }
 
 /**
@@ -278,12 +287,12 @@ export namespace DeviceP2p {
         const policyDenied = yield* RemoteAccess.make
 
         let handle: P2p.EndpointHandle | undefined
-        let pairTable: PairTable | undefined
+        let pairTable: TokenPairTable | undefined
         let configuredRelays: ReadonlyArray<string> | false | undefined
         let canBind = false
         let ensureBound: Effect.Effect<void> | undefined
         const bindLock = Semaphore.makeUnsafe(1)
-        const byPairId = new Map<bigint, ActiveP2pPairing>()
+        const byPairId = new Map<string, ActiveP2pPairing>()
         const byInvitationId = new Map<string, ActiveP2pPairing>()
 
         const clearPairingEntries = () => {
@@ -325,7 +334,7 @@ export namespace DeviceP2p {
           clearPairingEntries()
           if (table) {
             try {
-              table.free()
+              table.wipe()
             } catch {
               // Ignore double-free on shutdown.
             }
@@ -366,7 +375,7 @@ export namespace DeviceP2p {
 
             configuredRelays = yield* relaysConfig
 
-            const table = new binding.pair.PairTable(ServerPairing.MAX_ACTIVE_CODES)
+            const table = new binding.pair.TokenPairTable(ServerPairing.MAX_ACTIVE_CODES)
             pairTable = table
 
             const p2pServices = Context.empty().pipe(
@@ -408,7 +417,8 @@ export namespace DeviceP2p {
                 return undefined
               },
               onEnroll: async ({ pairId, req }) => {
-                const entry = byPairId.get(pairId)
+                const key = pairIdKey(pairId)
+                const entry = byPairId.get(key)
                 if (!entry) return { ok: false, reason: CloseReason.Aborted }
                 if (entry.workerOnly && req.role !== "worker") {
                   return { ok: false, reason: CloseReason.WrongRole }
@@ -465,7 +475,7 @@ export namespace DeviceP2p {
                 }
 
                 const res = enrolled.res
-                byPairId.delete(pairId)
+                byPairId.delete(key)
                 byInvitationId.delete(entry.invitationId)
 
                 await Effect.runPromise(
@@ -478,7 +488,7 @@ export namespace DeviceP2p {
 
                 entry.seq += 1
                 const publishUsed = {
-                  lookupSeed: new Uint8Array(entry.lookupKey.seed),
+                  lookupSeed: new Uint8Array(entry.lookupKey.lookupSeed),
                   seq: entry.seq,
                   ttlSecs: 300,
                 }
@@ -511,7 +521,7 @@ export namespace DeviceP2p {
 
             if (!bound) {
               try {
-                table.free()
+                table.wipe()
               } catch {
                 // Ignore cleanup failure.
               }
@@ -567,7 +577,7 @@ export namespace DeviceP2p {
                     clearPairingEntries()
                     if (table) {
                       try {
-                        table.free()
+                        table.wipe()
                       } catch {
                         // Ignore double-free.
                       }
@@ -611,13 +621,9 @@ export namespace DeviceP2p {
           const table = pairTable
           if (!current || !table) return {}
 
-          const [curBucket] = current.binding.pair.lookupBuckets()
-          const lookupKey = current.binding.pair.deriveLookupKey(input.code, curBucket)
-          const pairId = table.insert({
-            code: input.code,
-            lookupPub: lookupKey.publicKey,
-            hostPub: current.publicKey,
-          })
+          const lookupKey = yield* Effect.promise(() => current.binding.pair.deriveTokenLookupKey(input.code))
+          const inserted = yield* Effect.promise(() => table.insert(lookupKey))
+          const pairId = inserted.id
 
           const entry: ActiveP2pPairing = {
             pairId,
@@ -627,13 +633,22 @@ export namespace DeviceP2p {
             workerOnly: input.workerOnly,
             ...(input.workerName !== undefined ? { workerName: input.workerName } : {}),
           }
-          byPairId.set(pairId, entry)
+          byPairId.set(pairIdKey(pairId), entry)
           byInvitationId.set(input.id, entry)
 
+          const openSeed = new Uint8Array(lookupKey.lookupSeed)
           if (input.waitForPublish) {
-            yield* current.pairPublish(lookupKey.seed, entry.seq, "open", 300, { timeoutMs: 2_500 }).pipe(Effect.ignore)
+            yield* current.pairPublish(openSeed, entry.seq, "open", 300, { timeoutMs: 2_500 }).pipe(
+              Effect.ensuring(Effect.sync(() => openSeed.fill(0))),
+              Effect.ignore,
+            )
           } else {
-            Effect.runFork(current.pairPublish(lookupKey.seed, entry.seq, "open", 300).pipe(Effect.ignore))
+            Effect.runFork(
+              current.pairPublish(openSeed, entry.seq, "open", 300).pipe(
+                Effect.ensuring(Effect.sync(() => openSeed.fill(0))),
+                Effect.ignore,
+              ),
+            )
           }
 
           const finish = (status: "used" | "closed") =>
@@ -641,7 +656,7 @@ export namespace DeviceP2p {
               const active = byInvitationId.get(input.id)
               if (!active) return
               byInvitationId.delete(input.id)
-              byPairId.delete(active.pairId)
+              byPairId.delete(pairIdKey(active.pairId))
               if (pairTable) {
                 try {
                   pairTable.cancel(active.pairId)
@@ -650,15 +665,22 @@ export namespace DeviceP2p {
                 }
               }
               active.seq += 1
-              const seedCopy = new Uint8Array(active.lookupKey.seed)
+              const seedCopy = new Uint8Array(active.lookupKey.lookupSeed)
               try {
                 active.lookupKey.wipe()
               } catch {
                 // Ignore wipe errors.
               }
-              if (handle) {
-                Effect.runFork(handle.pairPublish(seedCopy, active.seq, status, 300).pipe(Effect.ignore))
+              if (!handle) {
+                seedCopy.fill(0)
+                return
               }
+              Effect.runFork(
+                handle.pairPublish(seedCopy, active.seq, status, 300).pipe(
+                  Effect.ensuring(Effect.sync(() => seedCopy.fill(0))),
+                  Effect.ignore,
+                ),
+              )
             })
 
           return {
@@ -945,9 +967,9 @@ export const makeDevice = Effect.gen(function* () {
         })
       }
 
-      // Issue the worker-only four-word invitation; if P2P is bound, register in PairTable & publish rendezvous record.
+      // Issue the worker-only pairing token invitation; if P2P is bound, register in TokenPairTable & publish rendezvous record.
       let hook: ServerPairing.PublishHook = {}
-      const issued = yield* pairing.issueWords({
+      const issued = yield* pairing.issueToken({
         workerName: payload.name,
         publishHook: {
           onUsed: (dev, ctx) => hook.onUsed?.(dev, ctx),

@@ -43,8 +43,8 @@ Lock {
       name: "p2p_conn"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:eadb1f4d3d93dceccf1b99fabfe9d27fbb8f86ee217e2a13c7a4280fa8f15c7f"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:fb7c91d9aef98de8b61c3e1f8a10c6bf3ce8054a8534878123f54cea37444ac5"
       path: "pkg/p2p_conn"
       deps: ["crypto", "p2p_core", "p2p_dtls", "p2p_ice", "p2p_relay", "p2p_sctp", "p2p_stun"]
       caps: [.Fs]
@@ -53,8 +53,8 @@ Lock {
       name: "p2p_core"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:873d000bf8b1e047559bd8a9f13b58b08ad5db9e9c6c0764831b666d793eed8c"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:3e8e07cda2d016c1e14bff73c2cc0d4d0715d844993a11300975e77d7e29009e"
       path: "pkg/p2p_core"
       deps: ["crypto", "tls"]
       caps: [.Fs]
@@ -63,8 +63,8 @@ Lock {
       name: "p2p_dtls"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:ab3dfca814c7f79e322399676b0cdf97acf0cca8f4b3ec1461b8802cea4a95a4"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:f7efc00ec683857717b88d4a0a56fdf57e8ccffc3a9196c27caff60cf10a10cd"
       path: "pkg/p2p_dtls"
       deps: ["crypto", "p2p_core"]
       caps: [.Fs]
@@ -73,8 +73,8 @@ Lock {
       name: "p2p_ice"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:89c190018d2cd36e1e1002696d17439c0eb3a99f3dedc748c7ad71a7bdecce09"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:cd06cbdbdd3e92edafa9ad85cdaa3c31020c955569b632a7061dc53714f1aaf1"
       path: "pkg/p2p_ice"
       deps: ["p2p_core", "p2p_stun"]
       caps: [.Fs]
@@ -83,8 +83,8 @@ Lock {
       name: "p2p_pair"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:bcc545e4641302fdd4d38fe7cc7630c4b703a77344d415deac534dcf23b7708f"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:cabdccf6521e246abe9191167c058d228e70684d5f5bd4ebeff4eed11e158f6a"
       path: "pkg/p2p_pair"
       deps: ["crypto"]
     }
@@ -92,8 +92,8 @@ Lock {
       name: "p2p_relay"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:a6757f930e9fb0a758f1447a418a119cc70b8163e8e2a32daab1dd399ab6d018"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:28f48be9946f3f83e895115e47e9a34e93241bc227a28b513015108d6064c720"
       path: "pkg/p2p_relay"
       deps: ["crypto", "p2p_core", "p2p_stun"]
       caps: [.Fs]
@@ -102,8 +102,8 @@ Lock {
       name: "p2p_sctp"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:1618e6827d62e7558b664f89a4451efafd87e13536447b335a98508ae0389487"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:2c82633baa3d5275770ba09666372a3ab9748f72a1aa0c4f2987a1e4b2cd3bae"
       path: "pkg/p2p_sctp"
       deps: ["crypto", "p2p_core"]
       caps: [.Fs]
@@ -112,8 +112,8 @@ Lock {
       name: "p2p_stun"
       url: "https://github.com/anomalyco/blood-p2p.git"
       version: "0.1.0"
-      commit: "5dacf784c50fdd6d61905c25f6fe05e3e39ee90d"
-      hash: "blake3:ebecb0ace6aa5a06641e6f8c743493ef69134915b2e56c358e9c41560f65e855"
+      commit: "86eaf73502f3d351ded9b5ffea060f25c247b1b5"
+      hash: "blake3:8e88f4a9e5df578d115aac00a614ab23ac8d95724e4dcda8161e068a9e8ece8f"
       path: "pkg/p2p_stun"
       deps: ["p2p_core"]
       caps: [.Fs]

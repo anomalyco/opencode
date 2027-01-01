@@ -48,14 +48,7 @@ pub struct Pairing {
     pub localhost: Option<String>,
     pub minutes: i64,
     pub loopback: bool,
-    pub four_words: bool,
-}
-
-fn is_four_word_code(code: &str) -> bool {
-    let mut parts = code.split('-');
-    let count =
-        parts.by_ref().filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase())).count();
-    count == 4 && code.bytes().filter(|&byte| byte == b'-').count() == 3
+    pub devices: bool,
 }
 
 fn is_loopback(hostname: &str) -> bool {
@@ -66,7 +59,7 @@ fn is_loopback(hostname: &str) -> bool {
 }
 
 pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
-    let four_words = pairing.words == Some(true) || is_four_word_code(&pairing.code);
+    let devices = pairing.id.is_some();
     let link = |base: &url::Url| {
         opencode_api::js::join_url(base, &format!("/auth/connect/{}", pairing.code))
             .map(String::from)
@@ -80,7 +73,7 @@ pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
         .and_then(|mut local| opencode_api::js::set_host(&mut local, Some("localhost")).ok().map(|()| local))
         .map(|local| link(&local));
     let links: Vec<String> = urls.iter().map(link).collect();
-    let qr_payload = if four_words {
+    let qr_payload = if devices {
         let remote: Vec<&String> = server
             .urls
             .iter()
@@ -98,7 +91,7 @@ pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
         localhost,
         minutes: (pairing.expires_in as f64 / 60.0).round() as i64,
         loopback: urls.iter().any(|url| matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))),
-        four_words,
+        devices,
     }
 }
 
@@ -161,7 +154,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
             .fg(theme.text.muted)
             .wrap(WrapMode::Word),
     );
-    if !value.four_words
+    if !value.devices
         && let Some(url) = &value.localhost
     {
         side.add(&View::new(app).child(&Text::new(app, "This device").fg(theme.text.muted)).child(&link(url)));
@@ -171,7 +164,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
         links.add(&link(url));
     }
     side.add(&links);
-    if !value.four_words && value.loopback {
+    if !value.devices && value.loopback {
         side.add(
             &Text::new(app, "Run `opencode service set hostname 0.0.0.0` to access the service remotely.")
                 .fg(theme.text.muted)
@@ -188,7 +181,7 @@ fn content(cx: &DialogCx, value: &Pairing) -> View {
     if let Some(payload) = &value.qr_payload {
         code.add(&Text::new(app, opencode_tui_ui::qr::render_unicode_compact(payload, 1)).fg(theme.text.base));
     }
-    if value.four_words {
+    if value.devices {
         code.add(&Text::new(app, value.code.clone()).fg(theme.text.base).bold());
     }
 
@@ -213,9 +206,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_word_pairing_uses_reachable_urls_or_loopback_fallback() {
-        let code = serde_json::from_value(serde_json::json!({ "code": "violin-garden-tiger-lamp", "expires_in": 300 }))
-            .unwrap();
+    fn device_pairing_uses_reachable_urls_or_loopback_fallback() {
+        let code = serde_json::from_value(serde_json::json!({
+            "id": "pair_1",
+            "code": "ABEiM0RVZneImaq7zN3u_w",
+            "expires_in": 300,
+        }))
+        .unwrap();
 
         let loopback_only = serde_json::from_value(serde_json::json!({
             "version": "1",
@@ -225,11 +222,11 @@ mod tests {
         }))
         .unwrap();
         let loopback = pairing(&loopback_only, &code);
-        assert!(loopback.four_words);
-        assert_eq!(loopback.code, "violin-garden-tiger-lamp");
+        assert!(loopback.devices);
+        assert_eq!(loopback.code, "ABEiM0RVZneImaq7zN3u_w");
         assert_eq!(
             loopback.qr_payload.as_deref(),
-            Some(r#"{"code":"violin-garden-tiger-lamp","urls":["http://127.0.0.1:4096"]}"#)
+            Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w","urls":["http://127.0.0.1:4096"]}"#)
         );
 
         let mixed = serde_json::from_value(serde_json::json!({
@@ -240,14 +237,19 @@ mod tests {
         }))
         .unwrap();
         let lan = pairing(&mixed, &code);
-        assert!(lan.four_words);
+        assert!(lan.devices);
         assert_eq!(
             lan.qr_payload.as_deref(),
-            Some(r#"{"code":"violin-garden-tiger-lamp","urls":["http://192.168.1.20:4096"]}"#)
+            Some(r#"{"code":"ABEiM0RVZneImaq7zN3u_w","urls":["http://192.168.1.20:4096"]}"#)
         );
 
-        let flagged =
-            serde_json::from_value(serde_json::json!({ "code": "CUSTOM", "expires_in": 300, "words": true })).unwrap();
-        assert!(pairing(&loopback_only, &flagged).four_words);
+        let legacy_code = serde_json::from_value(serde_json::json!({
+            "code": "ABEiM0RVZneImaq7zN3u_w",
+            "expires_in": 300,
+        }))
+        .unwrap();
+        let legacy = pairing(&loopback_only, &legacy_code);
+        assert!(!legacy.devices);
+        assert_eq!(legacy.qr_payload.as_deref(), Some("http://127.0.0.1:4096/auth/connect/ABEiM0RVZneImaq7zN3u_w"));
     }
 }

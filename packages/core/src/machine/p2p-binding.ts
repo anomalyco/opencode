@@ -1,6 +1,6 @@
 import { createRequire } from "node:module"
 
-// The `blood-p2p` native binding (`@anomaly/p2p/bun` + `@anomaly/p2p/pair`), an optional dependency targeting Bun
+// The `blood-p2p` binding (`@anomaly/p2p/bun` + `@anomaly/p2p/pair-token`), an optional dependency targeting Bun
 // (`bun:ffi` + `Bun.udpSocket`). On runtimes without Bun FFI (`workerd`, Node SEA, unsupported platforms), this loader
 // returns `undefined` cleanly without throwing or triggering retry loops. Module specifiers are held in variables so
 // bundlers such as `workerd` leave the native modules out.
@@ -8,7 +8,8 @@ import { createRequire } from "node:module"
 export const DEFAULT_RELAY_URL = "wss://p2p.anoma.ly/ws"
 export const DEFAULT_STUN_ADDR = "p2p.anoma.ly:3478"
 export const MAX_FRAME_BYTES = 65_497
-export const PAIR_ALPN = "opencode-pair/1"
+export const TOKEN_PAIR_PROTOCOL = "opencode-pair-token/1"
+export const PAIR_ALPN = TOKEN_PAIR_PROTOCOL
 
 /** Close reason codes matching `p2p_conn.CloseReason` / `bp_conn_abort`. */
 export const CloseReason = {
@@ -103,8 +104,14 @@ export interface PeerConn {
   abort(reason?: CloseReasonCode, options?: AbortOptions): Promise<void>
 }
 
+export interface P2pIdentity {
+  readonly publicKey: Uint8Array
+  readonly id: string
+  sign(data: Uint8Array): Promise<Uint8Array>
+}
+
 export interface PairPublishOptions {
-  readonly lookupKey: Uint8Array
+  readonly lookupKey: P2pIdentity | Uint8Array
   readonly seq: number
   readonly status: PairStatus
   readonly ttlSecs?: number
@@ -165,18 +172,18 @@ export interface BindOptions {
   readonly onSignalError?: (err: { readonly code: string; readonly message: string }) => void
 }
 
-export interface LookupKeyOptions {
-  readonly memKib?: number
-  readonly iterations?: number
-  readonly parallelism?: number
-  readonly libPath?: string
+export interface TokenPairId {
+  readonly slot: number
+  readonly gen: number
 }
 
-export interface LookupKey {
-  readonly bucket: bigint
-  readonly seed: Uint8Array
-  readonly publicKey: Uint8Array
-  readonly keyHash: Uint8Array
+export interface TokenLookupKey {
+  readonly lookupSeed: Uint8Array
+  readonly lookupIdentity: P2pIdentity
+  readonly lookupPub: Uint8Array
+  readonly lookupPubHex: string
+  readonly lookupHash: Uint8Array
+  readonly psk: Uint8Array
   wipe(): void
 }
 
@@ -196,36 +203,36 @@ export interface EnrollResp {
   readonly ext?: Uint8Array
 }
 
-export interface TableInsertOptions {
-  readonly code: string
-  readonly lookupPub: Uint8Array
-  readonly hostPub: Uint8Array
-  readonly ttlNs?: bigint
-  readonly nowNs?: bigint
+export interface TokenTableInsertOptions {
+  readonly ttlMs?: number
+  readonly nowMs?: number
 }
 
-export interface ClaimHelloOptions {
-  readonly yRand64?: Uint8Array
-  readonly nonceB?: Uint8Array
-  readonly nowNs?: bigint
+export interface TokenTableRespondOptions {
+  readonly nonceH?: Uint8Array
+  readonly ephHSeed?: Uint8Array
+  readonly nowMs?: number
 }
 
-export type HostState = "pending" | "claimed" | "confirmed" | "enroll-received" | "completed" | "burned" | "expired"
+export type TokenHostState = "pending" | "claimed" | "completed" | "expired"
 
-export interface PairTable {
-  insert(options: TableInsertOptions): bigint
-  claimHello(
-    remoteId: Uint8Array,
-    helloFrame: Uint8Array,
-    options?: ClaimHelloOptions,
-  ): { readonly pairId: bigint; readonly hostHello: Uint8Array }
-  recvConfirm(pairId: bigint, remoteId: Uint8Array, confirmFrame: Uint8Array, nowNs?: bigint): Uint8Array
-  recvEnroll(pairId: bigint, remoteId: Uint8Array, enrollFrame: Uint8Array, nowNs?: bigint): EnrollReq
-  sendEnrollResp(pairId: bigint, resp: EnrollResp, nowNs?: bigint): Uint8Array
-  state(pairId: bigint): HostState
-  cancel(pairId: bigint): boolean
-  prune(nowNs?: bigint): number
-  free(): void
+export interface TokenPairTable {
+  activeCount(): number
+  prune(nowMs?: number): number
+  state(id: TokenPairId): TokenHostState | undefined
+  insert(
+    token: string | Uint8Array | TokenLookupKey,
+    options?: TokenTableInsertOptions,
+  ): Promise<{ readonly id: TokenPairId; readonly keys: TokenLookupKey }>
+  claim(reqBytes: Uint8Array, nowMs?: number): Promise<{ readonly id: TokenPairId; readonly req: EnrollReq }>
+  respond(
+    id: TokenPairId,
+    serverKey: P2pIdentity | Uint8Array,
+    resp: EnrollResp,
+    options?: TokenTableRespondOptions,
+  ): Promise<Uint8Array>
+  cancel(id: TokenPairId): boolean
+  wipe(): void
 }
 
 export interface BunBinding {
@@ -238,17 +245,16 @@ export interface BunBinding {
 }
 
 export interface PairBinding {
-  readonly PAIR_ALPN: string
-  readonly encodePairCode: (entropy?: Uint8Array, libPath?: string) => string
-  readonly parsePairCode: (input: string, libPath?: string) => string
-  readonly hashPairCode: (code: string, libPath?: string) => Uint8Array
-  readonly lookupBuckets: (
-    unixSecs?: number | bigint,
-    bucketSecs?: number | bigint,
-    libPath?: string,
-  ) => [bigint, bigint, bigint]
-  readonly deriveLookupKey: (code: string, bucket: number | bigint, options?: LookupKeyOptions) => LookupKey
-  readonly PairTable: new (maxActive?: number, libPath?: string) => PairTable
+  readonly TOKEN_PAIR_PROTOCOL: string
+  readonly PAIR_TOKEN_BYTES: number
+  readonly PAIR_TOKEN_LENGTH: number
+  readonly TOKEN_PAIR_DEFAULT_TTL_MS: number
+  readonly TOKEN_PAIR_DEFAULT_MAX_ACTIVE: number
+  readonly encodePairToken: (bytes: Uint8Array) => string
+  readonly generatePairToken: () => string
+  readonly parsePairToken: (input: string) => Uint8Array
+  readonly deriveTokenLookupKey: (token: string | Uint8Array) => Promise<TokenLookupKey>
+  readonly TokenPairTable: new (maxActive?: number) => TokenPairTable
 }
 
 export interface Binding {
@@ -257,7 +263,7 @@ export interface Binding {
 }
 
 const bunPackage = "@anomaly/p2p/bun"
-const pairPackage = "@anomaly/p2p/pair"
+const pairPackage = "@anomaly/p2p/pair-token"
 
 const PERMANENT_MISSING_CODES = new Set([
   "MODULE_NOT_FOUND",
@@ -295,7 +301,7 @@ function loadModule<T>(specifier: string, requireFn: NodeRequire): T {
 let cached: Promise<Binding | undefined> | undefined
 
 /**
- * Lazily loads `@anomaly/p2p/bun` and `@anomaly/p2p/pair`.
+ * Lazily loads `@anomaly/p2p/bun` and `@anomaly/p2p/pair-token`.
  * Returns `undefined` cleanly on runtimes without Bun FFI (`workerd`, Node SEA, missing platform binaries)
  * without throwing or retrying.
  */
@@ -308,7 +314,7 @@ export async function loadBinding(): Promise<Binding | undefined> {
       const req = createRequire(import.meta.url)
       const bun = loadModule<BunBinding>(bunPackage, req)
       const pair = loadModule<PairBinding>(pairPackage, req)
-      if (typeof bun?.bind !== "function" || typeof pair?.PairTable !== "function") return undefined
+      if (typeof bun?.bind !== "function" || typeof pair?.TokenPairTable !== "function") return undefined
       return { bun, pair }
     } catch (error) {
       if (isPermanentMissingBindingError(error)) return undefined
