@@ -231,7 +231,7 @@ fn visit_attachment_slices(messages: &[Message], mut visit: impl FnMut(&[Attachm
             }
             Message::Assistant(a) => {
                 for p in a.parts.iter().rev() {
-                    if let Part::Tool(t) = p && visit(t.files()) { return true; }
+                    if let Part::Tool(t) = p && visit(&super::shown_tool_files(&t.name, &t.payload, t.files())) { return true; }
                 }
             }
             _ => {}

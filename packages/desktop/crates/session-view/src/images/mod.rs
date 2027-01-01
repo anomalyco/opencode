@@ -636,6 +636,77 @@ pub fn shows(files: &[Attachment]) -> bool {
     files.iter().any(|f| f.is_image() || f.unavailable().is_some())
 }
 
+/// Whether a tool call has attachments to display in the timeline, excluding images returned by
+/// `read` (directly or through a Code Mode `execute` call).
+pub(crate) fn shows_tool(
+    name: &str,
+    payload: &opencode_kit::model::ToolPayload,
+    files: &[Attachment],
+) -> bool {
+    if files.is_empty() || name == "read" {
+        return false;
+    }
+    if name != "execute" {
+        return shows(files);
+    }
+    shows(&shown_tool_files(name, payload, files))
+}
+
+/// Tool-result attachments shown in the timeline, omitting images returned by `read`.
+///
+/// Code Mode flattens inner tool file results onto `execute`, and `read` preserves its input path
+/// in each file's `name` (matching `packages/core/src/session/asset.ts`), so `execute` drops
+/// image attachments whose `name` matches a nested `read` call's path while keeping other tools'
+/// images (such as MCP screenshots or renders).
+pub(crate) fn shown_tool_files<'a>(
+    name: &str,
+    payload: &opencode_kit::model::ToolPayload,
+    files: &'a [Attachment],
+) -> std::borrow::Cow<'a, [Attachment]> {
+    use std::borrow::Cow;
+    if files.is_empty() || name == "read" {
+        return Cow::Borrowed(&[]);
+    }
+    if name != "execute"
+        || !files.iter().any(|f| !f.name.is_empty() && (f.is_image() || f.unavailable().is_some()))
+    {
+        return Cow::Borrowed(files);
+    }
+    filter_execute_read_files(payload, files)
+}
+
+#[cold]
+#[inline(never)]
+fn filter_execute_read_files<'a>(
+    payload: &opencode_kit::model::ToolPayload,
+    files: &'a [Attachment],
+) -> std::borrow::Cow<'a, [Attachment]> {
+    use std::borrow::Cow;
+    let is_read_image = |f: &Attachment, matches_read: &dyn Fn(&str) -> bool| {
+        !f.name.is_empty() && (f.is_image() || f.unavailable().is_some()) && matches_read(&f.name)
+    };
+    let keep = |matches_read: &dyn Fn(&str) -> bool| -> Cow<'a, [Attachment]> {
+        if !files.iter().any(|f| is_read_image(f, matches_read)) {
+            return Cow::Borrowed(files);
+        }
+        Cow::Owned(files.iter().filter(|f| !is_read_image(f, matches_read)).cloned().collect())
+    };
+    if let Some(collapsed) = payload.summary().execute().and_then(|e| e.collapsed.as_deref()) {
+        return keep(&|path| {
+            collapsed.iter().any(|c| &*c.tool == "read" && c.input_summary.path() == Some(path))
+        });
+    }
+    let meta = payload.metadata();
+    let Some(calls) = meta["toolCalls"].as_array() else {
+        return Cow::Borrowed(files);
+    };
+    keep(&|path| {
+        calls.iter().any(|c| {
+            c["tool"].as_str() == Some("read") && c["input"]["path"].as_str() == Some(path)
+        })
+    })
+}
+
 pub(crate) fn tile_ring(name: &'static str, color: Color) -> El {
     el().key(name).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(bento::RADIUS).box_shadow(Pal::ring_in(color)).inert().a11y_hidden()
 }
