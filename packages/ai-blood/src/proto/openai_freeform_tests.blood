@@ -1,0 +1,130 @@
+/// Unit tests for `src/proto/openai_freeform.blood`.
+namespace ai
+
+test "freeform_field and freeform_resolve validate schema, formats, native, and options" {
+    let single = ToolDef {
+        name: "run",
+        description: "Run code",
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"}},\"required\":[\"code\"]}",
+    }
+    assert freeform_field(single.parameters_json, .None) == .Some("code")
+    assert freeform_resolve(single, .Some(.Text {}), true, ["text"]).is_none()
+    assert freeform_resolve(single, .Some(.Text {}), false, []).is_none()
+    let c1 = freeform_resolve(single, .Some(.Text {}), false, ["text"])
+    assert c1.is_some()
+    if c1 is .Some(c) {
+        assert c.field == "code"
+        assert c.options.is_none()
+        assert freeform_grammar(c).is_none()
+        assert freeform_description(single.description, c) == "Run code"
+    }
+
+    // Multi-property without explicit field is rejected; with field + options builds description and Lark grammar.
+    let multi = ToolDef {
+        name: "execute",
+        description: "Exec JS",
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"},\"timeout\":{\"type\":\"integer\",\"minimum\":1,\"description\":\"ms\"},\"background\":{\"type\":\"boolean\"}},\"required\":[\"code\"]}",
+    }
+    assert freeform_field(multi.parameters_json, .Some(.Text {})).is_none()
+    assert freeform_field(multi.parameters_json, .Some(.Text { field: .Some("code") })) == .Some("code")
+
+    // Without lark support, regex + options stays a JSON tool; text + options succeeds with no grammar.
+    assert freeform_resolve(multi, .Some(.Regex { pattern: "a/b", field: .Some("code") }), false, ["regex"]).is_none()
+    let text_only = freeform_resolve(multi, .Some(.Text { field: .Some("code") }), false, ["text"])
+    if text_only is .Some(c) {
+        assert freeform_grammar(c).is_none()
+        let d = freeform_description(multi.description, c)
+        assert d.contains("// @options: {\"background\": true}")
+        assert d.contains("- `timeout` (integer): ms")
+    } else {
+        assert false
+    }
+
+    // With lark support, generates Lark grammar with optional plain branch and renamed fb_start.
+    let with_lark = freeform_resolve(multi, .Some(.Text { field: .Some("code") }), false, ["text", "lark"])
+    if with_lark is .Some(c) {
+        let g = freeform_grammar(c) ?? FreeformGrammar { syntax: "", definition: "" }
+        assert g.syntax == "lark"
+        assert g.definition.starts_with("start: ff_line ff_body | ff_plain\n")
+        assert g.definition.contains("/[1-9][0-9]*/")
+        assert g.definition.contains("(\"true\" | \"false\")")
+    } else {
+        assert false
+    }
+
+    let lark_fmt = FreeformFormat.Lark { grammar: "  start : /[a-z]+/\n", field: .Some("code") }
+    let lark_custom = freeform_resolve(multi, .Some(lark_fmt), false, ["lark"])
+    if lark_custom is .Some(c) {
+        let g = freeform_grammar(c) ?? FreeformGrammar { syntax: "", definition: "" }
+        assert g.definition.contains("  fb_start : /[a-z]+/")
+    } else {
+        assert false
+    }
+
+    let regex_fmt = FreeformFormat.Regex { pattern: "a/b\\/c", field: .Some("code") }
+    let regex_custom = freeform_resolve(multi, .Some(regex_fmt), false, ["regex", "lark"])
+    if regex_custom is .Some(c) {
+        let g = freeform_grammar(c) ?? FreeformGrammar { syntax: "", definition: "" }
+        assert g.definition.contains("fb_start: /a\\/b\\/c/")
+    } else {
+        assert false
+    }
+
+    // Unsupported option type (object) stays a JSON tool.
+    let bad_opt = ToolDef {
+        name: "x",
+        description: "x",
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"},\"meta\":{\"type\":\"object\"}},\"required\":[\"code\"]}",
+    }
+    assert freeform_resolve(bad_opt, .Some(.Text { field: .Some("code") }), false, ["text", "lark"]).is_none()
+}
+
+test "freeform_parse, freeform_to_raw, stream helpers, and item ID rules" {
+    let multi = ToolDef {
+        name: "execute",
+        description: "Exec",
+        parameters_json: "{\"type\":\"object\",\"properties\":{\"code\":{\"type\":\"string\"},\"timeout\":{\"type\":\"integer\"}},\"required\":[\"code\"]}",
+    }
+    let .Some(custom) = freeform_resolve(multi, .Some(.Text { field: .Some("code") }), false, ["text"]) else {
+        fail ais_invalid_out("expected custom")
+    }
+
+    // Round-trip with preserved header spacing for prompt-cache stability.
+    let raw = "// @options:  { \"timeout\" : 500 }\nreturn 1 + 1"
+    let parsed = freeform_parse(.Some(FreeformCustom {
+        field: custom.field.clone(),
+        format: aioff_clone_format(custom.format),
+        options: .Some(FreeformOptions {
+            fields: [FreeformOptionField { name: "timeout", schema_json: "{\"type\":\"integer\"}", required: false }],
+            description: "",
+        }),
+    }), raw)
+    assert parsed.header == .Some("// @options:  { \"timeout\" : 500 }")
+    assert parsed.input_json == "{\"timeout\":500,\"code\":\"return 1 + 1\"}"
+    assert freeform_to_raw(custom, parsed.input_json, parsed.header) == raw
+
+    // Changed option rewrites header; short/invalid header does not panic.
+    assert freeform_to_raw(custom, "{\"timeout\":999,\"code\":\"hi\"}", .Some("x")) == "// @options: {\"timeout\":999}\nhi"
+    assert freeform_to_raw(custom, "{\"code\":\"hi\"}", .None) == "hi"
+    assert freeform_to_raw(custom, "{\"code\":123}", .None) == "{\"code\":123}"
+    assert freeform_to_raw(custom, "null", .None) == "{}"
+
+    // Malformed options line stays raw text so downstream JSON parsing fails.
+    let bad_raw = "// @options: [1,2]\ncode"
+    let bad_parsed = freeform_parse(.Some(custom), bad_raw)
+    assert bad_parsed.input_json == bad_raw
+    assert bad_parsed.header.is_none()
+
+    // Undeclared custom tool fills "input".
+    let undef = freeform_parse(.None, "hello")
+    assert undef.input_json == "{\"input\":\"hello\"}"
+    assert freeform_stream_start(.None, "a\"b\n") == "{\"input\":\"a\\\"b\\n"
+    assert freeform_stream_delta("x\\y") == "x\\\\y"
+    assert freeform_metadata_json("ctc_1", true) == "{\"itemId\":\"ctc_1\",\"custom\":true}"
+    assert freeform_metadata_json("fc_1", false) == "{\"itemId\":\"fc_1\"}"
+    assert freeform_keeps_item_id(.Some("{\"openai\":{\"itemId\":\"ctc_1\",\"custom\":true}}"), "openai", true)
+    assert !freeform_keeps_item_id(.Some("{\"openai\":{\"itemId\":\"ctc_1\",\"custom\":true}}"), "openai", false)
+    assert freeform_keeps_item_id(.Some("{\"openai\":{\"itemId\":\"fc_1\"}}"), "openai", false)
+    assert freeform_keeps_item_id(.None, "openai", false)
+    assert !freeform_keeps_item_id(.None, "openai", true)
+}
