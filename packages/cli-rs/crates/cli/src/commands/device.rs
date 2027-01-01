@@ -10,9 +10,10 @@ use indexmap::IndexMap;
 use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
-    ConflictError, DeviceCapability, DeviceInfo, DeviceNotFoundError, DeviceStatus, DeviceTransport, DeviceUpdateResult,
-    ExperimentalDeviceAddInput, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput, ForbiddenError,
-    InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState, ServiceUnavailableError,
+    ConflictError, DeviceCapability, DeviceInfo, DeviceNotFoundError, DeviceStatus, DeviceTransport,
+    DeviceUpdateResult, ExperimentalDeviceAddInput, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput,
+    ForbiddenError, InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState,
+    ServiceUnavailableError,
 };
 use opencode_util::{bail, error};
 
