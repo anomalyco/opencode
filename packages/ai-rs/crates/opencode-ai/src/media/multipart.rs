@@ -138,7 +138,11 @@ impl MultipartForm {
                     buf.put_slice(b"Content-Disposition: form-data; name=\"");
                     buf.put_slice(escape_header_param(name).as_bytes());
                     buf.put_slice(b"\"\r\n\r\n");
-                    buf.put_slice(value.as_bytes());
+                    if value.contains('\0') {
+                        buf.extend(value.bytes().filter(|byte| *byte != 0));
+                    } else {
+                        buf.put_slice(value.as_bytes());
+                    }
                     buf.put_slice(b"\r\n");
                 }
                 #[cfg(any_media_modality)]

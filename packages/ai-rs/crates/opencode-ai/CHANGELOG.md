@@ -69,6 +69,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **NUL bytes in prompts:** outgoing request bodies now drop `\0` from every string and key (language, compaction, checkpoint, decision, extraction, embedding, and media JSON plus multipart text fields), so one NUL from shell output (for example `printf 'HEAD\000multi_ack'`) no longer makes every later request in the session fail on providers that reject it (`String must not contain null bytes`), compaction replays included. Bodies without a NUL are serialized unchanged without a copy. Mirrors `@opencode/ai`'s sanitizer.
 - **API path overrides on image and video:** honored `ApiOverrides::path` on inline/streamed image requests and queued media submit requests (matching language, decision, embedding, extraction, speech, and transcription, and `@opencode/ai`).
 - **Compaction request headers:** `ApiOverrides::request_headers` and protocol `fixed_headers` now also run on `compact` and `compact_checkpoint` requests (matching `generate` and `stream`).
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.

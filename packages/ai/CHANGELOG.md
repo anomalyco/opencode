@@ -24,6 +24,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **NUL bytes in prompts:** the outgoing request sanitizer now drops `\u0000` from strings and keys as well as repairing lone surrogates, so one NUL from shell output (for example `printf 'HEAD\000multi_ack'`) no longer makes every later request in the session fail on providers that reject it (`String must not contain null bytes`), compaction replays included.
 - **Tool loop cancellation:** `ai.loop` from `@opencode/ai` no longer starts a step's remaining tools when an earlier one aborts the call's `signal`.
 - **Auth header errors and redaction:** validate credential header values with Fetch `Headers` before sending so malformed values fail with a sanitized `Authentication` error (`Invalid header value for "<name>"`) without echoing the raw value or `TypeError` cause, and include `api-key` and `x-goog-api-key` in Effect's `Headers.CurrentRedactedNames` during request execution.
 - **Bedrock Converse:** lower portable `reasoning` toggles on non-Anthropic models to `reasoningConfig: { type: "disabled" | "enabled" }` for `amazon.nova` and `effort: "none" | "high"` for other models (omitting Claude-only `thinking` budgets) instead of Anthropic `thinking`.

@@ -4,12 +4,23 @@ import { Secret } from "../secret.js"
 import { isRecord } from "./record.js"
 
 /**
- * Replace lone UTF-16 surrogates in every string, key and nested value. Unchanged
- * subtrees are returned by reference so requests with large histories are not copied.
+ * Make one string safe to send: repair lone UTF-16 surrogates and drop NUL bytes. A NUL is
+ * well-formed UTF-16, so providers reject it separately (`String must not contain null bytes`);
+ * it arrives from shell output and stays in history, where every later request replays it.
+ * Strings that need neither are returned by reference.
+ */
+const repair = (value: string) => {
+  const wellFormed = value.isWellFormed() ? value : value.toWellFormed()
+  return wellFormed.includes("\u0000") ? wellFormed.replaceAll("\u0000", "") : wellFormed
+}
+
+/**
+ * Replace lone UTF-16 surrogates and drop NUL bytes in every string, key and nested value.
+ * Unchanged subtrees are returned by reference so requests with large histories are not copied.
  */
 export const sanitizeSurrogates = <T>(value: T): T => {
   // A generic `T` doesn't narrow on `typeof`, so each branch returns the kind it was given as `T`.
-  if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
+  if (typeof value === "string") return repair(value) as T
   if (Array.isArray(value)) {
     if (Object.getPrototypeOf(value) !== Array.prototype) return value.map(sanitizeSurrogates) as T
     let items: unknown[] | undefined
@@ -38,7 +49,7 @@ export const sanitizeSurrogates = <T>(value: T): T => {
   for (const key in value) {
     if (!Object.hasOwn(value, key)) continue
     const entry = value[key]
-    const nextKey = key.isWellFormed() ? key : key.toWellFormed()
+    const nextKey = repair(key)
     const nextEntry = sanitizeSurrogates(entry)
     if (entries !== undefined) {
       entries.push([nextKey, nextEntry])
