@@ -171,6 +171,41 @@ priv fn open_output_file(path: str) -> std.Result<std.os.Fd, str> needs { std.sy
     }
 }
 
+/// Merges `overrides` onto the worker's own environment because `std.sys.Command.env = .Some(...)`
+/// replaces the entire child environment instead of extending it. Matches `Command.env = .None` by
+/// omitting Blood's internal profiling channel variables unless explicitly overridden.
+priv fn merge_child_env(overrides: Vec<worker_proto.EnvEntry>) -> Vec<str> needs { std.sys.Env } {
+    let fold_case = std.sys.EnvCase.host() is .AsciiFold
+    let base = std.sys.Env.vars()
+    let out = Vec.with_capacity<str>(base.len() + overrides.len())
+    for i: u64 in 0u64..base.len() {
+        let (key, value) = base[i]
+        if key == "BLOOD_PROFILE_STATS_FD"
+            || key == "BLOOD_PROFILE_ALLOC_SITES"
+            || key == "BLOOD_PROFILE_STATS_PPID"
+        {
+            continue
+        }
+        let overridden = for j: u64 in 0u64..overrides.len() {
+            let same = if fold_case {
+                std.text.eq_ignore_ascii_case(key, overrides[j].key)
+            } else {
+                key == overrides[j].key
+            }
+            if same { break true }
+        } else {
+            false
+        }
+        if !overridden {
+            out.push("${key}=${value}")
+        }
+    }
+    for i: u64 in 0u64..overrides.len() {
+        out.push("${overrides[i].key}=${overrides[i].value}")
+    }
+    out
+}
+
 pub fn ProcessManager.start(
     mut pm: ProcessManager,
     id: str,
@@ -179,7 +214,7 @@ pub fn ProcessManager.start(
     env: Vec<worker_proto.EnvEntry>,
     want_stdin: bool,
     output_file: Option<str>,
-) -> worker_proto.FromWorker needs { std.sys.Process, std.sys.Fs } {
+) -> worker_proto.FromWorker needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     if find_proc(pm, id) is .Some(_) {
         return worker_proto.FromWorker.Failed {
             id: id.clone(),
@@ -215,11 +250,7 @@ pub fn ProcessManager.start(
     }
     cmd.cwd = cwd.clone()
     if !env.is_empty() {
-        let env_vec = Vec.with_capacity<str>(env.len())
-        for i: u64 in 0u64..env.len() {
-            env_vec.push("${env[i].key}=${env[i].value}")
-        }
-        cmd.env = .Some(env_vec)
+        cmd.env = .Some(merge_child_env(env))
     }
     let spawned: std.Result<std.sys.IoChild, str> = try {
         std.Result.Ok { value: std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())? }

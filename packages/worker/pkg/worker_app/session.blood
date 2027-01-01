@@ -115,7 +115,7 @@ pub fn dispatch_to_worker(
     mut pm: worker_engine.ProcessManager,
     msg: worker_proto.ToWorker,
     max_message: u64,
-) -> Vec<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs } {
+) -> Vec<worker_proto.FromWorker> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
     let out = Vec.new<worker_proto.FromWorker>()
     match msg {
         .Start { id, argv, cwd, env, stdin, output_file } => {

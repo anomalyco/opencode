@@ -115,6 +115,88 @@ test "process manager spawn, stdin, output, attach, exit" {
     }
 }
 
+test "process manager inherits worker env and applies overrides" {
+    provide { std.sys.Host } {
+        let .Some(expected_home) = std.sys.Env.var("HOME") else {
+            assert false
+            return ()
+        }
+        assert !expected_home.is_empty()
+        let expected_user = std.sys.Env.var("USER") ?? ""
+        let override_home = "/tmp/ocw-override-home"
+        assert expected_home != override_home
+
+        let pm = ProcessManager.new()
+        let st1 = pm.start(
+            "p-inherit",
+            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""],
+            "/",
+            [worker_proto.EnvEntry { key: "OCW_TEST_EXTRA", value: "added" }],
+            false,
+            .None,
+        )
+        assert st1 is .Started { .. }
+
+        let out1 = Vec.new<u8>()
+        let exit1 = false
+        for _step: u64 in 0u64..100u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { id, data, .. } {
+                    if id == "p-inherit" { std.Vec.push_bytes(mut out1, data.view_of()) }
+                }
+                if evs[i] is .Exit { id, code, .. } {
+                    if id == "p-inherit" {
+                        assert code == .Some(0i32)
+                        exit1 = true
+                    }
+                }
+            }
+            if exit1 { break }
+        }
+
+        let st2 = pm.start(
+            "p-override",
+            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""],
+            "/",
+            [
+                worker_proto.EnvEntry { key: "HOME", value: override_home.clone() },
+                worker_proto.EnvEntry { key: "OCW_TEST_EXTRA", value: "replaced" },
+            ],
+            false,
+            .None,
+        )
+        assert st2 is .Started { .. }
+
+        let out2 = Vec.new<u8>()
+        let exit2 = false
+        for _step: u64 in 0u64..100u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { id, data, .. } {
+                    if id == "p-override" { std.Vec.push_bytes(mut out2, data.view_of()) }
+                }
+                if evs[i] is .Exit { id, code, .. } {
+                    if id == "p-override" {
+                        assert code == .Some(0i32)
+                        exit2 = true
+                    }
+                }
+            }
+            if exit2 { break }
+        }
+
+        ProcessManager.shutdown_all(move pm)
+
+        let s1: Option<str> = try { .Some(std.text.from_utf8(out1)?) } catch { std.Malformed { .. } => .None }
+        let s2: Option<str> = try { .Some(std.text.from_utf8(out2)?) } catch { std.Malformed { .. } => .None }
+        assert exit1
+        assert s1 == .Some("HOME=[${expected_home}] USER=[${expected_user}] EXTRA=[added]\n")
+        assert exit2
+        assert s2 == .Some("HOME=[${override_home}] USER=[${expected_user}] EXTRA=[replaced]\n")
+    }
+}
+
 test "disk output segment rotation, bounded partial-offset replay, and cleanup" {
     provide { std.sys.Host } {
         let td = std.r#test.TempDir.with_prefix("ocw-disk-")?
@@ -458,7 +540,7 @@ test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
     }
 }
 
-priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let out_file = std.path.join(std.path.join(dir, "logs"), "cmd.out")
     let ring_dir = DiskOutput.prepare_output_dir(dir)?
 
