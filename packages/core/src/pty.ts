@@ -1,6 +1,7 @@
 export * as Pty from "./pty.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { stripLauncherEnv } from "@opencode/util/launcher-env"
 import type { Disp, Proc } from "#pty"
 import { Context, Effect, Layer, Schema, Types } from "effect"
 import { Pty } from "@opencode/schema/pty"
@@ -181,8 +182,10 @@ const layer = Layer.effect(
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
+      // The standalone Node launcher points these at its own extracted assets; an opencode started in the terminal
+      // must use its own.
       const env = {
-        ...process.env,
+        ...stripLauncherEnv(process.env),
         ...input.env,
         TERM: "xterm-256color",
         OPENCODE_TERMINAL: "1",

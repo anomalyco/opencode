@@ -1,4 +1,5 @@
 import { Config } from "effect"
+import { stripLauncherEnv } from "@opencode/util/launcher-env"
 
 // Every environment variable the CLI reads, in one place. Consumers yield
 // these instead of touching process.env so the full surface stays visible,
@@ -12,11 +13,11 @@ export const password = Config.Redacted("OPENCODE_PASSWORD").pipe(
   Config.withDefault(undefined),
 )
 
+// Asset paths the standalone Node launcher set for this process are not the user's environment.
 export function session() {
   return Object.fromEntries(
-    Object.entries(process.env).filter(
-      (entry): entry is [string, string] =>
-        entry[1] !== undefined && entry[0] !== "OPENCODE_PASSWORD" && entry[0] !== "OPENCODE_SERVER_PASSWORD",
+    Object.entries(stripLauncherEnv(process.env)).filter(
+      ([name]) => name !== "OPENCODE_PASSWORD" && name !== "OPENCODE_SERVER_PASSWORD",
     ),
   )
 }
