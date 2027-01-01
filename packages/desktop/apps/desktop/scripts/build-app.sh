@@ -711,7 +711,9 @@ p2p_src=""
 for cand in \
   "${OPENCODE_P2P_LIB:-}" \
   "$ROOT/../../node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib" \
-  "$ROOT/../../node_modules/.bun/node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib"; do
+  "$ROOT/../../packages/core/node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib" \
+  "$ROOT/../../node_modules/.bun/node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib" \
+  "$ROOT/../../node_modules/.bun/@anomaly+p2p-darwin-$p2p_arch@"*/"node_modules/@anomaly/p2p-darwin-$p2p_arch/libblood_p2p.dylib"; do
   if [ -n "$cand" ] && [ -f "$cand" ]; then
     p2p_src="$cand"
     break

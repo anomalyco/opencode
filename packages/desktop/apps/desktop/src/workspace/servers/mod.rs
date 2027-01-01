@@ -259,6 +259,8 @@ struct Registry {
     list: Vec<Server>,
     #[cfg(not(target_arch = "wasm32"))]
     handoff_gen: std::collections::HashMap<String, u64>,
+    #[cfg(not(target_arch = "wasm32"))]
+    handoff_inflight: std::collections::HashSet<String>,
 }
 
 thread_local! {
@@ -468,6 +470,7 @@ fn apply_worker_handoff_result(url: &str, seq: u64, res: Result<String, String>,
                 if r.handoff_gen.get(url).copied() != Some(seq) {
                     return false;
                 }
+                r.handoff_inflight.remove(url);
                 let Some(entry) = r.list.iter_mut().find(|x| x.url == url) else {
                     return false;
                 };
@@ -486,6 +489,7 @@ fn apply_worker_handoff_result(url: &str, seq: u64, res: Result<String, String>,
                 if r.handoff_gen.get(url).copied() != Some(seq) {
                     return true;
                 }
+                r.handoff_inflight.remove(url);
                 if let Some(entry) = r.list.iter_mut().find(|x| x.url == url) {
                     entry.worker_enabled = Some(false);
                     bump_version();
@@ -517,9 +521,10 @@ fn start_enable_handoff(entry: &Server, seq: u64, deliver: HandoffDeliver) {
         return;
     };
     let url = entry.url.clone();
+    let key = url.clone();
     let pub_hex = server_pub_hex_of(entry);
     let relays = entry.relays.clone().unwrap_or_default();
-    worker_handoff::enable_worker_for_server(client_srv, pub_hex, relays, move |res| {
+    worker_handoff::enable_worker_for_server(key, client_srv, pub_hex, relays, move |res| {
         deliver(Box::new(move |s: &mut crate::App, _: &mut rune::Tx| {
             apply_worker_handoff_result(&url, seq, res, s);
         }) as crate::jobs::Apply);
@@ -545,7 +550,7 @@ pub(super) fn add_saved(server: machine::Saved, deliver: Option<HandoffDeliver>)
         p2p_device_id: server.http.p2p_device_id,
         worker_server_pub: None,
     };
-    let (saved_entry, prev_worker, handoff_gen) = with(|r| {
+    let (saved_entry, prev_worker, prev_inflight, handoff_gen) = with(|r| {
         let prev = match r.list.iter_mut().find(|x| x.url == url) {
             Some(x) => {
                 let prev_w = x.worker_enabled;
@@ -579,12 +584,23 @@ pub(super) fn add_saved(server: machine::Saved, deliver: Option<HandoffDeliver>)
             }
         };
         #[cfg(not(target_arch = "wasm32"))]
-        let seq = if want_worker || prev == Some(true) { bump_handoff_gen(r, &url) } else { 0 };
+        let was_inflight = r.handoff_inflight.remove(&url);
+        #[cfg(target_arch = "wasm32")]
+        let was_inflight = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let seq = if want_worker || prev == Some(true) || was_inflight {
+            if want_worker && deliver.is_some() {
+                r.handoff_inflight.insert(url.clone());
+            }
+            bump_handoff_gen(r, &url)
+        } else {
+            0
+        };
         #[cfg(target_arch = "wasm32")]
         let seq = 0u64;
         bump_version();
         save(&r.list);
-        (entry, prev, seq)
+        (entry, prev, was_inflight, seq)
     });
     changed();
     #[cfg(not(target_arch = "wasm32"))]
@@ -592,13 +608,17 @@ pub(super) fn add_saved(server: machine::Saved, deliver: Option<HandoffDeliver>)
         if let Some(deliver) = deliver {
             start_enable_handoff(&saved_entry, handoff_gen, deliver);
         }
-    } else if prev_worker == Some(true)
+    } else if (prev_worker == Some(true) || prev_inflight)
         && let Some(client_srv) = registry::server_for(&saved_entry.clone().into_conn())
     {
-        worker_handoff::disable_worker_for_server(client_srv, server_pub_hex_of(&saved_entry));
+        worker_handoff::disable_worker_for_server(
+            saved_entry.url.clone(),
+            client_srv,
+            server_pub_hex_of(&saved_entry),
+        );
     }
     #[cfg(target_arch = "wasm32")]
-    let _ = (want_worker, saved_entry, prev_worker, handoff_gen, deliver);
+    let _ = (want_worker, saved_entry, prev_worker, prev_inflight, handoff_gen, deliver);
 }
 
 /// `servers.remove`.
@@ -607,21 +627,29 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
         #[cfg(not(target_arch = "wasm32"))]
+        let had_inflight = r.handoff_inflight.remove(url);
+        #[cfg(not(target_arch = "wasm32"))]
         let _ = bump_handoff_gen(r, url);
+        #[cfg(target_arch = "wasm32")]
+        let had_inflight = false;
         bump_version();
         save(&r.list);
-        Some((server, at))
+        Some((server, at, had_inflight))
     });
     if gone.is_some() && crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(url); }
     #[cfg(not(target_arch = "wasm32"))]
-    if let Some((ref server, _)) = gone
-        && (server.worker_enabled == Some(true) || server.worker_server_pub.is_some())
+    if let Some((ref server, _, had_inflight)) = gone
+        && (server.worker_enabled == Some(true) || server.worker_server_pub.is_some() || had_inflight)
         && let Some(client_srv) = registry::server_for(&server.clone().into_conn())
     {
-        worker_handoff::disable_worker_for_server(client_srv, server_pub_hex_of(server));
+        worker_handoff::disable_worker_for_server(
+            server.url.clone(),
+            client_srv,
+            server_pub_hex_of(server),
+        );
     }
     changed();
-    gone
+    gone.map(|(server, at, _)| (server, at))
 }
 
 /// A removed server's Undo: listed again at `index`, password and name as they were.
@@ -640,7 +668,12 @@ pub fn put_back(s: &crate::App, mut server: Server, index: usize) {
         let at = index.min(r.list.len());
         r.list.insert(at, server);
         #[cfg(not(target_arch = "wasm32"))]
-        let seq = if want_worker { bump_handoff_gen(r, &url) } else { 0 };
+        let seq = if want_worker {
+            r.handoff_inflight.insert(url.clone());
+            bump_handoff_gen(r, &url)
+        } else {
+            0
+        };
         #[cfg(target_arch = "wasm32")]
         let seq = 0u64;
         bump_version();

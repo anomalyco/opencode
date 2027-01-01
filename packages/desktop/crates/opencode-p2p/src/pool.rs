@@ -311,22 +311,32 @@ impl P2pClient {
                     }
                 }
 
-                let overlapping =
-                    entries.iter_mut().find(|e| relays_overlap(&e.relays, &relays));
-                match overlapping {
-                    Some(entry) => {
-                        merge_relays(&mut entry.relays, &relays);
-                        match &entry.slot {
+                let overlap_idx = entries.iter().position(|e| relays_overlap(&e.relays, &relays));
+                match overlap_idx {
+                    Some(idx) => {
+                        // Exclude relays owned by other live/binding endpoints for this
+                        // `client_seed` so failover never triggers `duplicate_login`.
+                        let safe_relays: Vec<String> = relays
+                            .iter()
+                            .filter(|url| {
+                                !entries.iter().enumerate().any(|(j, other)| {
+                                    j != idx && other.relays.iter().any(|u| u == *url)
+                                })
+                            })
+                            .cloned()
+                            .collect();
+                        merge_relays(&mut entries[idx].relays, &safe_relays);
+                        match &entries[idx].slot {
                             EndpointSlot::Ready(ep) => {
                                 let ep = ep.clone();
                                 drop(st);
                                 for dead in dead_eps {
                                     dead.shutdown_wait(Duration::from_millis(200));
                                 }
-                                ep.add_relays(&relays);
+                                ep.add_relays(&safe_relays);
                                 return Ok((ep, true));
                             }
-                            EndpointSlot::Binding(gate) => Some(Arc::clone(gate)),
+                            EndpointSlot::Binding(gate) => Some((Arc::clone(gate), safe_relays)),
                         }
                     }
                     None => {
@@ -351,7 +361,7 @@ impl P2pClient {
                 dead.shutdown_wait(Duration::from_millis(200));
             }
 
-            if let Some(gate) = waiter {
+            if let Some((gate, safe_relays)) = waiter {
                 let (lock, cvar) = &*gate;
                 let mut res = lock.lock().unwrap_or_else(PoisonError::into_inner);
                 loop {
@@ -362,7 +372,7 @@ impl P2pClient {
                         EndpointBindResult::Ready(ep) if ep.is_usable() => {
                             let ep = ep.clone();
                             drop(res);
-                            ep.add_relays(&relays);
+                            ep.add_relays(&safe_relays);
                             return Ok((ep, true));
                         }
                         EndpointBindResult::Ready(_) => break,

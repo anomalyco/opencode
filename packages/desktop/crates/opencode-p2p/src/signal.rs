@@ -148,21 +148,20 @@ impl SignalClient {
         matches!(self.state, SignalState::Fatal(_) | SignalState::Closed)
     }
 
-    /// Merges any newly requested relay URLs into this endpoint's candidate list without
-    /// duplicating existing entries or tearing down a live relay session.
+    /// Merges newly requested relay URLs without duplicating entries; resets retry backoff when
+    /// disconnected so newly added failover relays are tried promptly.
     pub(crate) fn add_relays(&mut self, relays: &[String]) {
-        let was_empty = self.urls.is_empty();
+        let mut added = false;
         for url in relays {
             let trimmed = url.trim();
             if !trimmed.is_empty() && !self.urls.iter().any(|u| u == trimmed) {
                 self.urls.push(trimmed.to_owned());
+                added = true;
             }
         }
-        if was_empty
-            && !self.urls.is_empty()
-            && let SignalState::Disconnected { retry_at, .. } = &mut self.state
-        {
+        if added && let SignalState::Disconnected { retry_at, attempt } = &mut self.state {
             *retry_at = Instant::now();
+            *attempt = 0;
         }
     }
 

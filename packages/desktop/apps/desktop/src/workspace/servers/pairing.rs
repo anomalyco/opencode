@@ -452,7 +452,7 @@ pub(super) async fn pair(
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(link) = pairing_link(value)
         && is_four_word_code(&link.code)
-        && !(keep_http_origin && !link.urls.is_empty())
+        && !(keep_http_origin && link.urls.iter().any(|u| !is_loopback(u)))
     {
         match try_pair_p2p(attempt, &link).await {
             P2pPairOutcome::Done(ev) => return (ev, None),

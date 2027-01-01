@@ -242,13 +242,19 @@ if ($Payload) {
         & $js (Join-Path $root 'scripts/fetch-cli.mjs') --target "windows-$Arch" --dest $stage --channel $channel
         if ($LASTEXITCODE -ne 0) { throw 'fetching bundled opencode-cli failed' }
     }
+    $p2pBunMatches = @(
+        Get-Item -Path (Join-Path $root "../../node_modules/.bun/@anomaly+p2p-win32-$Arch@*/node_modules/@anomaly/p2p-win32-$Arch/blood_p2p.dll") -ErrorAction SilentlyContinue
+        Get-Item -Path (Join-Path $root "../../node_modules/.bun/@anomaly+p2p-win32-$Arch@*/node_modules/@anomaly/p2p-win32-$Arch/libblood_p2p.dll") -ErrorAction SilentlyContinue
+    ) | ForEach-Object { $_.FullName }
     $p2pCandidates = @(
         $env:OPENCODE_P2P_LIB,
         (Join-Path $root "../../node_modules/@anomaly/p2p-win32-$Arch/blood_p2p.dll"),
         (Join-Path $root "../../node_modules/@anomaly/p2p-win32-$Arch/libblood_p2p.dll"),
+        (Join-Path $root "../../packages/core/node_modules/@anomaly/p2p-win32-$Arch/blood_p2p.dll"),
+        (Join-Path $root "../../packages/core/node_modules/@anomaly/p2p-win32-$Arch/libblood_p2p.dll"),
         (Join-Path $root "../../node_modules/.bun/node_modules/@anomaly/p2p-win32-$Arch/blood_p2p.dll"),
         (Join-Path $root "../../node_modules/.bun/node_modules/@anomaly/p2p-win32-$Arch/libblood_p2p.dll")
-    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
+    ) + $p2pBunMatches | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) }
     $p2pSrc = $p2pCandidates | Select-Object -First 1
     if ($p2pSrc) {
         Copy-Item -LiteralPath $p2pSrc -Destination (Join-Path $stage (Split-Path -Leaf $p2pSrc))

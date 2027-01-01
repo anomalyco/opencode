@@ -25,12 +25,14 @@ type EnableCallback = Box<dyn FnOnce(Result<String, String>) + Send + 'static>;
 
 enum HandoffOp {
     Enable {
+        server_key: String,
         server: Server,
         server_pub_hex: Option<String>,
         relays: Vec<String>,
         on_done: EnableCallback,
     },
     Disable {
+        server_key: String,
         server: Server,
         server_pub_hex: Option<String>,
     },
@@ -44,17 +46,26 @@ fn queue() -> &'static Sender<HandoffOp> {
         let _ = std::thread::Builder::new()
             .name("opencode-worker-handoff".to_owned())
             .spawn(move || {
+                let mut known_pubs: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
                 while let Ok(op) = rx.recv() {
                     match op {
-                        HandoffOp::Enable { server, server_pub_hex, relays, on_done } => {
+                        HandoffOp::Enable { server_key, server, server_pub_hex, relays, on_done } => {
                             let res = run_enable(server, server_pub_hex, relays);
-                            if let Err(ref err) = res {
-                                eprintln!("opencode-rune: worker handoff failed: {err}");
+                            match &res {
+                                Ok(resolved_pub) => {
+                                    known_pubs.insert(server_key, resolved_pub.clone());
+                                }
+                                Err(err) => {
+                                    eprintln!("opencode-rune: worker handoff failed: {err}");
+                                }
                             }
                             on_done(res);
                         }
-                        HandoffOp::Disable { server, server_pub_hex } => {
-                            run_disable(server, server_pub_hex);
+                        HandoffOp::Disable { server_key, server, server_pub_hex } => {
+                            let cached_pub = known_pubs.remove(&server_key);
+                            let effective_pub = server_pub_hex.or(cached_pub);
+                            run_disable(server, effective_pub);
                         }
                     }
                 }
@@ -267,12 +278,14 @@ fn run_disable(server: Server, server_pub_hex: Option<String>) {
 /// `opencode-worker add-server --reload` + `start` if needed) and invokes `on_done` with the
 /// resolved 64-hex `serverPub` or an error description.
 pub(crate) fn enable_worker_for_server(
+    server_key: String,
     server: Server,
     server_pub_hex: Option<String>,
     relays: Vec<String>,
     on_done: impl FnOnce(Result<String, String>) + Send + 'static,
 ) {
     let _ = queue().send(HandoffOp::Enable {
+        server_key,
         server,
         server_pub_hex,
         relays,
@@ -281,7 +294,12 @@ pub(crate) fn enable_worker_for_server(
 }
 
 /// Enqueues serialized worker unlinking (`DELETE /api/experimental/device/self/worker` +
-/// `opencode-worker remove-server --pub <hex> --reload`), best-effort.
-pub(crate) fn disable_worker_for_server(server: Server, server_pub_hex: Option<String>) {
-    let _ = queue().send(HandoffOp::Disable { server, server_pub_hex });
+/// `opencode-worker remove-server --pub <hex> --reload`), best-effort. Falls back to the
+/// queue-cached `resolved_pub` for `server_key` when a preceding `Enable` was still in flight.
+pub(crate) fn disable_worker_for_server(
+    server_key: String,
+    server: Server,
+    server_pub_hex: Option<String>,
+) {
+    let _ = queue().send(HandoffOp::Disable { server_key, server, server_pub_hex });
 }

@@ -134,10 +134,15 @@ office_out=$("$root/usr/bin/$slug" --office-check 2>&1) || {
 echo "package-linux: $office_out" >&2
 p2p_rpm_files=""
 p2p_src=""
+shopt -s nullglob
+p2p_bun_globs=("$repo_root/../../node_modules/.bun/@anomaly+p2p-linux-$arch@"*/"node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so")
+shopt -u nullglob
 for cand in \
   "${OPENCODE_P2P_LIB:-}" \
   "$repo_root/../../node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
-  "$repo_root/../../node_modules/.bun/node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so"; do
+  "$repo_root/../../packages/core/node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
+  "$repo_root/../../node_modules/.bun/node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
+  "${p2p_bun_globs[@]}"; do
   if [[ -n $cand && -f $cand ]]; then
     p2p_src="$cand"
     break
