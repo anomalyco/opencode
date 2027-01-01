@@ -2018,6 +2018,18 @@ export interface ExperimentalMcpApi<E = never> {
     readonly call: ExperimentalMcpAppCallOperation<E>
   }
   readonly client: { readonly token: ExperimentalMcpClientTokenOperation<E> }
+
+  /** @deprecated Use `client.mcp.add`. Removed in the next minor. */
+  readonly add: McpAddOperation<E>
+
+  /** @deprecated Use `client.mcp.remove`. Removed in the next minor. */
+  readonly remove: McpRemoveOperation<E>
+
+  /** @deprecated Use `client.mcp.connect`. Removed in the next minor. */
+  readonly connect: McpConnectOperation<E>
+
+  /** @deprecated Use `client.mcp.disconnect`. Removed in the next minor. */
+  readonly disconnect: McpDisconnectOperation<E>
 }
 
 export type CredentialListOutput = ReadonlyArray<Credential.Entry>
@@ -3591,6 +3603,42 @@ export type IntegrationWellknownAddOutput = ExperimentalIntegrationWellknownAddO
 
 /** @deprecated Use `ExperimentalIntegrationWellknownAddOperation`. Removed in the next minor. */
 export type IntegrationWellknownAddOperation<E = never> = ExperimentalIntegrationWellknownAddOperation<E>
+
+/** @deprecated Use `McpAddInput`. Removed in the next minor. */
+export type ExperimentalMcpAddInput = McpAddInput
+
+/** @deprecated Use `McpAddOutput`. Removed in the next minor. */
+export type ExperimentalMcpAddOutput = McpAddOutput
+
+/** @deprecated Use `McpAddOperation`. Removed in the next minor. */
+export type ExperimentalMcpAddOperation<E = never> = McpAddOperation<E>
+
+/** @deprecated Use `McpRemoveInput`. Removed in the next minor. */
+export type ExperimentalMcpRemoveInput = McpRemoveInput
+
+/** @deprecated Use `McpRemoveOutput`. Removed in the next minor. */
+export type ExperimentalMcpRemoveOutput = McpRemoveOutput
+
+/** @deprecated Use `McpRemoveOperation`. Removed in the next minor. */
+export type ExperimentalMcpRemoveOperation<E = never> = McpRemoveOperation<E>
+
+/** @deprecated Use `McpConnectInput`. Removed in the next minor. */
+export type ExperimentalMcpConnectInput = McpConnectInput
+
+/** @deprecated Use `McpConnectOutput`. Removed in the next minor. */
+export type ExperimentalMcpConnectOutput = McpConnectOutput
+
+/** @deprecated Use `McpConnectOperation`. Removed in the next minor. */
+export type ExperimentalMcpConnectOperation<E = never> = McpConnectOperation<E>
+
+/** @deprecated Use `McpDisconnectInput`. Removed in the next minor. */
+export type ExperimentalMcpDisconnectInput = McpDisconnectInput
+
+/** @deprecated Use `McpDisconnectOutput`. Removed in the next minor. */
+export type ExperimentalMcpDisconnectOutput = McpDisconnectOutput
+
+/** @deprecated Use `McpDisconnectOperation`. Removed in the next minor. */
+export type ExperimentalMcpDisconnectOperation<E = never> = McpDisconnectOperation<E>
 
 /** @deprecated Use `ExperimentalMcpClientTokenInput`. Removed in the next minor. */
 export type McpClientTokenInput = ExperimentalMcpClientTokenInput

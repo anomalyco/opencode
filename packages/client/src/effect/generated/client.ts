@@ -2710,6 +2710,20 @@ const adaptClient = (raw: RawClient) => {
         add: client.experimental.integration.wellknown.add,
       },
     },
+    experimental: {
+      ...client.experimental,
+      mcp: {
+        ...client.experimental.mcp,
+        /** @deprecated Use `client.mcp.add`. Removed in the next minor. */
+        add: client.mcp.add,
+        /** @deprecated Use `client.mcp.remove`. Removed in the next minor. */
+        remove: client.mcp.remove,
+        /** @deprecated Use `client.mcp.connect`. Removed in the next minor. */
+        connect: client.mcp.connect,
+        /** @deprecated Use `client.mcp.disconnect`. Removed in the next minor. */
+        disconnect: client.mcp.disconnect,
+      },
+    },
     mcp: {
       ...client.mcp,
       /** @deprecated Use `client.experimental.mcp.client`. Removed in the next minor. */

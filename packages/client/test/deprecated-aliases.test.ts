@@ -13,7 +13,7 @@ import { HttpClient } from "effect/http"
 import { OpenCode as EffectOpenCode } from "../src/effect/index"
 import { OpenCode as PromiseOpenCode } from "../src/promise/index"
 
-// The pre-experimental paths stay until the next minor.
+// Former paths (pre-experimental and graduated) stay until the next minor.
 const aliases = (omitEndpoints: ReadonlySet<string>) =>
   compile(ClientApi, { groupNames, omitEndpoints, namespace: clientNamespace, aliases: deprecatedClientPaths }).aliases ?? []
 
@@ -23,18 +23,18 @@ const at = (root: unknown, path: ReadonlyArray<string>) =>
 const expectSameFunctions = (client: unknown, list: ReturnType<typeof aliases>) => {
   expect(list.length).toBeGreaterThan(20)
   for (const alias of list) {
-    expect(alias.to[0]).toBe("experimental")
+    expect((alias.from[0] === "experimental") !== (alias.to[0] === "experimental")).toBe(true)
     const target = at(client, alias.to)
     expect(target).toBeFunction()
     expect(at(client, alias.from)).toBe(target)
   }
 }
 
-test("every Promise client alias is the same function as its client.experimental path", () => {
+test("every Promise client alias is the same function as its canonical path", () => {
   expectSameFunctions(PromiseOpenCode.make({ baseUrl: "http://localhost:3000" }), aliases(promiseOmitEndpoints))
 })
 
-test("every Effect client alias is the same function as its client.experimental path", async () => {
+test("every Effect client alias is the same function as its canonical path", async () => {
   const client = await EffectOpenCode.make({ baseUrl: "http://localhost:3000" }).pipe(
     Effect.provideService(
       HttpClient.HttpClient,

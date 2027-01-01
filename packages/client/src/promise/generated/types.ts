@@ -6090,6 +6090,30 @@ export type IntegrationWellknownAddInput = ExperimentalIntegrationWellknownAddIn
 /** @deprecated Use `ExperimentalIntegrationWellknownAddOutput`. Removed in the next minor. */
 export type IntegrationWellknownAddOutput = ExperimentalIntegrationWellknownAddOutput
 
+/** @deprecated Use `McpAddInput`. Removed in the next minor. */
+export type ExperimentalMcpAddInput = McpAddInput
+
+/** @deprecated Use `McpAddOutput`. Removed in the next minor. */
+export type ExperimentalMcpAddOutput = McpAddOutput
+
+/** @deprecated Use `McpRemoveInput`. Removed in the next minor. */
+export type ExperimentalMcpRemoveInput = McpRemoveInput
+
+/** @deprecated Use `McpRemoveOutput`. Removed in the next minor. */
+export type ExperimentalMcpRemoveOutput = McpRemoveOutput
+
+/** @deprecated Use `McpConnectInput`. Removed in the next minor. */
+export type ExperimentalMcpConnectInput = McpConnectInput
+
+/** @deprecated Use `McpConnectOutput`. Removed in the next minor. */
+export type ExperimentalMcpConnectOutput = McpConnectOutput
+
+/** @deprecated Use `McpDisconnectInput`. Removed in the next minor. */
+export type ExperimentalMcpDisconnectInput = McpDisconnectInput
+
+/** @deprecated Use `McpDisconnectOutput`. Removed in the next minor. */
+export type ExperimentalMcpDisconnectOutput = McpDisconnectOutput
+
 /** @deprecated Use `ExperimentalMcpClientTokenInput`. Removed in the next minor. */
 export type McpClientTokenInput = ExperimentalMcpClientTokenInput
 

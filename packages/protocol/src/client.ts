@@ -75,10 +75,14 @@ export const groupNames = {
 export const clientNamespace = (endpoint: { readonly path: string }) =>
   endpoint.path === "/api/experimental" || endpoint.path.startsWith("/api/experimental/") ? "experimental" : undefined
 
-// The client paths that shipped before experimental methods moved under `client.experimental`. Each keeps a
-// deprecated alias until the next minor. Frozen: endpoints added since never had another path.
+// Former client paths that shipped before a method moved into or graduated out of `client.experimental`. Each keeps a
+// deprecated alias until the next minor.
 export const deprecatedClientPaths = new Set([
   "config.update",
+  "experimental.mcp.add",
+  "experimental.mcp.connect",
+  "experimental.mcp.disconnect",
+  "experimental.mcp.remove",
   "file.unwatch",
   "file.watch",
   "file.write",

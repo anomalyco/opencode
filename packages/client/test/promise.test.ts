@@ -94,7 +94,7 @@ test("exposes every standard HTTP API group", () => {
   ])
   expect(Object.keys(client.experimental.voice)).toEqual(["models", "session"])
   expect(Object.keys(client.experimental.usage)).toEqual(["limits"])
-  expect(Object.keys(client.experimental.mcp)).toEqual(["app", "client"])
+  expect(Object.keys(client.experimental.mcp)).toEqual(["app", "client", "add", "remove", "connect", "disconnect"])
   expect(Object.keys(client.experimental.integration.wellknown)).toEqual(["add"])
   expect(Object.keys(client.experimental.file)).toEqual(["write", "watch", "unwatch"])
   expect(Object.keys(client.experimental.media)).toEqual(["get"])
@@ -136,14 +136,6 @@ test("nests a method under client.experimental exactly when its route is experim
         await visit(value, [...path, name])
         continue
       }
-      const target = [...path, name].reduce<unknown>(
-        (parent, key) => (parent as Record<string, unknown> | undefined)?.[key],
-        client.experimental,
-      )
-      if (path[0] !== "experimental" && target === value) {
-        deprecated.push([...path, name].join("."))
-        continue
-      }
       url = undefined
       const result: unknown = value(input)
       if (typeof result === "object" && result !== null && Symbol.asyncIterator in result) {
@@ -154,7 +146,18 @@ test("nests a method under client.experimental exactly when its route is experim
       } else await Promise.resolve(result).catch(() => undefined)
       const method = [...path, name].join(".")
       if (url === undefined) throw new Error(`${method} did not send a request`)
-      routes.push({ method, experimentalRoute: url.pathname.startsWith("/api/experimental/") })
+      const experimentalRoute = url.pathname.startsWith("/api/experimental/")
+      const inExperimental = path[0] === "experimental"
+      const counterpartPath = inExperimental ? [...path.slice(1), name] : ["experimental", ...path, name]
+      const counterpart = counterpartPath.reduce<unknown>(
+        (parent, key) => (parent as Record<string, unknown> | undefined)?.[key],
+        client,
+      )
+      if (inExperimental !== experimentalRoute && counterpart === value) {
+        deprecated.push(method)
+        continue
+      }
+      routes.push({ method, experimentalRoute })
     }
   }
   await visit(client, [])
@@ -165,9 +168,13 @@ test("nests a method under client.experimental exactly when its route is experim
       .filter((route) => route.experimentalRoute !== route.method.startsWith("experimental."))
       .map((route) => route.method),
   ).toEqual([])
-  // Pre-experimental paths kept as deprecated aliases until the next minor.
+  // Former paths (pre-experimental and graduated) kept as deprecated aliases until the next minor.
   expect(deprecated.toSorted()).toEqual([
     "config.update",
+    "experimental.mcp.add",
+    "experimental.mcp.connect",
+    "experimental.mcp.disconnect",
+    "experimental.mcp.remove",
     "file.unwatch",
     "file.watch",
     "file.write",
