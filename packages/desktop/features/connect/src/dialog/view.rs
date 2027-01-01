@@ -49,7 +49,7 @@ pub fn body(d: &Dialog) -> Body {
             let can_add = !busy && identity.is_none() && conn::catalog(connect).is_some_and(|c| !c.methods.is_empty());
             Body::Accounts { can_add, identity }
         }
-        _ if matches!(p.step.connect(), Some(Conn::Failed(..))) => Body::Screen(Screen::Failed),
+        _ if matches!(p.step.connect(), Some(Conn::Failed(..) | Conn::LoadFailed { .. })) => Body::Screen(Screen::Failed),
         Step::Claude { phase, connect, .. } => Body::Claude {
             checking: claude_checking(phase, connect),
             can_check: !matches!(connect, Conn::Loading { .. }),
