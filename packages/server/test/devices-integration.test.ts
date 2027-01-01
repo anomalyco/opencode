@@ -114,6 +114,10 @@ async function readHttpResponse(stream: PeerStream): Promise<{
     headers[line.slice(0, colon).trim().toLowerCase()] = line.slice(colon + 1).trim()
   }
 
+  if (status === 204 || status === 304) {
+    return { status, headers, body: "" }
+  }
+
   let bodyBuf = buf.subarray(headerEnd + 4)
   const contentLengthHeader = headers["content-length"]
   const transferEncoding = headers["transfer-encoding"]?.toLowerCase()
@@ -759,5 +763,193 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const afterRes = yield* Effect.promise(() => fetch(new URL("/api/info", base), { headers: clientHeaders }))
       expect(afterRes.status).toBe(401)
     }).pipe(Effect.scoped),
+  )
+
+  it.live(
+    "6. POST/DELETE /api/experimental/device/self/worker registers, rotates, unlinks, and atomically revokes a dual-key desktop device",
+    () =>
+      Effect.gen(function* () {
+        const srv = yield* bootRealEffectServer({ devicesFlag: true })
+
+        // Password-only call is rejected with 403.
+        const workerKey1 = new Uint8Array(randomBytes(32))
+        const workerKey2 = new Uint8Array(randomBytes(32))
+        const pwAttempt = yield* srv.req("/api/experimental/device/self/worker", {
+          method: "POST",
+          headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
+          body: JSON.stringify({ key: Devices.encodePublicKey(workerKey1), name: "Desk" }),
+        })
+        expect(pwAttempt.status).toBe(403)
+
+        // Legacy session token is also rejected with 403.
+        const legacyToken = ServerAuth.issueSession({ password: Option.some(PASSWORD), username: "opencode" })!
+        const legacyAttempt = yield* srv.req("/api/experimental/device/self/worker", {
+          method: "POST",
+          headers: { authorization: basicAuth(legacyToken), "content-type": "application/json" },
+          body: JSON.stringify({ key: Devices.encodePublicKey(workerKey1) }),
+        })
+        expect(legacyAttempt.status).toBe(403)
+
+        // Enroll a P2P desktop device (`role: "desktop"`) and open an opencode-http/1 Duplex stream.
+        const desktopClientKey = new Uint8Array(randomBytes(32))
+        const desktopEnrolled = yield* srv.devices.enrollP2pDevice({
+          key: desktopClientKey,
+          role: "desktop",
+          name: "Dax MacBook",
+          platform: "darwin/arm64",
+        })
+        expect(desktopEnrolled.role).toBe("desktop")
+
+        const [clientStream, serverStream] = MemoryPeerStream.pair(30)
+        const duplex = P2p.peerStreamToDuplex(serverStream)
+        P2p.httpPrincipals.set(duplex, {
+          id: desktopEnrolled.id,
+          role: "desktop",
+          key: Devices.encodePublicKey(desktopClientKey),
+          name: "Dax MacBook",
+          platform: "darwin/arm64",
+        })
+        srv.streamTracker.register(desktopEnrolled.id, DeviceStreamTracker.fromStream(duplex))
+        srv.rawServer.emit("connection", duplex)
+
+        const sendP2pJson = (method: string, path: string, body?: unknown) =>
+          Effect.promise(async () => {
+            const rawBody = body === undefined ? "" : JSON.stringify(body)
+            const headers = [
+              `${method} ${path} HTTP/1.1`,
+              "Host: localhost",
+              "Connection: keep-alive",
+              ...(body !== undefined
+                ? ["Content-Type: application/json", `Content-Length: ${Buffer.byteLength(rawBody)}`]
+                : []),
+            ].join("\r\n")
+            await clientStream.write(Buffer.from(`${headers}\r\n\r\n${rawBody}`))
+            return await readHttpResponse(clientStream)
+          })
+
+        // Invalid key returns 400.
+        const badKeyResp = yield* sendP2pJson("POST", "/api/experimental/device/self/worker", { key: "too-short" })
+        expect(badKeyResp.status).toBe(400)
+
+        // Claiming own client_key returns 409 Conflict.
+        const ownKeyResp = yield* sendP2pJson("POST", "/api/experimental/device/self/worker", {
+          key: Devices.encodePublicKey(desktopClientKey),
+        })
+        expect(ownKeyResp.status).toBe(409)
+
+        // Register workerKey1 (hex format accepted too!).
+        const regResp = yield* sendP2pJson("POST", "/api/experimental/device/self/worker", {
+          key: Buffer.from(workerKey1).toString("hex"),
+          name: "Dax MacBook",
+          platform: "darwin/arm64",
+        })
+        expect(regResp.status).toBe(200)
+        const regBody = JSON.parse(regResp.body) as {
+          data: { id: string; assignedName: string; workerId: string; serverPub: string; relayUrls: string[] }
+        }
+        expect(regBody.data.id).toBe(desktopEnrolled.id)
+        expect(regBody.data.workerId).toBe("dax-macbook")
+        expect(regBody.data.assignedName).toBe("dax-macbook")
+        expect(Devices.decodePublicKey(regBody.data.serverPub)).toBeDefined()
+        expect(Array.isArray(regBody.data.relayUrls)).toBe(true)
+
+        // Idempotent retry with base64url encoding of the same key returns identical workerId.
+        const retryResp = yield* sendP2pJson("POST", "/api/experimental/device/self/worker", {
+          key: Devices.encodePublicKey(workerKey1),
+        })
+        expect(retryResp.status).toBe(200)
+        const retryBody = JSON.parse(retryResp.body) as { data: { workerId: string } }
+        expect(retryBody.data.workerId).toBe("dax-macbook")
+
+        // GET /api/experimental/device returns ONE unified entry with capabilities ["client", "worker"].
+        const listResp = yield* sendP2pJson("GET", "/api/experimental/device")
+        expect(listResp.status).toBe(200)
+        const listBody = JSON.parse(listResp.body) as {
+          data: Array<{
+            id: string
+            role: string
+            kind: string
+            capabilities: string[]
+            workerId?: string | null
+            current: boolean
+            status: { type: string }
+          }>
+        }
+        expect(listBody.data.filter((d) => d.id === "dax-macbook")).toHaveLength(0)
+        const entry = listBody.data.find((d) => d.id === desktopEnrolled.id)
+        expect(entry).toBeDefined()
+        expect(entry!.role).toBe("desktop")
+        expect(entry!.capabilities).toEqual(["client", "worker"])
+        expect(entry!.workerId).toBe("dax-macbook")
+        expect(entry!.current).toBe(true)
+        expect(entry!.status.type).toBe("online")
+
+        // Rotate to workerKey2: keeps assignedName and updates worker key.
+        const rotateResp = yield* sendP2pJson("POST", "/api/experimental/device/self/worker", {
+          key: Devices.encodePublicKey(workerKey2),
+        })
+        expect(rotateResp.status).toBe(200)
+        const rotateBody = JSON.parse(rotateResp.body) as { data: { workerId: string } }
+        expect(rotateBody.data.workerId).toBe("dax-macbook")
+
+        // Toggle worker mode OFF via DELETE /api/experimental/device/self/worker:
+        // keeps Desktop client connected and removes worker capability.
+        const unlinkResp = yield* sendP2pJson("DELETE", "/api/experimental/device/self/worker")
+        expect(unlinkResp.status).toBe(204)
+        expect(duplex.destroyed).toBe(false)
+
+        const listAfterUnlinkResp = yield* sendP2pJson("GET", "/api/experimental/device")
+        expect(listAfterUnlinkResp.status).toBe(200)
+        const listAfterUnlink = JSON.parse(listAfterUnlinkResp.body) as {
+          data: Array<{ id: string; capabilities: string[]; workerId?: string | null }>
+        }
+        const entryAfterUnlink = listAfterUnlink.data.find((d) => d.id === desktopEnrolled.id)
+        expect(entryAfterUnlink?.capabilities).toEqual(["client"])
+        expect(entryAfterUnlink?.workerId).toBeUndefined()
+
+        // Re-register workerKey2, then atomically DELETE /api/experimental/device/:id.
+        const relinkResp = yield* sendP2pJson("POST", "/api/experimental/device/self/worker", {
+          key: Devices.encodePublicKey(workerKey2),
+          name: "Dax MacBook",
+        })
+        expect(relinkResp.status).toBe(200)
+
+        const delResp = yield* srv.req(`/api/experimental/device/${desktopEnrolled.id}`, {
+          method: "DELETE",
+          headers: { authorization: PASSWORD_AUTH },
+        })
+        expect(delResp.status).toBe(204)
+        expect(duplex.destroyed).toBe(true)
+
+        // Neither desktop client nor linked worker remains in the device list.
+        const finalListRes = yield* srv.req("/api/experimental/device", {
+          headers: { authorization: PASSWORD_AUTH },
+        })
+        const finalList = (yield* Effect.promise(() => finalListRes.json())) as {
+          data: Array<{ id: string; kind: string }>
+        }
+        expect(finalList.data.filter((d) => d.kind !== "legacy")).toEqual([])
+
+        // Also verify self-registration works via an `ocdev_` device token and can be unlinked cleanly.
+        const tokenClient = yield* srv.devices.createTokenClient({ name: "Web Desktop", platform: "darwin" })
+        const tokenWorkerKey = new Uint8Array(randomBytes(32))
+        const tokenRegRes = yield* srv.req("/api/experimental/device/self/worker", {
+          method: "POST",
+          headers: { authorization: basicAuth(tokenClient.token), "content-type": "application/json" },
+          body: JSON.stringify({ key: Devices.encodePublicKey(tokenWorkerKey) }),
+        })
+        expect(tokenRegRes.status).toBe(200)
+        const tokenRegBody = (yield* Effect.promise(() => tokenRegRes.json())) as {
+          data: { id: string; workerId: string }
+        }
+        expect(tokenRegBody.data.id).toBe(tokenClient.device.id)
+        expect(tokenRegBody.data.workerId).toBe("web-desktop")
+
+        const tokenDelRes = yield* srv.req("/api/experimental/device/self/worker", {
+          method: "DELETE",
+          headers: { authorization: basicAuth(tokenClient.token) },
+        })
+        expect(tokenDelRes.status).toBe(204)
+      }),
   )
 })

@@ -319,3 +319,232 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
     }).pipe(Effect.provide(buildFileLayers(dir.path)))
   }),
 )
+
+it.effect("supports desktop role, dual-key worker linking, capabilities unification, key rotation, unlinking, and atomic removal", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    let desktopId = ""
+    const clientKey = new Uint8Array(randomBytes(32))
+    const workerKey1 = new Uint8Array(randomBytes(32))
+    const workerKey2 = new Uint8Array(randomBytes(32))
+    const otherClientKey = new Uint8Array(randomBytes(32))
+    const standaloneWorkerKey = new Uint8Array(randomBytes(32))
+
+    // decodePublicKey handles canonical base64url (unpadded + padded) and 64-char hex, rejecting malformed input.
+    const w1B64 = Devices.encodePublicKey(workerKey1)
+    const w1Hex = Buffer.from(workerKey1).toString("hex")
+    expect(Devices.decodePublicKey(w1B64)).toEqual(workerKey1)
+    expect(Devices.decodePublicKey(`${w1B64}=`)).toEqual(workerKey1)
+    expect(Devices.decodePublicKey(w1Hex)).toEqual(workerKey1)
+    expect(Devices.decodePublicKey(w1Hex.toUpperCase())).toEqual(workerKey1)
+    expect(Devices.decodePublicKey("not-a-key")).toBeUndefined()
+    expect(Devices.decodePublicKey(Buffer.from(randomBytes(16)).toString("base64url"))).toBeUndefined()
+    expect(Devices.decodePublicKey(Buffer.from(randomBytes(31)).toString("hex"))).toBeUndefined()
+
+    yield* Effect.gen(function* () {
+      const devices = yield* Devices.Service
+      const { db } = yield* Database.Service
+
+      // Enroll desktop client (`role: "desktop"`), another client, and a standalone worker.
+      const desktop = yield* devices.enrollP2pDevice({
+        key: clientKey,
+        role: "desktop",
+        name: "Mac Studio",
+        platform: "darwin/arm64",
+      })
+      desktopId = desktop.id
+      expect(desktop.role).toBe("desktop")
+      expect(desktop.assignedName).toBe("Mac Studio")
+      expect(desktop.alreadyEnrolled).toBe(false)
+
+      const otherClient = yield* devices.enrollP2pDevice({
+        key: otherClientKey,
+        role: "client",
+        name: "Phone",
+        platform: "ios",
+      })
+
+      const standaloneWorkerB64 = Devices.encodePublicKey(standaloneWorkerKey)
+      yield* db
+        .insert(MachineTable)
+        .values({ id: Environment.ID.make("gpu-box"), key: standaloneWorkerB64, time_created: Date.now() })
+        .run()
+        .pipe(Effect.orDie)
+
+      // Before linking worker, capabilities are ["client"] for desktop/client and ["worker"] for standalone worker.
+      const initialList = yield* devices.list([{ id: "gpu-box", name: "gpu-box", platform: "linux/x64" }])
+      expect(initialList.find((d) => d.id === desktopId)?.capabilities).toEqual(["client"])
+      expect(initialList.find((d) => d.id === otherClient.id)?.capabilities).toEqual(["client"])
+      expect(initialList.find((d) => d.id === "gpu-box")?.capabilities).toEqual(["worker"])
+
+      // Rejects claiming own client key, another client's key, or an existing standalone worker's key.
+      const enrollHelper = ({
+        keyBase64Url,
+        existingWorkerId,
+        proposedName,
+      }: Devices.LinkWorkerEnrollInput) =>
+        Effect.gen(function* () {
+          const id = Environment.ID.make(existingWorkerId ?? proposedName?.toLowerCase().replace(/\s+/g, "-") ?? "worker")
+          if (existingWorkerId !== null) {
+            yield* db
+              .update(MachineTable)
+              .set({ key: keyBase64Url })
+              .where(eq(MachineTable.id, id))
+              .run()
+              .pipe(Effect.orDie)
+          } else {
+            yield* db
+              .insert(MachineTable)
+              .values({ id, key: keyBase64Url, time_created: Date.now() })
+              .run()
+              .pipe(Effect.orDie)
+          }
+          return { id, assignedName: id }
+        })
+
+      expect(
+        Exit.isFailure(
+          yield* devices.linkWorker({ deviceId: desktopId, key: clientKey, enrollWorker: enrollHelper }).pipe(Effect.exit),
+        ),
+      ).toBe(true)
+      expect(
+        Exit.isFailure(
+          yield* devices
+            .linkWorker({ deviceId: desktopId, key: otherClientKey, enrollWorker: enrollHelper })
+            .pipe(Effect.exit),
+        ),
+      ).toBe(true)
+      expect(
+        Exit.isFailure(
+          yield* devices
+            .linkWorker({ deviceId: desktopId, key: standaloneWorkerKey, enrollWorker: enrollHelper })
+            .pipe(Effect.exit),
+        ),
+      ).toBe(true)
+
+      // Link workerKey1 to desktop.
+      const linked = yield* devices.linkWorker({
+        deviceId: desktopId,
+        key: workerKey1,
+        name: "Mac Studio",
+        enrollWorker: enrollHelper,
+      })
+      expect(linked.id).toBe(desktopId)
+      expect(linked.workerId).toBe("mac-studio")
+      expect(linked.assignedName).toBe("mac-studio")
+      expect(linked.alreadyLinked).toBe(false)
+      expect(linked.replacedWorkerId).toBeNull()
+
+      // Idempotent retry with same key succeeds without replacement.
+      const retried = yield* devices.linkWorker({
+        deviceId: desktopId,
+        key: workerKey1,
+        enrollWorker: enrollHelper,
+      })
+      expect(retried.alreadyLinked).toBe(true)
+      expect(retried.workerId).toBe("mac-studio")
+      expect(retried.replacedWorkerId).toBeNull()
+
+      // Another client cannot steal desktop's linked worker key.
+      expect(
+        Exit.isFailure(
+          yield* devices
+            .linkWorker({ deviceId: otherClient.id, key: workerKey1, enrollWorker: enrollHelper })
+            .pipe(Effect.exit),
+        ),
+      ).toBe(true)
+
+      // Unified list folds mac-studio into desktopId with capabilities ["client", "worker"] (no duplicate worker row).
+      const unified = yield* devices.list([
+        { id: "gpu-box", name: "gpu-box", platform: "linux/x64" },
+        { id: "mac-studio", name: "mac-studio", platform: "darwin/arm64" },
+      ])
+      expect(unified.map((d) => d.id)).not.toContain("mac-studio")
+      const desktopRow = unified.find((d) => d.id === desktopId)
+      expect(desktopRow?.capabilities).toEqual(["client", "worker"])
+      expect(desktopRow?.workerId).toBe("mac-studio")
+
+      // Rotating to workerKey2 keeps workerId and reports replacedWorkerId/replacedWorkerKey.
+      const rotated = yield* devices.linkWorker({
+        deviceId: desktopId,
+        key: workerKey2,
+        enrollWorker: enrollHelper,
+      })
+      expect(rotated.alreadyLinked).toBe(false)
+      expect(rotated.workerId).toBe("mac-studio")
+      expect(rotated.replacedWorkerId).toBe("mac-studio")
+      expect(rotated.replacedWorkerKey).toBe(w1B64)
+
+      // Unlinking worker removes backing worker, fires worker-only revocation hook, and keeps desktop client.
+      const revoked: Devices.RevocationEvent[] = []
+      const removedWorkers: string[] = []
+      const unsub = devices.onRevoke((ev) => {
+        revoked.push(ev)
+      })
+      const unlinked = yield* devices.unlinkWorker(desktopId, {
+        removeWorker: (wid) =>
+          Effect.gen(function* () {
+            removedWorkers.push(wid)
+            yield* db
+              .delete(MachineTable)
+              .where(eq(MachineTable.id, wid as typeof MachineTable.$inferSelect.id))
+              .run()
+              .pipe(Effect.orDie)
+            return true
+          }),
+      })
+      expect(unlinked.unlinked).toBe(true)
+      expect(unlinked.workerId).toBe("mac-studio")
+      expect(removedWorkers).toEqual(["mac-studio"])
+      expect(revoked).toEqual([
+        { id: "mac-studio", kind: "worker", key: Devices.encodePublicKey(workerKey2) },
+      ])
+      expect(devices.getClient(desktopId)?.workerId).toBeNull()
+      expect((yield* devices.list([])).find((d) => d.id === desktopId)?.capabilities).toEqual(["client"])
+
+      // Re-link workerKey2 and verify persistence across restart + atomic removal.
+      yield* devices.linkWorker({
+        deviceId: desktopId,
+        key: workerKey2,
+        name: "Mac Studio",
+        enrollWorker: enrollHelper,
+      })
+      unsub()
+    }).pipe(Effect.provide(buildFileLayers(dir.path)))
+
+    // Session 2: reload from SQLite and verify dual-key state + atomic removal.
+    yield* Effect.gen(function* () {
+      const devices = yield* Devices.Service
+      const client = devices.getClient(desktopId)
+      expect(client?.role).toBe("desktop")
+      expect(client?.workerId).toBe("mac-studio")
+      expect(client?.workerKey).toBe(Devices.encodePublicKey(workerKey2))
+
+      const revoked: Devices.RevocationEvent[] = []
+      const removedWorkers: string[] = []
+      devices.onRevoke((ev) => {
+        revoked.push(ev)
+      })
+      const ok = yield* devices.remove(desktopId, {
+        removeWorker: (wid) =>
+          Effect.sync(() => {
+            removedWorkers.push(wid)
+            return true
+          }),
+      })
+      expect(ok).toBe(true)
+      expect(removedWorkers).toEqual(["mac-studio"])
+      expect(revoked).toEqual([
+        {
+          id: desktopId,
+          kind: "client",
+          key: Devices.encodePublicKey(clientKey),
+          tokenHash: null,
+          workerId: "mac-studio",
+          workerKey: Devices.encodePublicKey(workerKey2),
+        },
+      ])
+      expect(devices.getClient(desktopId)).toBeUndefined()
+    }).pipe(Effect.provide(buildFileLayers(dir.path)))
+  }),
+)
