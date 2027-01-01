@@ -20,26 +20,18 @@ import { resolveModelRef } from "./subagent.js"
 export const name = "generate_text"
 const SCHEMA_ATTEMPTS = 3
 
-export const description = [
-  "Makes one stateless model call with no tools or conversation history.",
-  "Without schema it returns text; with schema (a JSON Schema object) it returns the validated value directly, so do not parse it.",
-  "Use it to extract, summarize, rewrite, or judge text that needs reasoning.",
-  "Without a #variant, it prefers the model's low variant, then minimal, then none.",
-].join("\n")
+export const description =
+  "Stateless model call (no tools or history). Returns text, or the validated value when schema is set."
 
 export const Input = Schema.Struct({
-  prompt: Schema.String.check(Schema.isMinLength(1)).annotate({
-    description: "The prompt to send to the model.",
-  }),
-  system: Schema.optionalKey(Schema.String).annotate({
-    description: "Instruction separate from prompt.",
-  }),
+  prompt: Schema.String.check(Schema.isMinLength(1)),
+  system: Schema.optionalKey(Schema.String),
   schema: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)).annotate({
-    description: "Optional JSON Schema object the response must match.",
+    description: "JSON Schema for the return value.",
   }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
-      'Model reference as "providerID/modelID" or "providerID/modelID#variant". Omit to inherit the session model.',
+      '"providerID/modelID[#variant]". Defaults to the session model; prefers low, minimal, then none without a variant.',
   }),
 })
 
