@@ -2,6 +2,7 @@ import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
+import { createServer } from "node:net"
 import { Effect, Exit } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Git } from "@opencode/core/git"
@@ -612,6 +613,35 @@ describe("Git capture", () => {
         $`git --git-dir ${root.path}/storage ls-tree --name-only ${first}`.text(),
       )
       expect(entries.split("\n").filter(Boolean)).toEqual(["a.txt", "b.txt"])
+    }),
+  )
+
+  it.live("skips non-regular files instead of failing the capture", () =>
+    Effect.gen(function* () {
+      const { project, service, repository, capture } = yield* captureSetup
+      const before = yield* capture()
+      const server = createServer()
+      const listened = yield* Effect.promise(async () => {
+        await Bun.write(path.join(project, "kept.txt"), "kept\n")
+        try {
+          await new Promise<void>((resolve, reject) => {
+            server.once("error", reject)
+            server.listen(path.join(project, "live.sock"), () => resolve())
+          })
+          return true
+        } catch {
+          return false // AF_UNIX sockets are unavailable on this platform
+        }
+      })
+      if (!listened) return
+      try {
+        const after = yield* capture()
+        expect(yield* service.tree.files({ repository, from: before, to: after })).toEqual([
+          RelativePath.make("kept.txt"),
+        ])
+      } finally {
+        server.close()
+      }
     }),
   )
 
