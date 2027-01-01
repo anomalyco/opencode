@@ -449,6 +449,31 @@ const TypedAnthropicEvent = Schema.StructWithRest(
 const AnthropicEvent = withUntypedFrames(TypedAnthropicEvent)
 type AnthropicEvent = Schema.Schema.Type<typeof AnthropicEvent>
 
+const isOptionalString = (value: unknown) => value === undefined || typeof value === "string"
+
+// The text, thinking and tool input deltas that make up nearly every event of a response. Fields the event schema
+// constrains must be absent here or already have their decoded type.
+const isPlainDelta = (delta: unknown): delta is AnthropicStreamDelta =>
+  ProviderShared.isRecord(delta) &&
+  isOptionalString(delta.type) &&
+  isOptionalString(delta.text) &&
+  isOptionalString(delta.thinking) &&
+  isOptionalString(delta.partial_json) &&
+  isOptionalString(delta.signature) &&
+  isOptionalString(delta.content) &&
+  delta.stop_reason === undefined &&
+  delta.stop_sequence === undefined &&
+  delta.stop_details === undefined
+
+const isPlainDeltaEvent = (event: unknown) =>
+  ProviderShared.isRecord(event) &&
+  event.type === "content_block_delta" &&
+  typeof event.index === "number" &&
+  event.incomplete === undefined &&
+  event.message === undefined &&
+  event.usage === undefined &&
+  event.error === undefined
+
 interface ParserState {
   readonly provider: TextRequest["model"]["provider"]
   readonly compactions: Readonly<Record<number, string | null>>
@@ -1569,6 +1594,7 @@ const step = (state: ParserState, event: AnthropicEvent) => {
     if (!ProviderShared.isRecord(event.delta)) return invalidStreamEvent(event)
     if (typeof event.delta.type === "string" && !STREAM_DELTA_TYPES.has(event.delta.type))
       return Effect.succeed<StepResult>([state, NO_EVENTS])
+    if (isPlainDelta(event.delta)) return onContentBlockDelta(state, { ...event, delta: event.delta })
     const decoded = decodeAnthropicStreamDelta(event.delta)
     if (Option.isNone(decoded)) return invalidStreamEvent(event)
     return onContentBlockDelta(state, { ...event, delta: decoded.value })
@@ -1613,7 +1639,7 @@ export const protocol = Protocol.make({
   },
   nativeKeys,
   stream: {
-    event: Protocol.jsonEvent(AnthropicEvent),
+    event: Protocol.jsonDeltaEvent(AnthropicEvent, isPlainDeltaEvent),
     initial: (request) => ({
       provider: request.model.provider,
       compactions: {},

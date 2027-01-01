@@ -386,10 +386,28 @@ const TypedEvent = Schema.StructWithRest(
 )
 export const Event = withUntypedFrames(TypedEvent)
 export type Event = Schema.Schema.Type<typeof Event>
+const isOptionalString = (value: unknown) => value === undefined || typeof value === "string"
+const isOptionalNumber = (value: unknown) => value === undefined || typeof value === "number"
+
+// Delta events carry no item or response, only these scalars. The event schema drops a null one, so null isn't plain.
+const isPlainDeltaEvent = (event: unknown) =>
+  ProviderShared.isRecord(event) &&
+  typeof event.type === "string" &&
+  event.item === undefined &&
+  event.response === undefined &&
+  isOptionalString(event.delta) &&
+  isOptionalString(event.arguments) &&
+  isOptionalString(event.text) &&
+  isOptionalString(event.item_id) &&
+  isOptionalNumber(event.output_index) &&
+  isOptionalNumber(event.summary_index) &&
+  isOptionalNumber(event.content_index)
+
+const StreamEventJson = Protocol.jsonDeltaEvent(Event, isPlainDeltaEvent)
 export type NormalizedEvent = Event & { readonly item?: OutputItem | null }
 
 /** Decodes one WebSocket frame. */
-export const decodeChannelEvent = Schema.decodeUnknownEffect(Protocol.jsonEvent(Event))
+export const decodeChannelEvent = Schema.decodeUnknownEffect(StreamEventJson)
 
 export interface ProviderAdapter {
   readonly id: string
@@ -1709,7 +1727,7 @@ export const protocol = Protocol.make({
   },
   nativeKeys,
   stream: {
-    event: Protocol.jsonEvent(Event),
+    event: StreamEventJson,
     initial,
     step: (state: ParserState, event: Event) => step(state, normalize(state, event)),
     terminal,
