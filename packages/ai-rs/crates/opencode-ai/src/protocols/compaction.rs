@@ -2,42 +2,54 @@
 //! - Explicit endpoint compaction (`POST /responses/compact`), port of `responses-compaction.ts`
 //! - Streamed checkpoint trigger compaction (`compaction_trigger`), port of `responses-checkpoint.ts`
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
+#[cfg(feature = "openai-responses")]
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-use crate::api::CompactionProtocol;
+use crate::api::{ApiImpl, CompactionProtocol};
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
+#[cfg(feature = "openai-responses")]
+use crate::protocols::open_responses::provider_failure;
+use crate::protocols::open_responses::{self, PATH, ProviderAdapter, map_usage};
+#[cfg(feature = "openai-responses")]
+use crate::protocols::openai_freeform;
+#[cfg(feature = "openai-responses")]
 use crate::protocols::openai_responses::{
-    OPENAI_RESPONSES_ADAPTER, OPENAI_RESPONSES_NATIVE_KEYS, OpenResponsesContinuationDriver, PATH,
-    WEBSOCKET_PROTOCOL_HEADER, WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body,
-    lower_conversation, lower_openai_tool_entry, map_usage, provider_failure,
-    resolve_freeform_tools, resolve_options, to_ws_response_create,
+    OpenAiAdapter, encode_openai_responses_body, is_persistent_item, lower_openai_tool_entry,
+    persistent_reasoning_deadline,
 };
+use crate::protocols::prepare::{plan_tool_updates, strip_effort_updates};
+#[cfg(feature = "xai")]
+use crate::protocols::shared::flatten_request;
+#[cfg(feature = "openai-responses")]
+use crate::protocols::shared::mint_item_id;
 use crate::protocols::shared::{
-    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates, with_native,
+    JsonRequestSpec, apply_openai_request_ttl, build_json_request, prompt_cache_key,
 };
-use crate::schema::events::{CompactionCheckpointResponse, CompactionResponse};
+#[cfg(feature = "openai-responses")]
+use crate::schema::events::CompactionCheckpointResponse;
+use crate::schema::events::CompactionResponse;
 use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, MediaPart, Message, MessagePhase,
     ReasoningPart, TextPart, UserContentPart, UserMessage,
 };
-use crate::schema::options::deep_merge_json;
-use crate::schema::request::Request;
+use crate::schema::options::{CachePolicy, deep_merge_json, format_cache_ttl};
+use crate::schema::request::TextRequest;
+#[cfg(feature = "openai-responses")]
+use crate::transport::WebSocketOptions;
+#[cfg(feature = "openai-responses")]
 use crate::transport::sse::{SseOptions, SseStream};
-use crate::transport::websocket::{
-    FrameStream, WebSocketChannelExchange, WebSocketSource, to_websocket_url,
-};
-use crate::transport::{
-    BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketHandshake, WebSocketOptions,
-};
+#[cfg(feature = "openai-responses")]
+use crate::transport::websocket::{FrameStream, WebSocketChannelExchange, WebSocketSource};
+use crate::transport::{BoxFuture, HttpMiddleware, RequestExecutor};
 
-/// Allowed top-level wire keys on `POST /responses/compact` before unknown `native` pass-through.
+/// Allowed top-level wire keys on `POST /responses/compact` before lowered `NativeOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
     "model",
     "input",
@@ -55,8 +67,10 @@ const COMPACT_ALLOWED_KEYS: &[&str] = &[
 ];
 
 /// Compaction implementation for OpenAI Responses (`/responses/compact` + `compaction_trigger`).
+#[cfg(feature = "openai-responses")]
 pub struct OpenAiResponsesCompaction;
 
+#[cfg(feature = "openai-responses")]
 impl CompactionProtocol for OpenAiResponsesCompaction {
     fn supports_endpoint(&self) -> bool {
         true
@@ -68,7 +82,7 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
 
     fn compact_endpoint<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
     ) -> BoxFuture<'a, Result<CompactionResponse>> {
@@ -77,7 +91,7 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
 
     fn compact_trigger<'a>(
         &'a self,
-        request: &'a Request,
+        request: &'a TextRequest,
         executor: &'a RequestExecutor,
         middlewares: &'a [Arc<dyn HttpMiddleware>],
         websocket: Option<(&'a WebSocketSource, &'a WebSocketOptions)>,
@@ -91,33 +105,78 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
     }
 }
 
+/// Endpoint-only compaction for OpenAI Responses hosts without `compaction_trigger` (e.g. Azure).
+#[cfg(feature = "azure")]
+pub(crate) struct OpenAiResponsesEndpointCompaction;
+
+#[cfg(feature = "azure")]
+impl CompactionProtocol for OpenAiResponsesEndpointCompaction {
+    fn supports_endpoint(&self) -> bool {
+        true
+    }
+
+    fn compact_endpoint<'a>(
+        &'a self,
+        request: &'a TextRequest,
+        executor: &'a RequestExecutor,
+        middlewares: &'a [Arc<dyn HttpMiddleware>],
+    ) -> BoxFuture<'a, Result<CompactionResponse>> {
+        Box::pin(execute_endpoint_compaction(request, executor, middlewares))
+    }
+}
+
+/// Endpoint-only compaction for Open Responses adapters without `compaction_trigger` (e.g. xAI).
+#[cfg(feature = "xai")]
+pub(crate) struct OpenResponsesEndpointCompaction {
+    adapter: Arc<dyn ProviderAdapter>,
+}
+
+#[cfg(feature = "xai")]
+impl OpenResponsesEndpointCompaction {
+    pub(crate) fn new(adapter: Arc<dyn ProviderAdapter>) -> Self {
+        Self { adapter }
+    }
+}
+
+#[cfg(feature = "xai")]
+impl CompactionProtocol for OpenResponsesEndpointCompaction {
+    fn supports_endpoint(&self) -> bool {
+        true
+    }
+
+    fn compact_endpoint<'a>(
+        &'a self,
+        request: &'a TextRequest,
+        executor: &'a RequestExecutor,
+        middlewares: &'a [Arc<dyn HttpMiddleware>],
+    ) -> BoxFuture<'a, Result<CompactionResponse>> {
+        Box::pin(execute_open_responses_endpoint_compaction(
+            self.adapter.as_ref(),
+            request,
+            executor,
+            middlewares,
+        ))
+    }
+}
+
 // =============================================================================
 // Endpoint compaction (`POST /responses/compact`)
 // =============================================================================
 
-async fn execute_endpoint_compaction(
-    request: &Request,
-    executor: &RequestExecutor,
-    middlewares: &[Arc<dyn HttpMiddleware>],
-) -> Result<CompactionResponse> {
-    let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::invalid_request(format!(
-            "{}/{} needs a base_url",
-            request.model.provider(),
-            request.model.api().name()
-        ))
-    })?;
-
+fn build_endpoint_compaction_body(
+    adapter: &dyn ProviderAdapter,
+    request: &TextRequest,
+    lower_tools: impl FnOnce(&TextRequest) -> Result<Vec<Value>>,
+) -> Result<Map<String, Value>> {
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
-    let folded = fold_tool_updates(strip_effort_updates(request));
-    let custom = resolve_freeform_tools(&folded);
-    let input = lower_conversation(&folded, true, false, &custom)?;
-    let options = resolve_options(&request.native);
-
-    let mut lowered_tools = Vec::with_capacity(folded.tools.len());
-    for entry in &folded.tools {
-        lowered_tools.push(lower_openai_tool_entry(entry, &custom)?);
-    }
+    let folded = plan_tool_updates(strip_effort_updates(request.clone()), None);
+    let input = open_responses::lower_conversation_with_adapter(&folded, adapter)?;
+    let options = open_responses::resolve_options(&request.native_raw);
+    let lowered_tools = if folded.tools.is_empty() {
+        Vec::new()
+    } else {
+        lower_tools(&folded)?
+    };
 
     let mut candidate = Map::new();
     candidate.insert(
@@ -125,33 +184,33 @@ async fn execute_endpoint_compaction(
         Value::String(request.model.id().as_str().to_owned()),
     );
     candidate.insert("input".into(), Value::Array(input));
-    if let Some(tier) = &options.service_tier {
-        candidate.insert("service_tier".into(), Value::String(tier.clone()));
+    if let Some(tier) = options.service_tier {
+        candidate.insert("service_tier".into(), Value::String(tier));
     }
-    let mut reasoning = Map::new();
-    if let Some(effort) = &options.reasoning_effort {
-        reasoning.insert("effort".into(), Value::String(effort.as_str().to_owned()));
-    }
-    if let Some(summary) = &options.reasoning_summary {
-        reasoning.insert("summary".into(), Value::String(summary.clone()));
-    }
-    if !reasoning.is_empty() {
+    if options.reasoning_effort.is_some() || options.reasoning_summary.is_some() {
+        let mut reasoning = Map::new();
+        if let Some(effort) = options.reasoning_effort {
+            reasoning.insert("effort".into(), Value::String(effort));
+        }
+        if let Some(summary) = options.reasoning_summary {
+            reasoning.insert("summary".into(), Value::String(summary));
+        }
         candidate.insert("reasoning".into(), Value::Object(reasoning));
     }
-    if let Some(verbosity) = &options.text_verbosity {
+    if let Some(verbosity) = options.text_verbosity {
         candidate.insert("text".into(), json!({ "verbosity": verbosity }));
     }
-    if let Some(include) = &options.include {
+    if let Some(include) = options.include {
         candidate.insert(
             "include".into(),
-            Value::Array(include.iter().map(|s| Value::String(s.clone())).collect()),
+            Value::Array(include.into_iter().map(Value::String).collect()),
         );
     }
     let parallel = options.parallel_tool_calls.or_else(|| {
         request
             .tool_choice
             .as_ref()
-            .and_then(|tc| tc.disable_parallel_tool_use())
+            .and_then(|tc| tc.parallel_tool_use_disabled())
             .map(|disabled| !disabled)
     });
     if let Some(p) = parallel {
@@ -163,27 +222,110 @@ async fn execute_endpoint_compaction(
     if let Some(cache_key) = prompt_cache_key(request) {
         candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
     }
+    let ttl = request
+        .cache
+        .as_ref()
+        .and_then(CachePolicy::ttl)
+        .map(format_cache_ttl);
+    apply_openai_request_ttl(ttl.as_deref(), &mut candidate);
+    Ok(candidate)
+}
 
-    let merged_http = request.model.http().merge(&request.http);
-    if let Some(overlay) = merged_http.body.clone() {
-        deep_merge_json(&mut candidate, overlay);
+#[cfg(feature = "xai")]
+async fn execute_open_responses_endpoint_compaction(
+    adapter: &dyn ProviderAdapter,
+    request: &TextRequest,
+    executor: &RequestExecutor,
+    middlewares: &[Arc<dyn HttpMiddleware>],
+) -> Result<CompactionResponse> {
+    // `/compact` lowers history itself, so flatten the whole request just as non-namespace
+    // protocols do before encoding each step's body.
+    let flat = flatten_request(request);
+    let base_url = require_base_url(&flat)?;
+    let candidate = build_endpoint_compaction_body(adapter, &flat, |folded| {
+        open_responses::lower_tools_with_adapter(folded, adapter)
+    })?;
+    send_endpoint_compaction(&flat, base_url, candidate, executor, middlewares).await
+}
+
+fn require_base_url(request: &TextRequest) -> Result<&str> {
+    request.model.base_url().ok_or_else(|| {
+        AiError::invalid_request(format!(
+            "{}/{} needs a base_url",
+            request.model.provider(),
+            request.model.api().name()
+        ))
+    })
+}
+
+#[cfg(feature = "openai-responses")]
+async fn execute_endpoint_compaction(
+    request: &TextRequest,
+    executor: &RequestExecutor,
+    middlewares: &[Arc<dyn HttpMiddleware>],
+) -> Result<CompactionResponse> {
+    let base_url = require_base_url(request)?;
+    let persistent = persistent_reasoning_deadline(&request.native_raw)?;
+    let mut candidate = build_endpoint_compaction_body(&OpenAiAdapter, request, |folded| {
+        let custom = openai_freeform::tools(folded);
+        folded
+            .tools
+            .iter()
+            .map(|entry| lower_openai_tool_entry(entry, &custom))
+            .collect()
+    })?;
+    if let Some(deadline) = persistent {
+        if let Value::Object(reasoning) = candidate
+            .entry("reasoning")
+            .or_insert_with(|| Value::Object(Map::new()))
+        {
+            reasoning.remove("effort");
+            reasoning.insert(
+                "experimental".into(),
+                json!({ "persistent": { "deadline": deadline } }),
+            );
+        }
+        if let Value::Array(tools) = candidate
+            .entry("tools")
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            tools.push(json!({ "type": "clock" }));
+        }
+    } else if let Some(input) = candidate.get_mut("input").and_then(Value::as_array_mut) {
+        input.retain(|item| !is_persistent_item(item));
     }
+    send_endpoint_compaction(request, base_url, candidate, executor, middlewares).await
+}
 
-    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`),
-    // validate key types, then apply unknown `native` pass-through.
-    let mut compact_body = Map::new();
+async fn send_endpoint_compaction(
+    request: &TextRequest,
+    base_url: &str,
+    mut candidate: Map<String, Value>,
+    executor: &RequestExecutor,
+    middlewares: &[Arc<dyn HttpMiddleware>],
+) -> Result<CompactionResponse> {
+    // Filter to the `/compact` contract keys and validate before applying the caller's `http.body` overlay.
+    let mut final_body = Map::new();
     for &key in COMPACT_ALLOWED_KEYS {
         if let Some(val) = candidate.remove(key) {
-            compact_body.insert(key.to_owned(), val);
+            final_body.insert(key.to_owned(), val);
         }
     }
-    validate_compact_request_body(&compact_body)?;
-    let final_body = with_native(
-        compact_body,
-        &request.native,
-        OPENAI_RESPONSES_NATIVE_KEYS,
-        None,
-    );
+    validate_compact_request_body(&final_body)?;
+
+    let merged_http = request.model.http().merge(&request.http);
+    if let Some(overlay) = merged_http.body_object()? {
+        // Shared generation/compaction requests often carry `stream` or `store` in `http.body`,
+        // which `/compact` rejects.
+        let filtered: Map<String, Value> = overlay
+            .iter()
+            .filter(|(k, _)| k.as_str() != "stream" && k.as_str() != "store")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !filtered.is_empty() {
+            deep_merge_json(&mut final_body, filtered);
+        }
+    }
 
     let base_path = request
         .model
@@ -193,39 +335,23 @@ async fn execute_endpoint_compaction(
         .as_deref()
         .unwrap_or(PATH);
     let compact_path = format!("{}/compact", base_path.trim_end_matches('/'));
-    let mut query = request.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &compact_path, &query)?;
-
-    let bytes = serde_json::to_vec(&final_body).map_err(|err| {
-        AiError::invalid_request(format!("Failed to serialize compaction body: {err}"))
-    })?;
-
-    let mut http_req = HttpRequest::new("POST", url.clone());
-    http_req.set_header("content-type", "application/json");
-    for (k, v) in request.model.headers() {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    if let Some((auth_header, auth_value)) = request
-        .model
-        .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
-    {
-        http_req.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    http_req.body = Some(Bytes::from(bytes));
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_req, request.api_key.as_ref())?;
+    let fixed_headers = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.fixed_headers(),
+        _ => &[],
+    };
+    let http_req = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path: &compact_path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers,
+        text_request: Some(request),
+        body: &final_body,
+        body_label: "compaction body",
+    })
+    .await?;
+    let url = http_req.url.clone();
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor.execute(http_req, timeouts, middlewares).await?;
@@ -244,13 +370,15 @@ async fn execute_endpoint_compaction(
 
     let invalid = |msg: &str| {
         let code = reported_code(Some(&text), Some(&http_ctx));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: Some(text.clone()),
-            http: Some(http_ctx.clone()),
-            code,
-            route: Some(request.model.api().name().to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(request.model.api().name().to_owned()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(Some(text.clone()))
+        .with_http(Some(http_ctx.clone()))
+        .with_code(code)
     };
 
     let parsed: Value =
@@ -340,7 +468,7 @@ async fn execute_endpoint_compaction(
                     let mut native = BTreeMap::new();
                     native.insert(key.to_owned(), fields);
                     parts.push(AssistantContentPart::Reasoning(
-                        ReasoningPart::new(text_val).with_native(native),
+                        ReasoningPart::new(text_val).native(native),
                     ));
                 }
                 replacement.push(Message::assistant_parts(parts));
@@ -481,9 +609,7 @@ async fn execute_endpoint_compaction(
                                 _ => return Err(invalid("Invalid compaction response")),
                             }
                         }
-                        replacement.push(Message::User(
-                            UserMessage::new(parts).with_native(msg_native),
-                        ));
+                        replacement.push(Message::User(UserMessage::new(parts).native(msg_native)));
                     }
                     "assistant" => {
                         let mut parts = Vec::with_capacity(content_arr.len());
@@ -502,7 +628,7 @@ async fn execute_endpoint_compaction(
                             }
                         }
                         replacement.push(Message::Assistant(
-                            AssistantMessage::new(parts).with_native(msg_native),
+                            AssistantMessage::new(parts).native(msg_native),
                         ));
                     }
                     _ => return Err(invalid("Invalid compaction response")),
@@ -516,7 +642,7 @@ async fn execute_endpoint_compaction(
         return Err(invalid("Compaction response did not contain a checkpoint"));
     }
 
-    let usage = map_usage(obj.get("usage"), key, &[None]);
+    let usage = map_usage(obj.get("usage"), key, &[]);
     Ok(CompactionResponse { replacement, usage })
 }
 
@@ -539,9 +665,9 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
         return asset;
     }
     if value.starts_with("http://") || value.starts_with("https://") {
-        MediaAsset::url(value, fallback_type)
+        MediaAsset::from_url(value).media_type(fallback_type)
     } else {
-        MediaAsset::base64(value, fallback_type)
+        MediaAsset::from_base64(value, fallback_type)
     }
 }
 
@@ -549,14 +675,15 @@ fn replay_media(value: &str, fallback_type: &str) -> MediaAsset {
 // Trigger compaction (`compaction_trigger`, HTTP SSE or WebSocket)
 // =============================================================================
 
+#[cfg(feature = "openai-responses")]
 async fn execute_trigger_compaction(
-    request: &Request,
+    request: &TextRequest,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
     websocket: Option<(&WebSocketSource, &WebSocketOptions)>,
 ) -> Result<CompactionCheckpointResponse> {
     let merged_http = request.model.http().merge(&request.http);
-    if let Some(overlay) = &merged_http.body {
+    if let Some(overlay) = merged_http.body_object()? {
         if overlay.contains_key("input")
             || overlay.contains_key("previous_response_id")
             || overlay.contains_key("conversation")
@@ -586,8 +713,8 @@ async fn execute_trigger_compaction(
     if let Some(Value::Array(input)) = encoded.get_mut("input") {
         input.push(json!({ "type": "compaction_trigger" }));
     }
-    let mut body = with_native(encoded, &request.native, OPENAI_RESPONSES_NATIVE_KEYS, None);
-    if let Some(overlay) = merged_http.body.clone() {
+    let mut body = encoded;
+    if let Some(overlay) = merged_http.body_object()?.cloned() {
         deep_merge_json(&mut body, overlay);
     }
 
@@ -598,62 +725,39 @@ async fn execute_trigger_compaction(
         .path
         .as_deref()
         .unwrap_or(PATH);
-    let mut query = request.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, path, &query)?;
-
-    let mut http_req = HttpRequest::new("POST", url.clone());
-    http_req.set_header("content-type", "application/json");
-    for (k, v) in request.model.headers() {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    if let Some((auth_header, auth_value)) = request
-        .model
-        .auth()
-        .resolve(request.model.provider(), request.api_key.as_ref())?
-    {
-        http_req.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!(
-            "Failed to serialize trigger compaction body: {err}"
-        ))
-    })?;
-    http_req.body = Some(Bytes::from(bytes));
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_req, request.api_key.as_ref())?;
+    let fixed_headers = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.fixed_headers(),
+        _ => &[],
+    };
+    let http_req = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers,
+        text_request: Some(request),
+        body: &body,
+        body_label: "trigger compaction body",
+    })
+    .await?;
+    let url = http_req.url.clone();
 
     let timeouts = merged_http.timeout.unwrap_or_default();
 
-    if let Some((ws_source, ws_options)) = websocket {
-        let ws_url = to_websocket_url(&url)?;
-        let mut handshake = WebSocketHandshake::new(ws_url);
-        for (k, v) in &http_req.headers {
-            if k != "content-length" {
-                handshake.set_header(k.clone(), v.clone());
-            }
-        }
-        handshake
-            .headers
-            .entry("openai-beta".into())
-            .or_insert_with(|| WEBSOCKET_PROTOCOL_HEADER.to_owned());
-
-        let ws_body = to_ws_response_create(&body)?;
-        let driver = Box::new(OpenResponsesContinuationDriver::new(
-            OPENAI_RESPONSES_ADAPTER,
-            "OpenAI Responses",
-            ws_body,
-        ));
+    let ws_support = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.websocket_support(),
+        _ => None,
+    };
+    if let (Some((ws_source, ws_options)), Some(ws_support)) = (websocket, ws_support)
+        && let Some(handshake) = ws_support.prepare_handshake(
+            &url,
+            &http_req.headers,
+            request.model.headers(),
+            &merged_http.headers,
+        )?
+    {
+        let driver = (ws_support.make_driver)(body)?;
         let exec_clone = executor.clone();
         let req_clone = http_req.clone();
         let mw_clone = middlewares.to_vec();
@@ -668,7 +772,7 @@ async fn execute_trigger_compaction(
 
         let exchange = WebSocketChannelExchange {
             handshake,
-            rotate_after: Some(WEBSOCKET_ROTATE_AFTER),
+            rotate_after: ws_support.rotate_after,
             fallback,
             driver,
             request: Some(request.clone()),
@@ -699,12 +803,14 @@ async fn execute_trigger_compaction(
     while let Some(ev_res) = sse.next().await {
         let ev = ev_res?;
         if let Some(done) = collector.step(&ev.data, Some(&http_ctx))? {
+            sse.drain_in_background();
             return Ok(done);
         }
     }
     Err(collector.eof_error(Some(&http_ctx)))
 }
 
+#[cfg(feature = "openai-responses")]
 struct CheckpointCollector {
     route: String,
     provider: crate::schema::ids::ProviderId,
@@ -714,8 +820,9 @@ struct CheckpointCollector {
     response_id: Option<String>,
 }
 
+#[cfg(feature = "openai-responses")]
 impl CheckpointCollector {
-    fn new(request: &Request) -> Self {
+    fn new(request: &TextRequest) -> Self {
         Self {
             route: request.model.api().name().to_owned(),
             provider: request.model.provider().to_owned(),
@@ -727,13 +834,15 @@ impl CheckpointCollector {
     }
 
     fn invalid(&self, msg: &str, body: Option<&str>, http: Option<&HttpContext>) -> AiError {
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: msg.to_owned(),
-            body: body.map(str::to_owned),
-            http: http.cloned(),
-            code: reported_code(body, http),
-            route: Some(self.route.clone()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.route.clone()),
+            },
+            msg.to_owned(),
+        )
+        .with_body(body.map(str::to_owned))
+        .with_http(http.cloned())
+        .with_code(reported_code(body, http))
     }
 
     fn eof_error(&self, http: Option<&HttpContext>) -> AiError {
@@ -814,7 +923,7 @@ impl CheckpointCollector {
         };
 
         if let Some(existing) = self.checkpoints.get(&item_id) {
-            if existing.encrypted.as_deref() != Some(encrypted) {
+            if existing.encrypted_data() != Some(encrypted) {
                 return Err(self.invalid(
                     "Compaction output changed after completion",
                     Some(raw_frame),

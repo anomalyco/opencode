@@ -20,7 +20,7 @@ use crate::protocols::shared::json_number_f64;
 use crate::provider::Model;
 use crate::schema::events::{ImageMeter, Usage, UsageFlow, VideoMeter};
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const DEFAULT_BASE_URL: &str = "https://api.minimax.io";
@@ -51,18 +51,45 @@ const INSUFFICIENT_BALANCE: i64 = 1008;
 
 /// Typed native options for MiniMax Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MiniMaxVideoOptions {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// MiniMax `extra` wire configuration object.
+    #[serde(rename = "extra", skip_serializing_if = "Option::is_none")]
     pub extra_config: Option<Value>,
+    /// Response format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<MiniMaxVideoOptions> for NativeOptions {
+impl MiniMaxVideoOptions {
+    /// Create a new `MiniMaxVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set extra config.
+    pub fn extra_config(mut self, extra_config: Value) -> Self {
+        self.extra_config = Some(extra_config);
+        self
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
+}
+
+impl From<MiniMaxVideoOptions> for NativeMap {
     fn from(options: MiniMaxVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -71,10 +98,25 @@ impl From<MiniMaxVideoOptions> for NativeOptions {
     }
 }
 
-pub struct MiniMaxVideoProtocol;
+pub struct MiniMaxVideoProtocol {
+    strip_v1: bool,
+}
 
 pub fn api() -> Api {
-    Api::video("minimax-video", Arc::new(MiniMaxVideoProtocol))
+    Api::video(
+        "minimax-video",
+        Arc::new(MiniMaxVideoProtocol { strip_v1: false }),
+    )
+}
+
+/// MiniMax-hosted variant that strips a trailing `/v1` from shared `MiniMax` base URLs
+/// (including post-build `MiniMax::base_url` overrides) before appending `/v2/*` paths.
+#[cfg(feature = "minimax")]
+pub(crate) fn api_stripping_v1() -> Api {
+    Api::video(
+        "minimax-video",
+        Arc::new(MiniMaxVideoProtocol { strip_v1: true }),
+    )
 }
 
 /// Strip a trailing `/v1` version prefix so shared MiniMax `base_url`s work with `/v2/*` paths.
@@ -207,7 +249,11 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
     }
 
     fn base_url_for(&self, model: &Model) -> Option<String> {
-        model.base_url().map(normalize_video_base_url)
+        if self.strip_v1 {
+            model.base_url().map(normalize_video_base_url)
+        } else {
+            model.base_url().map(str::to_owned)
+        }
     }
 
     fn start_path(&self, _request: &VideoRequest) -> String {
@@ -227,13 +273,14 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         }
 
         let ratio = if content.len() == 1
-            && (request.aspect.is_none() || request.aspect.as_deref() == Some("auto"))
+            && (request.aspect.is_none()
+                || request.aspect.as_ref().map(|a| a.as_str()) == Some("auto"))
         {
             Some("16:9".to_owned())
-        } else if request.aspect.as_deref() == Some("auto") {
+        } else if request.aspect.as_ref().map(|a| a.as_str()) == Some("auto") {
             Some("adaptive".to_owned())
         } else {
-            request.aspect.clone()
+            request.aspect.as_ref().map(|a| a.as_str().to_owned())
         };
 
         let mut body = Map::new();
@@ -243,10 +290,13 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         );
         body.insert("content".into(), Value::Array(content));
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.to_ascii_uppercase()));
+            body.insert(
+                "resolution".into(),
+                Value::String(res.as_str().to_ascii_uppercase()),
+            );
         }
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
@@ -255,15 +305,13 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -276,7 +324,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
             let (_output, decoded): (_, MiniMaxStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.task_id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }
@@ -317,7 +365,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
                 return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
             };
 
-            let mut asset = MediaAsset::url(url, "video/mp4");
+            let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
             if let Some(dur) = task.duration {
                 asset = asset.with_info(MediaInfo {
                     duration_seconds: Some(dur),

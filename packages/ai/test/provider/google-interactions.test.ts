@@ -4,7 +4,7 @@ import { ai, Media, Message, MediaPart, ToolDefinition } from "../../src/effect.
 import { GoogleInteractions } from "../../src/protocols/google-interactions.js"
 import { Google } from "../../src/providers/google.js"
 import { Auth } from "../../src/route/auth.js"
-import { compileRequest } from "../../src/testing.js"
+import { compileRequest } from "../../src/route/client.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents } from "../lib/sse.js"
@@ -164,6 +164,57 @@ describe("Google Interactions", () => {
       ])
       expect(withToolCall.finish).toEqual({ reason: "tool-calls", raw: "completed" })
       expect(textOnly.finish).toEqual({ reason: "stop", raw: "completed" })
+    }),
+  )
+
+  it.effect("omits native metadata for unsigned thought and function_call steps", () =>
+    Effect.gen(function* () {
+      const response = yield* generate(
+        { event_type: "step.start", index: 0, step: { type: "thought", summary: [{ type: "text", text: "Plan." }] } },
+        { event_type: "step.stop", index: 0 },
+        {
+          event_type: "step.start",
+          index: 1,
+          step: { type: "function_call", id: "call_1", name: "lookup", arguments: { query: "weather" } },
+        },
+        { event_type: "step.stop", index: 1 },
+        { event_type: "interaction.completed", interaction: { id: "int_1", status: "completed" } },
+      )
+
+      expect(response.message.content.map((part) => part.type)).toEqual(["reasoning", "tool-call"])
+      for (const part of response.message.content) expect(Object.hasOwn(part, "native")).toBe(false)
+    }),
+  )
+
+  it.effect("discards unclosed tool calls at interaction.completed", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(ai.request({ model, prompt: "Hi" })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              {
+                event_type: "step.start",
+                index: 0,
+                step: { type: "function_call", id: "call_1", name: "lookup", arguments: {} },
+              },
+              {
+                event_type: "step.delta",
+                index: 0,
+                delta: { type: "arguments_delta", arguments: '{"query":"wea' },
+              },
+              { event_type: "interaction.completed", interaction: { id: "int_1", status: "incomplete" } },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.toolCalls).toEqual([])
+      expect(
+        response.events.some(
+          (event) => event.type === "tool-input-end" || event.type === "tool-call" || event.type === "tool-input-error",
+        ),
+      ).toBe(false)
+      expect(response.finish).toEqual({ reason: "length", raw: "incomplete" })
     }),
   )
 
@@ -899,6 +950,36 @@ describe("Google Interactions response continuation", () => {
       expect(server.bodies.map((body) => body.continuation_token)).toEqual([undefined, "next-hop"])
       expect(error.reason).toMatchObject({ _tag: "RateLimit", http: { status: 429 } })
       expect(error.isRetryable).toBe(true)
+    }),
+  )
+
+  it.effect("maps cache none to top-level cache_control on every google turn and continuation", () =>
+    Effect.gen(function* () {
+      const disabled = yield* compile({ model, prompt: "Hi", cache: "none" })
+      const followUp = yield* compile({
+        model,
+        prompt: "Next",
+        cache: "none",
+        native: { previousInteractionId: "int_1" },
+      })
+      const auto = yield* compile({ model, prompt: "Hi", cache: "auto" })
+      const unset = yield* compile({ model, prompt: "Hi" })
+      const other = yield* compile({
+        model: languageModel({ id: "gemini-3.8-flash", provider: "opencode", api: interactions }),
+        prompt: "Hi",
+        cache: "none",
+      })
+
+      expect(disabled.cache_control).toEqual({ mode: "off" })
+      expect(disabled.generation_config).not.toHaveProperty("cache_control")
+      expect(followUp.cache_control).toEqual({ mode: "off" })
+      expect(auto).not.toHaveProperty("cache_control")
+      expect(unset).not.toHaveProperty("cache_control")
+      expect(other).not.toHaveProperty("cache_control")
+
+      const server = scripted(continueWith("next-hop"), sseEvents(completed()))
+      yield* ai.generate(ai.request({ model, prompt: "Hi", cache: "none" })).pipe(Effect.provide(server.layer))
+      expect(server.bodies.map((body) => body.cache_control)).toEqual([{ mode: "off" }, { mode: "off" }])
     }),
   )
 })

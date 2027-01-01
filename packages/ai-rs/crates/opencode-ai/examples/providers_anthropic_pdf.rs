@@ -5,7 +5,7 @@ mod example {
     use opencode_ai::providers::anthropic;
     use opencode_ai::{
         AssistantContentPart, AssistantMessage, CachePolicy, Client, MediaAsset, MediaPart,
-        Message, Request, Result, ToolCallPart, ToolDefinition, ToolResultContentPart,
+        Message, Result, TextRequest, ToolCallPart, ToolDefinition, ToolResultContentPart,
         ToolResultPart, ToolResultValue,
     };
     use serde_json::{Map, json};
@@ -14,16 +14,16 @@ mod example {
 
     pub async fn run_user_pdf(client: &Client) -> Result<String> {
         // #region anthropic-pdf
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("fixture")
             .model("claude-haiku-4-5-20251001");
 
         let answer = client
             .text(
-                Request::messages(
+                TextRequest::messages(
                     model,
                     [Message::user_parts([
-                        MediaPart::new(MediaAsset::base64(PDF_BASE64, "application/pdf"))
+                        MediaPart::new(MediaAsset::from_base64(PDF_BASE64, "application/pdf"))
                             .filename("verification.pdf")
                             .into(),
                         "Return only the verification code from the PDF.".into(),
@@ -39,7 +39,7 @@ mod example {
     }
 
     pub async fn run_tool_pdf(client: &Client) -> Result<String> {
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("fixture")
             .model("claude-haiku-4-5-20251001");
         let schema: Map<String, serde_json::Value> = serde_json::from_value(json!({
@@ -51,8 +51,8 @@ mod example {
         let read_pdf = ToolDefinition::new("read_pdf", "Read the attached PDF.", schema);
 
         client
-            .text(
-                Request::messages(
+            .generate(
+                TextRequest::messages(
                     model,
                     [
                         Message::user("Return only the verification code from the PDF."),
@@ -91,6 +91,7 @@ mod example {
                 .temperature(0.0),
             )
             .await
+            .map(|response| response.message.text())
     }
 }
 

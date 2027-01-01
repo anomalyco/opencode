@@ -47,12 +47,17 @@ export const snippets = () =>
 
 const regions = (text: string) => {
   const lines = text.split("\n")
+  const marker = /^\s*\/\/ #(?:region|endregion)\b/
   return lines.flatMap((line, index) => {
     const id = /^\s*\/\/ #region (\S+)/.exec(line)?.[1]
     if (id === undefined) return []
-    const end = lines.findIndex((next, at) => at > index && /^\s*\/\/ #endregion/.test(next))
+    const end = lines.findIndex((next, at) => {
+      if (at <= index) return false
+      const match = /^\s*\/\/ #endregion(?:\s+(\S+))?\s*$/.exec(next)
+      return match !== null && (match[1] === undefined || match[1] === id)
+    })
     if (end === -1) throw new Error(`Region ${id} has no #endregion`)
-    return [{ id, code: dedent(lines.slice(index + 1, end)) }]
+    return [{ id, code: dedent(lines.slice(index + 1, end).filter((l) => !marker.test(l))) }]
   })
 }
 
@@ -81,7 +86,6 @@ export const renderReadme = (readme: string, map = snippets()) => {
 const entryPoints = {
   "@opencode/ai": "../src/index.ts",
   "@opencode/ai/effect": "../src/effect.ts",
-  "@opencode/ai/testing": "../src/testing.ts",
   "@opencode/ai/apis": "../src/apis.ts",
   "@opencode/ai/experimental": "../src/experimental.ts",
   "@opencode/ai/providers": "../src/providers.ts",
@@ -98,8 +102,8 @@ export interface AuditRow {
 
 /**
  * Every runtime export of the public entry points and every method of each `ai`, with the examples that use it. An
- * export counts as used when an example imports it, or reads it off a namespace it imported from the same entry
- * (`TestLLM.text` from `@opencode/ai/testing`); a method when an example that imports from that entry calls
+ * export counts as used when an example imports it, or reads it off a namespace it imported from the same entry;
+ * a method when an example that imports from that entry calls
  * `ai.<method>`. Type-only exports have no runtime value to list. `@opencode/ai/internal` and the per-provider paths
  * aren't listed.
  */
@@ -113,7 +117,7 @@ export const audit = (): ReadonlyArray<AuditRow> => {
   const modules = Object.fromEntries(
     Object.entries(entryPoints).map(([entry, file]) => [entry, require(path.resolve(import.meta.dir, file))]),
   ) as Record<Entry, Record<string, unknown>>
-  // `TestLLM.text` is `text` itself: the namespace re-exports the module.
+  // A namespace export that re-exports the module points to the same value.
   const alias = (entry: Entry, namespace: string, name: string) =>
     (modules[entry][namespace] as Record<string, unknown> | undefined)?.[name] === modules[entry][name]
   const users = (entry: Entry, name: string) =>

@@ -16,7 +16,7 @@ use crate::media::protocol::{
     MediaProtocolKind, decoded_asset, expiring_url, map_failure, media_reference,
 };
 use crate::protocols::image_sizing::{self, Limits, Shape, Size};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/image_generation";
@@ -103,24 +103,72 @@ const LIMITS: Limits = Limits {
 
 /// Typed native options for MiniMax Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct MiniMaxImageOptions {
+    /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Prompt optimizer.
     #[serde(rename = "promptOptimizer", skip_serializing_if = "Option::is_none")]
     pub prompt_optimizer: Option<bool>,
+    /// Aspect ratio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aspect_ratio: Option<String>,
+    /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    /// Height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<MiniMaxImageOptions> for NativeOptions {
+impl MiniMaxImageOptions {
+    /// Create a new `MiniMaxImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set prompt optimizer.
+    pub fn prompt_optimizer(mut self, prompt_optimizer: bool) -> Self {
+        self.prompt_optimizer = Some(prompt_optimizer);
+        self
+    }
+
+    /// Set aspect ratio.
+    pub fn aspect_ratio(mut self, aspect_ratio: impl Into<String>) -> Self {
+        self.aspect_ratio = Some(aspect_ratio.into());
+        self
+    }
+
+    /// Set width.
+    pub fn width(mut self, width: u32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Set height.
+    pub fn height(mut self, height: u32) -> Self {
+        self.height = Some(height);
+        self
+    }
+}
+
+impl From<MiniMaxImageOptions> for NativeMap {
     fn from(options: MiniMaxImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -148,10 +196,10 @@ fn model_presets(model: &str) -> Vec<(&'static str, Size)> {
 }
 
 fn match_preset(request: &ImageRequest) -> Option<&'static str> {
-    let aspect = request.aspect.as_deref().unwrap_or("1:1");
+    let aspect = request.aspect.as_ref().map(|a| a.as_str()).unwrap_or("1:1");
     let available = model_presets(request.model.id());
     let (name, _) = available.iter().find(|(k, _)| *k == aspect)?;
-    if let Some(res) = request.resolution.as_deref()
+    if let Some(res) = request.resolution.as_ref().map(|r| r.as_str())
         && image_sizing::tier(res) != Some(1.0)
     {
         return None;
@@ -161,8 +209,8 @@ fn match_preset(request: &ImageRequest) -> Option<&'static str> {
 
 fn resolve_sizing(request: &ImageRequest) -> Result<Map<String, Value>> {
     let shape = Shape {
-        aspect: request.aspect.as_deref(),
-        resolution: request.resolution.as_deref(),
+        aspect: request.aspect.as_ref().map(|a| a.as_str()),
+        resolution: request.resolution.as_ref().map(|r| r.as_str()),
     };
     if !image_sizing::is_requested(shape) {
         return Ok(Map::new());
@@ -212,7 +260,7 @@ fn resolve_sizing(request: &ImageRequest) -> Result<Map<String, Value>> {
     ))
 }
 
-fn has_native_size(native: &NativeOptions) -> bool {
+fn has_native_size(native: &NativeMap) -> bool {
     native.get("aspect_ratio").is_some_and(|v| !v.is_null())
         || native.get("width").is_some_and(|v| !v.is_null())
         || native.get("height").is_some_and(|v| !v.is_null())
@@ -239,10 +287,10 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
             ));
         }
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
-        if has_native_size(&request.native) && image_sizing::is_requested(shape) {
+        if has_native_size(&request.native_raw) && image_sizing::is_requested(shape) {
             return Err(AiError::invalid_request(
                 "MiniMax native aspect_ratio, width and height replace aspect and resolution; set one or the other",
             ));
@@ -272,17 +320,17 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
 
         let mut native_out = Map::new();
         let rf = request
-            .native
+            .native_raw
             .get("responseFormat")
             .and_then(Value::as_str)
             .unwrap_or("base64");
         native_out.insert("response_format".into(), Value::String(rf.to_owned()));
-        if let Some(po) = request.native.get("promptOptimizer")
+        if let Some(po) = request.native_raw.get("promptOptimizer")
             && !po.is_null()
         {
             native_out.insert("prompt_optimizer".into(), po.clone());
         }
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if matches!(k.as_str(), "responseFormat" | "promptOptimizer") {
                 continue;
             }
@@ -292,9 +340,7 @@ impl ImageRouteProtocol for MiniMaxImagesProtocol {
         }
         deep_merge_json(&mut body, native_out);
 
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

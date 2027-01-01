@@ -152,61 +152,61 @@ export class CompactionCheckpointResponse extends Schema.Class<CompactionCheckpo
   usage: Schema.optional(Usage),
 }) {}
 
-export const StepStart = Schema.Struct({
+export const StepStartEvent = Schema.Struct({
   type: Schema.tag("step-start"),
   index: Schema.Number,
 }).annotate({ identifier: "AI.Event.StepStart" })
-export type StepStart = Schema.Schema.Type<typeof StepStart>
+export type StepStartEvent = Schema.Schema.Type<typeof StepStartEvent>
 
-export const TextStart = Schema.Struct({
+export const TextStartEvent = Schema.Struct({
   type: Schema.tag("text-start"),
   id: ContentBlockID,
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.TextStart" })
-export type TextStart = Schema.Schema.Type<typeof TextStart>
+export type TextStartEvent = Schema.Schema.Type<typeof TextStartEvent>
 
-export const TextDelta = Schema.Struct({
+export const TextDeltaEvent = Schema.Struct({
   type: Schema.tag("text-delta"),
   id: ContentBlockID,
   text: Schema.String,
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.TextDelta" })
-export type TextDelta = Schema.Schema.Type<typeof TextDelta>
+export type TextDeltaEvent = Schema.Schema.Type<typeof TextDeltaEvent>
 
-export const TextEnd = Schema.Struct({
+export const TextEndEvent = Schema.Struct({
   type: Schema.tag("text-end"),
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.TextEnd" })
-export type TextEnd = Schema.Schema.Type<typeof TextEnd>
+export type TextEndEvent = Schema.Schema.Type<typeof TextEndEvent>
 
-export const ReasoningStart = Schema.Struct({
+export const ReasoningStartEvent = Schema.Struct({
   type: Schema.tag("reasoning-start"),
   id: ContentBlockID,
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ReasoningStart" })
-export type ReasoningStart = Schema.Schema.Type<typeof ReasoningStart>
+export type ReasoningStartEvent = Schema.Schema.Type<typeof ReasoningStartEvent>
 
-export const ReasoningDelta = Schema.Struct({
+export const ReasoningDeltaEvent = Schema.Struct({
   type: Schema.tag("reasoning-delta"),
   id: ContentBlockID,
   text: Schema.String,
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ReasoningDelta" })
-export type ReasoningDelta = Schema.Schema.Type<typeof ReasoningDelta>
+export type ReasoningDeltaEvent = Schema.Schema.Type<typeof ReasoningDeltaEvent>
 
-export const ReasoningEnd = Schema.Struct({
+export const ReasoningEndEvent = Schema.Struct({
   type: Schema.tag("reasoning-end"),
   id: ContentBlockID,
   /** Authoritative complete value; replaces accumulated deltas when present. */
   text: Schema.optional(Schema.String),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ReasoningEnd" })
-export type ReasoningEnd = Schema.Schema.Type<typeof ReasoningEnd>
+export type ReasoningEndEvent = Schema.Schema.Type<typeof ReasoningEndEvent>
 
-export const ToolInputStart = Schema.Struct({
+export const ToolInputStartEvent = Schema.Struct({
   type: Schema.tag("tool-input-start"),
   id: ToolCallID,
   name: Schema.String,
@@ -214,39 +214,37 @@ export const ToolInputStart = Schema.Struct({
   providerExecuted: Schema.optional(Schema.Boolean),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolInputStart" })
-export type ToolInputStart = Schema.Schema.Type<typeof ToolInputStart>
+export type ToolInputStartEvent = Schema.Schema.Type<typeof ToolInputStartEvent>
 
-export const ToolInputDelta = Schema.Struct({
+export const ToolInputDeltaEvent = Schema.Struct({
   type: Schema.tag("tool-input-delta"),
   id: ToolCallID,
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   text: Schema.String,
-  /** Best-effort parse of all input fragments received through this delta. */
-  input: Schema.optional(Schema.Unknown),
 }).annotate({ identifier: "AI.Event.ToolInputDelta" })
-export type ToolInputDelta = Schema.Schema.Type<typeof ToolInputDelta>
+export type ToolInputDeltaEvent = Schema.Schema.Type<typeof ToolInputDeltaEvent>
 
-export const ToolInputEnd = Schema.Struct({
+export const ToolInputEndEvent = Schema.Struct({
   type: Schema.tag("tool-input-end"),
   id: ToolCallID,
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolInputEnd" })
-export type ToolInputEnd = Schema.Schema.Type<typeof ToolInputEnd>
+export type ToolInputEndEvent = Schema.Schema.Type<typeof ToolInputEndEvent>
 
 /** A local tool call whose final input could not be decoded. */
-export const ToolInputError = Schema.Struct({
+export const ToolInputErrorEvent = Schema.Struct({
   type: Schema.tag("tool-input-error"),
   id: ToolCallID,
   name: Schema.String,
   namespace: Schema.optional(Schema.String),
   raw: Schema.String,
 }).annotate({ identifier: "AI.Event.ToolInputError" })
-export type ToolInputError = Schema.Schema.Type<typeof ToolInputError>
+export type ToolInputErrorEvent = Schema.Schema.Type<typeof ToolInputErrorEvent>
 
-export const ToolCall = Schema.Struct({
+export const ToolCallEvent = Schema.Struct({
   type: Schema.tag("tool-call"),
   id: ToolCallID,
   name: Schema.String,
@@ -255,9 +253,9 @@ export const ToolCall = Schema.Struct({
   providerExecuted: Schema.optional(Schema.Boolean),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolCall" })
-export type ToolCall = Schema.Schema.Type<typeof ToolCall>
+export type ToolCallEvent = Schema.Schema.Type<typeof ToolCallEvent>
 
-export const ToolResult = Schema.Struct({
+export const ToolResultEvent = Schema.Struct({
   type: Schema.tag("tool-result"),
   id: ToolCallID,
   name: Schema.String,
@@ -266,18 +264,18 @@ export const ToolResult = Schema.Struct({
   providerExecuted: Schema.optional(Schema.Boolean),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.ToolResult" })
-export type ToolResult = Schema.Schema.Type<typeof ToolResult>
+export type ToolResultEvent = Schema.Schema.Type<typeof ToolResultEvent>
 
-export const StepFinish = Schema.Struct({
+export const StepFinishEvent = Schema.Struct({
   type: Schema.tag("step-finish"),
   index: Schema.Number,
   ...FinishDetails.fields,
   usage: Schema.optional(Usage),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.StepFinish" })
-export type StepFinish = Schema.Schema.Type<typeof StepFinish>
+export type StepFinishEvent = Schema.Schema.Type<typeof StepFinishEvent>
 
-export const Finish = Schema.Struct({
+export const FinishEvent = Schema.Struct({
   type: Schema.tag("finish"),
   ...FinishDetails.fields,
   usage: Schema.optional(Usage),
@@ -285,7 +283,7 @@ export const Finish = Schema.Struct({
   message: Schema.optional(AssistantMessage),
   native: Schema.optional(NativeMetadata),
 }).annotate({ identifier: "AI.Event.Finish" })
-export type Finish = Schema.Schema.Type<typeof Finish>
+export type FinishEvent = Schema.Schema.Type<typeof FinishEvent>
 
 /** A generated media asset (image, audio, …) emitted by the model as first-class output rather than a tool result. */
 export const MediaEvent = Schema.Struct({
@@ -304,22 +302,22 @@ export type RawEvent = Schema.Schema.Type<typeof RawEvent>
 
 const streamEventTagged = Schema.Union([
   CompactionPart,
-  StepStart,
-  TextStart,
-  TextDelta,
-  TextEnd,
-  ReasoningStart,
-  ReasoningDelta,
-  ReasoningEnd,
-  ToolInputStart,
-  ToolInputDelta,
-  ToolInputEnd,
-  ToolInputError,
-  ToolCall,
-  ToolResult,
+  StepStartEvent,
+  TextStartEvent,
+  TextDeltaEvent,
+  TextEndEvent,
+  ReasoningStartEvent,
+  ReasoningDeltaEvent,
+  ReasoningEndEvent,
+  ToolInputStartEvent,
+  ToolInputDeltaEvent,
+  ToolInputEndEvent,
+  ToolInputErrorEvent,
+  ToolCallEvent,
+  ToolResultEvent,
   MediaEvent,
-  StepFinish,
-  Finish,
+  StepFinishEvent,
+  FinishEvent,
   RawEvent,
 ]).pipe(Schema.toTaggedUnion("type"))
 
@@ -334,48 +332,53 @@ const decodeJsonText = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.U
 
 export const StreamEvent = Object.assign(streamEventTagged, {
   compaction: CompactionPart.make,
-  stepStart: StepStart.make,
-  textStart: (input: WithID<TextStart, ContentBlockID>) => TextStart.make({ ...input, id: contentBlockID(input.id) }),
-  textDelta: (input: WithID<TextDelta, ContentBlockID>) => TextDelta.make({ ...input, id: contentBlockID(input.id) }),
-  textEnd: (input: WithID<TextEnd, ContentBlockID>) => TextEnd.make({ ...input, id: contentBlockID(input.id) }),
-  reasoningStart: (input: WithID<ReasoningStart, ContentBlockID>) =>
-    ReasoningStart.make({ ...input, id: contentBlockID(input.id) }),
-  reasoningDelta: (input: WithID<ReasoningDelta, ContentBlockID>) =>
-    ReasoningDelta.make({ ...input, id: contentBlockID(input.id) }),
-  reasoningEnd: (input: WithID<ReasoningEnd, ContentBlockID>) =>
-    ReasoningEnd.make({ ...input, id: contentBlockID(input.id) }),
-  toolInputStart: (input: WithID<ToolInputStart, ToolCallID>) =>
-    ToolInputStart.make({ ...input, id: toolCallID(input.id) }),
-  toolInputDelta: (input: WithID<ToolInputDelta, ToolCallID>) =>
-    ToolInputDelta.make({ ...input, id: toolCallID(input.id) }),
-  toolInputEnd: (input: WithID<ToolInputEnd, ToolCallID>) => ToolInputEnd.make({ ...input, id: toolCallID(input.id) }),
-  toolInputError: (input: WithID<ToolInputError, ToolCallID>) =>
-    ToolInputError.make({ ...input, id: toolCallID(input.id) }),
-  toolCall: (input: WithID<ToolCall, ToolCallID>) => ToolCall.make({ ...input, id: toolCallID(input.id) }),
+  stepStart: StepStartEvent.make,
+  textStart: (input: WithID<TextStartEvent, ContentBlockID>) =>
+    TextStartEvent.make({ ...input, id: contentBlockID(input.id) }),
+  textDelta: (input: WithID<TextDeltaEvent, ContentBlockID>) =>
+    TextDeltaEvent.make({ ...input, id: contentBlockID(input.id) }),
+  textEnd: (input: WithID<TextEndEvent, ContentBlockID>) =>
+    TextEndEvent.make({ ...input, id: contentBlockID(input.id) }),
+  reasoningStart: (input: WithID<ReasoningStartEvent, ContentBlockID>) =>
+    ReasoningStartEvent.make({ ...input, id: contentBlockID(input.id) }),
+  reasoningDelta: (input: WithID<ReasoningDeltaEvent, ContentBlockID>) =>
+    ReasoningDeltaEvent.make({ ...input, id: contentBlockID(input.id) }),
+  reasoningEnd: (input: WithID<ReasoningEndEvent, ContentBlockID>) =>
+    ReasoningEndEvent.make({ ...input, id: contentBlockID(input.id) }),
+  toolInputStart: (input: WithID<ToolInputStartEvent, ToolCallID>) =>
+    ToolInputStartEvent.make({ ...input, id: toolCallID(input.id) }),
+  toolInputDelta: (input: WithID<ToolInputDeltaEvent, ToolCallID>) =>
+    ToolInputDeltaEvent.make({ ...input, id: toolCallID(input.id) }),
+  toolInputEnd: (input: WithID<ToolInputEndEvent, ToolCallID>) =>
+    ToolInputEndEvent.make({ ...input, id: toolCallID(input.id) }),
+  toolInputError: (input: WithID<ToolInputErrorEvent, ToolCallID>) =>
+    ToolInputErrorEvent.make({ ...input, id: toolCallID(input.id) }),
+  toolCall: (input: WithID<ToolCallEvent, ToolCallID>) => ToolCallEvent.make({ ...input, id: toolCallID(input.id) }),
   /**
    * A tool call whose input arrived as JSON text: a `tool-call` with the parsed input (empty text is `{}`), or a
    * `tool-input-error` carrying the text when it is not JSON.
    */
-  toolCallText: (input: Omit<WithID<ToolCall, ToolCallID>, "input"> & { readonly input: string }) =>
+  toolCallText: (input: Omit<WithID<ToolCallEvent, ToolCallID>, "input"> & { readonly input: string }) =>
     Option.match(decodeJsonText(input.input || "{}"), {
-      onNone: (): ToolCall | ToolInputError =>
-        ToolInputError.make({
+      onNone: (): ToolCallEvent | ToolInputErrorEvent =>
+        ToolInputErrorEvent.make({
           id: toolCallID(input.id),
           name: input.name,
           namespace: input.namespace,
           raw: input.input,
         }),
-      onSome: (parsed) => ToolCall.make({ ...input, id: toolCallID(input.id), input: parsed }),
+      onSome: (parsed) => ToolCallEvent.make({ ...input, id: toolCallID(input.id), input: parsed }),
     }),
-  toolResult: (input: WithID<ToolResult, ToolCallID>) => ToolResult.make({ ...input, id: toolCallID(input.id) }),
+  toolResult: (input: WithID<ToolResultEvent, ToolCallID>) =>
+    ToolResultEvent.make({ ...input, id: toolCallID(input.id) }),
   media: MediaEvent.make,
-  stepFinish: (input: WithUsage<StepFinish>) =>
-    StepFinish.make({
+  stepFinish: (input: WithUsage<StepFinishEvent>) =>
+    StepFinishEvent.make({
       ...input,
       usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
-  finish: (input: WithUsage<Finish>) =>
-    Finish.make({
+  finish: (input: WithUsage<FinishEvent>) =>
+    FinishEvent.make({
       ...input,
       usage: input.usage === undefined ? undefined : Usage.make(input.usage),
     }),
@@ -383,36 +386,37 @@ export const StreamEvent = Object.assign(streamEventTagged, {
 })
 export type StreamEvent = Schema.Schema.Type<typeof streamEventTagged>
 
-interface ContentAssembly {
-  readonly contentIndex: number
-  readonly text: string
-  readonly native?: NativeMetadata
+interface ContentSlot {
+  readonly kind: ContentKind
+  readonly chunks: string[]
+  text?: string
+  native?: NativeMetadata
 }
 
-interface ToolInputAssembly {
-  readonly name: string
-  readonly namespace?: string
-  readonly text: string
-  readonly native?: NativeMetadata
+const slotText = (slot: ContentSlot): string => {
+  if (slot.text !== undefined) return slot.text
+  const joined = slot.chunks.length <= 1 ? (slot.chunks[0] ?? "") : slot.chunks.join("")
+  slot.chunks.length = 0
+  return (slot.text = joined)
 }
 
-interface ResponseState {
-  readonly events: StreamEvent[]
-  readonly message: AssistantMessage
-  readonly usage?: Usage
-  readonly finish?: FinishDetails
-  readonly textParts: Readonly<Record<string, ContentAssembly>>
-  readonly reasoningParts: Readonly<Record<string, ContentAssembly>>
-  readonly toolInputs: Readonly<Record<string, ToolInputAssembly>>
+class ResponseState {
+  readonly invalid: ToolInputErrorEvent[] = []
+  output = false
+  usage?: Usage
+  finish?: FinishDetails
+  readonly parts: Array<AssistantPart | ContentSlot> = []
+  readonly textSlots = new Map<string, ContentSlot>()
+  readonly reasoningSlots = new Map<string, ContentSlot>()
+
+  get message(): AssistantMessage {
+    return Message.assistant(
+      this.parts.map((entry) => ("kind" in entry ? contentPart(entry.kind, slotText(entry), entry.native) : entry)),
+    )
+  }
 }
 
-const emptyResponseState = (): ResponseState => ({
-  events: [],
-  message: Message.assistant([]),
-  textParts: {},
-  reasoningParts: {},
-  toolInputs: {},
-})
+const emptyResponseState = () => new ResponseState()
 
 const finishDetails = (event: FinishDetails): FinishDetails => ({
   reason: event.reason,
@@ -420,128 +424,49 @@ const finishDetails = (event: FinishDetails): FinishDetails => ({
   ...(event.raw === undefined ? {} : { raw: event.raw }),
 })
 
-const appendEvent = (state: ResponseState, event: StreamEvent): ResponseState => {
-  state.events.push(event)
-  if (event.type === "finish") {
-    return {
-      ...state,
-      usage: event.usage ?? state.usage,
-      finish: finishDetails(event),
-    }
-  }
-  return {
-    ...state,
-    usage: "usage" in event && event.usage !== undefined ? event.usage : state.usage,
-  }
-}
-
 type ContentKind = "text" | "reasoning"
 type AssistantPart = AssistantMessage["content"][number]
 
 const contentPart = (type: ContentKind, text: string, native: NativeMetadata | undefined): AssistantPart =>
   native === undefined ? { type, text } : { type, text, native }
 
-const contentWith = (state: ResponseState, content: ReadonlyArray<AssistantPart>): ResponseState => ({
-  ...state,
-  message: Message.assistant(content),
-})
-
-const appendContent = (state: ResponseState, part: AssistantPart) =>
-  contentWith(state, [...state.message.content, part])
-
-const replaceContent = (state: ResponseState, index: number, part: AssistantPart) =>
-  contentWith(
-    state,
-    state.message.content.map((item, itemIndex) => (itemIndex === index ? part : item)),
-  )
-
-const contentParts = (state: ResponseState, type: ContentKind) =>
-  type === "text" ? state.textParts : state.reasoningParts
-
-const withContentParts = (
-  state: ResponseState,
-  type: ContentKind,
-  parts: Readonly<Record<string, ContentAssembly>>,
-): ResponseState => (type === "text" ? { ...state, textParts: parts } : { ...state, reasoningParts: parts })
-
-const ensureContent = (state: ResponseState, type: ContentKind, id: string, native?: NativeMetadata): ResponseState => {
-  const parts = contentParts(state, type)
-  if (parts[id]) return state
-  return withContentParts(appendContent(state, contentPart(type, "", native)), type, {
-    ...parts,
-    [id]: { contentIndex: state.message.content.length, text: "", native },
-  })
+const ensureSlot = (state: ResponseState, kind: ContentKind, id: string, native?: NativeMetadata) => {
+  const slots = kind === "text" ? state.textSlots : state.reasoningSlots
+  const existing = slots.get(id)
+  if (existing !== undefined) return existing
+  const slot: ContentSlot = { kind, chunks: [], text: "", native }
+  state.parts.push(slot)
+  slots.set(id, slot)
+  return slot
 }
 
-const reduceContentDelta = (
-  state: ResponseState,
-  type: ContentKind,
-  event: TextDelta | ReasoningDelta,
-): ResponseState => {
-  const started = ensureContent(state, type, event.id, event.native)
-  const parts = contentParts(started, type)
-  const current = parts[event.id]
-  if (!current) return started
-  const text = current.text + event.text
-  const native = event.native ?? current.native
-  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
-    ...parts,
-    [event.id]: { ...current, text, native },
-  })
+const reduceContentDelta = (state: ResponseState, kind: ContentKind, event: TextDeltaEvent | ReasoningDeltaEvent) => {
+  const slot = ensureSlot(state, kind, event.id, event.native)
+  if (event.text.length > 0) {
+    if (slot.text !== undefined) {
+      if (slot.text.length > 0) slot.chunks.push(slot.text)
+      slot.text = undefined
+    }
+    slot.chunks.push(event.text)
+  }
+  if (event.native !== undefined) slot.native = event.native
 }
 
-const reduceContentEnd = (state: ResponseState, type: ContentKind, event: TextEnd | ReasoningEnd): ResponseState => {
+const reduceContentEnd = (state: ResponseState, kind: ContentKind, event: TextEndEvent | ReasoningEndEvent) => {
   // An end that carries the final text still counts when no start or delta came before it.
-  const started = event.text === undefined ? state : ensureContent(state, type, event.id, event.native)
-  const parts = contentParts(started, type)
-  const current = parts[event.id]
-  if (!current) return started
-  const text = event.text ?? current.text
-  const native = event.native ?? current.native
-  return withContentParts(replaceContent(started, current.contentIndex, contentPart(type, text, native)), type, {
-    ...parts,
-    [event.id]: { ...current, text, native },
-  })
-}
-
-const reduceToolInputStart = (state: ResponseState, event: ToolInputStart): ResponseState => ({
-  ...state,
-  toolInputs: {
-    ...state.toolInputs,
-    [event.id]: {
-      name: event.name,
-      namespace: event.namespace,
-      text: "",
-      native: event.native,
-    },
-  },
-})
-
-const reduceToolInputDelta = (state: ResponseState, event: ToolInputDelta): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, namespace: event.namespace, text: "" }
-  return {
-    ...state,
-    toolInputs: { ...state.toolInputs, [event.id]: { ...current, text: current.text + event.text } },
+  const slot =
+    event.text === undefined
+      ? (kind === "text" ? state.textSlots : state.reasoningSlots).get(event.id)
+      : ensureSlot(state, kind, event.id, event.native)
+  if (slot === undefined) return
+  if (event.text !== undefined) {
+    slot.chunks.length = 0
+    slot.text = event.text
   }
+  if (event.native !== undefined) slot.native = event.native
 }
 
-const reduceToolInputEnd = (state: ResponseState, event: ToolInputEnd): ResponseState => {
-  const current = state.toolInputs[event.id] ?? { name: event.name, namespace: event.namespace, text: "" }
-  return {
-    ...state,
-    toolInputs: {
-      ...state.toolInputs,
-      [event.id]: {
-        ...current,
-        name: event.name,
-        namespace: event.namespace,
-        native: event.native ?? current.native,
-      },
-    },
-  }
-}
-
-const toolCallContent = (event: ToolCall): AssistantPart =>
+const toolCallContent = (event: ToolCallEvent): AssistantPart =>
   ToolCallPart.make({
     id: event.id,
     name: event.name,
@@ -551,7 +476,7 @@ const toolCallContent = (event: ToolCall): AssistantPart =>
     ...(event.native === undefined ? {} : { native: event.native }),
   })
 
-const toolResultContent = (event: ToolResult): AssistantPart =>
+const toolResultContent = (event: ToolResultEvent): AssistantPart =>
   ToolResultPart.make({
     id: event.id,
     name: event.name,
@@ -561,53 +486,55 @@ const toolResultContent = (event: ToolResult): AssistantPart =>
     ...(event.native === undefined ? {} : { native: event.native }),
   })
 
-const reduceToolCall = (state: ResponseState, event: ToolCall): ResponseState => {
-  const { [event.id]: _finished, ...toolInputs } = state.toolInputs
-  return { ...appendContent(state, toolCallContent(event)), toolInputs }
-}
-
 const reduceResponseState = (state: ResponseState, event: StreamEvent): ResponseState => {
   if (event.type === "raw") return state
-  const next = appendEvent(state, event)
+  if (event.type !== "step-start") state.output = true
+  if (event.type === "finish") {
+    if (event.usage !== undefined) state.usage = event.usage
+    state.finish = finishDetails(event)
+    return state
+  }
+  if ("usage" in event && event.usage !== undefined) state.usage = event.usage
   switch (event.type) {
     case "compaction":
-      return appendContent(next, event)
+      state.parts.push(event)
+      break
     case "text-start":
-      return ensureContent(next, "text", event.id, event.native)
+      ensureSlot(state, "text", event.id, event.native)
+      break
     case "text-delta":
-      return reduceContentDelta(next, "text", event)
+      reduceContentDelta(state, "text", event)
+      break
     case "text-end":
-      return reduceContentEnd(next, "text", event)
+      reduceContentEnd(state, "text", event)
+      break
     case "reasoning-start":
-      return ensureContent(next, "reasoning", event.id, event.native)
+      ensureSlot(state, "reasoning", event.id, event.native)
+      break
     case "reasoning-delta":
-      return reduceContentDelta(next, "reasoning", event)
+      reduceContentDelta(state, "reasoning", event)
+      break
     case "reasoning-end":
-      return reduceContentEnd(next, "reasoning", event)
-    case "tool-input-start":
-      return reduceToolInputStart(next, event)
-    case "tool-input-delta":
-      return reduceToolInputDelta(next, event)
-    case "tool-input-end":
-      return reduceToolInputEnd(next, event)
-    case "tool-input-error": {
-      const { [event.id]: _finished, ...toolInputs } = next.toolInputs
-      return { ...next, toolInputs }
-    }
+      reduceContentEnd(state, "reasoning", event)
+      break
+    case "tool-input-error":
+      state.invalid.push(event)
+      break
     case "tool-call":
-      return reduceToolCall(next, event)
+      state.parts.push(toolCallContent(event))
+      break
     case "tool-result":
-      return appendContent(next, toolResultContent(event))
+      state.parts.push(toolResultContent(event))
+      break
     case "media":
-      return appendContent(
-        next,
+      state.parts.push(
         event.native === undefined
           ? { type: "media", media: event.media }
           : { type: "media", media: event.media, native: event.native },
       )
-    default:
-      return next
+      break
   }
+  return state
 }
 
 /** The result of one model call: its assistant message, its usage, and why it stopped. */
@@ -619,7 +546,7 @@ export interface TextResponse {
 
 /**
  * Internal fold that assembles one provider attempt. Not exported from the package.
- * A state has a single owner: `reduce` appends to the events buffer in place, so earlier states must not be reused.
+ * A state has a single owner: `reduce` mutates it in place, so earlier states must not be reused.
  */
 export namespace ResponseFold {
   export type State = ResponseState
@@ -627,7 +554,7 @@ export namespace ResponseFold {
   /** The finish details of a `finish` or `step-finish` event, without the event's other fields. */
   export const finish = finishDetails
 
-  /** Initial state with a fresh events buffer. */
+  /** Initial empty fold state. */
   export const empty = emptyResponseState
 
   /** Fold one provider-neutral event into the state. */
@@ -643,7 +570,7 @@ export namespace ResponseFold {
 
   /** Output that arrived before a failure, or `undefined` if only `step-start` did. */
   export const partial = (state: State): PartialResponse | undefined =>
-    state.events.every((event) => event.type === "step-start") ? undefined : partialOf(state.message)
+    state.output ? partialOf(state.message) : undefined
 
   /** The serializable part of a response for `AIError.partial`: its answer text. */
   export const partialOf = (message: AssistantMessage): PartialResponse => ({ text: Message.text(message) })

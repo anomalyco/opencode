@@ -19,7 +19,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos";
@@ -38,26 +38,81 @@ const STATUS_TABLE: &[(&str, StatusState)] = &[
 
 /// Typed native options for OpenRouter Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenRouterVideoOptions {
+    /// Canonical provider identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<Value>,
+    /// Previous job ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_job_id: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// User.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Session ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<OpenRouterVideoOptions> for NativeOptions {
+impl OpenRouterVideoOptions {
+    /// Create a new `OpenRouterVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set provider.
+    pub fn provider(mut self, provider: Value) -> Self {
+        self.provider = Some(provider);
+        self
+    }
+
+    /// Set previous job id.
+    pub fn previous_job_id(mut self, previous_job_id: impl Into<String>) -> Self {
+        self.previous_job_id = Some(previous_job_id.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
+
+    /// Set user.
+    pub fn user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+
+    /// Set session id.
+    pub fn session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+}
+
+impl From<OpenRouterVideoOptions> for NativeMap {
     fn from(options: OpenRouterVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -174,19 +229,22 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             body.insert("input_references".into(), Value::Array(input_refs));
         }
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
         if let Some(aspect) = &request.aspect
             && aspect != "auto"
         {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
         if let Some(res) = &request.resolution {
             body.insert(
                 "resolution".into(),
-                Value::String(normalize_resolution(res)),
+                Value::String(normalize_resolution(res.as_str())),
             );
         }
         if let Some(sound) = request.sound {
@@ -194,15 +252,13 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_out.insert(k.clone(), v.clone());
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -214,8 +270,11 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
         Box::pin(async move {
             let (output, decoded): (_, OpenRouterStartDoc) = ROUTE.decode_json(response).await?;
             let raw_status = decoded.status.as_deref().unwrap_or("pending");
-            let status =
-                output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?;
+            let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
+                output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
+            } else {
+                GenerationStatus::running()
+            };
             Ok(StartedToken {
                 token: decoded.id,
                 status,
@@ -265,7 +324,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let expires_at_ms = decoded.expires_at.map(|secs| secs.saturating_mul(1000));
             let mut videos = Vec::with_capacity(urls.len());
             for url in urls {
-                let creds = context.credentials(&url)?;
+                let creds = context.credentials(&url).await?;
                 let asset = MediaAsset::url_opt(url, Some("video/mp4"), expires_at_ms)
                     .with_download_headers(creds.headers)
                     .with_download_middlewares(creds.middlewares);

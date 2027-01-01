@@ -19,17 +19,22 @@ export type Target =
 export type Scope = Target & {
   readonly directory?: string
   readonly workspaceID?: Workspace.ID
+  readonly principalId?: string
 }
 
 type Stored = {
   readonly target: string
   readonly directory?: string
   readonly workspaceID?: Workspace.ID
+  readonly principalId?: string
 }
 
 export interface Interface {
   issue(input: Scope): Effect.Effect<typeof ConnectToken.Type>
   consume(input: Scope & { readonly ticket: string }): Effect.Effect<boolean>
+  consumePrincipal(
+    input: Scope & { readonly ticket: string },
+  ): Effect.Effect<{ readonly ok: true; readonly principalId?: string } | { readonly ok: false }>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/PtyTicket") {}
@@ -39,6 +44,7 @@ function stored(scope: Scope): Stored {
     target: scope.ptyID !== undefined ? `pty:${scope.ptyID}` : `mcp:${scope.mcpClient}`,
     directory: scope.directory,
     workspaceID: scope.workspaceID,
+    principalId: scope.principalId,
   }
 }
 
@@ -65,6 +71,15 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       }),
       consume: Effect.fn("PtyTicket.consume")(function* (input) {
         return yield* Cache.invalidateWhen(cache, input.ticket, (record) => matches(record, stored(input)))
+      }),
+      consumePrincipal: Effect.fn("PtyTicket.consumePrincipal")(function* (input) {
+        let principalId: string | undefined
+        const ok = yield* Cache.invalidateWhen(cache, input.ticket, (record) => {
+          if (!matches(record, stored(input))) return false
+          principalId = record.principalId
+          return true
+        })
+        return ok ? { ok: true as const, principalId } : { ok: false as const }
       }),
     })
   })

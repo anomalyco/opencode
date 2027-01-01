@@ -10,8 +10,8 @@ use super::list::{Context, RowEvent};
 use crate::features::session_links::{self, Links};
 use crate::prelude::*;
 
-/// Assistant text: Markdown in a box padded 3 from the left, streaming until the message
-/// completes.
+/// Assistant text: Markdown in a box padded 3 from the left, streaming until the response ends or
+/// the message completes.
 pub struct TextPart {
     root: View,
     markdown: Markdown,
@@ -31,7 +31,7 @@ pub struct TextPart {
 impl TextPart {
     pub fn new(cx: &Context<'_>) -> Self {
         let markdown =
-            opencode_ui::markdown::view_without_hook(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
+            opencode_tui_ui::markdown::view_without_hook(cx.app, cx.theme, cx.syntax, cx.renderers, cx.conceal, true);
         let links = session_links::clicks(cx.tui, &markdown);
         let body = View::new(cx.app).padding_edge(Edge::Left, 3).shrink(0.0).child(&markdown);
         let images = Images::new(cx, 3);
@@ -61,10 +61,10 @@ impl TextPart {
     }
 
     pub fn restyle(&self, cx: &Context<'_>) {
-        let colors = opencode_ui::markdown::view_colors(cx.theme, cx.syntax);
+        let colors = opencode_tui_ui::markdown::view_colors(cx.theme, cx.syntax);
         let width = self.markdown.rect().width as u16;
         opencode_plugin::claim::with_fence_width(width, || {
-            opencode_ui::markdown::restyle(&self.markdown, cx.theme, colors, cx.syntax);
+            opencode_tui_ui::markdown::restyle(&self.markdown, cx.theme, colors, cx.syntax);
         });
     }
 
@@ -105,13 +105,14 @@ impl TextPart {
         let text = part.text.trim();
         self.root.visible(!text.is_empty());
         if self.find.is_hook_free()
-            && (opencode_ui::markdown::may_hold_math(text, cx.renderers) || text.contains("ses_"))
+            && (opencode_tui_ui::markdown::may_hold_math(text, cx.renderers) || text.contains("ses_"))
         {
             self._links.hook(cx.tui, cx.renderers);
             self.find.hooked();
         }
         self.markdown.conceal(cx.conceal);
-        let streaming = message.time.completed.is_none();
+        // The text is final once the provider response ends, even while tools in the same step still run.
+        let streaming = message.time.streamed.is_none() && message.time.completed.is_none();
         if cx.find.is_some() && !text.is_empty() && self.markdown.with_markdown(str::is_empty) {
             if self.streaming.replace(streaming) != streaming {
                 self.markdown.streaming(streaming);

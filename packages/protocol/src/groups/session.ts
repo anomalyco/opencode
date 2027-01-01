@@ -2,6 +2,7 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
+import { SessionAsset } from "@opencode/schema/session-asset"
 import { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
@@ -316,6 +317,59 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.side.create", "/api/experimental/session/:sessionID/side", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({ question: Schema.NonEmptyString }),
+        success: Schema.Struct({ data: PublicSessionInfo }),
+        error: [InvalidRequestError, SessionNotFoundError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.session.side.create",
+            summary: "Ask a side question",
+            description:
+              "Fork the session's current context into a /btw side thread, titled and prompted with the question. The thread blocks edit tools (shell follows the session's rules), can hand work to the session, and is listed only with its session's side threads. Returns once the question is queued. Experimental: may change without compatibility guarantees.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.side.list", "/api/experimental/session/:sessionID/side", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({ data: Schema.Array(PublicSessionInfo) }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.side.list",
+          summary: "List side threads",
+          description:
+            "List the session's /btw side threads, newest first. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
+      HttpApiEndpoint.get("session.side.metadata", "/api/experimental/session/:sessionID/side/metadata", {
+        params: { sessionID: Session.ID },
+        success: Schema.Struct({
+          data: Schema.NullOr(
+            Schema.Struct({
+              mainSessionID: Session.ID,
+              agent: Agent.ID.pipe(Schema.optional),
+              model: Model.Ref.pipe(Schema.optional),
+            }),
+          ),
+        }),
+        error: SessionNotFoundError,
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.side.metadata",
+          summary: "Get side thread metadata",
+          description:
+            "Return the main session and current selection of a /btw thread, or null for an ordinary session or fork. Experimental: may change without compatibility guarantees.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.post("session.switchAgent", "/api/session/:sessionID/agent", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ agent: Agent.ID }),
@@ -623,6 +677,49 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.get("session.asset", "/api/experimental/session/:sessionID/asset", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          type: Schema.optional(Schema.ArrayEnsure(SessionAsset.Type)).annotateKey({
+            description: "Only these types. Repeat it for several, as in type=image&type=video.",
+          }),
+          order: SessionAsset.Order.pipe(Schema.optional).annotateKey({
+            description: "asc, oldest first (the default), or desc, newest first.",
+          }),
+          counts: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description:
+              "When true, also return how many images, videos, audio files and documents match the other filters, for tab badges.",
+          }),
+          source: SessionAsset.Source.pipe(Schema.optional),
+          messageID: SessionMessage.ID.pipe(Schema.optional).annotateKey({
+            description: "Only the assets this message shows.",
+          }),
+          distinct: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description: "Only the first appearance of each file, by key, whatever the order. Defaults to false.",
+          }),
+          limit: Schema.NumberFromString.pipe(Schema.decodeTo(PositiveInt), Schema.optional).annotateKey({
+            description: "Maximum number of assets to return. Defaults to 100.",
+          }),
+          cursor: SessionAsset.ListCursor.pipe(Schema.optional).annotateKey({
+            description: "Opaque cursor from a previous page's cursor.next, with the same filters.",
+          }),
+        }),
+        success: Schema.Struct({
+          data: Schema.Array(SessionAsset.Info),
+          cursor: Schema.Struct({ next: SessionAsset.ListCursor.pipe(Schema.optional) }),
+          counts: SessionAsset.Counts.pipe(Schema.optional),
+        }).annotate({ identifier: "SessionAsset.ListResponse" }),
+        error: [SessionNotFoundError, ServiceUnavailableError, UnknownError],
+      }).annotateMerge(
+        OpenApi.annotations({
+          identifier: "experimental.session.asset",
+          summary: "List session assets",
+          description:
+            "Experimental: may change without compatibility guarantees. Behind the session_asset flag; 503 while it is off. List the images, videos, audio files and documents a session's transcript shows, oldest first: user attachments, tool files, documents the read tool read, generated media, files finished replies name that exist, and media files and documents the write tool wrote. Text files, as Markdown, plain text and code, are not listed. Leaves out messages at or after a staged revert. session.asset.added, session.asset.updated and session.asset.removed events keep a listed session current; staging or clearing a revert changes what this returns without them, so list again on session.revert.staged and session.revert.cleared.",
+        }),
+      ),
+    )
+    .add(
       HttpApiEndpoint.get("session.context", "/api/session/:sessionID/context", {
         params: { sessionID: Session.ID },
         success: Schema.Struct({ data: Schema.Array(PublicSessionMessage) }),
@@ -757,12 +854,16 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
     .add(
       HttpApiEndpoint.post("session.generate", "/api/session/:sessionID/generate", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({ prompt: Schema.String }),
+        payload: Schema.Struct({
+          prompt: Schema.String,
+          files: PromptInput.Prompt.fields.files,
+          skills: PromptInput.Prompt.fields.skills,
+        }),
         success: Schema.Struct({
           // Same `tokens` and `cost` an assistant message reports for a step.
           data: Schema.Struct({ text: Schema.String, tokens: TokenUsage.Info, cost: Money.USD }),
         }).annotate({ identifier: "SessionGenerateResponse" }),
-        error: [SessionNotFoundError, ServiceUnavailableError],
+        error: [SessionNotFoundError, InvalidRequestError, SkillLoadError, ServiceUnavailableError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(

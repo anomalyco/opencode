@@ -1,10 +1,9 @@
 import { Effect, Schema, type Stream } from "effect"
-import type { Tool } from "@opencode/schema/tool"
 import { Media } from "../../media.js"
 import { Framing } from "../../route/framing.js"
 import type { MediaProtocol } from "../../route/media-protocol.js"
-import { AIError, ProviderID, Usage, type NativeMetadata } from "../../schema/index.js"
-import { knownString, lenient, ProviderShared } from "../shared.js"
+import { AIError, ProviderID, Usage, type NativeMetadata, type ToolFileContent } from "../../schema/index.js"
+import { knownString, lenient, optionalNull, ProviderShared } from "../shared.js"
 import { MediaInput } from "./media-input.js"
 import { reportedCode } from "../../utils/provider-codes.js"
 
@@ -34,13 +33,20 @@ export const ModalityTokenCounts = lenient(
   Schema.Array(Schema.Struct({ modality: Schema.String, tokenCount: Schema.optional(Schema.Number) })),
 )
 
-const UsageMetadata = Schema.Struct({
-  promptTokenCount: Schema.optional(Schema.Number),
-  candidatesTokenCount: Schema.optional(Schema.Number),
-  totalTokenCount: Schema.optional(Schema.Number),
-  promptTokensDetails: ModalityTokenCounts,
-  candidatesTokensDetails: ModalityTokenCounts,
-})
+const UsageMetadata = Schema.StructWithRest(
+  Schema.Struct({
+    promptTokenCount: optionalNull(Schema.Number),
+    cachedContentTokenCount: optionalNull(Schema.Number),
+    toolUsePromptTokenCount: optionalNull(Schema.Number),
+    candidatesTokenCount: optionalNull(Schema.Number),
+    thoughtsTokenCount: optionalNull(Schema.Number),
+    totalTokenCount: optionalNull(Schema.Number),
+    ...ProviderShared.ReportedBilling.fields,
+    promptTokensDetails: ModalityTokenCounts,
+    candidatesTokensDetails: ModalityTokenCounts,
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
 type UsageMetadata = Schema.Schema.Type<typeof UsageMetadata>
 
 export const chunk = <const Part extends Schema.Top>(part: Part) =>
@@ -112,6 +118,8 @@ const CONTENT_FILTER_REASONS = new Set([
   "IMAGE_PROHIBITED_CONTENT",
   "IMAGE_RECITATION",
   "LANGUAGE",
+  "ESCALATION",
+  "PUP_LIMITED_DISABLED",
 ])
 
 /** Finish reasons for which Gemini stops output on safety or policy grounds. */
@@ -145,20 +153,29 @@ export const stopped = (name: string, chunk: Chunk, frame: string, partial: stri
   return undefined
 }
 
-export const usage = (usage: UsageMetadata | undefined) =>
-  usage === undefined
-    ? undefined
-    : new Usage({
-        inputTokens: usage.promptTokenCount,
-        outputTokens: usage.candidatesTokenCount,
-        totalTokens: ProviderShared.totalTokens(
-          usage.promptTokenCount,
-          usage.candidatesTokenCount,
-          usage.totalTokenCount,
-        ),
-        ...modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
-        native: { google: usage },
-      })
+export const usage = (usage: UsageMetadata | undefined) => {
+  if (usage === undefined) return undefined
+  const promptTokens = ProviderShared.sumTokens(
+    usage.promptTokenCount ?? undefined,
+    usage.toolUsePromptTokenCount ?? undefined,
+  )
+  const cached = usage.cachedContentTokenCount ?? undefined
+  const thoughts = usage.thoughtsTokenCount ?? undefined
+  const visible = usage.candidatesTokenCount ?? undefined
+  const nonCached = ProviderShared.subtractTokens(promptTokens, cached)
+  const outputTokens = visible !== undefined ? visible + (thoughts ?? 0) : undefined
+  return new Usage({
+    inputTokens: promptTokens,
+    outputTokens,
+    nonCachedInputTokens: nonCached,
+    cacheReadInputTokens: cached,
+    reasoningTokens: thoughts,
+    totalTokens: ProviderShared.totalTokens(promptTokens, outputTokens, usage.totalTokenCount ?? undefined),
+    cost: usage.cost == null ? undefined : ProviderShared.charged(usage.cost),
+    ...modalityUsage(usage.promptTokensDetails, usage.candidatesTokensDetails),
+    native: { google: usage },
+  })
+}
 
 type ModalityTokenCount = { readonly modality: string; readonly tokenCount?: number }
 
@@ -183,7 +200,7 @@ export const path = (model: string, mode: MediaProtocol.Mode) =>
 export const frames = (bytes: Stream.Stream<Uint8Array, AIError>, mode: MediaProtocol.Mode) =>
   mode === "stream" ? Framing.sse.frame(bytes) : Framing.document.frame(bytes)
 
-export const toolMedia = (item: Tool.FileContent) =>
+export const toolMedia = (item: ToolFileContent) =>
   item.mime.startsWith("video/") && item.uri.startsWith("gs://")
     ? Media.ref(PROVIDER, item.uri, item.mime)
     : ProviderShared.toolFileMedia(item).media

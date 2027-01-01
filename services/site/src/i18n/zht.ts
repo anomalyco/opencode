@@ -202,7 +202,7 @@ export const dict = {
     "ZDR 會停用依賴儲存資料的重要 API 功能，包括具狀態的 Responses API、Files and Collections 與 Batch API。",
   "go.faq.a5.gptRetention": "使用任何 API 功能都會留下監控濫用行為的日誌，最長保留 30 天。",
   "go.faq.a5.learnMore": "了解更多",
-  "go.faq.a5.deepseekRetention": "ZDR 協議每月續簽。目前的協議有效至 2026 年 12 月 31 日。",
+  "go.faq.a5.deepseekRetention": "ZDR 協議每月續簽。目前的協議有效至 2027 年 1 月 31 日。",
   "go.faq.q6": "可以儲值嗎？",
   "go.faq.a6": "如果需要更多用量，可以到帳號頁面儲值。",
   "go.faq.q7": "我可以取消嗎？",

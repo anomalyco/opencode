@@ -95,7 +95,7 @@ const testLayer = AppNodeBuilder.build(
     Permission.node.replace(permission),
     Config.node.replace(config),
     Image.node.replace(imageLayer),
-    Flag.node.replace(Flag.testLayer([], { overrides: "machines" })),
+    Flag.node.replace(Flag.testLayer([], { overrides: "devices" })),
   ],
 )
 

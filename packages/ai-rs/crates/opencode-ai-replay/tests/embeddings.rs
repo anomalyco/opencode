@@ -14,16 +14,18 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
+use opencode_ai::error::TimeoutScope;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{
     alibaba::{self, AlibabaConfig},
     azure, cohere, deepinfra, digitalocean, fireworks, google, google_vertex, openai,
     openai_compatible, opencode, openrouter, vercel_ai_gateway,
 };
+use opencode_ai::schema::events::{ImageMeter, UsageFlow};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, Client, EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
-    HttpOptions, ImageMeter, MediaAsset, Model, ModelDefinition, Timeout, TimeoutConfig,
-    TimeoutScope, Usage, UsageFlow,
+    HttpOptions, MediaAsset, Model, Timeout, TimeoutOptions, Usage,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -78,11 +80,11 @@ fn json_response(status: u16, body: Value) -> Result<HttpResponse, TransportErro
     let bytes = Bytes::from(serde_json::to_vec(&body).unwrap());
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    Ok(HttpResponse {
+    Ok(HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
-    })
+        Box::pin(futures_util::stream::iter(vec![Ok(bytes)])),
+    ))
 }
 
 fn parse_req_body(req: &HttpRequest) -> Value {
@@ -123,7 +125,7 @@ async fn assert_recorded_embedding(client: &Client, model: Model) -> EmbeddingRe
 async fn replays_openai_embedding_with_requested_dimensions() {
     let (client, transport) =
         cassette_client("openai-embedding/embeds-text-with-requested-dimensions");
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("fixture")
         .embedding_with(
             "text-embedding-3-small",
@@ -138,7 +140,7 @@ async fn replays_openai_embedding_with_requested_dimensions() {
 async fn replays_cohere_embedding_through_compatibility_api() {
     let (client, transport) =
         cassette_client("cohere-embedding/embeds-text-through-the-compatibility-api");
-    let model = cohere::provider()
+    let model = cohere::Cohere::from_env()
         .api_key("fixture")
         .embedding_with("embed-v4.0", ModelDefinition::api("openai-embeddings"))
         .unwrap();
@@ -150,7 +152,7 @@ async fn replays_cohere_embedding_through_compatibility_api() {
 async fn replays_google_embedding_through_batch_embed_contents() {
     let (client, transport) =
         cassette_client("google-embedding/embeds-text-through-batchembedcontents");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .embedding_with(
             "gemini-embedding-2",
@@ -167,10 +169,10 @@ async fn replays_google_embedding_image_and_text_into_one_vector_each() {
         cassette_client("google-embedding/embeds-an-image-and-text-into-one-vector-each");
     let image_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../ai/test/fixtures/images/edit-source.jpg");
-    let image = MediaAsset::from_file(&image_path).unwrap();
+    let image = MediaAsset::from_file_sync(&image_path).unwrap();
     assert_eq!(image.media_type, "image/jpeg");
 
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .embedding_with(
             "gemini-embedding-2",
@@ -201,9 +203,10 @@ async fn replays_google_embedding_image_and_text_into_one_vector_each() {
     assert_eq!(
         usage.image,
         Some(UsageFlow {
-            input: Some(ImageMeter {
-                tokens: Some(258),
-                ..Default::default()
+            input: Some({
+                let mut v = ImageMeter::default();
+                v.tokens = Some(258);
+                v
             }),
             output: None,
         })
@@ -215,7 +218,7 @@ async fn replays_google_embedding_image_and_text_into_one_vector_each() {
 async fn replays_google_embedding_maps_input_type_to_task_type_for_gemini_embedding_001() {
     let (client, transport) =
         cassette_client("google-embedding/maps-inputtype-to-a-task-type-for-gemini-embedding-001");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .embedding_with(
             "gemini-embedding-001",
@@ -249,7 +252,7 @@ async fn replays_google_embedding_maps_input_type_to_task_type_for_gemini_embedd
 async fn replays_google_vertex_embedding_through_predict() {
     let (client, transport) =
         cassette_client("google-vertex-embedding/embeds-text-through-predict");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
         .embedding_with(
@@ -266,7 +269,7 @@ async fn replays_google_vertex_embedding_gemini_001_one_text_per_predict_request
     let (client, transport) = cassette_client(
         "google-vertex-embedding/embeds-gemini-embedding-001-one-text-per-predict-request",
     );
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
         .build()
         .embedding_with(
@@ -314,7 +317,7 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
         )
     });
 
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let response = client
@@ -322,7 +325,9 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(2)
                 .input_type(EmbeddingInputType::Query)
-                .native_entry("user", "user-1"),
+                .native(
+                    opencode_ai::providers::openai::OpenAiEmbeddingOptions::new().user("user-1"),
+                ),
         )
         .await
         .unwrap();
@@ -330,10 +335,11 @@ async fn sends_text_values_to_openai_and_returns_vectors_in_value_order() {
     assert_eq!(response.embeddings, vec![vec![0.1, 0.2], vec![0.3, 0.4]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(4),
-            total_tokens: Some(4),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(4);
+            v.total_tokens = Some(4);
+            v
         })
     );
     let openai_meta = &response.native.as_ref().unwrap()["openai"];
@@ -371,20 +377,25 @@ async fn sends_host_fields_through_openai_compatible_and_decodes_base64_vectors(
 
     let mut body = Map::new();
     body.insert("truncate".into(), json!("END"));
-    let model =
-        openai_compatible::provider_with_id("nvidia", "https://integrate.api.nvidia.test/v1/")
-            .api_key("nvidia-key")
-            .embedding_with(
-                "nvidia/nemotron-3.5-embed-1b",
-                ModelDefinition::default().http(HttpOptions::default().body(body)),
-            )
-            .unwrap();
+    let model = openai_compatible::OpenAiCompatible::with_id(
+        "nvidia",
+        "https://integrate.api.nvidia.test/v1/",
+    )
+    .api_key("nvidia-key")
+    .embedding_with(
+        "nvidia/nemotron-3.5-embed-1b",
+        ModelDefinition::default().http(HttpOptions::default().body(body)),
+    )
+    .unwrap();
 
     let response = client
         .embed(
             EmbeddingRequest::new(model, ["a document"])
-                .native_entry("input_type", "passage")
-                .native_entry("encoding_format", "base64"),
+                .native(
+                    opencode_ai::providers::openai::OpenAiEmbeddingOptions::new()
+                        .encoding_format("base64"),
+                )
+                .http(HttpOptions::default().body(json!({ "input_type": "passage" }))),
         )
         .await
         .unwrap();
@@ -396,7 +407,7 @@ async fn sends_host_fields_through_openai_compatible_and_decodes_base64_vectors(
 
 #[tokio::test]
 async fn rejects_media_values_before_sending_to_openai() {
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let err = offline_client()
@@ -404,7 +415,7 @@ async fn rejects_media_values_before_sending_to_openai() {
             model,
             [
                 EmbeddingValue::Text("caption".into()),
-                EmbeddingValue::Media(MediaAsset::bytes(vec![1, 2, 3], "image/png")),
+                EmbeddingValue::Media(MediaAsset::from_bytes(vec![1, 2, 3], "image/png")),
             ],
         ))
         .await
@@ -415,7 +426,7 @@ async fn rejects_media_values_before_sending_to_openai() {
 
 #[tokio::test]
 async fn rejects_empty_value_list() {
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let err = offline_client()
@@ -431,7 +442,7 @@ async fn fails_when_host_returns_different_number_of_vectors() {
     let client = mock_client(|_| {
         json_response(200, json!({ "data": [{ "index": 0, "embedding": [0.1] }] }))
     });
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let err = client
@@ -483,7 +494,7 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
         )
     });
 
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("google-key")
         .embedding("gemini-embedding-2");
     let response = client
@@ -492,12 +503,14 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
                 model,
                 [
                     EmbeddingValue::Text("a caption".into()),
-                    EmbeddingValue::Media(MediaAsset::base64("iVBORw0KGgo=", "image/png")),
+                    EmbeddingValue::Media(MediaAsset::from_base64("iVBORw0KGgo=", "image/png")),
                 ],
             )
             .dimensions(256)
             .input_type(EmbeddingInputType::Document)
-            .native_entry("title", "Restroom"),
+            .native(
+                opencode_ai::providers::google::GoogleEmbeddingOptions::new().title("Restroom"),
+            ),
         )
         .await
         .unwrap();
@@ -505,9 +518,10 @@ async fn batches_google_values_as_one_content_each_and_maps_input_type_to_task_t
     assert_eq!(response.embeddings, vec![vec![0.1, 0.2], vec![0.3, 0.4]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(260),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(260);
+            v
         })
     );
     assert_eq!(
@@ -536,7 +550,7 @@ async fn lets_google_task_type_option_replace_input_type_mapping_and_sends_setti
 
     let mut body = Map::new();
     body.insert("extra".into(), json!(true));
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("google-key")
         .header("x-test", "yes")
         .embedding_with(
@@ -549,7 +563,10 @@ async fn lets_google_task_type_option_replace_input_type_mapping_and_sends_setti
         .embed(
             EmbeddingRequest::new(model, ["query"])
                 .input_type(EmbeddingInputType::Query)
-                .native_entry("taskType", "CODE_RETRIEVAL_QUERY"),
+                .native(
+                    opencode_ai::providers::google::GoogleEmbeddingOptions::new()
+                        .task_type("CODE_RETRIEVAL_QUERY"),
+                ),
         )
         .await
         .unwrap();
@@ -586,7 +603,7 @@ async fn splits_more_than_100_google_values_across_batches_and_joins_in_order() 
         )
     });
 
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("google-key")
         .embedding("gemini-embedding-2");
     let values: Vec<String> = (0..105).map(|i| i.to_string()).collect();
@@ -602,9 +619,10 @@ async fn splits_more_than_100_google_values_across_batches_and_joins_in_order() 
     assert_eq!(response.embeddings, expected);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(105),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(105);
+            v
         })
     );
     assert_eq!(
@@ -642,11 +660,12 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
         )
     });
 
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .project("proj")
         .location("us")
-        .embedding_model("gemini-embedding-2")
+        .build()
+        .embedding("gemini-embedding-2")
         .unwrap();
 
     let response = client
@@ -655,11 +674,14 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
                 model,
                 [
                     EmbeddingValue::Text("first".into()),
-                    EmbeddingValue::Media(MediaAsset::base64("JVBERi0=", "application/pdf")),
+                    EmbeddingValue::Media(MediaAsset::from_base64("JVBERi0=", "application/pdf")),
                 ],
             )
             .dimensions(128)
-            .native_entry("documentOcr", true),
+            .native(
+                opencode_ai::providers::google_vertex::GoogleVertexEmbeddingOptions::new()
+                    .document_ocr(true),
+            ),
         )
         .await
         .unwrap();
@@ -676,9 +698,10 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
     assert_eq!(response.embeddings, vec![vec![1.0], vec![2.0]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(6),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(6);
+            v
         })
     );
     assert_eq!(
@@ -692,9 +715,10 @@ async fn sends_one_vertex_embed_content_request_per_value_with_embed_content_con
 
 #[test]
 fn rejects_vertex_express_mode_keys_for_embed_content() {
-    let err = google_vertex::provider()
+    let err = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
-        .embedding_model("gemini-embedding-2")
+        .build()
+        .embedding("gemini-embedding-2")
         .unwrap_err();
     assert!(matches!(
         err.reason(),
@@ -739,17 +763,19 @@ async fn sends_vertex_text_embedding_models_through_predict_with_instances_and_p
         )
     });
 
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
-        .embedding_model("text-embedding-005")
+        .build()
+        .embedding("text-embedding-005")
         .unwrap();
     let response = client
         .embed(
             EmbeddingRequest::new(model, ["first", "second"])
                 .dimensions(256)
                 .input_type(EmbeddingInputType::Query)
-                .native_entry("title", "Docs")
-                .native_entry("autoTruncate", false),
+                .native(
+                    opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions::new().title("Docs").auto_truncate(false),
+                ),
         )
         .await
         .unwrap();
@@ -757,9 +783,10 @@ async fn sends_vertex_text_embedding_models_through_predict_with_instances_and_p
     assert_eq!(response.embeddings, vec![vec![0.1], vec![0.2]]);
     assert_eq!(
         response.usage,
-        Some(Usage {
-            input_tokens: Some(5),
-            ..Default::default()
+        Some({
+            let mut v = Usage::default();
+            v.input_tokens = Some(5);
+            v
         })
     );
     assert_eq!(
@@ -794,12 +821,18 @@ async fn sends_gemini_embedding_001_on_vertex_one_text_per_predict_request() {
         )
     });
 
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
-        .embedding_model("gemini-embedding-001")
+        .build()
+        .embedding("gemini-embedding-001")
         .unwrap();
     let response = client
-        .embed(EmbeddingRequest::new(model, ["0", "1", "2"]).native_entry("taskType", "CLUSTERING"))
+        .embed(
+            EmbeddingRequest::new(model, ["0", "1", "2"]).native(
+                opencode_ai::providers::google_vertex::GoogleVertexPredictEmbeddingOptions::new()
+                    .task_type("CLUSTERING"),
+            ),
+        )
         .await
         .unwrap();
 
@@ -828,9 +861,10 @@ async fn splits_more_than_250_vertex_predict_values() {
         json_response(200, json!({ "predictions": predictions }))
     });
 
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
-        .embedding_model("text-multilingual-embedding-002")
+        .build()
+        .embedding("text-multilingual-embedding-002")
         .unwrap();
     let values: Vec<String> = (0..251).map(|i| i.to_string()).collect();
     let response = client
@@ -847,14 +881,15 @@ async fn splits_more_than_250_vertex_predict_values() {
 
 #[tokio::test]
 async fn rejects_media_values_before_sending_to_vertex_predict() {
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("vertex-key")
-        .embedding_model("text-embedding-005")
+        .build()
+        .embedding("text-embedding-005")
         .unwrap();
     let err = offline_client()
         .embed(EmbeddingRequest::new(
             model,
-            [MediaAsset::bytes(vec![1, 2, 3], "image/png")],
+            [MediaAsset::from_bytes(vec![1, 2, 3], "image/png")],
         ))
         .await
         .unwrap_err();
@@ -875,11 +910,12 @@ async fn sends_tuned_vertex_embedding_endpoints_through_predict() {
         )
     });
 
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .access_token("vertex-token")
         .project("proj")
         .location("us-central1")
-        .embedding_model("endpoints/123")
+        .build()
+        .embedding("endpoints/123")
         .unwrap();
 
     let response = client
@@ -909,36 +945,38 @@ async fn covers_all_remaining_embedding_providers_urls_and_auth() {
     });
 
     let models = vec![
-        openrouter::provider()
+        openrouter::OpenRouter::from_env()
             .api_key("or-key")
             .embedding("openai/text-embedding-3-small"),
-        vercel_ai_gateway::provider()
+        vercel_ai_gateway::VercelAiGateway::from_env()
             .api_key("v-key")
             .embedding("openai/text-embedding-3-small"),
-        deepinfra::provider()
+        deepinfra::DeepInfra::from_env()
             .api_key("di-key")
             .embedding("BAAI/bge-large-en-v1.5"),
-        deepinfra::provider()
+        deepinfra::DeepInfra::from_env()
             .base_url("https://proxy.deepinfra.test/v1")
             .api_key("di-key2")
             .embedding("BAAI/bge-large-en-v1.5"),
-        fireworks::provider()
+        fireworks::Fireworks::from_env()
             .api_key("fw-key")
             .embedding("nomic-ai/nomic-embed-text-v1.5"),
-        digitalocean::provider()
+        digitalocean::DigitalOcean::from_env()
             .api_key("do-key")
             .embedding("text-embedding-3-small"),
-        opencode::provider().api_key("oc-key").embedding("bge-m3"),
-        alibaba::provider("ap-southeast-1")
+        opencode::OpenCode::from_env()
+            .api_key("oc-key")
+            .embedding("bge-m3"),
+        alibaba::Alibaba::region("ap-southeast-1")
             .unwrap()
             .api_key("ali-key")
             .embedding("text-embedding-v3"),
-        azure::resource("my-res")
+        azure::Azure::resource("my-res")
             .api_key("az-key")
             .build()
             .unwrap()
             .embedding("text-embedding-3-small"),
-        azure::resource("my-res")
+        azure::Azure::resource("my-res")
             .use_deployment_based_urls(true)
             .api_version("2024-06-01")
             .api_key("az-dep-key")
@@ -983,17 +1021,19 @@ async fn covers_all_remaining_embedding_providers_urls_and_auth() {
 
     // Config validation errors
     assert!(matches!(
-        alibaba::try_provider(AlibabaConfig::default())
+        alibaba::Alibaba::from_config(AlibabaConfig::default())
             .unwrap_err()
             .reason(),
         AiErrorReason::ProviderConfiguration { .. }
     ));
     assert!(matches!(
-        alibaba::provider("eu-central-1").unwrap_err().reason(),
+        alibaba::Alibaba::region("eu-central-1")
+            .unwrap_err()
+            .reason(),
         AiErrorReason::ProviderConfiguration { .. }
     ));
     assert!(matches!(
-        azure::builder().build().unwrap_err().reason(),
+        azure::Azure::builder().build().unwrap_err().reason(),
         AiErrorReason::ProviderConfiguration { .. }
     ));
 }
@@ -1006,7 +1046,7 @@ async fn rejects_invalid_base64_embedding() {
             json!({ "data": [{ "embedding": "!!!not-base64!!!" }] }),
         )
     });
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let err = client
@@ -1018,7 +1058,7 @@ async fn rejects_invalid_base64_embedding() {
 
 #[tokio::test]
 async fn rejects_zero_dimensions_before_network() {
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let err = offline_client()
@@ -1040,7 +1080,7 @@ async fn enforces_fake_clock_headers_timeout_on_embed() {
         }
     }
 
-    let model = openai::provider()
+    let model = openai::OpenAi::from_env()
         .api_key("openai-key")
         .embedding("text-embedding-3-small");
     let hanging = Client::builder()
@@ -1048,14 +1088,11 @@ async fn enforces_fake_clock_headers_timeout_on_embed() {
         .build()
         .unwrap();
     let timeout_err = hanging
-        .embed(
-            EmbeddingRequest::new(model, ["hello"]).http(HttpOptions::default().timeout(
-                TimeoutConfig {
-                    headers: Some(Timeout::Duration(Duration::from_millis(25))),
-                    ..Default::default()
-                },
-            )),
-        )
+        .embed(EmbeddingRequest::new(model, ["hello"]).http(
+            HttpOptions::default().timeout(
+                TimeoutOptions::new().headers(Timeout::Duration(Duration::from_millis(25))),
+            ),
+        ))
         .await
         .unwrap_err();
     assert!(matches!(

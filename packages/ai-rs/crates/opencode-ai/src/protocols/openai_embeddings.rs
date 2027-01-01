@@ -17,24 +17,44 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::embedding::{EmbeddingRequest, EmbeddingResponse, EmbeddingValue};
 use crate::protocols::shared::merge_json_records;
 use crate::schema::events::Usage;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "openai-embeddings";
 const NAME: &str = "OpenAI Embeddings";
 pub const PATH: &str = "/embeddings";
 
-/// Typed native options for OpenAI `/embeddings`; unknown keys pass through unchanged.
+/// Typed options for OpenAI `/embeddings`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiEmbeddingOptions {
+    /// User.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// Encoding format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding_format: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<OpenAiEmbeddingOptions> for NativeOptions {
+impl OpenAiEmbeddingOptions {
+    /// Create a new `OpenAiEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set user.
+    pub fn user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+
+    /// Set encoding format.
+    pub fn encoding_format(mut self, encoding_format: impl Into<String>) -> Self {
+        self.encoding_format = Some(encoding_format.into());
+        self
+    }
+}
+
+impl From<OpenAiEmbeddingOptions> for NativeMap {
     fn from(opts: OpenAiEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -86,24 +106,26 @@ impl EmbeddingProtocol for OpenAiEmbeddingsProtocol {
             match value {
                 EmbeddingValue::Text(s) => texts.push(Value::String(s.clone())),
                 EmbeddingValue::Media(_) => {
-                    return Err(AiError::new(AiErrorReason::Unsupported {
-                        message: format!(
+                    return Err(AiError::new(
+                        AiErrorReason::Unsupported {
+                            operation: "embedding.media".into(),
+                            provider: Some(request.model.provider().to_owned()),
+                            route: Some(request.model.api().name().to_owned()),
+                        },
+                        format!(
                             "{NAME} embeds text only; pass media values to a host with a multimodal embedding API"
                         ),
-                        operation: "embedding.media".into(),
-                        provider: Some(request.model.provider().to_owned()),
-                        route: Some(request.model.api().name().to_owned()),
-                    }));
+                    ));
                 }
             }
         }
 
         let mut base = Map::new();
         base.insert("encoding_format".into(), Value::String("float".into()));
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             base.insert(k.clone(), v.clone());
         }
-        let mut body = merge_json_records(&base, request.http.body.as_ref());
+        let mut body = merge_json_records(&base, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -155,10 +177,10 @@ impl EmbeddingProtocol for OpenAiEmbeddingsProtocol {
                         ));
                     }
                     let floats: Vec<f64> = bytes
-                        .chunks_exact(4)
-                        .map(|chunk| {
-                            f64::from(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
-                        })
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|chunk| f64::from(f32::from_le_bytes(*chunk)))
                         .collect();
                     embeddings.push(floats);
                 }

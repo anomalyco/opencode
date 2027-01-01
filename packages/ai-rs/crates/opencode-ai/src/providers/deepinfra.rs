@@ -1,4 +1,4 @@
-//! DeepInfra inference provider (`deepinfra::provider()`).
+//! DeepInfra inference provider ([`DeepInfra`]).
 
 use crate::protocols::openai_chat;
 use crate::provider::{AuthSource, Provider};
@@ -43,12 +43,27 @@ static PROVIDER: std::sync::LazyLock<Provider> = std::sync::LazyLock::new(|| {
             crate::protocols::openai_images::OpenAiImageField::Image,
         ));
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::deepinfra());
+    }
     pb.build_builtin()
 });
 
-/// Build the DeepInfra provider reading `DEEPINFRA_API_KEY` lazily on each request.
-///
-/// Calling `.base_url(...)` automatically appends `/openai` when absent, matching `@opencode/ai`.
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed DeepInfra provider handle serving Chat Completions, embeddings, and images.
+    ///
+    /// Calling `.base_url(...)` automatically appends `/openai` when absent, matching `@opencode/ai`.
+    pub struct DeepInfra;
+}
+impl_provider_default_from_env!(DeepInfra);
+impl_provider_language!(DeepInfra);
+impl_provider_embedding!(DeepInfra);
+impl_provider_image!(DeepInfra);
+
+impl DeepInfra {
+    /// Build the DeepInfra provider reading `DEEPINFRA_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

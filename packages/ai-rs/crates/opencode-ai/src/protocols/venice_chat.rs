@@ -6,62 +6,27 @@
 //! lossless replay, per-call and message-level `thought_signature` preservation,
 //! and Venice string/issues stream error classification.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde_json::{Map, Value};
 
 use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure};
 use crate::error::{AiError, Result};
 use crate::protocols::openai_chat::{self, LoweringHooks};
-use crate::protocols::shared::json_number_f64;
-use crate::schema::events::{EventStream, RawEvent, ReasoningDeltaEvent, StreamEvent};
+use crate::protocols::shared::{json_number_f64, sends_prompt_cache_key};
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
+use crate::schema::events::{EventStream, ReasoningDeltaEvent, StreamEvent};
 use crate::schema::messages::{AssistantContentPart, AssistantMessage};
+use crate::schema::native_options::{VeniceOptions, deserialize_options};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "venice-chat";
 const MARKER: &str = "__ENCRYPTED_REASONING__";
-
-pub const NATIVE_KEYS: &[&str] = &[
-    // OpenAI Chat native keys
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-    // Venice-specific native keys
-    "reasoning",
-    "veniceParameters",
-    "promptCacheKey",
-    "promptCacheRetention",
-    "maxCompletionTokens",
-    "maxTokens",
-    "minP",
-    "repetitionPenalty",
-    "stopTokenIds",
-    "logprobs",
-    "maxTemp",
-    "minTemp",
-    "responseFormat",
-    "user",
-];
 
 pub fn default_compatibility() -> Compatibility {
     Compatibility {
@@ -96,12 +61,31 @@ impl LanguageProtocol for VeniceChatProtocol {
         "/chat/completions"
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
-        let opts = parse_options(&request.native)?;
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
+        let opts: VeniceOptions = deserialize_options(&request.native_raw, "Venice")?;
+        let reasoning_opt = request
+            .native_raw
+            .get("reasoning")
+            .map(parse_reasoning)
+            .transpose()?;
+        let venice_parameters = request
+            .native_raw
+            .get("veniceParameters")
+            .map(|v| {
+                v.as_object().cloned().ok_or_else(|| {
+                    AiError::invalid_request("Venice `veniceParameters` must be an object")
+                })
+            })
+            .transpose()?;
+        let response_format = request
+            .native_raw
+            .get("responseFormat")
+            .map(|v| {
+                v.as_object().cloned().ok_or_else(|| {
+                    AiError::invalid_request("Venice `responseFormat` must be an object")
+                })
+            })
+            .transpose()?;
         let assistant_transform = |source: &AssistantMessage, mut message: Map<String, Value>| {
             if message.get("role").and_then(Value::as_str) != Some("assistant") {
                 return message;
@@ -181,16 +165,12 @@ impl LanguageProtocol for VeniceChatProtocol {
             body.insert("max_completion_tokens".into(), Value::Number(max_ct.into()));
         }
 
-        let reasoning = match (opts.reasoning_effort, opts.reasoning) {
+        let reasoning = match (opts.reasoning_effort, reasoning_opt) {
             (None, None) => None,
             (None, Some(r)) => Some(r),
-            (Some(effort), Some(mut r)) => {
-                r.insert("effort".into(), Value::String(effort));
-                Some(r)
-            }
-            (Some(effort), None) => {
-                let mut r = Map::new();
-                r.insert("effort".into(), Value::String(effort));
+            (Some(effort), existing) => {
+                let mut r = existing.unwrap_or_default();
+                r.insert("effort".into(), Value::String(effort.as_str().to_owned()));
                 Some(r)
             }
         };
@@ -201,7 +181,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         // Match Venice SDK default: include_venice_system_prompt = false unless explicitly overridden.
         let mut vp = Map::new();
         let mut include_sys = false;
-        if let Some(params) = opts.venice_parameters {
+        if let Some(params) = venice_parameters {
             for (k, v) in params {
                 if k == "includeVeniceSystemPrompt" {
                     if let Some(b) = v.as_bool() {
@@ -218,6 +198,11 @@ impl LanguageProtocol for VeniceChatProtocol {
         );
         body.insert("venice_parameters".into(), Value::Object(vp));
 
+        if !sends_prompt_cache_key(request) {
+            body.remove("prompt_cache_key");
+        } else if let Some(key) = opts.prompt_cache_key {
+            body.insert("prompt_cache_key".into(), Value::String(key));
+        }
         if let Some(ret) = opts.prompt_cache_retention {
             body.insert("prompt_cache_retention".into(), Value::String(ret));
         }
@@ -234,7 +219,10 @@ impl LanguageProtocol for VeniceChatProtocol {
             body.insert("repetition_penalty".into(), v);
         }
         if let Some(ids) = opts.stop_token_ids {
-            body.insert("stop_token_ids".into(), Value::Array(ids));
+            body.insert(
+                "stop_token_ids".into(),
+                Value::Array(ids.into_iter().map(Value::from).collect()),
+            );
         }
         if let Some(b) = opts.logprobs {
             body.insert("logprobs".into(), Value::Bool(b));
@@ -248,7 +236,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         if let Some(v) = opts.min_temp.and_then(json_number_f64) {
             body.insert("min_temp".into(), v);
         }
-        if let Some(rf) = opts.response_format {
+        if let Some(rf) = response_format {
             body.insert("response_format".into(), Value::Object(rf));
         }
         if let Some(u) = opts.user {
@@ -258,8 +246,7 @@ impl LanguageProtocol for VeniceChatProtocol {
         Ok(body)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let state = VeniceParserState {
             shared: openai_chat::ParserState::from_request(request),
             pending: String::new(),
@@ -268,97 +255,33 @@ impl LanguageProtocol for VeniceChatProtocol {
             signature: None,
             tools: BTreeMap::new(),
         };
-        let sse = SseStream::new(
+        drive_json_sse(
             response.body,
             SseOptions {
                 include_done: true,
                 allowed_events: None,
             },
-        );
+            state,
+            request.include_raw,
+        )
+    }
+}
 
-        let stream = futures_util::stream::unfold(
-            (
-                sse,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                false,
-                include_raw,
-            ),
-            |(mut sse, mut state, mut pending, mut finished, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (sse, state, pending, finished, include_raw)));
-                    }
-                    if finished {
-                        return None;
-                    }
-                    match sse.next().await {
-                        Some(Ok(frame)) => {
-                            if frame.data == "[DONE]" {
-                                finished = true;
-                                match state.finalize() {
-                                    Ok(events) => pending.extend(events),
-                                    Err(err) => {
-                                        return Some((
-                                            Err(err),
-                                            (sse, state, pending, finished, include_raw),
-                                        ));
-                                    }
-                                }
-                                continue;
-                            }
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!("Invalid JSON in Venice Chat SSE chunk: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
-                            match state.step(&raw_json, &frame.data) {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    finished = true;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            finished = true;
-                            return Some((Err(err), (sse, state, pending, finished, include_raw)));
-                        }
-                        None => {
-                            finished = true;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, finished, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        );
+impl JsonStreamMachine for VeniceParserState {
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
 
-        EventStream::new(stream)
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in Venice Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        self.finalize()
     }
 }
 
@@ -402,17 +325,15 @@ impl VeniceParserState {
                     }
                 }
             }
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: parts.join("; "),
-                    status: None,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: parts.join("; "),
+                status: None,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         let mut normalized = raw.clone();
@@ -463,7 +384,7 @@ impl VeniceParserState {
                     Value::String(visible.to_owned()),
                 );
             }
-            if marker_pos.is_some() && !delta.contains_key("reasoning_details") {
+            if marker_pos.is_some() && delta.get("reasoning_details").is_none_or(Value::is_null) {
                 delta.insert("reasoning_details".into(), Value::Array(Vec::new()));
             }
         }
@@ -599,168 +520,92 @@ fn camel_to_snake(s: &str) -> String {
     out
 }
 
-#[derive(Default)]
-struct VeniceOptions {
-    reasoning_effort: Option<String>,
-    reasoning: Option<Map<String, Value>>,
-    venice_parameters: Option<Map<String, Value>>,
-    prompt_cache_retention: Option<String>,
-    parallel_tool_calls: Option<bool>,
-    max_completion_tokens: Option<u64>,
-    max_tokens: Option<u64>,
-    min_p: Option<f64>,
-    repetition_penalty: Option<f64>,
-    stop_token_ids: Option<Vec<Value>>,
-    logprobs: Option<bool>,
-    top_logprobs: Option<u64>,
-    max_temp: Option<f64>,
-    min_temp: Option<f64>,
-    response_format: Option<Map<String, Value>>,
-    user: Option<String>,
+fn parse_reasoning(v: &Value) -> Result<Map<String, Value>> {
+    let obj = v
+        .as_object()
+        .ok_or_else(|| AiError::invalid_request("Venice `reasoning` must be an object"))?;
+    let mut out = Map::new();
+    if let Some(e) = obj.get("effort") {
+        let s = e.as_str().ok_or_else(|| {
+            AiError::invalid_request("Venice `reasoning.effort` must be a string")
+        })?;
+        out.insert("effort".into(), Value::String(s.to_owned()));
+    }
+    if let Some(en) = obj.get("enabled") {
+        let b = en.as_bool().ok_or_else(|| {
+            AiError::invalid_request("Venice `reasoning.enabled` must be a boolean")
+        })?;
+        out.insert("enabled".into(), Value::Bool(b));
+    }
+    if let Some(s) = obj.get("summary") {
+        let s = s.as_str().ok_or_else(|| {
+            AiError::invalid_request("Venice `reasoning.summary` must be a string")
+        })?;
+        out.insert("summary".into(), Value::String(s.to_owned()));
+    }
+    Ok(out)
 }
 
-fn parse_options(native: &Map<String, Value>) -> Result<VeniceOptions> {
-    let mut opts = VeniceOptions::default();
-    if let Some(v) = native.get("reasoningEffort") {
-        opts.reasoning_effort = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `reasoningEffort` must be a string")
-                })?
-                .to_owned(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::providers::Venice;
+    use crate::schema::options::CachePolicy;
+
+    #[test]
+    fn forwards_typed_prompt_cache_key_unless_cache_disabled() {
+        let model = Venice::from_env().api_key("fixture").model("qwen3-6-27b");
+
+        let req = TextRequest::prompt(model.clone(), "Hello")
+            .affinity("session-123")
+            .native(VeniceOptions::new().prompt_cache_key("explicit-key"));
+        let body = crate::client::compile_request_standalone(&req)
+            .expect("compiled")
+            .body;
+        assert_eq!(
+            body.get("prompt_cache_key").and_then(Value::as_str),
+            Some("explicit-key")
+        );
+
+        let disabled = TextRequest::prompt(model, "Hello")
+            .cache(CachePolicy::None)
+            .native(VeniceOptions::new().prompt_cache_key("explicit-key"));
+        let body = crate::client::compile_request_standalone(&disabled)
+            .expect("compiled")
+            .body;
+        assert!(body.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn encrypted_marker_replaces_null_reasoning_details_with_empty_array() {
+        let model = Venice::from_env().api_key("fixture").model("qwen3-6-27b");
+        let req = TextRequest::prompt(model, "Hello");
+        let mut state = VeniceParserState {
+            shared: openai_chat::ParserState::from_request(&req),
+            pending: String::new(),
+            reasoning: String::new(),
+            encrypted: false,
+            signature: None,
+            tools: BTreeMap::new(),
+        };
+        let chunk = serde_json::json!({
+            "choices": [{
+                "index": 0,
+                "delta": {
+                    "reasoning_content": "__ENCRYPTED_REASONING__opaque",
+                    "reasoning_details": null,
+                    "content": "hi"
+                },
+                "finish_reason": "stop"
+            }]
+        });
+        let mut events = state.step(&chunk, &chunk.to_string()).unwrap();
+        events.extend(state.finalize().unwrap());
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ReasoningStart(_))),
+            "expected ReasoningStart for opaque-only reasoning with null reasoning_details, got {events:?}"
         );
     }
-    if let Some(v) = native.get("reasoning") {
-        let obj = v
-            .as_object()
-            .ok_or_else(|| AiError::invalid_request("Venice `reasoning` must be an object"))?;
-        let mut out = Map::new();
-        if let Some(e) = obj.get("effort") {
-            out.insert(
-                "effort".into(),
-                Value::String(
-                    e.as_str()
-                        .ok_or_else(|| {
-                            AiError::invalid_request("Venice `reasoning.effort` must be a string")
-                        })?
-                        .to_owned(),
-                ),
-            );
-        }
-        if let Some(en) = obj.get("enabled") {
-            out.insert(
-                "enabled".into(),
-                Value::Bool(en.as_bool().ok_or_else(|| {
-                    AiError::invalid_request("Venice `reasoning.enabled` must be a boolean")
-                })?),
-            );
-        }
-        if let Some(s) = obj.get("summary") {
-            out.insert(
-                "summary".into(),
-                Value::String(
-                    s.as_str()
-                        .ok_or_else(|| {
-                            AiError::invalid_request("Venice `reasoning.summary` must be a string")
-                        })?
-                        .to_owned(),
-                ),
-            );
-        }
-        opts.reasoning = Some(out);
-    }
-    if let Some(v) = native.get("veniceParameters") {
-        let obj = v.as_object().ok_or_else(|| {
-            AiError::invalid_request("Venice `veniceParameters` must be an object")
-        })?;
-        opts.venice_parameters = Some(obj.clone());
-    }
-    if let Some(v) = native.get("promptCacheRetention") {
-        opts.prompt_cache_retention = Some(
-            v.as_str()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `promptCacheRetention` must be a string")
-                })?
-                .to_owned(),
-        );
-    }
-    if let Some(v) = native.get("parallelToolCalls") {
-        opts.parallel_tool_calls = Some(v.as_bool().ok_or_else(|| {
-            AiError::invalid_request("Venice `parallelToolCalls` must be a boolean")
-        })?);
-    }
-    if let Some(v) = native.get("maxCompletionTokens") {
-        opts.max_completion_tokens = Some(v.as_u64().ok_or_else(|| {
-            AiError::invalid_request("Venice `maxCompletionTokens` must be an integer")
-        })?);
-    }
-    if let Some(v) = native.get("maxTokens") {
-        opts.max_tokens =
-            Some(v.as_u64().ok_or_else(|| {
-                AiError::invalid_request("Venice `maxTokens` must be an integer")
-            })?);
-    }
-    if let Some(v) = native.get("minP") {
-        opts.min_p = Some(
-            v.as_f64()
-                .ok_or_else(|| AiError::invalid_request("Venice `minP` must be a number"))?,
-        );
-    }
-    if let Some(v) = native.get("repetitionPenalty") {
-        opts.repetition_penalty = Some(v.as_f64().ok_or_else(|| {
-            AiError::invalid_request("Venice `repetitionPenalty` must be a number")
-        })?);
-    }
-    if let Some(v) = native.get("stopTokenIds") {
-        let arr = v.as_array().ok_or_else(|| {
-            AiError::invalid_request("Venice `stopTokenIds` must be an array of numbers")
-        })?;
-        if !arr.iter().all(Value::is_number) {
-            return Err(AiError::invalid_request(
-                "Venice `stopTokenIds` must contain only numbers",
-            ));
-        }
-        opts.stop_token_ids = Some(arr.clone());
-    }
-    if let Some(v) = native.get("logprobs") {
-        opts.logprobs = Some(
-            v.as_bool()
-                .ok_or_else(|| AiError::invalid_request("Venice `logprobs` must be a boolean"))?,
-        );
-    }
-    if let Some(v) = native.get("topLogprobs") {
-        opts.top_logprobs =
-            Some(v.as_u64().ok_or_else(|| {
-                AiError::invalid_request("Venice `topLogprobs` must be an integer")
-            })?);
-    }
-    if let Some(v) = native.get("maxTemp") {
-        opts.max_temp = Some(
-            v.as_f64()
-                .ok_or_else(|| AiError::invalid_request("Venice `maxTemp` must be a number"))?,
-        );
-    }
-    if let Some(v) = native.get("minTemp") {
-        opts.min_temp = Some(
-            v.as_f64()
-                .ok_or_else(|| AiError::invalid_request("Venice `minTemp` must be a number"))?,
-        );
-    }
-    if let Some(v) = native.get("responseFormat") {
-        opts.response_format = Some(
-            v.as_object()
-                .ok_or_else(|| {
-                    AiError::invalid_request("Venice `responseFormat` must be an object")
-                })?
-                .clone(),
-        );
-    }
-    if let Some(v) = native.get("user") {
-        opts.user = Some(
-            v.as_str()
-                .ok_or_else(|| AiError::invalid_request("Venice `user` must be a string"))?
-                .to_owned(),
-        );
-    }
-    Ok(opts)
 }

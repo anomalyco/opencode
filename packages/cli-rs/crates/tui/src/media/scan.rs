@@ -8,9 +8,9 @@ use std::collections::HashSet;
 use futures_util::StreamExt;
 use opencode_api::client::Client;
 use opencode_api::error::Error;
-use opencode_api::generated::LocationRef;
-use opencode_store::State;
-use opencode_ui::prompt_input::attach::data_uri;
+use opencode_api::generated::{LocationRef, SessionAssetInfo};
+use opencode_store::{AssetStatus, Changes, State, Touched};
+use opencode_tui_ui::prompt_input::attach::data_uri;
 use opentui::app::TaskHandle;
 
 use super::model::{self, MediaItem};
@@ -180,34 +180,40 @@ fn arrange(
     newest_first.into_iter().rev().flatten().cloned().collect()
 }
 
-/// Every image and video of `session`, in order, without the reverted and queued messages it hides: of its loaded
-/// messages, and of the pages a current scan read around them.
+/// Every image and video of `session`, in order, without the reverted and queued messages it hides: from the
+/// `session_asset` index when loaded (plus pending steered prompts), otherwise from loaded messages and a legacy scan.
 pub fn gallery(tui: &Tui, session: &SessionID) -> Vec<MediaItem> {
-    tui.data.read(|state| {
-        let scans = tui.media.scans.borrow();
-        match scans.iter().find(|scan| scan.session == *session && scan.current(state)) {
-            Some(scan) => scan.items(tui, state),
-            None => window(tui, state, session, usize::MAX),
+    tui.data.read(|state| match state.assets(session) {
+        AssetStatus::Ready(assets, _) => indexed_items(tui, state, session, assets),
+        _ => {
+            let scans = tui.media.scans.borrow();
+            match scans.iter().find(|scan| scan.session == *session && scan.current(state)) {
+                Some(scan) => scan.items(tui, state),
+                None => window(tui, state, session, usize::MAX),
+            }
         }
     })
 }
 
-/// Whether `session` may show media: its loaded messages show some or name videos not yet checked, a scan found some,
-/// or pages no scan has read are left.
+/// Whether `session` may show media: exact once `session_asset` is loaded; otherwise loaded media, unchecked reply
+/// videos, a legacy scan hit, or unread pages.
 pub(crate) fn has_media(tui: &Tui, session: &SessionID) -> bool {
-    tui.data.read(|state| {
-        let scans = tui.media.scans.borrow();
-        !window(tui, state, session, 1).is_empty()
-            || !unchecked(tui, state, session).is_empty()
-            || match scans.iter().find(|scan| scan.session == *session && scan.current(state)) {
-                Some(scan) => scan.next.is_some() || scan.groups.iter().any(|(_, items)| items.is_some()),
-                None => state.has_more_messages(session) || state.has_newer_messages(session),
-            }
+    tui.data.read(|state| match state.assets(session) {
+        AssetStatus::Ready(assets, _) => !indexed_items(tui, state, session, assets).is_empty(),
+        _ => {
+            let scans = tui.media.scans.borrow();
+            !window(tui, state, session, 1).is_empty()
+                || !unchecked(tui, state, session).is_empty()
+                || match scans.iter().find(|scan| scan.session == *session && scan.current(state)) {
+                    Some(scan) => scan.next.is_some() || scan.groups.iter().any(|(_, items)| items.is_some()),
+                    None => state.has_more_messages(session) || state.has_newer_messages(session),
+                }
+        }
     })
 }
 
-/// Opens the viewer over the gallery of `session` at `item`, each file once, with what it has, and reads the pages it
-/// lacks behind it. Without media loaded, or without `item` among it, the viewer opens once a page shows it.
+/// Opens the viewer over the gallery of `session` at `item`, each file once. Uses `session_asset` lazily when available,
+/// opening immediately on loaded media while the index syncs and falling back to the legacy page walker on `Unavailable`.
 pub fn open_gallery(tui: &Rc<Tui>, session: &SessionID, item: Option<&MediaItem>) {
     // A tile of a message the gallery hides, such as a queued prompt, shows its own item at once: no page holds it.
     if let Some(item) = item.filter(|item| {
@@ -216,34 +222,212 @@ pub fn open_gallery(tui: &Rc<Tui>, session: &SessionID, item: Option<&MediaItem>
     }) {
         return viewer::open(tui, vec![item.clone()], 0, viewer::Playback::default());
     }
-    let gallery = gallery(tui, session);
-    if gallery.is_empty() || !holds(&gallery, item) {
-        return start(tui, session, Some(item.cloned()));
+    enum Mode {
+        Ready(Vec<MediaItem>, bool),
+        Load(Vec<MediaItem>),
+        Legacy,
     }
-    start(tui, session, None);
-    let (items, index) = model::viewer_media(&gallery, item);
-    open_viewer(tui, session, items, index);
+    let mode = tui.data.read(|state| match state.assets(session) {
+        AssetStatus::Ready(assets, refreshing) => Mode::Ready(indexed_items(tui, state, session, assets), refreshing),
+        AssetStatus::Unavailable => Mode::Legacy,
+        AssetStatus::Unloaded | AssetStatus::Loading => Mode::Load(window(tui, state, session, usize::MAX)),
+    });
+    match mode {
+        Mode::Ready(gallery, refreshing) => {
+            let found = holds(&gallery, item);
+            if (gallery.is_empty() || !found) && refreshing {
+                *tui.media.pending_open.borrow_mut() = Some((session.clone(), item.cloned()));
+                return;
+            }
+            *tui.media.pending_open.borrow_mut() = None;
+            if gallery.is_empty() {
+                return tui.toasts.show(ToastOptions::new(Variant::Info, "No media in this session"));
+            }
+            let (items, index) = select_viewer_media(&gallery, item.filter(|_| found));
+            open_viewer(tui, session, items, index, refreshing);
+        }
+        Mode::Load(loaded) => {
+            let started = tui.data.asset_sync(session);
+            if !loaded.is_empty() && holds(&loaded, item) {
+                *tui.media.pending_open.borrow_mut() = None;
+                let (items, index) = select_viewer_media(&loaded, item);
+                open_viewer(tui, session, items, index, true);
+            } else if started || tui.data.read(|state| matches!(state.assets(session), AssetStatus::Loading)) {
+                *tui.media.pending_open.borrow_mut() = Some((session.clone(), item.cloned()));
+            }
+        }
+        Mode::Legacy => {
+            let gallery = gallery(tui, session);
+            if gallery.is_empty() || !holds(&gallery, item) {
+                return start(tui, session, Some(item.cloned()));
+            }
+            start(tui, session, None);
+            let (items, index) = select_viewer_media(&gallery, item);
+            open_viewer(tui, session, items, index, reading(tui, session));
+        }
+    }
+}
+
+/// Pushes indexed asset and pending-inbox updates into an open viewer or a pending `open_gallery` request.
+pub(crate) fn sync(tui: &Tui, changes: &Changes) {
+    let viewer = tui.media.viewer.borrow().clone().and_then(|viewer| viewer.session().map(|session| (viewer, session)));
+    let pending = tui.media.pending_open.borrow().as_ref().map(|(session, _)| session.clone());
+    if viewer.is_none() && pending.is_none() {
+        return;
+    }
+    let Some(tui) = tui.weak().upgrade() else { return };
+    let bits = Touched::ASSETS | Touched::PENDING;
+    if let Some((viewer, session)) = viewer
+        && changes.has(&session, bits)
+    {
+        sync_viewer(&tui, &viewer, &session, changes.has(&session, Touched::ASSETS));
+    }
+    if let Some(session) = pending
+        && changes.has(&session, bits)
+    {
+        sync_pending(&tui, &session);
+    }
+}
+
+fn sync_viewer(tui: &Rc<Tui>, viewer: &Rc<viewer::Viewer>, session: &SessionID, assets_changed: bool) {
+    enum Action {
+        Update(Vec<MediaItem>, bool),
+        Fallback,
+        ClearScanning,
+    }
+    let action = tui.data.read(|state| match state.assets(session) {
+        AssetStatus::Ready(assets, refreshing) => {
+            Some(Action::Update(indexed_items(tui, state, session, assets), refreshing))
+        }
+        AssetStatus::Unavailable if assets_changed => Some(Action::Fallback),
+        AssetStatus::Unloaded if state.asset_error(session).is_some() => Some(Action::ClearScanning),
+        _ => None,
+    });
+    match action {
+        Some(Action::Update(gallery, refreshing)) => {
+            let (items, _) = select_viewer_media(&gallery, None);
+            viewer.update_items(tui, items, refreshing);
+        }
+        Some(Action::Fallback) => start(tui, session, None),
+        Some(Action::ClearScanning) => {
+            let (items, _) = select_viewer_media(&gallery(tui, session), None);
+            viewer.update_items(tui, items, false);
+        }
+        None => {}
+    }
+}
+
+fn sync_pending(tui: &Rc<Tui>, session: &SessionID) {
+    if tui.media.viewer_open() || tui.dialogs.is_open() || !tui.rich_media() {
+        *tui.media.pending_open.borrow_mut() = None;
+        return;
+    }
+    if !matches!(&*tui.route(), Route::Session { id } if id == session) {
+        return;
+    }
+    enum Outcome {
+        Wait,
+        Ready(Vec<MediaItem>, bool),
+        Unavailable,
+        Failed(String),
+        Gone,
+    }
+    let outcome = tui.data.read(|state| match state.assets(session) {
+        AssetStatus::Loading => Outcome::Wait,
+        AssetStatus::Ready(assets, refreshing) => {
+            Outcome::Ready(indexed_items(tui, state, session, assets), refreshing)
+        }
+        AssetStatus::Unavailable => Outcome::Unavailable,
+        AssetStatus::Unloaded => match state.asset_error(session) {
+            Some(error) => Outcome::Failed(error.tui_message()),
+            None => Outcome::Gone,
+        },
+    });
+    match outcome {
+        Outcome::Wait => {}
+        Outcome::Ready(gallery, refreshing) => {
+            let target = tui.media.pending_open.borrow().as_ref().and_then(|(_, item)| item.clone());
+            let found = holds(&gallery, target.as_ref());
+            if (gallery.is_empty() || !found) && refreshing {
+                return;
+            }
+            *tui.media.pending_open.borrow_mut() = None;
+            if gallery.is_empty() {
+                return tui.toasts.show(ToastOptions::new(Variant::Info, "No media in this session"));
+            }
+            let (items, index) = select_viewer_media(&gallery, target.as_ref().filter(|_| found));
+            open_viewer(tui, session, items, index, refreshing);
+        }
+        Outcome::Unavailable => {
+            let target = tui.media.pending_open.borrow_mut().take().and_then(|(_, item)| item);
+            start(tui, session, Some(target));
+        }
+        Outcome::Failed(message) => {
+            *tui.media.pending_open.borrow_mut() = None;
+            tui.toasts.error(message);
+        }
+        Outcome::Gone => *tui.media.pending_open.borrow_mut() = None,
+    }
+}
+
+fn indexed_items(tui: &Tui, state: &State, session: &SessionID, assets: &[SessionAssetInfo]) -> Vec<MediaItem> {
+    let (location, local) = (location(state, session), tui.startup.args.local);
+    let mut items = Vec::with_capacity(assets.len());
+    for asset in assets {
+        let Some(item) = model::from_asset(session, asset, location.as_ref(), local) else { continue };
+        if let Some(ms) = asset.duration_ms.filter(|ms| ms.is_finite() && *ms > 0.0) {
+            tui.media.note_duration(&item, Duration::from_secs_f64(ms / 1000.0));
+        }
+        items.push(item);
+    }
+    if boundary(state, session).is_none() {
+        let queued = queued::queued_ids(state, session);
+        for row in history::pending_rows(state, session) {
+            if !queued.contains(row.id()) {
+                items.extend(model::message_media(&row, location.as_ref(), local));
+            }
+        }
+    }
+    items
+}
+
+fn find_item(items: &[MediaItem], target: &MediaItem) -> Option<usize> {
+    let source = model::media_source(target);
+    items
+        .iter()
+        .position(|known| model::media_source(known) == source)
+        .or_else(|| items.iter().position(|known| known.id == target.id))
+}
+
+fn select_viewer_media(gallery: &[MediaItem], target: Option<&MediaItem>) -> (Vec<MediaItem>, usize) {
+    let (items, index) = model::viewer_media(gallery, target);
+    let index = target.and_then(|target| find_item(&items, target)).unwrap_or(index);
+    (items, index)
 }
 
 fn holds(gallery: &[MediaItem], item: Option<&MediaItem>) -> bool {
-    item.is_none_or(|item| gallery.iter().any(|known| model::media_source(known) == model::media_source(item)))
+    item.is_none_or(|item| find_item(gallery, item).is_some())
 }
 
-fn open_viewer(tui: &Rc<Tui>, session: &SessionID, items: Vec<MediaItem>, index: usize) {
+fn open_viewer(tui: &Rc<Tui>, session: &SessionID, items: Vec<MediaItem>, index: usize, scanning: bool) {
     viewer::open(tui, items, index, viewer::Playback::default());
     let viewer = tui.media.viewer.borrow().clone();
     if let Some(viewer) = viewer {
-        viewer.follow(session, reading(tui, session));
+        viewer.follow(session, scanning);
     }
 }
 
-/// Whether a current scan of `session` reads a page or checks videos.
+/// Whether `session`'s asset index is syncing or a current legacy scan reads a page or checks videos.
 fn reading(tui: &Tui, session: &SessionID) -> bool {
-    tui.data.read(|state| {
-        let scans = tui.media.scans.borrow();
-        scans.iter().any(|scan| {
-            scan.session == *session && (scan.task.is_some() || scan.check.is_some()) && scan.current(state)
-        })
+    tui.data.read(|state| match state.assets(session) {
+        AssetStatus::Loading | AssetStatus::Ready(_, true) => true,
+        AssetStatus::Ready(_, false) => false,
+        AssetStatus::Unloaded | AssetStatus::Unavailable => {
+            let scans = tui.media.scans.borrow();
+            scans.iter().any(|scan| {
+                scan.session == *session && (scan.task.is_some() || scan.check.is_some()) && scan.current(state)
+            })
+        }
     })
 }
 
@@ -281,6 +465,7 @@ fn start(tui: &Rc<Tui>, session: &SessionID, open: Option<Option<MediaItem>>) {
 /// Stops reading pages and checking videos, as the route leaves the session or rich media goes off: asking again reads
 /// on.
 pub(crate) fn pause(tui: &Tui) {
+    *tui.media.pending_open.borrow_mut() = None;
     for scan in tui.media.scans.borrow_mut().iter_mut() {
         scan.open = None;
         for task in [scan.task.take(), scan.check.take()].into_iter().flatten() {
@@ -506,8 +691,8 @@ fn show(tui: &Rc<Tui>, session: &SessionID) {
     if gallery.is_empty() {
         return tui.toasts.show(ToastOptions::new(Variant::Info, "No media in this session"));
     }
-    let (items, index) = model::viewer_media(&gallery, target.as_ref().filter(|_| found));
-    open_viewer(tui, session, items, index);
+    let (items, index) = select_viewer_media(&gallery, target.as_ref().filter(|_| found));
+    open_viewer(tui, session, items, index, reading(tui, session));
 }
 
 /// The media of the loaded messages of `session`, as far as `limit` messages with some from the newest.

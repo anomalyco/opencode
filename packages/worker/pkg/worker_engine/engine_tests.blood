@@ -1,0 +1,636 @@
+namespace worker_engine
+
+test "state identity and home persistence" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-state-")?
+        let dir = td.path().clone()
+        let ok = try {
+            let seed1 = load_or_create_identity(dir)?
+            let seed2 = load_or_create_identity(dir)?
+            assert seed1 == seed2
+
+            let home_pub: [u8; 32] = [7u8; 32]
+            let saved = SavedHome {
+                home_pub,
+                relays: ["wss://p2p.anoma.ly/ws"],
+                machine: "gpu",
+                device_id: .Some("dev_123"),
+            }
+            save_home(dir, saved)?
+            let .Some(loaded) = load_home(dir)? else { assert false; return () }
+            assert loaded.home_pub == home_pub
+            assert loaded.machine == "gpu"
+            assert loaded.relays.len() == 1u64
+            assert loaded.relays[0] == "wss://p2p.anoma.ly/ws"
+            assert loaded.device_id == .Some("dev_123")
+
+            mark_refused(dir, "removed")?
+            assert refused_reason(dir) == .Some("removed")
+            clear_refused(dir)
+            assert refused_reason(dir) == .None
+
+            let .Some(lock) = try_acquire_lock(dir)? else { assert false; return () }
+            std.sys.Fs.Lock.release(move lock)
+            true
+        } catch {
+            StateError.NoStateDir => false,
+            StateError.Io { .. } => false,
+            StateError.InvalidIdentity => false,
+            StateError.InvalidHome { .. } => false,
+            StateError.Locked => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+
+test "fs operations end to end" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-fs-")?
+        let dir = td.path().clone()
+        let sub = std.path.join(dir, "sub")
+        let f1 = std.path.join(sub, "hello.txt")
+        let f2 = std.path.join(sub, "moved.txt")
+        let ok = try {
+            let _ = execute_fs_call(worker_proto.FileCall.Mkdir { path: sub.clone() }, 65536u64)?
+            let _ = execute_fs_call(worker_proto.FileCall.Write { path: f1.clone(), bytes: std.bytes.of_str("hello ") }, 65536u64)?
+            let _ = execute_fs_call(worker_proto.FileCall.Append { path: f1.clone(), bytes: std.bytes.of_str("world") }, 65536u64)?
+
+            let rd = execute_fs_call(worker_proto.FileCall.Read { path: f1.clone(), range: .Some(worker_proto.ReadRange { offset: 6i64, length: 5i64 }) }, 65536u64)?
+            if rd is .Read { info, bytes } {
+                assert info.size == 11u64
+                assert std.text.from_utf8(bytes)? == "world"
+            } else { assert false }
+
+            let _ = execute_fs_call(worker_proto.FileCall.Move { from: f1.clone(), to: f2.clone() }, 65536u64)?
+            let ls = execute_fs_call(worker_proto.FileCall.List { path: sub.clone() }, 65536u64)?
+            if ls is .List { entries } {
+                assert entries.len() == 1u64
+                assert entries[0].name == "moved.txt"
+            } else { assert false }
+
+            let _ = execute_fs_call(worker_proto.FileCall.Remove { path: f2.clone() }, 65536u64)?
+            true
+        } catch {
+            worker_proto.FsError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+
+test "process manager spawn, stdin, output, attach, exit" {
+    provide { std.sys.Host } {
+        let pm = ProcessManager.new()
+        let st = pm.start("p1", ["/bin/sh", "-c", "cat"], "/", [], true, .None)
+        assert st is .Started { .. }
+        let w1 = pm.write_stdin("p1", 1u64, .Some(std.bytes.of_str("ping\n")))
+        assert w1 is .Stdin { ok: true, .. }
+        let w2 = pm.write_stdin("p1", 2u64, .None)
+        assert w2 is .Stdin { ok: true, .. }
+
+        let collected = Vec.new<u8>()
+        let got_exit = false
+        for _step: u64 in 0u64..100u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { data, .. } {
+                    std.Vec.push_bytes(mut collected, data.view_of())
+                }
+                if evs[i] is .Exit { code, .. } {
+                    assert code == .Some(0i32)
+                    got_exit = true
+                }
+            }
+            if got_exit { break }
+        }
+        let out_str: Option<str> = try { .Some(std.text.from_utf8(collected)?) } catch { std.Malformed { .. } => .None }
+        assert out_str == .Some("ping\n")
+        assert got_exit
+
+        let replay = pm.attach("p1", 0u64)
+        assert replay.len() >= 2u64
+        ProcessManager.shutdown_all(move pm)
+    }
+}
+
+test "disk output segment rotation, bounded partial-offset replay, and cleanup" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-disk-")?
+        let proc_dir = std.path.join(td.path(), "proc-rot")
+        // 4 KiB total cap -> 2 KiB per segment (seg-0.bin and seg-1.bin).
+        let disk = DiskOutput.new(proc_dir, 4096u64)
+
+        let expected_bytes = Vec.new<u8>()
+        let expected_streams = Vec.new<worker_proto.OutputStream>()
+
+        // Write 80 records of 64 bytes each (5120 payload bytes + 400 header bytes > 4096),
+        // triggering rotation from seg-0 -> seg-1 -> seg-0 (evicting earliest output).
+        for rec_i: u64 in 0u64..80u64 {
+            let stream = if rec_i % 2u64 == 0u64 {
+                worker_proto.OutputStream.Stdout
+            } else {
+                worker_proto.OutputStream.Stderr
+            }
+            let payload = Vec.with_capacity<u8>(64u64)
+            let b: u8 = ((rec_i % 26u64) + 97u64).to_u8()
+            for _j: u64 in 0u64..64u64 { payload.push(b) }
+            let err = disk.append(stream, payload.view_of())
+            assert err is .None
+            for j: u64 in 0u64..payload.len() {
+                expected_bytes.push(payload[j])
+                expected_streams.push(stream)
+            }
+        }
+
+        assert disk.end_offset() == 5120u64
+        let first = disk.first_offset()
+        assert first > 0u64
+        assert first < disk.end_offset()
+
+        let seg0_exists = try { std.sys.Fs.exists(std.path.join(proc_dir, "seg-0.bin"))? } catch { std.sys.IoError { .. } => false }
+        let seg1_exists = try { std.sys.Fs.exists(std.path.join(proc_dir, "seg-1.bin"))? } catch { std.sys.IoError { .. } => false }
+        assert seg0_exists
+        assert seg1_exists
+
+        // Offset 0 was evicted by rotation -> must fail with Discarded.
+        let discarded_ok = try {
+            let _ = disk.replay_batch(0u64, 256u64)?
+            false
+        } catch {
+            DiskOutputError.Discarded { first: f } => f == first,
+            DiskOutputError.Corrupt => false,
+            DiskOutputError.Io { .. } => false,
+        }
+        assert discarded_ok
+
+        // Replay from a mid-record partial offset (`first + 19`) in small bounded batches (113 bytes).
+        let start_at = first + 19u64
+        let cursor = start_at
+        let actual_bytes = Vec.new<u8>()
+        let actual_streams = Vec.new<worker_proto.OutputStream>()
+        let batches: u64 = 0u64
+        let replay_ok = true
+        while cursor < disk.end_offset() {
+            let batch_res: std.Result<(Vec<OutputChunk>, u64), DiskOutputError> = try {
+                std.Result.Ok { value: disk.replay_batch(cursor, 113u64)? }
+            } catch {
+                e => std.Result.Err { error: e },
+            }
+            match batch_res {
+                .Ok { value: (chunks, next_off) } => {
+                    assert next_off > cursor
+                    assert next_off - cursor <= 113u64
+                    let check_off = cursor
+                    for i: u64 in 0u64..chunks.len() {
+                        assert chunks[i].offset == check_off
+                        for j: u64 in 0u64..chunks[i].data.len() {
+                            actual_bytes.push(chunks[i].data[j])
+                            actual_streams.push(chunks[i].stream)
+                        }
+                        check_off += chunks[i].data.len()
+                    }
+                    assert check_off == next_off
+                    cursor = next_off
+                    batches += 1u64
+                }
+                .Err { .. } => {
+                    replay_ok = false
+                    break
+                }
+            }
+        }
+
+        // Cleanup removes segment files and the process directory.
+        DiskOutput.cleanup(move disk)
+        let dir_after = try { std.sys.Fs.exists(proc_dir)? } catch { std.sys.IoError { .. } => true }
+        td.close()?
+
+        assert replay_ok
+        assert batches > 5u64
+        assert actual_bytes.len() == 5120u64 - start_at
+        for k: u64 in 0u64..actual_bytes.len() {
+            assert actual_bytes[k] == expected_bytes[start_at + k]
+            assert actual_streams[k] == expected_streams[start_at + k]
+        }
+        assert !dir_after
+    }
+}
+
+priv fn read_all_chunks(
+    move br: BulkReader,
+    max_chunk: u64,
+) -> (Vec<u8>, u64) needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let out = Vec.new<u8>()
+    let count: u64 = 0u64
+    let err_opt: Option<worker_proto.FsError> = .None
+    while true {
+        let next_res: std.Result<Option<Vec<u8>>, worker_proto.FsError> = try {
+            std.Result.Ok { value: br.read_next(max_chunk)? }
+        } catch {
+            e => std.Result.Err { error: e },
+        }
+        match next_res {
+            .Ok { value: .Some(ck) } => {
+                assert ck.len() <= max_chunk
+                std.Vec.push_bytes(mut out, ck.view_of())
+                count += 1u64
+            }
+            .Ok { value: .None } => break,
+            .Err { error: e } => {
+                err_opt = .Some(e)
+                break
+            }
+        }
+    }
+    BulkReader.close(move br)
+    if err_opt is .Some(e) { fail e }
+    (out, count)
+}
+
+test "bulk reader full read, ranged read, directory error, and missing error" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-bread-")?
+        let dir = td.path().clone()
+        let fpath = std.path.join(dir, "sample.txt")
+        let missing = std.path.join(dir, "does-not-exist.txt")
+
+        let ok = try {
+            std.sys.Fs.write(fpath, std.bytes.of_str("0123456789abcdefghij"))?
+
+            // 1. Full read in small chunks.
+            let br = BulkReader.open(fpath, .None)?
+            assert br.info().kind == worker_proto.FileType.File
+            assert br.info().size == 20u64
+            let (full, chunk_count) = read_all_chunks(move br, 7u64)?
+            assert chunk_count == 3u64
+            assert std.text.from_utf8(full)? == "0123456789abcdefghij"
+
+            // 2. Ranged read (offset 5, length 8 -> "56789abc") in 3-byte chunks.
+            let rbr = BulkReader.open(fpath, .Some(worker_proto.BulkRange { offset: 5u64, length: 8u64 }))?
+            let (ranged, _) = read_all_chunks(move rbr, 3u64)?
+            assert std.text.from_utf8(ranged)? == "56789abc"
+
+            // 3. Directory error -> WrongKind(Directory).
+            let dir_err_kind: Option<worker_proto.FsErrorKind> = try {
+                let dbr = BulkReader.open(dir, .None)?
+                BulkReader.close(move dbr)
+                .None
+            } catch {
+                worker_proto.FsError { kind, actual, .. } => {
+                    assert actual == .Some(worker_proto.FileType.Directory)
+                    .Some(kind)
+                }
+            }
+            assert dir_err_kind == .Some(worker_proto.FsErrorKind.WrongKind)
+
+            // 4. Missing file -> NotFound.
+            let miss_err_kind: Option<worker_proto.FsErrorKind> = try {
+                let mbr = BulkReader.open(missing, .None)?
+                BulkReader.close(move mbr)
+                .None
+            } catch {
+                worker_proto.FsError { kind, .. } => .Some(kind),
+            }
+            assert miss_err_kind == .Some(worker_proto.FsErrorKind.NotFound)
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            worker_proto.FsError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+
+priv fn run_bulk_writer_case(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, worker_proto.FsError, std.Malformed } {
+    let target = std.path.join(std.path.join(dir, "nested"), "payload.bin")
+
+    // 1. Atomic write commit creates parent dir, stages to temp, commits atomically.
+    let bw = BulkWriter.open(target, worker_proto.BulkWriteMode.Write)?
+    let tmp1_opt = bw.temp_path()
+    let tmp1_existed = if tmp1_opt is .Some(t1) {
+        try { std.sys.Fs.exists(t1)? } catch { std.sys.IoError { .. } => false }
+    } else {
+        false
+    }
+    let target_before = try { std.sys.Fs.exists(target)? } catch { std.sys.IoError { .. } => true }
+    let w1_err: Option<worker_proto.FsError> = try {
+        bw.write_chunk(std.bytes.of_str("hello ").view_of())?
+        bw.write_chunk(std.bytes.of_str("atomic").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if w1_err is .Some(e) {
+        BulkWriter.abort(move bw)
+        fail e
+    }
+    let n1 = BulkWriter.commit(move bw)?
+    assert tmp1_existed
+    assert !target_before
+    assert n1 == 12u64
+    assert std.sys.Fs.exists(target)?
+    if tmp1_opt is .Some(t1) {
+        assert !std.sys.Fs.exists(t1)?
+    }
+    assert std.sys.Fs.read_text(target)? == "hello atomic"
+
+    // 2. Atomic write abort deletes sibling temp file and preserves existing target.
+    let bw2 = BulkWriter.open(target, worker_proto.BulkWriteMode.Write)?
+    let tmp2_opt = bw2.temp_path()
+    let w2_err: Option<worker_proto.FsError> = try {
+        bw2.write_chunk(std.bytes.of_str("PARTIAL-SHOULD-NOT-COMMIT").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    let tmp2_existed_before = if tmp2_opt is .Some(t2) {
+        try { std.sys.Fs.exists(t2)? } catch { std.sys.IoError { .. } => false }
+    } else {
+        false
+    }
+    BulkWriter.abort(move bw2)
+    assert w2_err is .None
+    assert tmp2_existed_before
+    if tmp2_opt is .Some(t2) {
+        assert !std.sys.Fs.exists(t2)?
+    }
+    assert std.sys.Fs.read_text(target)? == "hello atomic"
+
+    // 3. Append mode streams chunks onto end of file.
+    let bw3 = BulkWriter.open(target, worker_proto.BulkWriteMode.Append)?
+    assert bw3.temp_path() is .None
+    let w3_err: Option<worker_proto.FsError> = try {
+        bw3.write_chunk(std.bytes.of_str(" + ").view_of())?
+        bw3.write_chunk(std.bytes.of_str("appended").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if w3_err is .Some(e) {
+        BulkWriter.abort(move bw3)
+        fail e
+    }
+    let n3 = BulkWriter.commit(move bw3)?
+    assert n3 == 11u64
+    assert std.sys.Fs.read_text(target)? == "hello atomic + appended"
+}
+
+test "bulk writer atomic commit, abort cleanup, and append mode" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-bwrite-")?
+        let dir = td.path().clone()
+        let ok = try {
+            run_bulk_writer_case(dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            worker_proto.FsError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+
+test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
+    provide { std.sys.Host } {
+        let pm = ProcessManager.new()
+
+        // 1. SIGTERM is delivered non-destructively so the child can trap it and exit with code 42.
+        let script = "trap 'echo caught-term; exit 42' TERM; echo ready; while :; do sleep 0.05; done"
+        let st1 = pm.start("p-term", ["/bin/sh", "-c", script], "/", [], false, .None)
+        assert st1 is .Started { .. }
+
+        let ready = false
+        for _step: u64 in 0u64..200u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { data, .. } {
+                    let s_opt: Option<str> = try { .Some(std.text.from_utf8(data)?) } catch { std.Malformed { .. } => .None }
+                    if s_opt is .Some(s) {
+                        if s.contains("ready") { ready = true }
+                    }
+                }
+            }
+            if ready { break }
+        }
+        assert ready
+
+        let kill_res = pm.kill("p-term", worker_proto.Signal.Term)
+        assert kill_res is .None
+
+        let saw_caught = false
+        let term_code: Option<i32> = .None
+        let term_exited = false
+        for _step: u64 in 0u64..200u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { data, .. } {
+                    let s_opt: Option<str> = try { .Some(std.text.from_utf8(data)?) } catch { std.Malformed { .. } => .None }
+                    if s_opt is .Some(s) {
+                        if s.contains("caught-term") { saw_caught = true }
+                    }
+                }
+                if evs[i] is .Exit { id, code, .. } {
+                    if id == "p-term" {
+                        term_code = code
+                        term_exited = true
+                    }
+                }
+            }
+            if term_exited { break }
+        }
+        assert saw_caught
+        assert term_exited
+        assert term_code == .Some(42i32)
+
+        // 2. SIGKILL aborts immediately and returns Exit with SIGKILL.
+        let st2 = pm.start("p-kill", ["/bin/sh", "-c", "sleep 30"], "/", [], false, .None)
+        assert st2 is .Started { .. }
+        let k2 = pm.kill("p-kill", worker_proto.Signal.Kill)
+        assert k2 is .Some(worker_proto.FromWorker.Exit { signal: .Some("SIGKILL"), .. })
+
+        ProcessManager.shutdown_all(move pm)
+    }
+}
+
+priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out_file = std.path.join(std.path.join(dir, "logs"), "cmd.out")
+    let ring_dir = DiskOutput.prepare_output_dir(dir)?
+
+    let pm = ProcessManager.with_output_dir_limit(ring_dir, 4096u64)
+
+    // 1. outputFile mode: writes directly to file, counts lines, attach emits Exit only.
+    let st1 = pm.start("p-file", ["/bin/sh", "-c", "printf 'line1\\nline2\\nline3\\n'"], "/", [], false, .Some(out_file.clone()))
+    assert st1 is .Started { .. }
+
+    let exited1 = false
+    let exit_lines: Option<u64> = .None
+    let exit_bytes: u64 = 0u64
+    let exit_err: Option<str> = .None
+    for _step: u64 in 0u64..150u64 {
+        let evs = pm.poll(10000000u64)
+        for i: u64 in 0u64..evs.len() {
+            // outputFile suppresses streaming Output events.
+            if evs[i] is .Output { id, .. } { assert id != "p-file" }
+            if evs[i] is .Exit { id, bytes, lines, output_error, .. } {
+                if id == "p-file" {
+                    exited1 = true
+                    exit_bytes = bytes
+                    exit_lines = lines
+                    exit_err = output_error.clone()
+                }
+            }
+        }
+        if exited1 { break }
+    }
+
+    // Re-attaching to an outputFile process returns only Exit (no Output chunks).
+    let file_attach = pm.attach("p-file", 0u64)
+
+    // Refuses to overwrite an existing outputFile.
+    let dup = pm.start("p-file-dup", ["/bin/sh", "-c", "echo hi"], "/", [], false, .Some(out_file.clone()))
+
+    // 2. Disk-backed ring mode: replays cleanly from disk at partial offset and cleans up on release.
+    let st2 = pm.start("p-disk", ["/bin/sh", "-c", "printf 'alpha-beta-gamma'"], "/", [], false, .None)
+    let exited2 = false
+    for _step: u64 in 0u64..150u64 {
+        let evs = pm.poll(10000000u64)
+        for i: u64 in 0u64..evs.len() {
+            if evs[i] is .Exit { id, .. } {
+                if id == "p-disk" { exited2 = true }
+            }
+        }
+        if exited2 { break }
+    }
+    let disk_dir_before = try { std.sys.Fs.exists(std.path.join(ring_dir, "p-disk"))? } catch { std.sys.IoError { .. } => false }
+    let disk_attach = pm.attach("p-disk", 6u64)
+    pm.release("p-disk")
+    let disk_dir_after = try { std.sys.Fs.exists(std.path.join(ring_dir, "p-disk"))? } catch { std.sys.IoError { .. } => true }
+
+    ProcessManager.shutdown_all(move pm)
+
+    assert exited1
+    assert exit_bytes == 18u64
+    assert exit_lines == .Some(3u64)
+    assert exit_err is .None
+    assert std.sys.Fs.read_text(out_file)? == "line1\nline2\nline3\n"
+    assert file_attach.len() == 1u64
+    assert file_attach[0] is .Exit { lines: .Some(3u64), bytes: 18u64, .. }
+    assert dup is .Failed { request: worker_proto.FailedRequest.Start, .. }
+
+    assert st2 is .Started { .. }
+    assert exited2
+    assert disk_dir_before
+    assert !disk_dir_after
+
+    let replayed = Vec.new<u8>()
+    let saw_exit2 = false
+    for i: u64 in 0u64..disk_attach.len() {
+        if disk_attach[i] is .Output { offset, data, .. } {
+            assert offset == 6u64 + replayed.len()
+            std.Vec.push_bytes(mut replayed, data.view_of())
+        }
+        if disk_attach[i] is .Exit { bytes, .. } {
+            assert bytes == 16u64
+            saw_exit2 = true
+        }
+    }
+    assert saw_exit2
+    assert std.text.from_utf8(replayed)? == "beta-gamma"
+}
+
+test "process manager outputFile creation, line counting, attach, and disk-backed replay" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-pm-out-")?
+        let dir = td.path().clone()
+        let ok = try {
+            run_output_file_and_disk_pm_case(dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback, and stamp" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-servers-")?
+        let dir = td.path().clone()
+        let ok = try {
+            let pub_a: [u8; 32] = [0x11u8; 32]
+            let pub_b: [u8; 32] = [0x22u8; 32]
+            assert parse_hex_32(std.enc.hex_32(pub_a))? == pub_a
+
+            // Legacy home.json fallback when servers.json does not yet exist
+            let legacy = SavedHome {
+                home_pub: pub_a,
+                relays: ["wss://relay-a.example/ws"],
+                machine: "alpha",
+                device_id: .Some("dev_a"),
+            }
+            save_home(dir, legacy)?
+            let loaded0 = load_servers(dir)?
+            assert loaded0.len() == 1u64
+            assert loaded0[0].home_pub == pub_a
+            assert loaded0[0].machine == "alpha"
+
+            // Upserting server B migrates legacy A into servers.json and adds B
+            let srv_b = SavedHome {
+                home_pub: pub_b,
+                relays: ["wss://relay-b.example/ws"],
+                machine: "beta",
+                device_id: .None,
+            }
+            let after_b = upsert_server(dir, srv_b)?
+            assert after_b.len() == 2u64
+            assert after_b[0].home_pub == pub_a
+            assert after_b[1].home_pub == pub_b
+
+            // Updating server A by pubkey replaces in place (no duplicate)
+            let srv_a2 = SavedHome {
+                home_pub: pub_a,
+                relays: ["wss://relay-a2.example/ws"],
+                machine: "alpha-renamed",
+                device_id: .Some("dev_a2"),
+            }
+            let after_a2 = upsert_server(dir, srv_a2)?
+            assert after_a2.len() == 2u64
+            assert after_a2[0].machine == "alpha-renamed"
+            assert after_a2[0].relays[0] == "wss://relay-a2.example/ws"
+            assert after_a2[0].device_id == .Some("dev_a2")
+
+            let (st_exists, _, st_len) = servers_file_stamp(dir)
+            assert st_exists
+            assert st_len > 0u64
+
+            // Remove by pubkey removes only A (and cleans stale home.json)
+            assert remove_server_by_pub(dir, pub_a)?
+            assert !remove_server_by_pub(dir, pub_a)?
+            let after_rm_a = load_servers(dir)?
+            assert after_rm_a.len() == 1u64
+            assert after_rm_a[0].home_pub == pub_b
+            assert load_home(dir)? is .None
+
+            // Remove by name removes B
+            assert remove_server_by_name(dir, "beta")? == 1u64
+            assert remove_server_by_name(dir, "beta")? == 0u64
+            assert load_servers(dir)?.is_empty()
+            true
+        } catch {
+            StateError.NoStateDir => false,
+            StateError.Io { .. } => false,
+            StateError.InvalidIdentity => false,
+            StateError.InvalidHome { .. } => false,
+            StateError.Locked => false,
+        }
+        td.close()?
+        assert ok
+    }
+}

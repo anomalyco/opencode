@@ -73,7 +73,7 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
       return {
         output: undefined,
         content: normalizeContent(result.content),
-        ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
+        ...(result.metadata === undefined ? {} : { metadata: yield* encodeMetadata(result.metadata) }),
       }
     }
     if (!("output" in result)) return yield* new Tool.Error({ message: "Tool did not return its declared output" })
@@ -81,9 +81,48 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
     return {
       output,
       content: normalizeContent(result.content, output),
-      ...(result.metadata === undefined ? {} : { metadata: result.metadata }),
+      ...(result.metadata === undefined ? {} : { metadata: yield* encodeMetadata(result.metadata) }),
     }
   })
+
+// Normalize once at the plugin boundary. Walking metadata can itself throw (e.g. an accessor), before schema
+// validation gets a chance to report it. A bad result fails its call; bad progress or failure metadata is optional.
+const decodeMetadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || Array.isArray(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === null || prototype === Object.prototype
+}
+
+export const jsonMetadata = (metadata: Tool.Metadata) =>
+  Result.try(() => {
+    if (!isPlainObject(metadata)) throw new TypeError("Non-plain tool metadata")
+    return decodeMetadata(withoutUndefined(metadata, new Set()))
+  }).pipe(Result.getOrUndefined)
+
+export const encodeMetadata = (metadata: Tool.Metadata) => {
+  const value = jsonMetadata(metadata)
+  return value === undefined
+    ? Effect.fail(new Tool.Error({ message: "Tool returned non-JSON metadata" }))
+    : Effect.succeed(value)
+}
+
+function withoutUndefined(value: unknown, parents: Set<object>): unknown {
+  if (!Array.isArray(value) && !isRecord(value)) return value
+  if (!Array.isArray(value) && !isPlainObject(value)) return value
+  if (parents.has(value)) throw new TypeError("Cyclic tool metadata")
+  parents.add(value)
+  const result = Array.isArray(value)
+    ? Array.from(value, (item) => withoutUndefined(item ?? null, parents))
+    : Object.fromEntries(
+        Object.entries(value).flatMap(([key, item]) =>
+          item === undefined ? [] : [[key, withoutUndefined(item, parents)]],
+        ),
+      )
+  parents.delete(value)
+  return result
+}
 
 export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool.Context) =>
   Effect.gen(function* () {
@@ -97,26 +136,37 @@ export const execute = (tool: Tool.Info<any, any>, input: unknown, context: Tool
     return yield* settle(tool, result, context.codemode === true)
   })
 
+/** Convert a standalone `ToolFailure` from `@opencode/ai` into a canonical `Tool.Error`, leaving other values alone. */
+export const toToolError = <E>(error: E): E | Tool.Error =>
+  error instanceof ToolFailure
+    ? new Tool.Error({
+        message: error.message,
+        ...(error.error !== undefined ? { error: error.error } : {}),
+        ...(error.metadata !== undefined ? { metadata: error.metadata } : {}),
+      })
+    : error
+
 export const settleError = (error: unknown): Tool.Error => {
-  const settlement = findSettlement(error)
+  const current = toToolError(error)
+  const settlement = findSettlement(current)
   if (settlement) {
     const message = settlementMessage(settlement)
-    if (error instanceof Tool.Error && error.message === message) return error
+    if (current instanceof Tool.Error && current.message === message) return current
     return new Tool.Error({
       message,
       error: settlement,
-      ...(error instanceof Tool.Error && error.metadata !== undefined ? { metadata: error.metadata } : {}),
+      ...(current instanceof Tool.Error && current.metadata !== undefined ? { metadata: current.metadata } : {}),
     })
   }
-  if (error instanceof Tool.Error) return error
-  return new Tool.Error({ message: error instanceof globalThis.Error ? error.message : String(error) })
+  if (current instanceof Tool.Error) return current
+  return new Tool.Error({ message: current instanceof globalThis.Error ? current.message : String(current) })
 }
 
-// Built-ins attach their permission failure to a curated Tool.Error. Find the typed settlement through those wrappers
-// so the leaf's generic message cannot replace the policy reason or the user's correction.
+// Built-ins attach their permission failure to a curated Tool.Error or ToolFailure. Find the typed settlement through
+// those wrappers so the leaf's generic message cannot replace the policy reason or the user's correction.
 const findSettlement = (error: unknown): Permission.Error | undefined => {
   if (error instanceof Permission.BlockedError || error instanceof Permission.CorrectedError) return error
-  if (error instanceof Tool.Error) return findSettlement(error.error)
+  if (error instanceof Tool.Error || error instanceof ToolFailure) return findSettlement(error.error)
 }
 
 const settlementMessage = (error: Permission.Error) => {
@@ -151,11 +201,15 @@ const formatCodeModeIssues = (
   issues: ReadonlyArray<StandardSchemaV1.Issue>,
   value: unknown,
 ) =>
-  Effect.promise(() => import("@opencode/codemode")).pipe(
-    Effect.map((codemode) =>
-      formatInputIssues(effectiveName(tool), issues, value, codemode.jsonSchemaToTypeScript(inputJsonSchema(schema))),
-    ),
-  )
+  Effect.gen(function* () {
+    const codemode = yield* Effect.promise(() => import("@opencode/codemode"))
+    return formatInputIssues(
+      effectiveName(tool),
+      issues,
+      value,
+      codemode.jsonSchemaToTypeScript(inputJsonSchema(schema)),
+    )
+  })
 
 const validateInput = (
   schema: Tool.ValueSchema<any>,
@@ -263,8 +317,25 @@ const inputJsonSchema = (schema: Tool.ValueSchema<any>): JsonSchema.JsonSchema =
   if (schema === undefined || schema === null) return {}
   if (isStandardSchema(schema)) return cached(inputJsonSchemas, schema, () => standardJsonSchema(schema, "input"))
   if (!Schema.isSchema(schema)) return schema
-  return cached(inputJsonSchemas, schema, () => emptyInputJsonSchema(schema) ?? toJsonSchema(schema))
+  return cached(
+    inputJsonSchemas,
+    schema,
+    () => emptyInputJsonSchema(schema) ?? withProperties(schema, toJsonSchema(schema)),
+  )
 }
+
+// Inputs with no fields, such as `Record(String, Unknown)` or `StructWithRest(Struct({}), [Record(...)])`, emit an object
+// schema without `properties`. Some providers (LM Studio) reject tool parameters without it, failing the whole request.
+// Explicit `toJsonSchema` overrides are left as written.
+const withProperties = (schema: Schema.Top, json: JsonSchema.JsonSchema): JsonSchema.JsonSchema =>
+  json.type === "object" && !("properties" in json) && !hasJsonSchemaOverride(schema.ast)
+    ? { ...json, properties: {} }
+    : json
+
+const hasJsonSchemaOverride = (ast: SchemaAST.AST) =>
+  [ast.annotations, ...(ast.checks ?? []).map((check) => check.annotations)].some(
+    (annotations) => annotations?.toJsonSchema !== undefined,
+  )
 
 // Effect emits `{ not: { type: "null" } }` for an empty struct; providers need tool parameters to describe an object.
 const emptyInputJsonSchema = (schema: Schema.Top): JsonSchema.JsonSchema | undefined => {

@@ -8,14 +8,15 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{zai, zai_coding_plan};
 use opencode_ai::transport::BoxFuture;
+use opencode_ai::transport::{HttpRequest, HttpResponse, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, AuthSource, Client, FinishReason,
-    HttpOptions, HttpRequest, HttpResponse, MediaAsset, MediaPart, Message, ModelDefinition,
-    ReasoningPart, Request, StreamEvent, TextResponse, ToolCallPart, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, Transport, TransportError,
-    UserContentPart,
+    HttpOptions, MediaAsset, MediaPart, Message, ReasoningPart, StreamEvent, TextRequest,
+    TextResponse, ToolCallPart, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -63,11 +64,7 @@ impl Transport for DynamicTransport {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             let stream = futures_util::stream::iter(vec![Ok(Bytes::from(body))]);
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body: Box::pin(stream),
-            })
+            Ok(HttpResponse::new(200, headers, Box::pin(stream)))
         })
     }
 }
@@ -98,7 +95,7 @@ fn restroom_png() -> Vec<u8> {
     std::fs::read(&path).expect("restroom.png fixture exists")
 }
 
-async fn collect_events(client: &Client, req: Request) -> (TextResponse, Vec<StreamEvent>) {
+async fn collect_events(client: &Client, req: TextRequest) -> (TextResponse, Vec<StreamEvent>) {
     let stream = client.stream(req).await.expect("stream opens");
     opencode_ai_replay::collect_stream_events(stream)
         .await
@@ -118,8 +115,8 @@ fn assert_usage(res: &TextResponse) {
 #[test]
 fn zai_owns_standard_and_coding_plan_endpoints_and_bearer_credentials() {
     let client = offline_client();
-    let std_provider = zai::provider().api_key("fixture");
-    let coding_provider = zai_coding_plan::provider().api_key("fixture");
+    let std_provider = zai::Zai::from_env().api_key("fixture");
+    let coding_provider = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
 
     let cases = [
         (
@@ -135,13 +132,13 @@ fn zai_owns_standard_and_coding_plan_endpoints_and_bearer_credentials() {
             "zai-coding-plan",
         ),
         (
-            zai_coding_plan::messages_model(&coding_provider, "glm-5.3"),
+            coding_provider.messages("glm-5.3"),
             "https://api.z.ai/api/anthropic/v1",
             "https://api.z.ai/api/anthropic/v1/messages",
             "zai-coding-plan",
         ),
         (
-            zai_coding_plan::responses_model(&coding_provider, "glm-5.3"),
+            coding_provider.responses("glm-5.3"),
             "https://api.z.ai/api/v1",
             "https://api.z.ai/api/v1/responses",
             "zai-coding-plan",
@@ -153,7 +150,7 @@ fn zai_owns_standard_and_coding_plan_endpoints_and_bearer_credentials() {
         assert_eq!(model.provider(), expected_provider);
         assert_eq!(model.metadata_key(), "zai");
         let compiled = client
-            .compile_request(&Request::prompt(model, "Hello"))
+            .compile_request(&TextRequest::prompt(model, "Hello"))
             .unwrap();
         assert_eq!(compiled.http_request.url, expected_url);
         assert_eq!(
@@ -197,22 +194,24 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
     ];
 
     for provider in [
-        zai::provider()
+        zai::Zai::from_env()
             .base_url("https://gateway.example/custom")
-            .auth(AuthSource::header("x-test-key", "fixture")),
-        zai_coding_plan::provider()
+            .auth(AuthSource::header("x-test-key", "fixture"))
+            .into_provider(),
+        zai_coding_plan::ZaiCodingPlan::from_env()
             .base_url("https://gateway.example/custom")
-            .auth(AuthSource::header("x-test-key", "fixture")),
+            .auth(AuthSource::header("x-test-key", "fixture"))
+            .into_provider(),
     ] {
         for (model_id, supported) in model_matrix {
             let compiled = client
                 .compile_request(
-                    &Request::prompt(provider.model(*model_id), "Hello")
+                    &TextRequest::prompt(provider.try_model(*model_id).unwrap(), "Hello")
                         .max_tokens(123)
                         .tools([lookup_tool()])
-                        .native_entry(
-                            "thinking",
-                            json!({ "type": "enabled", "clear_thinking": false }),
+                        .native(
+                            zai::ZaiChatOptions::new()
+                                .thinking(json!({ "type": "enabled", "clear_thinking": false })),
                         ),
                 )
                 .unwrap();
@@ -242,16 +241,18 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
             Some(json!({ "clear_thinking": false })),
             Some(json!({ "type": "enabled", "clear_thinking": true })),
         ] {
-            let mut req = Request::prompt(provider.model("glm-5.2"), "Hello")
-                .tools([lookup_tool()])
-                .native_entry("toolStream", false)
-                .native_entry("doSample", false)
-                .native_entry("responseFormat", json!({ "type": "json_object" }))
-                .native_entry("requestID", "request-1")
-                .native_entry("userID", "user-1");
+            let mut opts = zai::ZaiChatOptions::new()
+                .tool_stream(false)
+                .do_sample(false)
+                .response_format(json!({ "type": "json_object" }))
+                .request_id("request-1")
+                .user_id("user-1");
             if let Some(t) = thinking.clone() {
-                req = req.native_entry("thinking", t);
+                opts = opts.thinking(t);
             }
+            let req = TextRequest::prompt(provider.try_model("glm-5.2").unwrap(), "Hello")
+                .tools([lookup_tool()])
+                .native(opts);
             let compiled = client.compile_request(&req).unwrap();
             assert_eq!(compiled.body.get("thinking").cloned(), thinking);
             assert_eq!(compiled.body["tool_stream"], false);
@@ -270,8 +271,10 @@ fn zai_chat_retains_native_thinking_and_scopes_tool_streaming_to_supported_model
 fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
     let client = offline_client();
     for provider in [
-        zai::provider().api_key("fixture"),
-        zai_coding_plan::provider().api_key("fixture"),
+        zai::Zai::from_env().api_key("fixture").into_provider(),
+        zai_coding_plan::ZaiCodingPlan::from_env()
+            .api_key("fixture")
+            .into_provider(),
     ] {
         for (model_id, with_tools, override_val, expected) in [
             ("glm-6.1", false, None, None),
@@ -279,12 +282,12 @@ fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
             ("glm-6.1", true, Some(false), Some(false)),
             ("future-model", true, Some(true), Some(true)),
         ] {
-            let mut req = Request::prompt(provider.model(model_id), "Hello");
+            let mut req = TextRequest::prompt(provider.try_model(model_id).unwrap(), "Hello");
             if with_tools {
                 req = req.tools([lookup_tool()]);
             }
             if let Some(v) = override_val {
-                req = req.native_entry("toolStream", v);
+                req = req.native(zai::ZaiChatOptions::new().tool_stream(v));
             }
             let compiled = client.compile_request(&req).unwrap();
             assert_eq!(
@@ -298,8 +301,8 @@ fn zai_tool_streaming_defaults_require_tools_and_preserve_overrides() {
 #[test]
 fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
     let client = offline_client();
-    let std_provider = zai::provider().api_key("fixture");
-    let coding = zai_coding_plan::provider().api_key("fixture");
+    let std_provider = zai::Zai::from_env().api_key("fixture");
+    let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
 
     for effort in [
         "none",
@@ -313,29 +316,29 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
     ] {
         let std_chat = client
             .compile_request(
-                &Request::prompt(std_provider.model("glm-5.3"), "Hello")
-                    .native_entry("reasoningEffort", effort),
+                &TextRequest::prompt(std_provider.model("glm-5.3"), "Hello")
+                    .native(zai::ZaiChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let chat = client
             .compile_request(
-                &Request::prompt(coding.model("glm-5.3"), "Hello")
-                    .native_entry("reasoningEffort", effort),
+                &TextRequest::prompt(coding.model("glm-5.3"), "Hello")
+                    .native(zai::ZaiChatOptions::new().reasoning_effort(effort)),
             )
             .unwrap();
         let messages = client
             .compile_request(
-                &Request::prompt(zai_coding_plan::messages_model(&coding, "glm-5.3"), "Hello")
-                    .native_entry("effort", effort),
+                &TextRequest::prompt(coding.messages("glm-5.3"), "Hello").native(
+                    opencode_ai::providers::anthropic::AnthropicOptions::new().effort(effort),
+                ),
             )
             .unwrap();
         let responses = client
             .compile_request(
-                &Request::prompt(
-                    zai_coding_plan::responses_model(&coding, "glm-5.3"),
-                    "Hello",
-                )
-                .native_entry("reasoningEffort", effort),
+                &TextRequest::prompt(coding.responses("glm-5.3"), "Hello").native(
+                    opencode_ai::providers::openai::OpenAiResponsesOptions::default()
+                        .reasoning_effort(effort),
+                ),
             )
             .unwrap();
         assert_eq!(std_chat.body["reasoning_effort"], effort);
@@ -347,29 +350,37 @@ fn zai_lowers_effort_using_selected_api_without_inventing_thinking() {
         }
     }
 
-    for ty in ["enabled", "adaptive", "disabled"] {
-        let model = zai_coding_plan::provider()
+    use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
+    for (thinking, expected) in [
+        (
+            AnthropicThinking::enabled_without_budget(),
+            json!({ "type": "enabled" }),
+        ),
+        (AnthropicThinking::adaptive(), json!({ "type": "adaptive" })),
+        (AnthropicThinking::disabled(), json!({ "type": "disabled" })),
+    ] {
+        let model = zai_coding_plan::ZaiCodingPlan::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::api("messages").native_default("thinking", json!({ "type": ty })),
+                ModelDefinition::api("messages").native(AnthropicOptions::new().thinking(thinking)),
             )
             .unwrap();
         let compiled = client
-            .compile_request(&Request::prompt(model, "Hello"))
+            .compile_request(&TextRequest::prompt(model, "Hello"))
             .unwrap();
-        assert_eq!(compiled.body["thinking"], json!({ "type": ty }));
+        assert_eq!(compiled.body["thinking"], expected);
     }
 }
 
 #[test]
 fn zai_coding_chat_sends_pdfs_from_tool_results_as_file_parts() {
     let client = offline_client();
-    let model = zai_coding_plan::provider()
+    let model = zai_coding_plan::ZaiCodingPlan::from_env()
         .api_key("fixture")
         .model("glm-5.3-flash");
     let compiled = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             model,
             [
                 Message::user("Read the report."),
@@ -415,24 +426,22 @@ fn zai_coding_chat_sends_pdfs_from_tool_results_as_file_parts() {
 #[test]
 fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning() {
     let client = offline_client();
-    let model = zai::provider()
+    let model = zai::Zai::from_env()
         .api_key("fixture")
         .model_with(
             "glm-5.3",
             ModelDefinition::default()
-                .native_default("thinking", json!({ "clear_thinking": "false" })),
+                .native(zai::ZaiChatOptions::new().thinking(json!({ "clear_thinking": "false" }))),
         )
         .unwrap();
     let err = client
-        .compile_request(&Request::prompt(model, "Hello"))
+        .compile_request(&TextRequest::prompt(model, "Hello"))
         .unwrap_err();
-    assert!(matches!(
-        err.reason(),
-        AiErrorReason::InvalidRequest { message, .. } if message.contains("clear_thinking")
-    ));
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(err.message().contains("clear_thinking"));
 
-    let coding = zai_coding_plan::provider().api_key("fixture");
-    let msg_model = zai_coding_plan::messages_model(&coding, "glm-5.3");
+    let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
+    let msg_model = coding.messages("glm-5.3");
     let mut signed = ReasoningPart::new("signed");
     let mut inner = Map::new();
     inner.insert("signature".into(), Value::String("opaque".into()));
@@ -441,7 +450,7 @@ fn zai_rejects_invalid_typed_thinking_options_and_preserves_messages_reasoning()
     signed.native = Some(meta);
 
     let compiled = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             msg_model,
             [
                 Message::user("Hello"),
@@ -479,26 +488,28 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
         overlay.insert("reasoning_effort".into(), json!("max"));
         overlay.insert("extension".into(), json!(true));
 
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .base_url("https://gateway.example/custom")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::default()
-                    .native_default(
-                        "thinking",
-                        json!({ "type": "enabled", "clear_thinking": true }),
-                    )
-                    .native_default("reasoningEffort", "high"),
+                ModelDefinition::default().native(
+                    zai::ZaiChatOptions::new()
+                        .thinking(json!({ "type": "enabled", "clear_thinking": true }))
+                        .reasoning_effort(opencode_ai::ReasoningEffort::High),
+                ),
             )
             .unwrap();
 
         client
             .generate(
-                Request::prompt(model, "Hello")
-                    .native_entry("thinking", json!({ "clear_thinking": false }))
-                    .native_entry("reasoningEffort", "low")
-                    .http(HttpOptions::default().body(overlay)),
+                TextRequest::prompt(model, "Hello")
+                    .native(
+                        zai::ZaiChatOptions::new()
+                            .thinking(json!({ "clear_thinking": false }))
+                            .reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                    )
+                    .http(HttpOptions::default().body(Value::Object(overlay))),
             )
             .await
             .unwrap();
@@ -528,10 +539,10 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             }))
             .build()
             .unwrap();
-        let coding = zai_coding_plan::provider().api_key("fixture");
-        let model = zai_coding_plan::responses_model(&coding, "glm-5.3");
+        let coding = zai_coding_plan::ZaiCodingPlan::from_env().api_key("fixture");
+        let model = coding.responses("glm-5.3");
         client
-            .generate(Request::prompt(model, "Hello"))
+            .generate(TextRequest::prompt(model, "Hello"))
             .await
             .unwrap();
         assert_eq!(
@@ -558,18 +569,20 @@ async fn zai_applies_configured_request_and_overlay_order_and_coding_plan_http_r
             }))
             .build()
             .unwrap();
-        let model = zai_coding_plan::provider()
+        let model = zai_coding_plan::ZaiCodingPlan::from_env()
             .api_key("fixture")
             .base_url("https://gateway.example/messages/v1")
-            .model_with(
-                "glm-5.3",
-                ModelDefinition::api("messages")
-                    .native_default("thinking", json!({ "type": "enabled" }))
-                    .native_default("effort", "max"),
-            )
-            .unwrap();
+            .messages("glm-5.3");
         client
-            .generate(Request::prompt(model, "Hello").native_entry("effort", "high"))
+            .generate(
+                TextRequest::prompt(model, "Hello").native(
+                    opencode_ai::providers::anthropic::AnthropicOptions::new()
+                        .thinking(
+                            opencode_ai::providers::anthropic::AnthropicThinking::enabled_without_budget(),
+                        )
+                        .effort("high"),
+                ),
+            )
             .await
             .unwrap();
         let sent = captured.lock().unwrap();
@@ -598,14 +611,16 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
         ("zai-chat/glm-5-3-streams-max-effort", Some("max")),
     ] {
         let (client, transport) = client_for(slug);
-        let provider = zai::provider().api_key("fixture");
+        let provider = zai::Zai::from_env().api_key("fixture");
         let mut def = ModelDefinition::default();
         if let Some(e) = effort {
-            def = def.native_default("reasoningEffort", e);
+            def = def.native(
+                zai::ZaiChatOptions::new().reasoning_effort(opencode_ai::ReasoningEffort::from(e)),
+            );
         }
         let (res, _) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 provider.model_with("glm-5.3", def).unwrap(),
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -626,21 +641,20 @@ async fn replays_all_zai_glm_5_3_effort_and_tool_loop_cassettes() {
     {
         let slug = "zai-chat/glm-5-3-preserves-reasoning-through-a-tool-loop-and-follow-up";
         let (client, transport) = client_for(slug);
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::api("chat-completions")
-                    .native_default("reasoningEffort", "high")
-                    .native_default(
-                        "thinking",
-                        json!({ "type": "enabled", "clear_thinking": false }),
-                    ),
+                ModelDefinition::api("chat-completions").native(
+                    zai::ZaiChatOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                        .thinking(json!({ "type": "enabled", "clear_thinking": false })),
+                ),
             )
             .unwrap();
         let prompt = "We have a budget of 38000 dollars for 219 trips costing 173 dollars each. Calculate whether that is affordable. If it is, use get_weather to look up the current weather in Paris. After receiving the result, report the weather in one short sentence.";
         let make_req = |messages: Vec<Message>| {
-            Request::messages(model.clone(), messages)
+            TextRequest::messages(model.clone(), messages)
                 .tools([paris_weather_tool()])
                 .max_tokens(4096)
         };
@@ -692,17 +706,17 @@ async fn replays_all_zai_capability_cassettes() {
     // 1. GLM 5.3 rejects disabled thinking (HTTP 400 base64 body)
     {
         let (client, transport) = client_for("zai-chat/glm-5-3-rejects-disabled-thinking");
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
                 ModelDefinition::default()
-                    .native_default("thinking", json!({ "type": "disabled" })),
+                    .native(zai::ZaiChatOptions::new().thinking(json!({ "type": "disabled" }))),
             )
             .unwrap();
         let err = client
             .generate(
-                Request::prompt(
+                TextRequest::prompt(
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
@@ -744,17 +758,19 @@ async fn replays_all_zai_capability_cassettes() {
     ] {
         {
             let (client, transport) = client_for(slug);
-            let model = zai::provider()
+            let model = zai::Zai::from_env()
                 .api_key("fixture")
                 .model_with(
                     model_id,
-                    ModelDefinition::default()
-                        .native_default("thinking", json!({ "type": ty, "clear_thinking": true })),
+                    ModelDefinition::default().native(
+                        zai::ZaiChatOptions::new()
+                            .thinking(json!({ "type": ty, "clear_thinking": true })),
+                    ),
                 )
                 .unwrap();
             let (res, _) = collect_events(
                 &client,
-                Request::prompt(
+                TextRequest::prompt(
                     model,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
@@ -787,16 +803,19 @@ async fn replays_all_zai_capability_cassettes() {
         ("zai-chat/glm-5-2-streams-max-effort", "max"),
     ] {
         let (client, transport) = client_for(slug);
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.2",
-                ModelDefinition::default().native_default("reasoningEffort", effort),
+                ModelDefinition::default().native(
+                    zai::ZaiChatOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::from(effort)),
+                ),
             )
             .unwrap();
         let (res, _) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is 173 multiplied by 219? Reply with only the final integer.",
             )
@@ -816,22 +835,24 @@ async fn replays_all_zai_capability_cassettes() {
     // 4. GLM 5.3 Flash reads image bytes (1 cassette)
     {
         let (client, transport) = client_for("zai-chat/glm-5-3-flash-reads-image-bytes");
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3-flash",
-                ModelDefinition::default().native_default("reasoningEffort", "low"),
+                ModelDefinition::default().native(
+                    zai::ZaiChatOptions::new().reasoning_effort(opencode_ai::ReasoningEffort::Low),
+                ),
             )
             .unwrap();
         let (res, events) = collect_events(
             &client,
-            Request::prompt_parts(
+            TextRequest::prompt_parts(
                 model,
                 [
                     UserContentPart::from(
                         "Read the three words in this image. Reply with only the words in order.",
                     ),
-                    UserContentPart::Media(MediaPart::new(MediaAsset::bytes(
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(
                         restroom_png(),
                         "image/png",
                     ))),
@@ -860,18 +881,20 @@ async fn replays_all_zai_capability_cassettes() {
     // 5. GLM 5.3 returns a JSON object (1 cassette)
     {
         let (client, transport) = client_for("zai-chat/glm-5-3-returns-a-json-object");
-        let model = zai::provider()
+        let model = zai::Zai::from_env()
             .api_key("fixture")
             .model_with(
                 "glm-5.3",
-                ModelDefinition::default()
-                    .native_default("reasoningEffort", "low")
-                    .native_default("responseFormat", json!({ "type": "json_object" })),
+                ModelDefinition::default().native(
+                    zai::ZaiChatOptions::new()
+                        .reasoning_effort(opencode_ai::ReasoningEffort::Low)
+                        .response_format(json!({ "type": "json_object" })),
+                ),
             )
             .unwrap();
         let (res, _) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "Return a JSON object with one key \"city\" set to the capital city of France.",
             )
@@ -888,7 +911,7 @@ async fn replays_all_zai_capability_cassettes() {
     {
         let (client, transport) =
             client_for("zai-chat/glm-4-5-calls-a-tool-without-streaming-arguments");
-        let model = zai::provider().api_key("fixture").model("glm-4.5");
+        let model = zai::Zai::from_env().api_key("fixture").model("glm-4.5");
         let schema: Map<String, Value> = serde_json::from_value(json!({
             "type": "object",
             "properties": { "city": { "type": "string", "enum": ["Paris"] } },
@@ -898,7 +921,7 @@ async fn replays_all_zai_capability_cassettes() {
         let tool = ToolDefinition::new("get_weather", "Get weather in a city", schema);
         let (res, _) = collect_events(
             &client,
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "Use get_weather to look up the current weather in Paris.",
             )

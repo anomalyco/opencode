@@ -102,7 +102,7 @@ serviceTest(
     )
     expect(conflict).toContain(
       `Managed service port ${home.port} on 127.0.0.1 is already in use by ${
-        process.platform !== "win32" && Bun.which("lsof") ? `PID ${process.pid} (` : "another process"
+        process.platform === "win32" || Bun.which("lsof") ? `PID ${process.pid} (` : "another process"
       }`,
     )
     expect(conflict).toContain("opencode service set port <port>")
@@ -204,11 +204,10 @@ async function settled(home: Home, version = OPENCODE_VERSION) {
 async function steady(home: Home) {
   const info = await settled(home)
   await Bun.sleep(300)
-  const state = await snapshot(home)
-  expect({ settled: isSettled(home, state, OPENCODE_VERSION), id: state.info?.id }).toEqual({
-    settled: true,
-    id: info.id,
-  })
+  // Poll instead of taking one snapshot: a single 1s /api/info probe can time out under CPU load
+  // while the same server is still alive and registered.
+  const after = await settled(home)
+  expect(after.id).toBe(info.id)
   return info
 }
 

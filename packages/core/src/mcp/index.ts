@@ -1,5 +1,6 @@
 export * as Mcp from "./index.js"
 
+import type { ConfigIdentity } from "@opencode/schema/config/identity"
 import { Mcp } from "@opencode/schema/mcp"
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ephemeral } from "@opencode/schema/event"
@@ -119,11 +120,16 @@ type ServerEntry = {
   // Set when a remote server is registered as an OAuth integration; the credential lives in the global store, under
   // the identity's own integration for a server that uses one (see credentialsOf).
   integrationID?: Integration.ID
-  // The identity whose token this server is sent instead of its own OAuth, while the identities flag is on.
+  // The identity whose token this server is sent instead of its own OAuth.
   readonly identity?: string
+  // That identity's definition when the server's sign-in was registered, to register it again when it changes.
+  definition?: ConfigIdentity.Info
   // The credential that authenticated this connection (null for anonymous, undefined before first selection).
   credentialID?: string | null
   registration?: State.Registration
+  // Set once the server connects: a remote server's 404 or 410 after that is a restart that forgot the session, not a
+  // server that's gone.
+  connected?: true
 }
 
 // Where a server's credentials live: its identity's for a server that uses one, otherwise its own integration's.
@@ -162,6 +168,7 @@ type AttachedEntry = {
   readonly scope: Scope.Closeable
   readonly client: McpClient.Connection
   tools: ReadonlyArray<Tool>
+  skills: ReadonlyArray<McpClient.Skill>
 }
 
 // How long a model call may wait for a server that is still connecting, counted from when it began.
@@ -423,7 +430,8 @@ export const followEvents = (
         yield* Queue.offer(queue, { type: "pending" })
         // Only a confirmed open resets the backoff delay, not a failed attempt.
         if (activated) step = yield* Schedule.toStep(reopenSchedule)
-        const [, delay] = yield* step(yield* Clock.currentTimeMillis, undefined).pipe(Effect.orDie)
+        const now = yield* Clock.currentTimeMillis
+        const [, delay] = yield* step(now, undefined).pipe(Effect.orDie)
         const sleep = Effect.sleep(delay)
         yield* wake ? Effect.raceFirst(sleep, wake) : sleep
       }
@@ -446,7 +454,6 @@ export const layer = (options?: Options) =>
       const integration = yield* Integration.Service
       const credentials = yield* Credential.Service
       const identities = yield* Identity.Service
-      const flags = yield* Flag.Service
       const fetch = yield* FetchHttpClient.Fetch
       const pool = yield* McpPool.Service
       const kv = yield* KV.Service
@@ -586,9 +593,10 @@ export const layer = (options?: Options) =>
       // Register every remote server as an OAuth integration so credentials live in the global store
       // rather than in committed config. Servers that connect anonymously simply never use the method.
       const register = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
+        entry.definition = identity
         const target = remoteTarget(entry)
         if (!target) return
-        const identity = entry.identity ? yield* identities.get(entry.identity) : undefined
         // A server that uses an identity signs in only through it: an `oidc` identity's shared sign-in, or none for a
         // command identity, which needs no sign-in.
         if (entry.identity && identity?.type !== "oidc") return
@@ -736,8 +744,7 @@ export const layer = (options?: Options) =>
           const saved = Option.getOrUndefined(McpResilience.decodeSaved(yield* kv.get(key)))
           if (!saved) continue
           // Saved skills are checked with the SDK's skill schema, so the SDK loads only when there are some to use.
-          if (saved.skills.length === 0)
-            return { tools: saved.tools, instructions: saved.instructions, skills: [] }
+          if (saved.skills.length === 0) return { tools: saved.tools, instructions: saved.instructions, skills: [] }
           const { McpClient } = yield* Effect.promise(() => import("./client.js"))
           return { tools: saved.tools, instructions: saved.instructions, skills: McpClient.decodeSkills(saved.skills) }
         }
@@ -792,7 +799,7 @@ export const layer = (options?: Options) =>
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
         advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
         yield* entry.connection.stop
-        yield* entry.connection.start
+        yield* entry.connection.reconnect
       })
 
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
@@ -806,7 +813,7 @@ export const layer = (options?: Options) =>
         yield* entry.connection.start
       })
 
-      // A connection that ended on its own keeps its last tools unless it needs auth. Only a request may revive it.
+      // A connection that ended on its own keeps its last tools unless it needs auth.
       const drop = Effect.fnUntraced(function* (
         name: ServerName,
         entry: ServerEntry,
@@ -896,9 +903,9 @@ export const layer = (options?: Options) =>
           }),
       }
 
-      // The identity a server signs in with: the one it names while the identities flag is on.
+      // The identity a server signs in with: the one it names.
       const identityOf = (config: Mcp.ServerConfig | undefined) =>
-        config?.type === "remote" && config.identity && flags.current().identities.enabled ? config.identity : undefined
+        config?.type === "remote" && config.identity ? config.identity : undefined
 
       const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
         const identity = identityOf(config)
@@ -937,6 +944,7 @@ export const layer = (options?: Options) =>
             connected: Effect.gen(function* () {
               // Only skills the connection has yet to list still show the retained ones, until it lists them.
               const kept = McpLifecycle.retained(entry.phase)
+              entry.connected = true
               advance(entry, {
                 _tag: "Reset",
                 retained: kept && !entry.connection.skills ? { tools: [], skills: kept.skills } : undefined,
@@ -954,10 +962,12 @@ export const layer = (options?: Options) =>
                 const previous = McpLifecycle.retry(entry.phase)
                 const now = yield* Clock.currentTimeMillis
                 // A server that isn't there (a local command that doesn't exist, a URL that answers 404 or 410) is
-                // gone: it isn't retried, and its saved tools go with it. A first start that a remote server answered
-                // and refused would fail the same way again, as would one that needs auth or has an invalid config; a
-                // local process that exited, or a server that couldn't be reached for now, may come back.
-                const gone = refusal === "missing"
+                // gone: it isn't retried, and its saved tools go with it. Once a remote server has connected, a 404 is
+                // a restart: the new instance doesn't know the session, so it is retried and keeps its tools. A first
+                // start that a remote server answered and refused would fail the same way again, as would one that
+                // needs auth or has an invalid config; a local process that exited, or a server that couldn't be reached
+                // for now, may come back.
+                const gone = refusal === "missing" && !(entry.connected && remoteTarget(entry))
                 const kept = gone ? undefined : McpLifecycle.retained(entry.phase)
                 const nextRetry = gone
                   ? undefined
@@ -1099,6 +1109,19 @@ export const layer = (options?: Options) =>
         if (entry.registration) yield* entry.registration.dispose
       })
 
+      // An identity's definition isn't part of the server's config. When it changes, the sign-in the server offers is
+      // registered again. A connection reads the identity's token as it goes, so it stays up; only a server waiting for
+      // sign-in tries again, as the changed identity may now give it a token.
+      const reregister = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        const previous = entry.integrationID
+        if (entry.registration) yield* entry.registration.dispose
+        entry.registration = undefined
+        entry.integrationID = undefined
+        yield* register(name, entry)
+        if (McpLifecycle.needsAuth(entry.phase)) return yield* restart(entry)
+        if (entry.integrationID !== previous) yield* bus.publish(McpEvent.StatusChanged, { server: name })
+      })
+
       const replaceServer = Effect.fnUntraced(function* (name: ServerName, serverConfig: Mcp.ServerConfig) {
         const previous = entries.get(name)
         if (previous) yield* disposeServer(name, previous)
@@ -1142,7 +1165,9 @@ export const layer = (options?: Options) =>
         if (!next) {
           attached.delete(name)
           yield* Scope.close(entry.scope, Exit.void)
-          return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (entry.client.skills) yield* bus.publish(SkillsChanged, { server: name })
+          return
         }
         // Unlocked reads must never pick a closing connection, so update the stack before closing it.
         attached.set(name, remaining)
@@ -1162,6 +1187,17 @@ export const layer = (options?: Options) =>
         // Readers may have seen the stored tools in the meantime, so compare against both.
         if (!isDeepStrictEqual(entry.tools, next.tools) || !isDeepStrictEqual(previous, next.tools))
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+        const previousSkills = next.skills
+        if (next.client.skills)
+          yield* next.client.skills.list().pipe(
+            Effect.timeout(FALLBACK_LIST_TIMEOUT),
+            Effect.map((skills) => {
+              next.skills = skills
+            }),
+            Effect.ignore,
+          )
+        if (!isDeepStrictEqual(entry.skills, next.skills) || !isDeepStrictEqual(previousSkills, next.skills))
+          yield* bus.publish(SkillsChanged, { server: name })
       })
 
       // The handshake runs interruptibly and outside the lock, so a stalled client never blocks detach or
@@ -1179,6 +1215,7 @@ export const layer = (options?: Options) =>
           directory: location.directory,
           elicitation,
           clientInfo: options?.clientInfo,
+          skills: true,
         }).pipe(
           Effect.tap((connection) =>
             Effect.sync(() =>
@@ -1187,7 +1224,22 @@ export const layer = (options?: Options) =>
               }),
             ),
           ),
-          Effect.flatMap((connection) => connection.tools().pipe(Effect.map((tools) => ({ connection, tools })))),
+          Effect.flatMap((connection) =>
+            Effect.gen(function* () {
+              const tools = yield* connection.tools()
+              const skills: ReadonlyArray<McpClient.Skill> = connection.skills
+                ? yield* connection.skills.list().pipe(
+                    // A failed list keeps the client attached without skills, matching configured connections.
+                    Effect.catch((error) =>
+                      Effect.logWarning("mcp skills list failed", { server: name, error: error.message }).pipe(
+                        Effect.as([]),
+                      ),
+                    ),
+                  )
+                : []
+              return { connection, tools, skills }
+            }),
+          ),
           Effect.provideService(Environment.Service, environment),
           Scope.provide(scope),
           Effect.onError(() => Scope.close(scope, Exit.void)),
@@ -1202,7 +1254,13 @@ export const layer = (options?: Options) =>
             yield* Scope.close(scope, Exit.void)
             return yield* new McpClient.ConnectError({ server: name, message: "Connection closed" })
           }
-          const entry: AttachedEntry = { scope, client: result.connection, tools: toAttachedTools(name, result.tools) }
+          const previous = attached.get(name)?.at(-1)
+          const entry: AttachedEntry = {
+            scope,
+            client: result.connection,
+            tools: toAttachedTools(name, result.tools),
+            skills: result.skills,
+          }
           attached.set(name, [...(attached.get(name) ?? []), entry])
           const locked = <E>(effect: Effect.Effect<void, E>) =>
             fork(effect.pipe(attachedLocks.withLock(name), Effect.ignore))
@@ -1218,8 +1276,28 @@ export const layer = (options?: Options) =>
           result.connection.onToolsChanged(() =>
             locked(Effect.suspend(() => (attached.get(name)?.at(-1) === entry ? refresh : Effect.void))),
           )
+          const skills = result.connection.skills
+          if (skills) {
+            const refreshSkills = skills.list().pipe(
+              Effect.timeout(FALLBACK_LIST_TIMEOUT),
+              Effect.flatMap((listed) => {
+                if (isDeepStrictEqual(entry.skills, listed)) return Effect.void
+                entry.skills = listed
+                return bus.publish(SkillsChanged, { server: name })
+              }),
+              Effect.catch((error) =>
+                Effect.logWarning("mcp skills list failed", { server: name, error: error.message }),
+              ),
+            )
+            // MCP Skills announces a changed skill list as a resource list change.
+            result.connection.onResourcesChanged(() =>
+              locked(Effect.suspend(() => (attached.get(name)?.at(-1) === entry ? refreshSkills : Effect.void))),
+            )
+          }
           yield* Effect.logInfo("mcp client attached", { server: name, tools: entry.tools.length })
           yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (!isDeepStrictEqual(previous?.skills ?? [], entry.skills))
+            yield* bus.publish(SkillsChanged, { server: name })
           return entry
         })
         yield* Effect.acquireRelease(register.pipe(attachedLocks.withLock(name)), (entry) =>
@@ -1266,21 +1344,17 @@ export const layer = (options?: Options) =>
 
         for (const [name, entry] of entries) {
           const updated = servers.get(name)
-          // Turning the identities flag on or off changes how a server signs in without changing its config.
-          if (isDeepStrictEqual(entry.config, updated) && entry.identity === identityOf(updated)) continue
+          if (isDeepStrictEqual(entry.config, updated)) {
+            if (entry.identity && !isDeepStrictEqual(entry.definition, yield* identities.get(entry.identity)))
+              yield* reregister(name, entry).pipe(locks.withLock(name))
+            continue
+          }
           yield* (updated ? replaceServer(name, updated) : removeServer(name, entry)).pipe(locks.withLock(name))
         }
         for (const [name, updated] of servers) {
           if (!entries.has(name)) yield* replaceServer(name, updated).pipe(locks.withLock(name))
         }
       })
-
-      fork(
-        flags.changes().pipe(
-          Stream.filter((changed) => changed.has("identities") && booted),
-          Stream.runForEach(() => reconcileLock.withPermit(reconcile())),
-        ),
-      )
 
       // Bring a server online (or back to needs_auth) when its integration's credential changes, so an
       // OAuth login takes effect without a restart. Only fires for the integrations we registered.
@@ -1533,14 +1607,27 @@ export const layer = (options?: Options) =>
           })
         }),
         skills: Effect.fn("MCP.skills")(function* () {
-          return Array.from(entries).flatMap(([server, entry]) =>
+          const configured = Array.from(entries).flatMap(([server, entry]) =>
             (entry.connection.skills ?? McpLifecycle.retained(entry.phase)?.skills ?? []).map(
               (skill): Skill => ({ server, entry: skill }),
             ),
           )
+          if (attached.size === 0) return configured
+          const clients = Array.from(attached).flatMap(([server, stack]) =>
+            (stack.at(-1)?.skills ?? []).map((skill): Skill => ({ server, entry: skill })),
+          )
+          if (clients.length === 0) return configured
+          // Match getSkill/readSkill: an attached client's skill shadows a configured server's skill of the same URI.
+          const shadowed = new Set(clients.map((skill) => `${skill.server}\0${skill.entry.uri}`))
+          return [...configured.filter((skill) => !shadowed.has(`${skill.server}\0${skill.entry.uri}`)), ...clients]
         }),
         getSkill: Effect.fn("MCP.getSkill")(function* (input) {
           const name = ServerName.make(input.server)
+          const client = attached.get(name)?.at(-1)
+          if (client && (client.skills.some((skill) => skill.uri === input.uri) || !entries.has(name)))
+            return yield* client.client.skills
+              ? client.client.skills.get(input.uri)
+              : Effect.fail(new Error(`MCP server "${name}" does not offer skills`))
           const target = yield* connected(name)
           if (!target.client) return yield* Effect.fail(new Error(McpLifecycle.unavailable(name, target.entry.phase)))
           return yield* target.entry.connection.recovering(target.client, (connection) =>
@@ -1551,6 +1638,11 @@ export const layer = (options?: Options) =>
         }),
         readSkill: Effect.fn("MCP.readSkill")(function* (input) {
           const name = ServerName.make(input.server)
+          const client = attached.get(name)?.at(-1)
+          if (client && (client.skills.some((skill) => skill.uri === input.entry.uri) || !entries.has(name)))
+            return yield* client.client.skills
+              ? client.client.skills.read(input.entry, input.ref)
+              : Effect.fail(new Error(`MCP server "${name}" does not offer skills`))
           const target = yield* connected(name)
           if (!target.client) return yield* Effect.fail(new Error(McpLifecycle.unavailable(name, target.entry.phase)))
           return yield* target.entry.connection.recovering(target.client, (connection) =>

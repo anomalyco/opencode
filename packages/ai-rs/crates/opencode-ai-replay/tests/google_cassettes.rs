@@ -5,13 +5,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::{google, google_vertex, opencode};
+use opencode_ai::schema::options::ToolUpdateKind;
+use opencode_ai::transport::HttpRequest;
 use opencode_ai::{
-    Capabilities, Client, FinishReason, HttpRequest, MediaAsset, MediaPart, Message,
-    ModelDefinition, Request, StreamEvent, ToolCallPart, ToolChanges, ToolChoice, ToolDefinition,
-    ToolResultContentPart, ToolResultPart, ToolResultValue, ToolUpdateKind, Transport,
-    UserContentPart,
+    Capabilities, Client, FinishReason, MediaAsset, MediaPart, Message, StreamEvent, TextRequest,
+    ToolCallPart, ToolChanges, ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, UserContentPart,
 };
 use opencode_ai_replay::{CassetteTransport, ReplayOptions};
 use serde_json::{Map, Value, json};
@@ -92,17 +93,17 @@ async fn replays_gemini_2_5_flash_image() {
         .join("../../../ai/test/fixtures/media/restroom.png");
     let png_bytes = std::fs::read(&png_path).expect("restroom.png fixture exists");
 
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model("gemini-2.5-flash");
 
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         model,
         [
             UserContentPart::from(
                 "The image contains exactly three lowercase English words. Read them left to right and reply with only those words.",
             ),
-            UserContentPart::Media(MediaPart::new(MediaAsset::bytes(png_bytes, "image/png"))),
+            UserContentPart::Media(MediaPart::new(MediaAsset::from_bytes(png_bytes, "image/png"))),
         ],
     )
     .system("Read images carefully. Reply only with the visible text.")
@@ -123,11 +124,11 @@ async fn replays_gemini_cache_reports_cached_content_token_count() {
     let (client, transport) =
         client_for("gemini-cache/reports-cachedcontenttokencount-on-identical-second-call");
     let large_system = "You are a concise, factual assistant. Answer precisely and avoid filler. Cite numbers when known. ".repeat(250);
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model("gemini-2.5-flash");
 
-    let req = Request::prompt(model, "Say hi.")
+    let req = TextRequest::prompt(model, "Say hi.")
         .system(large_system)
         .max_tokens(16)
         .temperature(0.0);
@@ -147,14 +148,14 @@ async fn replays_gemini_cache_reports_cached_content_token_count() {
 #[tokio::test]
 async fn replays_google_interactions_streams_text_and_reports_usage() {
     let (client, transport) = client_for("google-interactions/streams-text-and-reports-usage");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
 
-    let req = Request::prompt(model, "Reply with exactly one word: hello")
+    let req = TextRequest::prompt(model, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low");
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let mut stream = client.stream(req).await.unwrap();
     let mut events = Vec::new();
@@ -204,18 +205,21 @@ async fn replays_google_interactions_streams_text_and_reports_usage() {
 async fn replays_google_interactions_streams_reasoning_and_retains_thought_signatures() {
     let (client, transport) =
         client_for("google-interactions/streams-reasoning-and-retains-thought-signatures");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
 
-    let req = Request::prompt(
+    let req = TextRequest::prompt(
         model,
         "Find the smallest positive integer that leaves remainder 1 modulo 7, 2 modulo 9, and 3 modulo 11. Explain briefly.",
     )
     .max_tokens(4096)
-    .native_entry("thinkingLevel", "high")
-    .native_entry("thinkingSummaries", "auto");
+    .reasoning(opencode_ai::ReasoningEffort::High)
+    .native(
+        opencode_ai::providers::google::GoogleInteractionsOptions::default()
+            .thinking_summaries("auto"),
+    );
 
     let mut stream = client.stream(req).await.unwrap();
     let mut events = Vec::new();
@@ -255,20 +259,23 @@ async fn replays_google_interactions_streams_reasoning_and_retains_thought_signa
 async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     let (client, transport) =
         client_for("google-interactions/replays-native-tool-results-and-signatures-statelessly");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     let system =
         "Use get_weather for weather questions. Answer concisely after receiving the result.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low")
-        .native_entry("thinkingSummaries", "auto");
+        .reasoning(opencode_ai::ReasoningEffort::Low)
+        .native(
+            opencode_ai::providers::google::GoogleInteractionsOptions::default()
+                .thinking_summaries("auto"),
+        );
 
     let first = client.generate(first_req).await.unwrap();
     assert_eq!(first.finish.reason, FinishReason::ToolCalls);
@@ -286,7 +293,7 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
             .is_some()
     );
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [
             Message::user("What is the weather in Paris?"),
@@ -302,8 +309,11 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
     .tools([weather_tool()])
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
-    .native_entry("thinkingLevel", "low")
-    .native_entry("thinkingSummaries", "auto");
+    .reasoning(opencode_ai::ReasoningEffort::Low)
+    .native(
+        opencode_ai::providers::google::GoogleInteractionsOptions::default()
+            .thinking_summaries("auto"),
+    );
 
     let second = client.generate(second_req).await.unwrap();
     assert_eq!(second.finish.reason, FinishReason::Stop);
@@ -318,20 +328,23 @@ async fn replays_google_interactions_stateless_tool_results_and_signatures() {
 async fn replays_google_interactions_continues_with_previous_interaction_id() {
     let (client, transport) =
         client_for("google-interactions/continues-tool-results-with-previous-interaction-id");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))
         .unwrap();
     let system =
         "Use get_weather for weather questions. Answer concisely after receiving the result.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .tool_choice(ToolChoice::required())
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low")
-        .native_entry("store", true);
+        .native(
+            google::GoogleInteractionsOptions::default()
+                .thinking_level("low")
+                .store(true),
+        );
 
     let stream = client.stream(first_req).await.unwrap();
     let (first, first_events) = opencode_ai_replay::collect_stream_events(stream)
@@ -351,7 +364,7 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     let calls = first.message.tool_calls();
     assert_eq!(calls.len(), 1);
 
-    let second_req = Request::messages(
+    let second_req = TextRequest::messages(
         model,
         [Message::tool(ToolResultPart::new(
             &calls[0].id,
@@ -363,9 +376,12 @@ async fn replays_google_interactions_continues_with_previous_interaction_id() {
     .tools([weather_tool()])
     .tool_choice(ToolChoice::none())
     .max_tokens(2048)
-    .native_entry("thinkingLevel", "low")
-    .native_entry("previousInteractionId", interaction_id.clone())
-    .native_entry("store", false);
+    .native(
+        google::GoogleInteractionsOptions::default()
+            .thinking_level("low")
+            .previous_interaction_id(interaction_id.clone())
+            .store(false),
+    );
 
     let second = client.generate(second_req).await.unwrap();
     assert_eq!(second.finish.reason, FinishReason::Stop);
@@ -389,30 +405,28 @@ async fn replays_google_interactions_system_and_tool_updates() {
     let (client, transport) = client_for(
         "google-interactions/sends-system-and-tool-updates-mid-tool-loop-and-at-the-next-user-turn",
     );
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-4-neon",
-            ModelDefinition::api("interactions").capabilities(Capabilities {
-                system_updates: Some(true),
-                tool_updates: Some(vec![
+            ModelDefinition::api("interactions").capabilities(
+                Capabilities::new().system_updates(true).tool_updates(vec![
                     ToolUpdateKind::Add,
                     ToolUpdateKind::Remove,
                     ToolUpdateKind::Replace,
                 ]),
-                ..Capabilities::default()
-            }),
+            ),
         )
         .unwrap();
     let system =
         "Use the weather tools for weather questions. Answer concisely after receiving a result.";
 
-    let first_req = Request::prompt(model.clone(), "What is the weather in Paris?")
+    let first_req = TextRequest::prompt(model.clone(), "What is the weather in Paris?")
         .system(system)
         .tools([weather_tool()])
         .tool_choice(ToolChoice::tool("get_weather"))
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low");
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let first = client.generate(first_req).await.unwrap();
     let call = first.message.tool_calls()[0].clone();
@@ -431,11 +445,11 @@ async fn replays_google_interactions_system_and_tool_updates() {
             remove: vec!["get_weather".into()],
         }),
     ];
-    let loop_req = Request::messages(model.clone(), loop_messages.clone())
+    let loop_req = TextRequest::messages(model.clone(), loop_messages.clone())
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low");
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let compiled = client.compile_request(&loop_req).unwrap();
     let top_tools: Vec<&str> = compiled.body["tools"]
@@ -461,11 +475,11 @@ async fn replays_google_interactions_system_and_tool_updates() {
     third_messages.push(Message::system("End every reply with ZEBRA-42."));
     third_messages.push(Message::user("And the forecast for the next 3 days?"));
 
-    let third_req = Request::messages(model, third_messages)
+    let third_req = TextRequest::messages(model, third_messages)
         .system(system)
         .tools([weather_tool()])
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low");
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
 
     let third = client.generate(third_req).await.unwrap();
     let third_calls: Vec<&str> = third
@@ -481,12 +495,17 @@ async fn replays_google_interactions_system_and_tool_updates() {
 #[tokio::test]
 async fn replays_google_vertex_streams_text() {
     let (client, transport) = client_for("google-vertex/streams-text");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .gemini("gemini-3.5-flash")
+        .unwrap();
 
     let res = client
-        .generate(Request::prompt(model, "Reply with exactly one word: hello"))
+        .generate(TextRequest::prompt(
+            model,
+            "Reply with exactly one word: hello",
+        ))
         .await
         .unwrap();
     assert!(
@@ -500,13 +519,15 @@ async fn replays_google_vertex_streams_text() {
 #[tokio::test]
 async fn replays_google_vertex_calls_a_tool() {
     let (client, transport) = client_for("google-vertex/calls-a-tool");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .gemini("gemini-3.5-flash")
+        .unwrap();
 
     let res = client
         .generate(
-            Request::prompt(
+            TextRequest::prompt(
                 model,
                 "What is the weather in Paris? Use the lookup_weather tool.",
             )
@@ -524,13 +545,15 @@ async fn replays_google_vertex_calls_a_tool() {
 #[tokio::test]
 async fn replays_google_vertex_continues_after_a_tool_result() {
     let (client, transport) = client_for("google-vertex/continues-after-a-tool-result");
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .gemini("gemini-3.5-flash")
+        .unwrap();
 
     let res = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::user("What is the weather in Paris?"),
@@ -559,16 +582,19 @@ async fn replays_google_vertex_continues_after_a_tool_result() {
 #[tokio::test]
 async fn replays_pdf_gemini_user_input() {
     let (client, transport) = client_for("pdf/gemini-user-input");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .gemini("gemini-3.5-flash");
 
-    let req = Request::prompt_parts(
+    let req = TextRequest::prompt_parts(
         model,
         [
             UserContentPart::Media(
-                MediaPart::new(MediaAsset::base64(VERIFICATION_PDF_B64, "application/pdf"))
-                    .filename("verification.pdf"),
+                MediaPart::new(MediaAsset::from_base64(
+                    VERIFICATION_PDF_B64,
+                    "application/pdf",
+                ))
+                .filename("verification.pdf"),
             ),
             UserContentPart::from("Return only the verification code from the PDF."),
         ],
@@ -590,9 +616,9 @@ async fn replays_pdf_gemini_user_input() {
 #[tokio::test]
 async fn replays_pdf_gemini_tool_result() {
     let (client, transport) = client_for("pdf/gemini-tool-result");
-    let model = google::provider()
+    let model = google::Google::from_env()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .gemini("gemini-3.5-flash");
     let read_pdf = ToolDefinition::new(
         "read_pdf",
         "Read the attached PDF.",
@@ -608,7 +634,7 @@ async fn replays_pdf_gemini_tool_result() {
 
     let first = client
         .generate(
-            Request::prompt(model.clone(), prompt)
+            TextRequest::prompt(model.clone(), prompt)
                 .system(system)
                 .tools([read_pdf.clone()])
                 .max_tokens(256)
@@ -621,7 +647,7 @@ async fn replays_pdf_gemini_tool_result() {
 
     let second = client
         .generate(
-            Request::messages(
+            TextRequest::messages(
                 model,
                 [
                     Message::user(prompt),
@@ -668,7 +694,7 @@ async fn replays_pdf_gemini_tool_result() {
 #[tokio::test]
 async fn replays_opencode_answers_over_generate_content() {
     let (client, transport) = client_for("opencode/answers-over-generate-content");
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-3.5-flash-lite",
@@ -677,7 +703,7 @@ async fn replays_opencode_answers_over_generate_content() {
         .unwrap();
 
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");
@@ -687,7 +713,7 @@ async fn replays_opencode_answers_over_generate_content() {
 #[tokio::test]
 async fn replays_opencode_answers_over_interactions() {
     let (client, transport) = client_for("opencode/answers-over-interactions");
-    let model = opencode::provider()
+    let model = opencode::OpenCode::from_env()
         .api_key("fixture")
         .model_with(
             "gemini-3.5-flash-lite",
@@ -696,7 +722,7 @@ async fn replays_opencode_answers_over_interactions() {
         .unwrap();
 
     let text = client
-        .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+        .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
         .await
         .unwrap();
     assert!(text.to_ascii_lowercase().contains("hello"), "got {text:?}");

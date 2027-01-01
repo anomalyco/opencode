@@ -22,7 +22,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
     timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -33,46 +33,65 @@ pub const SSE_PATH: &str = "/tts/sse";
 const DEFAULT_SAMPLE_RATE: u32 = 44100;
 const DEFAULT_BIT_RATE: u32 = 128000;
 
-/// Typed provider-native options for Cartesia Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for Cartesia Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CartesiaSpeechOptions {
+    /// Sample rate.
     #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
+    /// Bit rate.
     #[serde(rename = "bitRate", skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u32>,
+    /// Encoding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// Generation config.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub generation_config: Option<Value>,
+    /// Pronunciation dict ID.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pronunciation_dict_id: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl CartesiaSpeechOptions {
+    /// Create a new `CartesiaSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set sample rate.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = Some(rate);
         self
     }
 
+    /// Set bit rate.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
         self
     }
 
+    /// Set encoding.
     pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
         self.encoding = Some(encoding.into());
         self
     }
 
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+    /// Set generation config.
+    pub fn generation_config(mut self, generation_config: Value) -> Self {
+        self.generation_config = Some(generation_config);
+        self
+    }
+
+    /// Set pronunciation dict id.
+    pub fn pronunciation_dict_id(mut self, pronunciation_dict_id: impl Into<String>) -> Self {
+        self.pronunciation_dict_id = Some(pronunciation_dict_id.into());
         self
     }
 }
 
-impl From<CartesiaSpeechOptions> for NativeOptions {
+impl From<CartesiaSpeechOptions> for NativeMap {
     fn from(options: CartesiaSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -141,7 +160,8 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     let sse = uses_sse(request, mode);
     let format = request
         .format
-        .as_deref()
+        .as_ref()
+        .map(|f| f.as_str())
         .unwrap_or(if sse { "pcm" } else { "mp3" });
 
     let container_name = match format {
@@ -169,7 +189,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     }
 
     let sample_rate = request
-        .native
+        .native_raw
         .get("sampleRate")
         .and_then(Value::as_u64)
         .and_then(|v| u32::try_from(v).ok())
@@ -177,7 +197,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
 
     if container_name == "mp3" {
         let bit_rate = request
-            .native
+            .native_raw
             .get("bitRate")
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok())
@@ -189,7 +209,7 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Car
     }
 
     let encoding = request
-        .native
+        .native_raw
         .get("encoding")
         .and_then(Value::as_str)
         .and_then(PcmEncoding::from_str_opt)
@@ -286,7 +306,7 @@ fn parse_cartesia_frame(route_id: &str, frame: &str) -> Result<CartesiaFrame> {
                 retry_after_ms: None,
                 rate_limit: None,
             });
-            Ok(CartesiaFrame::Error(AiError::new(reason)))
+            Ok(CartesiaFrame::Error(reason))
         }
         _ => Ok(CartesiaFrame::Unknown),
     }
@@ -355,7 +375,7 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         }
 
         let native: Map<String, Value> = request
-            .native
+            .native_raw
             .iter()
             .filter(|(k, _)| !matches!(k.as_str(), "sampleRate" | "bitRate" | "encoding"))
             .map(|(k, v)| (k.clone(), v.clone()))
@@ -363,9 +383,7 @@ impl SpeechProtocol for CartesiaSpeechProtocol {
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }

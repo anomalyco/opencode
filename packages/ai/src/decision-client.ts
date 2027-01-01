@@ -1,8 +1,7 @@
 import { internal } from "./api-internal.js"
-import { Context, Effect } from "effect"
+import { Context, Effect, Option } from "effect"
 import type {
   DecisionAnswer,
-  DecisionModel,
   DecisionOptions,
   DecisionPart,
   DecisionQuestion,
@@ -13,27 +12,45 @@ import type {
 } from "./decision.js"
 import { MediaIO } from "./media-io.js"
 import { inlineRouteOf } from "./media-model.js"
+import type { Model } from "./model.js"
+import { isUnexecuted, retryEffect, type RetryOptions } from "./retry.js"
 import { RequestExecutor } from "./route/executor.js"
-import { AIError, decodeTimeouts, mergeTransport, type Timeouts } from "./schema/index.js"
+import { AIError, mergeTransport, parseTimeouts, type Timeouts } from "./schema/index.js"
 
 export type Execute = RequestExecutor.Interface["execute"]
 
 export interface Interface {
   readonly generate: <Options extends DecisionOptions, const Questions extends DecisionQuestions>(
-    request: DecisionRequest<DecisionModel<Options>, Questions>,
+    request: DecisionRequest<Model<"decision", Options>, Questions>,
+    options?: { readonly retry?: boolean | RetryOptions },
   ) => Effect.Effect<DecisionResponseFor<Questions>, AIError>
 }
 
 export const make = (execute: Execute, http: Context.Context<RequestExecutor.Http>): Interface => ({
-  generate: Effect.fnUntraced(function* (request) {
+  generate: Effect.fnUntraced(function* (request, options) {
     const api = internal(request.model.api)
     const route = inlineRouteOf<DecisionRequest, DecisionResponse>(request.model, api, request.apiKey)
     const timeout = mergeTransport(request.model.options, request).http?.timeout
-    const timeouts = timeout === undefined ? undefined : decodeTimeouts(timeout)
+    const timeouts =
+      timeout === undefined
+        ? undefined
+        : yield* Option.match(parseTimeouts(timeout), {
+            onNone: () =>
+              Effect.fail(
+                new AIError({
+                  reason: new AIError.InvalidRequest({ message: "http.timeout is not a valid timeout" }),
+                }),
+              ),
+            onSome: Effect.succeed,
+          })
     const input = api.protocol.inlineMedia
       ? yield* Effect.forEach(request.input, (part) => materialize(part, http, timeouts))
       : request.input
-    const response = yield* route.generate(input === request.input ? request : { ...request, input }, execute)
+    const response = yield* retryEffect(
+      route.generate(input === request.input ? request : { ...request, input }, execute),
+      options?.retry,
+      isUnexecuted,
+    )
     if (answersMatch(request.questions, response.answers))
       return response as DecisionResponseFor<typeof request.questions>
     return yield* new AIError({

@@ -1,13 +1,15 @@
-//! Cohere inference provider (`cohere::provider()`).
+//! Cohere inference provider ([`Cohere`]).
 //!
 //! Serves Cohere's native v2 Chat API (`"cohere-chat"`) as default and its OpenAI-compatible
 //! endpoint (`"chat-completions"` at `https://api.cohere.ai/compatibility/v1`) via
-//! `provider.model_with(id, ModelDefinition::api("chat-completions"))`.
+//! [`Cohere::chat`].
 
 use std::sync::LazyLock;
 
+use crate::api::ApiKind;
 use crate::protocols::{cohere_chat, openai_chat};
 use crate::provider::{AuthSource, Provider};
+pub use crate::schema::native_options::{CohereOptions, CohereThinking};
 use crate::schema::options::{Capabilities, Compatibility, MaxTokensField};
 
 pub(crate) const DEFAULT_BASE_URL: &str = cohere_chat::DEFAULT_BASE_URL;
@@ -36,9 +38,39 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
             o.base_url = Some(COMPATIBILITY_BASE_URL.to_owned());
         }));
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::cohere());
+    }
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Cohere provider handle serving Cohere v2 Chat, OpenAI-compatible Chat Completions,
+    /// and embeddings.
+    pub struct Cohere;
+}
+impl_provider_default_from_env!(Cohere);
+impl_provider_language!(Cohere);
+impl_provider_named_api!(
+    Cohere,
+    cohere_chat,
+    ApiKind::Language,
+    "cohere-chat",
+    "Build a Cohere v2 Chat model."
+);
+impl_provider_named_api!(
+    Cohere,
+    chat,
+    ApiKind::Language,
+    "chat-completions",
+    "Build a Cohere OpenAI-compatible Chat Completions model."
+);
+impl_provider_embedding!(Cohere);
+
+impl Cohere {
+    /// Build the Cohere provider reading `COHERE_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

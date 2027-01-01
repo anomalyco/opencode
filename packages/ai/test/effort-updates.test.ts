@@ -146,6 +146,59 @@ describe("Anthropic Messages effort updates", () => {
     }),
   )
 
+  it.effect("resets effort to the model default, preferring capabilities.reasoning.default", () =>
+    Effect.gen(function* () {
+      for (const [id, expected] of [
+        ["claude-opus-5", "high"],
+        ["claude-opus-5-5", "medium"],
+        ["claude-opus-5-6", "medium"],
+        ["claude-sonnet-5-5", "high"],
+        ["claude-sonnet-5-6", "medium"],
+        ["claude-haiku-5-5", "medium"],
+        ["claude-fable-5-2", "high"],
+      ] as const) {
+        const prepared = yield* compileRequest(
+          ai.request({
+            model: anthropic(id),
+            messages: [
+              Message.user("One."),
+              Message.effort({ effort: "low" }),
+              Message.user("Two."),
+              Message.effort({ previous: "low" }),
+              Message.user("Three."),
+            ],
+            cache: "none",
+          }),
+        )
+        expect(systemMessages(prepared.body)).toEqual([
+          { role: "system", content: [], output_config: { effort: "low" } },
+          { role: "system", content: [], output_config: { effort: expected } },
+        ])
+      }
+
+      const overridden = yield* compileRequest(
+        ai.request({
+          model: {
+            ...anthropic("claude-opus-5-6"),
+            capabilities: { reasoning: { updates: true, default: { type: "effort", value: "high" } } },
+          },
+          messages: [
+            Message.user("One."),
+            Message.effort({ effort: "low" }),
+            Message.user("Two."),
+            Message.effort({ previous: "low" }),
+            Message.user("Three."),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(systemMessages(overridden.body)).toEqual([
+        { role: "system", content: [], output_config: { effort: "low" } },
+        { role: "system", content: [], output_config: { effort: "high" } },
+      ])
+    }),
+  )
+
   it.effect("requests the mid-conversation output config beta only when markers are sent", () =>
     Effect.gen(function* () {
       for (const [model, expected] of [

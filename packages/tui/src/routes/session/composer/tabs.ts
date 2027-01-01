@@ -2,9 +2,9 @@ import { createEffect, createMemo, on, untrack } from "solid-js"
 import { createStore } from "solid-js/store"
 import type { Plugin } from "@opencode/plugin/tui"
 import type { ComposerTab } from "./context"
-import { ownedJobs } from "../../../util/session"
+import { listedJobs, ownedJobs } from "../../../util/session"
 
-const order = ["subagents", "shell", "scripts", "terminals"]
+const order = ["subagents", "shell", "jobs", "terminals"]
 
 const rank = (id: string) => {
   const index = order.indexOf(id)
@@ -18,8 +18,11 @@ export function busyCounts(input: {
   location: Parameters<Plugin.Context["data"]["shell"]["list"]>[0]
 }) {
   const jobs = input.data.job.list(input.sessionID)
+  const own = listedJobs(jobs, input.sessionID)
   return {
-    scripts: jobs.filter((job) => job.kind === "codemode" && job.sessionID === input.sessionID).length,
+    scripts: own.filter((job) => job.kind === "codemode").length,
+    images: own.filter((job) => job.kind === "image").length,
+    videos: own.filter((job) => job.kind === "video").length,
     subagents: input.data.session
       .family(input.sessionID)
       .filter(
@@ -34,15 +37,15 @@ export function busyCounts(input: {
 }
 
 // The tab the picker opens on when nothing asks for one: Subagents while one runs, even under the Code Mode script
-// that started it, then Scripts, then Shell, else Subagents.
-export function busyTab(input: { scripts: number; subagents: number; shells: number }) {
+// that started it, then the scripts and media jobs, then Shell, else Subagents.
+export function busyTab(input: { scripts: number; images: number; videos: number; subagents: number; shells: number }) {
   if (input.subagents) return "subagents"
-  if (input.scripts) return "scripts"
+  if (input.scripts || input.images || input.videos) return "jobs"
   if (input.shells) return "shell"
   return "subagents"
 }
 
-// The picker's tabs in a fixed order, and which one is active. Tabs that come and go while it is open, like Scripts,
+// The picker's tabs in a fixed order, and which one is active. Tabs that come and go while it is open, like the jobs tab,
 // leave the active tab alone unless they remove it.
 export function createComposerTabs(input: { open: () => boolean; defaultTab: () => string | undefined }) {
   const [store, setStore] = createStore({

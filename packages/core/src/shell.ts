@@ -1,8 +1,9 @@
 export * as Shell from "./shell.js"
 
+import { rmdir } from "node:fs/promises"
 import path from "path"
-import { isUtf8 } from "node:buffer"
 import {
+  Cause,
   Context,
   Deferred,
   Duration,
@@ -16,7 +17,7 @@ import {
   type PlatformError,
   Schema,
   Schedule,
-  type Scope,
+  Scope,
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
@@ -35,12 +36,11 @@ import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { FileRetention } from "./file-retention.js"
 import { Location } from "./location.js"
+import { LocationLifecycle } from "./location-lifecycle.js"
 import { PersistentPty } from "./persistent-pty.js"
 import { PluginHooks } from "./plugin/hooks.js"
 import { SessionEnvironment } from "./session/environment.js"
 import { SessionSchema } from "./session/schema.js"
-import { EnvSecret } from "./env-secret.js"
-import { Flag } from "./flag.js"
 import { ShellCapture } from "./shell/capture.js"
 import { ShellResult } from "./shell/result.js"
 import { ShellSelect } from "./shell/select.js"
@@ -65,8 +65,34 @@ export const StopGrace = Context.Reference<Duration.Input>("@opencode/Shell/Stop
 // Bounds the reads a result needs when the daemon did not report the line count, so stopping a call stays quick.
 const COUNT_NEWLINES_LIMIT = 16 * 1024 * 1024
 
+// Non-interactive defaults for pipe-backed shell commands so pagers, prompts, ANSI styling, and progress bars
+// do not hang or pollute captured output. Interactive PTYs keep their own terminal settings in `pty.ts`.
+const NON_INTERACTIVE_ENV = {
+  TERM: "dumb",
+  NO_COLOR: "1",
+  COLORTERM: "",
+  PAGER: "cat",
+  GIT_PAGER: "cat",
+  GH_PAGER: "cat",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_EDITOR: "false",
+  GIT_SEQUENCE_EDITOR: "false",
+  DEBIAN_FRONTEND: "noninteractive",
+  CARGO_TERM_PROGRESS_WHEN: "never",
+  PIP_NO_INPUT: "1",
+  PIP_PROGRESS_BAR: "off",
+  OPENCODE_TERMINAL: "1",
+} as const
+
 type Info = Shell.Info
 export type StopReason = "timeout" | "killed"
+export type ResultOptions = {
+  readonly wait?: Duration.Input
+  // Acts as a floor against config.tool_output.max_bytes (clamped to ShellCapture.MAX_RESULT_BYTES).
+  readonly maxBytes?: number
+  // null disables line capping.
+  readonly maxLines?: number | null
+}
 /** The tool call that started a command, so a server that took over can settle it. */
 export const ToolCall = Schema.Struct({
   sessionID: Schema.String,
@@ -127,6 +153,7 @@ type Run = {
   timeoutFiber?: Fiber.Fiber<void>
   stopping?: Fiber.Fiber<void>
   wait?: Fiber.Fiber<void>
+  hold?: Scope.Closeable
 }
 type RunCreateInput = {
   readonly info: Info
@@ -164,10 +191,7 @@ export interface Interface {
   readonly wait: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
   // A known shell's terminal state and bounded tail. Missing capture remains distinct from its exit status.
   // With `wait`, stops waiting for the exit after that long and returns the output so far, still running.
-  readonly result: (
-    started: Shell.Info,
-    options?: { readonly wait?: Duration.Input },
-  ) => Effect.Effect<ShellResult.Result>
+  readonly result: (started: Shell.Info, options?: ResultOptions) => Effect.Effect<ShellResult.Result>
   // Replaces the running command's timeout from now; zero clears it. Ignored once the command has
   // ended or timed out, even while its process is still being killed or its output captured.
   readonly timeout: (id: Shell.ID, duration: number) => Effect.Effect<Shell.Info, NotFoundError>
@@ -188,6 +212,38 @@ export interface Interface {
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Shell") {}
+
+// Guards local project output directories while a command is creating its file, so `cleanup` cannot `rmdir` a
+// directory between `ensureDir` and opening the output file.
+const activeOutputDirs = new Map<string, number>()
+const removingOutputDirs = new Map<string, Promise<void>>()
+
+const acquireOutputDir = (dir: string) =>
+  Effect.sync(() => {
+    activeOutputDirs.set(dir, (activeOutputDirs.get(dir) ?? 0) + 1)
+  })
+
+const releaseOutputDir = (dir: string) =>
+  Effect.sync(() => {
+    const next = (activeOutputDirs.get(dir) ?? 1) - 1
+    if (next <= 0) {
+      activeOutputDirs.delete(dir)
+      return
+    }
+    activeOutputDirs.set(dir, next)
+  })
+
+const removeEmptyOutputDir = (dir: string) =>
+  Effect.suspend(() => {
+    if (activeOutputDirs.has(dir) || removingOutputDirs.has(dir)) return Effect.void
+    const pending = rmdir(dir)
+      .catch(() => {})
+      .finally(() => {
+        if (removingOutputDirs.get(dir) === pending) removingOutputDirs.delete(dir)
+      })
+    removingOutputDirs.set(dir, pending)
+    return Effect.promise(() => pending)
+  })
 
 export const cleanup = Effect.fn("Shell.cleanup")(function* () {
   const fs = yield* FSUtil.Service
@@ -222,6 +278,10 @@ export const cleanup = Effect.fn("Shell.cleanup")(function* () {
     files.flat().filter((file) => processes.get(file)?.lifecycle.status !== "running"),
     RETENTION,
   )
+  yield* Effect.forEach(projects, (project) => removeEmptyOutputDir(path.join(directory, project.name)), {
+    concurrency: 8,
+    discard: true,
+  })
   const cutoff = Date.now() - Duration.toMillis(RETENTION)
   yield* Effect.forEach(
     processes.values(),
@@ -286,6 +346,7 @@ const makeRunPool = <E, Extra = {}>(options: {
   readonly persistent: boolean
   readonly lost: string
   readonly stopGrace?: Duration.Input
+  readonly retainLocation?: Effect.Effect<void, never, Scope.Scope>
   readonly start: (input: RunCreateInput & Extra & { readonly metadata: Stored }) => Effect.Effect<CommandProcess, E>
 }) => {
   const runs = new Map<Shell.ID, Run>()
@@ -323,6 +384,14 @@ const makeRunPool = <E, Extra = {}>(options: {
         ),
       ) ?? Effect.void
 
+  const releaseHold = (run: Run) =>
+    Effect.suspend(() => {
+      const hold = run.hold
+      if (!hold) return Effect.void
+      run.hold = undefined
+      return Scope.close(hold, Exit.void)
+    })
+
   // Eviction keeps the output file, since the model may still read the path it was given; the age sweep deletes it
   // later. Only an explicit remove deletes it now.
   const forget = Effect.fnUntraced(function* (id: Shell.ID, removeFile = false) {
@@ -331,6 +400,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     if (index !== -1) exitOrder.splice(index, 1)
     if (!run) return
     runs.delete(id)
+    yield* releaseHold(run)
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     if (run.stopping) yield* Fiber.interrupt(run.stopping)
     // For persistent hosts, stop waiting first so forgetting the process is not mistaken for losing it.
@@ -376,6 +446,7 @@ const makeRunPool = <E, Extra = {}>(options: {
     })
     if (run.timeoutFiber) yield* Fiber.interrupt(run.timeoutFiber)
     run.timeoutFiber = undefined
+    yield* releaseHold(run)
     // Resolve waiters before retention eviction so an evicted command still reports its terminal Info.
     yield* Deferred.succeed(run.done, run.info)
     yield* options.bus.publish(
@@ -431,6 +502,11 @@ const makeRunPool = <E, Extra = {}>(options: {
   })
 
   const attach = Effect.fnUntraced(function* (run: Run, duration: number | undefined) {
+    if (options.retainLocation) {
+      const hold = yield* Scope.make()
+      yield* options.retainLocation.pipe(Scope.provide(hold))
+      run.hold = hold
+    }
     run.wait = yield* options.fork(
       run.process.wait().pipe(
         Effect.map((exit) => {
@@ -454,6 +530,7 @@ const makeRunPool = <E, Extra = {}>(options: {
           )
         }),
         Effect.flatMap((outcome) => (outcome ? finish(run, outcome) : Effect.void)),
+        Effect.ensuring(releaseHold(run)),
       ),
     )
     // A stop interrupted by a restart lost its grace period: kill now.
@@ -561,7 +638,10 @@ const makeRunPool = <E, Extra = {}>(options: {
     const pending = Array.from(runs.values())
     runs.clear()
     exitOrder.length = 0
-    for (const run of pending) yield* Deferred.interrupt(run.done)
+    for (const run of pending) {
+      yield* releaseHold(run)
+      yield* Deferred.interrupt(run.done)
+    }
   })
 
   return {
@@ -674,9 +754,13 @@ export const daemonNode = makeGlobalNode({
       return Daemon.of({
         at,
         watch: (effect) =>
-          fork(effect.pipe(Effect.catch((error) => Effect.logError("shell watcher failed", { error })))).pipe(
-            Effect.asVoid,
-          ),
+          fork(
+            effect.pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.logError("shell watcher failed", { cause }),
+              ),
+            ),
+          ).pipe(Effect.asVoid),
         handoffPrepared: pty.handoffPrepared,
       })
     }),
@@ -690,6 +774,7 @@ const layer = () =>
     Effect.gen(function* () {
       const bus = yield* Bus.Service
       const location = yield* Location.Service
+      const lifecycle = yield* LocationLifecycle.Service
       const global = yield* Global.Service
       const fs = yield* FSUtil.Service
       const shell = yield* ShellSelect.Service
@@ -698,8 +783,6 @@ const layer = () =>
       const hooks = yield* PluginHooks.Service
       const environments = yield* SessionEnvironment.Service
       const config = yield* Config.Service
-      const envSecrets = yield* EnvSecret.Service
-      const flags = yield* Flag.Service
       const daemon = yield* Daemon
       // Command fibers belong to the Location: closing it interrupts them, which releases (kills) their processes.
       const runFork = yield* FiberSet.makeRuntime()
@@ -730,6 +813,9 @@ const layer = () =>
         persistent: false,
         lost: "Command was killed",
         stopGrace,
+        // Spawned processes die when this Location closes, so keep the idle sweep from evicting it while they run
+        // (for example, after the owning session moves to another directory). Daemon runs outlive the Location.
+        retainLocation: lifecycle.retain,
         start: (input) => spawnProcess(runFork, input, scheduleRemoteSweep),
       })
       yield* Effect.addFinalizer(() => spawned.teardown)
@@ -802,64 +888,18 @@ const layer = () =>
         const bytes = sliced.bytes
         const from = start - offset
         const to = Math.min(bytes.length, from + limit)
-        const first = splitCharacter(bytes, from, running)?.end ?? from
-        const last = splitCharacter(bytes, to, running)
+        const first = ToolOutput.splitCharacter(bytes, from, running)?.end ?? from
+        const last = ToolOutput.splitCharacter(bytes, to, running)
         const end = last && last.start === first && last.end !== undefined ? last.end : (last?.start ?? to)
-        const nextCursor = offset + Math.max(first, end)
-        if (!(yield* flags.enabled("env_secrets"))) {
-          return {
-            output: bytes.toString("utf8", first, end),
-            cursor: nextCursor,
-            size,
-            truncated: false,
-          }
-        }
-        const redactor = yield* envSecrets.redactor(location.project.id)
-        if (!redactor.active) {
-          return {
-            output: bytes.toString("utf8", first, end),
-            cursor: nextCursor,
-            size,
-            truncated: false,
-          }
-        }
-        // Hold back trailing bytes up to the longest secret needle while the process is still writing so a
-        // half-flushed secret at EOF cannot be returned unredacted before the remaining bytes arrive.
-        const overlap = redactor.maxNeedleLength
-        const safeByteLimit = running ? Math.max(start, size - overlap) : size
-        const safeEnd = Math.min(end, Math.max(first, safeByteLimit - offset))
-        const safeCursor = offset + Math.max(first, safeEnd)
-        const body = bytes.toString("utf8", first, safeEnd)
-        if (body.length === 0) {
-          return {
-            output: "",
-            cursor: start,
-            size,
-            truncated: false,
-          }
-        }
-        const absStart = offset + first
-        const absEnd = offset + safeEnd
-        const prefixStart = Math.max(0, absStart - overlap)
-        const suffixEnd = Math.min(size, absEnd + overlap)
-        const [prefixBytes, suffixBytes] = yield* Effect.all([
-          run.process.output.read(prefixStart, absStart - prefixStart),
-          run.process.output.read(absEnd, suffixEnd - absEnd),
-        ])
         return {
-          output: redactor.window(prefixBytes.toString("utf8"), body, suffixBytes.toString("utf8"), {
-            emitLeading: false,
-          }),
-          cursor: safeCursor,
+          output: bytes.toString("utf8", first, end),
+          cursor: offset + Math.max(first, end),
           size,
           truncated: false,
         }
       })
 
-      const result = Effect.fn("Shell.result")(function* (
-        started: Shell.Info,
-        options?: { readonly wait?: Duration.Input },
-      ) {
+      const result = Effect.fn("Shell.result")(function* (started: Shell.Info, options?: ResultOptions) {
         yield* annotate(started)
         const info = yield* (
           options?.wait === undefined
@@ -876,8 +916,14 @@ const layer = () =>
         yield* annotate(info)
         const capture = yield* Effect.gen(function* () {
           const limits = Config.latest(yield* config.entries(), "tool_output")
-          const maxLines = limits?.max_lines ?? ToolOutput.MAX_LINES
-          const maxBytes = Math.min(limits?.max_bytes ?? ToolOutput.MAX_BYTES, ShellCapture.MAX_RESULT_BYTES)
+          const maxLines =
+            options?.maxLines === null ? undefined : (options?.maxLines ?? limits?.max_lines ?? ToolOutput.MAX_LINES)
+          const configuredBytes = limits?.max_bytes
+          const requestedBytes =
+            options?.maxBytes !== undefined && configuredBytes !== undefined
+              ? Math.max(options.maxBytes, configuredBytes)
+              : (options?.maxBytes ?? configuredBytes ?? ToolOutput.MAX_BYTES)
+          const maxBytes = Math.min(requestedBytes, ShellCapture.MAX_RESULT_BYTES)
           const run = (yield* locateRun(info.id)).run
           const store = run.process.output
           const written = yield* store.size()
@@ -888,27 +934,32 @@ const layer = () =>
           const size = running
             ? yield* Effect.gen(function* () {
                 const ending = all ?? (yield* store.read(Math.max(0, written - 4), Math.min(written, 4)))
-                return written - ending.length + (splitCharacter(ending, ending.length, true)?.start ?? ending.length)
+                return (
+                  written -
+                  ending.length +
+                  (ToolOutput.splitCharacter(ending, ending.length, true)?.start ?? ending.length)
+                )
               })
             : written
           const whole = all && size <= maxBytes ? all.subarray(0, size) : undefined
-          const redactor = (yield* flags.enabled("env_secrets"))
-            ? yield* envSecrets.redactor(location.project.id)
-            : undefined
           const formatStoppedEarly = () => {
             const outputError = store.error()
             return outputError ? `\n\n[output file ${info.file} stopped early: ${outputError}]` : ""
           }
           const killed = run.killed ? { killed: run.killed } : {}
-          if (whole && newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines) {
+          if (
+            whole &&
+            (maxLines === undefined ||
+              ToolOutput.newlinesIn(whole) + (whole.at(-1) === 10 || whole.length === 0 ? 0 : 1) <= maxLines)
+          ) {
             const stoppedEarly = formatStoppedEarly()
-            const rawText = whole.toString("utf8")
-            const text = redactor?.active ? redactor.text(rawText) : rawText
+            const text = whole.toString("utf8")
             // One blank line before the notice, whether or not the output ended with a newline.
             const shown = stoppedEarly && text.endsWith("\n") ? text.slice(0, -1) : text
             return { output: shown ? `${shown}${stoppedEarly}` : stoppedEarly.trimStart(), truncated: false, ...killed }
           }
-          const newlines = store.newlines() ?? (whole ? newlinesIn(whole) : yield* countNewlines(store, size))
+          const newlines =
+            store.newlines() ?? (whole ? ToolOutput.newlinesIn(whole) : yield* countNewlines(store, size))
           // Each end is read with up to 3 bytes more, to cut on whole characters and see the line breaks next to the cut.
           const tailFrom = Math.max(0, size - Math.floor(maxBytes / 2) - 3)
           const endsRead = whole
@@ -920,33 +971,18 @@ const layer = () =>
           const head = endsRead[0]!
           const tail = endsRead[1]!
           const stoppedEarly = formatStoppedEarly()
-          const ends = keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
+          const ends = ToolOutput.keepEnds(head, tail, tailFrom, size, maxBytes, maxLines)
           const total =
             newlines === undefined || (size > 0 && tail.length === 0)
               ? undefined
               : newlines + (tail.at(-1) === 10 ? 0 : 1)
-          let startText = ends.start.toString("utf8")
-          let endText = ends.end.toString("utf8")
-          if (redactor?.active) {
-            const overlap = redactor.maxNeedleLength
-            const startSuffixLen = Math.min(size - ends.start.length, overlap)
-            const endAbsStart = size - ends.end.length
-            const endPrefixStart = Math.max(0, endAbsStart - overlap)
-            const [startSuffix, endPrefix] = yield* Effect.all(
-              [
-                startSuffixLen > 0 ? store.read(ends.start.length, startSuffixLen) : Effect.succeed(Buffer.alloc(0)),
-                endAbsStart > endPrefixStart
-                  ? store.read(endPrefixStart, endAbsStart - endPrefixStart)
-                  : Effect.succeed(Buffer.alloc(0)),
-              ],
-              { concurrency: "unbounded" },
-            )
-            startText = redactor.window("", startText, startSuffix.toString("utf8"), { emitLeading: true })
-            endText = redactor.window(endPrefix.toString("utf8"), endText, "", { emitLeading: true })
-          }
           return {
             output:
-              [startText, cutNote(ends, total, info.file), endText]
+              [
+                ends.start.toString(),
+                ToolOutput.cutNote(ends, total, `full output saved to ${info.file}`),
+                ends.end.toString(),
+              ]
                 .filter((part) => part !== "")
                 .map((part) => part.replace(/\r?\n$/, ""))
                 .join("\n\n") + stoppedEarly,
@@ -973,7 +1009,7 @@ const layer = () =>
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, TERM: "xterm-256color", OPENCODE_TERMINAL: "1" },
+          env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
@@ -984,14 +1020,6 @@ const layer = () =>
         const storagePath = target.local
           ? path.join(outputDir, `${id}.out`)
           : yield* ShellCapture.remoteStoragePath(target, invocation.cwd, location.project.id, id)
-        // Created per command on local hosts: the directory can be removed while the Location stays open.
-        if (target.local) {
-          yield* fs
-            .ensureDir(outputDir)
-            .pipe(Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })))
-          if (process.platform !== "win32") yield* fs.chmod(outputDir, 0o700).pipe(Effect.ignore)
-        }
-
         // Prefix output paths outside the Location's or session's current environment so `read` resolves them on the
         // environment that actually holds the file.
         const file =
@@ -1024,21 +1052,38 @@ const layer = () =>
           outputPath: storagePath,
         }
 
-        if (daemonRuns && target.local) {
-          return yield* daemonRuns.create(baseInput).pipe(
-            Effect.catchTags({
-              "PersistentPty.UnavailableError": (error) =>
-                Effect.logWarning("process daemon unavailable; spawning shell command instead", {
-                  error: error.message,
-                }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
-              // The daemon may have run it: never run it again here.
-              "PersistentPty.RequestError": (cause) =>
-                Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
-            }),
-          )
-        }
+        if (!target.local) return yield* spawned.runs.create({ ...baseInput, target })
 
-        return yield* spawned.runs.create({ ...baseInput, target })
+        return yield* Effect.acquireUseRelease(
+          acquireOutputDir(outputDir),
+          () =>
+            Effect.gen(function* () {
+              const removing = removingOutputDirs.get(outputDir)
+              if (removing) yield* Effect.promise(() => removing)
+              // Created per command on local hosts: the directory can be removed while the Location stays open.
+              yield* fs
+                .ensureDir(outputDir)
+                .pipe(
+                  Effect.mapError((cause) => new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                )
+              if (process.platform !== "win32") yield* fs.chmod(outputDir, 0o700).pipe(Effect.ignore)
+              if (daemonRuns) {
+                return yield* daemonRuns.create(baseInput).pipe(
+                  Effect.catchTags({
+                    "PersistentPty.UnavailableError": (error) =>
+                      Effect.logWarning("process daemon unavailable; spawning shell command instead", {
+                        error: error.message,
+                      }).pipe(Effect.andThen(spawned.runs.create({ ...baseInput, target }))),
+                    // The daemon may have run it: never run it again here.
+                    "PersistentPty.RequestError": (cause) =>
+                      Effect.fail(new AppProcess.AppProcessError({ command: invocation.command, cause })),
+                  }),
+                )
+              }
+              return yield* spawned.runs.create({ ...baseInput, target })
+            }),
+          () => releaseOutputDir(outputDir),
+        )
       })
 
       return Service.of({
@@ -1246,21 +1291,6 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   return count
 })
 
-// Find a character crossing this byte offset. A valid prefix at a live EOF has no end yet.
-function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
-  for (let start = cut - 1; start >= Math.max(0, cut - 3); start--) {
-    const lead = bytes[start]
-    if ((lead & 0xc0) === 0x80) continue
-    if (lead < 0xc2 || lead > 0xf4) return
-    const end = start + (lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4)
-    if (end <= cut) return
-    const char = bytes.subarray(start, end)
-    if (end <= bytes.length) return isUtf8(char) ? { start, end } : undefined
-    if (running && new TextDecoder().decode(char, { stream: true }) === "") return { start, end: undefined }
-    return
-  }
-}
-
 // Spans carry only the command text, truncated; never env, stdin or output. Shells outlive the turn that started
 // them, so the session comes from the shell's own metadata rather than the caller's span annotations.
 function annotate(info: Info) {
@@ -1279,92 +1309,13 @@ function annotate(info: Info) {
   })
 }
 
-function formatSize(bytes: number) {
-  const kb = bytes / 1024
-  if (kb < 1) return bytes === 1 ? "1 byte" : `${bytes} bytes`
-  return kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`
-}
-
-// The start and end of an output too long for the limits, each up to half of both. `head` holds its first bytes and
-// `tail` its last ones from `tailFrom`.
-function keepEnds(head: Buffer, tail: Buffer, tailFrom: number, size: number, maxBytes: number, maxLines: number) {
-  const headSize = Math.min(size, Math.ceil(maxBytes / 2))
-  const tailStart = Math.max(0, size - Math.floor(maxBytes / 2))
-  const start = head.subarray(0, startEnd(head, headSize, Math.ceil(maxLines / 2), headSize === size, tailStart))
-  const from = endStart(tail, tailStart - tailFrom, Math.floor(maxLines / 2))
-  const end = tail.subarray(from)
-  // Whether the end starts inside a line, part of which was cut.
-  const endCutsLine = end.length > 0 && tailFrom + from > 0 && tail[from - 1] !== 10
-  return { start, end, endCutsLine, cut: Math.max(0, size - start.length - end.length) }
-}
-
-// "[lines 1001-2000 of 3000 cut (10 KB); …]", "part of …" when a cut falls inside a line, or only the size when the
-// line count is unknown.
-function cutNote(ends: ReturnType<typeof keepEnds>, total: number | undefined, file: string) {
-  const size = formatSize(ends.cut)
-  if (total === undefined) return `[${size} cut; full output saved to ${file}]`
-  const first = newlinesIn(ends.start) + 1
-  const endLines = newlinesIn(ends.end) + (ends.end.length > 0 && ends.end.at(-1) !== 10 ? 1 : 0)
-  const last = total - endLines + (ends.endCutsLine ? 1 : 0)
-  const partly = (ends.start.length > 0 && ends.start.at(-1) !== 10) || ends.endCutsLine
-  const range = first === last ? `line ${first}` : `lines ${first}-${last}`
-  return `[${partly ? "part of " : ""}${range} of ${total} cut (${size}); full output saved to ${file}]`
-}
-
-// Where the kept start of an output ends: after its first `count` lines, within `limit` bytes of `bytes`. A longer start
-// ends after a line break, or a whole character when that would drop more than half of it. `tailStart` is where the
-// kept end can start, so a line break just past the limit can join the start without overlapping it.
-function startEnd(bytes: Buffer, limit: number, count: number, whole: boolean, tailStart: number) {
-  const bound = Math.min(limit, bytes.length)
-  if (bound <= 0) return 0
-  let end = 0
-  for (let line = 0; line < count; line++) {
-    const next = bytes.indexOf(10, end)
-    if (next === -1 || next >= bound) {
-      if (whole) return bound
-      if (bytes[bound] === 10 && bound + 1 < tailStart) return bound + 1
-      const lineEnd = bytes.lastIndexOf(10, bound - 1) + 1
-      if (lineEnd > bound / 2) return lineEnd
-      if (bytes[bound - 1] === 13 && bytes[bound] === 10) return bound - 1
-      return splitCharacter(bytes, bound, false)?.start ?? bound
-    }
-    end = next + 1
-  }
-  return end
-}
-
-// Where the kept end of an output starts, at `from` or later in `bytes`: before its last `count` lines. A longer end
-// starts after a line break, or a whole character when that would drop more than half of it.
-function endStart(bytes: Buffer, from: number, count: number) {
-  const minFrom = Math.min(Math.max(0, from), bytes.length)
-  if (count === 0 || minFrom >= bytes.length) return bytes.length
-  let start = bytes.length - (bytes.at(-1) === 10 ? 1 : 0)
-  for (let line = 0; line < count; line++) {
-    const previous = start > 0 ? bytes.lastIndexOf(10, start - 1) : -1
-    if (previous < minFrom - 1) {
-      if (minFrom === 0 || bytes[minFrom - 1] === 10) return minFrom
-      const lineStart = bytes.indexOf(10, minFrom) + 1
-      if (lineStart > 0 && lineStart < bytes.length && lineStart - minFrom < (bytes.length - minFrom) / 2)
-        return lineStart
-      return splitCharacter(bytes, minFrom, false)?.end ?? minFrom
-    }
-    start = previous
-  }
-  return start + 1
-}
-
-function newlinesIn(bytes: Buffer) {
-  let count = 0
-  for (let index = bytes.indexOf(10); index !== -1; index = bytes.indexOf(10, index + 1)) count++
-  return count
-}
-
 export const node = makeLocationNode({
   service: Service,
   layer: layer(),
   deps: [
     Bus.node,
     Location.node,
+    LocationLifecycle.node,
     Global.node,
     FSUtil.node,
     ShellSelect.node,
@@ -1372,8 +1323,6 @@ export const node = makeLocationNode({
     PluginHooks.node,
     SessionEnvironment.node,
     Config.node,
-    EnvSecret.node,
-    Flag.node,
     daemonNode,
     cleanupNode,
   ],

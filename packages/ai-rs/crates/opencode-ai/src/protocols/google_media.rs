@@ -11,24 +11,14 @@ use crate::classify::reported_code;
 use crate::error::Result;
 use crate::error::{AiError, AiErrorReason};
 use crate::media::MediaMode;
-use crate::schema::events::{AudioMeter, ImageMeter, Usage, UsageFlow, VideoMeter};
+use crate::protocols::shared::{is_gemini_content_filtered, subtract_tokens, sum_tokens};
+use crate::schema::events::{
+    AudioMeter, ImageMeter, Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
+};
 use crate::schema::finish::{FinishDetails, FinishReason, PartialResponse};
 #[cfg(feature = "transcription")]
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::NativeMetadata;
-
-const CONTENT_FILTER_REASONS: &[&str] = &[
-    "IMAGE_SAFETY",
-    "RECITATION",
-    "SAFETY",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "MODEL_ARMOR",
-    "IMAGE_PROHIBITED_CONTENT",
-    "IMAGE_RECITATION",
-    "LANGUAGE",
-];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ModalityTokenCount {
@@ -41,14 +31,20 @@ pub struct ModalityTokenCount {
 pub struct GeminiUsageMetadata {
     #[serde(rename = "promptTokenCount")]
     pub prompt_token_count: Option<u64>,
+    #[serde(rename = "cachedContentTokenCount")]
+    pub cached_content_token_count: Option<u64>,
+    #[serde(rename = "toolUsePromptTokenCount")]
+    pub tool_use_prompt_token_count: Option<u64>,
     #[serde(rename = "candidatesTokenCount")]
     pub candidates_token_count: Option<u64>,
+    #[serde(rename = "thoughtsTokenCount")]
+    pub thoughts_token_count: Option<u64>,
     #[serde(rename = "totalTokenCount")]
     pub total_token_count: Option<u64>,
     #[serde(rename = "promptTokensDetails", default)]
-    pub prompt_tokens_details: Option<Vec<Value>>,
+    pub prompt_tokens_details: Option<Value>,
     #[serde(rename = "candidatesTokensDetails", default)]
-    pub candidates_tokens_details: Option<Vec<Value>>,
+    pub candidates_tokens_details: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -146,15 +142,42 @@ impl GeminiMetadata {
     pub fn to_usage(&self, metadata_key: &str) -> Option<Usage> {
         let raw = self.usage.as_ref()?;
         let parsed: GeminiUsageMetadata = GeminiUsageMetadata::deserialize(raw).ok()?;
-        let input = parsed.prompt_token_count;
-        let output = parsed.candidates_token_count;
+        let input = sum_tokens(
+            parsed.prompt_token_count,
+            parsed.tool_use_prompt_token_count,
+        );
+        let cached = parsed.cached_content_token_count;
+        let thoughts = parsed.thoughts_token_count;
+        let visible = parsed.candidates_token_count;
+        let non_cached = subtract_tokens(input, cached);
+        let output = visible.map(|v| v.saturating_add(thoughts.unwrap_or(0)));
         let total = parsed.total_token_count.or_else(|| match (input, output) {
             (None, None) => None,
             (i, o) => Some(i.unwrap_or(0).saturating_add(o.unwrap_or(0))),
         });
+        let cost = raw
+            .get("cost")
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .map(|usd| UsageCost {
+                usd,
+                source: UsageCostSource::Provider,
+            });
 
-        let prompt_details = parse_modality_details(parsed.prompt_tokens_details.as_deref());
-        let cand_details = parse_modality_details(parsed.candidates_tokens_details.as_deref());
+        let prompt_details = parse_modality_details(
+            parsed
+                .prompt_tokens_details
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+        );
+        let cand_details = parse_modality_details(
+            parsed
+                .candidates_tokens_details
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+        );
 
         let native = raw
             .as_object()
@@ -164,7 +187,11 @@ impl GeminiMetadata {
         Some(Usage {
             input_tokens: input,
             output_tokens: output,
+            non_cached_input_tokens: non_cached,
+            cache_read_input_tokens: cached,
+            reasoning_tokens: thoughts,
             total_tokens: total,
+            cost,
             image: image_flow(
                 modality_sum(&prompt_details, "image"),
                 modality_sum(&cand_details, "image"),
@@ -255,12 +282,14 @@ pub fn check_blocked<P>(name: &str, chunk: &GeminiChunk<P>, frame: &str) -> Opti
         .block_reason_message
         .as_deref()
         .map_or_else(String::new, |m| format!(": {m}"));
-    Some(AiError::new(AiErrorReason::ContentFilter {
-        message: format!("{name} blocked the request ({reason}){detail}"),
-        body: Some(frame.to_owned()),
-        http: None,
-        code: reported_code(Some(frame), None),
-    }))
+    Some(
+        AiError::new(
+            AiErrorReason::ContentFilter,
+            format!("{name} blocked the request ({reason}){detail}"),
+        )
+        .with_body(Some(frame.to_owned()))
+        .with_code(reported_code(Some(frame), None)),
+    )
 }
 
 pub fn check_stopped<P>(
@@ -270,26 +299,29 @@ pub fn check_stopped<P>(
     partial: &str,
 ) -> Option<AiError> {
     let finish_reason = chunk.first_finish_reason()?;
-    if CONTENT_FILTER_REASONS.contains(&finish_reason) {
-        return Some(AiError::new(AiErrorReason::ContentFilter {
-            message: format!("{name} withheld its output ({finish_reason})"),
-            body: Some(frame.to_owned()),
-            http: None,
-            code: reported_code(Some(frame), None),
-        }));
+    if is_gemini_content_filtered(finish_reason) {
+        return Some(
+            AiError::new(
+                AiErrorReason::ContentFilter,
+                format!("{name} withheld its output ({finish_reason})"),
+            )
+            .with_body(Some(frame.to_owned()))
+            .with_code(reported_code(Some(frame), None)),
+        );
     }
     if finish_reason == "MAX_TOKENS" {
         return Some(
-            AiError::new(AiErrorReason::Incomplete {
-                message: format!("{name} stopped at its output token limit ({finish_reason})"),
-                body: Some(frame.to_owned()),
-                http: None,
-                finish: FinishDetails {
-                    reason: FinishReason::Length,
-                    detail: None,
-                    raw: Some(finish_reason.to_owned()),
+            AiError::new(
+                AiErrorReason::Incomplete {
+                    finish: FinishDetails {
+                        reason: FinishReason::Length,
+                        detail: None,
+                        raw: Some(finish_reason.to_owned()),
+                    },
                 },
-            })
+                format!("{name} stopped at its output token limit ({finish_reason})"),
+            )
+            .with_body(Some(frame.to_owned()))
             .with_partial(Some(PartialResponse {
                 text: partial.to_owned(),
             })),
@@ -315,8 +347,7 @@ pub fn path(model_id: &str, mode: MediaMode) -> String {
 pub fn media_part(route_id: &str, asset: &MediaAsset) -> Result<Value> {
     let file_uri = match &asset.source {
         MediaSource::Url { url }
-            if asset.kind() == MediaKind::Video
-                && (url.starts_with("http://") || url.starts_with("https://")) =>
+            if asset.kind() == MediaKind::Video && crate::protocols::shared::is_http_url(url) =>
         {
             Some(url.clone())
         }
@@ -336,4 +367,42 @@ pub fn media_part(route_id: &str, asset: &MediaAsset) -> Result<Value> {
     Ok(serde_json::json!({
         "inlineData": { "mimeType": asset.media_type.to_ascii_lowercase(), "data": b64 }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_token_details_do_not_drop_usage() {
+        let meta = GeminiMetadata {
+            usage: Some(serde_json::json!({
+                "promptTokenCount": 12,
+                "candidatesTokenCount": 5,
+                "totalTokenCount": 17,
+                "promptTokensDetails": "not-an-array",
+                "candidatesTokensDetails": { "modality": "AUDIO" }
+            })),
+            ..GeminiMetadata::default()
+        };
+        let usage = meta.to_usage("google").expect("usage preserved");
+        assert_eq!(usage.input_tokens, Some(12));
+        assert_eq!(usage.output_tokens, Some(5));
+        assert_eq!(usage.total_tokens, Some(17));
+        assert!(usage.audio.is_none());
+    }
+
+    #[cfg(feature = "transcription")]
+    #[test]
+    fn media_part_accepts_case_insensitive_http_video_urls_and_multibyte_safely() {
+        let asset = MediaAsset::from_url("HTTPS://example.com/clip.mp4").media_type("video/mp4");
+        let part = media_part("google/transcription", &asset).expect("fileData");
+        assert_eq!(
+            part["fileData"]["fileUri"].as_str(),
+            Some("HTTPS://example.com/clip.mp4")
+        );
+
+        let non_ascii = MediaAsset::from_url("éééééééé").media_type("video/mp4");
+        assert!(media_part("google/transcription", &non_ascii).is_err());
+    }
 }

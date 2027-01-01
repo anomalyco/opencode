@@ -1,0 +1,121 @@
+/// Shared test-only cassette loading, fixture reading, and replay assertion helpers
+/// (`namespace ai_replay`).
+namespace ai_replay
+
+priv struct Interaction {
+    priv method: str,
+    priv url: str,
+    priv req_body: str,
+    priv status: u16,
+    priv resp_body: str,
+}
+
+priv struct Cassette {
+    priv name: str,
+    priv interactions: Vec<Interaction>,
+}
+
+priv fn air_field_u16(v: std.json.Value, key: str) -> u16 fails { NotFound, Malformed } {
+    let x: std.json.Value = v.get(key)?
+    match x {
+        .Number { value } => {
+            let n: u64 = try {
+                std.num.parse_u64(value.text)?
+            } catch {
+                _ => fail Malformed { at: 0 }
+            }
+            if n > 65535 { fail Malformed { at: 0 } }
+            n.to_u16()
+        }
+        _ => fail Malformed { at: 0 },
+    }
+}
+
+/// Reads a recorded cassette by its corpus-relative path. Prefers `BLOOD_AI_RECORDINGS_DIR`
+/// when set (failing if absent), and otherwise reads `fixtures/recordings/<rel>`.
+priv fn air_read_fixture(
+    rel_path: str,
+) -> str needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError, Malformed } {
+    let env_dir = std.sys.Env.var("BLOOD_AI_RECORDINGS_DIR")
+    if env_dir is .Some(dir) {
+        let trimmed = dir.trim()
+        if trimmed.len() > 0u64 {
+            return std.sys.Fs.read_text(air_join_rel_path(trimmed, rel_path))?
+        }
+    }
+    let default_dir = std.path.join_in(std.path.host_flavor(), "fixtures", "recordings")
+    let rec_path = air_join_rel_path(default_dir, rel_path)
+    std.sys.Fs.read_text(rec_path)?
+}
+
+priv fn air_load_cassette(text: str) -> Cassette fails { std.json.Bad, Malformed, NotFound } {
+    let AirEnvelope { name, interactions: items } = air_load_envelope(text)?
+    let interactions: Vec<Interaction> = []
+    for i in 0..items.len() {
+        let it: std.json.Value = items.get(i).clone()
+        let req: std.json.Value = it.get("request")?
+        let resp: std.json.Value = it.get("response")?
+        let method: str = air_field_str(req, "method")?
+        let url: str = air_field_str(req, "url")?
+        let req_body: str = air_field_body(req, "body")?
+        let status: u16 = air_field_u16(resp, "status")?
+        let resp_body: str = air_field_body(resp, "body")?
+        interactions.push(Interaction { method, url, req_body, status, resp_body })
+    }
+    Cassette { name, interactions }
+}
+
+priv fn air_replay_sse(body: str, mode: ChunkMode) -> Vec<ai.StreamEvent> fails { http.BadReply, ai.Error } {
+    replay_protocol(.OpenAiChat, body, mode)?
+}
+
+priv struct AirwsReplay {
+    priv summary: AirSummary,
+    priv invariant: bool,
+}
+
+priv fn airws_replay_invariant(ix: WsInteraction) -> AirwsReplay fails { http.BadReply, ai.Error } {
+    let sse: str = ws_to_sse(ix)
+    let sw = air_analyze(replay_ws_responses(sse, .WholeBody)?)
+    let s1 = air_analyze(replay_ws_responses(sse, .Fixed(1u64))?)
+    let s7 = air_analyze(replay_ws_responses(sse, .Fixed(7u64))?)
+    let s64: AirSummary = air_analyze(replay_ws_responses(sse, .Fixed(64u64))?)
+    let invariant: bool = air_same(sw, s1) && air_same(sw, s7) && air_same(sw, s64)
+    AirwsReplay { summary: sw, invariant }
+}
+
+priv fn airws_expect_replay_err(
+    sse: str,
+    mode: ChunkMode,
+    want_kind: ai.ErrorKind,
+    want_status: u16,
+    want_retryable: bool,
+    want_substr: str,
+) -> bool {
+    let matched: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_ws_responses(sse, mode)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, status, message, retryable, .. } => {
+            kind == want_kind
+                && status == want_status
+                && retryable == want_retryable
+                && message.contains(want_substr)
+        }
+        http.BadReply { .. } => false,
+    }
+    matched
+}
+
+priv fn airws_expect_err_invariant(
+    sse: str,
+    want_kind: ai.ErrorKind,
+    want_status: u16,
+    want_retryable: bool,
+    want_substr: str,
+) -> bool {
+    airws_expect_replay_err(sse, .WholeBody, want_kind, want_status, want_retryable, want_substr)
+        && airws_expect_replay_err(sse, .Fixed(1u64), want_kind, want_status, want_retryable, want_substr)
+        && airws_expect_replay_err(sse, .Fixed(7u64), want_kind, want_status, want_retryable, want_substr)
+        && airws_expect_replay_err(sse, .Fixed(64u64), want_kind, want_status, want_retryable, want_substr)
+}

@@ -3,7 +3,7 @@ import { AI, ai } from "@opencode/ai/effect"
 import { google } from "@opencode/ai/providers"
 
 // #region google-interactions-image
-const model = google().image("gemini-nano-banana-3", { api: "google-interactions-images" })
+const model = google().image("gemini-nano-banana-3", { api: "interactions-images" })
 
 export const program = Effect.gen(function* () {
   const first = yield* ai.image.generate(
@@ -34,7 +34,7 @@ export const program = Effect.gen(function* () {
     },
     { poll: { interval: "5 seconds", timeout: "10 minutes" } },
   )
-  const bytes = yield* ai.bytes(edited.images[0])
+  const bytes = yield* ai.media.bytes(edited.images[0])
   return { mediaType: edited.images[0].mediaType, size: bytes.byteLength }
 })
 // #endregion

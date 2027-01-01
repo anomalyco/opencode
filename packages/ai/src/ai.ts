@@ -69,13 +69,13 @@ export const layer: Layer.Layer<Service, never, RequestExecutor.Http> = Layer.ef
           responseEvents: (response) => [{ type: "finish" as const, ...response }],
         },
       ),
-      decision: DecisionClient.make(executor.execute, http),
-      embedding: EmbeddingClient.make(executor.execute),
+      decide: DecisionClient.make(executor.execute, http).generate,
+      embed: EmbeddingClient.make(executor.execute).generate,
     })
   }),
 )
 
-/** `AI` over `http`, which stays in the output so `ai.bytes`, `ai.write` and Realtime resolve. */
+/** `AI` over `http`, which stays in the output so `ai.media.bytes`, `ai.media.write` and Realtime resolve. */
 export const layerWith = <E, R>(http: Layer.Layer<RequestExecutor.Http, E, R>) => layer.pipe(Layer.provideMerge(http))
 
 /** `AI` over `fetch`: the one layer most programs need. */
@@ -88,16 +88,19 @@ export type Services = Layer.Success<typeof layerFetch>
  * before status classification, outside scoped ({@link withMiddleware}) and per-call middleware, and inside
  * middleware already on `base`.
  */
-export const layerMiddleware = <E = never, R = never>(
+export function layerMiddleware(fn: HttpMiddleware, base?: undefined): Layer.Layer<Services>
+export function layerMiddleware<L extends Layer.Layer<Services, unknown, unknown>>(fn: HttpMiddleware, base: L): L
+export function layerMiddleware(
   fn: HttpMiddleware,
-  base: Layer.Layer<Services, E, R> = layerFetch,
-): Layer.Layer<Services, E, R> =>
-  Layer.effect(
+  base: Layer.Layer<Services, unknown, unknown> = layerFetch,
+): Layer.Layer<Services, unknown, unknown> {
+  return Layer.effect(
     RequestExecutor.ClientMiddleware,
     Effect.gen(function* () {
       return RequestExecutor.composeMiddleware(yield* RequestExecutor.ClientMiddleware, fn)
     }),
   ).pipe(Layer.provideMerge(base))
+}
 
 /** Runs `fn` on every provider request `self` makes, an Effect or a Stream. */
 export const withMiddleware = RequestExecutor.withMiddleware

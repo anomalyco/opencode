@@ -6,6 +6,7 @@ import type { ModelStatAggregate } from "./model"
 import {
   EXCLUDED_MODELS,
   FREE_MODELS,
+  HY4_FLASH_SPLIT,
   MODEL_AUTHOR_RULES,
   MODEL_NAME_MAX_LENGTH,
   MODEL_NAME_ALIASES,
@@ -44,6 +45,8 @@ const WEEK_MS = 7 * DAY_MS
 const LIVE_SOURCE_START = "2026-08-11T10:57:48.186Z"
 // Go Plus and Go Teams are levels of the Go subscription, but the lake records each as its own product.
 const GO_PRODUCTS = ["go", "go-plus", "go-teams"]
+// Go overages can also use balance. Only standard balance traffic is paid Zen.
+const PAID_ZEN = "product = 'standard' AND payment_source = 'balance'"
 // Requests rejected before routing (unknown model, auth, rate limit) never reach an upstream
 // and carry no usage. Counting them would publish any requested model name as a stats page.
 const ROUTED_ONLY = "attempts > 0"
@@ -131,12 +134,15 @@ ${periods
   .join("\n")}
     END`
 
+  // Pool requests before testing the 10-request and 80% thresholds. A mixed user has one primary
+  // model in the combined cohort and can return on either product, even if they switch products.
   return `
 WITH normalized AS (
   SELECT
     ${activityWeekSql} AS activity_week,
+    CASE WHEN ${PAID_ZEN} THEN 'Zen' ELSE 'Go' END AS product_tier,
     model_requested AS raw_model,
-    ${statModelSql("model_requested", "route_model")} AS model,
+    ${statModelSql("model_requested", "route_model", "started_at")} AS model,
     COALESCE(NULLIF(route_model, ''), '') AS provider_model,
     COALESCE(NULLIF(provider_id, ''), '') AS raw_provider,
     COALESCE(NULLIF(user_id, ''), NULLIF(workspace_id, ''), NULLIF(service_api_key_id, '')) AS user_key
@@ -147,7 +153,9 @@ WITH normalized AS (
       (source = 'inference-legacy' AND started_at < ${sqlString(LIVE_SOURCE_START)})
       OR (source = 'inference' AND started_at >= ${sqlString(LIVE_SOURCE_START)})
     )
-    AND product IN (${GO_PRODUCTS.map(sqlString).join(", ")})
+    AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (${PAID_ZEN}))
+    AND ${publicZenSql(catalog)}
+    AND COALESCE(payment_source, '') <> 'byok'
     AND ${ROUTED_ONLY}
     AND model_requested IS NOT NULL
     AND model_requested <> ''
@@ -158,6 +166,7 @@ WITH normalized AS (
 ), filtered AS (
   SELECT
     activity_week,
+    product_tier,
     ${statProviderSql("model", "provider_model", "raw_provider", "raw_model", catalog)} AS provider,
     model,
     user_key
@@ -168,25 +177,31 @@ WITH normalized AS (
 ), model_usage AS (
   SELECT
     activity_week AS cohort_date,
+    COALESCE(product_tier, 'all') AS tier,
     user_key,
     provider,
     model,
     COUNT(*) AS model_requests
   FROM filtered
   WHERE activity_week IN (${cohortDates})
-  GROUP BY activity_week, user_key, provider, model
+  GROUP BY GROUPING SETS (
+    (activity_week, product_tier, user_key, provider, model),
+    (activity_week, user_key, provider, model)
+  )
 ), user_totals AS (
   SELECT
     cohort_date,
+    tier,
     user_key,
     SUM(model_requests) AS total_requests,
     MAX(model_requests) AS max_model_requests
   FROM model_usage
-  GROUP BY cohort_date, user_key
+  GROUP BY cohort_date, tier, user_key
 ), primary_models AS (
-  SELECT model_usage.cohort_date, model_usage.user_key, model_usage.provider, model_usage.model
+  SELECT model_usage.cohort_date, model_usage.tier, model_usage.user_key, model_usage.provider, model_usage.model
   FROM model_usage
   INNER JOIN user_totals ON model_usage.cohort_date = user_totals.cohort_date
+    AND model_usage.tier = user_totals.tier
     AND model_usage.user_key = user_totals.user_key
     AND model_usage.model_requests = user_totals.max_model_requests
   WHERE user_totals.total_requests >= 10
@@ -194,15 +209,19 @@ WITH normalized AS (
 ), returned AS (
   SELECT
     ${returnCohortSql} AS cohort_date,
+    COALESCE(product_tier, 'all') AS tier,
     user_key
   FROM filtered
   WHERE activity_week IN (${returnDates})
-  GROUP BY ${returnCohortSql}, user_key
+  GROUP BY GROUPING SETS (
+    (activity_week, product_tier, user_key),
+    (activity_week, user_key)
+  )
 )
 SELECT
   primary_models.cohort_date,
   ${sqlString(source.dataset)} AS dataset,
-  'Go' AS tier,
+  primary_models.tier,
   primary_models.provider,
   primary_models.model,
   COUNT(*) AS eligible_users,
@@ -210,7 +229,8 @@ SELECT
 FROM primary_models
 LEFT JOIN returned ON primary_models.user_key = returned.user_key
   AND primary_models.cohort_date = returned.cohort_date
-GROUP BY primary_models.cohort_date, primary_models.provider, primary_models.model
+  AND primary_models.tier = returned.tier
+GROUP BY primary_models.cohort_date, primary_models.tier, primary_models.provider, primary_models.model
 LIMIT 10000
 `
 }
@@ -230,7 +250,7 @@ function buildStatsQuery(
   const dimensions =
     family === "usage"
       ? `CASE WHEN grouping(model) = 0 THEN 'model' ELSE 'provider' END AS dimension,
-  tier,
+  COALESCE(tier, 'all') AS tier,
   provider,
   CASE WHEN grouping(model) = 0 THEN model END AS model,
   CASE WHEN grouping(model) = 0 THEN COALESCE(MAX(NULLIF(provider_model, '')), '') END AS provider_model,
@@ -249,10 +269,14 @@ function buildStatsQuery(
     approx_distinct(user_key) AS unique_users`
       : `0 AS sessions,
     0 AS unique_users`
+  // Count users and sessions across tiers at the source. Adding per-tier counts would count
+  // someone who used the same model on Go and Zen twice. Geo only needs additive totals.
   const groupingSets =
     family === "usage"
       ? `(tier, provider, model),
-  (tier, provider)`
+  (tier, provider),
+  (provider, model),
+  (provider)`
       : `(tier, country),
   (tier, provider, model, country)`
   const aggregateColumns = `
@@ -282,7 +306,8 @@ WITH normalized AS (
   SELECT
     model_requested AS raw_model,
     COALESCE(NULLIF(lower(model_tier), ''), '') AS raw_tier,
-    ${statModelSql("model_requested", "route_model")} AS model,
+    ${PAID_ZEN} AS paid_zen,
+    ${statModelSql("model_requested", "route_model", "started_at")} AS model,
     COALESCE(NULLIF(route_model, ''), '') AS provider_model,
     COALESCE(NULLIF(provider_id, ''), '') AS raw_provider,
     UPPER(COALESCE(NULLIF(country, ''), 'ZZ')) AS country,
@@ -313,7 +338,9 @@ WITH normalized AS (
       (source = 'inference-legacy' AND started_at < ${sqlString(LIVE_SOURCE_START)})
       OR (source = 'inference' AND started_at >= ${sqlString(LIVE_SOURCE_START)})
     )
-    AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (COALESCE(product, '') <> 'custom' AND (${sourceFreeTier})))
+    AND COALESCE(payment_source, '') <> 'byok'
+    AND (product IN (${GO_PRODUCTS.map(sqlString).join(", ")}) OR (COALESCE(product, '') <> 'custom' AND (${sourceFreeTier})) OR (${PAID_ZEN}))
+    AND ${publicZenSql(catalog)}
     AND ${ROUTED_ONLY}
     AND model_requested IS NOT NULL
     AND model_requested <> ''
@@ -324,6 +351,7 @@ WITH normalized AS (
 ), filtered AS (
   SELECT
     CASE
+      WHEN paid_zen THEN 'Zen'
       WHEN ${freeTierSql("raw_tier", "raw_model")}
       THEN 'Free'
       ELSE 'Go'
@@ -367,7 +395,7 @@ GROUP BY GROUPING SETS (
 }
 
 export function toModelAggregate(data: R2SqlData, catalog?: CatalogIdentity): ModelStatAggregate[] {
-  const model = statModel(data.model, data.provider_model)
+  const model = statModel(data.model, data.provider_model, data.started_at)
   const provider = catalog ? data.provider || "unknown" : statProvider(model, data.provider_model, data.provider)
   if (!provider) return []
 
@@ -515,12 +543,17 @@ export function retentionPeriods(periodStart: Date, periodEnd: Date): RetentionP
   })
 }
 
-function statModelSql(model: string, providerModel: string) {
+function statModelSql(model: string, providerModel: string, startedAt: string) {
   const normalized = `regexp_replace(CASE
       WHEN lower(${model}) = 'big-pickle' THEN regexp_replace(NULLIF(${providerModel}, ''), '^.*/', '')
       ELSE ${model}
     END, '(-free|:free|:global)+$', '')`
+  const splitSources = [
+    HY4_FLASH_SPLIT.from,
+    ...Object.entries(MODEL_NAME_ALIASES).flatMap(([from, to]) => (to === HY4_FLASH_SPLIT.from ? [from] : [])),
+  ]
   const value = `CASE
+      WHEN lower(${normalized}) IN (${splitSources.map(sqlString).join(", ")}) AND ${startedAt} >= ${sqlString(HY4_FLASH_SPLIT.at)} THEN ${sqlString(HY4_FLASH_SPLIT.to)}
 ${Object.entries(MODEL_NAME_ALIASES)
   .map(([from, to]) => `      WHEN lower(${normalized}) = ${sqlString(from)} THEN ${sqlString(to)}`)
   .join("\n")}
@@ -530,6 +563,12 @@ ${Object.entries(MODEL_NAME_ALIASES)
       WHEN length(${value}) > ${MODEL_NAME_MAX_LENGTH} THEN 'unknown'
       ELSE COALESCE(NULLIF(${value}, ''), 'unknown')
     END`
+}
+
+// Match requested IDs before alias normalization, even when a name also matches a Free rule.
+function publicZenSql(catalog?: CatalogIdentity) {
+  const listed = catalog?.zen?.length ? `model_requested IN (${catalog.zen.map(sqlString).join(", ")})` : "false"
+  return `(NOT COALESCE(${PAID_ZEN}, false) OR ${listed})`
 }
 
 function freeTierSql(tier: string, model: string) {

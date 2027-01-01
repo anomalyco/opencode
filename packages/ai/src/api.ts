@@ -1,6 +1,6 @@
 import { Effect, Stream } from "effect"
 import type { HttpClientError } from "effect/http"
-import type { DecisionModelCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
+import type { DecisionCompatibility, DecisionOptions, DecisionRequest, DecisionResponse } from "./decision.js"
 import type { EmbeddingOptions, EmbeddingRequest, EmbeddingResponse } from "./embedding.js"
 import type { Model } from "./model.js"
 import type { Auth } from "./route/auth.js"
@@ -10,6 +10,7 @@ import type { BaseURL, EndpointPart } from "./route/endpoint.js"
 import { byModel } from "./api-internal.js"
 import { flattenRequest, wrapSystemUpdate } from "./protocols/shared.js"
 import { RequestExecutor } from "./route/executor.js"
+import { Send } from "./route/send.js"
 import { httpError, responseHttp } from "./route/executor-service.js"
 import type { Framing } from "./route/framing.js"
 import type { MediaProtocol } from "./route/media-protocol.js"
@@ -23,8 +24,8 @@ import {
   mergeRequestOptions,
   UserMessage,
   type Capabilities,
-  type LanguageModelCompatibility,
-  type LLMRequest,
+  type Compatibility,
+  type TextRequest,
   type NativeOptions,
   type NativeOptionsOf,
   type RequestOptions,
@@ -77,6 +78,8 @@ export const matchKind = <K extends Kind, R extends { readonly [P in Kind]: unkn
  */
 export interface HostSettings {
   readonly baseURL?: string
+  /** Request path appended to `baseURL`, replacing the API's default path (or submit path for queued APIs). */
+  readonly path?: string
   readonly query?: Readonly<Record<string, string>>
   readonly auth?: Auth.ApiKey
   /** `native` namespace this API's models emit and read. */
@@ -87,7 +90,7 @@ export interface HostSettings {
 export interface LanguageSettings extends HostSettings {
   readonly options?: RequestOptions
   readonly capabilities?: Capabilities
-  readonly compatibility?: LanguageModelCompatibility
+  readonly compatibility?: Compatibility
 }
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
@@ -160,7 +163,7 @@ export interface DecisionApi<Name extends string = string, Options extends Decis
   extends Ref<Name, "decision"> {
   /** `compatibility`: how the host takes media, for every model on this API. */
   readonly with: <Next extends DecisionOptions = Options>(
-    settings: MediaSettings & { readonly compatibility?: DecisionModelCompatibility },
+    settings: MediaSettings & { readonly compatibility?: DecisionCompatibility },
   ) => DecisionApi<Name, Next>
   /** Type only: the provider options this API's models take. */
   readonly "~options"?: Options
@@ -196,7 +199,7 @@ export type Public<A> =
  * `with` when its APIs differ, and fills the rest from its own settings when it builds a model. Internally the base
  * URL may depend on the model ID and auth may be any definition (signing, OAuth, ...).
  */
-export interface Connection extends Omit<HostSettings, "baseURL" | "auth"> {
+export interface Connection extends Omit<HostSettings, "baseURL" | "auth" | "path"> {
   readonly baseURL?: BaseURL | ((modelID: string) => BaseURL)
   readonly auth?: Auth.Authentication
 }
@@ -206,9 +209,10 @@ export type ByModel<A> = A | ((modelID: string) => A | undefined)
 
 /** What `with` sets on a language API. Options, capabilities and compatibility merge over the API's. */
 export interface LanguagePatch extends Connection {
+  readonly path?: string
   readonly options?: ByModel<RequestOptions>
   readonly capabilities?: ByModel<Capabilities>
-  readonly compatibility?: ByModel<LanguageModelCompatibility>
+  readonly compatibility?: ByModel<Compatibility>
 }
 
 /**
@@ -221,7 +225,7 @@ export interface Http<
   Compact extends CompactionOperations | undefined = CompactionOperations | undefined,
   Body = unknown,
   Options extends NativeOptions = NativeOptions,
-> extends LanguagePatch,
+> extends Omit<LanguagePatch, "path">,
     LanguageApi<Name, Options, CapabilityOf<Compact>> {
   readonly name: Name
   readonly kind: "language"
@@ -230,7 +234,7 @@ export interface Http<
   readonly protocol: Protocol<Body, unknown, any, any>
   readonly path: EndpointPart<Body>
   /** Wire headers every request on this API sends, such as a version pin. */
-  readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
+  readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
   readonly transport: Transport<Body, any, unknown>
   readonly compact: Compact
@@ -242,6 +246,7 @@ export type MediaKind = "image" | "speech" | "transcription" | "video"
 
 /** What `with` sets on a media, decision or embedding API. Headers merge over the API's. */
 export interface MediaPatch extends Connection {
+  readonly path?: string
   readonly headers?: Record<string, string>
 }
 
@@ -250,7 +255,7 @@ export interface Media<
   Name extends string = string,
   K extends MediaKind = MediaKind,
   Request extends MediaRoute.MediaRequest = MediaRoute.MediaRequest,
-> extends MediaPatch,
+> extends Omit<MediaPatch, "path">,
     MediaApi<Name, K, NativeOptionsOf<Request["model"]>> {
   readonly name: Name
   readonly kind: K
@@ -269,12 +274,12 @@ type MediaProtocolOf<Request> =
 /** What `with` sets on a decision API. */
 export interface DecisionPatch extends MediaPatch {
   /** How the host takes media, for every model on this API. */
-  readonly compatibility?: DecisionModelCompatibility
+  readonly compatibility?: DecisionCompatibility
 }
 
 /** A built-in decision API: a JSON request and response on one path. */
 export interface Decision<Name extends string = string, Options extends DecisionOptions = DecisionOptions>
-  extends DecisionPatch,
+  extends Omit<DecisionPatch, "path">,
     DecisionApi<Name, Options> {
   readonly name: Name
   readonly kind: "decision"
@@ -297,7 +302,7 @@ export type MaxValues = number | ((modelID: string) => number | undefined)
 
 /** A built-in embedding API: a JSON request and response on one path. */
 export interface Embedding<Name extends string = string, Options extends EmbeddingOptions = EmbeddingOptions>
-  extends EmbeddingPatch,
+  extends Omit<EmbeddingPatch, "path">,
     EmbeddingApi<Name, Options> {
   readonly name: Name
   readonly kind: "embedding"
@@ -316,7 +321,7 @@ export interface Custom<Name extends string = string, Options extends NativeOpti
   readonly compact: undefined
   /** Normalizes the request and streams the function's events, sending its HTTP through `runtime`. */
   readonly run: (
-    request: LLMRequest,
+    request: TextRequest,
     runtime: TransportRuntime,
     options?: ExecuteOptions,
   ) => Stream.Stream<StreamEvent, AIError>
@@ -335,7 +340,7 @@ export type HttpInput<Name extends string, Compact, Body, Frame, Event, State> =
   readonly kind: "language"
   readonly protocol: Protocol<Body, Frame, Event, State>
   readonly path: EndpointPart<Body>
-  readonly headers?: (input: { readonly request: LLMRequest }) => Record<string, string>
+  readonly headers?: (input: { readonly request: TextRequest }) => Record<string, string>
   readonly capabilities?: ByModel<Capabilities>
   readonly compact?: Compact
 } & ( // oxlint-disable-next-line typescript-eslint/no-explicit-any -- the prepared request is internal to the transport
@@ -411,14 +416,29 @@ export function http(
   }
 }
 
+const defined = <A extends object>(value: A): Partial<A> =>
+  Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as Partial<A>
+
+const mergeRecord = <A extends Readonly<Record<string, string>>>(
+  base: A | undefined,
+  next: A | undefined,
+): A | undefined => {
+  if (next === undefined) return base
+  const clean = defined(next) as A
+  return base === undefined ? clean : ({ ...base, ...clean } as A)
+}
+
 // `with` copies `this`, so a spread variant keeps its own fields; each API's `with` is typed by its record.
 function withLanguage(this: Language, patch: LanguagePatch): Language {
   return {
     ...this,
-    ...patch,
+    ...defined(patch),
+    query: mergeRecord(this.query, patch.query),
     options: mergeByModel(this.options, patch.options, mergeRequestOptions),
     capabilities: mergeByModel(this.capabilities, patch.capabilities, mergeCapabilities),
-    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) => ({ ...base, ...next })),
+    compatibility: mergeByModel(this.compatibility, patch.compatibility, (base, next) =>
+      base === undefined || next === undefined ? (next ?? base) : { ...base, ...defined(next) },
+    ),
   }
 }
 
@@ -437,11 +457,9 @@ const mergeByModel = <A extends object>(
 function withMedia<A extends Media | Decision | Embedding>(this: A, patch: MediaPatch): A {
   return {
     ...this,
-    ...patch,
-    headers:
-      this.headers === undefined || patch.headers === undefined
-        ? (patch.headers ?? this.headers)
-        : { ...this.headers, ...patch.headers },
+    ...defined(patch),
+    query: mergeRecord(this.query, patch.query),
+    headers: mergeRecord(this.headers, patch.headers),
   }
 }
 
@@ -469,7 +487,7 @@ export interface Context {
  * status fails with the classified `AIError` as the `HttpClientError`'s cause.
  */
 export type StreamFunction = (
-  request: LLMRequest,
+  request: TextRequest,
   context: Context,
 ) => Stream.Stream<StreamEvent, AIError | HttpClientError.HttpClientError, RequestExecutor.Http>
 
@@ -488,10 +506,7 @@ export const make = <const Name extends string>(input: {
   kind: input.kind,
   compact: undefined,
   run: (request, runtime, options) => {
-    const execute = RequestExecutor.withTimeout(
-      RequestExecutor.withTls(runtime.http.execute, request.http?.tls),
-      request.http?.timeout,
-    )
+    const execute = Send.execute(runtime.http.execute, request.http)
     const middleware = RequestExecutor.withFetch(request.http?.fetch, options?.http)
     return Stream.unwrap(
       resolveApiKey(request.model.auth, request.apiKey).pipe(
@@ -519,7 +534,7 @@ export const fromClientError = (error: HttpClientError.HttpClientError) => {
   })
 }
 
-const normalize = (request: LLMRequest): LLMRequest => {
+const normalize = (request: TextRequest): TextRequest => {
   const flat = flattenRequest(request)
   return {
     ...flat,

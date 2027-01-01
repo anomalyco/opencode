@@ -15,28 +15,54 @@ use crate::media::embedding::{
 };
 use crate::protocols::shared::merge_json_records;
 use crate::schema::events::Usage;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-vertex-predict-embeddings";
 const NAME: &str = "Google Vertex text embeddings";
 /// `text-embedding-005` and `text-multilingual-embedding-002` take up to 250 instances per call.
 pub const MAX_INSTANCES: usize = 250;
 
-/// Typed native options for Vertex `:predict` text embeddings; unknown keys pass through under
-/// `parameters`.
+/// Typed options for Vertex `:predict` text embeddings. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVertexPredictEmbeddingOptions {
+    /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
     pub task_type: Option<String>,
+    /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<GoogleVertexPredictEmbeddingOptions> for NativeOptions {
+impl GoogleVertexPredictEmbeddingOptions {
+    /// Create a new `GoogleVertexPredictEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set auto truncate.
+    pub fn auto_truncate(mut self, auto_truncate: bool) -> Self {
+        self.auto_truncate = Some(auto_truncate);
+        self
+    }
+}
+
+impl From<GoogleVertexPredictEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleVertexPredictEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -93,15 +119,17 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
             match value {
                 EmbeddingValue::Text(s) => contents.push(s.as_str()),
                 EmbeddingValue::Media(_) => {
-                    return Err(AiError::new(AiErrorReason::Unsupported {
-                        message: format!(
+                    return Err(AiError::new(
+                        AiErrorReason::Unsupported {
+                            operation: "embedding.media".into(),
+                            provider: Some(request.model.provider().to_owned()),
+                            route: Some(request.model.api().name().to_owned()),
+                        },
+                        format!(
                             "{} on Vertex :predict embeds text only; use gemini-embedding-2 for media values",
                             request.model.id()
                         ),
-                        operation: "embedding.media".into(),
-                        provider: Some(request.model.provider().to_owned()),
-                        route: Some(request.model.api().name().to_owned()),
-                    }));
+                    ));
                 }
             }
         }
@@ -112,7 +140,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         }
         let mut task_type = None;
         let mut title = None;
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             match k.as_str() {
                 "taskType" => task_type = Some(v.clone()),
                 "title" => title = Some(v.clone()),
@@ -151,7 +179,7 @@ impl EmbeddingProtocol for GoogleVertexPredictEmbeddingsProtocol {
         if !parameters.is_empty() {
             base.insert("parameters".into(), Value::Object(parameters));
         }
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

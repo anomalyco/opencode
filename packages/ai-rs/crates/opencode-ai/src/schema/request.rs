@@ -1,43 +1,68 @@
-use serde_json::{Map, Value};
+use serde_json::Map;
 
 use crate::provider::Model;
 use crate::schema::messages::{Message, SystemPart, UserContentPart};
-use crate::schema::options::{CachePolicy, HttpOptions, NativeOptions};
+use crate::schema::native_options::NativeOptions;
+use crate::schema::options::{CachePolicy, HttpOptions, NativeMap, ReasoningEffort};
 use crate::schema::tools::{ToolChoice, ToolEntry};
 use crate::secret::Secret;
 use crate::tool::{IntoRequestTool, Tool};
 
-/// A language-model request built via [`Request::prompt`] or [`Request::messages`].
+/// A language-model request built via [`TextRequest::prompt`] or [`TextRequest::messages`].
 ///
 /// Invalid states (neither `prompt` nor `messages`, or both) are unrepresentable at compile time.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct Request {
+pub struct TextRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// System instructions sent alongside the conversation.
     pub system: Vec<SystemPart>,
+    /// Ordered conversation history.
     pub messages: Vec<Message>,
-    /// Wire tool declarations sent to the model. Prefer [`Request::tools`] / [`Request::tool`]
-    /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::loop_stream`].
+    /// Wire tool declarations sent to the model. Prefer [`TextRequest::tools`] / [`TextRequest::tool`]
+    /// when passing executable [`Tool`]s so their handlers stay attached for [`crate::Client::agent_loop`].
     pub tools: Vec<ToolEntry>,
+    /// Constraint controlling how the model may invoke tools.
     pub tool_choice: Option<ToolChoice>,
+    /// Maximum number of output tokens to generate.
     pub max_tokens: Option<u64>,
+    /// Sampling temperature controlling randomness.
     pub temperature: Option<f64>,
+    /// Nucleus sampling probability mass.
     pub top_p: Option<f64>,
+    /// Top-k sampling cutoff.
     pub top_k: Option<u64>,
+    /// Penalty applied to repeated tokens based on frequency.
     pub frequency_penalty: Option<f64>,
+    /// Penalty applied to tokens that have already appeared.
     pub presence_penalty: Option<f64>,
+    /// Best-effort deterministic sampling seed.
     pub seed: Option<i64>,
+    /// Stop sequences that terminate generation when emitted.
     pub stop: Option<Vec<String>>,
+    /// Prompt caching policy for this request.
     pub cache: Option<CachePolicy>,
+    /// Routing/cache affinity key sent when supported by the provider.
     pub affinity: Option<String>,
-    pub native: NativeOptions,
+    /// Portable reasoning level lowered into the target model's protocol field using its
+    /// declared `capabilities.reasoning`. Omitted uses the provider default.
+    pub reasoning: Option<ReasoningEffort>,
+    /// Closed, protocol-validated per-provider options.
+    pub native: Option<NativeOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    /// Whether to emit raw provider JSON frames as `StreamEvent::Raw` events.
     pub include_raw: bool,
+    /// Internal resolved option map populated from model defaults, `reasoning`, and
+    /// validated `native` before protocol encoding.
+    pub(crate) native_raw: NativeMap,
     pub(crate) tool_handlers: Vec<Tool>,
 }
 
-impl Request {
+impl TextRequest {
     /// Start a request with a single user prompt.
     pub fn prompt(model: Model, prompt: impl Into<String>) -> Self {
         Self::messages(model, vec![Message::user(prompt)])
@@ -66,19 +91,23 @@ impl Request {
             stop: None,
             cache: None,
             affinity: None,
-            native: Map::new(),
+            reasoning: None,
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
             include_raw: false,
+            native_raw: Map::new(),
             tool_handlers: Vec::new(),
         }
     }
 
+    /// Set system.
     pub fn system(mut self, text: impl Into<String>) -> Self {
         self.system = vec![SystemPart::new(text)];
         self
     }
 
+    /// Set system parts.
     pub fn system_parts(mut self, parts: impl IntoIterator<Item = SystemPart>) -> Self {
         self.system = parts.into_iter().collect();
         self
@@ -118,96 +147,140 @@ impl Request {
         &self.tool_handlers
     }
 
+    /// Set tool choice.
     pub fn tool_choice(mut self, choice: ToolChoice) -> Self {
         self.tool_choice = Some(choice);
         self
     }
 
+    /// Set max tokens.
     pub fn max_tokens(mut self, max_tokens: u64) -> Self {
         self.max_tokens = Some(max_tokens);
         self
     }
 
+    /// Set temperature.
     pub fn temperature(mut self, temperature: f64) -> Self {
         self.temperature = Some(temperature);
         self
     }
 
+    /// Set top p.
     pub fn top_p(mut self, top_p: f64) -> Self {
         self.top_p = Some(top_p);
         self
     }
 
+    /// Set top k.
     pub fn top_k(mut self, top_k: u64) -> Self {
         self.top_k = Some(top_k);
         self
     }
 
+    /// Set frequency penalty.
     pub fn frequency_penalty(mut self, penalty: f64) -> Self {
         self.frequency_penalty = Some(penalty);
         self
     }
 
+    /// Set presence penalty.
     pub fn presence_penalty(mut self, penalty: f64) -> Self {
         self.presence_penalty = Some(penalty);
         self
     }
 
+    /// Set seed.
     pub fn seed(mut self, seed: i64) -> Self {
         self.seed = Some(seed);
         self
     }
 
+    /// Set stop.
     pub fn stop(mut self, sequences: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.stop = Some(sequences.into_iter().map(Into::into).collect());
         self
     }
 
+    /// Set cache.
     pub fn cache(mut self, policy: CachePolicy) -> Self {
         self.cache = Some(policy);
         self
     }
 
+    /// Set affinity.
     pub fn affinity(mut self, affinity: impl Into<String>) -> Self {
         self.affinity = Some(affinity.into());
         self
     }
 
-    /// Merge typed or untyped provider-native options into `self.native`.
+    /// Set a portable reasoning level, clamped to the model's declared capabilities and lowered
+    /// to each protocol's reasoning field. [`ReasoningEffort::Other`] passes through unclamped.
+    pub fn reasoning(mut self, reasoning: impl Into<ReasoningEffort>) -> Self {
+        self.reasoning = Some(reasoning.into());
+        self
+    }
+
+    /// Attach typed, protocol-checked per-provider options (for example `OpenAiResponsesOptions`
+    /// or `AnthropicOptions`).
+    ///
+    /// For raw unmapped wire fields, use [`HttpOptions::body`] instead.
     pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        crate::schema::options::deep_merge_json(&mut self.native, options.into());
+        self.native = Some(options.into());
         self
     }
 
-    /// Insert a single provider-native option key (passes through even if unknown to this SDK).
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
         self.http = self.http.merge(&http);
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set include raw.
     pub fn include_raw(mut self, include_raw: bool) -> Self {
         self.include_raw = include_raw;
         self
     }
 
-    /// Validate this request eagerly (e.g. rejecting duplicate sibling tool names with
-    /// [`crate::AiErrorReason::InvalidRequest`], matching TS `ai.request`).
+    /// Validate this request eagerly (duplicate sibling tool names, object tool schemas, object
+    /// `http.body`).
     pub fn validate(&self) -> crate::error::Result<()> {
         if let Some(dup) = crate::schema::tools::duplicate_tool_name(&self.tools) {
             return Err(crate::error::AiError::invalid_request(format!(
                 "Duplicate tool name: {dup}"
             )));
         }
+        fn check_schemas(entries: &[ToolEntry]) -> crate::error::Result<()> {
+            for entry in entries {
+                match entry {
+                    ToolEntry::Tool(def) => {
+                        if !def.input_schema.is_object() {
+                            return Err(crate::error::AiError::invalid_request(format!(
+                                "Tool `{}` input_schema must be a JSON object",
+                                def.name
+                            )));
+                        }
+                        if let Some(out) = &def.output_schema
+                            && !out.is_object()
+                        {
+                            return Err(crate::error::AiError::invalid_request(format!(
+                                "Tool `{}` output_schema must be a JSON object",
+                                def.name
+                            )));
+                        }
+                    }
+                    ToolEntry::Namespace(ns) => check_schemas(&ns.tools)?,
+                }
+            }
+            Ok(())
+        }
+        check_schemas(&self.tools)?;
+        let _ = self.http.body_object()?;
         Ok(())
     }
 }

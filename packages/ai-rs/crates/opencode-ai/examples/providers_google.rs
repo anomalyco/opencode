@@ -3,21 +3,23 @@
 //! Mirrors `packages/ai/examples/providers/built-in.ts` for Google models.
 
 #[cfg(feature = "google")]
+use opencode_ai::provider::ModelDefinition;
+#[cfg(feature = "google")]
 use opencode_ai::providers::google;
 #[cfg(feature = "google")]
-use opencode_ai::{Client, ModelDefinition, Request, Result};
+use opencode_ai::{Client, Result, TextRequest};
 
 #[cfg(feature = "google")]
 pub async fn run_interactions(client: &Client) -> Result<String> {
     // #region providers
-    let provider = google::provider().api_key("fixture");
+    let provider = google::Google::from_env().api_key("fixture");
     let _gemini = provider.model("gemini-2.5-flash");
     let interactions =
         provider.model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))?;
 
-    let req = Request::prompt(interactions, "Reply with exactly one word: hello")
+    let req = TextRequest::prompt(interactions, "Reply with exactly one word: hello")
         .max_tokens(2048)
-        .native_entry("thinkingLevel", "low");
+        .native(google::GoogleInteractionsOptions::default().thinking_level("low"));
     client.text(req).await
     // #endregion
 }
@@ -26,10 +28,10 @@ pub async fn run_interactions(client: &Client) -> Result<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let provider = google::provider();
+    let provider = google::Google::from_env();
     let gemini = provider.model("gemini-2.5-flash");
     let answer = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             gemini,
             "Reply with the single word: ready.",
         ))

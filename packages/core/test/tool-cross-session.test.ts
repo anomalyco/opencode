@@ -3,13 +3,11 @@ import { Message } from "@opencode/ai/effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
-import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { Provider } from "@opencode/core/provider"
-import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -18,29 +16,21 @@ import { CrossSessionTools } from "@opencode/core/tool/plugin/cross-session"
 import { Document, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Model } from "@opencode/schema/model"
-import { Effect, Layer } from "effect"
-import fs from "fs"
-import os from "os"
-import path from "path"
+import { Effect } from "effect"
 import { testEffect } from "./lib/effect"
 import { executeTool, toolIdentity } from "./lib/tool"
 import { makePluginTestLayer } from "./plugin/fixture"
 
-// Prompts need the session's directory to exist.
-const ref = Location.Ref.make({
-  directory: AbsolutePath.make(fs.mkdtempSync(path.join(os.tmpdir(), "cross-session-"))),
-})
-
 const it = testEffect(
-  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]).pipe(
-    Layer.provide(Layer.succeed(Flag.Overrides, "session_tools")),
-  ),
+  makePluginTestLayer(undefined, undefined, [SessionExecution.node.replace(SessionExecution.noopLayer)]),
 )
 
 const setup = Effect.gen(function* () {
   const agents = yield* Agent.Service
+  const location = yield* Location.Service
   const sessions = yield* Session.Service
   const registry = yield* Tool.Service
+  const ref = Location.Ref.make({ directory: location.directory })
   yield* CrossSessionTools.Plugin.effect(yield* PluginHost.make(yield* Plugin.Service, "test"))
   yield* agents.transform((editor) => editor.update(Agent.defaultID, (agent) => void (agent.mode = "primary")))
   const root = () => sessions.create({ location: ref })
@@ -64,13 +54,13 @@ const setup = Effect.gen(function* () {
             .join("") ?? "",
       ),
     )
-  return { root, child, run }
+  return { ref, root, child, run }
 })
 
 describe("cross-session tools", () => {
   it.effect("create delivers its prompt with the calling session as the origin", () =>
     Effect.gen(function* () {
-      const { root, run } = yield* setup
+      const { ref, root, run } = yield* setup
       const db = (yield* Database.Service).db
       const caller = yield* root()
       const created = JSON.parse(yield* run(caller.id, `tools.opencode.session.create({ prompt: "hi" })`))
@@ -91,7 +81,7 @@ describe("cross-session tools", () => {
     }),
   )
 
-  it.effect("prompt delivers to the caller itself but refuses a subagent", () =>
+  it.effect("prompt delivers to the caller itself and to a subagent", () =>
     Effect.gen(function* () {
       const { root, child, run } = yield* setup
       const db = (yield* Database.Service).db
@@ -103,24 +93,44 @@ describe("cross-session tools", () => {
       expect(yield* SessionInbox.list(db, caller.id)).toMatchObject([
         { payload: { metadata: { [CrossSessionTools.originKey]: { sessionID: caller.id } } } },
       ])
-      expect(yield* prompt(subagent.id)).toContain(`Session ${subagent.id} is a subagent.`)
+      expect(JSON.parse(yield* prompt(subagent.id))).toEqual({ delivered: true })
+    }),
+  )
+
+  it.effect("prompt from a subagent reaches its parent and another top-level session", () =>
+    Effect.gen(function* () {
+      const { root, child, run } = yield* setup
+      const parent = yield* root()
+      const other = yield* root()
+      const subagent = yield* child(parent.id)
+      const prompt = (to: Session.ID) =>
+        run(subagent.id, `tools.opencode.session.prompt({ sessionID: "${to}", text: "hi" })`)
+      // An automation's subagent run reports to no one, so prompting its parent is how it sends results back.
+      expect(JSON.parse(yield* prompt(parent.id))).toEqual({ delivered: true })
+      expect(JSON.parse(yield* prompt(other.id))).toEqual({ delivered: true })
     }),
   )
 
   it.effect("refuses a subagent caller at the subagent depth limit", () =>
     Effect.gen(function* () {
-      const { root, child, run } = yield* setup
+      const { ref, root, child, run } = yield* setup
       const config = yield* Config.Test
       const subagent = yield* child((yield* root()).id)
-      const create = () => run(subagent.id, `tools.opencode.session.create({})`)
-      expect(yield* create()).toContain("Subagent depth limit reached (1), so this session can't reach other sessions.")
+      const nested = yield* child(subagent.id)
+      const create = (id: Session.ID) => run(id, `tools.opencode.session.create({})`)
+      expect(JSON.parse(yield* create(subagent.id))).toMatchObject({ directory: ref.directory })
+      expect(yield* create(nested.id)).toContain(
+        "Subagent depth limit reached (2), so this session can't reach other sessions.",
+      )
       yield* config.setEntries([
         new Document({
           type: "document",
-          info: new Info({ experimental: new ConfigExperimental.Info({ subagent_depth: 2 }) }),
+          info: new Info({ experimental: new ConfigExperimental.Info({ subagent_depth: 1 }) }),
         }),
       ])
-      expect(JSON.parse(yield* create())).toMatchObject({ directory: ref.directory })
+      expect(yield* create(subagent.id)).toContain(
+        "Subagent depth limit reached (1), so this session can't reach other sessions.",
+      )
     }),
   )
 

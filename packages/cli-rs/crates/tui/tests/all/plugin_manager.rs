@@ -752,11 +752,11 @@ fn a_dialog_takes_its_size_and_centering() {
     assert!(row("beta").is_some() && row("alpha").is_none(), "the filter went:\n{}", harness.app.text());
     tui.keymap.dispatch("presented.alert", None);
     harness.wait_for("Told");
-    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_ui::dialog::DialogSize::XLarge, true));
+    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_tui_ui::dialog::DialogSize::XLarge, true));
     tui.keymap.dispatch("presented.confirm", None);
     harness.wait_for("Asked");
-    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_ui::dialog::DialogSize::Large, true));
+    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_tui_ui::dialog::DialogSize::Large, true));
     tui.keymap.dispatch("presented.select", Some("off"));
     harness.wait_for("Presented");
-    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_ui::dialog::DialogSize::Medium, false));
+    assert_eq!((tui.dialogs.size(), tui.dialogs.centered()), (opencode_tui_ui::dialog::DialogSize::Medium, false));
 }

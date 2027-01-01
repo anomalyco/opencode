@@ -1,10 +1,10 @@
 import { Duration, Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, ProviderID, Usage } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 // One Ark API (`/contents/generations/tasks`) served by Volcengine Ark in China and BytePlus ModelArk elsewhere.
@@ -40,7 +40,7 @@ export type SeedanceVideoOptions = {
   readonly safety_identifier?: string
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<SeedanceVideoOptions>>
+export type Request = VideoRequest<Model<"video", SeedanceVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas
@@ -211,20 +211,11 @@ const jobStatus = (output: Effect.Success<ReturnType<typeof decodeTask>>) =>
     return output.failed(message, MediaProtocol.failure(FAILURE, code?.split(".")[0]))
   })
 
-const decodeStatus = Effect.fn("SeedanceVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  return yield* jobStatus(yield* decodeTask(response))
-})
-
 const decodeResult = Effect.fn("SeedanceVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeTask>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeTask(response)
   const task = output.value
-  const status = yield* jobStatus(output)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const videoURL = task.content?.video_url ?? undefined
   if (videoURL === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = durationSeconds(task)
@@ -276,8 +267,7 @@ const taskPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: taskPath, decode: decodeStatus },
-  result: { path: taskPath, decode: decodeResult },
+  job: route.job({ path: taskPath, decode: decodeTask, status: jobStatus, result: decodeResult }),
   cancel: { method: "DELETE", path: taskPath },
 })
 

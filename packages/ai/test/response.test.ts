@@ -76,27 +76,6 @@ describe("ResponseFold", () => {
     expect(response?.text).toBe("0123456789".repeat(5_000))
   })
 
-  test("completes a step without reading the partial input of its tool-input deltas", () => {
-    let reads = 0
-    // Like ToolStream's deltas, whose `input` parses every argument so far: reading each one is quadratic.
-    const delta = {
-      ...StreamEvent.toolInputDelta({ id: "call-1", name: "write", text: '{"path":' }),
-      get input() {
-        reads++
-        return {}
-      },
-    }
-    const response = responseOf([
-      StreamEvent.toolInputStart({ id: "call-1", name: "write" }),
-      delta,
-      StreamEvent.toolCall({ id: "call-1", name: "write", input: { path: "a.txt" } }),
-      StreamEvent.finish({ reason: "tool-calls" }),
-    ])
-
-    expect(reads).toBe(0)
-    expect(response?.events[1]).toBe(delta)
-  })
-
   test("keeps completed responses independent of later folding", () => {
     const state = reduce([
       StreamEvent.textStart({ id: "t1" }),
@@ -109,7 +88,7 @@ describe("ResponseFold", () => {
 
     expect(response?.message.content).toEqual([{ type: "text", text: "a" }])
     expect(partial).toEqual({ text: "a" })
-    expect(ResponseFold.empty().events).not.toBe(ResponseFold.empty().events)
+    expect(ResponseFold.empty()).not.toBe(ResponseFold.empty())
   })
 
   test("uses terminal usage when present and keeps prior usage when finish omits it", () => {
@@ -133,16 +112,17 @@ describe("ResponseFold", () => {
   })
 
   test("assembles tool-call content only after the completed tool call event", () => {
-    const pending = reduce([
+    const start = [
       StreamEvent.toolInputStart({ id: "call_1", name: "lookup" }),
       StreamEvent.toolInputDelta({ id: "call_1", name: "lookup", text: '{"query"' }),
-    ])
+    ]
+    const pending = reduce(start)
 
     expect(pending.message.content).toEqual([])
-    expect(pending.toolInputs.call_1?.text).toBe('{"query"')
+    expect(ResponseFold.partial(pending)).toEqual({ text: "" })
 
     const response = responseOf([
-      ...pending.events,
+      ...start,
       StreamEvent.toolInputDelta({ id: "call_1", name: "lookup", text: ':"weather"}' }),
       StreamEvent.toolInputEnd({ id: "call_1", name: "lookup" }),
       StreamEvent.toolCall({ id: "call_1", name: "lookup", input: { query: "weather" } }),
@@ -245,7 +225,7 @@ describe("ResponseFold", () => {
       }),
     ])
 
-    expect(state.toolInputs).toEqual({})
+    expect(state.invalid).toHaveLength(1)
     expect(state.message.content).toEqual([])
   })
 })

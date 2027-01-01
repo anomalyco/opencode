@@ -4,11 +4,11 @@ use opencode_api::generated::{
     ProjectID, SessionGetInput, SessionInfo, SessionListInput, SessionListInputOrder, WorktreeCreateInput,
     WorktreeListInput, WorktreeRefreshInput,
 };
-use opencode_ui::dialog::DIALOG_LIST_INSET;
-use opencode_ui::motion::Spinner;
-use opencode_ui::path::abbreviate_home;
-use opencode_ui::prompt::{Prompt, PromptProps, prompt};
-use opencode_ui::select::{FooterHint, Gutter, Select};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::path::abbreviate_home;
+use opencode_tui_ui::prompt::{Prompt, PromptProps, prompt};
+use opencode_tui_ui::select::{FooterHint, Gutter, Select};
 use std::collections::{HashMap, HashSet};
 use unicode_width::UnicodeWidthStr;
 
@@ -214,9 +214,12 @@ impl Open {
                 *open.select.borrow_mut() = Some(select);
                 open.render_footer();
                 if let Some(tui) = open.tui() {
-                    // Repaints after each store flush that touched the projects or the active location.
+                    // Repaints after each store flush that touched sessions, projects or the active location.
                     cx.on_close(tui.follow(&open, |open, tui, changes| {
-                        if changes.projects() || changes.location(&crate::features::location::active(tui)) {
+                        if changes.sessions()
+                            || changes.projects()
+                            || changes.location(&crate::features::location::active(tui))
+                        {
                             open.refresh();
                         }
                     }));
@@ -311,6 +314,9 @@ impl Open {
         tui.app.spawn(
             futures_util::future::join_all(infos),
             bind!(tui, |tui, _, _| {
+                for id in &active {
+                    drop(tui.data.sync_side_parent(id));
+                }
                 for location in tui.data.read(|store| store.session_locations(&active)) {
                     quiet(&tui, tui.data.permission_sync(&location));
                     quiet(&tui, tui.data.form_sync(&location));
@@ -318,7 +324,8 @@ impl Open {
             }),
         );
         for root in roots {
-            quiet(&tui, tui.data.session_sync(&root, false));
+            let read = tui.data.session_sync(&root, false);
+            tui.app.spawn(read, bind!(tui, |tui, _, _| drop(tui.data.sync_side_parent(&root))));
         }
     }
 
@@ -486,7 +493,8 @@ impl Open {
                 .chain(matched)
                 .filter(|session| {
                     let exact = Some(&session.id) == matched.map(|matched| &matched.id);
-                    if (session.parent_id.is_some() && !exact) || seen.contains(&session.id) {
+                    let nested = session.parent_id.is_some() || store.side_parent(&session.id).is_some();
+                    if (nested && !exact) || seen.contains(&session.id) {
                         return false;
                     }
                     if session.time.archived.is_some() && !exact {

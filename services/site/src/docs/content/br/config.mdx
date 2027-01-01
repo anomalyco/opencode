@@ -639,8 +639,8 @@ Defina `todo` como `true` para dar aos agentes uma ferramenta `todowrite` para a
 
 ### Profundidade de subagentes
 
-`subagent_depth` define com que profundidade subagentes podem iniciar os próprios subagentes. O padrão é `1`, então um subagente não pode
-iniciar outro subagente.
+`subagent_depth` define com que profundidade subagentes podem iniciar os próprios subagentes. O padrão é `2`, então um subagente pode
+iniciar os próprios subagentes, mas esses não podem iniciar outros. O subagente integrado `general` pode iniciar subagentes até esse limite, mas o `explore` não pode.
 
 ### Geração de imagens
 

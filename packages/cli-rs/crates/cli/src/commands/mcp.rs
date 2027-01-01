@@ -56,7 +56,7 @@ fn list(context: &Context) -> error::Result<()> {
             format!("{icon} {}  {description}", pad_end(&server.name, width))
         })
         .collect();
-    print(&opencode_ui::terminal_text(&(lines.join("\n") + "\n")))
+    print(&opencode_tui_ui::terminal_text(&(lines.join("\n") + "\n")))
 }
 
 fn add(args: &McpAddArgs) -> error::Result<()> {
@@ -229,6 +229,7 @@ fn auth_choices(servers: &[McpServer], integrations: &[IntegrationInfo]) -> Vec<
                         McpServerStatus::Disabled(_) => Some("disabled".to_owned()),
                         _ => None,
                     },
+                    keywords: &[],
                 }
             })
         })

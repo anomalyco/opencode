@@ -2,27 +2,28 @@
 
 #[cfg(all(feature = "anthropic", feature = "opencode"))]
 mod example {
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::anthropic::{self, AnthropicOptions, AnthropicThinking};
     use opencode_ai::providers::opencode;
-    use opencode_ai::{Client, ModelDefinition, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region providers
-        // Without `.api_key(...)`, `anthropic::provider()` reads `ANTHROPIC_API_KEY` lazily into `x-api-key`.
-        let _claude = anthropic::provider()
+        // Without `.api_key(...)`, `anthropic::Anthropic::from_env()` reads `ANTHROPIC_API_KEY` lazily into `x-api-key`.
+        let _claude = anthropic::Anthropic::from_env()
             .api_key(Secret::new("fixture"))
             .model("claude-sonnet-4-6");
 
         // Typed Anthropic options (thinking, effort, speed, ...) merge cleanly alongside unknown native keys.
-        let _thinking_req = Request::prompt(_claude, "Explain ownership.")
+        let _thinking_req = TextRequest::prompt(_claude, "Explain ownership.")
             .native(AnthropicOptions::new().thinking(AnthropicThinking::enabled(2_048)));
 
         // OpenCode serves Anthropic Messages under its `messages` API.
-        let model = opencode::provider()
+        let model = opencode::OpenCode::from_env()
             .api_key("fixture")
             .model_with("claude-haiku-5-5", ModelDefinition::api("messages"))?;
         let answer = client
-            .text(Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
+            .text(TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024))
             .await?;
         // #endregion
         Ok(answer)

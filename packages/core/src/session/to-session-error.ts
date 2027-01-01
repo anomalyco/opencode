@@ -43,7 +43,20 @@ const CERTIFICATE_HINT =
   "\n\nIf this certificate is trusted elsewhere, the OpenCode background service may have started before it changed. " +
   "Set the CA with `opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then run `opencode service restart`."
 
+// Keep the typed cause available to the runner while showing the note before the resolved failure.
+export class ToolFailureWithNote extends Tool.Error {
+  readonly sessionError: SessionError.Error
+
+  constructor(failure: Tool.Error, note: string) {
+    const resolved = toSessionError(failure)
+    const message = `${note}\n\n${resolved.message}`
+    super({ message, error: failure.error, metadata: failure.metadata })
+    this.sessionError = { ...resolved, message }
+  }
+}
+
 export function toSessionError(cause: unknown): SessionError.Error {
+  if (cause instanceof ToolFailureWithNote) return cause.sessionError
   if (cause instanceof AIError) {
     // ChatGPT's usage limit arrives in HTTP and stream errors alike, whatever their reason, so its code decides the type.
     if (cause.reason.body?.includes("subscription_sharing_usage_limit_exceeded"))
@@ -64,7 +77,7 @@ export function toSessionError(cause: unknown): SessionError.Error {
       if (reason.body?.includes("FreeLimitGoActiveError"))
         return {
           ...providerError("provider.go-active", reason),
-          message: "OpenCode Go is active. Switch to an OpenCode Go model to keep going.",
+          message: "Free usage limit reached. Switch to an OpenCode Go model to keep going.",
         }
       if (reason.body?.includes("FreeUsageLimitError"))
         return { ...providerError("provider.free-limit", reason), message: FREE_USAGE_LIMIT_MESSAGE }
@@ -78,9 +91,14 @@ export function toSessionError(cause: unknown): SessionError.Error {
   if (cause instanceof Permission.CorrectedError) return { type: "permission.rejected", message: cause.feedback }
   if (cause instanceof ToolFailure || cause instanceof Tool.Error) {
     if (cause.error === undefined) return { type: "tool.execution", message: cause.message }
-    // A machine failure says why, however the tool wrapped it; every other cause keeps the tool's curated message.
+    // A machine failure says why, however the tool wrapped it; other file failures keep the tool's message and type.
     const machine = machineMessage(cause.error)
     if (machine !== undefined) return { type: "tool.execution", message: machine }
+    if (cause.error instanceof Environment.Failed)
+      return {
+        type: "tool.execution",
+        message: cause.error.message === "" ? cause.message : `${cause.message}: ${cause.error.message}`,
+      }
     // The canonical error is the sole model-visible representation, so a cause
     // with no message must not erase the tool's curated failure message.
     const unwrapped = toSessionError(cause.error)
@@ -211,8 +229,7 @@ function providerError(type: string, reason: AIError["reason"]): SessionError.Er
 }
 
 /**
- * The message of a machine failure, through the wrappers a tool may have put around it. A local failure has no
- * machine error anywhere in its cause, so its text is untouched.
+ * The message of a machine failure, through the wrappers a tool may have put around it.
  */
 const machineMessage = (error: unknown): string | undefined => {
   if (error instanceof Machine.NotSent || error instanceof Machine.Unknown || error instanceof Machine.ProcessLost)

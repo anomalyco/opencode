@@ -11,19 +11,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::StreamExt;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::openai::{
-    self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, ReasoningContext,
-    ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
+    self, AllowedTools, ImageGenerationOptions, OpenAiResponsesOptions, PersistentReasoning,
+    ReasoningContext, ReasoningMode, ServiceTier, StreamOptions, TextVerbosity, Truncation,
 };
 use opencode_ai::providers::openai_compatible;
+use opencode_ai::schema::events::UsageCostSource;
+use opencode_ai::schema::options::{ReasoningCapabilities, ToolCapabilities, ToolUpdateKind};
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
     AiErrorReason, AssistantContentPart, AssistantMessage, CachePolicy, Capabilities, Client,
-    FinishReason, Freeform, HttpOptions, Message, MessagePhase, ModelDefinition, NativeMetadata,
-    ReasoningCapabilities, ReasoningEffort, ReasoningPart, Request, StreamEvent, TextPart,
-    ToolCallPart, ToolCapabilities, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace,
-    ToolResultPart, ToolResultValue, ToolUpdateKind, UsageCostSource,
+    FinishReason, Freeform, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
+    NativeMetadata, ReasoningEffort, ReasoningPart, StreamEvent, TextPart, TextRequest,
+    ToolCallPart, ToolChanges, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart,
+    ToolResultValue, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -40,13 +42,13 @@ impl MockTransport {
             }
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
-            HttpResponse {
-                status: 200,
+            HttpResponse::new(
+                200,
                 headers,
-                body: Box::pin(futures_util::stream::once(
+                Box::pin(futures_util::stream::once(
                     async move { Ok(Bytes::from(body)) },
                 )),
-            }
+            )
         })))
     }
 }
@@ -64,6 +66,7 @@ impl Transport for MockTransport {
 fn client_sse(events: Vec<Value>) -> Client {
     Client::builder()
         .transport(MockTransport::sse(events))
+        .no_retry()
         .build()
         .unwrap()
 }
@@ -73,11 +76,11 @@ fn schema_obj(v: Value) -> Map<String, Value> {
 }
 
 fn openai_model(id: &str) -> opencode_ai::Model {
-    openai::provider().api_key("test").model(id)
+    openai::OpenAi::from_env().api_key("test").model(id)
 }
 
 fn open_responses_model(provider: &str, id: &str) -> opencode_ai::Model {
-    openai_compatible::provider_with_id(provider, "https://compat.example/v1")
+    openai_compatible::OpenAiCompatible::with_id(provider, "https://compat.example/v1")
         .api_key("test")
         .model_with(id, ModelDefinition::api("responses"))
         .unwrap()
@@ -96,7 +99,7 @@ async fn error_frames_untyped_envelopes_and_classification() {
         json!({ "error": { "message": "rate limited", "code": "rate_limit_exceeded" }, "status": 429 }),
     ]);
     let err = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::RateLimit { .. }));
@@ -110,19 +113,19 @@ async fn error_frames_untyped_envelopes_and_classification() {
         "status": 503
     })]);
     let err = client
-        .generate(Request::prompt(
+        .generate(TextRequest::prompt(
             open_responses_model("meta", "llama-5"),
             "hi",
         ))
         .await
         .unwrap_err();
     assert!(err.message().contains("upstream overloaded"));
-    assert!(err.reason().body().is_some());
+    assert!(err.body().is_some());
 
     // Bare `{ "type": "error" }` classifies as Provider Internal rather than crashing.
     let client = client_sse(vec![json!({ "type": "error" })]);
     let err = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::Provider { .. }));
@@ -134,7 +137,7 @@ async fn error_frames_untyped_envelopes_and_classification() {
         "message": "Your input exceeds the context window of this model."
     })]);
     let err = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap_err();
     assert!(err.is_context_overflow());
@@ -154,7 +157,7 @@ async fn finals_reconcile_text_refusals_and_reasoning_summaries() {
         json!({ "type": "response.completed", "response": { "id": "r1" } }),
     ]);
     let res = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "authoritative");
@@ -177,7 +180,7 @@ async fn finals_reconcile_text_refusals_and_reasoning_summaries() {
         json!({ "type": "response.completed", "response": { "id": "r2" } }),
     ]);
     let res = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Prefix: Cannot comply.");
@@ -191,7 +194,7 @@ async fn finals_reconcile_text_refusals_and_reasoning_summaries() {
         json!({ "type": "response.completed", "response": { "id": "r3" } }),
     ]);
     let res = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     assert!(res.message.content.is_empty());
@@ -219,7 +222,7 @@ async fn finals_reconcile_text_refusals_and_reasoning_summaries() {
         json!({ "type": "response.completed", "response": { "id": "r4" } }),
     ]);
     let res = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     let rs_parts: Vec<&str> = res
@@ -265,7 +268,7 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         json!({ "type": "response.completed", "response": { "id": "r1" } }),
     ]);
     let mut stream = client
-        .stream(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .stream(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     let mut saw_tool_start = false;
@@ -298,7 +301,7 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         json!({ "type": "response.output_item.added", "output_index": 1, "item": { "type": "reasoning", "id": "rs_2" } }),
     ]);
     let err = client
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -311,7 +314,7 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         json!({ "type": "response.completed", "response": { "id": "r_c" } }),
     ]);
     let res_c = client_complete
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     assert_eq!(res_c.message.tool_calls().len(), 1);
@@ -323,7 +326,7 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         json!({ "type": "response.incomplete", "response": { "id": "r_i", "incomplete_details": { "reason": "max_output_tokens" } } }),
     ]);
     let res_i = client_incomplete
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap();
     assert!(res_i.message.tool_calls().is_empty());
@@ -335,7 +338,7 @@ async fn lifecycle_boundaries_done_only_items_and_terminal_recovery() {
         json!({ "type": "response.output_text.delta", "output_index": 0, "item_id": null, "delta": "hi" }),
     ]);
     let err = client_bad_id
-        .generate(Request::prompt(openai_model("gpt-4.1-mini"), "hi"))
+        .generate(TextRequest::prompt(openai_model("gpt-4.1-mini"), "hi"))
         .await
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
@@ -356,10 +359,10 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
     bad_native.insert("openai".into(), bad_fields);
     let bad_msg = Message::Assistant(
         AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("hi"))])
-            .with_native(bad_native),
+            .native(bad_native),
     );
     let err = client
-        .compile_request(&Request::messages(openai_model("gpt-5.4"), [bad_msg]))
+        .compile_request(&TextRequest::messages(openai_model("gpt-5.4"), [bad_msg]))
         .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
 
@@ -374,18 +377,21 @@ fn replay_marks_assistant_completed_enforces_strict_phase_and_meta_muse_commenta
 
     let msg = Message::assistant_parts([
         AssistantContentPart::ToolCall(ToolCallPart::new("c1", "lookup", json!({}))),
-        AssistantContentPart::Text(TextPart::new("working...").with_native(comment_native)),
+        AssistantContentPart::Text(TextPart::new("working...").native(comment_native)),
     ]);
 
     let openai_compiled = client
-        .compile_request(&Request::messages(openai_model("gpt-5.4"), [msg.clone()]))
+        .compile_request(&TextRequest::messages(
+            openai_model("gpt-5.4"),
+            [msg.clone()],
+        ))
         .unwrap();
     let openai_input = openai_compiled.body["input"].as_array().unwrap();
     assert_eq!(openai_input[1]["status"], "completed");
     assert_eq!(openai_input[1]["phase"], "commentary");
 
     let meta_compiled = client
-        .compile_request(&Request::messages(
+        .compile_request(&TextRequest::messages(
             open_responses_model("meta", "muse-1"),
             [msg],
         ))
@@ -404,13 +410,13 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let client = Client::builder().build().unwrap();
 
     // 1. Auth + organization + project headers.
-    let provider = openai::with_project(
-        openai::with_organization(openai::provider().api_key("sk-test"), "org_123"),
-        "proj_456",
-    );
+    let provider = openai::OpenAi::from_env()
+        .api_key("sk-test")
+        .organization("org_123")
+        .project("proj_456");
     let model = provider.model("gpt-4.1-mini");
     let compiled = client
-        .compile_request(&Request::prompt(model.clone(), "hello"))
+        .compile_request(&TextRequest::prompt(model.clone(), "hello"))
         .unwrap();
     assert_eq!(
         compiled.http_request.url,
@@ -445,12 +451,11 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     //    unknown native pass-through, and http.body final overlay.
     let mut overlay = Map::new();
     overlay.insert("service_tier".into(), json!("overlaid_tier"));
-    let req = Request::prompt(model.clone(), "hello")
+    let req = TextRequest::prompt(model.clone(), "hello")
         .affinity("a".repeat(80)) // clamped to 64 chars
-        .cache(CachePolicy::Custom(opencode_ai::CachePolicyObject {
-            ttl: Some("24h".into()),
-            ..Default::default()
-        }))
+        .cache(CachePolicy::Custom(
+            opencode_ai::CacheOptions::new().ttl(std::time::Duration::from_secs(86_400)),
+        ))
         .native(
             OpenAiResponsesOptions::default()
                 .reasoning_effort(ReasoningEffort::Other("custom_effort".into()))
@@ -461,14 +466,14 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
                 .truncation(Truncation::Disabled)
                 .max_tool_calls(3)
                 .parallel_tool_calls(false)
-                .stream_options(StreamOptions {
-                    include_obfuscation: Some(true),
-                })
-                .extra("future_openai_flag", json!({ "v": 1 })),
+                .stream_options(StreamOptions::new().include_obfuscation(true))
+                .top_logprobs(99),
         )
-        // Malformed topLogprobs (>20) is dropped leniently without breaking valid siblings!
-        .native_entry("topLogprobs", 99)
-        .http(HttpOptions::default().body(overlay));
+        .http(
+            HttpOptions::default()
+                .body(Value::Object(overlay))
+                .body(json!({ "future_openai_flag": { "v": 1 } })),
+        );
     let compiled = client.compile_request(&req).unwrap();
     assert_eq!(
         compiled.body["prompt_cache_key"].as_str().unwrap().len(),
@@ -490,11 +495,8 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     // Non-24h TTL uses `prompt_cache_options.ttl`.
     let compiled_1h = client
         .compile_request(
-            &Request::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
-                opencode_ai::CachePolicyObject {
-                    ttl: Some("1h".into()),
-                    ..Default::default()
-                },
+            &TextRequest::prompt(model.clone(), "hi").cache(CachePolicy::Custom(
+                opencode_ai::CacheOptions::new().ttl(std::time::Duration::from_secs(3_600)),
             )),
         )
         .unwrap();
@@ -507,17 +509,12 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         "Lookup customer",
         schema_obj(json!({ "type": "object", "properties": {} })),
     );
-    let ns = ToolEntry::Namespace(ToolNamespace {
-        name: "crm".into(),
-        description: None,
-        tools: vec![ToolEntry::Namespace(ToolNamespace {
-            name: "accounts".into(),
-            description: None,
-            tools: vec![leaf.into()],
-        })],
-    });
+    let ns = ToolEntry::Namespace(ToolNamespace::new(
+        "crm",
+        [ToolNamespace::new("accounts", [leaf])],
+    ));
     let compiled_ns = client
-        .compile_request(&Request::prompt(model.clone(), "hi").tools([ns.clone()]))
+        .compile_request(&TextRequest::prompt(model.clone(), "hi").tools([ns.clone()]))
         .unwrap();
     assert_eq!(compiled_ns.body["tools"][0]["type"], "namespace");
     assert_eq!(compiled_ns.body["tools"][0]["name"], "crm");
@@ -531,7 +528,9 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 
     let open_ns = client
-        .compile_request(&Request::prompt(open_responses_model("compat", "m"), "hi").tools([ns]))
+        .compile_request(
+            &TextRequest::prompt(open_responses_model("compat", "m"), "hi").tools([ns]),
+        )
         .unwrap();
     assert_eq!(open_ns.body["tools"][0]["type"], "function");
     assert_eq!(open_ns.body["tools"][0]["name"], "crm_accounts_lookup");
@@ -540,7 +539,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     let bad_img = openai::image_generation(ImageGenerationOptions::new().size("not-a-size"));
     assert!(matches!(
         client
-            .compile_request(&Request::prompt(model.clone(), "hi").tools([bad_img]))
+            .compile_request(&TextRequest::prompt(model.clone(), "hi").tools([bad_img]))
             .unwrap_err()
             .reason(),
         AiErrorReason::InvalidRequest { .. }
@@ -551,7 +550,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     assert!(matches!(
         client
             .compile_request(
-                &Request::prompt(open_responses_model("compat", "m"), "hi").tools([valid_img])
+                &TextRequest::prompt(open_responses_model("compat", "m"), "hi").tools([valid_img])
             )
             .unwrap_err()
             .reason(),
@@ -560,7 +559,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
 
     // 6. Effort updates (`configuration_update`) on GPT-6+, suppressed on `reasoningMode: "pro"`.
     let gpt6 = openai_model("gpt-6-luna");
-    let effort_req = Request::messages(
+    let effort_req = TextRequest::messages(
         gpt6.clone(),
         [
             Message::user("first"),
@@ -568,7 +567,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
             Message::user("second"),
         ],
     )
-    .native_entry("reasoningEffort", "high");
+    .reasoning(opencode_ai::ReasoningEffort::High);
     let compiled_eff = client.compile_request(&effort_req).unwrap();
     assert_eq!(compiled_eff.body["reasoning"]["effort"], "low");
     assert!(
@@ -581,7 +580,10 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
 
     // Suppressed in pro mode.
     let pro_eff = client
-        .compile_request(&effort_req.native_entry("reasoningMode", "pro"))
+        .compile_request(
+            &effort_req
+                .native(OpenAiResponsesOptions::default().reasoning_mode(ReasoningMode::Pro)),
+        )
         .unwrap();
     assert!(
         !pro_eff.body["input"]
@@ -602,7 +604,7 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
         "Tool B",
         schema_obj(json!({ "type": "object", "properties": {} })),
     );
-    let tool_update_req = Request::messages(
+    let tool_update_req = TextRequest::messages(
         gpt6,
         [
             Message::user("start"),
@@ -627,17 +629,15 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     }));
 
     // 8. AllowedTools choice lowers to `allowed_tools`.
-    let allowed_req = Request::prompt(model, "hi")
+    let allowed_req = TextRequest::prompt(model, "hi")
         .tools([ToolDefinition::new(
             "a",
             "A",
             schema_obj(json!({ "type": "object", "properties": {} })),
         )])
         .native(
-            OpenAiResponsesOptions::default().allowed_tools(AllowedTools {
-                tool_names: vec!["a".into()],
-                mode: Some("required".into()),
-            }),
+            OpenAiResponsesOptions::default()
+                .allowed_tools(AllowedTools::new(["a"]).mode("required")),
         );
     let compiled_at = client.compile_request(&allowed_req).unwrap();
     assert_eq!(
@@ -646,6 +646,423 @@ fn openai_responses_options_headers_namespaces_tool_updates_and_effort_updates()
     );
 }
 
+// =============================================================================
+// openai-responses.test.ts (hosted `video_read`)
+// =============================================================================
+
+fn video_message() -> Message {
+    Message::user_parts([
+        UserContentPart::Media(MediaPart::new(
+            MediaAsset::from_provider_ref("openai", "file-abc123").media_type("video/mp4"),
+        )),
+        UserContentPart::Text(TextPart::new("When does the color change?")),
+    ])
+}
+
+fn video_message_input() -> Value {
+    json!({
+        "type": "message",
+        "role": "user",
+        "content": [
+            { "type": "input_video_reference", "execution": "server", "file_id": "file-abc123" },
+            { "type": "input_text", "text": "When does the color change?" }
+        ]
+    })
+}
+
+#[test]
+fn lowers_hosted_video_read_tool_and_uploaded_video_reference() {
+    let client = Client::builder().build().unwrap();
+    let model = openai_model("gpt-4.1-mini");
+    let compiled = client
+        .compile_request(
+            &TextRequest::messages(model.clone(), [video_message()]).tools([openai::video_read()]),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled.body["tools"],
+        json!([{ "type": "video_read", "execution": "server" }])
+    );
+    assert_eq!(compiled.body["input"], json!([video_message_input()]));
+
+    let client_mode = ToolDefinition::hosted(
+        "video_read",
+        "Read videos.",
+        "openai",
+        json!({ "type": "video_read", "execution": "client" }),
+    );
+    let err = client
+        .compile_request(&TextRequest::prompt(model, "Watch this.").tools([client_mode]))
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(
+        err.message()
+            .contains("video_read tool supports only server execution")
+    );
+}
+
+#[tokio::test]
+async fn keeps_hosted_video_read_items_and_replays_them_unchanged() {
+    let items = vec![
+        json!({
+            "type": "video_metadata_call",
+            "id": "vmc_1",
+            "call_id": "call_meta",
+            "execution": "server",
+            "file_id": "file-abc123"
+        }),
+        json!({
+            "type": "video_metadata_call_output",
+            "id": "vmco_1",
+            "call_id": "call_meta",
+            "execution": "server",
+            "output": { "duration_seconds": 3, "has_audio": true, "height": 120, "source_fps": 10, "width": 160 }
+        }),
+        json!({
+            "type": "video_read_call",
+            "id": "vrc_1",
+            "call_id": "call_read",
+            "execution": "server",
+            "file_id": "file-abc123",
+            "status": "completed",
+            "start_seconds": 0,
+            "end_seconds": 3,
+            "modalities": ["frames", "audio"],
+            "frames": { "fps": 2, "size": { "width": 48, "height": 36 } },
+            "compression": 0.05
+        }),
+        json!({
+            "type": "video_read_call_output",
+            "id": "vrco_1",
+            "call_id": "call_read",
+            "execution": "server",
+            "status": "completed",
+            "output": {
+                "frames": [{ "timestamp_seconds": 0, "image_url": "data:image/png;base64,AQID" }],
+                "audio": { "start_seconds": 0, "audio_url": "data:audio/pcm;base64,AAAA" }
+            }
+        }),
+    ];
+    let message = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{ "type": "output_text", "text": "Red, then blue at 1.5s." }]
+    });
+    let events = items
+        .iter()
+        .chain([&message])
+        .map(|item| json!({ "type": "response.output_item.done", "item": item }))
+        .chain([json!({
+            "type": "response.completed",
+            "response": { "usage": { "input_tokens": 5, "output_tokens": 1 } }
+        })])
+        .collect();
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(events)
+        .generate(
+            TextRequest::messages(model.clone(), [video_message()]).tools([openai::video_read()]),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                Some((call.id.as_str(), call.name.as_str(), &call.input))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "vmc_1",
+                "video_read",
+                &json!({ "call_id": "call_meta", "execution": "server", "file_id": "file-abc123" })
+            ),
+            ("vmco_1", "video_read", &json!({ "call_id": "call_meta" })),
+            (
+                "vrc_1",
+                "video_read",
+                &json!({
+                    "call_id": "call_read",
+                    "execution": "server",
+                    "file_id": "file-abc123",
+                    "status": "completed",
+                    "start_seconds": 0,
+                    "end_seconds": 3,
+                    "modalities": ["frames", "audio"],
+                    "frames": { "fps": 2, "size": { "width": 48, "height": 36 } },
+                    "compression": 0.05
+                })
+            ),
+            ("vrco_1", "video_read", &json!({ "call_id": "call_read" })),
+        ]
+    );
+    let results: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolResult(ToolResultPart {
+                result: ToolResultValue::Json { value },
+                provider_executed: Some(true),
+                ..
+            }) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, items);
+
+    let compiled = Client::builder()
+        .build()
+        .unwrap()
+        .compile_request(
+            &TextRequest::messages(
+                model,
+                [
+                    video_message(),
+                    Message::assistant(response.message),
+                    Message::user("And the sound?"),
+                ],
+            )
+            .tools([openai::video_read()]),
+        )
+        .unwrap();
+    let expected: Vec<Value> = [video_message_input()]
+        .into_iter()
+        .chain(items)
+        .chain([
+            message,
+            json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "And the sound?" }] }),
+        ])
+        .collect();
+    assert_eq!(compiled.body["input"], Value::Array(expected));
+}
+// =============================================================================
+// openai-responses.test.ts (persistent reasoning)
+// =============================================================================
+
+fn persistent() -> OpenAiResponsesOptions {
+    OpenAiResponsesOptions::default().persistent_reasoning(PersistentReasoning::new("24h"))
+}
+
+#[test]
+fn sends_persistent_reasoning_without_effort_and_adds_the_hosted_clock() {
+    let client = Client::builder().build().unwrap();
+    let model = openai_model("gpt-4.1-mini");
+    let lookup = ToolDefinition::new(
+        "lookup",
+        "Look up a team.",
+        schema_obj(json!({ "type": "object", "properties": { "team": { "type": "string" } } })),
+    );
+    let compiled = client
+        .compile_request(
+            &TextRequest::prompt(model.clone(), "Plan the season.")
+                .tools([lookup])
+                .native(
+                    persistent()
+                        .reasoning_effort(ReasoningEffort::High)
+                        .reasoning_summary("auto")
+                        .truncation(Truncation::Disabled),
+                ),
+        )
+        .unwrap();
+    assert_eq!(
+        compiled.body["reasoning"],
+        json!({ "summary": "auto", "experimental": { "persistent": { "deadline": "24h" } } })
+    );
+    assert!(compiled.body.get("experimental").is_none());
+    assert_eq!(compiled.body["truncation"], "disabled");
+    assert_eq!(
+        compiled.body["tools"],
+        json!([
+            {
+                "type": "function",
+                "name": "lookup",
+                "description": "Look up a team.",
+                "parameters": { "type": "object", "properties": { "team": { "type": "string" } } },
+                "strict": false
+            },
+            { "type": "clock" }
+        ])
+    );
+
+    let err = client
+        .compile_request(
+            &TextRequest::prompt(model, "Plan the season.")
+                .native(persistent().truncation(Truncation::Auto)),
+        )
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    assert!(
+        err.message()
+            .contains("persistent reasoning requires truncation: \"disabled\"")
+    );
+}
+
+#[tokio::test]
+async fn keeps_persistent_reasoning_items_and_replays_them_unchanged_while_it_stays_on() {
+    let items = vec![
+        json!({ "type": "reasoning_deadline", "id": "rd_1", "deadline": "2026-12-12T23:46:17.96Z", "reason": "activated" }),
+        json!({ "type": "reasoning_deadline", "id": "rd_2", "deadline": "2026-12-12T23:46:17.96Z" }),
+        json!({ "type": "current_time_reminder", "id": "ctr_1", "current_time": "2026-12-11T23:46:18.10Z" }),
+        json!({ "type": "clock_call", "id": "cc_1", "call_id": "call_1" }),
+        json!({ "type": "clock_call_output", "id": "cco_1", "call_id": "call_1", "output": "2026-12-11T23:46:20.40Z" }),
+    ];
+    let message = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "phase": "final_answer",
+        "content": [{ "type": "output_text", "text": "23:46 UTC." }]
+    });
+    let events = items
+        .iter()
+        .flat_map(|item| {
+            [
+                json!({ "type": "response.output_item.added", "item": item }),
+                json!({ "type": "response.output_item.done", "item": item }),
+            ]
+        })
+        .chain([
+            json!({ "type": "response.output_item.done", "item": message }),
+            json!({
+                "type": "response.completed",
+                "response": { "usage": { "input_tokens": 5, "output_tokens": 1 } }
+            }),
+        ])
+        .collect();
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(events)
+        .generate(
+            TextRequest::messages(model.clone(), [Message::user("What time is it?")])
+                .native(persistent()),
+        )
+        .await
+        .unwrap();
+
+    let calls: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolCall(call) => {
+                Some((call.id.as_str(), call.name.as_str(), &call.input))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        vec![
+            (
+                "rd_1",
+                "reasoning_deadline",
+                &json!({ "deadline": "2026-12-12T23:46:17.96Z", "reason": "activated" })
+            ),
+            (
+                "rd_2",
+                "reasoning_deadline",
+                &json!({ "deadline": "2026-12-12T23:46:17.96Z" })
+            ),
+            (
+                "ctr_1",
+                "current_time_reminder",
+                &json!({ "current_time": "2026-12-11T23:46:18.10Z" })
+            ),
+            ("cc_1", "clock", &json!({ "call_id": "call_1" })),
+            ("cco_1", "clock", &json!({ "call_id": "call_1" })),
+        ]
+    );
+    let results: Vec<_> = response
+        .message
+        .content
+        .iter()
+        .filter_map(|part| match part {
+            AssistantContentPart::ToolResult(ToolResultPart {
+                result: ToolResultValue::Json { value },
+                provider_executed: Some(true),
+                ..
+            }) => Some(value.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, items);
+
+    let answer = json!({
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "status": "completed",
+        "content": [{ "type": "output_text", "text": "23:46 UTC." }],
+        "phase": "final_answer"
+    });
+    let question = json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "What time is it?" }] });
+    let and_now = json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "And now?" }] });
+    let follow_up = TextRequest::messages(
+        model,
+        [
+            Message::user("What time is it?"),
+            Message::assistant(response.message),
+            Message::user("And now?"),
+        ],
+    );
+    let client = Client::builder().build().unwrap();
+    let on = client
+        .compile_request(&follow_up.clone().native(persistent()))
+        .unwrap();
+    let expected: Vec<Value> = [question.clone()]
+        .into_iter()
+        .chain(items)
+        .chain([answer.clone(), and_now.clone()])
+        .collect();
+    assert_eq!(on.body["input"], Value::Array(expected));
+
+    // OpenAI treats a history with timing items as persistent, so turning it off drops them.
+    let off = client.compile_request(&follow_up).unwrap();
+    assert_eq!(off.body["input"], json!([question, answer, and_now]));
+    assert!(off.body.get("tools").is_none());
+}
+
+#[tokio::test]
+async fn maps_reasoning_deadline_exceeded_to_stop_and_keeps_raw_reason() {
+    let model = openai_model("gpt-4.1-mini");
+    let response = client_sse(vec![
+        json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "message",
+                "id": "msg_1",
+                "role": "assistant",
+                "status": "completed",
+                "content": [{ "type": "output_text", "text": "Progress so far." }]
+            }
+        }),
+        json!({
+            "type": "response.incomplete",
+            "response": {
+                "incomplete_details": { "reason": "reasoning_deadline_exceeded" },
+                "usage": { "input_tokens": 5, "output_tokens": 3 }
+            }
+        }),
+    ])
+    .generate(TextRequest::prompt(model, "Keep working.").native(persistent()))
+    .await
+    .unwrap();
+    assert_eq!(response.finish.reason, FinishReason::Stop);
+    assert_eq!(
+        response.finish.raw.as_deref(),
+        Some("reasoning_deadline_exceeded")
+    );
+}
 // =============================================================================
 // openai-compatible-responses.test.ts (Copilot item IDs, content filters, billing)
 // =============================================================================
@@ -674,7 +1091,7 @@ async fn copilot_changing_item_ids_content_filters_and_billing() {
     ]);
 
     let res = client
-        .generate(Request::prompt(
+        .generate(TextRequest::prompt(
             open_responses_model("copilot", "gpt-5"),
             "hi",
         ))
@@ -694,18 +1111,12 @@ async fn copilot_changing_item_ids_content_filters_and_billing() {
 
 #[tokio::test]
 async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
-    let freeform_caps = Capabilities {
-        tools: Some(ToolCapabilities {
-            freeform: Some(vec![
-                opencode_ai::FreeformFormat::Text,
-                opencode_ai::FreeformFormat::Lark,
-                opencode_ai::FreeformFormat::Regex,
-            ]),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let model = openai::provider()
+    let freeform_caps = Capabilities::new().tools(ToolCapabilities::new().freeform(vec![
+        opencode_ai::schema::options::FreeformFormat::Text,
+        opencode_ai::schema::options::FreeformFormat::Lark,
+        opencode_ai::schema::options::FreeformFormat::Regex,
+    ]));
+    let model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with(
             "gpt-5.4-mini",
@@ -727,11 +1138,11 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
             "required": ["code"]
         })),
     )
-    .with_freeform(Freeform::Text);
+    .freeform(Freeform::text().field("code"));
 
     let client = Client::builder().build().unwrap();
     let compiled = client
-        .compile_request(&Request::prompt(model.clone(), "run").tools([run_tool.clone()]))
+        .compile_request(&TextRequest::prompt(model.clone(), "run").tools([run_tool.clone()]))
         .unwrap();
     assert_eq!(compiled.body["tools"][0]["type"], "custom");
     assert_eq!(compiled.body["tools"][0]["format"]["type"], "grammar");
@@ -753,7 +1164,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     ]);
 
     let res = stream_client
-        .generate(Request::prompt(model.clone(), "run").tools([run_tool.clone()]))
+        .generate(TextRequest::prompt(model.clone(), "run").tools([run_tool.clone()]))
         .await
         .unwrap();
     let call = res.message.tool_calls()[0];
@@ -769,7 +1180,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     // 3. Replaying the call preserves the exact saved header line AND item id (`ctc_1`).
     let replay_compiled = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 model.clone(),
                 [
                     Message::user("run"),
@@ -794,13 +1205,13 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     assert_eq!(input[2]["type"], "custom_tool_call_output");
 
     // 4. Switching to a model without freeform capabilities replays as `function_call` and drops `ctc_1` item id!
-    let plain_model = openai::provider()
+    let plain_model = openai::OpenAi::from_env()
         .api_key("test")
         .model_with("gpt-4.1-mini", ModelDefinition::api("responses"))
         .unwrap();
     let plain_compiled = client
         .compile_request(
-            &Request::messages(
+            &TextRequest::messages(
                 plain_model,
                 [
                     Message::user("run"),
@@ -828,7 +1239,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
     ]);
     let mut st = bad_header_client
         .stream(
-            Request::prompt(model, "run").tools([ToolDefinition::new(
+            TextRequest::prompt(model, "run").tools([ToolDefinition::new(
                 "run",
                 "Run code.",
                 schema_obj(json!({
@@ -837,7 +1248,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
                     "required": ["code"]
                 })),
             )
-            .with_freeform(Freeform::Text)]),
+            .freeform(Freeform::text().field("code"))]),
         )
         .await
         .unwrap();

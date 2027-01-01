@@ -146,7 +146,7 @@ const exists = (target: string) =>
       () => false,
     ),
   )
-const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
+const it = testEffect(Layer.succeed(Flag.Overrides, "-full_codemode"))
 const withTempTool = <A, E, R>(body: (directory: string, registry: Tool.Interface) => Effect.Effect<A, E, R>) =>
   withTempDir((tmp) => {
     reset()
@@ -165,7 +165,7 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              const definitions = yield* toolDefinitions(registry)
+              const definitions = yield* toolDefinitions(registry, undefined, { tools: { direct: new Set(["patch"]) } })
               expect(definitions.map((tool) => tool.name)).toEqual(["patch", "execute"])
               expect(definitions[0]?.outputSchema).toEqual({ type: "object", additionalProperties: false })
               expect(definitions[0]?.freeform).toEqual({
@@ -227,7 +227,7 @@ describe("PatchTool", () => {
                   },
                 },
               ])
-              expect(readsBeforeEditApproval).toBe(2)
+              expect(readsBeforeEditApproval).toBe(3)
               expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "nested/new.txt"), "utf8"))).toBe(
                 "created\n",
               )
@@ -289,6 +289,18 @@ describe("PatchTool", () => {
           { file: "trailing.txt", additions: 0, deletions: 1 },
           { file: "unterminated.txt", additions: 0, deletions: 1 },
         ])
+      }),
+    ),
+  )
+
+  it.live("keeps a deleted file's indentation in its recorded patch (#76975)", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.writeFile(path.join(directory, "receipt.txt"), "    total = 3\n"))
+        const settled = yield* executeTool(registry, call("*** Begin Patch\n*** Delete File: receipt.txt\n*** End Patch"))
+        expect(settled.status).toBe("completed")
+        if (settled.status !== "completed") return
+        expect(settled.metadata?.files?.[0]?.patch).toContain("\n-    total = 3\n")
       }),
     ),
   )
@@ -1203,12 +1215,23 @@ describe("PatchTool", () => {
         Effect.andThen(
           withTool(tmp.path, (registry) =>
             Effect.gen(function* () {
-              expect(
-                yield* executeTool(
-                  registry,
-                  call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
-                ),
-              ).toMatchObject({ status: "completed" })
+              const settled = yield* executeTool(
+                registry,
+                call("*** Begin Patch\n*** Add File: existing.txt\n+replacement\n*** End Patch"),
+              )
+              expect(settled).toMatchObject({
+                status: "completed",
+                content: [{ type: "text", text: "Success. Updated the following files:\nM existing.txt" }],
+              })
+              const replaced = {
+                file: "existing.txt",
+                status: "modified",
+                additions: 1,
+                deletions: 1,
+                patch: expect.stringContaining("-sentinel\n+replacement"),
+              }
+              if (settled.status === "completed") expect(settled.metadata).toMatchObject({ files: [replaced] })
+              expect(assertions).toMatchObject([{ action: "edit", metadata: { files: [replaced] } }])
               expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("replacement\n")
             }),
           ),

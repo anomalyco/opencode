@@ -31,12 +31,20 @@ export const docsInstalls = [
   { label: "vite+", code: "vp install -g @opencode/cli" },
   { label: "aur", code: installs[4].command },
   { label: "mise", code: "mise use -g opencode" },
+  { label: "winget", code: "winget install --id Anomaly.OpenCode --exact" },
 ]
 
 /** The v2 SDK (@opencode/sdk, dist-tag latest = 2.2.5). */
 export const sdkInstalls = [
   { id: "npm", command: "npm i @opencode/sdk" },
   { id: "bun", command: "bun add @opencode/sdk" },
+] as const
+
+/** @opencode/ai and opencode-ai (Rust) install commands. */
+export const aiInstalls = [
+  { id: "bun", command: "bun add @opencode/ai" },
+  { id: "npm", command: "npm i @opencode/ai" },
+  { id: "cargo", command: "cargo add opencode-ai" },
 ] as const
 
 /** The desktop app's Homebrew cask (opencode-desktop = 2.2.5). */

@@ -20,7 +20,7 @@ use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const VOLCENGINE_BASE_URL: &str = "https://ark.cn-beijing.volces.com/api/v3";
@@ -52,40 +52,144 @@ const FAILURES: &[(&str, FailureKind)] = &[
 
 /// Typed native options for Seedance Video.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SeedanceVideoOptions {
+    /// Draft task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft_task: Option<Value>,
+    /// Draft.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<bool>,
+    /// Frames.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub frames: Option<u64>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Camera fixed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub camera_fixed: Option<bool>,
+    /// Watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<bool>,
+    /// Return last frame.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_last_frame: Option<bool>,
+    /// Omni reference task type.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub omni_reference_task_type: Option<String>,
+    /// Output format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Service tier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_tier: Option<String>,
+    /// Callback URL.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callback_url: Option<String>,
+    /// Execution expires after.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub execution_expires_after: Option<u64>,
+    /// Priority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub priority: Option<i64>,
+    /// Safety identifier.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<SeedanceVideoOptions> for NativeOptions {
+impl SeedanceVideoOptions {
+    /// Create a new `SeedanceVideoOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set draft task.
+    pub fn draft_task(mut self, draft_task: Value) -> Self {
+        self.draft_task = Some(draft_task);
+        self
+    }
+
+    /// Set draft.
+    pub fn draft(mut self, draft: bool) -> Self {
+        self.draft = Some(draft);
+        self
+    }
+
+    /// Set frames.
+    pub fn frames(mut self, frames: u64) -> Self {
+        self.frames = Some(frames);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set camera fixed.
+    pub fn camera_fixed(mut self, camera_fixed: bool) -> Self {
+        self.camera_fixed = Some(camera_fixed);
+        self
+    }
+
+    /// Set watermark.
+    pub fn watermark(mut self, watermark: bool) -> Self {
+        self.watermark = Some(watermark);
+        self
+    }
+
+    /// Set return last frame.
+    pub fn return_last_frame(mut self, return_last_frame: bool) -> Self {
+        self.return_last_frame = Some(return_last_frame);
+        self
+    }
+
+    /// Set omni reference task type.
+    pub fn omni_reference_task_type(mut self, omni_reference_task_type: impl Into<String>) -> Self {
+        self.omni_reference_task_type = Some(omni_reference_task_type.into());
+        self
+    }
+
+    /// Set output format.
+    pub fn output_format(mut self, output_format: impl Into<String>) -> Self {
+        self.output_format = Some(output_format.into());
+        self
+    }
+
+    /// Set service tier.
+    pub fn service_tier(mut self, service_tier: impl Into<String>) -> Self {
+        self.service_tier = Some(service_tier.into());
+        self
+    }
+
+    /// Set callback url.
+    pub fn callback_url(mut self, callback_url: impl Into<String>) -> Self {
+        self.callback_url = Some(callback_url.into());
+        self
+    }
+
+    /// Set execution expires after.
+    pub fn execution_expires_after(mut self, execution_expires_after: u64) -> Self {
+        self.execution_expires_after = Some(execution_expires_after);
+        self
+    }
+
+    /// Set priority.
+    pub fn priority(mut self, priority: i64) -> Self {
+        self.priority = Some(priority);
+        self
+    }
+
+    /// Set safety identifier.
+    pub fn safety_identifier(mut self, safety_identifier: impl Into<String>) -> Self {
+        self.safety_identifier = Some(safety_identifier.into());
+        self
+    }
+}
+
+impl From<SeedanceVideoOptions> for NativeMap {
     fn from(options: SeedanceVideoOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -172,7 +276,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         for asset in &request.references {
             content.push(reference_item(asset, provider)?);
         }
-        if let Some(draft_task) = request.native.get("draft_task")
+        if let Some(draft_task) = request.native_raw.get("draft_task")
             && !draft_task.is_null()
         {
             content.push(json!({ "type": "draft_task", "draft_task": draft_task }));
@@ -185,7 +289,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
         );
         body.insert("content".into(), Value::Array(content));
         if let Some(dur) = request.duration
-            && let Some(num) = json_number_f64(dur)
+            && let Some(num) = json_number_f64(dur.as_secs_f64())
         {
             body.insert("duration".into(), num);
         }
@@ -198,14 +302,18 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             body.insert("ratio".into(), Value::String(ratio.to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.clone()));
+            let value = match res {
+                Resolution::K4 => "4k",
+                _ => res.as_str(),
+            };
+            body.insert("resolution".into(), Value::String(value.to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
         }
 
         let mut native_out = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "draft_task" {
                 continue;
             }
@@ -214,9 +322,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -229,7 +335,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             let (_output, decoded): (_, SeedanceStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }

@@ -4,7 +4,7 @@ import {
   type AIError,
   type LanguageModelSanitizerCompatibility,
   type StreamEvent,
-  type LLMRequest,
+  type TextRequest,
   type ProtocolID,
 } from "../schema/index.js"
 import { flattenRequest } from "../protocols/shared.js"
@@ -14,7 +14,7 @@ import type { ToolUpdateEncoding } from "../tool-updates.js"
  * The semantic API contract of one model server family.
  *
  * A `Protocol` owns the parts of a route that are intrinsic to "what does
- * this API look like": how a common `LLMRequest` becomes a provider-native
+ * this API look like": how a common `TextRequest` becomes a provider-native
  * body and how the streaming response decodes back into common `StreamEvent`s.
  *
  * Examples:
@@ -48,35 +48,32 @@ export interface Protocol<Body, Frame, Event, State> {
   readonly body: ProtocolBody<Body>
   /** Response side: streaming state machine. */
   readonly stream: ProtocolStream<Frame, Event, State>
-  /** Whether `body.from` lowers `Message.effort(...)` markers; wrappers around another `body.from` must forward it. */
-  readonly supportsEffortUpdates?: (request: LLMRequest) => boolean
-  /** Tool changes `body.from` can send in place of `Message.tools(...)` markers; wrappers around another `body.from` must forward it. */
+  /** Whether `body.from` lowers `Message.effort(...)` markers. */
+  readonly supportsEffortUpdates?: (request: TextRequest) => boolean
+  /** Tool changes `body.from` can send in place of `Message.tools(...)` markers. */
   readonly toolUpdates?: ToolUpdateEncoding
-  /** Whether `body.from` sends async tools and `running` results; other routes fold them into ordinary calls. Wrappers around another `body.from` must forward it. */
+  /** Whether `body.from` sends async tools and `running` results; other routes fold them into ordinary calls. */
   readonly asyncTools?: boolean
-  /** Whether `body.from` sends tool namespaces natively; otherwise `make` hands it flattened requests. Wrappers around another `body.from` must forward it. */
+  /** Whether `body.from` sends tool namespaces natively; otherwise `make` hands it flattened requests. */
   readonly namespaces?: boolean
-  /** Tool schema sanitizer for every model on this protocol unless the model's compatibility sets one; wrappers around another `body.from` must forward it. */
+  /** Tool schema sanitizer for every model on this protocol unless the model's compatibility sets one. */
   readonly sanitizer?: LanguageModelSanitizerCompatibility
-  /**
-   * The `native` keys this API types, which `body.from` maps or drops; `withNative` sends every other key as written.
-   * Wrappers around another `body.from` must add the keys they read.
-   */
+  /** The `native` keys this API types, which `body.from` maps or drops; `withNative` sends every other key as written. */
   readonly nativeKeys: ReadonlyArray<string>
-  /** The body field unknown `native` keys merge into, instead of the top level. Wrappers must forward it. */
+  /** The body field unknown `native` keys merge into, instead of the top level. */
   readonly nativeField?: string
 }
 
 export interface ProtocolBody<Body> {
-  /** Build the provider-native body from a common `LLMRequest`. */
-  readonly from: (request: LLMRequest) => Effect.Effect<Body, AIError>
+  /** Build the provider-native body from a common `TextRequest`. */
+  readonly from: (request: TextRequest) => Effect.Effect<Body, AIError>
 }
 
 export interface ProtocolStream<Frame, Event, State> {
   /** Schema for one decoded streaming event, decoded from a transport frame. */
   readonly event: Schema.Codec<Event, Frame>
   /** Initial parser state. Called once per response with the resolved request. */
-  readonly initial: (request: LLMRequest) => State
+  readonly initial: (request: TextRequest) => State
   /** Translate one event into emitted `StreamEvent`s plus the next state. */
   readonly step: (state: State, event: Event) => Effect.Effect<readonly [State, ReadonlyArray<StreamEvent>], AIError>
   /** Optional request-completion signal for transports that do not end naturally. */
@@ -88,7 +85,7 @@ export interface ProtocolStream<Frame, Event, State> {
 /**
  * Construct a `Protocol` from its body and stream pieces:
  *
- * - `body.from` builds the provider body from the common `LLMRequest`.
+ * - `body.from` builds the provider body from the common `TextRequest`.
  * - `stream.event` infers the decoded streaming event and the wire frame.
  * - `stream.initial`, `stream.step`, and `stream.onHalt` infer the parser state.
  *
@@ -96,17 +93,56 @@ export interface ProtocolStream<Frame, Event, State> {
  * without explicit type arguments; the schemas and parser functions are the
  * source of truth.
  */
+const rawFrom = new WeakMap<ProtocolBody<any>, ProtocolBody<any>["from"]>()
+
 export const make = <Body, Frame, Event, State>(
   input: Protocol<Body, Frame, Event, State>,
-): Protocol<Body, Frame, Event, State> =>
-  input.namespaces
-    ? input
-    : { ...input, body: { ...input.body, from: (request) => input.body.from(flattenRequest(request)) } }
+): Protocol<Body, Frame, Event, State> => {
+  if (input.namespaces) return input
+  const body: ProtocolBody<Body> = { ...input.body, from: (request) => input.body.from(flattenRequest(request)) }
+  rawFrom.set(body, input.body.from)
+  return { ...input, body }
+}
+
+/**
+ * Derive a protocol from an existing one: forwards every capability flag, appends `nativeKeys`, and flattens tool
+ * namespaces at most once (passing the un-flattened `base` builder to `from`).
+ */
+export const extend = <
+  InnerBody,
+  Frame,
+  InnerEvent,
+  InnerState,
+  Body = InnerBody,
+  Event = InnerEvent,
+  State = InnerState,
+>(
+  inner: Protocol<InnerBody, Frame, InnerEvent, InnerState>,
+  patch: {
+    readonly id?: ProtocolID
+    readonly nativeKeys?: ReadonlyArray<string>
+    readonly from?: (
+      request: TextRequest,
+      base: (request: TextRequest) => Effect.Effect<InnerBody, AIError>,
+    ) => Effect.Effect<Body, AIError>
+    readonly stream?: ProtocolStream<Frame, Event, State>
+  },
+): Protocol<Body, Frame, Event, State> => {
+  const base = (rawFrom.get(inner.body) ?? inner.body.from) as ProtocolBody<InnerBody>["from"]
+  const from = (patch.from ? (request: TextRequest) => patch.from!(request, base) : base) as ProtocolBody<Body>["from"]
+  return make({
+    ...inner,
+    id: patch.id ?? inner.id,
+    nativeKeys: patch.nativeKeys ? [...inner.nativeKeys, ...patch.nativeKeys] : inner.nativeKeys,
+    body: { from },
+    stream: (patch.stream ?? inner.stream) as ProtocolStream<Frame, Event, State>,
+  })
+}
 
 /** `body` with the request's unknown `native` keys merged under it: a field `body.from` mapped wins a collision. */
 export const withNative = <Body>(
   protocol: Pick<Protocol<Body, unknown, unknown, unknown>, "nativeKeys" | "nativeField">,
-  request: LLMRequest,
+  request: TextRequest,
   body: Body,
 ): Body => {
   const unknown = Object.fromEntries(

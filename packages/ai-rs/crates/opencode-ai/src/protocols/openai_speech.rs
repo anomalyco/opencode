@@ -19,7 +19,7 @@ use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, pcm, pull_raw_audio_stream,
 };
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -27,28 +27,29 @@ pub const PATH: &str = "/audio/speech";
 const PCM_SAMPLE_RATE: u32 = 24000;
 const FORMATS: &[&str] = &["mp3", "opus", "aac", "flac", "wav", "pcm"];
 
-/// Typed provider-native options for OpenAI Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for OpenAI Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiSpeechOptions {
+    /// Stream format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stream_format: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl OpenAiSpeechOptions {
+    /// Create a new `OpenAiSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set stream format.
     pub fn stream_format(mut self, format: impl Into<String>) -> Self {
         self.stream_format = Some(format.into());
         self
     }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
 }
 
-impl From<OpenAiSpeechOptions> for NativeOptions {
+impl From<OpenAiSpeechOptions> for NativeMap {
     fn from(options: OpenAiSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -58,7 +59,10 @@ impl From<OpenAiSpeechOptions> for NativeOptions {
 }
 
 #[derive(Debug, Default)]
-pub struct OpenAiSpeechProtocol;
+pub struct OpenAiSpeechProtocol {
+    /// OpenAI rejects `language`; a host that accepts it sends it.
+    language: bool,
+}
 
 fn supports_sse(model_id: &str) -> bool {
     !matches!(model_id, "tts-1" | "tts-1-hd")
@@ -180,7 +184,7 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
         let provider = request.model.provider();
         let route = request.model.api().name();
 
-        if request.language.is_some() {
+        if request.language.is_some() && !self.language {
             return Err(AiError::unsupported_for(
                 "media.language",
                 provider,
@@ -196,7 +200,7 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && !FORMATS.contains(&format)
         {
             return Err(AiError::unsupported_for(
@@ -227,23 +231,27 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
             body.insert("instructions".into(), Value::String(instructions.clone()));
         }
         if let Some(format) = &request.format {
-            body.insert("response_format".into(), Value::String(format.clone()));
+            body.insert(
+                "response_format".into(),
+                Value::String(format.as_str().to_owned()),
+            );
         }
         if let Some(speed) = request.speed
             && let Some(num) = json_number_f64(speed.get())
         {
             body.insert("speed".into(), num);
         }
+        if let Some(language) = &request.language {
+            body.insert("language".into(), Value::String(language.clone()));
+        }
         if mode == MediaMode::Stream && supports_sse(request.model.id()) {
             body.insert("stream_format".into(), Value::String("sse".into()));
         }
 
-        if !request.native.is_empty() {
-            deep_merge_json(&mut body, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut body, request.native_raw.clone());
         }
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }
@@ -373,5 +381,51 @@ impl SpeechProtocol for OpenAiSpeechProtocol {
 
 /// Construct the reusable OpenAI Speech [`Api`].
 pub fn api() -> Api {
-    Api::speech("openai-speech", Arc::new(OpenAiSpeechProtocol))
+    Api::speech("openai-speech", Arc::new(OpenAiSpeechProtocol::default()))
+}
+
+/// The OpenAI Speech [`Api`] for hosts whose `/audio/speech` also takes a `language`.
+pub fn api_with_language() -> Api {
+    Api::speech(
+        "openai-speech",
+        Arc::new(OpenAiSpeechProtocol { language: true }),
+    )
+}
+
+#[cfg(all(test, feature = "opencode", feature = "openai"))]
+mod tests {
+    use serde_json::Value;
+
+    use super::{MediaBody, MediaMode};
+    use crate::api::ApiImpl;
+    use crate::media::speech::SpeechRequest;
+    use crate::providers::{OpenAi, OpenCode};
+    use crate::{AiErrorReason, Model, Result};
+
+    fn encode(model: Model) -> Result<MediaBody> {
+        let ApiImpl::Speech(protocol) = &model.api().implementation else {
+            panic!("{} is not a speech API", model.api().name());
+        };
+        protocol.encode_request(
+            &SpeechRequest::new(model.clone(), "Hola").language("es"),
+            MediaMode::Generate,
+        )
+    }
+
+    #[test]
+    fn sends_a_language_to_zen_which_openai_rejects() {
+        let zen =
+            encode(OpenCode::from_env().speech("gpt-4o-mini-tts")).expect("Zen takes a language");
+        assert_eq!(
+            zen.json_object().and_then(|body| body.get("language")),
+            Some(&Value::from("es"))
+        );
+
+        let openai = encode(OpenAi::from_env().speech("gpt-4o-mini-tts"))
+            .expect_err("OpenAI rejects a language");
+        assert!(matches!(
+            openai.reason(),
+            AiErrorReason::Unsupported { operation, .. } if operation == "media.language"
+        ));
+    }
 }

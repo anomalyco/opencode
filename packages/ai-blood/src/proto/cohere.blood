@@ -1,0 +1,816 @@
+/// Cohere v2 native chat streaming wire codec (`namespace ai`, prefix `aicoh_`).
+/// Pure Sans-I/O codec matching `https://api.cohere.com/v2/chat` (Bearer auth) and
+/// upstream `packages/ai/src/protocols/cohere-chat.ts`.
+/// The OpenAI-compatible Cohere endpoint (`https://api.cohere.ai/compatibility/v1/chat/completions`)
+/// stays on `src/proto/openai_chat.blood`.
+namespace ai
+
+/// Default Cohere v2 native API base URL.
+pub const COHERE_DEFAULT_BASE_URL: str = "https://api.cohere.com/v2"
+
+/// Default Cohere v2 native chat endpoint URL.
+pub const COHERE_DEFAULT_ENDPOINT: str = "https://api.cohere.com/v2/chat"
+
+@derive(Copy, Eq)
+priv enum AicohContentPhase {
+    Start,
+    Delta,
+}
+
+/// Incremental decoder state for one Cohere v2 `/v2/chat` SSE response stream.
+pub struct CohereState {
+    priv step_started: bool = false,
+    priv blocks: Vec<StreamBlock> = [],
+    priv tool_plan_open: bool = false,
+    priv tools: Vec<StreamToolSlot> = [],
+    priv tool_id_owners: std.BTreeMap<str, u64> = std.BTreeMap.new<str, u64>(),
+    priv finish_reason: Option<FinishReason> = .None,
+    priv raw_finish: str = "",
+    priv usage: Usage = Usage {},
+    priv lifecycle: StreamLifecycle = .Open,
+}
+
+/// Allocates a fresh Cohere v2 streaming decoder state.
+pub fn cohere_state_new() -> CohereState {
+    CohereState {}
+}
+
+@derive(std.Json)
+priv struct AicohSimpleMsgJson {
+    role: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct AicohTextPartJson {
+    @std.Json(rename: "type") kind: str,
+    text: str,
+}
+
+@derive(std.Json)
+priv struct AicohImageUrlInnerJson {
+    url: str,
+}
+
+@derive(std.Json)
+priv struct AicohImageUrlPartJson {
+    @std.Json(rename: "type") kind: str,
+    image_url: AicohImageUrlInnerJson,
+}
+
+@derive(std.Json)
+priv struct AicohThinkingPartJson {
+    @std.Json(rename: "type") kind: str,
+    thinking: str,
+}
+
+@derive(std.Json)
+priv struct AicohToolFnJson {
+    name: str,
+    arguments: str,
+}
+
+@derive(std.Json)
+priv struct AicohToolCallJson {
+    id: str,
+    @std.Json(rename: "type") kind: str,
+    function: AicohToolFnJson,
+}
+
+@derive(std.Json)
+priv struct AicohUserMsgJson {
+    role: str,
+    @std.Json(raw: true, omit_empty: true) content: str,
+}
+
+@derive(std.Json)
+priv struct AicohAssistantMsgJson {
+    role: str,
+    @std.Json(raw: true, omit_empty: true) content: str,
+    @std.Json(omit_empty: true) tool_calls: Vec<AicohToolCallJson>,
+    @std.Json(omit_empty: true) tool_plan: str,
+}
+
+@derive(std.Json)
+priv struct AicohToolMsgJson {
+    role: str,
+    tool_call_id: str,
+    @std.Json(raw: true) content: str,
+}
+
+@derive(std.Json)
+priv struct AicohToolDefFnJson {
+    name: str,
+    description: str,
+    @std.Json(raw: true) parameters: str,
+}
+
+@derive(std.Json)
+priv struct AicohToolDefJson {
+    @std.Json(rename: "type") kind: str,
+    function: AicohToolDefFnJson,
+}
+
+@derive(std.Json)
+priv struct AicohRequestJson {
+    model: str,
+    @std.Json(raw: true) messages: str,
+    stream: bool,
+    @std.Json(omit_empty: true) tools: Vec<AicohToolDefJson>,
+    @std.Json(omit_empty: true) tool_choice: str,
+    @std.Json(omit_empty: true) max_tokens: Option<u64>,
+    @std.Json(raw: true, omit_empty: true) temperature: str,
+    @std.Json(raw: true, omit_empty: true) p: str,
+    @std.Json(omit_empty: true) k: Option<u64>,
+    @std.Json(omit_empty: true) seed: Option<u64>,
+    @std.Json(omit_empty: true) stop_sequences: Vec<str>,
+    @std.Json(raw: true, omit_empty: true) frequency_penalty: str,
+    @std.Json(raw: true, omit_empty: true) presence_penalty: str,
+}
+
+/// Resolves the Cohere v2 native chat endpoint URL (defaults to `https://api.cohere.com/v2/chat`),
+/// preserving any trailing `?query` or `#fragment` suffix after the resolved `/chat` path.
+pub fn cohere_http_endpoint(base_url: str) -> str {
+    let trimmed: str = base_url.trim()
+    if trimmed.len() == 0u64 { return COHERE_DEFAULT_ENDPOINT }
+    let qpos_opt: Option<u64> = ais_find_from(trimmed, "?", 0u64)
+    let hpos_opt: Option<u64> = ais_find_from(trimmed, "#", 0u64)
+    let split_opt: Option<u64> = match (qpos_opt, hpos_opt) {
+        (.Some(q), .Some(h)) => .Some(if q < h { q } else { h }),
+        (.Some(q), .None) => .Some(q),
+        (.None, .Some(h)) => .Some(h),
+        (.None, .None) => .None,
+    }
+    let raw_path: str = ""
+    let suffix: str = ""
+    if split_opt is .Some(pos) {
+        if pos > 0u64 { raw_path = trimmed[0u64..pos].clone() }
+        suffix = trimmed[pos..trimmed.len()].clone()
+    } else {
+        raw_path = trimmed
+    }
+    let cleaned: str = ais_trim_trailing_slashes(raw_path)
+    let path: str = if cleaned.len() == 0u64 {
+        COHERE_DEFAULT_ENDPOINT
+    } else if url_path_ends_with(cleaned, "/chat") {
+        cleaned
+    } else {
+        "${cleaned}/chat"
+    }
+    if suffix.len() > 0u64 { return "${path}${suffix}" }
+    path
+}
+
+/// Builds Cohere v2 HTTP headers (`Content-Type: application/json` and `Authorization: Bearer ...`).
+pub fn cohere_http_headers(api_key: str) -> Vec<Header> {
+    let hs: Vec<Header> = [Header { name: "Content-Type", value: "application/json" }]
+    if api_key.len() > 0u64 {
+        hs.push(Header { name: "Authorization", value: "Bearer ${api_key}" })
+    }
+    hs
+}
+
+priv fn aicoh_encode_system_msg(parts: Vec<Part>, seen_non_system: bool) -> Option<str> fails { Error } {
+    let text_b = std.bytes.Bytes.new()
+    for pi: u64 in 0u64..parts.len() {
+        match parts[pi] {
+            .Text { text, .. } => {
+                if !seen_non_system { text_b.push_str(text) }
+            }
+            .Reasoning | .ToolCall | .ToolResult | .Media => {
+                fail ais_invalid_req("Cohere Chat system messages only support text parts")
+            }
+        }
+    }
+    if seen_non_system {
+        let wrapped: str = ais_wrap_system_update(parts)
+        if wrapped.len() == 0u64 { return .None }
+        return .Some(std.json.encode<AicohSimpleMsgJson>(AicohSimpleMsgJson { role: "user", content: wrapped }))
+    }
+    let text_s: str = text_b.to_str() ?? ""
+    if text_s.len() == 0u64 { return .None }
+    .Some(std.json.encode<AicohSimpleMsgJson>(AicohSimpleMsgJson { role: "system", content: text_s }))
+}
+
+priv fn aicoh_require_image_mime(media_type: str) fails { Error } {
+    if !ais_media_base_type(media_type).starts_with("image/") {
+        fail ais_invalid_req("Cohere Chat does not support media type ${media_type}")
+    }
+}
+
+priv fn aicoh_encode_image_part(media: MediaPart) -> str fails { Error } {
+    let url: str = match ais_media_inline(media) {
+        .Inline { media_type, data_base64, .. } => {
+            aicoh_require_image_mime(media_type)?
+            ais_media_data_url(media_type, data_base64)
+        }
+        .Invalid => {
+            fail ais_invalid_req("Cohere Chat media has invalid inline data or media type")
+        }
+        .Absent => {
+            aicoh_require_image_mime(media.media_type)?
+            let http_url = ais_media_http_url(media)
+            if http_url.len() == 0u64 {
+                fail ais_invalid_req("Cohere Chat image media requires inline base64 data or an http(s) URL")
+            }
+            http_url
+        }
+    }
+    let item = AicohImageUrlPartJson {
+        kind: "image_url",
+        image_url: AicohImageUrlInnerJson { url },
+    }
+    std.json.encode<AicohImageUrlPartJson>(item)
+}
+
+priv fn aicoh_encode_user_msg(parts: Vec<Part>) -> str fails { Error } {
+    let content_b = std.bytes.Bytes.new()
+    for pi: u64 in 0u64..parts.len() {
+        match parts[pi] {
+            .Text { text, .. } => {
+                let item = AicohTextPartJson { kind: "text", text: text.clone() }
+                ais_push_json_item(mut content_b, std.json.encode<AicohTextPartJson>(item))
+            }
+            .Media { media } => {
+                ais_push_json_item(mut content_b, aicoh_encode_image_part(media)?)
+            }
+            .Reasoning | .ToolCall | .ToolResult => {
+                fail ais_invalid_req("Cohere Chat user messages only support text and media parts")
+            }
+        }
+    }
+    let content: str = if content_b.len() > 0u64 { ais_wrap_array(mut content_b) } else { "" }
+    std.json.encode<AicohUserMsgJson>(AicohUserMsgJson { role: "user", content })
+}
+
+priv fn aicoh_encode_assistant_msg(parts: Vec<Part>) -> Option<str> fails { Error } {
+    let content_b = std.bytes.Bytes.new()
+    let plan_b = std.bytes.Bytes.new()
+    let tool_calls: Vec<AicohToolCallJson> = []
+    for pi: u64 in 0u64..parts.len() {
+        let part: Part = parts[pi].clone()
+        match part {
+            .Text { text, .. } => {
+                let item = AicohTextPartJson { kind: "text", text }
+                ais_push_json_item(mut content_b, std.json.encode<AicohTextPartJson>(item))
+            }
+            .Reasoning { text, field, .. } => {
+                if field == "tool_plan" {
+                    plan_b.push_str(text)
+                } else {
+                    let item = AicohThinkingPartJson { kind: "thinking", thinking: text }
+                    ais_push_json_item(mut content_b, std.json.encode<AicohThinkingPartJson>(item))
+                }
+            }
+            .ToolCall { id, name, arguments_json, .. } => {
+                let args: str = if arguments_json.trim().len() == 0u64 { "{}" } else { arguments_json }
+                tool_calls.push(AicohToolCallJson {
+                    id,
+                    kind: "function",
+                    function: AicohToolFnJson { name, arguments: args },
+                })
+            }
+            .ToolResult | .Media => {
+                fail ais_invalid_req("Cohere Chat assistant messages only support text, reasoning, and tool call parts")
+            }
+        }
+    }
+    let content: str = if content_b.len() > 0u64 { ais_wrap_array(mut content_b) } else { "" }
+    let tool_plan: str = plan_b.to_str() ?? ""
+    if content.len() == 0u64 && tool_calls.len() == 0u64 && tool_plan.len() == 0u64 {
+        return .None
+    }
+    .Some(std.json.encode<AicohAssistantMsgJson>(AicohAssistantMsgJson {
+        role: "assistant",
+        content,
+        tool_calls,
+        tool_plan,
+    }))
+}
+
+priv fn aicoh_push_tool_msgs(mut msgs_b: std.bytes.Bytes, msg_parts: Vec<Part>) fails { Error } {
+    for pi: u64 in 0u64..msg_parts.len() {
+        match msg_parts[pi] {
+            .ToolResult { call_id, content, parts, .. } => {
+                let content_json: str = if ais_tool_result_has_media(parts) {
+                    let content_b = std.bytes.Bytes.new()
+                    if content.len() > 0u64 {
+                        let t = AicohTextPartJson { kind: "text", text: content.clone() }
+                        ais_push_json_item(mut content_b, std.json.encode<AicohTextPartJson>(t))
+                    }
+                    for i: u64 in 0u64..parts.len() {
+                        match parts[i] {
+                            .Text { text } => {
+                                let t = AicohTextPartJson { kind: "text", text: text.clone() }
+                                ais_push_json_item(mut content_b, std.json.encode<AicohTextPartJson>(t))
+                            }
+                            .Media { media } => {
+                                ais_push_json_item(mut content_b, aicoh_encode_image_part(media)?)
+                            }
+                        }
+                    }
+                    ais_wrap_array(mut content_b)
+                } else {
+                    ais_json_str(ais_tool_result_text(content, parts))
+                }
+                let item = AicohToolMsgJson {
+                    role: "tool",
+                    tool_call_id: call_id.clone(),
+                    content: content_json,
+                }
+                ais_push_json_item(mut msgs_b, std.json.encode<AicohToolMsgJson>(item))
+            }
+            .Text | .Reasoning | .ToolCall | .Media => {
+                fail ais_invalid_req("Cohere Chat tool messages only support tool result parts")
+            }
+        }
+    }
+}
+
+priv fn aicoh_tool_matches_choice(choice: Option<ToolChoice>, tool_name: str) -> bool {
+    match choice {
+        .Some(.Named { name }) => tool_name == name,
+        .Some(.Auto) | .Some(.Disabled) | .Some(.Required) | .None => true,
+    }
+}
+
+/// Encodes a canonical `Request` as a streaming Cohere v2 `/v2/chat` JSON request body.
+/// Encodes user and tool-result `image/*` media items as `image_url` blocks, keeps leading
+/// `Role.System` messages as `role: "system"` and wraps mid-conversation (non-leading)
+/// `Role.System` messages as `<system-update>` user turns, preserves `field == "tool_plan"`
+/// reasoning parts in `tool_plan`, and maps `ToolChoice.Named` by filtering `tools` to the named
+/// function with `tool_choice: "REQUIRED"`. Fails with `InvalidRequest` on unsupported or invalid
+/// media, unsupported message parts, or an unmatched named tool choice.
+pub fn cohere_encode_request(req: Request) -> str fails { Error } {
+    let msgs_b = std.bytes.Bytes.with_capacity(256u64)
+    if req.system.len() > 0u64 {
+        let sys = AicohSimpleMsgJson { role: "system", content: req.system.clone() }
+        ais_push_json_item(mut msgs_b, std.json.encode<AicohSimpleMsgJson>(sys))
+    }
+    let seen_non_system: bool = false
+    for mi: u64 in 0u64..req.messages.len() {
+        match req.messages[mi].role {
+            .System => {
+                if aicoh_encode_system_msg(req.messages[mi].parts, seen_non_system)? is .Some(raw) {
+                    ais_push_json_item(mut msgs_b, raw)
+                }
+            }
+            .User => {
+                seen_non_system = true
+                ais_push_json_item(mut msgs_b, aicoh_encode_user_msg(req.messages[mi].parts)?)
+            }
+            .Assistant => {
+                seen_non_system = true
+                if aicoh_encode_assistant_msg(req.messages[mi].parts)? is .Some(raw) {
+                    ais_push_json_item(mut msgs_b, raw)
+                }
+            }
+            .Tool => {
+                seen_non_system = true
+                aicoh_push_tool_msgs(mut msgs_b, req.messages[mi].parts)?
+            }
+        }
+    }
+    let tools: Vec<AicohToolDefJson> = []
+    let tool_choice: str = ""
+    if req.tools.len() > 0u64 {
+        for ti: u64 in 0u64..req.tools.len() {
+            if aicoh_tool_matches_choice(req.tool_choice, req.tools[ti].name) {
+                let params: str = ais_raw_json_object(req.tools[ti].parameters_json)
+                tools.push(AicohToolDefJson {
+                    kind: "function",
+                    function: AicohToolDefFnJson {
+                        name: req.tools[ti].name.clone(),
+                        description: req.tools[ti].description.clone(),
+                        parameters: params,
+                    },
+                })
+            }
+        }
+        if tools.len() > 0u64 {
+            tool_choice = match req.tool_choice {
+                .Some(.Disabled) => "NONE",
+                .Some(.Required) | .Some(.Named) => "REQUIRED",
+                .Some(.Auto) | .None => "",
+            }
+        }
+    }
+    let is_named_choice: bool = match req.tool_choice {
+        .Some(.Named) => true,
+        .Some(.Auto) | .Some(.Disabled) | .Some(.Required) | .None => false,
+    }
+    if is_named_choice && tools.len() == 0u64 {
+        fail Error { kind: .InvalidRequest, message: "Cohere Chat tool choice must name an available tool" }
+    }
+    let temperature: str = ais_opt_raw_num(req.temperature_raw)
+    let p: str = ais_opt_raw_num(req.top_p_raw)
+    let frequency_penalty: str = ais_opt_raw_num(req.frequency_penalty_raw)
+    let presence_penalty: str = ais_opt_raw_num(req.presence_penalty_raw)
+    std.json.encode<AicohRequestJson>(AicohRequestJson {
+        model: req.model.clone(),
+        messages: ais_wrap_array(mut msgs_b),
+        stream: true,
+        tools,
+        tool_choice,
+        max_tokens: req.max_tokens,
+        temperature,
+        p,
+        k: req.top_k,
+        seed: req.seed,
+        stop_sequences: req.stop_sequences.clone(),
+        frequency_penalty,
+        presence_penalty,
+    })
+}
+
+priv fn aicoh_latch_err(mut st: CohereState, err: Error) -> Error {
+    st.blocks.clear()
+    st.tools.clear()
+    st.tool_id_owners.clear()
+    st.tool_plan_open = false
+    st.lifecycle = .Failed { err: ais_copy_error(err) }
+    ais_copy_error(err)
+}
+
+priv fn aicoh_err_message(ev: std.json.Value) -> str {
+    if ai.internal.json_str(ev, "message") is .Some(msg) {
+        if msg.len() > 0u64 { return msg }
+    }
+    if ai.internal.json_str(ev, "type") is .Some(kind) {
+        if kind.len() > 0u64 { return kind }
+    }
+    match ev {
+        .Str { value } => if value.len() > 0u64 { value.clone() } else { "provider error" },
+        .Null | .Bool | .Number | .List | .Object => "provider error",
+    }
+}
+
+priv fn aicoh_open_block(
+    mut st: CohereState,
+    idx: u64,
+    kind: StreamBlockKind,
+    mut out: Vec<StreamEvent>,
+) -> u64 {
+    if stream_find_block(st.blocks, idx) is .Some(pos) {
+        if st.blocks[pos].kind == .Some(kind) { return pos }
+        stream_close_block(mut st.blocks, pos, mut out)
+    }
+    let (pos, bid): (u64, str) = stream_open_block(mut st.blocks, idx, kind, .None)
+    match kind {
+        .Text => out.push(StreamEvent.TextStart { id: bid }),
+        .Reasoning | .RedactedReasoning => out.push(StreamEvent.ReasoningStart { id: bid, field: "reasoning_content" }),
+    }
+    pos
+}
+
+priv fn aicoh_apply_usage(mut st: CohereState, u: std.json.Value) fails { Error } {
+    let inp: u64 = st.usage.input_tokens
+    let outp: u64 = st.usage.output_tokens
+    let reas: u64 = st.usage.reasoning_tokens
+    let cached: u64 = st.usage.cache_read_tokens
+    let tot: u64 = st.usage.total_tokens
+    let has_io: bool = false
+    let tok_opt: Option<std.json.Value> = ais_opt_obj(u, "tokens", "usage.tokens")?
+    if tok_opt is .Some(tok) {
+        let inp_opt: Option<u64> = ais_opt_u64_strict(tok, "input_tokens", "usage.tokens.input_tokens")?
+        if inp_opt is .Some(v) {
+            inp = v
+            has_io = true
+        }
+        let outp_opt: Option<u64> = ais_opt_u64_strict(tok, "output_tokens", "usage.tokens.output_tokens")?
+        if outp_opt is .Some(v) {
+            outp = v
+            has_io = true
+        }
+        let reas_opt: Option<u64> = ais_opt_u64_strict(tok, "reasoning_tokens", "usage.tokens.reasoning_tokens")?
+        if reas_opt is .Some(v) {
+            reas = v
+        }
+    }
+    let cached_opt: Option<u64> = ais_opt_u64_strict(u, "cached_tokens", "usage.cached_tokens")?
+    if cached_opt is .Some(v) {
+        cached = v
+    }
+    if has_io {
+        tot = ais_checked_add(inp, outp, "usage token count")?
+    }
+    st.usage.input_tokens = inp
+    st.usage.output_tokens = outp
+    st.usage.reasoning_tokens = reas
+    st.usage.cache_read_tokens = cached
+    st.usage.total_tokens = tot
+}
+
+priv fn aicoh_handle_content(
+    mut st: CohereState,
+    root: std.json.Value,
+    phase: AicohContentPhase,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let idx: u64 = ais_req_u64(root, "index", "content index")?
+    let delta: std.json.Value = ais_req_obj(root, "delta", "content.delta")?
+    let msg: std.json.Value = ais_req_obj(delta, "message", "content.delta.message")?
+    let content: std.json.Value = ais_req_obj(msg, "content", "content.delta.message.content")?
+    let th_opt: Option<str> = ais_opt_str_strict(content, "thinking", "content.thinking")?
+    let txt_opt: Option<str> = ais_opt_str_strict(content, "text", "content.text")?
+    match phase {
+        .Start => {
+            let ctype_opt: Option<str> = ais_opt_str_strict(content, "type", "content.type")?
+            let kind_opt: Option<StreamBlockKind> = match ctype_opt {
+                .Some(ct) => if ct == "thinking" {
+                    .Some(.Reasoning)
+                } else if ct == "text" {
+                    .Some(.Text)
+                } else {
+                    .None
+                },
+                .None => if th_opt.is_some() {
+                    .Some(.Reasoning)
+                } else if txt_opt.is_some() {
+                    .Some(.Text)
+                } else {
+                    .None
+                },
+            }
+            let .Some(kind) = kind_opt else { return }
+            stream_ensure_step(mut st.step_started, mut out)
+            let bi: u64 = aicoh_open_block(mut st, idx, kind, mut out)
+            if kind == .Reasoning {
+                if th_opt is .Some(th) {
+                    if th.len() > 0u64 {
+                        out.push(StreamEvent.ReasoningDelta {
+                            id: st.blocks[bi].id.clone(),
+                            text: th,
+                            field: "reasoning_content",
+                        })
+                    }
+                }
+            } else if txt_opt is .Some(txt) {
+                if txt.len() > 0u64 {
+                    out.push(StreamEvent.TextDelta { id: st.blocks[bi].id.clone(), text: txt })
+                }
+            }
+        }
+        .Delta => {
+            if th_opt is .Some(th) {
+                let bi: u64 = aicoh_open_block(mut st, idx, .Reasoning, mut out)
+                if th.len() > 0u64 {
+                    out.push(StreamEvent.ReasoningDelta {
+                        id: st.blocks[bi].id.clone(),
+                        text: th,
+                        field: "reasoning_content",
+                    })
+                }
+            } else if txt_opt is .Some(txt) {
+                let bi: u64 = aicoh_open_block(mut st, idx, .Text, mut out)
+                if txt.len() > 0u64 {
+                    out.push(StreamEvent.TextDelta { id: st.blocks[bi].id.clone(), text: txt })
+                }
+            }
+        }
+    }
+}
+
+priv fn aicoh_handle_tool_delta(
+    mut st: CohereState,
+    root: std.json.Value,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let idx: u64 = ais_req_u64(root, "index", "tool call index")?
+    let delta: std.json.Value = ais_req_obj(root, "delta", "tool-call.delta")?
+    let msg: std.json.Value = ais_req_obj(delta, "message", "tool-call.delta.message")?
+    let tc: std.json.Value = ais_req_obj(msg, "tool_calls", "tool-call.delta.message.tool_calls")?
+    let fobj: std.json.Value = ais_req_obj(tc, "function", "tool-call.delta.message.tool_calls.function")?
+    let id_opt: Option<str> = ais_opt_str_strict(tc, "id", "tool_calls.id")?
+    let name_opt: Option<str> = ais_opt_str_strict(fobj, "name", "tool_calls.function.name")?
+    let args_opt: Option<str> = ais_opt_str_strict(fobj, "arguments", "tool_calls.function.arguments")?
+    let id_str: str = id_opt ?? ""
+    let raw_name: str = name_opt ?? ""
+    let name_str: str = if raw_name.trim().len() == 0u64 { "" } else { raw_name }
+    let args_str: str = args_opt ?? ""
+
+    let target: Option<u64> = stream_find_open_tool(st.tools, idx)
+    let owner_slot: u64 = match target {
+        .Some(pos) => {
+            if id_str.len() > 0u64 && st.tools[pos].id.len() > 0u64 && st.tools[pos].id != id_str {
+                fail ais_invalid_out("conflicting Cohere tool call id for index ${idx}")
+            }
+            if name_str.len() > 0u64 && st.tools[pos].name.len() > 0u64 && st.tools[pos].name != name_str {
+                fail ais_invalid_out("conflicting Cohere tool call name for index ${idx}")
+            }
+            pos
+        }
+        .None => st.tools.len(),
+    }
+    stream_claim_tool_id_owner(mut st.tool_id_owners, id_str, owner_slot, "Cohere tool call")?
+    let at: u64 = match target {
+        .Some(pos) => pos,
+        .None => {
+            st.tools.push(StreamToolSlot {
+                index: idx,
+                id: "",
+                name: "",
+                args: std.bytes.Bytes.new(),
+            })
+            owner_slot
+        }
+    }
+    if id_str.len() > 0u64 && st.tools[at].id.len() == 0u64 {
+        st.tools[at].id = id_str
+    }
+    if name_str.len() > 0u64 && st.tools[at].name.len() == 0u64 {
+        st.tools[at].name = name_str
+    }
+    let args_nonempty: bool = args_str.len() > 0u64
+    if args_nonempty {
+        st.tools[at].args.push_str(args_str)
+    }
+    if st.tools[at].phase == .Pending {
+        if st.tools[at].id.len() > 0u64 && st.tools[at].name.len() > 0u64 {
+            st.tools[at].phase = .Started
+            let tid: str = st.tools[at].id.clone()
+            let tname: str = st.tools[at].name.clone()
+            if st.tools[at].args.len() > 0u64 {
+                let accumulated: str = st.tools[at].args.to_str() ?? ""
+                if accumulated.len() > 0u64 {
+                    out.push(StreamEvent.ToolInputStart { id: tid.clone(), name: tname.clone() })
+                    out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: accumulated })
+                } else {
+                    out.push(StreamEvent.ToolInputStart { id: tid, name: tname })
+                }
+            } else {
+                out.push(StreamEvent.ToolInputStart { id: tid, name: tname })
+            }
+        }
+    } else if args_nonempty {
+        let tid: str = st.tools[at].id.clone()
+        let tname: str = st.tools[at].name.clone()
+        out.push(StreamEvent.ToolInputDelta { id: tid, name: tname, text: args_str })
+    }
+}
+
+priv fn aicoh_feed_inner(
+    mut st: CohereState,
+    event_type: str,
+    data: str,
+    mut out: Vec<StreamEvent>,
+) fails { Error } {
+    let frame = stream_decode_sse_frame(event_type, data, .Type)?
+    let (root, typ): (std.json.Value, str) = match move frame {
+        .Skip => return,
+        .Error { root, raw } => {
+            let fallback_msg: str = match ai.internal.json_get(root, "error") {
+                .None | .Some(.Null) => "provider error",
+                .Some(ev) => aicoh_err_message(ev),
+            }
+            let emsg: str = match ai.internal.json_str(root, "message") {
+                .Some(m) => if m.len() > 0u64 { m } else { fallback_msg },
+                .None => fallback_msg,
+            }
+            fail ais_classify_sse_error(root, raw, emsg)
+        }
+        .Event { root, typ, .. } => (root, typ),
+    }
+    match typ {
+        "message-start" => {
+            stream_ensure_step(mut st.step_started, mut out)
+        }
+        "content-start" => {
+            aicoh_handle_content(mut st, root, .Start, mut out)?
+        }
+        "content-delta" => {
+            stream_ensure_step(mut st.step_started, mut out)
+            aicoh_handle_content(mut st, root, .Delta, mut out)?
+        }
+        "content-end" => {
+            let idx: u64 = ais_req_u64(root, "index", "content-end index")?
+            if stream_find_block(st.blocks, idx) is .Some(bi) {
+                stream_ensure_step(mut st.step_started, mut out)
+                stream_close_block(mut st.blocks, bi, mut out)
+            }
+        }
+        "tool-plan-delta" => {
+            let delta: std.json.Value = ais_req_obj(root, "delta", "tool-plan-delta.delta")?
+            let msg: std.json.Value = ais_req_obj(delta, "message", "tool-plan-delta.delta.message")?
+            let plan: str = ais_req_str(msg, "tool_plan", "tool-plan-delta.delta.message.tool_plan")?
+            stream_ensure_step(mut st.step_started, mut out)
+            if !st.tool_plan_open {
+                st.tool_plan_open = true
+                out.push(StreamEvent.ReasoningStart { id: "tool-plan", field: "tool_plan" })
+            }
+            if plan.len() > 0u64 {
+                out.push(StreamEvent.ReasoningDelta { id: "tool-plan", text: plan, field: "tool_plan" })
+            }
+        }
+        "tool-call-start" | "tool-call-delta" => {
+            stream_ensure_step(mut st.step_started, mut out)
+            aicoh_handle_tool_delta(mut st, root, mut out)?
+        }
+        "tool-call-end" => {
+            let idx: u64 = ais_req_u64(root, "index", "tool-call-end index")?
+            if stream_find_open_tool(st.tools, idx) is .Some(ti) {
+                stream_close_tool(mut st.tools, ti, mut out)
+            }
+        }
+        "message-end" => {
+            stream_ensure_step(mut st.step_started, mut out)
+            let delta: std.json.Value = ais_req_obj(root, "delta", "message-end.delta")?
+            let raw: str = ais_req_str(delta, "finish_reason", "message-end.delta.finish_reason")?
+            if raw.len() == 0u64 {
+                fail ais_invalid_out("missing or invalid message-end.delta.finish_reason")
+            }
+            let usage_opt: Option<std.json.Value> = ais_opt_obj(delta, "usage", "message-end.delta.usage")?
+            if usage_opt is .Some(uv) {
+                aicoh_apply_usage(mut st, uv)?
+            }
+            let is_timeout: bool = raw == "TIMEOUT"
+            let mapped: FinishReason = match raw {
+                "COMPLETE" | "STOP_SEQUENCE" => .Stop,
+                "MAX_TOKENS" => .Length,
+                "TOOL_CALL" => .ToolCalls,
+                "ERROR" | "TIMEOUT" => .Error,
+                _ => .Unknown,
+            }
+            st.raw_finish = raw
+            st.finish_reason = .Some(mapped)
+            st.lifecycle = .Sealed
+            if mapped == .Error {
+                if is_timeout {
+                    fail Error { kind: .ProviderInternal, message: "cohere chat stopped with TIMEOUT", retryable: true }
+                }
+                fail Error { kind: .ProviderUnknown, message: "cohere chat stopped with ERROR", retryable: true }
+            }
+        }
+        // Ignore citation-start, citation-end, and any future Cohere stream event types.
+        _ => (),
+    }
+}
+
+/// Feeds one complete Cohere v2 SSE frame (`event_type` header and `data` payload).
+/// Seals the stream once `message-end` succeeds (ignoring all trailing frames including `[DONE]`)
+/// and latches any feed error so subsequent `feed` and `finish` calls replay it.
+pub fn cohere_feed_data(mut st: CohereState, event_type: str, data: str) -> Vec<StreamEvent> fails { Error } {
+    stream_check_latched(st.lifecycle)?
+    if stream_is_sealed(st.lifecycle) { return [] }
+    let out: Vec<StreamEvent> = []
+    let failed: Option<Error> = try {
+        aicoh_feed_inner(mut st, event_type, data, mut out)?
+        .None
+    } catch {
+        err => .Some(err),
+    }
+    if failed is .Some(err) {
+        fail aicoh_latch_err(mut st, err)
+    }
+    out
+}
+
+priv fn aicoh_finish_inner(mut st: CohereState, mode: FinishMode) -> Vec<StreamEvent> fails { Error } {
+    stream_check_latched(st.lifecycle)?
+    if stream_is_finished(st.lifecycle) { return [] }
+    let is_strict: bool = mode == .RequireReason
+    if is_strict && st.finish_reason.is_none() {
+        fail Error { kind: .IncompleteStream, message: "missing finish_reason", retryable: true }
+    }
+    let allow_tools: bool = is_strict && ais_reason_allows_tools(st.finish_reason)
+    let used_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+    if allow_tools {
+        if stream_validate_ended_tools(st.tools, mut used_ids, "Cohere tool call", "Cohere tool call") is .Some(err) {
+            fail aicoh_latch_err(mut st, err)
+        }
+    }
+    st.lifecycle = .Finished
+    let out: Vec<StreamEvent> = []
+    for bi: u64 in 0u64..st.blocks.len() {
+        stream_close_block(mut st.blocks, bi, mut out)
+    }
+    if st.tool_plan_open {
+        st.tool_plan_open = false
+        out.push(StreamEvent.ReasoningEnd { id: "tool-plan", signature: .None })
+    }
+    if allow_tools {
+        let reserved_ids: std.BTreeSet<str> = std.BTreeSet.new<str>()
+        stream_emit_ended_tools(st.tools, mut used_ids, reserved_ids, mut out)
+    }
+    st.tools.clear()
+    st.tool_id_owners.clear()
+    let reason: FinishReason = st.finish_reason ?? .Stop
+    if st.step_started {
+        out.push(StreamEvent.StepFinish { index: 0u32, reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    }
+    out.push(StreamEvent.Finish { reason, raw_reason: st.raw_finish.clone(), usage: st.usage })
+    out
+}
+
+/// Finalizes a completed Cohere v2 stream, failing with `IncompleteStream` if `message-end`
+/// never arrived or replaying any latched feed error.
+pub fn cohere_finish(mut st: CohereState) -> Vec<StreamEvent> fails { Error } {
+    aicoh_finish_inner(mut st, .RequireReason)?
+}
+
+/// Finalizes a partial/cancelled Cohere v2 stream without requiring `message-end`.
+/// Closes open text/reasoning blocks, suppresses buffered `ToolCall` emission, and replays
+/// any latched feed error.
+pub fn cohere_finish_partial(mut st: CohereState) -> Vec<StreamEvent> fails { Error } {
+    aicoh_finish_inner(mut st, .AllowPartial)?
+}

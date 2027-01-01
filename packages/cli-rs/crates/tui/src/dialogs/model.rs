@@ -1,13 +1,16 @@
 //! Model selection, favorites, and usage alerts.
 
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use opencode_api::generated::{ModelInfo, ModelInfoStatus, ProviderInfo};
 use opencode_api::js::locale_compare;
 use opencode_local::model_pref::Model;
-use opencode_ui::fuzzy;
-use opencode_ui::keymap::Slash;
-use opencode_ui::select::{ActionRun, SelectAction};
+use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
+use opencode_tui_ui::fuzzy;
+use opencode_tui_ui::keymap::Slash;
+use opencode_tui_ui::motion::Spinner;
+use opencode_tui_ui::select::{ActionRun, SelectAction};
 
 use crate::local::{Local, ModelIndex};
 use crate::prelude::*;
@@ -103,12 +106,18 @@ fn tier(row: &Row, search: &str) -> u8 {
     3
 }
 
+/// How long the list of a just-connected integration says its models are loading before it says it is empty.
+const DISCOVERY: Duration = Duration::from_secs(10);
+
 pub fn show(local: &Rc<Local>, integration: Option<String>) {
     if !local.connected() && integration.is_none() {
         crate::dialogs::free_models::show(local);
         return;
     }
-    open(local, integration, String::new());
+    // Right after a sign-in, some providers are still discovering their models, such as a LiteLLM proxy's
+    // deployments, so an empty list says it is loading for a while before saying it is empty.
+    let discovering = integration.is_some().then(|| local.app.now() + DISCOVERY);
+    open(local, integration, String::new(), discovering);
 }
 
 /// The options the model dialog lists for `query` when it opens now; for tests.
@@ -116,10 +125,20 @@ pub fn options(local: &Local, query: &str) -> Vec<SelectOption<Model>> {
     Catalog::new(local, None, &local.favorite(), Color::TRANSPARENT).options(query)
 }
 
-fn open(local: &Rc<Local>, integration: Option<String>, filter: String) {
+/// Whether a provider serves `integration`'s models.
+fn serves(local: &Local, integration: &str) -> bool {
+    local.providers(|providers| {
+        providers.iter().any(|provider| {
+            provider.integration_id.as_ref().is_some_and(|id| id.0 == integration) || provider.id.0 == integration
+        })
+    })
+}
+
+/// `discovering` is when the list stops saying its models are loading; it holds when the dialog opens again.
+fn open(local: &Rc<Local>, integration: Option<String>, filter: String, discovering: Option<Instant>) {
     local.dialogs.replace(
         bind!(local, |local, cx| {
-            build(cx, &local, integration.clone(), &filter)
+            build(cx, &local, integration.clone(), &filter, discovering)
         }, else View::new(&cx.app)),
         None,
         // The line of facts under the list fits on one line at Large, so the list does not move as the highlight does.
@@ -127,7 +146,17 @@ fn open(local: &Rc<Local>, integration: Option<String>, filter: String) {
     );
 }
 
-fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration: Option<String>, filter: &str) -> View {
+fn build(
+    cx: &Rc<opencode_tui_ui::dialog::DialogCx>,
+    local: &Rc<Local>,
+    integration: Option<String>,
+    filter: &str,
+    discovering: Option<Instant>,
+) -> View {
+    // A gateway such as LiteLLM adds its provider only once it has discovered its models, so an integration still
+    // without one when the discovery window ends, such as a web search key, lists every model instead (#71258).
+    let integration =
+        integration.filter(|id| discovering.is_some_and(|until| cx.app.now() < until) || serves(local, id));
     // Favoriting does not reorder the list until the dialog is reopened, which a build in a new theme is not.
     let favorites = Rc::new(local.favorite());
     let saved = favorites.clone();
@@ -206,8 +235,35 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
             })
         },
     ];
+    props.empty_view = Some(Rc::new({
+        let app = cx.app.clone();
+        move || {
+            let row = View::new(&app).padding_x(DIALOG_LIST_INSET);
+            if discovering.is_some_and(|until| app.now() < until) {
+                row.add(&Spinner::new(&app).color(muted).label("Loading models…"));
+            } else {
+                row.add(&Text::new(&app, "No items available").fg(muted));
+            }
+            row.as_any()
+        }
+    }));
     let (view, handle) = select::select(cx, props);
     select.replace(Some(handle.clone()));
+    if let Some(left) = discovering.and_then(|until| until.checked_duration_since(cx.app.now())) {
+        let timer = cx.app.set_timeout(left, {
+            let (handle, integration) = (handle.clone(), integration.clone());
+            bind!(local, |local, _| {
+                if integration.as_deref().is_some_and(|id| !serves(&local, id)) {
+                    return open(&local, None, handle.filter(), None);
+                }
+                handle.reload()
+            })
+        });
+        let app = cx.app.clone();
+        cx.on_close(Disposer::new(move || {
+            app.cancel_timer(timer);
+        }));
+    }
     // `on_select` holds `select`; closing takes the select out, which ends the cycle.
     cx.on_close(opentui::keymap::Disposer::new(move || drop(select.take())));
     if !filter.is_empty() && !cx.rebuilt() {
@@ -226,7 +282,7 @@ fn build(cx: &Rc<opencode_ui::dialog::DialogCx>, local: &Rc<Local>, integration:
             let integration = integration.clone();
             let again = local.clone();
             let filter = handle.filter();
-            local.app.defer(move |_| open(&again, integration, filter));
+            local.app.defer(move |_| open(&again, integration, filter, discovering));
             return;
         }
         catalog.take();
@@ -650,7 +706,7 @@ fn tokens(value: i64) -> String {
 }
 
 /// Models to select right after a sign-in instead of opening the picker; the same table as the TypeScript clients.
-const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-4-hydrogen", "high")];
+const SIGN_IN_DEFAULTS: &[(&str, &str, &str)] = &[("google-ai-plan", "gemini-helium", "high")];
 
 /// `openAfterSignIn`: selects the provider's recommended model, or lists the models the integration just connected.
 pub fn show_after_sign_in(local: &Rc<Local>, integration: Option<String>) {

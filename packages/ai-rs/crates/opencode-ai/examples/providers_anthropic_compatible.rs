@@ -4,14 +4,14 @@
 mod example {
     use opencode_ai::providers::anthropic_compatible;
     use opencode_ai::{
-        CachePolicy, Client, Message, Request, Result, ToolDefinition, ToolResultPart,
+        CachePolicy, Client, Message, Result, TextRequest, ToolDefinition, ToolResultPart,
         ToolResultValue,
     };
     use serde_json::{Map, json};
 
     pub async fn run_text(client: &Client) -> Result<String> {
         // #region anthropic-compatible
-        let model = anthropic_compatible::provider_with_id(
+        let model = anthropic_compatible::AnthropicCompatible::with_id(
             "minimax",
             "https://api.minimax.io/anthropic/v1",
         )
@@ -20,7 +20,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(model, "Reply exactly with: Hello!")
+                TextRequest::prompt(model, "Reply exactly with: Hello!")
                     .system("You are concise.")
                     .cache(CachePolicy::None)
                     .max_tokens(40)
@@ -32,7 +32,7 @@ mod example {
     }
 
     pub async fn run_tool_loop(client: &Client) -> Result<String> {
-        let model = anthropic_compatible::provider_with_id(
+        let model = anthropic_compatible::AnthropicCompatible::with_id(
             "minimax",
             "https://api.minimax.io/anthropic/v1",
         )
@@ -51,7 +51,7 @@ mod example {
 
         let first = client
             .generate(
-                Request::prompt(model.clone(), "What is the weather in Paris?")
+                TextRequest::prompt(model.clone(), "What is the weather in Paris?")
                     .system(sys)
                     .tools([weather.clone()])
                     .cache(CachePolicy::None)
@@ -63,7 +63,7 @@ mod example {
 
         let second = client
             .generate(
-                Request::messages(
+                TextRequest::messages(
                     model,
                     [
                         Message::user("What is the weather in Paris?"),

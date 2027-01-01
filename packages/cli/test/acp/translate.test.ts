@@ -96,7 +96,7 @@ const rows: Row[] = [
     name: "streams text and reasoning with one message ID per reasoning ordinal",
     events: live(
       reasoningDelta(root, "msg_a", "think"),
-      textDelta(root, "msg_a", "answer", 1),
+      textDelta(root, "msg_a", "answer"),
       reasoningDelta(root, "msg_a", "more", 1),
     ),
     expected: {
@@ -104,6 +104,93 @@ const rows: Row[] = [
         { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "think" } },
         { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "answer" } },
         { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:1", content: { text: "more" } },
+      ],
+    },
+  },
+  {
+    name: "sends text and reasoning delivered only in their ended snapshots",
+    events: live(
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 0,
+        text: "think",
+      }),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 0, text: "answer" }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "think" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "answer" } },
+      ],
+    },
+  },
+  {
+    name: "sends only what an ended snapshot adds beyond the streamed deltas",
+    events: live(
+      textDelta(root, "msg_a", "ans"),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 0, text: "answer" }),
+      reasoningDelta(root, "msg_a", "think", 1),
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 1,
+        text: "think",
+      }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "ans" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "wer" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:1", content: { text: "think" } },
+      ],
+    },
+  },
+  {
+    name: "ignores empty and rewritten ended snapshots and separates shared ordinals",
+    events: live(
+      textDelta(root, "msg_a", "same"),
+      reasoningDelta(root, "msg_a", "thi", 0),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 0, text: "same" }),
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 0,
+        text: "think",
+      }),
+      textDelta(root, "msg_b", "draft"),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_b", ordinal: 0, text: "revised" }),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_c", ordinal: 0, text: "" }),
+      durableEvent("session.reasoning.ended", { sessionID: root, assistantMessageID: "msg_c", ordinal: 0, text: "" }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "same" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "thi" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "nk" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_b", content: { text: "draft" } },
+      ],
+    },
+  },
+  {
+    name: "streams separate text parts of one message with distinct message IDs",
+    events: live(
+      textDelta(root, "msg_a", "Checking the file."),
+      textDelta(root, "msg_a", " Still checking."),
+      textDelta(root, "msg_a", "Found it.", 1),
+      durableEvent("session.text.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 1,
+        text: "Found it. Done.",
+      }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "Checking the file." } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: " Still checking." } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a:text:1", content: { text: "Found it." } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a:text:1", content: { text: " Done." } },
       ],
     },
   },
@@ -650,6 +737,25 @@ const rows: Row[] = [
         { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0" },
         { sessionUpdate: "agent_message_chunk", messageId: "msg_a" },
         { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:1" },
+      ],
+    },
+  },
+  {
+    name: "replays separate text parts with the same message IDs as live text ordinals",
+    messages: [
+      assistantMessage("msg_a", {
+        content: [
+          { type: "text", text: "Checking the file." },
+          { type: "reasoning", text: "think" },
+          { type: "text", text: "Found it." },
+        ],
+      }),
+    ],
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a" },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0" },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a:text:1" },
       ],
     },
   },

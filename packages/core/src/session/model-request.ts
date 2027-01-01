@@ -5,8 +5,7 @@ import {
   AssistantMessage,
   GenerationOptions,
   type GenerationOptionsFields,
-  type LLMRequestInput,
-  type LLMRequest,
+  type TextRequest,
   Media,
   type MediaPart,
   Message,
@@ -16,6 +15,7 @@ import {
   UserMessage,
   TextPart,
   type StreamOptions,
+  type ToolDefinition,
 } from "@opencode/ai/effect"
 import type {
   SessionCompaction,
@@ -31,22 +31,30 @@ import type { Content } from "@opencode/schema/tool"
 import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { App } from "../app.js"
+import { Database } from "../database/database.js"
+import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Instructions } from "../instructions/index.js"
+import { Location } from "../location.js"
 import { Mime } from "../mime.js"
 import { Pdf } from "../pdf.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { Project } from "../project.js"
 import { QuestionTool } from "../tool/plugin/question.js"
 import { Tool } from "../tool.js"
 import { SessionAffinity } from "./affinity.js"
 import { SessionHookMessage } from "./hook-message.js"
 import { MediaLimit } from "./media-limit.js"
 import { SessionModelTransport } from "./model-transport.js"
+import { SessionProjectFallback } from "./project-fallback.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionSchema } from "./schema.js"
 import { SessionSystemPrompt } from "./system-prompt.js"
+import { ToolState } from "./tool-state.js"
 import { type AttachmentPaths, toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionMessage } from "./message.js"
 
@@ -67,16 +75,17 @@ const ESTIMATE_ERROR = 0.15
 // Share of the window a turn leaves unused when its output limit is fitted to the room left. Providers count a few
 // tokens more than we do (chat template, tool schemas), and strict ones reject input plus output past the window.
 // Compaction sizes its summary against its own reserve instead.
-const WINDOW_HEADROOM = 0.01
+export const WINDOW_HEADROOM = 0.01
 // Never ask for less; only reachable with automatic compaction off, since it keeps the window from filling this far.
 const OUTPUT_TOKEN_MIN = 1_024
 
-/** Tool errors, plus the user declining a permission or dismissing a question. */
-export type ExecuteError = Tool.Error | Permission.DeclinedError | QuestionTool.CancelledError
+export type InteractionError = Permission.DeclinedError | Permission.CancelledError | QuestionTool.CancelledError
+/** Tool failures and interactions that stop the step or require a new Location. */
+export type ExecuteError = Tool.Error | InteractionError
 
 export interface Prepared<Event = SessionRequest> {
   readonly event: Event
-  readonly request: LLMRequest
+  readonly request: TextRequest
   readonly options: StreamOptions
   /** Provide around the call: the WebSocket pool and this request's plugin taps, when it uses WebSocket. */
   readonly context?: Context.Context<never>
@@ -92,9 +101,12 @@ export interface Input {
   readonly agent: Agent.ID
   readonly model: SessionRunnerModel.Resolved
   readonly tools?: Tool.Snapshot
+  /** Tools the messages add partway through (see `baseTranscript`), which calls may use besides the leading ones. */
+  readonly added?: ReadonlyArray<ToolDefinition>
   readonly system: Array<SystemPart>
   readonly messages: Array<SessionHookMessage.RequestMessage>
-  readonly toolChoice?: LLMRequestInput["toolChoice"]
+  /** Stored sequence numbers by message ID, for in-place tool updates. Only primary requests record new ones. */
+  readonly messageSeqs?: ReadonlyMap<string, number>
   /** Only the durable runner may use a stateful WebSocket. */
   readonly webSocket?: "session"
   /** Prompt size, measured by the provider or estimated. The default output limit leaves room for it. */
@@ -112,35 +124,49 @@ export const outputLimit = (limit: Model.Info["limit"], inputTokens?: Input["inp
   return Math.min(requested, Math.max(OUTPUT_TOKEN_MIN, room))
 }
 
-export const baseTranscript = (input: {
-  readonly agent: Agent.Info
+interface History {
   readonly model: SessionRunnerModel.Resolved
-  readonly tools: Tool.Snapshot
-  readonly initial: ReadonlyArray<Instructions.Rendered>
   readonly messages: ReadonlyArray<SessionMessage.Info>
   readonly attachmentPaths?: AttachmentPaths
-}) => {
+  /** Tools offered before the message at index `at`; see `SessionContext.Selection.added`. */
+  readonly added?: { readonly tools: ReadonlyArray<ToolDefinition>; readonly at: number }
+}
+
+export const replay = (input: History) => {
   const metadataKey = input.model.model.api.metadataKey ?? input.model.model.provider
+  const added = input.added
   return {
     metadataKey,
-    system: [
-      SystemPart.make(
-        input.agent.system
-          ? input.agent.system
-          : SessionSystemPrompt.make(input.tools.definitions.map((tool) => tool.name)),
+    // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
+    messages: input.messages.flatMap((message, index): SessionHookMessage.RequestMessage[] => [
+      ...(added && index === added.at ? [Message.make(Message.tools({ add: added.tools }))] : []),
+      ...toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
+        (item): SessionHookMessage.RequestMessage => {
+          const next =
+            message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata }
+          if (message.type === "user" && message.files?.length) SessionProjectFallback.attachFiles(next, message.files)
+          return next
+        },
       ),
+    ]),
+  }
+}
+
+export const baseTranscript = (
+  input: History & {
+    readonly agent: Agent.Info
+    readonly initial: ReadonlyArray<Instructions.Rendered>
+  },
+) => {
+  return {
+    ...replay(input),
+    system: [
+      SystemPart.make(input.agent.system ? input.agent.system : SessionSystemPrompt.BASE_PROMPT),
       {
         ...SystemPart.make(Instructions.join(input.initial)),
         metadata: { experimental: { instructions: input.initial } },
       },
     ].filter((part) => part.text.length > 0),
-    // Hooks read each stored message's metadata on the messages built from it; `prepare` strips it before the request.
-    messages: input.messages.flatMap((message) =>
-      toLLMMessages([message], input.model.ref, metadataKey, input.attachmentPaths, input.model.credentialID).map(
-        (item): SessionHookMessage.RequestMessage =>
-          message.metadata === undefined || item.id !== message.id ? item : { ...item, metadata: message.metadata },
-      ),
-    ),
   }
 }
 
@@ -154,9 +180,11 @@ const mimeToModality = (mime: string) => {
 // xAI rejects any other image type (e.g. GIF) with invalid_image, and the stored image would fail every later turn.
 const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
-// Only Gemini's protocols carry audio and video; other protocols reject them, even for a model that lists the modality
-// (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_VIDEO_APIS = new Set(["generate-content", "interactions"])
+// Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
+// APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
+// "ai-sdk" covers every AI SDK package: the adapter sends both as file parts, and the package encodes them.
+const AUDIO_APIS = new Set(["generate-content", "interactions", "responses", "ai-sdk"])
+const VIDEO_APIS = new Set(["generate-content", "interactions", "ai-sdk"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
@@ -192,19 +220,23 @@ const unsupportedMedia = (
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
     if (detected !== undefined) mime = detected
   }
-  const unsupported =
-    !capabilities.input.some((item) => item.startsWith(modality)) ||
-    ((modality === "audio" || modality === "video") && api !== undefined && !AUDIO_VIDEO_APIS.has(api))
-      ? modality
-      : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
-        ? mime
-        : undefined
+  const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
+  const unsupported = !capabilities.input.some((item) => item.startsWith(modality))
+    ? modality
+    : provider === "xai" && modality === "image" && !XAI_IMAGE_MIMES.has(mime)
+      ? mime
+      : undefined
   if (unsupported)
     return `ERROR: Cannot read ${label} (this model does not support ${unsupported} input). Inform the user.`
-  // Providers reject a PDF that needs a password, and the stored one would fail every later turn.
+  // The model accepts the modality, but the API it is served through cannot carry it.
+  if (apis !== undefined && api !== undefined && !apis.has(api))
+    return `ERROR: Cannot read ${label} (the ${api} API does not support ${modality} input). Inform the user.`
+  // Providers reject incomplete or password-protected PDFs, and the stored one would fail every later turn.
   const bytes = modality === "pdf" ? media.data() : undefined
+  if (bytes && Pdf.isTruncated(bytes))
+    return `ERROR: Cannot read ${label} (the PDF is incomplete or missing its %%EOF marker). Inform the user or re-download the file.`
   if (bytes && Pdf.needsPassword(bytes))
-    return `ERROR: Cannot read ${media.name ? `"${media.name}"` : "pdf"} (the PDF is password protected). Inform the user and ask for a copy without a password.`
+    return `ERROR: Cannot read ${label} (the PDF is password protected). Inform the user and ask for a copy without a password.`
   if (mime !== declared) return { mime }
 }
 
@@ -234,11 +266,10 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
 
 /** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
 const replaceMedia = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   replace: (media: {
     mime: string
     name: string | undefined
-    bytes: () => number
     inline:
       | { readonly kind: "base64"; readonly data: string }
       | { readonly kind: "bytes"; readonly data: Uint8Array }
@@ -257,7 +288,6 @@ const replaceMedia = (
     const update = replace({
       mime: part.media.mediaType,
       name: part.filename,
-      bytes: () => mediaBytes(part.media),
       inline,
       data: () =>
         source.type === "bytes"
@@ -280,7 +310,6 @@ const replaceMedia = (
       const update = replace({
         mime: item.mime,
         name: item.name,
-        bytes: () => item.uri.length,
         inline: base64 === undefined ? undefined : { kind: "base64", data: base64 },
         data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
       })
@@ -315,7 +344,7 @@ const replaceMedia = (
 }
 
 export const unsupportedParts = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
@@ -330,7 +359,7 @@ const removedNote = (media: { mime: string; name: string | undefined }) => {
   return `[This ${label} was removed to reduce the request size and is no longer available. Do not make claims about its contents from memory. If needed, read ${media.name ?? "the file"} again or ask the user to attach it again.]`
 }
 
-const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, size: number) => void) => {
+const forEachMedia = (messages: TextRequest["messages"], visit: (mime: string, size: number) => void) => {
   for (const message of messages) {
     for (const part of message.content) {
       if (part.type === "media") {
@@ -346,7 +375,7 @@ const forEachMedia = (messages: LLMRequest["messages"], visit: (mime: string, si
 }
 
 /** Counts sendable media parts per kind and sums their inline byte size in `boundMedia` units. */
-export const measureMedia = (messages: LLMRequest["messages"]) => {
+export const measureMedia = (messages: TextRequest["messages"]) => {
   const counts = { image: 0, pdf: 0, video: 0, audio: 0 }
   let bytes = 0
   forEachMedia(messages, (mime, size) => {
@@ -359,7 +388,7 @@ export const measureMedia = (messages: LLMRequest["messages"]) => {
 }
 
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
-export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
+export const boundMedia = (messages: TextRequest["messages"], overrides?: MediaLimit.Bounds) => {
   const base = bound(
     bound(
       messages,
@@ -386,43 +415,65 @@ export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLi
     )
   }, base)
   if (overrides.totalBytes === undefined) return counted
+  // This trigger is only just below a rejected size, so a retry must reach the target even within a new batch.
   return bound(
     counted,
     (mime) => mediaKind(mime) !== undefined,
     { bytes: overrides.totalBytes.trigger },
     { bytes: overrides.totalBytes.target },
+    false,
   )
 }
 
 type Budget = { readonly bytes: number; readonly count?: number }
 
 const bound = (
-  messages: LLMRequest["messages"],
+  messages: TextRequest["messages"],
   matches: (mime: string) => boolean,
   trigger: Budget,
   target: Budget,
+  keepBatch = true,
 ) => {
   const sizes: Array<number> = []
-  forEachMedia(messages, (mime, size) => {
-    if (matches(mime)) sizes.push(size)
-  })
+  // For each item, the first item of its batch: the media sent together after an assistant message.
+  const starts: Array<number> = []
+  let start = 0
+  for (const message of messages) {
+    forEachMedia([message], (mime, size) => {
+      if (!matches(mime)) return
+      sizes.push(size)
+      starts.push(start)
+    })
+    if (message.role === "assistant") start = sizes.length
+  }
   if (sizes.length === 0) return messages
   // Replay the media in order, dropping the oldest down to the target whenever the kept payload passes the trigger.
   // A new item then moves the cut only every (trigger - target) instead of on every request, so the replaced prefix,
   // and with it the provider's prompt cache, stays the same between cuts.
+  // The model has not seen the item's own batch yet, so with `keepBatch` a cut stops there while the batch
+  // is within the trigger.
   let cut = 0
   let kept = 0
+  let batch = 0
   for (let index = 0; index < sizes.length; index++) {
+    const first = starts[index]!
+    batch = (first === index ? 0 : batch) + sizes[index]!
     kept += sizes[index]!
     if (kept <= trigger.bytes && index + 1 - cut <= (trigger.count ?? Infinity)) continue
-    while (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity)) kept -= sizes[cut++]!
+    const fits = keepBatch && batch <= trigger.bytes && index + 1 - first <= (trigger.count ?? Infinity)
+    const end = fits ? first : index + 1
+    while (cut < end && (kept > target.bytes || index + 1 - cut > (target.count ?? Infinity))) kept -= sizes[cut++]!
   }
   if (cut === 0) return messages
 
   let index = 0
   return replaceMedia(messages, (media) => {
     if (!matches(media.mime)) return
-    return index++ < cut ? removedNote(media) : undefined
+    const position = index++
+    if (position >= cut) return
+    // Remote media in the trimmed prefix only helps satisfy a count limit.
+    if (trigger.count === undefined && sizes[position] === 0) return
+    return removedNote(media)
   })
 }
 
@@ -430,6 +481,12 @@ type Definitions = PluginHooks.Domains["session"]["context"]["tools"]
 
 /** Builds the model request for each session flow. Each entry runs its own plugin hook. */
 export interface Interface {
+  /** Apply provider routing and HTTP hooks to a prepared request without changing its prompt. */
+  readonly provider: (
+    scope: Omit<PluginHooks.Domains["session"]["model.request"], "baseURL" | "headers">,
+    projectID: Project.ID,
+    base: TextRequest,
+  ) => Effect.Effect<Pick<Prepared, "request" | "options">>
   readonly primary: (input: Input) => Effect.Effect<Prepared<SessionContext>>
   readonly compaction: (input: Input) => Effect.Effect<Prepared<SessionCompaction>>
   readonly generate: (input: Input) => Effect.Effect<Prepared<SessionGenerate>>
@@ -452,8 +509,10 @@ export const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const transport = yield* SessionModelTransport.Service
     const app = yield* App.Service
+    const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
     const flags = Option.getOrUndefined(yield* Effect.serviceOption(Flag.Service))
     const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
+    const projectFallback = yield* SessionProjectFallback.make
     const prepare = Effect.fn("SessionModelRequest.prepare")(function* <
       S extends SessionRequest & { tools?: Definitions },
     >(kind: SessionRequestKind, input: Input, shape: (draft: SessionRequest, tools: Definitions) => Effect.Effect<S>) {
@@ -475,16 +534,16 @@ export const layer = Layer.effect(
       )
       // Hooks see messages in hook shape; with none to run, the history isn't converted at all.
       const converted = yield* hooks.has("session", kind === "primary" ? "context" : kind, model.ref.providerID)
-      // Hooks see the default output limit and may change or remove it. Titles and generate keep the provider default,
-      // because their reasoning is hard to budget.
+      // Hooks see the default output limit and may change or remove it. Titles keep the provider default, because their
+      // reasoning is hard to budget.
       const shaped = yield* shape(
         {
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
+          messages: converted ? input.messages.map(SessionHookMessage.enter) : input.messages,
           options:
-            kind === "primary"
+            kind === "primary" || kind === "generate"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }
               : kind === "compaction"
                 ? { maxTokens: outputLimit(model.limit, input.inputTokens) }
@@ -501,11 +560,51 @@ export const layer = Layer.effect(
           return t ? [[name, { ...t, description: d.description, inputSchema: d.input }] as const] : []
         }),
       )
-      const fullCodeMode = flags !== undefined && (yield* flags.enabled("full_codemode"))
-      const system =
-        fullCodeMode && Array.from(hooked.values()).some((t) => t.name === "execute")
-          ? replaceCodeModeParallel(shaped.system)
-          : shaped.system
+      const executable =
+        input.added === undefined || input.added.length === 0
+          ? hooked
+          : new Map([...hooked, ...input.added.map((definition) => [definition.name, definition] as const)])
+      const offered = Array.from(hooked, ([name, t]) => ({ ...t, name }))
+      const preparedMessages = boundMedia(
+        unsupportedParts(
+          // Strip the stored metadata hooks could read, so it never reaches the provider.
+          (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
+            const { metadata, ...rest } = message
+            return metadata === undefined ? message : Message.make(rest)
+          }),
+          model.capabilities,
+          model.model.provider,
+          model.model.api.name,
+        ),
+        mediaLimits?.bounds(session.id, model),
+      )
+      const tracked =
+        database !== undefined &&
+        input.messageSeqs !== undefined &&
+        (model.model.capabilities?.tools?.updates?.length ?? 0) > 0
+          ? yield* ToolState.apply({
+              db: database.db,
+              sessionID: session.id,
+              model: `${model.ref.providerID}/${model.ref.id}`,
+              tools: offered,
+              messages: preparedMessages,
+              seqs: input.messageSeqs,
+              persist: kind === "primary",
+            })
+          : undefined
+      const fullCodeMode =
+        flags !== undefined &&
+        (yield* flags.fullCodeMode({
+          providerID: model.ref.providerID,
+          id: model.ref.id,
+          modelID: model.model.id,
+          family: model.family,
+        }))
+      // Follow the tracked baseline (including step 1) so adding, removing, or renaming execute doesn't flip the cached prompt.
+      const hasExecute = tracked
+        ? tracked.tools.some((t) => t.name === "execute")
+        : Array.from(hooked.values()).some((t) => t.name === "execute")
+      const system = fullCodeMode && hasExecute ? replaceCodeModeParallel(shaped.system) : shaped.system
       const entries = Object.entries(shaped.options)
       const generation = Object.fromEntries(
         entries.filter(([k]) => Object.hasOwn(GenerationOptions.fields, k)),
@@ -521,41 +620,103 @@ export const layer = Layer.effect(
             "x-session-affinity": affinity,
             "X-Session-Id": affinity,
             ...(session.parentID ? { "x-parent-session-id": session.parentID } : {}),
-            "User-Agent": App.useragent(app),
-            "x-opencode-project": session.projectID,
             "x-opencode-session": affinity,
-            "x-opencode-client": app.name,
           },
           fetch: model.fetch,
         },
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
-        cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
+        // Title prompts are one-shot, so skip explicit cache-write markers (and their surcharge)
+        // without passing "none", which also disables free implicit caching and prompt_cache_key.
+        cache:
+          kind === "title"
+            ? { tools: false, system: false, messages: false }
+            : model.cache?.ttl === undefined
+              ? undefined
+              : { ttl: model.cache.ttl },
         system,
-        messages: boundMedia(
-          unsupportedParts(
-            // Strip the stored metadata hooks could read, so it never reaches the provider.
-            (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
-              const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
-            }),
-            model.capabilities,
-            model.model.provider,
-            model.model.api.name,
-          ),
-          mediaLimits?.bounds(session.id, model),
-        ),
-        tools: Array.from(hooked, ([name, t]) => ({ ...t, name })),
-        toolChoice: input.toolChoice,
+        messages: tracked ? tracked.messages : preparedMessages,
+        tools: tracked ? tracked.tools : offered,
         ...generation,
         native: Object.keys(native).length === 0 ? undefined : native,
       })
 
+      const projectID = yield* projectFallback.resolve(session.id, session.projectID, input.messages)
+      const prepared = yield* provider(scope, projectID, base)
+      // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
+      // which transport actually carries the request, so both hook families are always offered.
+      const interceptor: SessionModelTransport.Interceptor | undefined =
+        input.webSocket === "session" && model.transport === "websocket"
+          ? {
+              handshake: (connect) =>
+                hooks
+                  .trigger("session", "experimental.ws.handshake", {
+                    ...scope,
+                    url: connect.url,
+                    headers: connect.headers,
+                  })
+                  .pipe(Effect.map((event) => ({ url: event.url, headers: event.headers }))),
+              send: (frame) =>
+                hooks
+                  .trigger("session", "experimental.ws.send", { ...scope, frame })
+                  .pipe(Effect.map((event) => event.frame)),
+              receive: (frame) =>
+                hooks
+                  .trigger("session", "experimental.ws.receive", { ...scope, frame })
+                  .pipe(Effect.map((event) => event.frame)),
+            }
+          : undefined
+
+      return {
+        event: system === shaped.system ? shaped : { ...shaped, system },
+        request: prepared.request,
+        options: {
+          ...prepared.options,
+          ...(interceptor
+            ? {
+                webSocket: {
+                  session: session.id,
+                  idleTimeout: model.chunkTimeout ?? SessionModelTransport.IDLE_TIMEOUT_MS,
+                },
+              }
+            : {}),
+        },
+        context: transport.context(interceptor),
+        retry: (event: Parameters<Prepared["retry"]>[0]) =>
+          hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
+        // Permission and question tools raise interaction errors as defects. Promise plugins
+        // can also rethrow them wrapped in a Tool.Error.
+        executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
+          tools.execute({ ...call, definitions: executable }).pipe(
+            Effect.catchCauseFilter(
+              (cause) => {
+                const interaction = cause.reasons
+                  .map((r) => (Cause.isDieReason(r) ? r.defect : Cause.isFailReason(r) ? r.error.error : undefined))
+                  .find(
+                    (value): value is InteractionError =>
+                      value instanceof Permission.DeclinedError ||
+                      value instanceof Permission.CancelledError ||
+                      value instanceof QuestionTool.CancelledError,
+                  )
+                return interaction ? Result.succeed(interaction) : Result.fail(cause)
+              },
+              (interaction) => Effect.fail(interaction),
+            ),
+          ),
+      }
+    })
+
+    const provider: Interface["provider"] = Effect.fnUntraced(function* (scope, projectID, base) {
       const baseURL = base.model.api.baseURL
       const modelHook = yield* hooks.trigger("session", "model.request", {
         ...scope,
         baseURL,
-        headers: { ...base.http?.headers },
+        headers: {
+          ...base.http?.headers,
+          "User-Agent": App.useragent(app),
+          "x-opencode-project": projectID,
+          "x-opencode-client": app.name,
+        },
       })
       const request = {
         ...base,
@@ -566,8 +727,8 @@ export const layer = Layer.effect(
         http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       const hasHttpHooks =
-        (yield* hooks.has("session", "http.request", model.ref.providerID)) ||
-        (yield* hooks.has("session", "http.response", model.ref.providerID))
+        (yield* hooks.has("session", "http.request", scope.model.providerID)) ||
+        (yield* hooks.has("session", "http.response", scope.model.providerID))
       const http: StreamOptions["http"] = hasHttpHooks
         ? (req, handler) =>
             Effect.gen(function* () {
@@ -598,67 +759,7 @@ export const layer = Layer.effect(
               return yield* reply(sent, response)
             })
         : undefined
-      // HTTP hooks wrap every HTTP request, including the WebSocket fallback path. The route decides
-      // which transport actually carries the request, so both hook families are always offered.
-      const interceptor: SessionModelTransport.Interceptor | undefined =
-        input.webSocket === "session" && model.transport === "websocket"
-          ? {
-              handshake: (connect) =>
-                hooks
-                  .trigger("session", "experimental.ws.handshake", {
-                    ...scope,
-                    url: connect.url,
-                    headers: connect.headers,
-                  })
-                  .pipe(Effect.map((event) => ({ url: event.url, headers: event.headers }))),
-              send: (frame) =>
-                hooks
-                  .trigger("session", "experimental.ws.send", { ...scope, frame })
-                  .pipe(Effect.map((event) => event.frame)),
-              receive: (frame) =>
-                hooks
-                  .trigger("session", "experimental.ws.receive", { ...scope, frame })
-                  .pipe(Effect.map((event) => event.frame)),
-            }
-          : undefined
-
-      return {
-        event: system === shaped.system ? shaped : { ...shaped, system },
-        request,
-        options: {
-          ...(http ? { http } : {}),
-          ...(interceptor
-            ? {
-                webSocket: {
-                  session: session.id,
-                  idleTimeout: model.chunkTimeout ?? SessionModelTransport.IDLE_TIMEOUT_MS,
-                },
-              }
-            : {}),
-        },
-        context: transport.context(interceptor),
-        retry: (event: Parameters<Prepared["retry"]>[0]) =>
-          hooks.trigger("session", "retry", event).pipe(Effect.asVoid),
-        // Permission.assert and the question tool throw declines as defects so tools cannot
-        // catch them and turn a "no" into model-visible output. Recover them here as failures,
-        // including declines a tool rethrew and its wrapper attached to a Tool.Error, as Promise
-        // plugin tools do.
-        executeTool: (call: Parameters<Prepared["executeTool"]>[0]) =>
-          tools.execute({ ...call, definitions: hooked }).pipe(
-            Effect.catchCauseFilter(
-              (cause) => {
-                const decline = cause.reasons
-                  .map((r) => (Cause.isDieReason(r) ? r.defect : Cause.isFailReason(r) ? r.error.error : undefined))
-                  .find(
-                    (value): value is Permission.DeclinedError | QuestionTool.CancelledError =>
-                      value instanceof Permission.DeclinedError || value instanceof QuestionTool.CancelledError,
-                  )
-                return decline ? Result.succeed(decline) : Result.fail(cause)
-              },
-              (decline) => Effect.fail(decline),
-            ),
-          ),
-      }
+      return { request, options: http ? { http } : {} }
     })
 
     const agentHook =
@@ -666,6 +767,7 @@ export const layer = Layer.effect(
         hooks.trigger("session", name, { ...draft, agent, tools })
 
     return Service.of({
+      provider,
       primary: (input) => prepare("primary", input, agentHook("context", input.agent)),
       compaction: (input) => prepare("compaction", input, agentHook("compaction", input.agent)),
       generate: (input) => prepare("generate", input, agentHook("generate", input.agent)),
@@ -677,5 +779,17 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [PluginHooks.node, SessionModelTransport.node, App.node, Flag.node, MediaLimit.node],
+  deps: [
+    PluginHooks.node,
+    SessionModelTransport.node,
+    App.node,
+    Database.node,
+    Flag.node,
+    MediaLimit.node,
+    Location.node,
+    Project.node,
+    Environment.node,
+    FSUtil.node,
+    Global.node,
+  ],
 })

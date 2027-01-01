@@ -1,16 +1,18 @@
 import { ScrollBoxRenderable, TextareaRenderable } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
-import type {
-  ConnectionInfo,
-  IntegrationCommandConnectOutput,
-  IntegrationInfo,
-  IntegrationOauthConnectOutput,
-  IntegrationOAuthMethod,
-  FormAnswer,
-  FormField,
-  FormFields,
-  FormValue,
-  LocationRef,
+import {
+  isIntegrationNotFoundError,
+  type ConnectionInfo,
+  type IntegrationCommandConnectOutput,
+  type IntegrationInfo,
+  type IntegrationOauthConnectOutput,
+  type IntegrationOAuthMethod,
+  type FormAnswer,
+  type FormField,
+  type FormFields,
+  type FormValue,
+  type LocationRef,
 } from "@opencode/client"
 import { openUrl } from "@opencode/util/open"
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
@@ -36,6 +38,7 @@ import { DialogPrompt } from "../ui/dialog-prompt"
 import { DialogSelect } from "../ui/dialog-select"
 import { Link } from "../ui/link"
 import { useToast } from "../ui/toast"
+import { Spinner } from "./spinner"
 import { errorMessage } from "../util/error"
 import { Locale } from "../util/locale"
 import {
@@ -59,7 +62,23 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
   google: 7,
 }
 
+const CLAUDE_AGENT = "claude-agent"
+const CLAUDE_LOGIN_COMMAND = "claude auth login"
+// The server allows 30 seconds for `claude` to start and 30 more to read each model's context size.
+const CLAUDE_CHECK_TIMEOUT_MS = 65_000
+
+// Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its account, since
+// that is where people look for a Claude subscription.
+const LISTED_UNDER: Record<string, string> = { [CLAUDE_AGENT]: "anthropic" }
+// Extra search terms for integrations people look up by a related product name, without changing the displayed label.
+const SEARCH_TERMS: Record<string, string[]> = {
+  opencode: ["console", "go", "zen", "plus", "account"],
+  "google-ai-plan": ["antigravity", "agy", "gemini"],
+}
+const OPENCODE_CONSOLE_URL = "https://opencode.ai/console"
+
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
+type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
 type IntegrationAttempt = IntegrationOauthConnectOutput["data"]
 type CommandAttempt = IntegrationCommandConnectOutput["data"]
 type OnIntegrationConnected = (integrationID?: string) => void
@@ -74,12 +93,24 @@ const OAUTH_CODE = /[A-Z0-9]{4}-[A-Z0-9]{4,5}/
 export function integrationOptions(list: IntegrationInfo[]) {
   return list
     .filter((integration) => integration.id !== "opencode-go" || credentialConnections(integration).length > 0)
+    .filter((integration) => !list.some((item) => item.id === LISTED_UNDER[integration.id]))
     .toSorted(
       (a, b) =>
         (INTEGRATION_PRIORITY[a.id] ?? 99) - (INTEGRATION_PRIORITY[b.id] ?? 99) ||
         a.name.localeCompare(b.name) ||
         a.id.localeCompare(b.id),
     )
+}
+
+/** The integration and the ones listed under it, whose sign-ins and accounts its row offers. */
+export function integrationMembers(integration: IntegrationInfo, list: IntegrationInfo[]) {
+  return [integration, ...list.filter((item) => LISTED_UNDER[item.id] === integration.id)]
+}
+
+export function connectChoices(members: IntegrationInfo[]): ConnectChoice[] {
+  return members
+    .flatMap((integration) => connectMethods(integration).map((method) => ({ integration, method })))
+    .toSorted((a, b) => Number(a.method.type === "key") - Number(b.method.type === "key"))
 }
 
 export function connectMethods(integration: IntegrationInfo): ConnectMethod[] {
@@ -95,7 +126,7 @@ export function credentialConnections(integration: IntegrationInfo) {
 }
 
 // A count keeps several long labels from squeezing the integration name off the row.
-export function connectionSummary(integration: IntegrationInfo) {
+export function connectionSummary(integration: Pick<IntegrationInfo, "connections">) {
   const connections = integration.connections
   if (connections.length > 1) return `${connections.length} connections`
   const connection = connections[0]
@@ -112,8 +143,9 @@ export function DialogIntegration(
   const theme = useTheme().surface("dialog")
   const location = currentLocation.ref ?? data.location.default()
   // The MCP dialog signs its servers in through `integrationID`; the connect menu leaves them to it.
+  const list = createMemo(() => data.location.integration.list(location) ?? [])
   const integrations = createMemo(() =>
-    integrationOptions(data.location.integration.list(location) ?? []).filter((integration) =>
+    integrationOptions(list()).filter((integration) =>
       props.integrationID === undefined
         ? integration.metadata?.source !== "mcp"
         : integration.id === props.integrationID,
@@ -124,38 +156,47 @@ export function DialogIntegration(
     if (!props.autoConnect) return
     const integration = integrations()[0]
     if (!integration) return
-    const methods = connectMethods(integration)
-    if (credentialConnections(integration).length) {
-      manageConnections(integration, methods, location, dialog, props.onConnected)
+    const members = integrationMembers(integration, list())
+    const choices = connectChoices(members)
+    if (members.some((member) => credentialConnections(member).length)) {
+      manageConnections(members, choices, location, dialog, props.onConnected)
       return
     }
-    selectMethod(integration, methods, location, dialog, props.onConnected)
+    selectMethod(integration, choices, location, dialog, props.onConnected)
   })
 
   const options = createMemo(() => {
     return integrations().map((integration) => {
-      const methods = connectMethods(integration)
-      const credentials = credentialConnections(integration)
+      const members = integrationMembers(integration, list())
+      const choices = connectChoices(members)
+      const credentials = members.flatMap(credentialConnections)
+      const connections = members.flatMap((member) => member.connections)
       let category = "Services"
       if (integration.id in INTEGRATION_PRIORITY) category = "Popular"
-      const status = integration.connections[0]?.status
+      // The integration's own status covers a sign-in nobody has made yet, which has no connection to carry one.
+      const status = members
+        .map((member) => member.connections[0]?.status ?? member.experimental?.status)
+        .find((status) => status !== undefined)
       return {
         title: integration.name,
         value: integration.id,
-        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key".
-        searchText: integration.id,
-        description: methods.length === 0 ? "Environment only" : undefined,
-        footer: status ? "Sign in required →" : connectionSummary(integration) || undefined,
+        // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what is
+        // listed under the row, so "claude" finds Anthropic.
+        searchText: [
+          integration.id,
+          ...members.slice(1).flatMap((member) => [member.id, member.name]),
+          ...members.flatMap((member) => SEARCH_TERMS[member.id] ?? []),
+        ].join(" "),
+        description: choices.length === 0 ? "Environment only" : undefined,
+        footer: status ? "Sign in required →" : connectionSummary({ connections }) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,
         category,
-        disabled: methods.length === 0 && credentials.length === 0,
+        disabled: choices.length === 0 && credentials.length === 0,
         gutter:
-          integration.connections.length > 0 && !status
-            ? () => <text fg={theme.text.feedback.success.base}>✓</text>
-            : undefined,
+          connections.length > 0 && !status ? () => <text fg={theme.text.feedback.success.base}>✓</text> : undefined,
         onSelect: () => {
-          if (credentials.length) return manageConnections(integration, methods, location, dialog, props.onConnected)
-          return selectMethod(integration, methods, location, dialog, props.onConnected)
+          if (credentials.length) return manageConnections(members, choices, location, dialog, props.onConnected)
+          return selectMethod(integration, choices, location, dialog, props.onConnected)
         },
       }
     })
@@ -180,8 +221,8 @@ export function DialogIntegration(
 }
 
 function manageConnections(
-  integration: IntegrationInfo,
-  methods: ConnectMethod[],
+  members: IntegrationInfo[],
+  choices: ConnectChoice[],
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
@@ -194,24 +235,34 @@ function manageConnections(
     const shortcuts = Keymap.useShortcuts()
     const newDesigns = useNewDesigns()
     const [deleting, setDeleting] = createSignal<string>()
-    const current = createMemo(() =>
-      data.location.integration.list(location)?.find((item) => item.id === integration.id),
+    const integration = members[0]
+    const current = createMemo(() => {
+      const list = data.location.integration.list(location) ?? []
+      return members.map((member) => list.find((item) => item.id === member.id) ?? member)
+    })
+    const credentials = createMemo(() =>
+      current().flatMap((member) => credentialConnections(member).map((connection) => ({ member, connection }))),
+    )
+    // Each member has its own active account: an API key and a Claude Agent login are both in use.
+    const active = createMemo(() =>
+      current().flatMap((member) =>
+        credentialConnections(member)
+          .slice(0, 1)
+          .map((connection) => connection.id),
+      ),
     )
     // An identity has one sign-in: once it is signed in, another account would only sign in again, and its label
     // belongs to everything that uses the identity.
     const identity = (id: string | undefined) =>
-      credentialConnections(current() ?? integration).find((connection) => connection.id === id)?.experimental?.identity
+      credentials().find((item) => item.connection.id === id)?.connection.experimental?.identity
     const adding = createMemo(
-      () =>
-        methods.length > 0 &&
-        !credentialConnections(current() ?? integration).some((connection) => connection.experimental?.identity),
+      () => choices.length > 0 && !credentials().some((item) => item.connection.experimental?.identity),
     )
-    const [selected, setSelected] = createSignal(adding() ? "add" : credentialConnections(integration)[0]?.id)
+    const [selected, setSelected] = createSignal(adding() ? "add" : credentials()[0]?.connection.id)
 
     return (
       <DialogSelect
         title={integration.name}
-        current={credentialConnections(current() ?? integration)[0]?.id}
         focusCurrent={false}
         preserveSelection
         onMove={(option) => {
@@ -224,13 +275,16 @@ function manageConnections(
                 {
                   title: "Add account",
                   value: "add",
-                  onSelect: () => selectMethod(current() ?? integration, methods, location, dialog, onConnected),
+                  onSelect: () => selectMethod(integration, choices, location, dialog, onConnected),
                 },
               ]
             : []),
-          ...credentialConnections(current() ?? integration)
-            .toSorted((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
-            .map((connection) => {
+          ...credentials()
+            .toSorted(
+              (a, b) =>
+                a.connection.label.localeCompare(b.connection.label) || a.connection.id.localeCompare(b.connection.id),
+            )
+            .map(({ member, connection }) => {
               const confirming = deleting() === connection.id
               return {
                 // A shared identity's sign-in belongs to every provider and MCP server that uses it.
@@ -243,13 +297,21 @@ function manageConnections(
                 footer: connection.status ? "Sign in required →" : undefined,
                 footerColor: connection.status ? theme.text.feedback.warning.base : undefined,
                 category: "Connected accounts",
+                current: active().includes(connection.id),
                 bg: confirming ? theme.background.action.destructive.focused : undefined,
                 fg: confirming ? theme.text.action.destructive.focused : undefined,
                 onSelect: () => {
-                  if (connection.status?.url) return void openUrl(connection.status.url).catch(toast.error)
+                  if (connection.status?.url && member.id !== CLAUDE_AGENT)
+                    return void openUrl(connection.status.url).catch(toast.error)
                   if (connection.status)
-                    return selectMethod(current() ?? integration, methods, location, dialog, onConnected)
-                  if (credentialConnections(current() ?? integration)[0]?.id === connection.id) return
+                    return selectMethod(
+                      integration,
+                      choices.filter((choice) => choice.integration.id === member.id),
+                      location,
+                      dialog,
+                      onConnected,
+                    )
+                  if (active().includes(connection.id)) return
                   void client.api.credential.activate({ credentialID: connection.id }).catch(toast.error)
                 },
               }
@@ -266,15 +328,13 @@ function manageConnections(
                 <DialogPrompt
                   title="Rename account"
                   placeholder="Account name"
-                  value={
-                    credentialConnections(current() ?? integration).find((item) => item.id === option.value)?.label
-                  }
+                  value={credentials().find((item) => item.connection.id === option.value)?.connection.label}
                   onConfirm={(value) => {
                     const label = value.trim()
                     if (!label) return
                     void client.api.credential
                       .update({ credentialID: option.value, label })
-                      .then(() => manageConnections(integration, methods, location, dialog, onConnected))
+                      .then(() => manageConnections(members, choices, location, dialog, onConnected))
                       .catch(toast.error)
                   }}
                 />
@@ -288,7 +348,7 @@ function manageConnections(
             disabled: (option) => !option || option.value === "add",
             onTrigger: (option) => {
               if (deleting() !== option.value) return setDeleting(option.value)
-              const final = credentialConnections(current() ?? integration).length === 1
+              const final = credentials().length === 1
               const signedOut = identity(option.value)
               void client.api.credential
                 .remove({ credentialID: option.value })
@@ -315,22 +375,23 @@ function manageConnections(
 
 function selectMethod(
   integration: IntegrationInfo,
-  methods: ConnectMethod[],
+  choices: ConnectChoice[],
   location: LocationRef,
   dialog: ReturnType<typeof useDialog>,
   onConnected?: OnIntegrationConnected,
 ) {
-  if (methods.length === 1) return openMethod(integration, methods[0], location, dialog, onConnected)
+  if (choices.length === 1) return openMethod(choices[0].integration, choices[0].method, location, dialog, onConnected)
   dialog.replace(() => {
     const newDesigns = useNewDesigns()
     return (
       <DialogSelect
         title={`Connect ${integration.name}`}
         renderFilter={!newDesigns()}
-        options={methods.map((method) => ({
-          title: method.type === "key" ? (method.label ?? "API key") : method.label,
-          value: method.type === "key" ? "key" : method.id,
-          onSelect: () => openMethod(integration, method, location, dialog, onConnected),
+        options={choices.map((choice) => ({
+          title: choice.method.type === "key" ? (choice.method.label ?? "API key") : choice.method.label,
+          value: choice.method.type === "key" ? "key" : choice.method.id,
+          footer: choice.integration.id === "opencode" && choice.method.type === "oauth" ? "Recommended" : undefined,
+          onSelect: () => openMethod(choice.integration, choice.method, location, dialog, onConnected),
         }))}
       />
     )
@@ -355,6 +416,12 @@ function openMethod(
     return
   }
   if (method.type === "external") {
+    if (integration.id === CLAUDE_AGENT) {
+      dialog.replace(() => (
+        <ClaudeAgentSetup integration={integration} method={method} location={location} onConnected={onConnected} />
+      ))
+      return
+    }
     void beginExternal(integration, method, location, dialog, onConnected)
     return
   }
@@ -408,6 +475,212 @@ function ExternalStarting(props: {
       })
   })
   return <OAuthView title={props.method.label} message="Connecting…" />
+}
+
+type ClaudePhase = "idle" | "starting" | "checking" | "confirming" | "timeout"
+
+function ClaudeAgentSetup(props: {
+  integration: IntegrationInfo
+  method: Extract<ConnectMethod, { type: "external" }>
+  location: LocationRef
+  onConnected?: OnIntegrationConnected
+}) {
+  const data = useData()
+  const dialog = useDialog()
+  const client = useClient()
+  const toast = useToast()
+  const clipboard = useClipboard()
+  const renderer = useRenderer()
+  const theme = useTheme().surface("dialog")
+  const [phase, setPhase] = createSignal<ClaudePhase>("idle")
+  const [error, setError] = createSignal<string>()
+  const [replaced, setReplaced] = createSignal<ReadonlySet<string>>(new Set())
+  let attempt = 0
+  let disposed = false
+
+  const current = createMemo(
+    () =>
+      data.location.integration.list(props.location)?.find((item) => item.id === props.integration.id) ??
+      props.integration,
+  )
+  const credentials = createMemo(() => credentialConnections(current()))
+  // The server lists the active account first, and its status carries the latest check of `claude`.
+  const active = createMemo(() => credentials()[0])
+  const problem = createMemo(() => active()?.status)
+  const hasModels = createMemo(() =>
+    (data.location.model.list(props.location) ?? []).some(
+      (model) => model.providerID === props.integration.id && model.status !== "deprecated",
+    ),
+  )
+  const checking = () => phase() === "starting" || phase() === "checking" || phase() === "confirming"
+  const again = () => credentials().length > 0 || phase() === "timeout" || error() !== undefined
+  const submitTitle = () => (again() ? "check again" : "connect")
+  const message = createMemo(() => {
+    if (checking()) return undefined
+    if (error()) return error()
+    if (problem()) return problem()?.message
+    if (phase() === "timeout")
+      return "Couldn't confirm that Claude Code is ready. Make sure it's installed and signed in, then check again."
+    return undefined
+  })
+
+  const copy = () => {
+    clipboard
+      .write(CLAUDE_LOGIN_COMMAND)
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+      .catch(toast.error)
+  }
+
+  // Connecting again is what makes the server check `claude` again.
+  const check = () => {
+    if (checking()) return
+    const id = ++attempt
+    const previous = credentials()
+    const label = previous[0]?.label
+    setError(undefined)
+    setReplaced(new Set(previous.map((connection) => connection.id)))
+    setPhase("starting")
+    void (async () => {
+      await client.api.integration.connect.external({
+        integrationID: props.integration.id,
+        location: locationQuery(props.location),
+        methodID: props.method.id,
+        // Preserve the replaced credential's label instead of naming the new one "Claude Agent 2".
+        ...(label !== undefined ? { label } : {}),
+      })
+      // Each connect stores a new active credential, so drop the ones it replaces after saving it.
+      await Promise.all(
+        previous.map((connection) =>
+          client.api.credential.remove({ credentialID: connection.id }).catch(() => undefined),
+        ),
+      )
+      await syncCatalog(props.location, data)
+      if (disposed || attempt !== id) return
+      setPhase("checking")
+    })().catch((cause) => {
+      if (disposed || attempt !== id) return
+      setError(errorMessage(cause))
+      setPhase("idle")
+    })
+  }
+
+  // A check that outlives the timeout can still finish, so a late result replaces the timeout message.
+  createEffect(() => {
+    const state = phase()
+    if (state !== "checking" && state !== "timeout" && state !== "confirming") return
+    const account = active()
+    if (!account || replaced().has(account.id)) return
+    if (problem()) {
+      setPhase("idle")
+      return
+    }
+    if (state === "confirming" || !hasModels()) return
+    const id = attempt
+    setPhase("confirming")
+    // Re-read the integration before treating models as a working login, since a status problem
+    // arrives on a separate event from the model catalog.
+    void syncCatalog(props.location, data)
+      .then(() => {
+        if (disposed || attempt !== id || phase() !== "confirming") return
+        if (problem()) {
+          setPhase("idle")
+          return
+        }
+        if (!hasModels()) {
+          setPhase("checking")
+          return
+        }
+        setPhase("idle")
+        notifyConnected(props.integration, props.location, data, dialog, toast, props.onConnected)
+      })
+      .catch((cause) => {
+        if (disposed || attempt !== id || phase() !== "confirming") return
+        setError(errorMessage(cause))
+        setPhase("idle")
+      })
+  })
+
+  createEffect(() => {
+    if (phase() !== "checking") return
+    const id = attempt
+    const timer = renderer.clock.setTimeout(() => {
+      if (disposed || attempt !== id || phase() !== "checking") return
+      setPhase("timeout")
+    }, CLAUDE_CHECK_TIMEOUT_MS)
+    onCleanup(() => renderer.clock.clearTimeout(timer))
+  })
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      {
+        bind: "return",
+        title: again() ? "Check Claude Code again" : "Connect Claude Agent",
+        group: "Dialog",
+        run: check,
+      },
+      { bind: "c", title: "Copy sign-in command", group: "Dialog", run: copy },
+    ],
+  }))
+
+  onMount(() => dialog.setFit(true))
+  onCleanup(() => {
+    disposed = true
+    attempt++
+  })
+
+  return (
+    <DialogLayout
+      header={<DialogHeader title={`Connect ${props.integration.name}`} />}
+      footer={{
+        actions: {
+          primary: [
+            { title: "copy command", key: "c", onTrigger: copy },
+            { title: submitTitle(), key: "enter", disabled: checking(), onTrigger: check },
+          ],
+        },
+      }}
+      legacyFooter={
+        <DialogFooter
+          actions={{
+            secondary: [
+              { title: submitTitle(), key: "enter", disabled: checking(), onTrigger: check },
+              { title: "copy", key: "c", onTrigger: copy },
+            ],
+          }}
+        />
+      }
+    >
+      <box gap={1}>
+        <text fg={theme.text.muted} wrapMode="word">
+          Use your Claude plan or another Claude Code login. Install Claude Code and sign in first.
+        </text>
+        <Show when={message()}>
+          {(value) => (
+            <text fg={theme.text.feedback.error.base} wrapMode="word">
+              {value()}
+            </text>
+          )}
+        </Show>
+        <box>
+          <text fg={theme.text.muted}>Sign-in command</text>
+          <box
+            backgroundColor={theme.background.raised.high}
+            paddingLeft={2}
+            paddingRight={2}
+            paddingTop={1}
+            paddingBottom={1}
+            onMouseUp={copy}
+          >
+            <text fg={theme.text.base}>{CLAUDE_LOGIN_COMMAND}</text>
+          </box>
+        </box>
+        <Show when={checking()}>
+          <Spinner color={theme.text.muted}>Checking Claude Code…</Spinner>
+        </Show>
+      </box>
+    </DialogLayout>
+  )
 }
 
 async function beginKey(
@@ -498,6 +771,7 @@ function CommandPending(props: {
   const [output, setOutput] = createSignal("")
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
+  let disposed = false
 
   const poll = () => {
     void client.api.integration.command
@@ -507,6 +781,7 @@ function CommandPending(props: {
         location: locationQuery(props.location),
       })
       .then((result) => {
+        if (disposed) return
         const status = result.data
         if (status.status === "pending") {
           setOutput(status.message ?? "")
@@ -525,7 +800,11 @@ function CommandPending(props: {
         dialog.clear()
       })
       .catch((cause) => {
-        settled = true
+        if (disposed) return
+        if (isIntegrationNotFoundError(cause) && Date.now() < props.attempt.time.expires) {
+          timer = setTimeout(poll, 500)
+          return
+        }
         toast.show({ variant: "error", message: errorMessage(cause) })
         dialog.clear()
       })
@@ -533,6 +812,7 @@ function CommandPending(props: {
 
   onMount(poll)
   onCleanup(() => {
+    disposed = true
     if (timer) clearTimeout(timer)
     if (settled) return
     void client.api.integration.command.cancel({
@@ -601,7 +881,19 @@ function KeyMethod(props: {
           .catch((cause) => setError(errorMessage(cause)))
       }}
       description={() => (
-        <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+        <Show when={props.integration.id === "opencode" || error()}>
+          <box gap={1}>
+            <Show when={props.integration.id === "opencode"}>
+              <box flexDirection="row" flexWrap="wrap">
+                <text fg={theme.text.muted}>Create a key at </text>
+                <Link href={OPENCODE_CONSOLE_URL} fg={theme.markdown.link}>
+                  {OPENCODE_CONSOLE_URL}
+                </Link>
+              </box>
+            </Show>
+            <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
+          </box>
+        </Show>
       )}
     />
   )
@@ -637,16 +929,33 @@ function OAuthStarting(props: {
   const dialog = useDialog()
   const client = useClient()
   const toast = useToast()
+  let closed = false
+  let handedOff = false
 
   onMount(() => {
+    const answer =
+      props.integration.id === "opencode" &&
+      props.method.id === "device" &&
+      props.method.form?.some((field) => field.key === "client_id")
+        ? { ...props.answer, client_id: "opencode-tui" }
+        : props.answer
     void client.api.integration.oauth
       .connect({
         integrationID: props.integration.id,
         location: locationQuery(props.location),
         methodID: props.method.id,
-        ...(props.answer ? { answer: props.answer } : {}),
+        ...(answer ? { answer } : {}),
       })
       .then((result) => {
+        if (closed) {
+          void client.api.integration.oauth.cancel({
+            integrationID: props.integration.id,
+            attemptID: result.data.attemptID,
+            location: locationQuery(props.location),
+          })
+          return
+        }
+        handedOff = true
         if (result.data.mode === "code") {
           dialog.replace(() => (
             <OAuthCode
@@ -670,9 +979,13 @@ function OAuthStarting(props: {
         ))
       })
       .catch((cause) => {
+        if (closed) return
         toast.show({ variant: "error", message: errorMessage(cause) })
         dialog.clear()
       })
+  })
+  onCleanup(() => {
+    if (!handedOff) closed = true
   })
 
   return <OAuthView title={props.method.label} message="Starting authorization…" />
@@ -720,14 +1033,16 @@ function OAuthAuto(props: {
   const theme = useTheme().surface("dialog")
   let timer: ReturnType<typeof setTimeout> | undefined
   let settled = false
+  let disposed = false
 
   const open = () => {
-    openUrl(props.attempt.url).catch(() =>
+    openUrl(props.attempt.url).catch(() => {
+      if (disposed) return
       toast.show({
         message: "Could not open the browser. Copy the URL and continue manually.",
         variant: "error",
-      }),
-    )
+      })
+    })
   }
 
   const copy = () => {
@@ -770,6 +1085,7 @@ function OAuthAuto(props: {
         location: locationQuery(props.location),
       })
       .then((result) => {
+        if (disposed) return
         const status = result.data
         if (status.status === "pending") {
           timer = setTimeout(poll, 500)
@@ -784,7 +1100,13 @@ function OAuthAuto(props: {
         dialog.clear()
       })
       .catch((cause) => {
-        settled = true
+        if (disposed) return
+        // The attempt outlives its integration's registration, which is missing while plugins load or reload.
+        if (isIntegrationNotFoundError(cause) && Date.now() < props.attempt.time.expires) {
+          timer = setTimeout(poll, 500)
+          return
+        }
+        // A failed status check doesn't end the attempt, so closing still cancels it.
         toast.show({ variant: "error", message: errorMessage(cause) })
         dialog.clear()
       })
@@ -792,9 +1114,11 @@ function OAuthAuto(props: {
 
   onMount(() => {
     dialog.setFit(true)
+    if (canAutoOpenBrowser()) open()
     poll()
   })
   onCleanup(() => {
+    disposed = true
     if (timer) clearTimeout(timer)
     if (settled) return
     void client.api.integration.oauth.cancel({
@@ -834,9 +1158,7 @@ function OAuthAuto(props: {
         description={() => (
           <box gap={1}>
             <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-            <Show when={props.attempt.notice}>
-              {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
-            </Show>
+            <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
             <LinkRows url={props.attempt.url} />
             <text fg={theme.text.muted}>
               Waiting for authorization… Press enter to open the link. If the browser can't reach this machine, paste
@@ -898,15 +1220,25 @@ function OAuthCode(props: {
       description={() => (
         <box gap={1}>
           <text fg={theme.text.muted}>{props.attempt.instructions}</text>
-          <Show when={props.attempt.notice}>
-            {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
-          </Show>
+          <Show when={props.attempt.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
           <LinkRows url={props.attempt.url} />
           <Show when={error()}>{(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}</Show>
         </box>
       )}
     />
   )
+}
+
+function canAutoOpenBrowser() {
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY || process.env.SSH_CLIENT) return false
+  if (
+    process.platform === "linux" &&
+    !process.env.DISPLAY &&
+    !process.env.WAYLAND_DISPLAY &&
+    !process.env.WSL_DISTRO_NAME
+  )
+    return false
+  return true
 }
 
 function OAuthView(props: {
@@ -957,9 +1289,7 @@ function OAuthView(props: {
               <Show when={props.instructions}>
                 {(instructions) => <text fg={theme.text.muted}>{instructions()}</text>}
               </Show>
-              <Show when={props.notice}>
-                {(notice) => <text fg={theme.text.muted}>{notice()}</text>}
-              </Show>
+              <Show when={props.notice}>{(notice) => <text fg={theme.text.muted}>{notice()}</text>}</Show>
             </box>
           )}
         </Show>
@@ -1359,7 +1689,20 @@ async function externalAnswer(
   }
 }
 
-async function connected(
+function syncCatalog(location: LocationRef, data: ReturnType<typeof useData>) {
+  data.location.integration.invalidate(location)
+  data.location.model.invalidate(location)
+  data.location.provider.invalidate(location)
+  data.location.usage.invalidate(location)
+  void data.location.usage.sync(location).catch(() => undefined)
+  return Promise.all([
+    data.location.integration.sync(location),
+    data.location.model.sync(location),
+    data.location.provider.sync(location),
+  ])
+}
+
+function notifyConnected(
   integration: IntegrationInfo,
   location: LocationRef,
   data: ReturnType<typeof useData>,
@@ -1367,14 +1710,6 @@ async function connected(
   toast: ReturnType<typeof useToast>,
   onConnected?: OnIntegrationConnected,
 ) {
-  data.location.integration.invalidate(location)
-  data.location.model.invalidate(location)
-  data.location.provider.invalidate(location)
-  await Promise.all([
-    data.location.integration.sync(location),
-    data.location.model.sync(location),
-    data.location.provider.sync(location),
-  ])
   // Says who signed in. A connection nothing named is labeled after the integration, which the message already says.
   const before = new Set(credentialConnections(integration).map((connection) => connection.id))
   const updated = data.location.integration.list(location)?.find((item) => item.id === integration.id)
@@ -1383,17 +1718,24 @@ async function connected(
   toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
-    // model picker that follows lists all of them rather than the first.
-    onConnected(
-      (data.location.provider.list(location) ?? []).some(
-        (provider) => provider.integrationID === integration.id || provider.id === integration.id,
-      )
-        ? integration.id
-        : undefined,
-    )
+    // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no provider
+    // until it discovers its models, so the picker decides once they have had time to arrive.
+    onConnected(integration.id)
     return
   }
   dialog.clear()
+}
+
+async function connected(
+  integration: IntegrationInfo,
+  location: LocationRef,
+  data: ReturnType<typeof useData>,
+  dialog: ReturnType<typeof useDialog>,
+  toast: ReturnType<typeof useToast>,
+  onConnected?: OnIntegrationConnected,
+) {
+  await syncCatalog(location, data)
+  notifyConnected(integration, location, data, dialog, toast, onConnected)
 }
 
 function locationQuery(location: LocationRef) {

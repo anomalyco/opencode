@@ -39,7 +39,7 @@ pub struct Missing {
 /// Discovers a ready, compatible service. `env_channel` is `OPENCODE_CHANNEL`. Among the scanned
 /// registrations it prefers the service of the TypeScript binary [`TsCommand::from_env`] resolves.
 pub async fn discover(transport: &dyn Transport, paths: &Paths, env_channel: Option<&str>) -> Result<Found, Missing> {
-    discover_with(transport, paths, env_channel, &Owner::new(TsCommand::from_env())).await
+    discover_with(transport, paths, env_channel, &Owner::optional(TsCommand::from_env().ok())).await
 }
 
 /// [`discover`], preferring the service `owner` runs among the scanned registrations.
@@ -75,7 +75,7 @@ pub async fn discover_with(
 
 /// Identifies the server binary by executable path, falling back to its reported version when no process matches.
 pub struct Owner {
-    command: TsCommand,
+    command: Option<TsCommand>,
     process_executable: Box<dyn Fn(u32) -> Option<PathBuf> + Send + Sync>,
 }
 
@@ -84,9 +84,14 @@ impl Owner {
         Self::with_lookup(command, process_executable)
     }
 
+    /// Like [`Owner::new`], leaving no preferred owner when no companion binary could be resolved.
+    pub fn optional(command: Option<TsCommand>) -> Self {
+        Self { command, process_executable: Box::new(process_executable) }
+    }
+
     /// `lookup` gives the executable a process runs, as [`process_executable`] does.
     pub fn with_lookup(command: TsCommand, lookup: impl Fn(u32) -> Option<PathBuf> + Send + Sync + 'static) -> Self {
-        Self { command, process_executable: Box::new(lookup) }
+        Self { command: Some(command), process_executable: Box::new(lookup) }
     }
 
     // The first of `ready` (newest first, at least two) that this binary runs, else the newest.
@@ -95,21 +100,21 @@ impl Owner {
             Some(index) => Some(index),
             None => self.position_by_version(&ready).await,
         };
-        if let Some(index) = index {
-            log::info!("service discovery prefers {} run by {:?}", ready[index].file.display(), self.command.program);
+        if let (Some(index), Some(command)) = (index, &self.command) {
+            log::info!("service discovery prefers {} run by {:?}", ready[index].file.display(), command.program);
         }
         ready.swap_remove(index.unwrap_or(0))
     }
 
     fn position_by_executable(&self, ready: &[Found]) -> Option<usize> {
-        let executable = resolve(&self.command.program)?;
+        let executable = resolve(&self.command.as_ref()?.program)?;
         ready.iter().position(|found| {
             (self.process_executable)(found.service.registration.pid).is_some_and(|path| path == executable)
         })
     }
 
     async fn position_by_version(&self, ready: &[Found]) -> Option<usize> {
-        let version = binary_version(&self.command).await?;
+        let version = binary_version(self.command.as_ref()?).await?;
         ready.iter().position(|found| found.service.version.as_deref() == Some(version.as_str()))
     }
 }
@@ -140,15 +145,27 @@ fn same_file(_: u32, _: &Path) -> bool {
     true
 }
 
-/// Whether a service of version `running` is older than the server binary's `bundled`. Builds without a release number,
-/// such as `local` and `0.0.0-dev-<n>`, have no order: they are never older, and nothing is older than them.
+/// Whether a service of version `running` is older than the server binary's `bundled`. Releases order by
+/// `major.minor.patch`, and `0.0.0-dev-<n>[.<m>]` builds order numerically by run and attempt. Other builds (such as
+/// `local`) and cross-kind pairs have no order: neither is older.
 pub fn older(running: &str, bundled: &str) -> bool {
     let release = |version: &str| {
         let mut parts = version.split(['-', '+']).next()?.split('.').map(|part| part.parse::<u64>().ok());
         let release = [parts.next()??, parts.next()??, parts.next()??];
         (parts.next().is_none() && release != [0, 0, 0]).then_some(release)
     };
+    let dev = |version: &str| {
+        let rest = version.strip_prefix("0.0.0-dev-")?;
+        let digits = |part: &str| {
+            (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u64>().ok()).flatten()
+        };
+        match rest.split_once('.') {
+            Some((run, attempt)) => Some((digits(run)?, digits(attempt)?)),
+            None => Some((digits(rest)?, 0)),
+        }
+    };
     matches!((release(running), release(bundled)), (Some(running), Some(bundled)) if running < bundled)
+        || matches!((dev(running), dev(bundled)), (Some(running), Some(bundled)) if running < bundled)
 }
 
 /// The version in the `opencode.version` a release archive ships beside its server, which spares starting the server to
@@ -262,7 +279,7 @@ pub fn channel_of(file: &Path) -> String {
     let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     match name.strip_prefix("service-").and_then(|rest| rest.strip_suffix(".json")) {
         Some(channel) => channel.to_owned(),
-        None => channel::DEFAULT.to_owned(),
+        None => "latest".to_owned(),
     }
 }
 
@@ -392,9 +409,10 @@ mod tests {
         let found = discover_with(&live, &paths, None, &owner).await.unwrap();
         assert_eq!(found.channel, "oc-next");
         // A preferred channel still wins over the TS binary's service.
-        register(&paths, "service.json", 1004, 300);
+        let default = channel::filename(channel::DEFAULT);
+        register(&paths, &default, 1004, 300);
         let live = server([ready(1001), ready(2002), ready(1004)]);
-        assert_eq!(discover_with(&live, &paths, None, &owner).await.unwrap().channel, "latest");
+        assert_eq!(discover_with(&live, &paths, None, &owner).await.unwrap().channel, channel_of(Path::new(&default)));
     }
 
     #[cfg(unix)]
@@ -428,12 +446,16 @@ mod tests {
     async fn prefers_the_env_channel_then_the_default_channel() {
         let dir = opencode_util::temp::tempdir().unwrap();
         let paths = paths(dir.path());
-        register(&paths, "service.json", 1001, 50);
+        let default = channel::filename(channel::DEFAULT);
+        register(&paths, &default, 1001, 50);
         register(&paths, "service-oc-x.json", 1002, 100);
         register(&paths, "service-oc-new.json", 1003, 0);
-        let all = server([ready(1001), ready(1002), ready(1003)]);
+        if default != "service.json" {
+            register(&paths, "service.json", 1004, 50);
+        }
+        let all = server([ready(1001), ready(1002), ready(1003), ready(1004)]);
         assert_eq!(found(&all, &paths, Some("oc-x")).await.unwrap(), "oc-x");
-        assert_eq!(found(&all, &paths, None).await.unwrap(), "latest");
+        assert_eq!(found(&all, &paths, None).await.unwrap(), channel_of(Path::new(&default)));
         // `dev` shares `service.json`.
         assert_eq!(found(&all, &paths, Some("dev")).await.unwrap(), "latest");
     }

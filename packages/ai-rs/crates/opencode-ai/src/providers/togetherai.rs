@@ -1,4 +1,4 @@
-//! Together AI inference provider (`togetherai::provider()`).
+//! Together AI inference provider ([`TogetherAi`]).
 
 use std::sync::LazyLock;
 
@@ -10,7 +10,7 @@ pub(crate) const DEFAULT_BASE_URL: &str = "https://api.together.xyz/v1";
 
 /// Build the Together AI provider reading `TOGETHER_API_KEY` or `TOGETHER_AI_API_KEY` lazily.
 static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
-    Provider::builder("togetherai")
+    let pb = Provider::builder("togetherai")
         .base_url(DEFAULT_BASE_URL)
         .auth(AuthSource::bearer_env([
             "TOGETHER_API_KEY",
@@ -25,10 +25,22 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
                 strict_tools: Some(false),
                 ..Capabilities::default()
             };
-        }))
-        .build_builtin()
+        }));
+    #[cfg(feature = "catalog")]
+    let pb = pb.catalog(crate::catalog::togetherai());
+    pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Together AI provider handle serving Chat Completions.
+    pub struct TogetherAi;
+}
+impl_provider_default_from_env!(TogetherAi);
+impl_provider_language!(TogetherAi);
+
+impl TogetherAi {
+    /// Build the Together AI provider reading `TOGETHER_API_KEY` or `TOGETHER_AI_API_KEY` lazily.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }

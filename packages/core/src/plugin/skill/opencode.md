@@ -90,9 +90,51 @@ functionality fails in V2, use the `report` skill to file a compatibility bug.
 ## [Plugins](https://opencode.ai/docs/build/plugins)
 
 Covers hooks, transforms, tools, plugin context, and package entrypoints. Also
-see [CLI plugins](https://opencode.ai/docs/build/plugins/cli) for TUI
-extensions and [RPC](https://opencode.ai/docs/build/plugins/rpc) for custom
-methods and events shared across plugins or clients.
+see [server plugins](https://opencode.ai/docs/build/plugins/server),
+[CLI plugins](https://opencode.ai/docs/build/plugins/cli) for TUI extensions,
+and [RPC](https://opencode.ai/docs/build/plugins/rpc) for custom methods and
+events shared across plugins or clients.
+
+When writing server plugins:
+
+- **Shared request edits and hook parity:** `ctx.session.hook("context", ...)`
+  runs only for the primary agent loop, not `compaction` (including background
+  summaries) or `generate` (including prompt-cache warming). When you want to
+  preserve the prompt cache, prefer registering the same deterministic handler
+  on `"context"`, `"compaction"`, and `"generate"` for `system`, `tools`,
+  shared `messages`, and cache-affecting `options` (such as `reasoningEffort`).
+  Options like `temperature` or `maxTokens`, plus primary-only side effects,
+  can usually stay on `"context"`. Guard tool lookups (such as
+  `if (event.tools.read)`) since permissions or Code Mode can hide tools. Shared
+  prefix edits usually omit `"title"`, which uses a separate prompt with no
+  `agent` or `tools`.
+- **Changing instructions:** when instructions can change during a session (such
+  as session state or toggleable modes), prefer
+  `ctx.session.instructions.entry.put` and `.remove` over mutating
+  `event.system`. It keeps the system prefix frozen for the epoch, emits
+  `<system-update>` notices at the next step boundary, persists across restarts
+  and forks, and applies to `context`, `compaction`, and `generate`.
+- **Common prompt-cache hazards:** providers cache by exact prefix, so watch out
+  for edits that silently invalidate it: (1) editing `system`, `tools`,
+  `messages`, or cache-affecting `options` on `"context"` alone (compaction and
+  warming miss, and warming can rebuild the cache instead of keeping it warm);
+  (2) putting request-varying values (timestamps, counters, IDs, per-turn
+  recall) in `event.system` or toggling blocks on and off mid-session;
+  (3) inserting, rewriting, or removing earlier `event.messages` (including
+  ephemeral reminders that later disappear); (4) adding, removing, reordering,
+  or reloading tools mid-session on providers without in-place tool updates;
+  (5) switching models mid-turn in `experimental.model.resolve`; and
+  (6) rewriting request bodies for only `event.kind === "primary"` or altering
+  cache/affinity headers in `model.request` or `http.request`. Custom setups
+  (such as pruning, redaction, or routing) can still do any of these when the
+  trade-off is intentional; just keep the behavior explicit.
+- **Transform order:** built-in `pre` plugins register first, then user plugins,
+  then built-in `post` plugins, so config overlays (such as provider and model
+  overrides) apply after user plugin setup.
+- **Runtime and testing:** OpenCode provides `@opencode/plugin` and `effect` for
+  standalone `.ts`/`.js` plugins. To smoke-test locally, you can run
+  `opencode --standalone` or `opencode serve --stdio` with an isolated `HOME`
+  without installing `@opencode/sdk`.
 
 ## [Service](https://opencode.ai/docs/troubleshooting#check-the-background-service)
 
@@ -104,25 +146,6 @@ automatically; only restart it if stuck or unhealthy, not for config changes:
 opencode service restart
 opencode service status
 ```
-
-## [API](https://opencode.ai/docs/build/api)
-
-The server exposes an HTTP API described at `/openapi.json` (and published at
-<https://opencode.ai/docs/openapi.json>).
-
-Use your built-in tools first (including `tools.opencode.*` and other Code Mode
-namespaces in `search(...)`). Only fall back to `opencode api` for things they
-do not cover; it handles service discovery and auth and accepts either
-`<method> <path>` or an OpenAPI operation ID:
-
-```sh
-opencode api get /api/info
-opencode api post /api/example --data '{"key":"value"}'
-opencode api get /api/example --header 'X-Example:value'
-```
-
-Request bodies default to `Content-Type: application/json`. When connected to
-an explicit server, reuse its configured server and auth context.
 
 ## [Client](https://opencode.ai/docs/build/client)
 
@@ -144,7 +167,7 @@ guides.
 First determine whether the problem is in the client, shared server, or one
 project:
 
-- Check `opencode service status` and `opencode api get /api/info`.
+- Check `opencode service status`.
 - Run `opencode --standalone` (private server) to isolate shared-service issues.
 - Inspect `~/.local/share/opencode/log/opencode.log` (`role=cli` for client
   startup, `role=server` for sessions, providers, plugins, permissions, tools).

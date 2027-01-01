@@ -1,0 +1,1571 @@
+/// Unit tests for `dispatch.blood`.
+namespace ai
+
+priv fn ait_has_tool_call(evs: Vec<StreamEvent>) -> bool {
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { return true }
+    }
+    false
+}
+
+priv fn ait_has_tool_input_error(evs: Vec<StreamEvent>) -> bool {
+    for i in 0..evs.len() {
+        if evs[i] is .ToolInputError { return true }
+    }
+    false
+}
+
+priv fn ait_tool_call_ids(evs: Vec<StreamEvent>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { id, .. } { ids.push(id.clone()) }
+    }
+    ids
+}
+
+priv fn ait_finish_reason(evs: Vec<StreamEvent>) -> Option<FinishReason> {
+    let out: Option<FinishReason> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .Finish { reason, .. } { out = .Some(reason) }
+    }
+    out
+}
+
+priv fn ait_expect_incomplete_retryable(proto: Protocol, first_chunk: Option<str>) -> bool {
+    let st = CodecState.new(proto)
+    let out: Vec<StreamEvent> = []
+    let err_opt: Option<Error> = try {
+        if first_chunk is .Some(chunk) {
+            st.feed(chunk, mut out)?
+        }
+        st.finish(mut out, .RequireReason)?
+        .None
+    } catch { e => .Some(e) }
+    match err_opt {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable && !ait_has_tool_call(out),
+        .None => false,
+    }
+}
+
+priv fn ait_feed_err(proto: Protocol, payload: str) -> Option<Error> {
+    let st = CodecState.new(proto)
+    let out: Vec<StreamEvent> = []
+    let err_opt: Option<Error> = try {
+        st.feed(payload, mut out)?
+        .None
+    } catch { e => .Some(e) }
+    err_opt
+}
+
+priv fn ait_matches_err(proto: Protocol, payload: str, want_kind: ErrorKind, want_retryable: bool, want_status: u16) -> bool {
+    match ait_feed_err(proto, payload) {
+        .Some(e) => e.kind == want_kind && e.retryable == want_retryable && e.status == want_status,
+        .None => false,
+    }
+}
+
+priv fn ait_oac_msg0(root: std.json.Value) -> Option<std.json.Value> {
+    let .Some(msgs) = ai.internal.json_get(root, "messages") else { return .None }
+    ais_opt_at(msgs, 0)
+}
+
+priv fn ait_ggl_fc(root: std.json.Value, idx: u64) -> Option<std.json.Value> {
+    let .Some(contents) = ai.internal.json_get(root, "contents") else { return .None }
+    let .Some(c0) = ais_opt_at(contents, 0) else { return .None }
+    let .Some(parts) = ai.internal.json_get(c0, "parts") else { return .None }
+    let .Some(p) = ais_opt_at(parts, idx) else { return .None }
+    ai.internal.json_get(p, "functionCall")
+}
+
+priv fn ait_ggl_args_empty(root: std.json.Value, idx: u64) -> bool {
+    let .Some(fc) = ait_ggl_fc(root, idx) else { return false }
+    if ai.internal.json_get(fc, "evil").is_some() { return false }
+    match ai.internal.json_get(fc, "args") {
+        .Some(.Object { keys, .. }) => keys.len() == 0,
+        _ => false,
+    }
+}
+
+test "gates openai chat and anthropic tool calls on clean stop or tool_calls finish" {
+    let oac_tc: str = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\"}}]}}]}"
+
+    assert ait_expect_incomplete_retryable(.OpenAiChat, .Some(oac_tc.clone()))
+
+    let oac_int_st = ChatStreamState.new()
+    let oac_int_out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut oac_int_st, oac_tc, mut oac_int_out)?
+    openai_chat_finish(mut oac_int_st, mut oac_int_out, .AllowPartial)?
+    assert !ait_has_tool_call(oac_int_out)
+    assert ait_finish_reason(oac_int_out) == .Some(.Stop)
+
+    let oac_len_st = ChatStreamState.new()
+    let oac_len_out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut oac_len_st, oac_tc, mut oac_len_out)?
+    openai_chat_feed_data(mut oac_len_st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}", mut oac_len_out)?
+    openai_chat_finish(mut oac_len_st, mut oac_len_out, .RequireReason)?
+    assert !ait_has_tool_call(oac_len_out)
+    assert ait_finish_reason(oac_len_out) == .Some(.Length)
+
+    let oac_cf_st = ChatStreamState.new()
+    let oac_cf_out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut oac_cf_st, oac_tc, mut oac_cf_out)?
+    openai_chat_feed_data(mut oac_cf_st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"content_filter\"}]}", mut oac_cf_out)?
+    openai_chat_finish(mut oac_cf_st, mut oac_cf_out, .RequireReason)?
+    assert !ait_has_tool_call(oac_cf_out)
+    assert ait_finish_reason(oac_cf_out) == .Some(.ContentFilter)
+
+    let oac_abort_st = ChatStreamState.new()
+    let oac_abort_out: Vec<StreamEvent> = []
+    openai_chat_feed_data(mut oac_abort_st, oac_tc, mut oac_abort_out)?
+    openai_chat_feed_data(mut oac_abort_st, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut oac_abort_out)?
+    openai_chat_finish(mut oac_abort_st, mut oac_abort_out, .AllowPartial)?
+    assert !ait_has_tool_call(oac_abort_out)
+
+    let ant_tc: str = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read\",\"input\":{}}}"
+
+    assert ait_expect_incomplete_retryable(.Anthropic, .Some(ant_tc.clone()))
+
+    let ant_int_st = AnthropicStreamState.new()
+    let ant_int_out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut ant_int_st, ant_tc, mut ant_int_out)?
+    anthropic_finish(mut ant_int_st, mut ant_int_out, .AllowPartial)?
+    assert !ait_has_tool_call(ant_int_out)
+
+    let ant_len_st = AnthropicStreamState.new()
+    let ant_len_out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut ant_len_st, ant_tc, mut ant_len_out)?
+    anthropic_feed_data(mut ant_len_st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}", mut ant_len_out)?
+    anthropic_finish(mut ant_len_st, mut ant_len_out, .RequireReason)?
+    assert !ait_has_tool_call(ant_len_out)
+    assert ait_finish_reason(ant_len_out) == .Some(.Length)
+
+    let ant_cf_st = AnthropicStreamState.new()
+    let ant_cf_out: Vec<StreamEvent> = []
+    anthropic_feed_data(mut ant_cf_st, ant_tc, mut ant_cf_out)?
+    anthropic_feed_data(mut ant_cf_st, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}", mut ant_cf_out)?
+    anthropic_finish(mut ant_cf_st, mut ant_cf_out, .RequireReason)?
+    assert !ait_has_tool_call(ant_cf_out)
+    assert ait_finish_reason(ant_cf_out) == .Some(.ContentFilter)
+}
+
+test "returns retryable incomplete stream when empty or missing finish reason across all protocols" {
+    assert ait_expect_incomplete_retryable(.OpenAiChat, .None)
+    assert ait_expect_incomplete_retryable(.Anthropic, .None)
+    assert ait_expect_incomplete_retryable(.OpenAiResponses, .None)
+    assert ait_expect_incomplete_retryable(.Google, .None)
+
+    assert ait_expect_incomplete_retryable(.OpenAiChat, .Some("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}"))
+    assert ait_expect_incomplete_retryable(.Anthropic, .Some("{\"type\":\"message_start\",\"message\":{}}"))
+    assert ait_expect_incomplete_retryable(.OpenAiResponses, .Some("{\"type\":\"response.created\",\"response\":{}}"))
+    assert ait_expect_incomplete_retryable(.Google, .Some("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}"))
+}
+
+test "classifies transient and permanent SSE errors across all protocols" {
+    let ant_ov: Option<Error> = ait_feed_err(.Anthropic, "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}")
+    let ant_ov_ok: bool = match ant_ov {
+        .Some(e) => e.kind == .ProviderInternal && e.retryable && e.status == 0 && e.message == "Overloaded",
+        .None => false,
+    }
+    assert ant_ov_ok
+    assert ait_matches_err(.Anthropic, "{\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow\"}}", .RateLimit, true, 0)
+    assert ait_matches_err(.Anthropic, "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"boom\"}}", .ProviderInternal, true, 0)
+    assert ait_matches_err(.Anthropic, "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad\"}}", .InvalidRequest, false, 0)
+    assert ait_matches_err(.Anthropic, "{\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"bad key\"}}", .Authentication, false, 0)
+
+    assert ait_matches_err(.OpenAiChat, "{\"error\":{\"type\":\"server_error\",\"message\":\"boom\"}}", .ProviderInternal, true, 0)
+    assert ait_matches_err(.OpenAiChat, "{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"slow\"}}", .RateLimit, true, 0)
+    assert ait_matches_err(.OpenAiChat, "{\"error\":{\"type\":\"timeout\",\"message\":\"timed out\"}}", .ProviderInternal, true, 0)
+    assert ait_matches_err(.OpenAiChat, "{\"error\":{\"code\":503,\"message\":\"unavailable\"}}", .ProviderInternal, true, 503)
+    assert ait_matches_err(.OpenAiChat, "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad\"}}", .InvalidRequest, false, 0)
+
+    assert ait_matches_err(.OpenAiResponses, "{\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"server_error\",\"message\":\"down\"}}}", .ProviderInternal, true, 0)
+    assert ait_matches_err(.OpenAiResponses, "{\"type\":\"error\",\"status\":503,\"message\":\"unavailable\"}", .ProviderInternal, true, 503)
+    assert ait_matches_err(.OpenAiResponses, "{\"type\":\"error\",\"status\":400,\"code\":\"invalid_request_error\",\"message\":\"bad\"}", .InvalidRequest, false, 400)
+    assert ait_matches_err(.OpenAiResponses, "{\"type\":\"error\",\"status\":400,\"code\":\"server_error\",\"message\":\"rejected\"}", .InvalidRequest, false, 400)
+
+    assert ait_matches_err(.Google, "{\"error\":{\"code\":503,\"message\":\"overloaded\",\"status\":\"UNAVAILABLE\"}}", .ProviderInternal, true, 503)
+    assert ait_matches_err(.Google, "{\"error\":{\"code\":429,\"message\":\"slow\",\"status\":\"RESOURCE_EXHAUSTED\"}}", .RateLimit, true, 429)
+    assert ait_matches_err(.Google, "{\"error\":{\"code\":400,\"message\":\"bad arg\",\"status\":\"INVALID_ARGUMENT\"}}", .InvalidRequest, false, 400)
+    assert ait_matches_err(.Google, "{\"error\":{\"code\":403,\"message\":\"denied\",\"status\":\"PERMISSION_DENIED\"}}", .Authentication, false, 403)
+
+    assert ait_matches_err(.OpenAiChat, "{\"broken\":", .InvalidOutput, false, 0)
+    assert ait_matches_err(.Anthropic, "{\"broken\":", .InvalidOutput, false, 0)
+    assert ait_matches_err(.OpenAiResponses, "{\"broken\":", .InvalidOutput, false, 0)
+    assert ait_matches_err(.Google, "{\"broken\":", .InvalidOutput, false, 0)
+}
+
+test "escapes openai chat reasoning field key and sanitizes google tool arguments" {
+    let bad_key: str = "bad\":\"x\",\"evil\":true,\"k"
+    let req1 = Request {
+        model: "test-model",
+        messages: [Message { role: .Assistant, parts: [.Reasoning { text: "think", field: bad_key.clone() }] }],
+    }
+    let enc1: str = openai_chat_encode_request(req1, provider_opencode(""))
+    let r1: std.json.Value = std.json.decode<std.json.Value>(enc1)?
+    let ok1: bool = match ait_oac_msg0(r1) {
+        .Some(m0) => ai.internal.json_get(m0, "evil").is_none() && ai.internal.json_str(m0, bad_key) == .Some("think"),
+        .None => false,
+    }
+    assert ok1
+
+    let cfg_key: str = "cfg\"k\\x"
+    let cfg = provider_opencode("")
+    cfg.reasoning_field = cfg_key.clone()
+    let req2 = Request {
+        model: "test-model",
+        messages: [Message { role: .Assistant, parts: [.Reasoning { text: "think2" }] }],
+    }
+    let enc2: str = openai_chat_encode_request(req2, cfg)
+    let r2: std.json.Value = std.json.decode<std.json.Value>(enc2)?
+    let ok2: bool = match ait_oac_msg0(r2) {
+        .Some(m1) => ai.internal.json_str(m1, cfg_key) == .Some("think2"),
+        .None => false,
+    }
+    assert ok2
+
+    let greq = Request {
+        model: "test-model",
+        messages: [Message {
+            role: .Assistant,
+            parts: [
+                .ToolCall { id: "c0", name: "f", arguments_json: "{},\"evil\":true" },
+                .ToolCall { id: "c1", name: "f", arguments_json: "   \n\t " },
+                .ToolCall { id: "c2", name: "f", arguments_json: "[1,2]" },
+                .ToolCall { id: "c3", name: "f", arguments_json: "{broken" },
+                .ToolCall { id: "c4", name: "f", arguments_json: "{\"ok\":1}" },
+            ],
+        }],
+    }
+    let genc: str = google_encode_request(greq, provider_google(""))
+    let groot: std.json.Value = std.json.decode<std.json.Value>(genc)?
+    assert ait_ggl_args_empty(groot, 0)
+    assert ait_ggl_args_empty(groot, 1)
+    assert ait_ggl_args_empty(groot, 2)
+    assert ait_ggl_args_empty(groot, 3)
+    let ok_val: Option<u64> = match ait_ggl_fc(groot, 4) {
+        .Some(fc) => match ai.internal.json_get(fc, "args") {
+            .Some(av) => ai.internal.json_u64(av, "ok"),
+            .None => .None,
+        },
+        .None => .None,
+    }
+    assert ok_val == .Some(1)
+}
+
+test "missing finish_reason leaves codec open for partial flush and responses ignores incomplete tool item" {
+    let protos: Vec<Protocol> = [.OpenAiChat, .Anthropic, .OpenAiResponses, .Google]
+    for pi in 0..protos.len() {
+        let p: Protocol = protos[pi]
+        let st = CodecState.new(p)
+        let out: Vec<StreamEvent> = []
+        let chunk: str = match p {
+            .OpenAiChat => "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}",
+            .Anthropic => "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+            .OpenAiResponses => "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}",
+            .Google => "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}",
+        }
+        st.feed(chunk, mut out)?
+        let strict_err: bool = try { st.finish(mut out, .RequireReason)?; false } catch { e => e.kind == .IncompleteStream && e.retryable }
+        assert strict_err
+        let flush: Vec<StreamEvent> = []
+        st.finish(mut flush, .AllowPartial)?
+        let saw_text_end: bool = false
+        for fi in 0..flush.len() {
+            if flush[fi] is .TextEnd { saw_text_end = true }
+        }
+        assert saw_text_end
+    }
+    let rst = CodecState.new(.OpenAiResponses)
+    let rout: Vec<StreamEvent> = []
+    rst.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut rout)?
+    rst.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\",\"status\":\"incomplete\"}}", mut rout)?
+    assert !ait_has_tool_call(rout)
+    rst.feed("{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut rout)?
+    rst.feed("{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b\\\"}\",\"status\":\"completed\"}}", mut rout)?
+    rst.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\",\"status\":\"incomplete\"},{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c_2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b\\\"}\",\"status\":\"completed\"}]}}", mut rout)?
+    rst.finish(mut rout, .RequireReason)?
+    let ids: Vec<str> = ait_tool_call_ids(rout)
+    assert ids.len() == 1
+    assert ids[0] == "c_2"
+    assert ait_finish_reason(rout) == .Some(.ToolCalls)
+    assert rst.finish_reason() == .Some(.ToolCalls)
+
+    // Also confirm openai_responses_finish drops both incomplete (without preceding added) and still-pending slots when response.completed output is empty.
+    let rst2 = CodecState.new(.OpenAiResponses)
+    let rout2: Vec<StreamEvent> = []
+    rst2.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_inc\",\"call_id\":\"c_inc\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\",\"status\":\"incomplete\"}}", mut rout2)?
+    rst2.feed("{\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_pend\",\"call_id\":\"c_pend\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut rout2)?
+    rst2.feed("{\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc_ok\",\"call_id\":\"c_ok\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b\\\"}\",\"status\":\"completed\"}}", mut rout2)?
+    rst2.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[]}}", mut rout2)?
+    rst2.finish(mut rout2, .RequireReason)?
+    let ids2: Vec<str> = ait_tool_call_ids(rout2)
+    assert ids2.len() == 1
+    assert ids2[0] == "c_ok"
+    assert ait_finish_reason(rout2) == .Some(.ToolCalls)
+}
+
+test "reconciles responses tool call status and finish reason across incomplete and statusless snapshots" {
+    // Ordering (a): explicit incomplete in output_item.done followed by statusless response.completed.output.
+    let st_a = CodecState.new(.OpenAiResponses)
+    let out_a: Vec<StreamEvent> = []
+    st_a.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_a\",\"call_id\":\"c_a\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut out_a)?
+    st_a.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_a\",\"call_id\":\"c_a\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\",\"status\":\"incomplete\"}}", mut out_a)?
+    assert !ait_has_tool_call(out_a)
+    st_a.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"ra\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_a\",\"call_id\":\"c_a\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}]}}", mut out_a)?
+    st_a.finish(mut out_a, .RequireReason)?
+    assert !ait_has_tool_call(out_a)
+    assert ait_finish_reason(out_a) == .Some(.Stop)
+    assert st_a.finish_reason() == .Some(.Stop)
+
+    // Ordering (b): statusless output_item.done finalizes immediately (matching open-responses.ts)
+    // and is not retroactively retracted by a later response.completed snapshot.
+    let st_b = CodecState.new(.OpenAiResponses)
+    let out_b: Vec<StreamEvent> = []
+    st_b.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_b\",\"call_id\":\"c_b\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut out_b)?
+    st_b.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_b\",\"call_id\":\"c_b\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b.txt\\\"}\"}}", mut out_b)?
+    assert ait_has_tool_call(out_b)
+    st_b.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"rb\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_b\",\"call_id\":\"c_b\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"b.txt\\\"}\",\"status\":\"incomplete\"}]}}", mut out_b)?
+    st_b.finish(mut out_b, .RequireReason)?
+    assert ait_tool_call_ids(out_b).len() == 1
+    assert ait_finish_reason(out_b) == .Some(.ToolCalls)
+    assert st_b.finish_reason() == .Some(.ToolCalls)
+
+    // Incomplete-only stream with empty response.completed output yields Stop and zero calls.
+    let st_inc = CodecState.new(.OpenAiResponses)
+    let out_inc: Vec<StreamEvent> = []
+    st_inc.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_i\",\"call_id\":\"c_i\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut out_inc)?
+    st_inc.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_i\",\"call_id\":\"c_i\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"i.txt\\\"}\",\"status\":\"incomplete\"}}", mut out_inc)?
+    st_inc.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"ri\",\"output\":[]}}", mut out_inc)?
+    st_inc.finish(mut out_inc, .RequireReason)?
+    assert !ait_has_tool_call(out_inc)
+    assert ait_finish_reason(out_inc) == .Some(.Stop)
+    assert st_inc.finish_reason() == .Some(.Stop)
+
+    // Mixed stream emits only the surviving call and yields ToolCalls.
+    let st_mix = CodecState.new(.OpenAiResponses)
+    let out_mix: Vec<StreamEvent> = []
+    st_mix.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m1\",\"call_id\":\"c_m1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"1.txt\\\"}\",\"status\":\"incomplete\"}}", mut out_mix)?
+    st_mix.feed("{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m2\",\"call_id\":\"c_m2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"2.txt\\\"}\"}}", mut out_mix)?
+    st_mix.feed("{\"type\":\"response.output_item.added\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m3\",\"call_id\":\"c_m3\",\"name\":\"read\",\"status\":\"in_progress\"}}", mut out_mix)?
+    st_mix.feed("{\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc_m3\",\"call_id\":\"c_m3\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"3.txt\\\"}\"}}", mut out_mix)?
+    st_mix.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"rm\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_m1\",\"call_id\":\"c_m1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"1.txt\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_m2\",\"call_id\":\"c_m2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"2.txt\\\"}\",\"status\":\"incomplete\"},{\"type\":\"function_call\",\"id\":\"fc_m3\",\"call_id\":\"c_m3\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"3.txt\\\"}\"}]}}", mut out_mix)?
+    st_mix.finish(mut out_mix, .RequireReason)?
+    let mix_ids: Vec<str> = ait_tool_call_ids(out_mix)
+    assert mix_ids.len() == 2
+    assert mix_ids[0] == "c_m2" && mix_ids[1] == "c_m3"
+    assert ait_finish_reason(out_mix) == .Some(.ToolCalls)
+    assert st_mix.finish_reason() == .Some(.ToolCalls)
+
+    // Length, content_filter, and refusal finish-reason precedence remain intact over completed slots,
+    // while already-completed output_item.done calls are emitted immediately as in open-responses.ts.
+    let st_len = CodecState.new(.OpenAiResponses)
+    let out_len: Vec<StreamEvent> = []
+    st_len.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_l\",\"call_id\":\"c_l\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}", mut out_len)?
+    st_len.feed("{\"type\":\"response.incomplete\",\"response\":{\"id\":\"rl\",\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}", mut out_len)?
+    st_len.finish(mut out_len, .RequireReason)?
+    assert ait_has_tool_call(out_len)
+    assert ait_finish_reason(out_len) == .Some(.Length)
+
+    let st_cf = CodecState.new(.OpenAiResponses)
+    let out_cf: Vec<StreamEvent> = []
+    st_cf.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_cf\",\"call_id\":\"c_cf\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}", mut out_cf)?
+    st_cf.feed("{\"type\":\"response.incomplete\",\"response\":{\"id\":\"rcf\",\"incomplete_details\":{\"reason\":\"content_filter\"}}}", mut out_cf)?
+    st_cf.finish(mut out_cf, .RequireReason)?
+    assert ait_has_tool_call(out_cf)
+    assert ait_finish_reason(out_cf) == .Some(.ContentFilter)
+
+    let st_ref = CodecState.new(.OpenAiResponses)
+    let out_ref: Vec<StreamEvent> = []
+    st_ref.feed("{\"type\":\"response.refusal.delta\",\"item_id\":\"m_r\",\"delta\":\"no\"}", mut out_ref)?
+    st_ref.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_r\",\"call_id\":\"c_r\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}", mut out_ref)?
+    st_ref.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"rr\",\"output\":[]}}", mut out_ref)?
+    st_ref.finish(mut out_ref, .RequireReason)?
+    assert !ait_has_tool_call(out_ref)
+    assert ait_finish_reason(out_ref) == .Some(.ContentFilter)
+}
+
+test "rejects responses tool calls on refusal or missing/unknown incomplete reason under strict finish" {
+    let added: str = "{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"status\":\"in_progress\"}}"
+    let done: str = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\",\"status\":\"completed\"}}"
+    let refusal: str = "{\"type\":\"response.refusal.delta\",\"item_id\":\"m_1\",\"delta\":\"no\"}"
+    let inc_missing: str = "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r_miss\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\",\"status\":\"completed\"}]}}"
+    let inc_empty: str = "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r_empty\",\"incomplete_details\":{}}}"
+    let inc_unknown: str = "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r_unk\",\"incomplete_details\":{\"reason\":\"server_pause\"}}}"
+    let inc_deadline: str = "{\"type\":\"response.incomplete\",\"response\":{\"id\":\"r_dl\",\"incomplete_details\":{\"reason\":\"reasoning_deadline_exceeded\"}}}"
+
+    // Without refusal: missing, empty, and unknown incomplete reasons map to Unknown and keep
+    // raw_finish equal to incomplete_details.reason ("" when absent), without recovering pending calls.
+    let st_miss = CodecState.new(.OpenAiResponses)
+    let out_miss: Vec<StreamEvent> = []
+    st_miss.feed(added, mut out_miss)?
+    st_miss.feed(inc_missing, mut out_miss)?
+    st_miss.finish(mut out_miss, .RequireReason)?
+    assert !ait_has_tool_call(out_miss)
+    assert ait_finish_reason(out_miss) == .Some(.Unknown)
+    assert st_miss.finish_reason() == .Some(.Unknown)
+    assert st_miss.raw_finish() == ""
+
+    let st_empty = CodecState.new(.OpenAiResponses)
+    let out_empty: Vec<StreamEvent> = []
+    st_empty.feed(added, mut out_empty)?
+    st_empty.feed(inc_empty, mut out_empty)?
+    st_empty.finish(mut out_empty, .RequireReason)?
+    assert !ait_has_tool_call(out_empty)
+    assert ait_finish_reason(out_empty) == .Some(.Unknown)
+    assert st_empty.finish_reason() == .Some(.Unknown)
+    assert st_empty.raw_finish() == ""
+
+    let st_unk = CodecState.new(.OpenAiResponses)
+    let out_unk: Vec<StreamEvent> = []
+    st_unk.feed(added, mut out_unk)?
+    st_unk.feed(inc_unknown, mut out_unk)?
+    st_unk.finish(mut out_unk, .RequireReason)?
+    assert !ait_has_tool_call(out_unk)
+    assert ait_finish_reason(out_unk) == .Some(.Unknown)
+    assert st_unk.finish_reason() == .Some(.Unknown)
+    assert st_unk.raw_finish() == "server_pause"
+
+    // With refusal delta before completed item: ContentFilter wins with 0 ToolCall.
+    let st_ref_miss = CodecState.new(.OpenAiResponses)
+    let out_ref_miss: Vec<StreamEvent> = []
+    st_ref_miss.feed(refusal, mut out_ref_miss)?
+    st_ref_miss.feed(done, mut out_ref_miss)?
+    st_ref_miss.feed(inc_missing, mut out_ref_miss)?
+    st_ref_miss.finish(mut out_ref_miss, .RequireReason)?
+    assert !ait_has_tool_call(out_ref_miss)
+    assert ait_finish_reason(out_ref_miss) == .Some(.ContentFilter)
+    assert st_ref_miss.finish_reason() == .Some(.ContentFilter)
+    assert st_ref_miss.raw_finish() == ""
+
+    let st_ref_unk = CodecState.new(.OpenAiResponses)
+    let out_ref_unk: Vec<StreamEvent> = []
+    st_ref_unk.feed(refusal, mut out_ref_unk)?
+    st_ref_unk.feed(done, mut out_ref_unk)?
+    st_ref_unk.feed(inc_unknown, mut out_ref_unk)?
+    st_ref_unk.finish(mut out_ref_unk, .RequireReason)?
+    assert !ait_has_tool_call(out_ref_unk)
+    assert ait_finish_reason(out_ref_unk) == .Some(.ContentFilter)
+    assert st_ref_unk.finish_reason() == .Some(.ContentFilter)
+    assert st_ref_unk.raw_finish() == "server_pause"
+
+    let st_ref_dl = CodecState.new(.OpenAiResponses)
+    let out_ref_dl: Vec<StreamEvent> = []
+    st_ref_dl.feed(refusal, mut out_ref_dl)?
+    st_ref_dl.feed(done, mut out_ref_dl)?
+    st_ref_dl.feed(inc_deadline, mut out_ref_dl)?
+    st_ref_dl.finish(mut out_ref_dl, .RequireReason)?
+    assert !ait_has_tool_call(out_ref_dl)
+    assert ait_finish_reason(out_ref_dl) == .Some(.ContentFilter)
+    assert st_ref_dl.finish_reason() == .Some(.ContentFilter)
+    assert st_ref_dl.raw_finish() == "reasoning_deadline_exceeded"
+}
+
+priv fn ait_str_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn ait_tool_input_starts(evs: Vec<StreamEvent>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolInputStart { id, .. } { out.push(id.clone()) }
+    }
+    out
+}
+
+priv fn ait_tool_input_ends(evs: Vec<StreamEvent>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolInputEnd { id, .. } { out.push(id.clone()) }
+    }
+    out
+}
+
+priv fn ait_tool_input_deltas(evs: Vec<StreamEvent>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolInputDelta { text, .. } { out.push(text.clone()) }
+    }
+    out
+}
+
+priv fn ait_tool_call_args(evs: Vec<StreamEvent>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { arguments_json, .. } { out.push(arguments_json.clone()) }
+    }
+    out
+}
+
+priv fn ait_tool_call_sig(evs: Vec<StreamEvent>, want_id: str) -> Option<str> {
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { id, thought_signature, .. } {
+            if id == want_id { return thought_signature.clone() }
+        }
+    }
+    .None
+}
+
+priv fn ait_tools_before_step_finish(evs: Vec<StreamEvent>) -> bool {
+    let last_tc: Option<u64> = .None
+    let first_sf: Option<u64> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { last_tc = .Some(i) }
+        if first_sf.is_none() {
+            if evs[i] is .StepFinish { first_sf = .Some(i) }
+        }
+    }
+    match last_tc {
+        .Some(tc) => match first_sf {
+            .Some(sf) => tc < sf,
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn ait_delta_before_end(evs: Vec<StreamEvent>, want_id: str) -> bool {
+    let start_i: Option<u64> = .None
+    let delta_i: Option<u64> = .None
+    let end_i: Option<u64> = .None
+    for i in 0..evs.len() {
+        if evs[i] is .ToolInputStart { id, .. } {
+            if id == want_id && start_i.is_none() { start_i = .Some(i) }
+        }
+        if evs[i] is .ToolInputDelta { id, .. } {
+            if id == want_id && delta_i.is_none() { delta_i = .Some(i) }
+        }
+        if evs[i] is .ToolInputEnd { id, .. } {
+            if id == want_id && end_i.is_none() { end_i = .Some(i) }
+        }
+    }
+    match start_i {
+        .Some(si) => match delta_i {
+            .Some(di) => match end_i {
+                .Some(ei) => si < di && di < ei,
+                .None => false,
+            },
+            .None => false,
+        },
+        .None => false,
+    }
+}
+
+priv fn ait_try_feed(mut st: CodecState, payload: str, mut out: Vec<StreamEvent>) -> Option<Error> {
+    let err_opt: Option<Error> = try {
+        st.feed(payload, mut out)?
+        .None
+    } catch { e => .Some(e) }
+    err_opt
+}
+
+priv fn ait_try_finish(mut st: CodecState, mut out: Vec<StreamEvent>) -> Option<Error> {
+    let err_opt: Option<Error> = try {
+        st.finish(mut out, .RequireReason)?
+        .None
+    } catch { e => .Some(e) }
+    err_opt
+}
+
+priv fn ait_header_val(hs: Vec<Header>, name: str) -> Option<str> {
+    for i in 0..hs.len() {
+        if hs[i].name == name { return .Some(hs[i].value.clone()) }
+    }
+    .None
+}
+
+priv fn ait_list_texts(val_opt: Option<std.json.Value>) -> Vec<str> {
+    let out: Vec<str> = []
+    if val_opt is .Some(.List { items }) {
+        for i in 0..items.len() {
+            let it: std.json.Value = items.get(i).clone()
+            if ai.internal.json_str(it, "text") is .Some(t) {
+                out.push(t)
+            }
+        }
+    }
+    out
+}
+
+test "defers anthropic closed tool blocks until strict clean finish" {
+    let s1: str = "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"read\",\"input\":{}}}"
+    let d1: str = "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"a\\\"}\"}}"
+    let e1: str = "{\"type\":\"content_block_stop\",\"index\":0}"
+    let s2: str = "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_2\",\"name\":\"read\",\"input\":{}}}"
+    let d2: str = "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"path\\\":\\\"b\\\"}\"}}"
+    let e2: str = "{\"type\":\"content_block_stop\",\"index\":1}"
+
+    // Closed block + max_tokens => paired Start/End preview with 0 ToolCall.
+    let st_len = CodecState.new(.Anthropic)
+    let out_len: Vec<StreamEvent> = []
+    st_len.feed(s1, mut out_len)?
+    st_len.feed(d1, mut out_len)?
+    st_len.feed(e1, mut out_len)?
+    assert !ait_has_tool_call(out_len)
+    assert ait_str_vec_eq(ait_tool_input_starts(out_len), ["tu_1"])
+    assert ait_str_vec_eq(ait_tool_input_deltas(out_len), ["{\"path\":\"a\"}"])
+    assert ait_str_vec_eq(ait_tool_input_ends(out_len), ["tu_1"])
+    st_len.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}", mut out_len)?
+    st_len.finish(mut out_len, .RequireReason)?
+    assert !ait_has_tool_call(out_len)
+    assert ait_str_vec_eq(ait_tool_input_starts(out_len), ait_tool_input_ends(out_len))
+    assert ait_finish_reason(out_len) == .Some(.Length)
+    assert st_len.finish_reason() == .Some(.Length)
+
+    // Closed block + refusal => 0 ToolCall.
+    let st_ref = CodecState.new(.Anthropic)
+    let out_ref: Vec<StreamEvent> = []
+    st_ref.feed(s1, mut out_ref)?
+    st_ref.feed(e1, mut out_ref)?
+    st_ref.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"refusal\"}}", mut out_ref)?
+    st_ref.finish(mut out_ref, .RequireReason)?
+    assert !ait_has_tool_call(out_ref)
+    assert ait_finish_reason(out_ref) == .Some(.ContentFilter)
+
+    // Closed block + truncation (missing stop_reason) => retryable IncompleteStream, then 0 ToolCall on partial flush.
+    let st_tr = CodecState.new(.Anthropic)
+    let out_tr: Vec<StreamEvent> = []
+    st_tr.feed(s1, mut out_tr)?
+    st_tr.feed(e1, mut out_tr)?
+    let tr_ok: bool = match ait_try_finish(mut st_tr, mut out_tr) {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable,
+        .None => false,
+    }
+    assert tr_ok
+    assert !ait_has_tool_call(out_tr)
+    st_tr.finish(mut out_tr, .AllowPartial)?
+    assert !ait_has_tool_call(out_tr)
+
+    // Closed block + pause_turn stop_reason => 0 ToolCall (unsafe stop reason drops held call).
+    let st_ab = CodecState.new(.Anthropic)
+    let out_ab: Vec<StreamEvent> = []
+    st_ab.feed(s1, mut out_ab)?
+    st_ab.feed(e1, mut out_ab)?
+    st_ab.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"pause_turn\"}}", mut out_ab)?
+    st_ab.finish(mut out_ab, .RequireReason)?
+    assert !ait_has_tool_call(out_ab)
+    assert ait_finish_reason(out_ab) == .Some(.Stop)
+
+    // Closed block + SSE error before stop_reason => latches error, never dispatches held call.
+    let st_err = CodecState.new(.Anthropic)
+    let out_err: Vec<StreamEvent> = []
+    st_err.feed(s1, mut out_err)?
+    st_err.feed(e1, mut out_err)?
+    let .Some(sse_err) = ait_try_feed(mut st_err, "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"boom\"}}", mut out_err) else { assert false; return }
+    assert sse_err.kind == .ProviderInternal
+    let .Some(fin_err) = ait_try_finish(mut st_err, mut out_err) else { assert false; return }
+    assert fin_err.kind == .ProviderInternal
+    assert !ait_has_tool_call(out_err)
+    let flush_err: Vec<StreamEvent> = []
+    st_err.finish(mut flush_err, .AllowPartial)?
+    assert !ait_has_tool_call(flush_err)
+    assert ait_finish_reason(flush_err) == .Some(.Error)
+
+    // Two closed blocks: tu_1 releases on s2 (before tu_2 starts), tu_2 releases on tool_use.
+    let st_ok = CodecState.new(.Anthropic)
+    let out_ok: Vec<StreamEvent> = []
+    st_ok.feed(s1, mut out_ok)?
+    st_ok.feed(d1, mut out_ok)?
+    st_ok.feed(e1, mut out_ok)?
+    assert !ait_has_tool_call(out_ok)
+    st_ok.feed(s2, mut out_ok)?
+    assert ait_str_vec_eq(ait_tool_call_ids(out_ok), ["tu_1"])
+    st_ok.feed(d2, mut out_ok)?
+    st_ok.feed(e2, mut out_ok)?
+    assert ait_str_vec_eq(ait_tool_call_ids(out_ok), ["tu_1"])
+    st_ok.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}", mut out_ok)?
+    assert ait_str_vec_eq(ait_tool_call_ids(out_ok), ["tu_1", "tu_2"])
+    st_ok.finish(mut out_ok, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_starts(out_ok), ["tu_1", "tu_2"])
+    assert ait_str_vec_eq(ait_tool_input_ends(out_ok), ["tu_1", "tu_2"])
+    assert ait_str_vec_eq(ait_tool_call_ids(out_ok), ["tu_1", "tu_2"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_ok), ["{\"path\":\"a\"}", "{\"path\":\"b\"}"])
+    assert ait_tools_before_step_finish(out_ok)
+    assert ait_finish_reason(out_ok) == .Some(.ToolCalls)
+    assert st_ok.finish_reason() == .Some(.ToolCalls)
+}
+
+test "defers google function calls until strict clean finish" {
+    let fc1: str = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"g_1\",\"name\":\"read\",\"args\":{\"path\":\"a\"}},\"thoughtSignature\":\"SIG_1\"}]}}]}"
+    let fc2: str = "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"g_2\",\"name\":\"read\",\"args\":{\"path\":\"b\"}}}]}}]}"
+
+    // MAX_TOKENS => suppressed call stays staged and emits no tool-input or ToolCall events.
+    let st_len = CodecState.new(.Google)
+    let out_len: Vec<StreamEvent> = []
+    st_len.feed(fc1, mut out_len)?
+    assert !ait_has_tool_call(out_len)
+    assert ait_tool_input_starts(out_len).len() == 0
+    assert ait_tool_input_deltas(out_len).len() == 0
+    assert ait_tool_input_ends(out_len).len() == 0
+    st_len.feed("{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}", mut out_len)?
+    st_len.finish(mut out_len, .RequireReason)?
+    assert !ait_has_tool_call(out_len)
+    assert ait_tool_input_starts(out_len).len() == 0
+    assert ait_tool_input_ends(out_len).len() == 0
+    assert ait_finish_reason(out_len) == .Some(.Length)
+    assert st_len.finish_reason() == .Some(.Length)
+
+    // SAFETY => 0 ToolCall.
+    let st_saf = CodecState.new(.Google)
+    let out_saf: Vec<StreamEvent> = []
+    st_saf.feed(fc1, mut out_saf)?
+    st_saf.feed("{\"candidates\":[{\"finishReason\":\"SAFETY\"}]}", mut out_saf)?
+    st_saf.finish(mut out_saf, .RequireReason)?
+    assert !ait_has_tool_call(out_saf)
+    assert ait_finish_reason(out_saf) == .Some(.ContentFilter)
+
+    // MALFORMED_FUNCTION_CALL => retryable IncompleteStream, 0 ToolCall.
+    let st_mal = CodecState.new(.Google)
+    let out_mal: Vec<StreamEvent> = []
+    st_mal.feed(fc1, mut out_mal)?
+    let mal_ok: bool = match ait_try_feed(mut st_mal, "{\"candidates\":[{\"finishReason\":\"MALFORMED_FUNCTION_CALL\"}]}", mut out_mal) {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable,
+        .None => false,
+    }
+    assert mal_ok
+    assert !ait_has_tool_call(out_mal)
+
+    // Truncation => retryable IncompleteStream, then 0 ToolCall on partial flush.
+    let st_tr = CodecState.new(.Google)
+    let out_tr: Vec<StreamEvent> = []
+    st_tr.feed(fc1, mut out_tr)?
+    let tr_ok: bool = match ait_try_finish(mut st_tr, mut out_tr) {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable,
+        .None => false,
+    }
+    assert tr_ok
+    assert !ait_has_tool_call(out_tr)
+    st_tr.finish(mut out_tr, .AllowPartial)?
+    assert !ait_has_tool_call(out_tr)
+
+    // STOP + non-strict finish => 0 ToolCall.
+    let st_ab = CodecState.new(.Google)
+    let out_ab: Vec<StreamEvent> = []
+    st_ab.feed(fc1, mut out_ab)?
+    st_ab.feed("{\"candidates\":[{\"finishReason\":\"STOP\"}]}", mut out_ab)?
+    st_ab.finish(mut out_ab, .AllowPartial)?
+    assert !ait_has_tool_call(out_ab)
+
+    // Two calls + clean STOP finish => emitted in exact order before StepFinish with signature preserved.
+    let st_ok = CodecState.new(.Google)
+    let out_ok: Vec<StreamEvent> = []
+    st_ok.feed(fc1, mut out_ok)?
+    st_ok.feed(fc2, mut out_ok)?
+    st_ok.feed("{\"candidates\":[{\"finishReason\":\"STOP\"}]}", mut out_ok)?
+    assert !ait_has_tool_call(out_ok)
+    st_ok.finish(mut out_ok, .RequireReason)?
+    // Matches gemini.ts: Gemini emits ToolCall directly without synthetic ToolInput* events.
+    assert ait_tool_input_starts(out_ok).len() == 0
+    assert ait_tool_input_ends(out_ok).len() == 0
+    assert ait_str_vec_eq(ait_tool_call_ids(out_ok), ["g_1", "g_2"])
+    assert ait_tool_call_sig(out_ok, "g_1") == .Some("SIG_1")
+    assert ait_tool_call_sig(out_ok, "g_2").is_none()
+    assert ait_tools_before_step_finish(out_ok)
+    assert ait_finish_reason(out_ok) == .Some(.ToolCalls)
+    assert st_ok.finish_reason() == .Some(.ToolCalls)
+}
+
+test "openai_chat_finish persists promoted tool_calls finish reason on CodecState" {
+    let tc_chunk: str = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_p\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"stop\"}]}"
+    let st = CodecState.new(.OpenAiChat)
+    let out: Vec<StreamEvent> = []
+    st.feed(tc_chunk, mut out)?
+    assert st.finish_reason() == .Some(.Stop)
+    st.finish(mut out, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_call_ids(out), ["call_p"])
+    assert ait_finish_reason(out) == .Some(.ToolCalls)
+    assert st.finish_reason() == .Some(.ToolCalls)
+
+    // Non-strict finish does not promote Stop or emit tools.
+    let st_ab = CodecState.new(.OpenAiChat)
+    let out_ab: Vec<StreamEvent> = []
+    st_ab.feed(tc_chunk, mut out_ab)?
+    st_ab.finish(mut out_ab, .AllowPartial)?
+    assert !ait_has_tool_call(out_ab)
+    assert st_ab.finish_reason() == .Some(.Stop)
+
+    // Non-strict finish without finish_reason leaves CodecState.finish_reason as None.
+    let st_none = CodecState.new(.OpenAiChat)
+    let out_none: Vec<StreamEvent> = []
+    st_none.feed("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}", mut out_none)?
+    st_none.finish(mut out_none, .AllowPartial)?
+    assert st_none.finish_reason().is_none()
+}
+
+test "openai_chat_finish emits buffered ToolInputDelta for fallback-ID tool calls" {
+    let st = CodecState.new(.OpenAiChat)
+    let out: Vec<StreamEvent> = []
+    st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\"}}]}}]}", mut out)?
+    st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"split.txt\\\"}\"}}]}}]}", mut out)?
+    assert ait_tool_input_starts(out).len() == 0
+    assert ait_tool_input_deltas(out).len() == 0
+    assert !ait_has_tool_call(out)
+    st.feed("{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut out)?
+    st.finish(mut out, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_starts(out), ["call_0"])
+    assert ait_str_vec_eq(ait_tool_call_ids(out), ["call_0"])
+    assert ait_delta_before_end(out, "call_0")
+    assert ait_tools_before_step_finish(out)
+    assert ait_finish_reason(out) == .Some(.ToolCalls)
+    assert st.finish_reason() == .Some(.ToolCalls)
+    let joined = std.bytes.Bytes.new()
+    let delta_count: u64 = 0
+    let call_count: u64 = 0
+    let call_args: str = ""
+    for i in 0..out.len() {
+        if out[i] is .ToolInputDelta { id, name, text } {
+            assert id == "call_0"
+            assert name == "read"
+            joined.push_str(text)
+            delta_count += 1
+        }
+        if out[i] is .ToolCall { id, name, arguments_json, .. } {
+            assert id == "call_0"
+            assert name == "read"
+            call_args = arguments_json.clone()
+            call_count += 1
+        }
+    }
+    assert delta_count == 1
+    assert call_count == 1
+    let concat: str = joined.to_str() ?? ""
+    assert concat == "{\"path\":\"split.txt\"}"
+    assert concat == call_args
+
+    // Missing-ID call with empty buffered arguments emits Start -> End -> ToolCall without an empty delta.
+    let st_empty = CodecState.new(.OpenAiChat)
+    let out_empty: Vec<StreamEvent> = []
+    st_empty.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_empty)?
+    st_empty.finish(mut out_empty, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_starts(out_empty), ["call_1"])
+    assert ait_tool_input_deltas(out_empty).len() == 0
+    assert ait_str_vec_eq(ait_tool_call_ids(out_empty), ["call_1"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_empty), ["{}"])
+}
+
+test "openai_chat_finish assigns non-colliding fallback IDs when supplied and missing IDs mix" {
+    let st = CodecState.new(.OpenAiChat)
+    let out: Vec<StreamEvent> = []
+    st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"alpha\",\"arguments\":\"{\\\"a\\\":1}\"}}]}}]}", mut out)?
+    st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"type\":\"function\",\"function\":{\"name\":\"beta\",\"arguments\":\"{\\\"b\\\":2}\"}}]}}]}", mut out)?
+    st.feed("{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut out)?
+    st.finish(mut out, .RequireReason)?
+    let call_ids: Vec<str> = ait_tool_call_ids(out)
+    assert call_ids.len() == 2
+    assert call_ids[0] == "call_1"
+    assert call_ids[1] != "call_1" && call_ids[1] == "call_2"
+    let delta_ids: Vec<str> = []
+    let end_ids: Vec<str> = []
+    let call_names: Vec<str> = []
+    for i in 0..out.len() {
+        if out[i] is .ToolInputDelta { id, .. } { delta_ids.push(id.clone()) }
+        if out[i] is .ToolInputEnd { id, .. } { end_ids.push(id.clone()) }
+        if out[i] is .ToolCall { name, .. } { call_names.push(name.clone()) }
+    }
+    assert ait_str_vec_eq(ait_tool_input_starts(out), ["call_1", "call_2"])
+    assert ait_str_vec_eq(delta_ids, ["call_1", "call_2"])
+    assert ait_str_vec_eq(end_ids, ["call_1", "call_2"])
+    assert ait_str_vec_eq(call_names, ["alpha", "beta"])
+    assert ait_str_vec_eq(ait_tool_input_deltas(out), ["{\"a\":1}", "{\"b\":2}"])
+    assert ait_str_vec_eq(ait_tool_call_args(out), ["{\"a\":1}", "{\"b\":2}"])
+    assert ait_delta_before_end(out, "call_1")
+    assert ait_delta_before_end(out, "call_2")
+    assert ait_tools_before_step_finish(out)
+    assert ait_finish_reason(out) == .Some(.ToolCalls)
+
+    // Reserves later supplied IDs and newly assigned fallback IDs before assigning the next gap.
+    let st_fwd = CodecState.new(.OpenAiChat)
+    let out_fwd: Vec<StreamEvent> = []
+    st_fwd.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"a\",\"arguments\":\"{\\\"k\\\":1}\"}}]}}]}", mut out_fwd)?
+    st_fwd.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"type\":\"function\",\"function\":{\"name\":\"b\",\"arguments\":\"{\\\"k\\\":2}\"}}]}}]}", mut out_fwd)?
+    st_fwd.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":2,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"c\",\"arguments\":\"{\\\"k\\\":3}\"}}]}}]}", mut out_fwd)?
+    st_fwd.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":3,\"type\":\"function\",\"function\":{\"name\":\"d\",\"arguments\":\"{\\\"k\\\":4}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_fwd)?
+    st_fwd.finish(mut out_fwd, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_call_ids(out_fwd), ["call_1", "call_3", "call_2", "call_4"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_fwd), ["{\"k\":1}", "{\"k\":2}", "{\"k\":3}", "{\"k\":4}"])
+}
+
+test "openai_responses_feed_data ignores DONE sentinel without satisfying finish_reason" {
+    let st = CodecState.new(.OpenAiResponses)
+    let out: Vec<StreamEvent> = []
+    st.feed("{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", mut out)?
+    st.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r_done\",\"output\":[]}}", mut out)?
+    st.feed("[DONE]", mut out)?
+    st.feed("  [DONE]  ", mut out)?
+    st.finish(mut out, .RequireReason)?
+    assert ait_finish_reason(out) == .Some(.Stop)
+    assert st.finish_reason() == .Some(.Stop)
+
+    // [DONE] alone without response.completed still fails IncompleteStream when strict.
+    let st_only = CodecState.new(.OpenAiResponses)
+    let out_only: Vec<StreamEvent> = []
+    st_only.feed("[DONE]", mut out_only)?
+    assert out_only.len() == 0
+    let done_only_ok: bool = match ait_try_finish(mut st_only, mut out_only) {
+        .Some(e) => e.kind == .IncompleteStream && e.retryable,
+        .None => false,
+    }
+    assert done_only_ok
+}
+
+test "oar_sync_args emits ToolInputDelta for snapshot-only and divergent snapshots" {
+    // Started slot with empty accumulator emits snapshot once (no duplicate on response.completed).
+    let st_snap = CodecState.new(.OpenAiResponses)
+    let out_snap: Vec<StreamEvent> = []
+    st_snap.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_s\",\"call_id\":\"c_s\",\"name\":\"read\",\"arguments\":\"\"}}", mut out_snap)?
+    st_snap.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_s\",\"call_id\":\"c_s\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"snap.txt\\\"}\",\"status\":\"completed\"}}", mut out_snap)?
+    st_snap.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"rs\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_s\",\"call_id\":\"c_s\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"snap.txt\\\"}\",\"status\":\"completed\"}]}}", mut out_snap)?
+    st_snap.finish(mut out_snap, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_deltas(out_snap), ["{\"path\":\"snap.txt\"}"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_snap), ["{\"path\":\"snap.txt\"}"])
+
+    // Started slot with divergent snapshot omits append delta and carries authoritative text in End.
+    let st_div = CodecState.new(.OpenAiResponses)
+    let out_div: Vec<StreamEvent> = []
+    st_div.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_d\",\"call_id\":\"c_d\",\"name\":\"read\",\"arguments\":\"\"}}", mut out_div)?
+    st_div.feed("{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"x\\\":1\"}", mut out_div)?
+    st_div.feed("{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"arguments\":\"{\\\"path\\\":\\\"div.txt\\\"}\"}", mut out_div)?
+    st_div.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_d\",\"call_id\":\"c_d\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"div.txt\\\"}\",\"status\":\"completed\"}}", mut out_div)?
+    st_div.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"rd\",\"output\":[]}}", mut out_div)?
+    st_div.finish(mut out_div, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_deltas(out_div), ["{\"x\":1"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_div), ["{\"path\":\"div.txt\"}"])
+    let saw_div_end: bool = false
+    for i in 0..out_div.len() {
+        if out_div[i] is .ToolInputEnd { id, arguments, .. } {
+            if id == "c_d" {
+                assert arguments == .Some("{\"path\":\"div.txt\"}")
+                saw_div_end = true
+            }
+        }
+    }
+    assert saw_div_end
+
+    // Unstarted completed snapshot emits Start -> Delta -> End -> ToolCall on output_item.done.
+    let st_raw = CodecState.new(.OpenAiResponses)
+    let out_raw: Vec<StreamEvent> = []
+    st_raw.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_r\",\"call_id\":\"c_r\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"raw.txt\\\"}\",\"status\":\"completed\"}}", mut out_raw)?
+    assert ait_tool_input_starts(out_raw).len() == 1
+    assert ait_tool_input_deltas(out_raw).len() == 1
+    st_raw.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"rr\",\"output\":[]}}", mut out_raw)?
+    st_raw.finish(mut out_raw, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_starts(out_raw), ["c_r"])
+    assert ait_str_vec_eq(ait_tool_input_deltas(out_raw), ["{\"path\":\"raw.txt\"}"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_raw), ["{\"path\":\"raw.txt\"}"])
+    assert ait_delta_before_end(out_raw, "c_r")
+
+    // Unstarted incomplete snapshot emits no tool input events or calls.
+    let st_inc = CodecState.new(.OpenAiResponses)
+    let out_inc: Vec<StreamEvent> = []
+    st_inc.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_i\",\"call_id\":\"c_i\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"i.txt\\\"}\",\"status\":\"incomplete\"}}", mut out_inc)?
+    st_inc.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"ri\",\"output\":[]}}", mut out_inc)?
+    st_inc.finish(mut out_inc, .RequireReason)?
+    assert ait_tool_input_starts(out_inc).len() == 0
+    assert ait_tool_input_deltas(out_inc).len() == 0
+    assert !ait_has_tool_call(out_inc)
+
+    // Prefix extension still emits only the missing suffix.
+    let st_ext = CodecState.new(.OpenAiResponses)
+    let out_ext: Vec<StreamEvent> = []
+    st_ext.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_e\",\"call_id\":\"c_e\",\"name\":\"read\",\"arguments\":\"\"}}", mut out_ext)?
+    st_ext.feed("{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\"}", mut out_ext)?
+    st_ext.feed("{\"type\":\"response.function_call_arguments.done\",\"output_index\":0,\"arguments\":\"{\\\"path\\\":\\\"ext.txt\\\"}\"}", mut out_ext)?
+    st_ext.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_e\",\"call_id\":\"c_e\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"ext.txt\\\"}\",\"status\":\"completed\"}}", mut out_ext)?
+    st_ext.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"re\",\"output\":[]}}", mut out_ext)?
+    st_ext.finish(mut out_ext, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_deltas(out_ext), ["{\"path\":", "\"ext.txt\"}"])
+}
+
+test "folds Role.System messages into top-level system fields for anthropic and google" {
+    let req = Request {
+        model: "m",
+        system: "Base.",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Extra." }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message { role: .User, parts: [.Text { text: "Hi" }] },
+        ],
+    }
+    let ant_root: std.json.Value = std.json.decode<std.json.Value>(anthropic_encode_request(req, provider_anthropic("")))?
+    assert ait_str_vec_eq(ait_list_texts(ai.internal.json_get(ant_root, "system")), ["Base.", "Extra."])
+    let ant_msg_count: u64 = match ai.internal.json_get(ant_root, "messages") {
+        .Some(.List { items }) => items.len(),
+        _ => 99,
+    }
+    assert ant_msg_count == 1
+
+    let ggl_root: std.json.Value = std.json.decode<std.json.Value>(google_encode_request(req, provider_google("")))?
+    let ggl_sys_parts: Option<std.json.Value> = match ai.internal.json_get(ggl_root, "systemInstruction") {
+        .Some(si) => ai.internal.json_get(si, "parts"),
+        .None => .None,
+    }
+    assert ait_str_vec_eq(ait_list_texts(ggl_sys_parts), ["Base.", "Extra."])
+    let ggl_cnt_count: u64 = match ai.internal.json_get(ggl_root, "contents") {
+        .Some(.List { items }) => items.len(),
+        _ => 99,
+    }
+    assert ggl_cnt_count == 1
+
+    let req_only = Request {
+        model: "m",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "Only." }] },
+            Message { role: .User, parts: [.Text { text: "Hi" }] },
+        ],
+    }
+    let ant_only: std.json.Value = std.json.decode<std.json.Value>(anthropic_encode_request(req_only, provider_anthropic("")))?
+    assert ait_str_vec_eq(ait_list_texts(ai.internal.json_get(ant_only, "system")), ["Only."])
+    let ggl_only: std.json.Value = std.json.decode<std.json.Value>(google_encode_request(req_only, provider_google("")))?
+    let ggl_only_parts: Option<std.json.Value> = match ai.internal.json_get(ggl_only, "systemInstruction") {
+        .Some(si) => ai.internal.json_get(si, "parts"),
+        .None => .None,
+    }
+    assert ait_str_vec_eq(ait_list_texts(ggl_only_parts), ["Only."])
+
+    let req_empty = Request {
+        model: "m",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message { role: .User, parts: [.Text { text: "Hi" }] },
+        ],
+    }
+    let ant_empty: std.json.Value = std.json.decode<std.json.Value>(anthropic_encode_request(req_empty, provider_anthropic("")))?
+    assert ai.internal.json_get(ant_empty, "system").is_none()
+    let ggl_empty: std.json.Value = std.json.decode<std.json.Value>(google_encode_request(req_empty, provider_google("")))?
+    assert ai.internal.json_get(ggl_empty, "systemInstruction").is_none()
+}
+
+test "Protocol.wire round-trips through Protocol.parse for all variants" {
+    assert Protocol.wire(.OpenAiChat) == "openai-chat"
+    assert Protocol.wire(.OpenAiResponses) == "openai-responses"
+    assert Protocol.wire(.Anthropic) == "anthropic"
+    assert Protocol.wire(.Google) == "google"
+    let protos: Vec<Protocol> = [.OpenAiChat, .OpenAiResponses, .Anthropic, .Google]
+    for p in protos {
+        assert Protocol.parse(p.wire()) == .Some(p)
+    }
+}
+
+test "transport parses protocol aliases and builds endpoint urls and headers" {
+    assert Protocol.parse("openai-chat") == .Some(.OpenAiChat)
+    assert Protocol.parse("openai") == .Some(.OpenAiChat)
+    assert Protocol.parse("CHAT") == .Some(.OpenAiChat)
+    assert Protocol.parse("openai-responses") == .Some(.OpenAiResponses)
+    assert Protocol.parse("Responses") == .Some(.OpenAiResponses)
+    assert Protocol.parse("anthropic") == .Some(.Anthropic)
+    assert Protocol.parse("anthropic-messages") == .Some(.Anthropic)
+    assert Protocol.parse("messages") == .Some(.Anthropic)
+    assert Protocol.parse("google") == .Some(.Google)
+    assert Protocol.parse("Gemini") == .Some(.Google)
+    assert Protocol.parse("").is_none()
+    assert Protocol.parse("unknown").is_none()
+    assert Protocol.parse("chat ").is_none()
+
+    let oc_chat = provider_opencode("")
+    assert oc_chat.endpoint_url("m1") == "https://opencode.ai/inference/openai/v1/chat/completions"
+    assert provider_opencode_for(.OpenAiChat, "").endpoint_url("m1") == "https://opencode.ai/inference/openai/v1/chat/completions"
+    assert provider_opencode_for(.OpenAiResponses, "").endpoint_url("m1") == "https://opencode.ai/inference/openai/v1/responses"
+    assert provider_opencode_for(.Anthropic, "").endpoint_url("m1") == "https://opencode.ai/inference/anthropic/v1/messages"
+    assert provider_opencode_for(.Google, "").endpoint_url("m1") == "https://opencode.ai/inference/google/v1beta/models/m1:streamGenerateContent?alt=sse"
+    assert provider_anthropic("").endpoint_url("m1") == "https://api.anthropic.com/v1/messages?beta=true"
+    assert provider_with_protocol("anthropic", .Anthropic, "https://proxy.example/v1", "").endpoint_url("m1") == "https://proxy.example/v1/messages?beta=true"
+    assert provider_with_protocol("proxy", .Anthropic, "https://proxy.example/v1", "").endpoint_url("m1") == "https://proxy.example/v1/messages"
+    assert provider_openai_responses("").endpoint_url("m1") == "https://api.openai.com/v1/responses"
+    assert provider_google("").endpoint_url("m1") == "https://generativelanguage.googleapis.com/v1beta/models/m1:streamGenerateContent?alt=sse"
+
+    let h_chat_empty = oc_chat.build_headers()
+    assert h_chat_empty.len() == 1
+    assert ait_header_val(h_chat_empty, "Content-Type") == .Some("application/json")
+    assert ait_header_val(h_chat_empty, "Authorization").is_none()
+
+    let h_chat_key = provider_opencode("sk-1").build_headers()
+    assert h_chat_key.len() == 2
+    assert ait_header_val(h_chat_key, "Authorization") == .Some("Bearer sk-1")
+
+    let h_ant_empty = provider_anthropic("").build_headers()
+    assert h_ant_empty.len() == 3
+    assert ait_header_val(h_ant_empty, "anthropic-version") == .Some("2023-06-01")
+    assert ait_header_val(h_ant_empty, "anthropic-beta") == .Some("interleaved-thinking-2025-05-14")
+    assert ait_header_val(h_ant_empty, "x-api-key").is_none()
+
+    let h_ant_key = provider_anthropic("ak-1").build_headers()
+    assert h_ant_key.len() == 4
+    assert ait_header_val(h_ant_key, "x-api-key") == .Some("ak-1")
+
+    let h_ggl_empty = provider_google("").build_headers()
+    assert h_ggl_empty.len() == 1
+    assert ait_header_val(h_ggl_empty, "x-goog-api-key").is_none()
+
+    let h_ggl_key = provider_google("gk-1").build_headers()
+    assert h_ggl_key.len() == 2
+    assert ait_header_val(h_ggl_key, "x-goog-api-key") == .Some("gk-1")
+
+    let h_rsp_key = provider_openai_responses("rk-1").build_headers()
+    assert h_rsp_key.len() == 2
+    assert ait_header_val(h_rsp_key, "Authorization") == .Some("Bearer rk-1")
+}
+
+test "enforces terminal sealing and blocks length-to-stop reversal" {
+    let tc: str = "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_l\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]}}]}"
+    let st_ls = CodecState.new(.OpenAiChat)
+    let out_ls: Vec<StreamEvent> = []
+    st_ls.feed(tc, mut out_ls)?
+    st_ls.feed("{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}", mut out_ls)?
+    let conflict: Option<Error> = ait_try_feed(mut st_ls, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}", mut out_ls)
+    if conflict is .Some(ce) {
+        assert ce.kind == .InvalidOutput
+        let .Some(ls_fin_err) = ait_try_finish(mut st_ls, mut out_ls) else { assert false; return }
+        assert ls_fin_err.kind == .InvalidOutput
+    } else {
+        st_ls.finish(mut out_ls, .RequireReason)?
+        assert ait_finish_reason(out_ls) == .Some(.Length)
+    }
+    assert !ait_has_tool_call(out_ls)
+    assert st_ls.finish_reason() == .Some(.Length)
+
+    // Chat seals after [DONE] without manufacturing a finish reason or accepting late content.
+    let st_done = CodecState.new(.OpenAiChat)
+    let out_done: Vec<StreamEvent> = []
+    st_done.feed("{\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}", mut out_done)?
+    st_done.feed("[DONE]", mut out_done)?
+    let .Some(done_err) = ait_try_feed(mut st_done, tc, mut out_done) else { assert false; return }
+    assert done_err.kind == .InvalidOutput
+    assert !ait_has_tool_call(out_done)
+
+    // Responses stops at the first terminal event and ignores late items after response.completed.
+    let st_rsp = CodecState.new(.OpenAiResponses)
+    let out_rsp: Vec<StreamEvent> = []
+    st_rsp.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r_s\",\"output\":[]}}", mut out_rsp)?
+    let late_item: str = "{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_late\",\"call_id\":\"c_late\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}"
+    st_rsp.feed(late_item, mut out_rsp)?
+    st_rsp.finish(mut out_rsp, .RequireReason)?
+    assert !ait_has_tool_call(out_rsp)
+}
+
+test "keeps responses early-delta identity stable, rejects duplicate anthropic index, and reserves google ids" {
+    // Responses early delta before output_item.added holds Start until output_item.done resolves call_id.
+    let st_ed = CodecState.new(.OpenAiResponses)
+    let out_ed: Vec<StreamEvent> = []
+    st_ed.feed("{\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_e\",\"delta\":\"{\\\"path\\\":\"}", mut out_ed)?
+    assert ait_tool_input_starts(out_ed).len() == 0
+    st_ed.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_e\",\"call_id\":\"call_real\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"x.txt\\\"}\",\"status\":\"completed\"}}", mut out_ed)?
+    st_ed.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r_e\",\"output\":[]}}", mut out_ed)?
+    st_ed.finish(mut out_ed, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_starts(out_ed), ["call_real"])
+    assert ait_str_vec_eq(ait_tool_input_ends(out_ed), ["call_real"])
+    assert ait_str_vec_eq(ait_tool_call_ids(out_ed), ["call_real"])
+    assert ait_str_vec_eq(ait_tool_call_args(out_ed), ["{\"path\":\"x.txt\"}"])
+
+    // Anthropic rejects reopening an active content block index.
+    let st_dup = CodecState.new(.Anthropic)
+    let out_dup: Vec<StreamEvent> = []
+    st_dup.feed("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_a\",\"name\":\"read\",\"input\":{}}}", mut out_dup)?
+    let .Some(dup_err) = ait_try_feed(mut st_dup, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_b\",\"name\":\"write\",\"input\":{}}}", mut out_dup) else { assert false; return }
+    assert dup_err.kind == .InvalidOutput
+    assert !ait_has_tool_call(out_dup)
+
+    // Google reserves later supplied tool_1 before generating a fallback ID for an earlier anonymous call.
+    let st_ggl = CodecState.new(.Google)
+    let out_ggl: Vec<StreamEvent> = []
+    st_ggl.feed("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"k\":1}}},{\"functionCall\":{\"id\":\"tool_1\",\"name\":\"read\",\"args\":{\"k\":2}}}]},\"finishReason\":\"STOP\"}]}", mut out_ggl)?
+    st_ggl.finish(mut out_ggl, .RequireReason)?
+    let gids: Vec<str> = ait_tool_call_ids(out_ggl)
+    let gstarts: Vec<str> = ait_tool_input_starts(out_ggl)
+    let gends: Vec<str> = ait_tool_input_ends(out_ggl)
+    assert gids.len() == 2 && gids[1] == "tool_1" && gids[0].len() > 0 && gids[0] != "tool_1"
+    assert gstarts.len() == 0 && gends.len() == 0
+}
+
+test "suppresses anthropic server_tool_use, vetoes calls on refusal, and latches feed errors" {
+    // Anthropic hosted server_tool_use emits provider_executed tool-input and tool-call events.
+    let st_srv = CodecState.new(.Anthropic)
+    let out_srv: Vec<StreamEvent> = []
+    st_srv.feed("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"server_tool_use\",\"id\":\"srv_1\",\"name\":\"web_search\",\"input\":{}}}", mut out_srv)?
+    st_srv.feed("{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\\\"hi\\\"}\"}}", mut out_srv)?
+    st_srv.feed("{\"type\":\"content_block_stop\",\"index\":0}", mut out_srv)?
+    st_srv.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}", mut out_srv)?
+    st_srv.finish(mut out_srv, .RequireReason)?
+    assert ait_str_vec_eq(ait_tool_input_starts(out_srv), ["srv_1"])
+    assert ait_str_vec_eq(ait_tool_input_ends(out_srv), ["srv_1"])
+    let saw_srv_pe: bool = false
+    for i in 0..out_srv.len() {
+        if out_srv[i] is .ToolCall { id, provider_executed, .. } {
+            assert id == "srv_1" && provider_executed
+            saw_srv_pe = true
+        }
+    }
+    assert saw_srv_pe
+    assert ait_finish_reason(out_srv) == .Some(.Stop)
+
+    // Chat delta.refusal and Responses response.refusal.done veto local tool calls.
+    let st_cref = CodecState.new(.OpenAiChat)
+    let out_cref: Vec<StreamEvent> = []
+    st_cref.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c_ref\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]}}]}", mut out_cref)?
+    st_cref.feed("{\"choices\":[{\"delta\":{\"refusal\":\"cannot comply\"}}]}", mut out_cref)?
+    st_cref.feed("{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}", mut out_cref)?
+    st_cref.finish(mut out_cref, .RequireReason)?
+    assert !ait_has_tool_call(out_cref)
+    assert ait_finish_reason(out_cref) != .Some(.ToolCalls)
+
+    let st_rref = CodecState.new(.OpenAiResponses)
+    let out_rref: Vec<StreamEvent> = []
+    st_rref.feed("{\"type\":\"response.refusal.done\",\"item_id\":\"m_rr\",\"refusal\":\"nope\"}", mut out_rref)?
+    st_rref.feed("{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_rr\",\"call_id\":\"c_rref\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"completed\"}}", mut out_rref)?
+    st_rref.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r_rr\",\"output\":[]}}", mut out_rref)?
+    st_rref.finish(mut out_rref, .RequireReason)?
+    assert !ait_has_tool_call(out_rref)
+    assert ait_finish_reason(out_rref) == .Some(.ContentFilter)
+
+    // Feed-error latch: strict finish fails without dispatching across all four protocols; non-strict cleanup flushes text only.
+    let protos: Vec<Protocol> = [.OpenAiChat, .OpenAiResponses, .Anthropic, .Google]
+    for pi in 0..protos.len() {
+        let p: Protocol = protos[pi]
+        let st = CodecState.new(p)
+        let out: Vec<StreamEvent> = []
+        match p {
+            .OpenAiChat => {
+                st.feed("{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}", mut out)?
+                st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out)?
+            }
+            .OpenAiResponses => {
+                st.feed("{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}", mut out)?
+                st.feed("{\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{}\",\"status\":\"in_progress\"}}", mut out)?
+            }
+            .Anthropic => {
+                st.feed("{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}", mut out)?
+                st.feed("{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{}}}", mut out)?
+                st.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}", mut out)?
+            }
+            .Google => {
+                st.feed("{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"read\",\"args\":{}}}]},\"finishReason\":\"STOP\"}]}", mut out)?
+            }
+        }
+        let .Some(e1) = ait_try_feed(mut st, "{\"broken\":", mut out) else { assert false; return }
+        assert e1.kind == .InvalidOutput
+        let .Some(e2) = ait_try_feed(mut st, "[DONE]", mut out) else { assert false; return }
+        assert e2.kind == .InvalidOutput
+        let .Some(e3) = ait_try_finish(mut st, mut out) else { assert false; return }
+        assert e3.kind == .InvalidOutput
+        assert !ait_has_tool_call(out)
+        let flush: Vec<StreamEvent> = []
+        st.finish(mut flush, .AllowPartial)?
+        assert !ait_has_tool_call(flush)
+        assert !ait_has_tool_input_error(flush)
+        assert ait_finish_reason(flush) == .Some(.Error)
+    }
+}
+
+test "ProviderConfig.endpoint_url percent-escapes unsafe Google model segments" {
+    let g: ProviderConfig = provider_google("gk")
+    let base: str = "https://generativelanguage.googleapis.com/v1beta/models/"
+    let tail: str = ":streamGenerateContent?alt=sse"
+
+    assert g.endpoint_url("gemini-2.5-pro") == "${base}gemini-2.5-pro${tail}"
+    assert g.endpoint_url("gemini-2.0-flash_001~preview") == "${base}gemini-2.0-flash_001~preview${tail}"
+    assert g.endpoint_url("gemini..1") == "${base}gemini..1${tail}"
+    assert g.endpoint_url("gemini-2.5-pro?key=evil&alt=json#frag") == "${base}gemini-2.5-pro%3Fkey%3Devil%26alt%3Djson%23frag${tail}"
+    assert g.endpoint_url("gemini 2.5\t\r\n\u{0001}\u{007f}") == "${base}gemini%202.5%09%0D%0A%01%7F${tail}"
+    assert g.endpoint_url("user@evil:generateContent%2F") == "${base}user%40evil%3AgenerateContent%252F${tail}"
+    assert g.endpoint_url(".") == "${base}%2E${tail}"
+    assert g.endpoint_url("..") == "${base}%2E%2E${tail}"
+    assert g.endpoint_url("../other") == "${base}%2E%2E%2Fother${tail}"
+    assert g.endpoint_url("a/../b/./c") == "${base}a%2F%2E%2E%2Fb%2F%2E%2Fc${tail}"
+    assert g.endpoint_url("..\\other") == "${base}%2E%2E%5Cother${tail}"
+    assert g.endpoint_url("models/gemini-2.5-pro") == "${base}models%2Fgemini-2.5-pro${tail}"
+    assert g.endpoint_url("publishers/google/models/gemini-2.5-pro") == "${base}publishers%2Fgoogle%2Fmodels%2Fgemini-2.5-pro${tail}"
+    assert g.endpoint_url("") == "${base}${tail}"
+    assert g.endpoint_url("café") == "${base}caf%C3%A9${tail}"
+    assert provider_opencode_for(.Google, "").endpoint_url("../evil?x=1") == "https://opencode.ai/inference/google/v1beta/models/%2E%2E%2Fevil%3Fx%3D1${tail}"
+
+    let req = Request {
+        model: "gemini-2.5-pro?x=1#y",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    assert g.build_post(req)?.url == "${base}gemini-2.5-pro%3Fx%3D1%23y${tail}"
+}
+
+priv fn ait_count_step_events(evs: Vec<StreamEvent>) -> (u64, u64, u64) {
+    let starts: u64 = 0u64
+    let finishes: u64 = 0u64
+    let done: u64 = 0u64
+    for i in 0u64..evs.len() {
+        match evs[i] {
+            .StepStart => { starts += 1u64 }
+            .StepFinish => { finishes += 1u64 }
+            .Finish => { done += 1u64 }
+            .ReasoningStart
+            | .ReasoningDelta
+            | .ReasoningEnd
+            | .TextStart
+            | .TextDelta
+            | .TextEnd
+            | .ToolInputStart
+            | .ToolInputDelta
+            | .ToolInputEnd
+            | .ToolInputError
+            | .ToolCall | .ToolResult | .Compaction => (),
+        }
+    }
+    (starts, finishes, done)
+}
+
+test "core codecs omit StepFinish on partial finish before any step starts" {
+    let protos: Vec<Protocol> = [.OpenAiChat, .OpenAiResponses, .Anthropic, .Google]
+    for pi in 0u64..protos.len() {
+        let p: Protocol = protos[pi]
+        let st_empty = CodecState.new(p)
+        let out_empty: Vec<StreamEvent> = []
+        st_empty.finish(mut out_empty, .AllowPartial)?
+        let (s0, sf0, f0): (u64, u64, u64) = ait_count_step_events(out_empty)
+        assert s0 == 0u64 && sf0 == 0u64 && f0 == 1u64 && ait_finish_reason(out_empty) == .Some(.Stop)
+
+        let st_ign = CodecState.new(p)
+        let out_ign: Vec<StreamEvent> = []
+        let ign: str = match p {
+            .OpenAiChat | .OpenAiResponses => "[DONE]",
+            .Anthropic => "{\"type\":\"ping\"}",
+            .Google => "   ",
+        }
+        st_ign.feed(ign, mut out_ign)?
+        st_ign.finish(mut out_ign, .AllowPartial)?
+        let (si, sfi, fi): (u64, u64, u64) = ait_count_step_events(out_ign)
+        assert si == 0u64 && sfi == 0u64 && fi == 1u64
+
+        let st_err = CodecState.new(p)
+        let out_err: Vec<StreamEvent> = []
+        let .Some(bad_err) = ait_try_feed(mut st_err, "{bad", mut out_err) else { assert false; return }
+        assert bad_err.kind == .InvalidOutput
+        st_err.finish(mut out_err, .AllowPartial)?
+        let (se, sfe, fe): (u64, u64, u64) = ait_count_step_events(out_err)
+        assert se == 0u64 && sfe == 0u64 && fe == 1u64 && ait_finish_reason(out_err) == .Some(.Error)
+
+        let st_ok = CodecState.new(p)
+        let out_ok: Vec<StreamEvent> = []
+        let start_frame: str = match p {
+            .OpenAiChat => "{\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}",
+            .OpenAiResponses => "{\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}",
+            .Anthropic => "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+            .Google => "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}",
+        }
+        st_ok.feed(start_frame, mut out_ok)?
+        st_ok.finish(mut out_ok, .AllowPartial)?
+        let (ss, sfs, fs): (u64, u64, u64) = ait_count_step_events(out_ok)
+        assert ss == 1u64 && sfs == 1u64 && fs == 1u64
+    }
+}
+
+test "set_anthropic_beta_header appends, deduplicates case-insensitively, and clears when empty" {
+    let hs: Vec<Header> = [
+        Header { name: "Content-Type", value: "application/json" },
+    ]
+    set_anthropic_beta_header(mut hs, "beta-a")
+    assert hs.len() == 2u64
+    assert hs[1u64].name == "anthropic-beta" && hs[1u64].value == "beta-a"
+
+    let dup: Vec<Header> = [
+        Header { name: "Content-Type", value: "application/json" },
+        Header { name: "Anthropic-Beta", value: "old-1" },
+        Header { name: "x-extra", value: "keep" },
+        Header { name: "ANTHROPIC-BETA", value: "old-2" },
+        Header { name: "anthropic-beta", value: "old-3" },
+    ]
+    set_anthropic_beta_header(mut dup, "beta-new")
+    assert dup.len() == 3u64
+    assert dup[0u64].name == "Content-Type" && dup[0u64].value == "application/json"
+    assert dup[1u64].name == "anthropic-beta" && dup[1u64].value == "beta-new"
+    assert dup[2u64].name == "x-extra" && dup[2u64].value == "keep"
+
+    dup.push(Header { name: "Anthropic-Beta", value: "stray" })
+    set_anthropic_beta_header(mut dup, "")
+    assert dup.len() == 2u64
+    assert dup[0u64].name == "Content-Type"
+    assert dup[1u64].name == "x-extra"
+}
+
+priv struct AitCfRouteCase {
+    priv input_model: str,
+    priv want_proto: Protocol,
+    priv want_model: str,
+    priv want_url: str,
+    priv terminal_frame: str,
+}
+
+test "cloudflare gateway routed request and post agree and match CodecState protocol" {
+    let gw = CloudflareAiGatewayConfig {
+        account_id: "acct-1",
+        gateway_id: "my-gw",
+        api_key: "tok",
+    }
+    let cases: Vec<AitCfRouteCase> = [
+        AitCfRouteCase {
+            input_model: "openai/model-1",
+            want_proto: .OpenAiResponses,
+            want_model: "model-1",
+            want_url: "https://gateway.ai.cloudflare.com/v1/acct-1/my-gw/openai/responses",
+            terminal_frame: "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}",
+        },
+        AitCfRouteCase {
+            input_model: "anthropic/model-1.5",
+            want_proto: .Anthropic,
+            want_model: "model-1-5",
+            want_url: "https://gateway.ai.cloudflare.com/v1/acct-1/my-gw/anthropic/v1/messages",
+            terminal_frame: "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+        },
+        AitCfRouteCase {
+            input_model: "workers-ai/@cf/vendor/model",
+            want_proto: .OpenAiChat,
+            want_model: "@cf/vendor/model",
+            want_url: "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1/chat/completions",
+            terminal_frame: "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+        },
+    ]
+    for i in 0u64..cases.len() {
+        let (routed, rewritten) = gw.build_routed_request(cases[i].input_model)?
+        let post = gw.build_routed_post(Request {
+            model: cases[i].input_model.clone(),
+            messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        })?
+        assert routed.protocol() == cases[i].want_proto
+        assert routed.url == cases[i].want_url && post.url == routed.url
+        assert rewritten == cases[i].want_model
+        let body_root = std.json.decode<std.json.Value>(post.body)?
+        assert ai.internal.json_str(body_root, "model") == .Some(rewritten)
+
+        let st = CodecState.new(routed.protocol())
+        let out: Vec<StreamEvent> = []
+        st.feed(cases[i].terminal_frame, mut out)?
+        st.finish(mut out, .RequireReason)?
+        assert ait_finish_reason(out) == .Some(.Stop)
+    }
+}
+
+test "CodecState.usage reports accumulated usage for all four core protocols" {
+    let oac = CodecState.new(.OpenAiChat)
+    assert oac.usage().input_tokens == 0u64 && oac.usage().output_tokens == 0u64
+    let oac_out: Vec<StreamEvent> = []
+    oac.feed("{\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":7,\"total_tokens\":18}}", mut oac_out)?
+    assert oac.usage().input_tokens == 11u64
+    assert oac.usage().output_tokens == 7u64
+    assert oac.usage().total_tokens == 18u64
+
+    let oar = CodecState.new(.OpenAiResponses)
+    assert oar.usage().input_tokens == 0u64 && oar.usage().output_tokens == 0u64
+    let oar_out: Vec<StreamEvent> = []
+    oar.feed("{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[],\"usage\":{\"input_tokens\":13,\"output_tokens\":5,\"total_tokens\":18}}}", mut oar_out)?
+    assert oar.usage().input_tokens == 13u64
+    assert oar.usage().output_tokens == 5u64
+    assert oar.usage().total_tokens == 18u64
+
+    let ant = CodecState.new(.Anthropic)
+    assert ant.usage().input_tokens == 0u64 && ant.usage().output_tokens == 0u64
+    let ant_out: Vec<StreamEvent> = []
+    ant.feed("{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":1}}}", mut ant_out)?
+    ant.feed("{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":6}}", mut ant_out)?
+    assert ant.usage().input_tokens == 12u64
+    assert ant.usage().output_tokens == 6u64
+
+    let ggl = CodecState.new(.Google)
+    assert ggl.usage().input_tokens == 0u64 && ggl.usage().output_tokens == 0u64
+    let ggl_out: Vec<StreamEvent> = []
+    ggl.feed("{\"candidates\":[{\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5,\"totalTokenCount\":17}}", mut ggl_out)?
+    assert ggl.usage().input_tokens == 12u64
+    assert ggl.usage().output_tokens == 5u64
+    assert ggl.usage().total_tokens == 17u64
+}
+
+test "encode_request lowers portable reasoning_effort, merges include, preserves native override, and build_post lets req.headers beat auth" {
+    let oar_cfg = provider_openai_responses("sk-default")
+    let req = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        include: .Some(["file_search_call.results"]),
+        reasoning_effort: "high",
+        headers: [Header { name: "authorization", value: "Bearer sk-caller" }],
+    }
+    let body = try_encode_request(req, oar_cfg)?
+    assert body.contains("\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"}")
+    assert body.contains("\"include\":[\"file_search_call.results\",\"reasoning.encrypted_content\"]")
+
+    // Explicit native req.reasoning wins over portable reasoning_effort.
+    let ov = Request {
+        model: "gpt-5.5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning_effort: "high",
+        reasoning: .Some(RequestReasoning { enabled: true, effort: "low" }),
+    }
+    let ov_body = try_encode_request(ov, oar_cfg)?
+    assert ov_body.contains("\"reasoning\":{\"effort\":\"low\"}")
+
+    // Caller-supplied req.headers overrides Auth case-insensitively with no duplicate.
+    let post = oar_cfg.build_post(req)?
+    let auth_count: u64 = 0u64
+    let auth_val: str = ""
+    for i in 0u64..post.headers.len() {
+        if std.text.eq_ignore_ascii_case(post.headers[i].name, "authorization") {
+            auth_count += 1u64
+            auth_val = post.headers[i].value.clone()
+        }
+    }
+    assert auth_count == 1u64 && auth_val == "Bearer sk-caller"
+
+    // Native-only lowered reasoning (Alibaba enable_thinking/thinking_budget, Gemini -1) is preserved.
+    let ali_chat = provider_with_protocol("alibaba", .OpenAiChat, "https://dashscope.aliyuncs.com/compatible-mode/v1", "k")
+    let ali_resp = provider_with_protocol("alibaba", .OpenAiResponses, "https://dashscope.aliyuncs.com/api/v2", "k")
+    let toggle_caps = Option.Some(ReasoningCapabilities { toggle: true })
+    let budget_caps = Option.Some(ReasoningCapabilities { budget: .Some(ReasoningBudgetBounds {}) })
+
+    let ali_off = try_encode_request(Request {
+        model: "qwen3",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning_effort: "none",
+        reasoning_capabilities: toggle_caps.clone(),
+    }, ali_chat)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(ali_off)?
+    assert ali_off.contains("\"enable_thinking\":false")
+
+    let ali_on = try_encode_request(Request {
+        model: "qwen3",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning_effort: "high",
+        reasoning_capabilities: toggle_caps.clone(),
+    }, ali_chat)?
+    assert ali_on.contains("\"enable_thinking\":true")
+
+    let ali_b = try_encode_request(Request {
+        model: "qwen3",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        max_tokens: .Some(1000u64),
+        reasoning_effort: "low",
+        reasoning_capabilities: budget_caps,
+    }, ali_chat)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(ali_b)?
+    assert ali_b.contains("\"enable_thinking\":true,\"thinking_budget\":500")
+
+    let ali_r_off = try_encode_request(Request {
+        model: "qwen3",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning_effort: "none",
+        reasoning_capabilities: toggle_caps.clone(),
+    }, ali_resp)?
+    let _: std.json.Value = std.json.decode<std.json.Value>(ali_r_off)?
+    assert ali_r_off.contains("\"enable_thinking\":false")
+
+    let ggl_dyn = try_encode_request(Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning_effort: "high",
+        reasoning_capabilities: toggle_caps.clone(),
+    }, provider_google("k"))?
+    assert ggl_dyn.contains("\"thinkingConfig\":{\"thinkingBudget\":-1}")
+
+    let ggl_4 = try_encode_request(Request {
+        model: "gemini-4-pro",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning_effort: "high",
+        reasoning_capabilities: toggle_caps,
+    }, provider_google("k"))?
+    assert !ggl_4.contains("thinkingBudget")
+}

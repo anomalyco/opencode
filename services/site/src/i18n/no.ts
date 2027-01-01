@@ -212,7 +212,7 @@ export const dict = {
     "Logger for overvåking av misbruk genereres for all bruk av API-funksjoner og oppbevares i opptil 30 dager.",
   "go.faq.a5.learnMore": "Les mer",
   "go.faq.a5.deepseekRetention":
-    "ZDR-avtalen fornyes månedlig. Den gjeldende avtalen er gyldig til og med 31. desember 2026.",
+    "ZDR-avtalen fornyes månedlig. Den gjeldende avtalen er gyldig til og med 31. januar 2027.",
   "go.faq.q6": "Kan jeg fylle på kreditt?",
   "go.faq.a6": "Trenger du mer enn kvoten dekker, kan du fylle på saldoen på kontoen din.",
   "go.faq.q7": "Kan jeg avslutte?",

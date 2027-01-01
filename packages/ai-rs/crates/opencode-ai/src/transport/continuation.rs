@@ -2,6 +2,7 @@
 //!
 //! Port of `packages/ai/src/route/transport/continuation.ts`.
 
+#[cfg(any(test, proto_anthropic_messages))]
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -17,6 +18,7 @@ pub struct ChannelCheckpoint {
 }
 
 /// One in-flight request attempt against a [`Continuation`].
+#[cfg(any(test, proto_anthropic_messages))]
 pub trait ContinuationAttempt: Send + Sync {
     /// The checkpoint left by the previous accepted response, if any.
     fn checkpoint(&self) -> Option<ChannelCheckpoint>;
@@ -42,6 +44,7 @@ pub trait ContinuationAttempt: Send + Sync {
 pub trait Continuation: Send + Sync {
     /// Start a single request attempt, taking ownership of the committed checkpoint so each
     /// checkpoint is continued at most once.
+    #[cfg(any(test, proto_anthropic_messages))]
     fn start(&self) -> Arc<dyn ContinuationAttempt>;
 }
 

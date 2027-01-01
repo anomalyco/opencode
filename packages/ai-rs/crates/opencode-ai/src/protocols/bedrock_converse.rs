@@ -3,12 +3,12 @@
 //! Port of `packages/ai/src/protocols/bedrock-converse.ts`, `bedrock-cache.ts`, `bedrock-media.ts`,
 //! `claude-model.ts`, and `mistral-tool-id.ts`.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Arc;
 
+use crate::protocols::stream_driver::{StreamMachine, drive_frames};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -16,16 +16,17 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_messages::{
-    THINKING_BINDING_BETA, claude_version, supports_thinking_block_binding,
+    THINKING_BINDING_BETA, THINKING_TITLES_BETA, THINKING_UPDATES_BETA, claude_version,
+    supports_thinking_block_binding,
 };
-use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
+use crate::protocols::prepare::wrap_system_update;
 use crate::protocols::shared::{
-    flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens, tool_call_from_json_text,
-    total_tokens,
+    can_finalize_tools, encode_uri_component, fit_thinking_budget, flatten_tools, json_number_f64,
+    sum_tokens, tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
+    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
     ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
@@ -35,9 +36,10 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{
-    CacheHint, CacheTarget, ExplicitCacheCapability, NativeMetadata, NativeOptions, ReasoningEffort,
+    CacheCapabilities, CacheHint, CacheTarget, Capabilities, ExplicitCacheCapability, NativeMap,
+    NativeMetadata, ReasoningEffort,
 };
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
 use crate::transport::aws_eventstream::{
@@ -45,7 +47,7 @@ use crate::transport::aws_eventstream::{
 };
 
 const ADAPTER: &str = "bedrock-converse";
-const MIN_THINKING_BUDGET: u64 = 1_024;
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const BEDROCK_BREAKPOINT_CAP: usize = 4;
 
 const NATIVE_KEYS: &[&str] = &[
@@ -73,9 +75,13 @@ const CLAUDE_5M: &[&str] = &[
     "anthropic.claude-opus-4-1-20250805-v1:0",
 ];
 
-fn is_valid_mistral_id(id: &str) -> bool {
-    id.len() == 9 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+fn is_supported_claude(model_id: &str) -> bool {
+    model_id.contains("anthropic.claude-")
+        && (CLAUDE_5M.iter().any(|id| model_id.contains(id))
+            || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id)))
 }
+
+use crate::protocols::shared::MistralIdNormalizer;
 
 // =============================================================================
 // Typed Provider Options (unknown keys pass through to additionalModelRequestFields)
@@ -84,33 +90,43 @@ fn is_valid_mistral_id(id: &str) -> bool {
 /// Claude thinking configuration for Bedrock Converse.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum BedrockThinking {
+    /// Enabled variant.
     Enabled {
+        /// Budget tokens.
         #[serde(rename = "budgetTokens")]
         budget_tokens: u64,
     },
+    /// Adaptive variant.
     Adaptive {
+        /// Display.
         #[serde(skip_serializing_if = "Option::is_none")]
         display: Option<String>,
     },
+    /// Disabled variant.
     Disabled,
 }
 
 impl BedrockThinking {
+    /// Enabled.
     pub fn enabled(budget_tokens: u64) -> Self {
         Self::Enabled { budget_tokens }
     }
 
+    /// Adaptive.
     pub fn adaptive() -> Self {
         Self::Adaptive { display: None }
     }
 
+    /// Adaptive display.
     pub fn adaptive_display(display: impl Into<String>) -> Self {
         Self::Adaptive {
             display: Some(display.into()),
         }
     }
 
+    /// Disabled.
     pub fn disabled() -> Self {
         Self::Disabled
     }
@@ -118,17 +134,23 @@ impl BedrockThinking {
 
 /// JSON schema structured output constraint for Bedrock Converse (`outputConfig.textFormat`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockOutputFormat {
+    /// Format type.
     #[serde(rename = "type")]
     pub format_type: String,
+    /// Schema.
     pub schema: Map<String, Value>,
+    /// Item or tool name.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Human-readable description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 impl BedrockOutputFormat {
+    /// JSON schema.
     pub fn json_schema(schema: Map<String, Value>) -> Self {
         Self {
             format_type: "json_schema".into(),
@@ -138,11 +160,13 @@ impl BedrockOutputFormat {
         }
     }
 
+    /// Set name.
     pub fn name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
         self
     }
 
+    /// Set description.
     pub fn description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
@@ -151,19 +175,25 @@ impl BedrockOutputFormat {
 
 /// Guardrail configuration for Bedrock Converse (`guardrailConfig`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockGuardrail {
+    /// Identifier.
     pub identifier: String,
+    /// Version.
     pub version: String,
+    /// Trace.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trace: Option<String>,
     #[serde(
         rename = "streamProcessingMode",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Stream processing mode.
     pub stream_processing_mode: Option<String>,
 }
 
 impl BedrockGuardrail {
+    /// Create a new `BedrockGuardrail`.
     pub fn new(identifier: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             identifier: identifier.into(),
@@ -173,80 +203,87 @@ impl BedrockGuardrail {
         }
     }
 
+    /// Set trace.
     pub fn trace(mut self, trace: impl Into<String>) -> Self {
         self.trace = Some(trace.into());
         self
     }
 
+    /// Set stream processing mode.
     pub fn stream_processing_mode(mut self, mode: impl Into<String>) -> Self {
         self.stream_processing_mode = Some(mode.into());
         self
     }
 }
 
-/// Typed Bedrock Converse native request options. Unknown keys in `extra` pass through
-/// into `additionalModelRequestFields`.
+/// Typed Bedrock Converse request options. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct BedrockConverseOptions {
+    /// Thinking.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<BedrockThinking>,
+    /// Requested reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
+    /// Service tier.
     #[serde(rename = "serviceTier", skip_serializing_if = "Option::is_none")]
-    pub service_tier: Option<String>,
+    pub service_tier: Option<crate::schema::options::ServiceTier>,
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<BedrockOutputFormat>,
+    /// Guardrail.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guardrail: Option<BedrockGuardrail>,
+    /// Request metadata.
     #[serde(rename = "requestMetadata", skip_serializing_if = "Option::is_none")]
     pub request_metadata: Option<BTreeMap<String, String>>,
-    /// Unknown provider-native options pass through unchanged into `additionalModelRequestFields`.
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl BedrockConverseOptions {
+    /// Create a new `BedrockConverseOptions`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set thinking.
     pub fn thinking(mut self, thinking: BedrockThinking) -> Self {
         self.thinking = Some(thinking);
         self
     }
 
+    /// Set effort.
     pub fn effort(mut self, effort: impl Into<ReasoningEffort>) -> Self {
         self.effort = Some(effort.into());
         self
     }
 
-    pub fn service_tier(mut self, tier: impl Into<String>) -> Self {
+    /// Set Bedrock service tier.
+    pub fn service_tier(mut self, tier: impl Into<crate::schema::options::ServiceTier>) -> Self {
         self.service_tier = Some(tier.into());
         self
     }
 
+    /// Set output format.
     pub fn output_format(mut self, format: BedrockOutputFormat) -> Self {
         self.output_format = Some(format);
         self
     }
 
+    /// Set guardrail.
     pub fn guardrail(mut self, guardrail: BedrockGuardrail) -> Self {
         self.guardrail = Some(guardrail);
         self
     }
 
+    /// Set request metadata.
     pub fn request_metadata(mut self, metadata: BTreeMap<String, String>) -> Self {
         self.request_metadata = Some(metadata);
         self
     }
-
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
-        self
-    }
 }
 
-impl From<BedrockConverseOptions> for NativeOptions {
+impl From<BedrockConverseOptions> for NativeMap {
     fn from(options: BedrockConverseOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -265,7 +302,10 @@ pub struct BedrockConverseProtocol;
 /// Construct the canonical `converse` [`Api`] handle.
 pub fn api() -> Api {
     Api::language("converse", Arc::new(BedrockConverseProtocol)).with(|o| {
-        o.capabilities.explicit_cache = Some(ExplicitCacheCapability::All);
+        o.model_capabilities = Some(Arc::new(|model_id: &str| Capabilities {
+            explicit_cache: is_supported_claude(model_id).then_some(ExplicitCacheCapability::All),
+            ..Capabilities::default()
+        }));
     })
 }
 
@@ -278,7 +318,7 @@ impl LanguageProtocol for BedrockConverseProtocol {
         "/converse-stream"
     }
 
-    fn request_path(&self, request: &Request, body: &Map<String, Value>) -> String {
+    fn request_path(&self, request: &TextRequest, body: &Map<String, Value>) -> String {
         let model_id = body
             .get("modelId")
             .and_then(Value::as_str)
@@ -286,20 +326,11 @@ impl LanguageProtocol for BedrockConverseProtocol {
         format!("/model/{}/converse-stream", encode_uri_component(model_id))
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
-    fn native_field(&self) -> Option<&'static str> {
-        Some("additionalModelRequestFields")
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_converse_request(request)
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
-        let include_raw = request.include_raw;
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         let http = HttpContext {
             url: response.url.clone(),
             status: response.status,
@@ -307,93 +338,40 @@ impl LanguageProtocol for BedrockConverseProtocol {
         };
         let state = ParserState::new(request.model.metadata_key().to_owned(), http.clone());
         let event_stream = TypedAwsEventStream::new(response.body, ADAPTER, Some(http));
-
-        let stream = futures_util::stream::unfold(
-            (
-                event_stream,
-                state,
-                VecDeque::<StreamEvent>::new(),
-                DecodePhase::Reading,
-                include_raw,
-            ),
-            |(mut frames, mut state, mut pending, mut phase, include_raw)| async move {
-                loop {
-                    if let Some(ev) = pending.pop_front() {
-                        return Some((Ok(ev), (frames, state, pending, phase, include_raw)));
-                    }
-                    if phase == DecodePhase::Done {
-                        return None;
-                    }
-                    match frames.next().await {
-                        Some(Ok(frame)) => {
-                            if include_raw {
-                                match frame.to_wrapped_json() {
-                                    Ok(data) => {
-                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
-                                    }
-                                    Err(err) => {
-                                        phase = DecodePhase::Done;
-                                        return Some((
-                                            Err(state.invalid_payload_err(&frame, &err.to_string())),
-                                            (frames, state, pending, phase, include_raw),
-                                        ));
-                                    }
-                                }
-                            }
-                            match state.step_frame(&frame) {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (frames, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                        Some(Err(err)) => {
-                            phase = DecodePhase::Done;
-                            return Some((Err(err), (frames, state, pending, phase, include_raw)));
-                        }
-                        None => {
-                            phase = DecodePhase::Done;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (frames, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        EventStream::new(stream)
+        drive_frames(event_stream, state, request.include_raw, |_| {})
     }
 }
 
-/// Match JavaScript `encodeURIComponent` for path segments (e.g. `:` -> `%3A`).
-pub fn encode_uri_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if keep {
-            out.push(b as char);
+impl StreamMachine for ParserState {
+    type Frame = TypedEventStreamFrame;
+
+    fn step(
+        &mut self,
+        frame: TypedEventStreamFrame,
+        include_raw: bool,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Result<()> {
+        let raw_data = if include_raw {
+            Some(
+                frame
+                    .to_wrapped_json()
+                    .map_err(|err| self.invalid_payload_err(&frame, &err.to_string()))?,
+            )
         } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
+            None
+        };
+        let events = self.step_frame(&frame)?;
+        if let Some(data) = raw_data {
+            out.push_back(StreamEvent::Raw(RawEvent { data }));
         }
+        out.extend(events);
+        Ok(())
     }
-    out
+
+    fn finish(&mut self, out: &mut VecDeque<StreamEvent>) -> Result<()> {
+        out.extend(self.finalize()?);
+        Ok(())
+    }
 }
 
 // =============================================================================
@@ -448,16 +426,19 @@ fn effort_fields(model_id: &str, effort: &str) -> (String, Value) {
     if model_id.contains("anthropic") {
         return ("output_config".into(), json!({ "effort": effort }));
     }
-    if model_id.contains("openai.gpt-oss") {
-        return ("reasoning_effort".into(), Value::String(effort.to_owned()));
+    if model_id.contains("amazon.nova") {
+        return (
+            "reasoningConfig".into(),
+            json!({ "type": "enabled", "maxReasoningEffort": effort }),
+        );
     }
-    if model_id.contains("openai.") || model_id.contains("xai.") {
+    if (model_id.contains("openai.") && !model_id.contains("openai.gpt-oss"))
+        || model_id.contains("xai.")
+        || model_id.contains("amazon.ergo")
+    {
         return ("reasoning".into(), json!({ "effort": effort }));
     }
-    (
-        "reasoningConfig".into(),
-        json!({ "type": "enabled", "maxReasoningEffort": effort }),
-    )
+    ("reasoning_effort".into(), Value::String(effort.to_owned()))
 }
 
 // =============================================================================
@@ -471,22 +452,17 @@ struct BedrockBreakpoints {
 }
 
 impl BedrockBreakpoints {
-    fn for_request(request: &Request) -> Self {
+    fn for_request(request: &TextRequest) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
         let caps = request.model.capabilities();
         let declared_tools = matches!(
-            &caps.explicit_cache,
+            caps.effective_explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
-        let supported = if caps.explicit_cache.is_none() {
-            false
-        } else {
-            declared_tools
-                || (model_id.contains("anthropic.claude-")
-                    && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))))
-        };
+        let supported = !matches!(caps.cache, Some(CacheCapabilities::Enabled(false)))
+            && (declared_tools || is_supported_claude(model_id));
         Self {
             remaining: BEDROCK_BREAKPOINT_CAP,
             supported,
@@ -500,14 +476,14 @@ impl BedrockBreakpoints {
             return None;
         }
         self.remaining -= 1;
-        let ttl = match hint.ttl.as_deref() {
-            Some("1h") if !self.ttl1h => None,
+        let ttl = match hint.ttl_wire() {
+            Some(ref s) if s == "1h" && !self.ttl1h => None,
             other => other,
         };
         let mut cp = Map::new();
         cp.insert("type".into(), Value::String("default".into()));
         if let Some(ttl) = ttl {
-            cp.insert("ttl".into(), Value::String(ttl.to_owned()));
+            cp.insert("ttl".into(), Value::String(ttl));
         }
         Some(json!({ "cachePoint": cp }))
     }
@@ -517,97 +493,7 @@ impl BedrockBreakpoints {
 // Mistral Tool Call ID Normalization
 // =============================================================================
 
-struct MistralIdNormalizer {
-    used: HashSet<String>,
-    normalized: HashMap<String, String>,
-}
-
-impl MistralIdNormalizer {
-    fn new(messages: &[Message]) -> Self {
-        let mut used = HashSet::new();
-        for msg in messages {
-            match msg {
-                Message::Assistant(a) => {
-                    for p in &a.content {
-                        match p {
-                            AssistantContentPart::ToolCall(tc) if is_valid_mistral_id(&tc.id) => {
-                                used.insert(tc.id.clone());
-                            }
-                            AssistantContentPart::ToolResult(tr) if is_valid_mistral_id(&tr.id) => {
-                                used.insert(tr.id.clone());
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                Message::Tool(t) => {
-                    for tr in &t.content {
-                        if is_valid_mistral_id(&tr.id) {
-                            used.insert(tr.id.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self {
-            used,
-            normalized: HashMap::new(),
-        }
-    }
-
-    fn normalize(&mut self, id: &str) -> String {
-        if is_valid_mistral_id(id) {
-            return id.to_owned();
-        }
-        if let Some(existing) = self.normalized.get(id) {
-            return existing.clone();
-        }
-        let mut attempt = 0u64;
-        let mut candidate = mistral_hash(id);
-        while self.used.contains(&candidate) {
-            attempt += 1;
-            candidate = mistral_hash(&format!("{id}:{attempt}"));
-        }
-        self.used.insert(candidate.clone());
-        self.normalized.insert(id.to_owned(), candidate.clone());
-        candidate
-    }
-}
-
-fn mistral_hash(value: &str) -> String {
-    fn fnv1a_base36(value: &str, seed: u32) -> String {
-        let mut result = seed;
-        for unit in value.encode_utf16() {
-            result = (result ^ u32::from(unit)).wrapping_mul(16_777_619);
-        }
-        let encoded = to_base36(result);
-        if encoded.len() >= 7 {
-            encoded
-        } else {
-            format!("{}{encoded}", "0".repeat(7 - encoded.len()))
-        }
-    }
-    let combined = format!(
-        "{}{}",
-        fnv1a_base36(value, 2_166_136_261),
-        fnv1a_base36(value, 2_246_822_519)
-    );
-    combined[combined.len() - 9..].to_owned()
-}
-
-fn to_base36(mut n: u32) -> String {
-    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
-    if n == 0 {
-        return "0".to_owned();
-    }
-    let mut chars = Vec::new();
-    while n > 0 {
-        chars.push(DIGITS[(n % 36) as usize] as char);
-        n /= 36;
-    }
-    chars.into_iter().rev().collect()
-}
+// Mistral tool call ID normalization is shared in `crate::protocols::shared`.
 
 // =============================================================================
 // Bedrock Media Lowering
@@ -619,6 +505,42 @@ fn image_format(mime: &str) -> Option<&'static str> {
         "image/jpeg" | "image/jpg" => Some("jpeg"),
         "image/gif" => Some("gif"),
         "image/webp" => Some("webp"),
+        _ => None,
+    }
+}
+
+fn audio_format(mime: &str) -> Option<&'static str> {
+    match mime.split(';').next()?.trim() {
+        // Voxtral accepts MP3 as "mp3" but rejects Converse's "mpeg" format.
+        "audio/mpeg" | "audio/mp3" => Some("mp3"),
+        "audio/wav" | "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => Some("wav"),
+        "audio/opus" => Some("opus"),
+        "audio/aac" => Some("aac"),
+        "audio/x-aac" => Some("x-aac"),
+        "audio/flac" | "audio/x-flac" => Some("flac"),
+        "audio/mp4" => Some("mp4"),
+        "audio/ogg" => Some("ogg"),
+        "audio/mkv" => Some("mkv"),
+        "audio/mka" | "audio/x-matroska" => Some("mka"),
+        "audio/m4a" | "audio/x-m4a" => Some("m4a"),
+        "audio/mpga" => Some("mpga"),
+        "audio/pcm" => Some("pcm"),
+        "audio/webm" => Some("webm"),
+        _ => None,
+    }
+}
+
+fn video_format(mime: &str) -> Option<&'static str> {
+    match mime {
+        "video/x-matroska" => Some("mkv"),
+        "video/quicktime" => Some("mov"),
+        "video/mp4" => Some("mp4"),
+        "video/webm" => Some("webm"),
+        "video/x-flv" => Some("flv"),
+        "video/mpeg" => Some("mpeg"),
+        "video/mpg" => Some("mpg"),
+        "video/x-ms-wmv" => Some("wmv"),
+        "video/3gpp" => Some("three_gp"),
         _ => None,
     }
 }
@@ -686,6 +608,13 @@ fn inline_validated_base64(asset: &MediaAsset) -> Result<String> {
     Ok(STANDARD.encode(bytes))
 }
 
+fn media_source(asset: &MediaAsset) -> Result<Value> {
+    match asset.remote_url() {
+        Some(uri) if uri.starts_with("s3://") => Ok(json!({ "s3Location": { "uri": uri } })),
+        _ => Ok(json!({ "bytes": inline_validated_base64(asset)? })),
+    }
+}
+
 fn lower_media_blocks(
     part: &MediaPart,
     document_names: &mut HashSet<String>,
@@ -705,6 +634,18 @@ fn lower_media_blocks(
             "Bedrock Converse does not support image media type {}",
             part.media.media_type
         )));
+    }
+    if let Some(format) = audio_format(&mime) {
+        let source = media_source(&part.media)?;
+        return Ok(vec![
+            json!({ "audio": { "format": format, "source": source } }),
+        ]);
+    }
+    if let Some(format) = video_format(&mime) {
+        let source = media_source(&part.media)?;
+        return Ok(vec![
+            json!({ "video": { "format": format, "source": source } }),
+        ]);
     }
     if let Some(fmt) = document_format(&mime) {
         let name = sanitize_document_name(part.filename.as_deref(), document_names);
@@ -758,15 +699,14 @@ fn decode_bedrock_options(native: &Map<String, Value>) -> Result<BedrockConverse
     })
 }
 
-fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
+fn encode_converse_request(request: &TextRequest) -> Result<Map<String, Value>> {
     let definitions = flatten_tools(&request.tools);
-    let declared_tools: HashSet<String> = definitions.iter().map(|t| t.name.clone()).collect();
 
-    // Parse only the typed Bedrock keys from request.native without cloning unknown passthrough keys.
-    let options = decode_bedrock_options(&request.native)?;
+    // Parse only the typed Bedrock keys from request.native_raw without cloning unknown passthrough keys.
+    let options = decode_bedrock_options(&request.native_raw)?;
 
     let merged_http = request.model.http().merge(&request.http);
-    let http_body = merged_http.body.as_ref();
+    let http_body = merged_http.body_object()?;
 
     let effort_str = options.effort.as_ref().map(ReasoningEffort::as_str);
     let max_tokens = if is_nova2(request.model.id())
@@ -782,12 +722,14 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         Some(BedrockThinking::Enabled { budget_tokens }) => {
             let mut m = Map::new();
             m.insert("type".into(), Value::String("enabled".into()));
-            m.insert(
-                "budget_tokens".into(),
-                Value::Number(
-                    fit_thinking_budget(*budget_tokens, max_tokens, MIN_THINKING_BUDGET).into(),
-                ),
-            );
+            let fitted = max_tokens.map_or(*budget_tokens, |max| {
+                fit_thinking_budget(
+                    i64::try_from(*budget_tokens).unwrap_or(i64::MAX),
+                    Some(max),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            });
+            m.insert("budget_tokens".into(), Value::Number(fitted.into()));
             Some(m)
         }
         Some(BedrockThinking::Adaptive { display }) => {
@@ -841,21 +783,30 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     if let Some(top_k) = request.top_k {
         additional.insert("top_k".into(), Value::Number(top_k.into()));
     }
-    let has_block_binding = thinking
-        .as_ref()
-        .is_some_and(|t| t.contains_key("block_binding"));
+    let mut betas: Vec<Value> = Vec::new();
+    if let Some(t) = &thinking {
+        if t.contains_key("block_binding") {
+            betas.push(Value::String(THINKING_BINDING_BETA.to_owned()));
+        }
+        match t.get("display").and_then(Value::as_str) {
+            Some("titles") => betas.push(Value::String(THINKING_TITLES_BETA.to_owned())),
+            Some("updates") => betas.push(Value::String(THINKING_UPDATES_BETA.to_owned())),
+            _ => {}
+        }
+    }
     if let Some(t) = thinking {
         additional.insert("thinking".into(), Value::Object(t));
+    }
+    // Forward lowered Nova toggle config before `effort_fields` so an explicit `effort` wins.
+    if let Some(cfg) = request.native_raw.get("reasoningConfig") {
+        additional.insert("reasoningConfig".into(), cfg.clone());
     }
     if let Some(effort) = effort_str {
         let (k, v) = effort_fields(request.model.id(), effort);
         additional.insert(k, v);
     }
-    if has_block_binding {
-        additional.insert(
-            "anthropic_beta".into(),
-            Value::Array(vec![Value::String(THINKING_BINDING_BETA.to_owned())]),
-        );
+    if !betas.is_empty() {
+        additional.insert("anthropic_beta".into(), Value::Array(betas));
     }
 
     // Spend 4-breakpoint budget in tools -> system -> messages order.
@@ -880,12 +831,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
     };
 
     let system = lower_system(&mut breakpoints, &request.system);
-    let messages = lower_messages(
-        request,
-        &request.messages,
-        &declared_tools,
-        &mut breakpoints,
-    )?;
+    let messages = lower_messages(request, &request.messages, &mut breakpoints)?;
 
     let inference_config = build_inference_config(request, max_tokens);
 
@@ -963,7 +909,7 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
 }
 
 fn build_inference_config(
-    request: &Request,
+    request: &TextRequest,
     max_tokens: Option<u64>,
 ) -> Option<Map<String, Value>> {
     let mut cfg = Map::new();
@@ -998,7 +944,7 @@ fn lower_tool_spec(tool: &ToolDefinition) -> Value {
     }
     spec.insert(
         "inputSchema".into(),
-        json!({ "json": Value::Object(tool.input_schema.clone()) }),
+        json!({ "json": tool.input_schema.clone() }),
     );
     json!({ "toolSpec": Value::Object(spec) })
 }
@@ -1012,16 +958,25 @@ fn lower_tool_choice(choice: &ToolChoice) -> Option<Value> {
     }
 }
 
+fn push_text_with_cache(
+    blocks: &mut Vec<Value>,
+    breakpoints: &mut BedrockBreakpoints,
+    text: &str,
+    cache: Option<&CacheHint>,
+) {
+    if text.trim().is_empty() {
+        return;
+    }
+    blocks.push(json!({ "text": text }));
+    if let Some(cp) = breakpoints.block(cache) {
+        blocks.push(cp);
+    }
+}
+
 fn lower_system(breakpoints: &mut BedrockBreakpoints, system: &[SystemPart]) -> Option<Vec<Value>> {
     let mut blocks = Vec::new();
     for part in system {
-        if part.text.is_empty() {
-            continue;
-        }
-        blocks.push(json!({ "text": part.text }));
-        if let Some(cp) = breakpoints.block(part.cache.as_ref()) {
-            blocks.push(cp);
-        }
+        push_text_with_cache(&mut blocks, breakpoints, &part.text, part.cache.as_ref());
     }
     (!blocks.is_empty()).then_some(blocks)
 }
@@ -1044,17 +999,13 @@ fn remove_empty_tool_input_keys(input: &Value) -> Value {
     }
 }
 
-fn lower_tool_call(
-    call: &ToolCallPart,
-    declared: &HashSet<String>,
-    mistral: &mut Option<MistralIdNormalizer>,
-) -> Value {
+fn lower_tool_call(call: &ToolCallPart, mistral: &mut Option<MistralIdNormalizer>) -> Value {
     let tool_use_id = match mistral {
         Some(norm) => norm.normalize(&call.id),
         None => call.id.clone(),
     };
-    let clean_name = sanitize_tool_name(&call.name, call.namespace.as_deref(), declared);
-    let truncated_name: String = clean_name.chars().take(64).collect();
+    // Converse rejects replayed names over 64 characters; flatten_request already fixed invalid characters.
+    let truncated_name: String = call.name.chars().take(64).collect();
     json!({
         "toolUse": {
             "toolUseId": tool_use_id,
@@ -1062,13 +1013,6 @@ fn lower_tool_call(
             "input": remove_empty_tool_input_keys(&call.input),
         }
     })
-}
-
-fn tool_result_text_string(value: &Value) -> String {
-    match value {
-        Value::String(s) => s.clone(),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
 }
 
 fn lower_tool_result(
@@ -1086,7 +1030,7 @@ fn lower_tool_result(
     };
     let content = match &part.result {
         ToolResultValue::Text { value } | ToolResultValue::Error { value } => {
-            vec![json!({ "text": tool_result_text_string(value) })]
+            vec![json!({ "text": value })]
         }
         ToolResultValue::Json { value } => vec![json!({ "json": value })],
         ToolResultValue::Content { value } => {
@@ -1100,15 +1044,12 @@ fn lower_tool_result(
                         mime,
                         filename,
                     } => {
-                        let asset = if let Some(u) = uri {
-                            MediaAsset::parse_data_url(u)
-                                .unwrap_or_else(|| MediaAsset::url(u.clone(), mime.clone()))
-                        } else if let Some(d) = data {
-                            MediaAsset::base64(d.clone(), mime.clone())
-                        } else {
-                            return Err(AiError::invalid_request(
-                                "Bedrock Converse tool-result file must provide data or uri",
-                            ));
+                        let asset = match uri.as_deref() {
+                            Some(url) if url.starts_with("s3://") => MediaAsset::from_url(url).media_type(mime),
+                            _ => MediaAsset::from_tool_file(uri.as_deref(), data.as_deref(), mime)
+                                .ok_or_else(|| AiError::invalid_request(
+                                    "Bedrock Converse tool-result file must provide data or uri",
+                                ))?,
                         };
                         let media_part = MediaPart {
                             media: asset,
@@ -1148,6 +1089,9 @@ fn keep_tool_images_inline(model_id: &str) -> bool {
 }
 
 fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
+    if blocks.is_empty() {
+        return;
+    }
     if let Some(last) = messages.last_mut().and_then(Value::as_object_mut)
         && last.get("role").and_then(Value::as_str) == Some("user")
         && let Some(arr) = last.get_mut("content").and_then(Value::as_array_mut)
@@ -1159,9 +1103,8 @@ fn push_user_blocks(messages: &mut Vec<Value>, blocks: Vec<Value>) {
 }
 
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     normalized: &[Message],
-    declared_tools: &HashSet<String>,
     breakpoints: &mut BedrockBreakpoints,
 ) -> Result<Vec<Value>> {
     let mut messages: Vec<Value> = Vec::new();
@@ -1170,12 +1113,13 @@ fn lower_messages(
         .model
         .id()
         .contains("mistral.")
-        .then(|| MistralIdNormalizer::new(normalized));
+        .then(|| MistralIdNormalizer::from_messages(normalized));
     let metadata_key = request.model.metadata_key();
     let hoist_images = !keep_tool_images_inline(request.model.id());
-    let mut pending_images: Vec<Value> = Vec::new();
+    // toolResult has no audio block, and Nova and GLM reject nested video. Keep parallel results before their media.
+    let mut pending_media: Vec<Value> = Vec::new();
 
-    let flush_images = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
+    let flush_media = |messages: &mut Vec<Value>, pending: &mut Vec<Value>| {
         if pending.is_empty() {
             return;
         }
@@ -1190,17 +1134,15 @@ fn lower_messages(
 
     for message in normalized {
         if !matches!(message, Message::Tool(_)) {
-            flush_images(&mut messages, &mut pending_images);
+            flush_media(&mut messages, &mut pending_media);
         }
 
         match message {
             Message::System(sys) => {
                 let text = wrap_system_update(&sys.content);
                 let cache = sys.content.last().and_then(|p| p.cache.as_ref());
-                let mut content = vec![json!({ "text": text })];
-                if let Some(cp) = breakpoints.block(cache) {
-                    content.push(cp);
-                }
+                let mut content = Vec::new();
+                push_text_with_cache(&mut content, breakpoints, &text, cache);
                 push_user_blocks(&mut messages, content);
             }
             Message::User(user) => {
@@ -1208,13 +1150,18 @@ fn lower_messages(
                 for part in &user.content {
                     match part {
                         UserContentPart::Text(t) => {
-                            content.push(json!({ "text": t.text }));
-                            if let Some(cp) = breakpoints.block(t.cache.as_ref()) {
-                                content.push(cp);
-                            }
+                            push_text_with_cache(
+                                &mut content,
+                                breakpoints,
+                                &t.text,
+                                t.cache.as_ref(),
+                            );
                         }
                         UserContentPart::Media(m) => {
                             content.extend(lower_media_blocks(m, &mut document_names)?);
+                            if let Some(cp) = breakpoints.block(m.cache.as_ref()) {
+                                content.push(cp);
+                            }
                         }
                     }
                 }
@@ -1225,10 +1172,12 @@ fn lower_messages(
                 for part in &assistant.content {
                     match part {
                         AssistantContentPart::Text(t) => {
-                            content.push(json!({ "text": t.text }));
-                            if let Some(cp) = breakpoints.block(t.cache.as_ref()) {
-                                content.push(cp);
-                            }
+                            push_text_with_cache(
+                                &mut content,
+                                breakpoints,
+                                &t.text,
+                                t.cache.as_ref(),
+                            );
                         }
                         AssistantContentPart::Reasoning(r) => {
                             let sig = reasoning_signature(r, metadata_key);
@@ -1255,11 +1204,13 @@ fn lower_messages(
                             }
                         }
                         AssistantContentPart::ToolCall(tc) => {
-                            content.push(lower_tool_call(tc, declared_tools, &mut mistral));
+                            content.push(lower_tool_call(tc, &mut mistral));
+                            if let Some(cp) = breakpoints.block(tc.cache.as_ref()) {
+                                content.push(cp);
+                            }
                         }
                         _ => {
-                            return Err(AiError::unsupported(
-                                "assistant_content",
+                            return Err(AiError::invalid_request(
                                 "Bedrock Converse assistant messages support only text, reasoning, and tool-call parts",
                             ));
                         }
@@ -1274,48 +1225,29 @@ fn lower_messages(
                 for part in &tool_msg.content {
                     let (tool_use_id, items, status) =
                         lower_tool_result(part, &mut document_names, &mut mistral)?;
-                    if hoist_images {
-                        let mut non_images = Vec::new();
-                        let mut images = Vec::new();
-                        for item in items {
-                            if item.as_object().is_some_and(|o| o.contains_key("image")) {
-                                images.push(item);
-                            } else {
-                                non_images.push(item);
-                            }
-                        }
-                        if images.is_empty() {
-                            content.push(json!({
-                                "toolResult": {
-                                    "toolUseId": tool_use_id,
-                                    "content": non_images,
-                                    "status": status,
-                                }
-                            }));
+                    let (moved, mut kept): (Vec<_>, Vec<_>) = items.into_iter().partition(|item| {
+                        item.get("audio").is_some()
+                            || item.get("video").is_some()
+                            || (hoist_images && item.get("image").is_some())
+                    });
+                    if kept.is_empty() && !moved.is_empty() {
+                        let text = if moved.iter().any(|item| item.get("audio").is_some()) {
+                            "Audio retrieved."
+                        } else if moved.iter().any(|item| item.get("video").is_some()) {
+                            "Video retrieved."
                         } else {
-                            let effective = if non_images.is_empty() {
-                                vec![json!({ "text": "See attached image." })]
-                            } else {
-                                non_images
-                            };
-                            content.push(json!({
-                                "toolResult": {
-                                    "toolUseId": tool_use_id,
-                                    "content": effective,
-                                    "status": status,
-                                }
-                            }));
-                            pending_images.extend(images);
-                        }
-                    } else {
-                        content.push(json!({
-                            "toolResult": {
-                                "toolUseId": tool_use_id,
-                                "content": items,
-                                "status": status,
-                            }
-                        }));
+                            "See attached image."
+                        };
+                        kept.push(json!({ "text": text }));
                     }
+                    pending_media.extend(moved);
+                    content.push(json!({
+                        "toolResult": {
+                            "toolUseId": tool_use_id,
+                            "content": kept,
+                            "status": status,
+                        }
+                    }));
                     if let Some(cp) = breakpoints.block(part.cache.as_ref()) {
                         content.push(cp);
                     }
@@ -1325,19 +1257,13 @@ fn lower_messages(
         }
     }
 
-    flush_images(&mut messages, &mut pending_images);
+    flush_media(&mut messages, &mut pending_media);
     Ok(messages)
 }
 
 // =============================================================================
 // Stream Parser State Machine
 // =============================================================================
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
-}
 
 #[derive(Debug, Deserialize)]
 struct WireContentBlockStart {
@@ -1448,6 +1374,10 @@ struct ParserState {
     finish: Option<FinishDetails>,
     usage: Option<Usage>,
     tool_calls_seen: usize,
+    // Hold the last completed tool-call until another block starts or a safe
+    // terminal stopReason arrives, so content_filtered / guardrail_intervened /
+    // max_tokens replies never dispatch a truncated tool call.
+    pending_tool_call: Option<ToolCallEvent>,
     phase: ParserPhase,
 }
 
@@ -1460,7 +1390,15 @@ impl ParserState {
             finish: None,
             usage: None,
             tool_calls_seen: 0,
+            pending_tool_call: None,
             phase: ParserPhase::Active,
+        }
+    }
+
+    fn release_pending_tool_call(&mut self, events: &mut Vec<StreamEvent>) {
+        if let Some(call) = self.pending_tool_call.take() {
+            self.tool_calls_seen += 1;
+            events.push(StreamEvent::ToolCall(call));
         }
     }
 
@@ -1475,13 +1413,15 @@ impl ParserState {
     fn invalid_payload_err(&self, frame: &TypedEventStreamFrame, detail: &str) -> AiError {
         let raw_body = frame.diagnostic_raw_body();
         let code = reported_code(Some(&raw_body), Some(&self.http));
-        AiError::new(AiErrorReason::InvalidOutput {
-            message: format!("Failed to decode Bedrock Converse event: {detail}"),
-            body: Some(raw_body),
-            http: Some(self.http.clone()),
-            code,
-            route: Some(ADAPTER.to_owned()),
-        })
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(ADAPTER.to_owned()),
+            },
+            format!("Failed to decode Bedrock Converse event: {detail}"),
+        )
+        .with_body(Some(raw_body))
+        .with_http(Some(self.http.clone()))
+        .with_code(code)
     }
 
     fn decode_payload<T: for<'de> Deserialize<'de>>(
@@ -1505,21 +1445,21 @@ impl ParserState {
                     .as_ref()
                     .and_then(|v| serde_json::to_string(v).ok())
                     .unwrap_or_else(|| frame.diagnostic_raw_body());
-                Err(AiError::new(classify_provider_failure(
-                    ProviderFailureInput {
-                        message,
-                        status: details.original_status_code,
-                        raw_body: Some(body),
-                        data: raw_val,
-                        http: Some(self.http.clone()),
-                        retry_after_ms: None,
-                        rate_limit: None,
-                    },
-                )))
+                Err(classify_provider_failure(ProviderFailureInput {
+                    message,
+                    status: details.original_status_code,
+                    raw_body: Some(body),
+                    data: raw_val,
+                    http: Some(self.http.clone()),
+                    retry_after_ms: None,
+                    rate_limit: None,
+                }))
             }
             TypedEventKind::Event { event_type } => match event_type.as_str() {
                 "contentBlockStart" => {
                     let start: WireContentBlockStart = self.decode_payload(frame)?;
+                    let mut events = Vec::new();
+                    self.release_pending_tool_call(&mut events);
                     if let Some(tool_use) = start.start.and_then(|s| s.tool_use) {
                         self.blocks.insert(
                             start.content_block_index,
@@ -1529,15 +1469,15 @@ impl ParserState {
                                 input: String::new(),
                             }),
                         );
-                        return Ok(vec![StreamEvent::ToolInputStart(ToolInputStartEvent {
+                        events.push(StreamEvent::ToolInputStart(ToolInputStartEvent {
                             id: tool_use.tool_use_id,
                             name: tool_use.name,
                             namespace: None,
                             provider_executed: None,
                             native: None,
-                        })]);
+                        }));
                     }
-                    Ok(Vec::new())
+                    Ok(events)
                 }
                 "contentBlockDelta" => {
                     let delta_wrap: WireContentBlockDelta = self.decode_payload(frame)?;
@@ -1553,25 +1493,30 @@ impl ParserState {
                         msg_stop.stop_reason.as_str(),
                         "malformed_model_output" | "malformed_tool_use"
                     ) {
+                        self.pending_tool_call = None;
                         let body = frame
                             .to_wrapped_json()
                             .ok()
                             .and_then(|v| serde_json::to_string(&v).ok())
                             .unwrap_or_else(|| frame.diagnostic_raw_body());
-                        return Err(AiError::new(AiErrorReason::InvalidOutput {
-                            message: format!(
-                                "Bedrock Converse stopped with {}",
-                                msg_stop.stop_reason
-                            ),
-                            body: Some(body),
-                            http: Some(self.http.clone()),
-                            code: None,
-                            route: Some(ADAPTER.to_owned()),
-                        }));
+                        return Err(AiError::new(
+                            AiErrorReason::InvalidOutput {
+                                route: Some(ADAPTER.to_owned()),
+                            },
+                            format!("Bedrock Converse stopped with {}", msg_stop.stop_reason),
+                        )
+                        .with_body(Some(body))
+                        .with_http(Some(self.http.clone())));
                     }
                     let reason = map_finish_reason(&msg_stop.stop_reason);
+                    let mut events = Vec::new();
+                    if can_finalize_tools(reason) {
+                        self.release_pending_tool_call(&mut events);
+                    } else {
+                        self.pending_tool_call = None;
+                    }
                     self.finish = Some(FinishDetails::new(reason).with_raw(msg_stop.stop_reason));
-                    Ok(Vec::new())
+                    Ok(events)
                 }
                 "metadata" => {
                     let meta: WireMetadata = self.decode_payload(frame)?;
@@ -1608,6 +1553,7 @@ impl ParserState {
         if let Some(text) = delta.text
             && !text.is_empty()
         {
+            self.release_pending_tool_call(&mut events);
             let id = match self.blocks.get(&index) {
                 Some(OpenBlock::Text { id }) => id.clone(),
                 _ => {
@@ -1633,15 +1579,9 @@ impl ParserState {
             let redacted_chunk = match &reasoning.redacted_content {
                 Some(b64) => {
                     let bytes = STANDARD.decode(b64).map_err(|err| {
-                        AiError::new(AiErrorReason::InvalidOutput {
-                            message: format!(
+                        AiError::new(AiErrorReason::InvalidOutput { route: Some(ADAPTER.to_owned()) }, format!(
                                 "Bedrock Converse reasoningContent.redactedContent contains invalid base64 data: {err}"
-                            ),
-                            body: Some(frame.diagnostic_raw_body()),
-                            http: Some(self.http.clone()),
-                            code: None,
-                            route: Some(ADAPTER.to_owned()),
-                        })
+                            )).with_body(Some(frame.diagnostic_raw_body())).with_http(Some(self.http.clone()))
                     })?;
                     Some(bytes)
                 }
@@ -1663,6 +1603,7 @@ impl ParserState {
             let open_needed = emit_delta || redacted_chunk.is_some();
 
             if open_needed {
+                self.release_pending_tool_call(&mut events);
                 let id = match self.blocks.get_mut(&index) {
                     Some(OpenBlock::Reasoning {
                         id,
@@ -1719,7 +1660,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: tool_delta.input,
-                    input: None,
                 }));
             }
             return Ok(events);
@@ -1742,13 +1682,21 @@ impl ParserState {
                 });
                 let call_ev =
                     tool_call_from_json_text(tool.id, tool.name, None, tool.input, None, None);
-                if matches!(
-                    call_ev,
-                    StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)
-                ) {
-                    self.tool_calls_seen += 1;
+                match call_ev {
+                    StreamEvent::ToolCall(call) => {
+                        let mut events = Vec::with_capacity(2);
+                        self.release_pending_tool_call(&mut events);
+                        self.pending_tool_call = Some(call);
+                        events.push(end);
+                        events
+                    }
+                    other => {
+                        if matches!(other, StreamEvent::ToolInputError(_)) {
+                            self.tool_calls_seen += 1;
+                        }
+                        vec![end, other]
+                    }
                 }
-                vec![end, call_ev]
             }
             OpenBlock::Text { id } => vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
@@ -1781,15 +1729,23 @@ impl ParserState {
         self.phase = ParserPhase::Finalized;
 
         let Some(mut finish) = self.finish.take() else {
-            return Err(AiError::new(AiErrorReason::Provider {
-                message: "Bedrock Converse stream ended without messageStop".into(),
-                body: None,
-                http: Some(self.http.clone()),
-                code: None,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            }));
+            self.pending_tool_call = None;
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "Bedrock Converse stream ended without messageStop",
+            )
+            .with_http(Some(self.http.clone())));
         };
+
+        let mut pending_events = Vec::new();
+        if can_finalize_tools(finish.reason) {
+            self.release_pending_tool_call(&mut pending_events);
+        } else {
+            self.pending_tool_call = None;
+        }
 
         let remaining = std::mem::take(&mut self.blocks);
         let mut reasoning_ends = Vec::new();
@@ -1827,7 +1783,9 @@ impl ParserState {
             finish.reason = FinishReason::ToolCalls;
         }
 
-        let mut events = Vec::with_capacity(reasoning_ends.len() + text_ends.len() + 1);
+        let mut events =
+            Vec::with_capacity(pending_events.len() + reasoning_ends.len() + text_ends.len() + 1);
+        events.extend(pending_events);
         events.extend(reasoning_ends);
         events.extend(text_ends);
         events.push(StreamEvent::Finish(FinishEvent {
@@ -1911,12 +1869,248 @@ mod tests {
     }
 
     #[test]
+    fn advertises_explicit_cache_only_for_supported_claude_models() {
+        use crate::provider::ModelDefinition;
+        use crate::providers::AmazonBedrock;
+        use crate::schema::options::{CacheCapabilities, Capabilities};
+
+        let provider = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock");
+        assert!(
+            provider
+                .model("us.anthropic.claude-sonnet-4-5-20250929-v1:0")
+                .capabilities()
+                .explicit_cache
+                .is_some()
+        );
+        for id in [
+            "meta.llama3-3-70b-instruct-v1:0",
+            "amazon.nova-lite-v1:0",
+            "anthropic.claude-3-haiku-20240307-v1:0",
+        ] {
+            assert!(provider.model(id).capabilities().explicit_cache.is_none());
+        }
+
+        let request = |model| {
+            TextRequest::prompt(model, "Question").tools(vec![
+                ToolDefinition::new("lookup", "Lookup", json!({"type": "object"}))
+                    .cache(CacheHint::ephemeral()),
+            ])
+        };
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let opaque = provider
+            .model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::Configured {
+                        max_breakpoints: None,
+                        targets: Some(vec![CacheTarget::Tools]),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .expect("opaque model");
+        let body = encode_converse_request(&request(opaque)).expect("body");
+        assert!(
+            serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+
+        let disabled = provider.model_with(
+            "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+            ModelDefinition::default().capabilities(Capabilities {
+                cache: Some(CacheCapabilities::Enabled(false)),
+                ..Capabilities::default()
+            }),
+        );
+        let body =
+            encode_converse_request(&request(disabled.expect("disabled model"))).expect("body");
+        assert!(
+            !serde_json::to_string(&body)
+                .expect("json")
+                .contains("cachePoint")
+        );
+    }
+
+    #[test]
     fn hashes_mistral_ids_deterministically_to_9_alphanumeric_chars() {
-        let h1 = mistral_hash("a");
-        let h2 = mistral_hash("tooluse_GQn7COr2AN8bw2oVKYyYzZ");
-        assert!(is_valid_mistral_id(&h1));
-        assert!(is_valid_mistral_id(&h2));
-        assert_eq!(h1, mistral_hash("a"));
+        use crate::protocols::shared::{hash_mistral_tool_id, is_valid_mistral_tool_id};
+        let h1 = hash_mistral_tool_id("a");
+        let h2 = hash_mistral_tool_id("tooluse_GQn7COr2AN8bw2oVKYyYzZ");
+        assert!(is_valid_mistral_tool_id(&h1));
+        assert!(is_valid_mistral_tool_id(&h2));
+        assert_eq!(h1, hash_mistral_tool_id("a"));
         assert_ne!(h1, h2);
+    }
+
+    #[test]
+    fn drops_whitespace_only_text_blocks() {
+        use crate::providers::AmazonBedrock;
+        use crate::schema::media::MediaAsset;
+        use crate::schema::messages::{
+            AssistantContentPart, MediaPart, TextPart, ToolCallPart, ToolMessage, ToolResultPart,
+            UserContentPart,
+        };
+        use crate::schema::request::TextRequest;
+        use crate::schema::tools::{ToolDefinition, ToolResultValue};
+
+        let model = AmazonBedrock::builder()
+            .api_key("k")
+            .region("us-east-1")
+            .build()
+            .expect("bedrock")
+            .model("anthropic.claude-sonnet-4-5-20250929-v1:0");
+
+        let req = TextRequest::messages(
+            model,
+            vec![
+                Message::user_parts([
+                    UserContentPart::Text(TextPart::new("  ")),
+                    UserContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                        "AAECAw==",
+                        "image/png",
+                    ))),
+                ]),
+                Message::assistant_parts([
+                    AssistantContentPart::Text(TextPart::new("\n\n")),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "call_1",
+                        "lookup",
+                        json!({}),
+                    )),
+                ]),
+                Message::Tool(ToolMessage {
+                    content: vec![ToolResultPart::new(
+                        "call_1",
+                        "lookup",
+                        ToolResultValue::text("Result"),
+                    )],
+                }),
+            ],
+        )
+        .system_parts(vec![
+            SystemPart::new("   "),
+            SystemPart::new("Follow instructions."),
+        ])
+        .tools(vec![ToolDefinition::new(
+            "lookup",
+            "Lookup",
+            json!({"type": "object"}),
+        )]);
+
+        let body = encode_converse_request(&req).expect("body");
+        let serialized = serde_json::to_string(&body).expect("json");
+        assert!(!serialized.contains(r#""text":"  ""#));
+        assert!(!serialized.contains(r#""text":"\n\n""#));
+        assert!(!serialized.contains(r#""text":"   ""#));
+        assert_eq!(
+            body.get("system").and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[cfg(feature = "mistral")]
+    #[test]
+    fn bedrock_mistral_hash_matches_mistral_chat_for_astral_chars() {
+        let mut normalizer = MistralIdNormalizer::from_messages(&[]);
+        assert_eq!(
+            normalizer.normalize("call_\u{1F600}"),
+            crate::protocols::mistral_chat::hash_mistral_tool_id("call_\u{1F600}")
+        );
+    }
+
+    #[test]
+    fn bedrock_breakpoints_honor_cache_explicit_targets_and_keep_claude_manual_hints() {
+        use crate::provider::{ModelDefinition, Provider};
+        use crate::schema::options::{CacheCapabilities, CacheTierConfig, Capabilities};
+
+        let provider = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin();
+
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let arn_opted_in = provider
+            .try_model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: None,
+                            targets: Some(vec![CacheTarget::Tools, CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: None,
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            BedrockBreakpoints::for_request(&TextRequest::prompt(arn_opted_in, "hi")).supported
+        );
+
+        let arn_disabled = provider
+            .try_model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(arn_disabled, "hi")).supported
+        );
+
+        // cache: false disables cache points even for recognized Claude IDs (matching TS).
+        let claude_disabled = provider
+            .try_model_with(
+                "us.anthropic.claude-sonnet-4-6",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(
+            !BedrockBreakpoints::for_request(&TextRequest::prompt(claude_disabled, "hi")).supported
+        );
+    }
+
+    #[test]
+    fn unsupported_assistant_content_returns_invalid_request() {
+        use crate::provider::Provider;
+        use crate::schema::messages::AssistantMessage;
+
+        let model = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin()
+            .try_model("us.anthropic.claude-sonnet-4-6")
+            .unwrap();
+        let req = TextRequest::messages(
+            model,
+            [Message::Assistant(AssistantMessage::new(vec![
+                AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                    "AQID",
+                    "image/png",
+                ))),
+            ]))],
+        );
+        let err = BedrockConverseProtocol
+            .encode_request(&req)
+            .expect_err("expected error for unsupported assistant media part");
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+            "expected InvalidRequest, got {:?}",
+            err.reason()
+        );
     }
 }

@@ -12,6 +12,7 @@ export const extensionsSource = Object.fromEntries(
       intro: extension.intro,
       features: extension.features.map((feature) => ({ title: feature.title, body: feature.body })),
       install: extension.install.lead,
+      installNote: extension.install.note,
     },
   ]),
 ) as Record<
@@ -24,5 +25,6 @@ export const extensionsSource = Object.fromEntries(
     intro: string
     features: { title: string; body: string }[]
     install: string
+    installNote?: string
   }
 >

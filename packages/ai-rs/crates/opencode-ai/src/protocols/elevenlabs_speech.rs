@@ -15,45 +15,67 @@ use crate::api::Api;
 use crate::error::{AiError, Result};
 use crate::media::speech::{SpeechEvent, SpeechEventStream, SpeechProtocol, SpeechRequest};
 use crate::media::{LinesStream, MediaBody, MediaMode, SentBodyMeta, read_document};
-use crate::protocols::shared::json_number_f64;
+use crate::protocols::shared::{encode_uri_component, json_number_f64};
 use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, header_plan_credits, pcm,
     pull_raw_audio_stream, timestamps_event,
 };
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.elevenlabs.io";
 pub const PATH: &str = "/v1/text-to-speech";
 
-/// Typed provider-native options for ElevenLabs Speech; unknown keys pass through unchanged.
+/// Typed provider-native options for ElevenLabs Speech. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ElevenLabsSpeechOptions {
+    /// Output format.
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// Voice settings.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub voice_settings: Option<Value>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Apply text normalization.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apply_text_normalization: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl ElevenLabsSpeechOptions {
+    /// Create a new `ElevenLabsSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set output format.
     pub fn output_format(mut self, format: impl Into<String>) -> Self {
         self.output_format = Some(format.into());
         self
     }
 
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+    /// Set voice settings.
+    pub fn voice_settings(mut self, voice_settings: Value) -> Self {
+        self.voice_settings = Some(voice_settings);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set apply text normalization.
+    pub fn apply_text_normalization(mut self, apply_text_normalization: impl Into<String>) -> Self {
+        self.apply_text_normalization = Some(apply_text_normalization.into());
         self
     }
 }
 
-impl From<ElevenLabsSpeechOptions> for NativeOptions {
+impl From<ElevenLabsSpeechOptions> for NativeMap {
     fn from(options: ElevenLabsSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -79,14 +101,14 @@ fn resolve_output_format(request: &SpeechRequest, mode: MediaMode) -> Result<Str
     let provider = request.model.provider();
     let route = request.model.api().name();
     let native_fmt = request
-        .native
+        .native_raw
         .get("outputFormat")
         .and_then(Value::as_str)
         .map(str::to_owned);
     let format = match native_fmt {
         Some(f) => f,
         None => {
-            let requested = request.format.as_deref().unwrap_or("mp3");
+            let requested = request.format.as_ref().map(|f| f.as_str()).unwrap_or("mp3");
             default_output_format(requested)
                 .ok_or_else(|| {
                     AiError::unsupported_for(
@@ -143,20 +165,6 @@ struct TimestampedRecord {
     alignment: Option<Alignment>,
 }
 
-fn percent_encode_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
 impl SpeechProtocol for ElevenLabsSpeechProtocol {
     fn id(&self) -> &'static str {
         "elevenlabs-speech"
@@ -170,7 +178,7 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
         let voice = request
             .voice
             .as_ref()
-            .map(|v| percent_encode_segment(v.as_str()))
+            .map(|v| encode_uri_component(v.as_str()))
             .unwrap_or_default();
         let stream_suffix = if mode == MediaMode::Stream {
             "/stream"
@@ -222,14 +230,12 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
             body.insert("voice_settings".into(), Value::Object(vs));
         }
 
-        let mut native = request.native.clone();
+        let mut native = request.native_raw.clone();
         native.remove("outputFormat");
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json_with_query(
             body,

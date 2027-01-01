@@ -3,7 +3,7 @@ import { gatewayCache } from "../cache-policy.js"
 import { Api } from "../api.js"
 import { OpenAIChat } from "../protocols/openai-chat.js"
 import { OpenAIEmbeddings } from "../protocols/openai-embeddings.js"
-import { OpenAIImages, type OpenAIImageSizing } from "../protocols/openai-images.js"
+import { OpenAIImages, openRouterSizing } from "../protocols/openai-images.js"
 import { OpenResponses } from "../protocols/open-responses.js"
 import { OpenRouterVideo } from "../protocols/openrouter-video.js"
 import { isRecord, JsonObject, lenient, ProviderShared } from "../protocols/shared.js"
@@ -13,6 +13,7 @@ import { Provider } from "../provider.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import type { OpenString } from "../schema/index.js"
+import catalog from "./catalog/openrouter.json" with { type: "json" }
 import { statelessResponses, type OpenResponsesNativeOptionsInput } from "./open-responses-options.js"
 
 export type { OpenRouterVideoOptions } from "../protocols/openrouter-video.js"
@@ -106,32 +107,31 @@ const Options = Schema.Struct({
 })
 const decodeOptions = Schema.decodeUnknownSync(Options)
 
-const protocol = Protocol.make({
+const protocol = Protocol.extend(OpenAIChat.protocol, {
   id: "openrouter-chat",
   // `promptCacheKey` is never sent; OpenRouter takes `prompt_cache_key` from the request's affinity.
-  nativeKeys: [...OpenAIChat.nativeKeys, ...Object.keys(Options.fields), "promptCacheKey"],
-  body: {
-    from: (request) =>
-      OpenAIChat.fromRequest(request, {
-        cacheControl: cacheControl(),
-        assistant: (source, message) => {
-          if (message.role !== "assistant") return message
-          const reasoning = source.content
-            .filter((part) => part.type === "reasoning")
-            .map((part) => part.text)
-            .join("")
-          const reasoningDetails = Array.isArray(message.reasoning_details) ? message.reasoning_details : undefined
-          return {
-            ...message,
-            reasoning_content: undefined,
-            reasoning_text: undefined,
-            reasoning: reasoning && reasoningDetails && reasoningDetails.length > 0 ? reasoning : undefined,
-            reasoning_details: reasoningDetails,
-          }
-        },
-      }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
-  },
-  stream: OpenAIChat.protocol.stream,
+  nativeKeys: [...Object.keys(Options.fields), "promptCacheKey"],
+  from: (request) =>
+    OpenAIChat.fromRequest(request, {
+      cacheControl: cacheControl(),
+      // OpenRouter takes continuation details even when the upstream model reads reasoning_content.
+      replayReasoningDetails: request.model.compatibility?.reasoningField === "reasoning_content",
+      assistant: (source, message) => {
+        if (message.role !== "assistant") return message
+        const reasoning = source.content
+          .filter((part) => part.type === "reasoning")
+          .map((part) => part.text)
+          .join("")
+        const reasoningDetails = Array.isArray(message.reasoning_details) ? message.reasoning_details : undefined
+        return {
+          ...message,
+          reasoning_content: undefined,
+          reasoning_text: undefined,
+          reasoning: reasoning && reasoningDetails && reasoningDetails.length > 0 ? reasoning : undefined,
+          reasoning_details: reasoningDetails,
+        }
+      },
+    }).pipe(Effect.map((body) => bodyOptions(body, request.native, request.maxTokens))),
 })
 
 // OpenRouter forwards `reasoning.max_tokens` as the upstream thinking budget. Upstreams such as Anthropic and Alibaba
@@ -159,21 +159,6 @@ const bodyOptions = (body: OpenAIChat.OpenAIChatBody, input: unknown, maxTokens:
   }
 }
 
-const IMAGE_RESOLUTIONS = new Set(["512", "768", "1K", "1.5K", "2K", "4K"])
-
-// A pixel `size` renders at the upstream's own tier (Gemini 2K comes back as 4K) and FLUX 3 rejects it, so sizing goes
-// out as an aspect ratio and a resolution tier. Values OpenRouter doesn't list are left out.
-const imageSizing: OpenAIImageSizing = (request) => {
-  const resolution = request.resolution
-    ?.toUpperCase()
-    .replace(/^0\.5K$/, "512")
-    .replace(/^0\.75K$/, "768")
-  return {
-    aspect_ratio: request.aspect,
-    resolution: resolution !== undefined && IMAGE_RESOLUTIONS.has(resolution) ? resolution : undefined,
-  }
-}
-
 const sharedOptions = (known: typeof SharedOptions.Type) => ({
   ...(known.models !== undefined ? { models: known.models } : {}),
   ...(known.provider !== undefined ? { provider: known.provider } : {}),
@@ -184,32 +169,21 @@ const sharedOptions = (known: typeof SharedOptions.Type) => ({
 
 type OpenRouterResponsesBody = OpenResponses.OpenResponsesBody & ReturnType<typeof sharedOptions>
 
-const responsesProtocol = Protocol.make({
+const responsesProtocol = Protocol.extend(OpenResponses.protocol, {
   id: "openrouter-responses",
-  nativeKeys: [...OpenResponses.nativeKeys, ...Object.keys(SharedOptions.fields)],
-  body: {
-    from: (request) =>
-      OpenResponses.fromRequest(request).pipe(
-        Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) })),
-      ),
-  },
-  stream: OpenResponses.protocol.stream,
-  supportsEffortUpdates: OpenResponses.protocol.supportsEffortUpdates,
+  nativeKeys: Object.keys(SharedOptions.fields),
+  from: (request, base) =>
+    base(request).pipe(Effect.map((body) => ({ ...body, ...sharedOptions(decodeOptions(request.native ?? {})) }))),
 })
 
 export const openrouter = Provider.make({
   id: "openrouter",
   baseURL: "https://openrouter.ai/api/v1",
   auth: Provider.apiKey("OPENROUTER_API_KEY"),
+  catalog,
   apis: {
     language: [
-      Api.http({
-        name: "chat-completions",
-        kind: "language",
-        protocol,
-        path: OpenAIChat.PATH,
-        framing: OpenAIChat.framing,
-      }).with<OpenRouterNativeOptionsInput>({
+      { ...OpenAIChat.api, protocol }.with<OpenRouterNativeOptionsInput>({
         capabilities: (modelID) => ({ cache: { affinity: true, explicit: gatewayCache(modelID) } }),
       }),
       Api.http({
@@ -220,7 +194,7 @@ export const openrouter = Provider.make({
         transport: HttpTransport.sseJson.with<OpenRouterResponsesBody>(),
       }).with<OpenRouterResponsesNativeOptionsInput>({ options: statelessResponses }),
     ],
-    image: OpenAIImages.variant({ sizing: imageSizing, imageInput: "references" }),
+    image: OpenAIImages.variant({ sizing: openRouterSizing, imageInput: "references" }),
     video: OpenRouterVideo.api,
     decision: SystemOne.api.with<OpenRouterDecisionOptions>({ compatibility: { mediaInput: "state" } }),
     embedding: OpenAIEmbeddings.api.with<OpenRouterEmbeddingOptions>({}),

@@ -8,7 +8,7 @@ fn main() {}
 
 #[cfg(all(feature = "reqwest-transport", feature = "embedding"))]
 mod app {
-    use opencode_ai::{Client, EmbeddingInputType, EmbeddingRequest, Provider, Result};
+    use opencode_ai::{Client, EmbeddingInputType, EmbeddingRequest, Result};
     // #region embeddings
     use opencode_ai::providers::openai;
     // #endregion
@@ -19,7 +19,7 @@ mod app {
         pub tokens: Option<u64>,
     }
 
-    pub async fn run(client: &Client, provider: Provider) -> Result<Summary> {
+    pub async fn run(client: &Client, provider: openai::OpenAi) -> Result<Summary> {
         // #region embeddings
         let response = client
             .embed(
@@ -41,8 +41,8 @@ mod app {
         })
     }
 
-    pub fn default_provider() -> Provider {
-        openai::provider()
+    pub fn default_provider() -> openai::OpenAi {
+        openai::OpenAi::from_env()
     }
 }
 

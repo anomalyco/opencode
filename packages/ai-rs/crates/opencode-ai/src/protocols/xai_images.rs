@@ -16,7 +16,7 @@ use crate::media::protocol::{
 };
 use crate::protocols::image_sizing;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/images/generations";
@@ -26,14 +26,27 @@ const ROUTE: MediaIdentity = MediaIdentity::new("xai-images", "xAI Images", "xai
 
 /// Typed native options for xAI Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct XaiImageOptions {
+    /// Response format.
     #[serde(rename = "responseFormat", skip_serializing_if = "Option::is_none")]
     pub response_format: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<XaiImageOptions> for NativeOptions {
+impl XaiImageOptions {
+    /// Create a new `XaiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set response format.
+    pub fn response_format(mut self, response_format: impl Into<String>) -> Self {
+        self.response_format = Some(response_format.into());
+        self
+    }
+}
+
+impl From<XaiImageOptions> for NativeMap {
     fn from(options: XaiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -113,15 +126,18 @@ impl ImageRouteProtocol for XaiImagesProtocol {
             body.insert("n".into(), json!(n.get()));
         }
         if let Some(aspect) = &request.aspect {
-            body.insert("aspect_ratio".into(), Value::String(aspect.clone()));
+            body.insert(
+                "aspect_ratio".into(),
+                Value::String(aspect.as_str().to_owned()),
+            );
         }
-        if let Some(res) = resolution(request.resolution.as_deref()) {
+        if let Some(res) = resolution(request.resolution.as_ref().map(|r| r.as_str())) {
             body.insert("resolution".into(), Value::String(res.to_owned()));
         }
 
         let mut native_out = Map::new();
         let default_rf = request
-            .native
+            .native_raw
             .get("responseFormat")
             .and_then(Value::as_str)
             .unwrap_or("b64_json");
@@ -129,7 +145,7 @@ impl ImageRouteProtocol for XaiImagesProtocol {
             "response_format".into(),
             Value::String(default_rf.to_owned()),
         );
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if k == "responseFormat" {
                 continue;
             }
@@ -139,9 +155,7 @@ impl ImageRouteProtocol for XaiImagesProtocol {
         }
         deep_merge_json(&mut body, native_out);
 
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

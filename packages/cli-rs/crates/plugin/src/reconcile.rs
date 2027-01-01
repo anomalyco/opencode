@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use opencode_plugin_abi::v2::{ContentRef, DiffView, Node, Source};
 use opencode_plugin_abi::{self as abi};
-use opencode_ui::diff::Patch;
-use opencode_ui::theme::Theme;
+use opencode_tui_ui::diff::Patch;
+use opencode_tui_ui::theme::Theme;
 use opentui::prelude::*;
 use opentui::style::Color;
 use opentui::syntax::SyntaxTheme;
@@ -306,12 +306,12 @@ pub(crate) enum Extra {
         /// Its hover events, when it has them.
         _wired: Option<Rc<crate::interact::Wired>>,
     },
-    Spinner(opencode_ui::motion::Spinner),
+    Spinner(opencode_tui_ui::motion::Spinner),
     Scroll(ScrollBox),
     /// The patch, and the text it shows.
     Diff(Patch, Rc<str>),
     /// An added file over 3,000 lines, in chunks mounted near the view, and the text it shows.
-    Chunked(Rc<opencode_ui::diff::Chunked>, Rc<str>),
+    Chunked(Rc<opencode_tui_ui::diff::Chunked>, Rc<str>),
     /// The Markdown, and the text it shows.
     Markdown(opentui::widget::Markdown, Rc<str>),
     Slot(Option<SlotMount>),
@@ -1242,7 +1242,7 @@ const HUNK_ROWS: u64 = 30;
 /// What a line of code costs the host, in rows: its first frame highlights it.
 const CODE_ROWS: u64 = 2;
 /// The lines of an added file over 3,000 lines that the host builds at once: it mounts only the chunks near the view
-/// (`opencode_ui::diff::Chunked`), four of 128 lines, each a hunk.
+/// (`opencode_tui_ui::diff::Chunked`), four of 128 lines, each a hunk.
 const CHUNKED_ROWS: u64 = 512 + 4 * HUNK_ROWS;
 
 /// A node's own text and rows, by what each costs the host (the probe of `plugin_limits.rs`): a node is one row, a
@@ -1283,7 +1283,7 @@ fn rows_of(node: &Node, text: Measure) -> u64 {
 }
 
 /// What a source's text costs the host: its bytes; and, within one node's text, its lines, the hunks it has as a
-/// patch, and whether the renderer shows it as an added file in chunks (`opencode_ui::diff::chunks`).
+/// patch, and whether the renderer shows it as an added file in chunks (`opencode_tui_ui::diff::chunks`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Measure {
     pub bytes: u64,
@@ -1301,8 +1301,8 @@ pub fn measure(text: &str) -> Measure {
     count(|work| work.scanned += bytes);
     // A last line without its line break is a line too.
     let lines = text.bytes().filter(|byte| *byte == b'\n').count() as u64 + u64::from(!text.ends_with('\n'));
-    let hunks = opencode_ui::diff::hunk_count(text) as u64;
-    Measure { bytes, lines, hunks, chunked: opencode_ui::diff::chunks(text) }
+    let hunks = opencode_tui_ui::diff::hunk_count(text) as u64;
+    Measure { bytes, lines, hunks, chunked: opencode_tui_ui::diff::chunks(text) }
 }
 
 /// What a mount's content costs, by handle: content never changes, so each handle's bytes are read once a mount, and
@@ -1658,7 +1658,7 @@ impl Pass<'_, '_> {
                 Node::Diff { content, filetype, padding, .. },
             ) if matches!(old.extra, Extra::Chunked(..))
                 || ((was != content || had != filetype || matches!(content, Source::PartOutput(_)))
-                    && opencode_ui::diff::chunks(&self.text(content))) =>
+                    && opencode_tui_ui::diff::chunks(&self.text(content))) =>
             {
                 let text = (was != content || matches!(content, Source::PartOutput(_))).then(|| self.text(content));
                 let syntax = self.syntax();
@@ -1961,8 +1961,8 @@ impl Pass<'_, '_> {
             }
             (Node::Markdown { .. }, Extra::Markdown(markdown, shown)) => {
                 if self.restyle {
-                    let colors = opencode_ui::markdown::view_colors(env.theme, &syntax);
-                    opencode_ui::markdown::restyle(markdown, env.theme, colors, &syntax);
+                    let colors = opencode_tui_ui::markdown::view_colors(env.theme, &syntax);
+                    opencode_tui_ui::markdown::restyle(markdown, env.theme, colors, &syntax);
                     count(|work| work.set += 1);
                 }
                 if let Some(text) = text.filter(|text| text != shown) {
@@ -2060,7 +2060,7 @@ impl Pass<'_, '_> {
 
     /// The syntax theme of the pass's theme, made once.
     fn syntax(&self) -> Arc<SyntaxTheme> {
-        self.syntax.get_or_init(|| opencode_ui::code::syntax_theme(self.env.theme)).clone()
+        self.syntax.get_or_init(|| opencode_tui_ui::code::syntax_theme(self.env.theme)).clone()
     }
 
     /// `node` built, not yet in a parent; or, for an id the tree before held, that subtree reconciled.
@@ -2197,8 +2197,9 @@ impl Pass<'_, '_> {
                 (text.as_any(), Extra::Text { text: held, click, hover, _wired: wired })
             }
             Node::Spinner { label, .. } => {
-                let mut spinner =
-                    opencode_ui::motion::Spinner::new(app).color(theme.interactive().step(200)).label(label.clone());
+                let mut spinner = opencode_tui_ui::motion::Spinner::new(app)
+                    .color(theme.interactive().step(200))
+                    .label(label.clone());
                 if let Some(frames) = env.host.spinner_frames(env.plugin) {
                     spinner = spinner.frames(frames);
                 }
@@ -2287,7 +2288,7 @@ impl Pass<'_, '_> {
             }
             Node::Code { content, filetype, numbers, layout, .. } => {
                 let text = self.text(content);
-                let code = opencode_ui::code::view(app, theme, &self.syntax(), filetype.as_deref(), &text)
+                let code = opencode_tui_ui::code::view(app, theme, &self.syntax(), filetype.as_deref(), &text)
                     .line_numbers(*numbers)
                     .line_number_fg(theme.text.muted);
                 lay_out(&code, layout);
@@ -2308,7 +2309,7 @@ impl Pass<'_, '_> {
                 count(|work| work.parses += 1);
                 let syntax = self.syntax();
                 let padding = u32::from(*padding);
-                match opencode_ui::diff::Chunked::new(app, theme, &syntax, &text, filetype.as_deref(), padding) {
+                match opencode_tui_ui::diff::Chunked::new(app, theme, &syntax, &text, filetype.as_deref(), padding) {
                     Some(chunked) => (chunked.root().as_any(), Extra::Chunked(Rc::new(chunked), text)),
                     None => {
                         let view = diff_view(*view);

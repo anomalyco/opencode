@@ -7,6 +7,7 @@ import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { isRecord } from "@opencode/util/record"
 import type { Session } from "@opencode/schema/session"
 import { extension } from "mime-types"
+import { isDeepStrictEqual } from "node:util"
 import { Bus } from "../bus.js"
 import { Flag } from "../flag.js"
 
@@ -123,14 +124,17 @@ export const layer = Layer.effect(
                           "MCP.ToolCallError": (error) => new ToolFailure({ message: error.message }),
                         }),
                       )
-                    if (result.isError)
-                      return yield* new ToolFailure({
-                        message:
-                          result.content
-                            .flatMap((part) => (part.type === "text" ? [part.text] : []))
-                            .join("\n")
-                            .trim() || "MCP tool returned an error",
-                      })
+                    if (result.isError) {
+                      const text = result.content
+                        .flatMap((part) => (part.type === "text" ? [part.text] : []))
+                        .join("\n")
+                        .trim()
+                      const message =
+                        result.structured != null && (context.codemode || !text)
+                          ? JSON.stringify(result.structured)
+                          : text || "MCP tool returned an error"
+                      return yield* new ToolFailure({ message })
+                    }
                     const content = yield* Effect.forEach(result.content, (part) => toContent(part, toolOutput))
                     const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
                     const output = () => {
@@ -184,7 +188,10 @@ export const layer = Layer.effect(
       .pipe(Effect.forkScoped)
     const reconcile = lock.withPermit(
       Effect.gen(function* () {
+        const previous = discovered
         discovered = yield* mcp.tools()
+        // Calls resolve the live client by name, so skip rebuilding the Code Mode catalog and swapping warm REPLs on no-op reconnects.
+        if (isDeepStrictEqual(previous, discovered)) return
         yield* tools.reload()
       }),
     )
@@ -206,11 +213,11 @@ export const layer = Layer.effect(
     // A view acts for the user, so a denial or decline goes back to it rather than ending a step as a tool call's does.
     const ask = (input: Permission.AssertInput) =>
       permission.assert(input).pipe(
-        Effect.catchDefect((defect) =>
-          defect instanceof Permission.DeclinedError
-            ? Effect.fail(refuse("The user declined the request"))
-            : Effect.die(defect),
-        ),
+        Effect.catchDefect((defect) => {
+          if (defect instanceof Permission.CancelledError) return Effect.fail(refuse(defect.message))
+          if (defect instanceof Permission.DeclinedError) return Effect.fail(refuse("The user declined the request"))
+          return Effect.die(defect)
+        }),
         Effect.catchTags({
           "Permission.BlockedError": (error) => Effect.fail(refuse(error.message)),
           "Permission.CorrectedError": (error) => Effect.fail(refuse(error.feedback)),

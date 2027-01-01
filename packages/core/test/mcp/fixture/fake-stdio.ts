@@ -55,7 +55,10 @@ export function fakeStdio() {
         { capabilities: { tools: {} }, instructions: "Call echo to check the server." },
       )
       protocol.setRequestHandler("tools/list", () =>
-        Promise.resolve({ tools: [{ name: "echo", inputSchema: { type: "object" as const, properties: {} } }] }),
+        // Key order and the extra top-level `title` as Python (pydantic) servers send them.
+        Promise.resolve({
+          tools: [{ name: "echo", inputSchema: { properties: {}, title: "echoArguments", type: "object" as const } }],
+        }),
       )
       protocol.setRequestHandler("tools/call", () =>
         Promise.resolve({ content: [{ type: "text" as const, text: "ok" }] }),

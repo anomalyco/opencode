@@ -97,6 +97,12 @@ import type {
   ExperimentalSessionImportOutput,
   ExperimentalSessionExportInput,
   ExperimentalSessionExportOutput,
+  ExperimentalSessionSideCreateInput,
+  ExperimentalSessionSideCreateOutput,
+  ExperimentalSessionSideListInput,
+  ExperimentalSessionSideListOutput,
+  ExperimentalSessionSideMetadataInput,
+  ExperimentalSessionSideMetadataOutput,
   ExperimentalSessionSkillInput,
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
@@ -105,6 +111,8 @@ import type {
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
   ExperimentalSessionContextRawOutput,
+  ExperimentalSessionAssetInput,
+  ExperimentalSessionAssetOutput,
   ExperimentalSessionInstructionsEntryListInput,
   ExperimentalSessionInstructionsEntryListOutput,
   ExperimentalSessionInstructionsEntryPutInput,
@@ -123,6 +131,10 @@ import type {
   ExperimentalGenerateTextOutput,
   ExperimentalGenerateImageInput,
   ExperimentalGenerateImageOutput,
+  ExperimentalGenerateSpeechInput,
+  ExperimentalGenerateSpeechOutput,
+  ExperimentalGenerateTranscriptionInput,
+  ExperimentalGenerateTranscriptionOutput,
   ExperimentalGenerateVideoCreateInput,
   ExperimentalGenerateVideoCreateOutput,
   ExperimentalGenerateVideoGetInput,
@@ -267,7 +279,10 @@ import type {
   ExperimentalBlobUpdateOutput,
   ExperimentalBlobRemoveInput,
   ExperimentalBlobRemoveOutput,
-  ExperimentalBrowserTunnelOutput,
+  ExperimentalBrowserTunnelTokenInput,
+  ExperimentalBrowserTunnelTokenOutput,
+  ExperimentalBrowserTunnelGrantInput,
+  ExperimentalBrowserTunnelGrantOutput,
   ExperimentalAutomationCreateInput,
   ExperimentalAutomationCreateOutput,
   ExperimentalAutomationListInput,
@@ -296,29 +311,30 @@ import type {
   ExperimentalArtifactsUpdateOutput,
   ExperimentalArtifactsDeleteInput,
   ExperimentalArtifactsDeleteOutput,
-  ExperimentalSecretListInput,
-  ExperimentalSecretListOutput,
-  ExperimentalSecretSetInput,
-  ExperimentalSecretSetOutput,
-  ExperimentalSecretRemoveInput,
-  ExperimentalSecretRemoveOutput,
+  ExperimentalDeviceListOutput,
+  ExperimentalDeviceRemoveInput,
+  ExperimentalDeviceRemoveOutput,
+  ExperimentalDeviceAddInput,
+  ExperimentalDeviceAddOutput,
+  ExperimentalDeviceSelfWorkerRegisterInput,
+  ExperimentalDeviceSelfWorkerRegisterOutput,
+  ExperimentalDeviceSelfWorkerRemoveOutput,
+  ExperimentalDeviceUpdateInput,
+  ExperimentalDeviceUpdateOutput,
+  ExperimentalPairCancelInput,
+  ExperimentalPairCancelOutput,
+  ExperimentalPairStatusInput,
+  ExperimentalPairStatusOutput,
+  ExperimentalDeviceFileTicketInput,
+  ExperimentalDeviceFileTicketOutput,
+  ExperimentalDeviceFileReadInput,
+  ExperimentalDeviceFileReadOutput,
+  ExperimentalDeviceFileListInput,
+  ExperimentalDeviceFileListOutput,
   ExperimentalJobListInput,
   ExperimentalJobListOutput,
   ExperimentalJobCancelInput,
   ExperimentalJobCancelOutput,
-  ExperimentalMachineListOutput,
-  ExperimentalMachineAddInput,
-  ExperimentalMachineAddOutput,
-  ExperimentalMachineRemoveInput,
-  ExperimentalMachineRemoveOutput,
-  ExperimentalMachineUpdateInput,
-  ExperimentalMachineUpdateOutput,
-  ExperimentalMachineFileTicketInput,
-  ExperimentalMachineFileTicketOutput,
-  ExperimentalMachineFileReadInput,
-  ExperimentalMachineFileReadOutput,
-  ExperimentalMachineFileListInput,
-  ExperimentalMachineFileListOutput,
   ExperimentalPushGetOutput,
   ExperimentalPushDeviceRegisterInput,
   ExperimentalPushDeviceRegisterOutput,
@@ -433,7 +449,9 @@ const EndpointServerPair = (raw: RawClient["server.server"]) => () =>
 
 const EndpointServerConnect = (raw: RawClient["server.server"]) => (input: ServerConnectInput) =>
   preserveEffect<ServerConnectOutput>()(
-    raw["server.connect"]({ params: { code: input["code"] } }).pipe(Effect.mapError(mapClientError)),
+    raw["server.connect"]({ params: { code: input["code"] }, query: { name: input["name"] } }).pipe(
+      Effect.mapError(mapClientError),
+    ),
   )
 
 const adaptGroupServer = (raw: RawClient["server.server"]) => ({
@@ -742,7 +760,10 @@ const EndpointSessionInboxUpdate = (raw: RawClient["server.session"]) => (input:
 
 const EndpointSessionGenerate = (raw: RawClient["server.session"]) => (input: SessionGenerateInput) =>
   preserveEffect<SessionGenerateOutput>()(
-    raw["session.generate"]({ params: { sessionID: input["sessionID"] }, payload: { prompt: input["prompt"] } }).pipe(
+    raw["session.generate"]({
+      params: { sessionID: input["sessionID"] },
+      payload: { prompt: input["prompt"], files: input["files"], skills: input["skills"] },
+    }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
     ),
@@ -906,6 +927,36 @@ const EndpointExperimentalSessionExport =
       ),
     )
 
+const EndpointExperimentalSessionSideCreate =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSideCreateInput) =>
+    preserveEffect<ExperimentalSessionSideCreateOutput>()(
+      raw["session.side.create"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { question: input["question"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionSideList =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSideListInput) =>
+    preserveEffect<ExperimentalSessionSideListOutput>()(
+      raw["session.side.list"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionSideMetadata =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionSideMetadataInput) =>
+    preserveEffect<ExperimentalSessionSideMetadataOutput>()(
+      raw["session.side.metadata"]({ params: { sessionID: input["sessionID"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionSkill = (raw: RawClient["server.session"]) => (input: ExperimentalSessionSkillInput) =>
   preserveEffect<ExperimentalSessionSkillOutput>()(
     raw["session.skill"]({
@@ -942,6 +993,23 @@ const EndpointExperimentalSessionContextRaw =
         Effect.map((value) => value.data),
       ),
     )
+
+const EndpointExperimentalSessionAsset = (raw: RawClient["server.session"]) => (input: ExperimentalSessionAssetInput) =>
+  preserveEffect<ExperimentalSessionAssetOutput>()(
+    raw["session.asset"]({
+      params: { sessionID: input["sessionID"] },
+      query: {
+        type: input["type"],
+        order: input["order"],
+        counts: input["counts"],
+        source: input["source"],
+        messageID: input["messageID"],
+        distinct: input["distinct"],
+        limit: input["limit"],
+        cursor: input["cursor"],
+      },
+    }).pipe(Effect.mapError(mapClientError)),
+  )
 
 const EndpointExperimentalSessionInstructionsEntryList =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionInstructionsEntryListInput) =>
@@ -986,10 +1054,16 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
+  side: {
+    create: EndpointExperimentalSessionSideCreate(raw),
+    list: EndpointExperimentalSessionSideList(raw),
+    metadata: EndpointExperimentalSessionSideMetadata(raw),
+  },
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),
+  asset: EndpointExperimentalSessionAsset(raw),
   instructions: {
     entry: {
       list: EndpointExperimentalSessionInstructionsEntryList(raw),
@@ -1054,6 +1128,40 @@ const EndpointExperimentalGenerateImage =
       ),
     )
 
+const EndpointExperimentalGenerateSpeech =
+  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateSpeechInput) =>
+    preserveEffect<ExperimentalGenerateSpeechOutput>()(
+      raw["generate.speech"]({
+        payload: {
+          model: input["model"],
+          text: input["text"],
+          voice: input["voice"],
+          format: input["format"],
+          speed: input["speed"],
+          language: input["language"],
+          instructions: input["instructions"],
+        },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalGenerateTranscription =
+  (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateTranscriptionInput) =>
+    preserveEffect<ExperimentalGenerateTranscriptionOutput>()(
+      raw["generate.transcription"]({
+        payload: {
+          model: input["model"],
+          audio: input["audio"],
+          images: input["images"],
+          language: input["language"],
+          prompt: input["prompt"],
+          timestamps: input["timestamps"],
+        },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalGenerateVideoCreate =
   (raw: RawClient["server.generate"]) => (input: ExperimentalGenerateVideoCreateInput) =>
     preserveEffect<ExperimentalGenerateVideoCreateOutput>()(
@@ -1098,6 +1206,8 @@ const EndpointExperimentalGenerateDecisions =
 const adaptGroupExperimentalGenerate = (raw: RawClient["server.generate"]) => ({
   text: EndpointExperimentalGenerateText(raw),
   image: EndpointExperimentalGenerateImage(raw),
+  speech: EndpointExperimentalGenerateSpeech(raw),
+  transcription: EndpointExperimentalGenerateTranscription(raw),
   video: { create: EndpointExperimentalGenerateVideoCreate(raw), get: EndpointExperimentalGenerateVideoGet(raw) },
   decisions: EndpointExperimentalGenerateDecisions(raw),
 })
@@ -1795,8 +1905,22 @@ const EndpointExperimentalBlobRemove =
       raw["blob.remove"]({ params: { blobID: input["blobID"] } }).pipe(Effect.mapError(mapClientError)),
     )
 
-const EndpointExperimentalBrowserTunnel = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalBrowserTunnelOutput>()(raw["browser.tunnel"]({}).pipe(Effect.mapError(mapClientError)))
+const EndpointExperimentalBrowserTunnelToken =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalBrowserTunnelTokenInput) =>
+    preserveEffect<ExperimentalBrowserTunnelTokenOutput>()(
+      raw["browser.tunnelToken"]({
+        headers: { "x-opencode-ticket": input["x-opencode-ticket"] },
+        payload: { connectionID: input["connectionID"], protocol: input["protocol"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalBrowserTunnelGrant =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalBrowserTunnelGrantInput) =>
+    preserveEffect<ExperimentalBrowserTunnelGrantOutput>()(
+      raw["browser.tunnelGrant"]({
+        payload: { connectionID: input["connectionID"], target: input["target"], ports: input["ports"] },
+      }).pipe(Effect.mapError(mapClientError)),
+    )
 
 const EndpointExperimentalAutomationCreate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalAutomationCreateInput) =>
@@ -1948,31 +2072,95 @@ const EndpointExperimentalArtifactsDelete =
       }).pipe(Effect.mapError(mapClientError)),
     )
 
-const EndpointExperimentalSecretList =
-  (raw: RawClient["server.experimental"]) => (input?: ExperimentalSecretListInput) =>
-    preserveEffect<ExperimentalSecretListOutput>()(
-      raw["secret.list"]({ query: { projectID: input?.["projectID"], scope: input?.["scope"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalSecretSet = (raw: RawClient["server.experimental"]) => (input: ExperimentalSecretSetInput) =>
-  preserveEffect<ExperimentalSecretSetOutput>()(
-    raw["secret.set"]({
-      payload: { name: input["name"], value: input["value"], scope: input["scope"], projectID: input["projectID"] },
-    }).pipe(
+const EndpointExperimentalDeviceList = (raw: RawClient["server.experimental"]) => () =>
+  preserveEffect<ExperimentalDeviceListOutput>()(
+    raw["device.list"]({}).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
     ),
   )
 
-const EndpointExperimentalSecretRemove =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalSecretRemoveInput) =>
-    preserveEffect<ExperimentalSecretRemoveOutput>()(
-      raw["secret.remove"]({
-        query: { name: input["name"], scope: input["scope"], projectID: input["projectID"] },
-      }).pipe(Effect.mapError(mapClientError)),
+const EndpointExperimentalDeviceRemove =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceRemoveInput) =>
+    preserveEffect<ExperimentalDeviceRemoveOutput>()(
+      raw["device.remove"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalDeviceAdd = (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceAddInput) =>
+  preserveEffect<ExperimentalDeviceAddOutput>()(
+    raw["device.add"]({ payload: { name: input["name"] } }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
+const EndpointExperimentalDeviceSelfWorkerRegister =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceSelfWorkerRegisterInput) =>
+    preserveEffect<ExperimentalDeviceSelfWorkerRegisterOutput>()(
+      raw["device.self.worker.register"]({
+        payload: { key: input["key"], name: input["name"], platform: input["platform"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalDeviceSelfWorkerRemove = (raw: RawClient["server.experimental"]) => () =>
+  preserveEffect<ExperimentalDeviceSelfWorkerRemoveOutput>()(
+    raw["device.self.worker.remove"]({}).pipe(Effect.mapError(mapClientError)),
+  )
+
+const EndpointExperimentalDeviceUpdate =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceUpdateInput) =>
+    preserveEffect<ExperimentalDeviceUpdateOutput>()(
+      raw["device.update"]({
+        params: { id: input["id"] },
+        payload: { version: input["version"], mode: input["mode"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalPairCancel =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalPairCancelInput) =>
+    preserveEffect<ExperimentalPairCancelOutput>()(
+      raw["pair.cancel"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
+    )
+
+const EndpointExperimentalPairStatus =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalPairStatusInput) =>
+    preserveEffect<ExperimentalPairStatusOutput>()(
+      raw["pair.status"]({ params: { id: input["id"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalDeviceFileTicket =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceFileTicketInput) =>
+    preserveEffect<ExperimentalDeviceFileTicketOutput>()(
+      raw["device.file.ticket"]({ query: { path: input["path"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalDeviceFileRead =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceFileReadInput) =>
+    preserveEffect<ExperimentalDeviceFileReadOutput>()(
+      raw["device.file.read"]({ query: { path: input["path"], ticket: input["ticket"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
+const EndpointExperimentalDeviceFileList =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceFileListInput) =>
+    preserveEffect<ExperimentalDeviceFileListOutput>()(
+      raw["device.file.list"]({ query: { path: input["path"] } }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
     )
 
 const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalJobListInput) =>
@@ -1992,69 +2180,10 @@ const EndpointExperimentalJobList = (raw: RawClient["server.experimental"]) => (
 
 const EndpointExperimentalJobCancel = (raw: RawClient["server.experimental"]) => (input: ExperimentalJobCancelInput) =>
   preserveEffect<ExperimentalJobCancelOutput>()(
-    raw["job.cancel"]({ params: { id: input["id"] } }).pipe(Effect.mapError(mapClientError)),
-  )
-
-const EndpointExperimentalMachineList = (raw: RawClient["server.experimental"]) => () =>
-  preserveEffect<ExperimentalMachineListOutput>()(
-    raw["machine.list"]({}).pipe(
+    raw["job.cancel"]({ params: { id: input["id"] }, query: { quiet: input["quiet"] } }).pipe(
       Effect.mapError(mapClientError),
-      Effect.map((value) => value.data),
     ),
   )
-
-const EndpointExperimentalMachineAdd =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineAddInput) =>
-    preserveEffect<ExperimentalMachineAddOutput>()(
-      raw["machine.add"]({ payload: { name: input["name"], reach: input["reach"], replace: input["replace"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalMachineRemove =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineRemoveInput) =>
-    preserveEffect<ExperimentalMachineRemoveOutput>()(
-      raw["machine.remove"]({ params: { name: input["name"] } }).pipe(Effect.mapError(mapClientError)),
-    )
-
-const EndpointExperimentalMachineUpdate =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineUpdateInput) =>
-    preserveEffect<ExperimentalMachineUpdateOutput>()(
-      raw["machine.update"]({
-        params: { name: input["name"] },
-        payload: { version: input["version"], mode: input["mode"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalMachineFileTicket =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileTicketInput) =>
-    preserveEffect<ExperimentalMachineFileTicketOutput>()(
-      raw["machine.file.ticket"]({ query: { path: input["path"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
-
-const EndpointExperimentalMachineFileRead =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileReadInput) =>
-    preserveEffect<ExperimentalMachineFileReadOutput>()(
-      raw["machine.file.read"]({ query: { path: input["path"], ticket: input["ticket"] } }).pipe(
-        Effect.mapError(mapClientError),
-      ),
-    )
-
-const EndpointExperimentalMachineFileList =
-  (raw: RawClient["server.experimental"]) => (input: ExperimentalMachineFileListInput) =>
-    preserveEffect<ExperimentalMachineFileListOutput>()(
-      raw["machine.file.list"]({ query: { path: input["path"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((value) => value.data),
-      ),
-    )
 
 const EndpointExperimentalPushGet = (raw: RawClient["server.experimental"]) => () =>
   preserveEffect<ExperimentalPushGetOutput>()(
@@ -2199,7 +2328,9 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     update: EndpointExperimentalBlobUpdate(raw),
     remove: EndpointExperimentalBlobRemove(raw),
   },
-  browser: { tunnel: EndpointExperimentalBrowserTunnel(raw) },
+  browser: {
+    tunnel: { token: EndpointExperimentalBrowserTunnelToken(raw), grant: EndpointExperimentalBrowserTunnelGrant(raw) },
+  },
   automation: {
     create: EndpointExperimentalAutomationCreate(raw),
     list: EndpointExperimentalAutomationList(raw),
@@ -2218,23 +2349,25 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     update: EndpointExperimentalArtifactsUpdate(raw),
     delete: EndpointExperimentalArtifactsDelete(raw),
   },
-  secret: {
-    list: EndpointExperimentalSecretList(raw),
-    set: EndpointExperimentalSecretSet(raw),
-    remove: EndpointExperimentalSecretRemove(raw),
-  },
-  job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
-  machine: {
-    list: EndpointExperimentalMachineList(raw),
-    add: EndpointExperimentalMachineAdd(raw),
-    remove: EndpointExperimentalMachineRemove(raw),
-    update: EndpointExperimentalMachineUpdate(raw),
+  device: {
+    list: EndpointExperimentalDeviceList(raw),
+    remove: EndpointExperimentalDeviceRemove(raw),
+    add: EndpointExperimentalDeviceAdd(raw),
+    self: {
+      worker: {
+        register: EndpointExperimentalDeviceSelfWorkerRegister(raw),
+        remove: EndpointExperimentalDeviceSelfWorkerRemove(raw),
+      },
+    },
+    update: EndpointExperimentalDeviceUpdate(raw),
     file: {
-      ticket: EndpointExperimentalMachineFileTicket(raw),
-      read: EndpointExperimentalMachineFileRead(raw),
-      list: EndpointExperimentalMachineFileList(raw),
+      ticket: EndpointExperimentalDeviceFileTicket(raw),
+      read: EndpointExperimentalDeviceFileRead(raw),
+      list: EndpointExperimentalDeviceFileList(raw),
     },
   },
+  pair: { cancel: EndpointExperimentalPairCancel(raw), status: EndpointExperimentalPairStatus(raw) },
+  job: { list: EndpointExperimentalJobList(raw), cancel: EndpointExperimentalJobCancel(raw) },
   push: {
     get: EndpointExperimentalPushGet(raw),
     device: {

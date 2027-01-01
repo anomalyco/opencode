@@ -1,0 +1,36 @@
+[package]
+name = "opencode-feature-export-logs"
+version = "0.0.1"
+description = "Anonymized diagnostic archive builder, log/trace redactor, PKZIP writer, and Export Logs state machine for OpenCode (Rune)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Enables `browser-pane/engine` installed-version lookup on other native targets (macOS, Linux, and Windows enable it below).
+browser = ["browser-pane/engine"]
+# Live GPU performance monitor snapshot and `rune.perf.v1` export (`rune-perf-monitor` and `procwatch`).
+perf-monitor = ["dep:procwatch", "dep:rune-perf-monitor"]
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+browser-pane = { path = "../../crates/browser-pane" }
+harness-log = { path = "../../crates/harness-log" }
+net-trust = { path = "../../crates/net-trust" }
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
+opencode-servers = { path = "../../crates/opencode-servers" }
+opencode-storage = { path = "../../crates/opencode-storage" }
+procwatch = { workspace = true, optional = true }
+rune.workspace = true
+rune-deflate.workspace = true
+rune-perf-monitor = { workspace = true, optional = true }
+serde_json.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[lints]
+workspace = true

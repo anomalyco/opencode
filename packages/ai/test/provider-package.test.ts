@@ -2,7 +2,7 @@ import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect } from "effect"
 import { model } from "@opencode/ai/providers/openai"
-import { ai, type LanguageModel } from "../src/effect.js"
+import { ai, type Model } from "../src/effect.js"
 import { Endpoint } from "../src/route/endpoint.js"
 import { inProcessEnv } from "./lib/env.js"
 
@@ -10,7 +10,7 @@ const configuration = (provider: string, message: string) =>
   expect.objectContaining({ reason: expect.objectContaining({ _tag: "ProviderConfiguration", provider, message }) })
 
 // Making a model checks its settings and reads its base URL; a bad setting throws as a typed error.
-const failure = (make: () => LanguageModel) => {
+const failure = (make: () => Model) => {
   try {
     make()
   } catch (error) {
@@ -650,9 +650,9 @@ describe("provider package entrypoints", () => {
 })
 
 // Package settings arrive from JSON config, so these tests pass values the TypeScript settings types reject.
-const loose = (entrypoint: unknown, modelID: string, settings: Record<string, unknown>): LanguageModel =>
+const loose = (entrypoint: unknown, modelID: string, settings: Record<string, unknown>): Model =>
   // oxlint-disable-next-line no-restricted-globals -- Config JSON reaches package entrypoints untyped.
-  Reflect.apply(entrypoint as (...args: ReadonlyArray<unknown>) => LanguageModel, undefined, [modelID, settings])
+  Reflect.apply(entrypoint as (...args: ReadonlyArray<unknown>) => Model, undefined, [modelID, settings])
 
 const cloudEnv = {
   AWS_REGION: undefined,
@@ -668,10 +668,10 @@ const cloudEnv = {
   GOOGLE_VERTEX_API_KEY: undefined,
 }
 
-const baseURL = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+const baseURL = (make: () => Model, env: Record<string, string | undefined> = {}) =>
   inProcessEnv({ ...cloudEnv, ...env }, make).api.baseURL
 
-const failureIn = (make: () => LanguageModel, env: Record<string, string | undefined> = {}) =>
+const failureIn = (make: () => Model, env: Record<string, string | undefined> = {}) =>
   inProcessEnv({ ...cloudEnv, ...env }, () => failure(make))
 
 const keys = { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" }
@@ -728,8 +728,11 @@ describe("provider package settings", () => {
     expect(await baseURL(() => converse({ auth: "bearer" }), { AWS_BEARER_TOKEN_BEDROCK: "token" })).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
-    // Only an omitted key needs the environment token, so a null key passes the check and signs with SigV4.
-    expect(await baseURL(() => converse({ auth: "bearer", apiKey: null }))).toBe(
+    // A null key from JSON config behaves like an omitted key in both modes.
+    expect(await failureIn(() => converse({ auth: "bearer", apiKey: null }))).toEqual(
+      configuration("amazon-bedrock", "Amazon Bedrock bearer auth requires apiKey"),
+    )
+    expect(await baseURL(() => converse({ auth: "sigv4", apiKey: null }))).toBe(
       "https://bedrock-runtime.us-east-1.amazonaws.com",
     )
     // Settings that are only loosely typed still build: dev never validated their types.

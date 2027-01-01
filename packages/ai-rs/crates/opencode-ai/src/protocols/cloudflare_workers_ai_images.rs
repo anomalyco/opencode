@@ -17,7 +17,7 @@ use crate::media::protocol::{
 };
 use crate::protocols::image_sizing::{self, Limits, Shape};
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new(
@@ -29,26 +29,81 @@ const MULTIPART_MODEL_PREFIX: &str = "@cf/black-forest-labs/flux-2-";
 
 /// Typed native options for Cloudflare Workers AI Run API image models.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct CloudflareWorkersAiImageOptions {
+    /// Width.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
+    /// Height.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Number of diffusion steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    /// Num steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub num_steps: Option<u32>,
+    /// Guidance.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<f64>,
+    /// Negative prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<CloudflareWorkersAiImageOptions> for NativeOptions {
+impl CloudflareWorkersAiImageOptions {
+    /// Create a new `CloudflareWorkersAiImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set width.
+    pub fn width(mut self, width: u32) -> Self {
+        self.width = Some(width);
+        self
+    }
+
+    /// Set height.
+    pub fn height(mut self, height: u32) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set steps.
+    pub fn steps(mut self, steps: u32) -> Self {
+        self.steps = Some(steps);
+        self
+    }
+
+    /// Set num steps.
+    pub fn num_steps(mut self, num_steps: u32) -> Self {
+        self.num_steps = Some(num_steps);
+        self
+    }
+
+    /// Set guidance.
+    pub fn guidance(mut self, guidance: f64) -> Self {
+        self.guidance = Some(guidance);
+        self
+    }
+
+    /// Set negative prompt.
+    pub fn negative_prompt(mut self, negative_prompt: impl Into<String>) -> Self {
+        self.negative_prompt = Some(negative_prompt.into());
+        self
+    }
+}
+
+impl From<CloudflareWorkersAiImageOptions> for NativeMap {
     fn from(options: CloudflareWorkersAiImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -91,8 +146,8 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
         }
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(
             ROUTE,
@@ -115,14 +170,12 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
         }
 
         let mut native_overlay = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !v.is_null() {
                 native_overlay.insert(k.clone(), v.clone());
             }
         }
-        if let Some(http_body) = &request.http.body {
-            deep_merge_json(&mut native_overlay, http_body.clone());
-        }
+        request.http.merge_body_into(&mut native_overlay)?;
 
         if !request.model.id().starts_with(MULTIPART_MODEL_PREFIX) {
             if request.images.len() > 1 {
@@ -168,7 +221,7 @@ impl ImageRouteProtocol for CloudflareWorkersAiImagesProtocol {
             if !is_json {
                 let bytes = response.bytes().await?;
                 return Ok(ImageResponse {
-                    images: vec![MediaAsset::bytes_sniffed(bytes, None)],
+                    images: vec![MediaAsset::bytes_opt(bytes, None)],
                     usage: None,
                     native: None,
                     warnings: None,

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID } from "../src/schema/index.js"
+import { AIError, HttpContext, isContextOverflow, isRetryable, ProviderID, withContext } from "../src/schema/index.js"
 import { classifyProviderFailure, isContextOverflowMessage, providerErrorMessage } from "../src/provider-error.js"
 
 describe("provider error classification", () => {
@@ -22,6 +22,9 @@ describe("provider error classification", () => {
       "This text request is too large for the model's configured input limit.",
       "[400003] Input tokens exceed the model context limit.",
       "The number of input tokens exceeds the model's context limit.",
+      "[400001] Input tokens (1185478) exceed the model context limit 1048576. Please shorten the input.",
+      "[400001] Input tokens (713317) plus max_tokens (376578) total 1089895, which exceeds the model context limit 1048576. Please shorten the input messages or reduce max_tokens.",
+      "[BadRequestError] Input too long: model context limit 1048576 tokens exceeded",
       // LiteLLM's own check, before it calls the model.
       "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
     ]
@@ -102,6 +105,18 @@ describe("provider error classification", () => {
         status: 413,
       }),
     ).toMatchObject({ _tag: "PayloadTooLarge" })
+  })
+
+  test("classifies Bedrock Responses' 400 body cap as payload-too-large without matching other validation errors", () => {
+    const failure = (message: string) =>
+      classifyProviderFailure({
+        status: 400,
+        message,
+        rawBody: JSON.stringify({ error: { code: "validation_error", message } }),
+      })
+    expect(failure("Input is too long.")).toMatchObject({ _tag: "PayloadTooLarge" })
+    expect(failure("Input is too long for the requested model.")).toMatchObject({ _tag: "ContextOverflow" })
+    expect(failure("Input is too long for field 'name'.")).toMatchObject({ _tag: "InvalidRequest" })
   })
 
   test("classifies Copilot's 408 user_request_timeout as payload-too-large but keeps plain 408s retryable", () => {
@@ -883,15 +898,73 @@ describe("provider error messages", () => {
     )
   })
 
-  test("ignores blank, non-string, and non-JSON messages", () => {
+  test("unwraps array-wrapped Google/Vertex error envelopes for message and code", () => {
+    const quotaMessage = "Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model"
+    const quotaBody = JSON.stringify([
+      {
+        error: {
+          code: 429,
+          message: quotaMessage,
+          status: "RESOURCE_EXHAUSTED",
+        },
+      },
+    ])
+
+    const extracted = providerErrorMessage(quotaBody)
+    expect(extracted).toBe(quotaMessage)
+
+    const quotaError = new AIError({
+      reason: classifyProviderFailure({
+        message: extracted ?? "",
+        status: 429,
+        rawBody: quotaBody,
+      }),
+    })
+    expect(quotaError.reason._tag).toBe("QuotaExceeded")
+    expect(quotaError.message).toBe(quotaMessage)
+    expect(quotaError.code).toBe("RESOURCE_EXHAUSTED")
+
+    const authBody = JSON.stringify([
+      {
+        error: {
+          code: 400,
+          message: "API key not valid.",
+          status: "INVALID_ARGUMENT",
+          details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "API_KEY_INVALID" }],
+        },
+      },
+    ])
+    const authError = new AIError({
+      reason: classifyProviderFailure({
+        message: providerErrorMessage(authBody) ?? "",
+        status: 400,
+        rawBody: authBody,
+      }),
+    })
+    expect(authError.reason._tag).toBe("Authentication")
+    expect(authError.message).toBe("API key not valid.")
+    expect(authError.code).toBe("INVALID_ARGUMENT")
+  })
+
+  test("ignores blank, non-string, non-JSON, and non-singleton-error array messages", () => {
+    const nonSingletonArrays = [
+      "[]",
+      '[{"message":"outer"}]',
+      '[{"error":"plain"}]',
+      '[{"error":{"message":"a"}},{"error":{"message":"b"}}]',
+    ]
     expect(
       [
         '{"error":{"message":"  "}}',
         '{"message":{"detail":[{"msg":"too high"}]}}',
         '{"errors":[]}',
         "invalid parameter",
+        ...nonSingletonArrays,
       ].map(providerErrorMessage),
-    ).toEqual([undefined, undefined, undefined, undefined])
+    ).toEqual(Array(8).fill(undefined))
+    for (const rawBody of nonSingletonArrays) {
+      expect(new AIError({ reason: classifyProviderFailure({ message: "failed", rawBody }) }).code).toBeUndefined()
+    }
   })
 })
 
@@ -1018,5 +1091,31 @@ describe("AIError reason", () => {
       undefined,
       undefined,
     ])
+  })
+
+  test("withContext extracts provider codes when code was omitted and ignores non-provider reasons", () => {
+    const body = JSON.stringify({ error: { code: "model_not_found", message: "bad" } })
+    const fromBody = withContext(new AIError.InvalidRequest({ message: "bad" }), { body })
+    expect(fromBody._tag === "InvalidRequest" && fromBody.code).toBe("model_not_found")
+
+    const http = new HttpContext({
+      url: "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude/converse-stream",
+      status: 429,
+      headers: { "x-amzn-errortype": "ThrottlingException:http://internal.amazon.com/coral/com.amazon.bedrock/" },
+    })
+    const fromHeader = withContext(new AIError.RateLimit({ message: "throttled" }), { http })
+    expect(fromHeader._tag === "RateLimit" && fromHeader.code).toBe("ThrottlingException")
+
+    const preserved = withContext(new AIError.InvalidRequest({ message: "bad", code: "already_set" }), { body })
+    expect(preserved._tag === "InvalidRequest" && preserved.code).toBe("already_set")
+
+    const network = withContext(
+      new AIError.Network({ message: "reset", transport: "http", operation: "read" }),
+      { body, http },
+    )
+    expect(network._tag === "Network" && network.code).toBeUndefined()
+
+    const timeout = withContext(new AIError.Timeout({ message: "timed out" }), { body, http })
+    expect("code" in timeout).toBe(false)
   })
 })

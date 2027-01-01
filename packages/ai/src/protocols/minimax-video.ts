@@ -1,10 +1,10 @@
 import { Effect, Schema } from "effect"
-import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { AIError, Usage, mergeJsonRecords, type OpenString } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, lenient, optionalNull } from "./shared.js"
 import { reportedCode } from "../utils/provider-codes.js"
 
@@ -28,7 +28,7 @@ export type MiniMaxVideoOptions = {
   readonly callback_url?: string
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<MiniMaxVideoOptions>>
+export type Request = VideoRequest<Model<"video", MiniMaxVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas
@@ -188,21 +188,11 @@ const jobStatus = (output: Output, task: Schema.Schema.Type<typeof Task>) =>
         failed(output, route.name, task.error?.code ?? undefined, task.error?.message ?? undefined),
       )
 
-const decodeStatus = Effect.fn("MiniMaxVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  const output = yield* decodeTask(response)
-  return yield* jobStatus(output, output.value.task ?? output.value)
-})
-
 const decodeResult = Effect.fn("MiniMaxVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeTask>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeTask(response)
   const task = output.value.task ?? output.value
-  const status = yield* jobStatus(output, task)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const url = task.content?.url ?? undefined
   if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
   const duration = task.duration ?? undefined
@@ -261,8 +251,12 @@ const toUsage = (usage: NonNullable<Schema.Schema.Type<typeof Task>["usage"]>) =
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`, decode: decodeStatus },
-  result: { path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`, decode: decodeResult },
+  job: route.job({
+    path: (token) => `${STATUS_PATH}/${encodeURIComponent(token)}`,
+    decode: decodeTask,
+    status: (output) => jobStatus(output, output.value.task ?? output.value),
+    result: decodeResult,
+  }),
   // Cancels a queued task; MiniMax rejects it once the task is running.
   cancel: { method: "DELETE", path: (token) => `${PATH}/${encodeURIComponent(token)}` },
 })

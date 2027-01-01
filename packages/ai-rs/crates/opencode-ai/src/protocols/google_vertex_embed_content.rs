@@ -15,32 +15,73 @@ use crate::protocols::google_embed_content::{
     WireValues, embed_config, embed_content, embed_usage,
 };
 use crate::protocols::shared::merge_json_records;
-use crate::schema::options::NativeOptions;
+use crate::schema::options::NativeMap;
 
 const ID: &str = "google-vertex-embed-content";
 const NAME: &str = "Google Vertex embedContent";
 
-/// Typed native options for Vertex `embedContentConfig`; unknown keys pass through unchanged.
+/// Typed options for Vertex `embedContentConfig`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleVertexEmbeddingOptions {
+    /// Task type.
     #[serde(rename = "taskType", skip_serializing_if = "Option::is_none")]
     pub task_type: Option<String>,
+    /// Title.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// Auto truncate.
     #[serde(rename = "autoTruncate", skip_serializing_if = "Option::is_none")]
     pub auto_truncate: Option<bool>,
+    /// Document ocr.
     #[serde(rename = "documentOcr", skip_serializing_if = "Option::is_none")]
     pub document_ocr: Option<bool>,
     #[serde(
         rename = "audioTrackExtraction",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Audio track extraction.
     pub audio_track_extraction: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<GoogleVertexEmbeddingOptions> for NativeOptions {
+impl GoogleVertexEmbeddingOptions {
+    /// Create a new `GoogleVertexEmbeddingOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set task type.
+    pub fn task_type(mut self, task_type: impl Into<String>) -> Self {
+        self.task_type = Some(task_type.into());
+        self
+    }
+
+    /// Set title.
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    /// Set auto truncate.
+    pub fn auto_truncate(mut self, auto_truncate: bool) -> Self {
+        self.auto_truncate = Some(auto_truncate);
+        self
+    }
+
+    /// Set document ocr.
+    pub fn document_ocr(mut self, document_ocr: bool) -> Self {
+        self.document_ocr = Some(document_ocr);
+        self
+    }
+
+    /// Set audio track extraction.
+    pub fn audio_track_extraction(mut self, audio_track_extraction: bool) -> Self {
+        self.audio_track_extraction = Some(audio_track_extraction);
+        self
+    }
+}
+
+impl From<GoogleVertexEmbeddingOptions> for NativeMap {
     fn from(opts: GoogleVertexEmbeddingOptions) -> Self {
         match serde_json::to_value(opts) {
             Ok(Value::Object(map)) => map,
@@ -92,7 +133,7 @@ impl EmbeddingProtocol for GoogleVertexEmbedContentProtocol {
         if !fields.is_empty() {
             base.insert("embedContentConfig".into(), Value::Object(fields));
         }
-        Ok(merge_json_records(&base, request.http.body.as_ref()))
+        Ok(merge_json_records(&base, request.http.body_object()?))
     }
 
     fn decode_response(&self, request: &EmbeddingRequest, body: &str) -> Result<EmbeddingResponse> {

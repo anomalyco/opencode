@@ -6,7 +6,7 @@ use opencode_api::generated::{
     ShellOutputInput,
 };
 use opencode_store::Data;
-use opencode_ui::motion::Spinner;
+use opencode_tui_ui::motion::Spinner;
 use opencode_util::text_boundary;
 use opentui::input::strip_ansi_sequences;
 use unicode_width::UnicodeWidthChar;
@@ -52,6 +52,8 @@ struct Props {
     background: bool,
     location: Option<String>,
     width: usize,
+    /// In Quiet, where the live line alone spins.
+    still: bool,
 }
 
 #[derive(Default)]
@@ -205,7 +207,7 @@ impl Shell {
             this: this.clone(),
         });
         inner.root.on_hover(bind!(inner, |inner, _, hovered| {
-            inner.root.mouse_pointer(opencode_ui::click_pointer(inner.expandable.get()));
+            inner.root.mouse_pointer(opencode_tui_ui::click_pointer(inner.expandable.get()));
             inner.hover.set(hovered);
             inner.paint_background();
         }));
@@ -261,6 +263,7 @@ impl Shell {
             // A session can move while its shell still runs in the original location.
             location: shell.map(|shell| shell.location.directory.clone()).or_else(|| cx.directory.map(str::to_owned)),
             width: cx.content_width(),
+            still: cx.groups.quiet(),
         };
         let printed = message.output.as_ref().map(|output| output.output.as_str());
         if self.0.printed.borrow().as_deref() != printed {
@@ -338,7 +341,7 @@ impl Inner {
     fn render(&self) {
         let Some(props) = self.props.borrow().clone() else { return };
         let theme = &self.theme.get();
-        let running = props.running || props.background;
+        let spins = (props.running || props.background) && !props.still;
         let expanded = self.expanded.get();
         let output = {
             let read = &self.read.borrow().output;
@@ -353,18 +356,18 @@ impl Inner {
             }
         };
         let width = props.width;
-        let max_chars = MAX_LINES * 20.max(width.saturating_sub(8 + if running { 2 } else { 0 }));
-        let input = format!("{}{}", if running { "" } else { "$ " }, props.command);
+        let max_chars = MAX_LINES * 20.max(width.saturating_sub(8 + if spins { 2 } else { 0 }));
+        let input = format!("{}{}", if spins { "" } else { "$ " }, props.command);
         let collapsed = collapse_shell_output(&input, &output, MAX_LINES, max_chars);
         let (input, output) = if expanded { (input, output) } else { (collapsed.input, collapsed.output) };
         // A shell message always has an ID, so its output can always open.
         self.expandable.set(true);
         self.paint_background();
 
-        if self.spinning.replace(Some(running)) != Some(running) {
+        if self.spinning.replace(Some(spins)) != Some(spins) {
             self.header.clear();
             self.spinner.take();
-            if running {
+            if spins {
                 let spinner = Spinner::new(&self.app).color(theme.text.base);
                 let row = View::new(&self.app)
                     .row()

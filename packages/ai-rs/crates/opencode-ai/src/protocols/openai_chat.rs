@@ -6,11 +6,11 @@
 //! and OpenCode Zen/Go Chat routes.
 
 use std::borrow::Cow;
+use std::collections::HashSet;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
 use serde::de::{
     self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
@@ -22,15 +22,16 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
+use crate::protocols::stream_driver::{JsonStreamMachine, drive_json_sse};
 use crate::schema::events::{
-    EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
-    ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage, UsageCost, UsageCostSource,
+    EventStream, FinishEvent, ReasoningDeltaEvent, ReasoningEndEvent, ReasoningStartEvent,
+    StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolInputDeltaEvent,
+    ToolInputEndEvent, ToolInputStartEvent, Usage, UsageCost, UsageCostSource,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::media::MediaAsset;
@@ -39,50 +40,25 @@ use crate::schema::messages::{
     ToolResultPart, UserContentPart,
 };
 use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMetadata};
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::SseOptions;
 
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
-
-pub const NATIVE_KEYS: &[&str] = &[
-    "store",
-    "metadata",
-    "safetyIdentifier",
-    "streamOptions",
-    "topLogprobs",
-    "reasoningEffort",
-    "reasoningSummary",
-    "include",
-    "textVerbosity",
-    "serviceTier",
-    "truncation",
-    "allowedTools",
-    "maxToolCalls",
-    "parallelToolCalls",
-    "contextManagement",
-    "reasoningMode",
-    "reasoningContext",
-];
 
 /// Hook transforming a lowered assistant message JSON object for a Chat dialect.
 pub type AssistantTransform<'a> =
     &'a dyn Fn(&AssistantMessage, Map<String, Value>) -> Map<String, Value>;
 
-/// Optional protocol-level overrides when composing OpenAI Chat from dialect protocols.
-#[cfg(feature = "alibaba")]
-#[derive(Debug, Clone, Default)]
-pub(crate) struct EncodeOptions {
-    pub(crate) explicit_cache: Option<ExplicitCacheCapability>,
-}
-
 /// Optional per-dialect lowering hooks used by providers built on OpenAI Chat
 /// (OpenRouter, DigitalOcean, Venice, Groq).
 #[derive(Default)]
 pub struct LoweringHooks<'a> {
+    pub audio_data_url: bool,
     pub enable_cache_control: bool,
+    pub replay_reasoning_details: bool,
     pub explicit_cache: Option<ExplicitCacheCapability>,
     pub assistant_transform: Option<AssistantTransform<'a>>,
 }
@@ -95,25 +71,10 @@ pub fn api() -> Api {
     Api::language("chat-completions", Arc::new(OpenAiChatProtocol))
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat Completions JSON body.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat Completions JSON body.
 #[cfg(any(feature = "minimax", feature = "moonshot", feature = "zai"))]
-pub(crate) fn encode_request(request: &Request) -> Result<Map<String, Value>> {
+pub(crate) fn encode_request(request: &TextRequest) -> Result<Map<String, Value>> {
     encode_request_with_hooks(request, &LoweringHooks::default())
-}
-
-/// Encode a canonical [`Request`] with dialect-specific [`EncodeOptions`].
-#[cfg(feature = "alibaba")]
-pub(crate) fn encode_request_with(
-    request: &Request,
-    options: EncodeOptions,
-) -> Result<Map<String, Value>> {
-    encode_request_with_hooks(
-        request,
-        &LoweringHooks {
-            explicit_cache: options.explicit_cache,
-            ..LoweringHooks::default()
-        },
-    )
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
@@ -123,13 +84,13 @@ pub(crate) fn encode_request_with(
     feature = "moonshot",
     feature = "zai"
 ))]
-pub(crate) fn decode_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+pub(crate) fn decode_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
     decode_chat_stream(request, response)
 }
 
-/// Encode a canonical [`Request`] into an OpenAI Chat JSON body with optional dialect hooks.
+/// Encode a canonical [`TextRequest`] into an OpenAI Chat JSON body with optional dialect hooks.
 pub fn encode_request_with_hooks(
-    request: &Request,
+    request: &TextRequest,
     hooks: &LoweringHooks<'_>,
 ) -> Result<Map<String, Value>> {
     if let Some(field) = request.model.compatibility().reasoning_field.as_deref()
@@ -190,7 +151,11 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache.is_some())
+        || request
+            .model
+            .capabilities()
+            .effective_explicit_cache()
+            .is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(
@@ -198,7 +163,7 @@ pub fn encode_request_with_hooks(
         metadata_key,
         &custom_tools,
         cache_budget.as_mut(),
-        hooks.assistant_transform,
+        hooks,
     )?;
 
     let mut body = Map::new();
@@ -276,108 +241,43 @@ pub fn encode_request_with_hooks(
     Ok(body)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum DecodePhase {
-    Reading,
-    Done,
+impl JsonStreamMachine for ParserState {
+    fn try_step_str(
+        &mut self,
+        raw_str: &str,
+        out: &mut VecDeque<StreamEvent>,
+    ) -> Option<Result<()>> {
+        Some(self.step_str_into(raw_str, out))
+    }
+
+    fn step_json(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
+        self.step(raw, raw_str)
+    }
+
+    fn invalid_json(&self, raw_str: String, err: serde_json::Error) -> AiError {
+        AiError::invalid_output(
+            ADAPTER,
+            format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
+            Some(raw_str),
+        )
+    }
+
+    fn finish(&mut self) -> Result<Vec<StreamEvent>> {
+        self.finalize()
+    }
 }
 
 /// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
-pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> EventStream {
-    let include_raw = request.include_raw;
-    let state = ParserState::from_request(request);
-    let sse = SseStream::new(
+pub fn decode_chat_stream(request: &TextRequest, response: ExecutedResponse) -> EventStream {
+    drive_json_sse(
         response.body,
         SseOptions {
             include_done: true,
             allowed_events: None,
         },
-    );
-
-    let stream = futures_util::stream::unfold(
-        (
-            sse,
-            state,
-            VecDeque::<StreamEvent>::new(),
-            DecodePhase::Reading,
-            include_raw,
-        ),
-        |(mut sse, mut state, mut pending, mut phase, include_raw)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((Ok(ev), (sse, state, pending, phase, include_raw)));
-                }
-                if phase == DecodePhase::Done {
-                    return None;
-                }
-                match sse.next().await {
-                    Some(Ok(frame)) => {
-                        if frame.data == "[DONE]" {
-                            phase = DecodePhase::Done;
-                            match state.finalize() {
-                                Ok(events) => pending.extend(events),
-                                Err(err) => {
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                            continue;
-                        }
-                        if include_raw {
-                            let raw_json: Value = match serde_json::from_str(&frame.data) {
-                                Ok(v) => v,
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(AiError::invalid_output(
-                                            ADAPTER,
-                                            format!("Invalid JSON in OpenAI Chat SSE chunk: {err}"),
-                                            Some(frame.data),
-                                        )),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            };
-                            match state.step(&raw_json, &frame.data) {
-                                Ok(events) => {
-                                    pending
-                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
-                                    pending.extend(events);
-                                }
-                                Err(err) => {
-                                    phase = DecodePhase::Done;
-                                    return Some((
-                                        Err(err),
-                                        (sse, state, pending, phase, include_raw),
-                                    ));
-                                }
-                            }
-                        } else if let Err(err) = state.step_str_into(&frame.data, &mut pending) {
-                            phase = DecodePhase::Done;
-                            return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                        }
-                    }
-                    Some(Err(err)) => {
-                        phase = DecodePhase::Done;
-                        return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                    }
-                    None => {
-                        phase = DecodePhase::Done;
-                        match state.finalize() {
-                            Ok(events) => pending.extend(events),
-                            Err(err) => {
-                                return Some((Err(err), (sse, state, pending, phase, include_raw)));
-                            }
-                        }
-                    }
-                }
-            }
-        },
-    );
-
-    EventStream::new(stream)
+        ParserState::from_request(request),
+        request.include_raw,
+    )
 }
 
 impl LanguageProtocol for OpenAiChatProtocol {
@@ -389,15 +289,11 @@ impl LanguageProtocol for OpenAiChatProtocol {
         "/chat/completions"
     }
 
-    fn native_keys(&self) -> &'static [&'static str] {
-        NATIVE_KEYS
-    }
-
-    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+    fn encode_request(&self, request: &TextRequest) -> Result<Map<String, Value>> {
         encode_request_with_hooks(request, &LoweringHooks::default())
     }
 
-    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+    fn decode_stream(&self, request: &TextRequest, response: ExecutedResponse) -> EventStream {
         decode_chat_stream(request, response)
     }
 }
@@ -512,10 +408,7 @@ fn lower_tool(
             "description".into(),
             Value::String(tool.description.clone()),
         );
-        function.insert(
-            "parameters".into(),
-            Value::Object(tool.input_schema.clone()),
-        );
+        function.insert("parameters".into(), tool.input_schema.clone());
         if supports_strict_mode {
             function.insert("strict".into(), Value::Bool(false));
         }
@@ -544,12 +437,12 @@ fn lower_tool_choice(choice: &ToolChoice, custom: &BTreeMap<String, CustomToolSp
 }
 
 fn lower_native_options(
-    request: &Request,
+    request: &TextRequest,
     supports_store: bool,
     has_active_tools: bool,
     body: &mut Map<String, Value>,
 ) {
-    let native = &request.native;
+    let native = &request.native_raw;
     if supports_store {
         let store = native
             .get("store")
@@ -557,13 +450,17 @@ fn lower_native_options(
             .unwrap_or(false);
         body.insert("store".into(), Value::Bool(store));
     }
-    if request.model.capabilities().affinity.unwrap_or(false)
+    if request
+        .model
+        .capabilities()
+        .accepts_affinity()
+        .unwrap_or(false)
         && let Some(key) = prompt_cache_key(request)
     {
         body.insert("prompt_cache_key".into(), Value::String(key));
     }
     if !places_markers(request) {
-        apply_openai_request_ttl(request_ttl(request), body);
+        apply_openai_request_ttl(request_ttl(request).as_deref(), body);
     }
     if let Some(effort) = native.get("reasoningEffort").and_then(Value::as_str) {
         body.insert("reasoning_effort".into(), Value::String(effort.to_owned()));
@@ -582,7 +479,7 @@ fn lower_native_options(
                 request
                     .tool_choice
                     .as_ref()
-                    .and_then(|c| c.disable_parallel_tool_use().map(|d| !d))
+                    .and_then(|c| c.parallel_tool_use_disabled().map(|d| !d))
             });
         if let Some(p) = parallel {
             body.insert("parallel_tool_calls".into(), Value::Bool(p));
@@ -596,12 +493,36 @@ fn lower_native_options(
     }
 }
 
+/// Templates that need an assistant turn after a tool (Mistral's) also reject two user messages in a row, which a turn
+/// that failed before answering leaves behind, so with `strict` those merge.
+fn push_user(out: &mut Vec<Value>, content: Value, strict: bool) {
+    let previous = out
+        .last_mut()
+        .filter(|last| strict && last.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|last| last.get_mut("content"));
+    let Some(previous) = previous else {
+        out.push(json!({ "role": "user", "content": content }));
+        return;
+    };
+    let as_parts = |value: Value| match value {
+        Value::String(text) => vec![json!({ "type": "text", "text": text })],
+        Value::Array(parts) => parts,
+        other => vec![other],
+    };
+    *previous = match (std::mem::take(previous), content) {
+        (Value::String(before), Value::String(after)) => {
+            Value::String(format!("{before}\n{after}"))
+        }
+        (before, after) => Value::Array([as_parts(before), as_parts(after)].concat()),
+    };
+}
+
 fn lower_messages(
-    request: &Request,
+    request: &TextRequest,
     metadata_key: &str,
     custom_tools: &BTreeMap<String, CustomToolSpec>,
     mut cache_budget: Option<&mut CacheControlBudget>,
-    assistant_transform: Option<AssistantTransform<'_>>,
+    hooks: &LoweringHooks<'_>,
 ) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     if !request.system.is_empty() {
@@ -688,7 +609,11 @@ fn lower_messages(
         .require_assistant_after_tool
         .unwrap_or(is_mistral);
 
+    let native_mid_turn_system = request.model.capabilities().system_updates == Some(true);
+
     let mut pending_attachments: Vec<Value> = Vec::new();
+    let mut pending_tool_calls: HashSet<String> = HashSet::new();
+    let mut pending_system_updates: Vec<Value> = Vec::new();
     let bridge_tools = |msgs: &mut Vec<Value>| {
         if require_assistant_after_tool
             && msgs
@@ -708,14 +633,66 @@ fn lower_messages(
         let parts = std::mem::take(pending);
         msgs.push(json!({ "role": "user", "content": parts }));
     };
+    let flush_system_updates =
+        |msgs: &mut Vec<Value>, attachments: &mut Vec<Value>, sys_updates: &mut Vec<Value>| {
+            if sys_updates.is_empty() {
+                return;
+            }
+            flush_attachments(msgs, attachments);
+            bridge_tools(msgs);
+            msgs.append(sys_updates);
+        };
 
     for message in &request.messages {
+        if !matches!(message, Message::Tool(_) | Message::System(_)) {
+            pending_tool_calls.clear();
+            flush_system_updates(
+                &mut out,
+                &mut pending_attachments,
+                &mut pending_system_updates,
+            );
+        }
         if matches!(message, Message::User(_)) {
             bridge_tools(&mut out);
         }
         match message {
             Message::System(sys) => {
+                if native_mid_turn_system {
+                    let has_cache = sys.content.iter().any(|p| p.cache.is_some());
+                    let lowered = if has_cache && cache_budget.is_some() {
+                        let parts: Vec<Value> = sys
+                            .content
+                            .iter()
+                            .map(|p| {
+                                let mut obj = Map::new();
+                                obj.insert("type".into(), Value::String("text".into()));
+                                obj.insert("text".into(), Value::String(p.text.clone()));
+                                if let Some(cc) = cache_budget
+                                    .as_deref_mut()
+                                    .and_then(|b| b.take(p.cache.as_ref()))
+                                {
+                                    obj.insert("cache_control".into(), cc);
+                                }
+                                Value::Object(obj)
+                            })
+                            .collect();
+                        json!({ "role": "system", "content": parts })
+                    } else {
+                        let text = join_text(sys.content.iter().map(|p| p.text.as_str()));
+                        json!({ "role": "system", "content": text })
+                    };
+                    if !pending_tool_calls.is_empty() {
+                        pending_system_updates.push(lowered);
+                    } else {
+                        flush_attachments(&mut out, &mut pending_attachments);
+                        bridge_tools(&mut out);
+                        out.push(lowered);
+                    }
+                    continue;
+                }
                 let part = wrapped_system_update(sys);
+                // Sent as a user message, the update needs the same bridge after a tool result as a prompt.
+                bridge_tools(&mut out);
                 let cache_ctrl = cache_budget
                     .as_deref_mut()
                     .and_then(|b| b.take(part.cache.as_ref()));
@@ -803,15 +780,16 @@ fn lower_messages(
                         }
                         UserContentPart::Media(m) => {
                             all_plain_text = false;
-                            parts.push(lower_media_part(m)?);
+                            parts.push(lower_media_part(m, hooks)?);
                         }
                     }
                 }
-                if all_plain_text {
-                    out.push(json!({ "role": "user", "content": plain_buf }));
+                let content = if all_plain_text {
+                    Value::String(plain_buf)
                 } else {
-                    out.push(json!({ "role": "user", "content": parts }));
-                }
+                    Value::Array(parts)
+                };
+                push_user(&mut out, content, require_assistant_after_tool);
             }
             Message::Assistant(assistant) => {
                 // Skip reasoning-only / whitespace-only assistant messages without burning cache markers.
@@ -851,6 +829,7 @@ fn lower_messages(
                         }
                         AssistantContentPart::Reasoning(r) => reasoning_parts.push(r),
                         AssistantContentPart::ToolCall(call) => {
+                            pending_tool_calls.insert(call.id.clone());
                             tool_calls.push(lower_tool_call(
                                 call,
                                 metadata_key,
@@ -943,13 +922,13 @@ fn lower_messages(
                 if !tool_calls.is_empty() {
                     obj.insert("tool_calls".into(), Value::Array(tool_calls));
                 }
-                if replays_structured {
-                    if let Some(details_vec) = details {
-                        obj.insert("reasoning_details".into(), Value::Array(details_vec));
-                    }
-                    if let Some(op) = opaque {
-                        obj.insert("reasoning_opaque".into(), Value::String(op));
-                    }
+                if (replays_structured || hooks.replay_reasoning_details)
+                    && let Some(details_vec) = details
+                {
+                    obj.insert("reasoning_details".into(), Value::Array(details_vec));
+                }
+                if replays_structured && let Some(op) = opaque {
+                    obj.insert("reasoning_opaque".into(), Value::String(op));
                 }
                 if let (Some(f), Some(txt)) = (field, scalar_reasoning)
                     && f != "reasoning_details"
@@ -957,7 +936,7 @@ fn lower_messages(
                     obj.insert(f.to_owned(), Value::String(txt));
                 }
 
-                let final_obj = match assistant_transform {
+                let final_obj = match hooks.assistant_transform {
                     Some(transform) => transform(assistant, obj),
                     None => obj,
                 };
@@ -965,17 +944,31 @@ fn lower_messages(
             }
             Message::Tool(tool_msg) => {
                 for part in &tool_msg.content {
+                    pending_tool_calls.remove(&part.id);
                     lower_tool_result(
                         part,
                         &normalize_id,
                         cache_budget.as_deref_mut(),
                         &mut out,
                         &mut pending_attachments,
+                        hooks,
                     )?;
+                }
+                if pending_tool_calls.is_empty() {
+                    flush_system_updates(
+                        &mut out,
+                        &mut pending_attachments,
+                        &mut pending_system_updates,
+                    );
                 }
             }
         }
     }
+    flush_system_updates(
+        &mut out,
+        &mut pending_attachments,
+        &mut pending_system_updates,
+    );
     flush_attachments(&mut out, &mut pending_attachments);
     Ok(out)
 }
@@ -1044,6 +1037,7 @@ fn lower_tool_result(
     cache_budget: Option<&mut CacheControlBudget>,
     out: &mut Vec<Value>,
     attachments: &mut Vec<Value>,
+    hooks: &LoweringHooks<'_>,
 ) -> Result<()> {
     let id = normalize_id(&part.id);
     let cache_ctrl = cache_budget.and_then(|b| b.take(part.cache.as_ref()));
@@ -1069,7 +1063,15 @@ fn lower_tool_result(
                         {
                             let mut mp = MediaPart::new(asset);
                             mp.filename = filename.clone();
-                            attachments.push(lower_media_part(&mp)?);
+                            let lowered = lower_media_part(&mp, hooks)?;
+                            // Image, video, and audio parts have no wire filename field, so label
+                            // hoisted attachments with their name; PDFs already carry file.filename.
+                            if let Some(name) = filename.as_deref().filter(|n| !n.is_empty())
+                                && lowered.get("type").and_then(Value::as_str) != Some("file")
+                            {
+                                attachments.push(json!({ "type": "text", "text": name }));
+                            }
+                            attachments.push(lowered);
                         }
                     }
                 }
@@ -1080,10 +1082,31 @@ fn lower_tool_result(
     Ok(())
 }
 
-fn lower_media_part(part: &MediaPart) -> Result<Value> {
+fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
+    if let Some(subtype) = mime.strip_prefix("audio/") {
+        let data = if hooks.audio_data_url {
+            part.media.inline_data_url()
+        } else {
+            part.media.inline_base64()
+        }
+        .ok_or_else(|| {
+            AiError::invalid_request(
+                "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
+            )
+        })?;
+        let subtype = subtype.split(';').next().unwrap_or_default().trim();
+        let format = match subtype.strip_prefix("x-").unwrap_or(subtype) {
+            "mpeg" => "mp3",
+            "wave" | "vnd.wave" => "wav",
+            other => other,
+        };
+        return Ok(
+            json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }),
+        );
+    }
     if mime == "application/pdf" {
-        let data_url = part.media.inline_base64().map(|b64| format!("data:{mime};base64,{b64}")).ok_or_else(|| {
+        let data_url = part.media.inline_data_url().ok_or_else(|| {
             AiError::invalid_request(
                 "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
             )
@@ -1327,7 +1350,7 @@ fn append_reasoning_details(acc: &mut Vec<Value>, incoming: &[Value]) {
     }
 }
 
-fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
+fn detail_text(details: &[Value]) -> Option<String> {
     let mut buf = String::new();
     for d in details {
         let Some(obj) = d.as_object() else {
@@ -1341,14 +1364,7 @@ fn detail_text(details: &[Value], hide_kimi_summary: bool) -> Option<String> {
                     buf.push_str(t);
                 }
             }
-            Some("reasoning.summary") => {
-                if let Some(s) = obj.get("summary").and_then(Value::as_str)
-                    && !s.is_empty()
-                {
-                    buf.push_str(s);
-                }
-            }
-            Some("summary") if !hide_kimi_summary => {
+            Some("reasoning.summary" | "summary") => {
                 if let Some(s) = obj.get("summary").and_then(Value::as_str)
                     && !s.is_empty()
                 {
@@ -1557,6 +1573,51 @@ impl<'de> Deserialize<'de> for LossyUsageMap {
     }
 }
 
+/// First triggered category key (in wire order) from `copilot_annotations` or
+/// `content_filter_results`, matching `ProviderShared.contentFilterCategory`.
+struct LossyContentFilterCategory(Option<String>);
+
+impl<'de> Deserialize<'de> for LossyContentFilterCategory {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct CategoryVisitor;
+        impl<'de> Visitor<'de> for CategoryVisitor {
+            type Value = LossyContentFilterCategory;
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<Self::Value, A::Error> {
+                let mut found = None;
+                while let Some(key) = map.next_key::<BorrowedKey<'de>>()? {
+                    if found.is_some() {
+                        map.next_value::<IgnoredAny>()?;
+                        continue;
+                    }
+                    let value = map.next_value::<Value>()?;
+                    if is_content_filter_triggered(&value) {
+                        found = Some(key.0.into_owned());
+                    }
+                }
+                Ok(LossyContentFilterCategory(found))
+            }
+            ignore_other_json!(except_map => LossyContentFilterCategory(None));
+        }
+        deserializer.deserialize_any(CategoryVisitor)
+    }
+}
+
+fn is_content_filter_triggered(value: &Value) -> bool {
+    match value {
+        Value::Object(map) if map.contains_key("filtered") => {
+            map.get("filtered").and_then(Value::as_bool) == Some(true)
+        }
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Number(n) => n.as_f64().is_some_and(|v| v != 0.0 && !v.is_nan()),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
+}
+
 struct LossyCopilotNano(Option<f64>);
 
 impl<'de> Deserialize<'de> for LossyCopilotNano {
@@ -1745,6 +1806,7 @@ struct WireDelta<'a> {
     reasoning_text: Option<Cow<'a, str>>,
     reasoning_details: Option<Vec<Value>>,
     reasoning_opaque: Option<Cow<'a, str>>,
+    copilot_annotation: Option<String>,
     tool_calls: Option<Vec<Option<WireToolCallDelta<'a>>>>,
 }
 
@@ -1787,6 +1849,10 @@ impl<'de, 'c> DeserializeSeed<'de> for WireDeltaSeed<'c> {
                         "reasoning_opaque" => {
                             out.reasoning_opaque = map.next_value::<LossyStr<'de>>()?.0;
                         }
+                        "copilot_annotations" => {
+                            out.copilot_annotation =
+                                map.next_value::<LossyContentFilterCategory>()?.0;
+                        }
                         "tool_calls" => out.tool_calls = map.next_value::<LossyToolCalls<'de>>()?.0,
                         other if self.configured == Some(other) => {
                             out.configured_reasoning = map.next_value::<LossyStr<'de>>()?.0;
@@ -1810,6 +1876,7 @@ impl<'de, 'c> DeserializeSeed<'de> for WireDeltaSeed<'c> {
 struct WireChoice<'a> {
     finish_reason: Option<Cow<'a, str>>,
     native_finish_reason: Option<Cow<'a, str>>,
+    content_filter_result: Option<String>,
     usage: Option<Map<String, Value>>,
     delta: Option<WireDelta<'a>>,
 }
@@ -1841,6 +1908,10 @@ impl<'de, 'c> DeserializeSeed<'de> for WireChoiceSeed<'c> {
                         "finish_reason" => out.finish_reason = map.next_value::<LossyStr<'de>>()?.0,
                         "native_finish_reason" => {
                             out.native_finish_reason = map.next_value::<LossyStr<'de>>()?.0;
+                        }
+                        "content_filter_results" => {
+                            out.content_filter_result =
+                                map.next_value::<LossyContentFilterCategory>()?.0;
                         }
                         "usage" => out.usage = map.next_value::<LossyUsageMap>()?.0,
                         "delta" => {
@@ -2043,13 +2114,16 @@ pub struct ParserState {
     finished_tool_events: Vec<StreamEvent>,
     next_tool_index: usize,
     latest_tool_index: Option<usize>,
+    /// Where a wire `index` reused by a call with a new `id` now points, so its later chunks follow that call.
+    tool_index_aliases: BTreeMap<usize, usize>,
     usage: Option<Usage>,
     finish: Option<FinishDetails>,
+    refused: bool,
     stream_phase: StreamPhase,
 }
 
 impl ParserState {
-    pub fn from_request(request: &Request) -> Self {
+    pub fn from_request(request: &TextRequest) -> Self {
         Self {
             metadata_key: request.model.metadata_key().to_owned(),
             configured_reasoning_field: request.model.compatibility().reasoning_field.clone(),
@@ -2070,12 +2144,15 @@ impl ParserState {
             finished_tool_events: Vec::new(),
             next_tool_index: 0,
             latest_tool_index: None,
+            tool_index_aliases: BTreeMap::new(),
             usage: None,
             finish: None,
+            refused: false,
             stream_phase: StreamPhase::Active,
         }
     }
 
+    #[cfg(feature = "venice")]
     pub fn latest_tool_index(&self) -> Option<usize> {
         self.latest_tool_index
     }
@@ -2107,9 +2184,9 @@ impl ParserState {
             };
         }
         let configured = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref());
+            .or(self.observed_reasoning_field.as_deref());
         let mut de = serde_json::Deserializer::from_str(raw_str);
         let chunk = WireChatChunkSeed {
             configured_reasoning_field: configured,
@@ -2131,9 +2208,9 @@ impl ParserState {
 
     pub fn step(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
         let configured = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref());
+            .or(self.observed_reasoning_field.as_deref());
         let chunk = WireChatChunkSeed {
             configured_reasoning_field: configured,
         }
@@ -2167,18 +2244,17 @@ impl ParserState {
                 .as_object()
                 .and_then(|o| o.get("code"))
                 .and_then(Value::as_u64)
-                .and_then(|c| u16::try_from(c).ok());
-            return Err(AiError::new(classify_provider_failure(
-                ProviderFailureInput {
-                    message: msg.to_owned(),
-                    status,
-                    raw_body: Some(raw_str.to_owned()),
-                    data: None,
-                    http: None,
-                    retry_after_ms: None,
-                    rate_limit: None,
-                },
-            )));
+                .and_then(|c| u16::try_from(c).ok())
+                .filter(|c| (100..=599).contains(c));
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message: msg.to_owned(),
+                status,
+                raw_body: Some(raw_str.to_owned()),
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
         }
 
         let mut choice = chunk.first_choice;
@@ -2193,16 +2269,25 @@ impl ParserState {
             ));
         }
 
-        let Some(choice) = choice else {
+        let Some(mut choice) = choice else {
             return Ok(());
         };
 
         let mut choice_finish: Option<FinishDetails> = None;
 
-        if let Some(raw_reason) = choice.finish_reason.as_deref() {
+        if let Some(raw_reason) = choice.finish_reason.as_deref().filter(|s| !s.is_empty()) {
             let mut details = map_finish_reason(raw_reason, raw_str)?;
             if let Some(native_raw) = choice.native_finish_reason.as_deref() {
                 details = details.with_raw(native_raw);
+            }
+            if raw_reason == "content_filter"
+                && let Some(category) = choice
+                    .delta
+                    .as_mut()
+                    .and_then(|d| d.copilot_annotation.take())
+                    .or(choice.content_filter_result)
+            {
+                details = details.with_detail(category);
             }
             choice_finish = Some(details);
         }
@@ -2234,9 +2319,9 @@ impl ParserState {
             // 1. Reasoning delta & structured reasoning_details
             let scalar = match extract_reasoning_delta(
                 &mut delta,
-                self.observed_reasoning_field
+                self.configured_reasoning_field
                     .as_deref()
-                    .or(self.configured_reasoning_field.as_deref()),
+                    .or(self.observed_reasoning_field.as_deref()),
             ) {
                 Some((field, text)) => {
                     if self.observed_reasoning_field.is_none() {
@@ -2256,11 +2341,15 @@ impl ParserState {
                 self.reasoning_opaque = Some(op.into_owned());
             }
 
-            let reasoning_text = detail_delta
-                .as_deref()
-                .filter(|d| !d.is_empty())
-                .and_then(|d| detail_text(d, self.reasoning_text == ReasoningTextState::Seen))
-                .or_else(|| scalar.map(Cow::into_owned));
+            // Prefer scalar reasoning and only fall back to `reasoning_details` before any
+            // scalar reasoning has streamed, so trailing signed `reasoning.text` blocks and
+            // Kimi `summary` entries do not duplicate it.
+            let reasoning_text = scalar.map(Cow::into_owned).or_else(|| {
+                (self.reasoning_text == ReasoningTextState::Unseen)
+                    .then_some(detail_delta.as_deref()?)
+                    .filter(|d| !d.is_empty())
+                    .and_then(detail_text)
+            });
 
             let has_visible_or_tool = delta.content.as_deref().is_some_and(|s| !s.is_empty())
                 || delta.refusal.as_deref().is_some_and(|s| !s.is_empty())
@@ -2321,8 +2410,7 @@ impl ParserState {
                     text: refusal.into_owned(),
                     native: None,
                 }));
-                choice_finish =
-                    Some(FinishDetails::new(FinishReason::ContentFilter).with_raw("refusal"));
+                self.refused = true;
             }
 
             // 4. Streaming tool_calls deltas
@@ -2335,11 +2423,7 @@ impl ParserState {
         }
 
         if let Some(finish) = choice_finish {
-            let incomplete_tools = matches!(
-                finish.reason,
-                FinishReason::ContentFilter | FinishReason::Length
-            );
-            if !incomplete_tools && self.finish.is_none() {
+            if can_finalize_tools(finish.reason) && self.finish.is_none() {
                 if self
                     .tools
                     .values()
@@ -2379,7 +2463,24 @@ impl ParserState {
             self.latest_tool_index.unwrap_or(position)
         };
         let fallback_id = self.tool_id_at(fallback);
-        let index = tc.index.or(matched).unwrap_or_else(|| {
+        // Some (Ollama) send every parallel call at the same `index`, each with a new `id`: that `index` then names
+        // the newest call.
+        let wire = tc.index.map(|index| {
+            self.tool_index_aliases
+                .get(&index)
+                .copied()
+                .unwrap_or(index)
+        });
+        let reused = match (tc_id, wire.and_then(|index| self.tool_id_at(index))) {
+            (Some(id), Some(occupant)) => occupant != id,
+            _ => false,
+        };
+        let slot = if reused {
+            Some(matched.unwrap_or(self.next_tool_index))
+        } else {
+            wire
+        };
+        let index = slot.or(matched).unwrap_or_else(|| {
             if let (Some(id), Some(existing)) = (tc_id, fallback_id)
                 && existing != id
             {
@@ -2388,9 +2489,12 @@ impl ParserState {
                 fallback
             }
         });
+        if let (true, Some(raw)) = (reused, tc.index) {
+            self.tool_index_aliases.insert(raw, index);
+        }
 
         self.latest_tool_index = Some(index);
-        self.next_tool_index = self.next_tool_index.max(index + 1);
+        self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
 
         let name = tc
             .function
@@ -2434,7 +2538,6 @@ impl ParserState {
                     name: active.name.clone(),
                     namespace: None,
                     text: fragment,
-                    input: None,
                 }));
             }
             if active.extra_content.is_none() && extra.is_some() {
@@ -2459,7 +2562,10 @@ impl ParserState {
                 pending.extra_content = extra;
             }
 
-            if let (Some(id), Some(name)) = (pending.id.take(), pending.name.take()) {
+            if pending.id.is_some()
+                && pending.name.is_some()
+                && let (Some(id), Some(name)) = (pending.id.take(), pending.name.take())
+            {
                 let arguments = std::mem::take(&mut pending.arguments);
                 let extra_content = pending.extra_content.take();
                 *slot = ToolSlot::Active(ActiveTool {
@@ -2483,7 +2589,6 @@ impl ParserState {
                         name,
                         namespace: None,
                         text: arguments,
-                        input: None,
                     }));
                 }
             }
@@ -2522,9 +2627,9 @@ impl ParserState {
 
     fn reasoning_delta_metadata(&self) -> Option<NativeMetadata> {
         let field = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())?;
+            .or(self.observed_reasoning_field.as_deref())?;
         let mut inner = Map::with_capacity(1);
         inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         let mut meta = NativeMetadata::new();
@@ -2535,9 +2640,9 @@ impl ParserState {
     fn reasoning_final_metadata(&self) -> Option<NativeMetadata> {
         let mut inner = Map::new();
         if let Some(field) = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())
+            .or(self.observed_reasoning_field.as_deref())
         {
             inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         }
@@ -2600,7 +2705,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: openai_freeform::STREAM_END.to_owned(),
-                    input: None,
                 }));
                 let spec = self.custom_tools.get(&tool.name);
                 if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&closed)
@@ -2641,14 +2745,13 @@ impl ParserState {
         self.stream_phase = StreamPhase::Finalized;
 
         if self.finish.is_none() && self.require_finish_reason {
-            return Err(AiError::new(AiErrorReason::Provider {
-                message: "OpenAI Chat stream ended without finish_reason".into(),
-                body: None,
-                http: None,
-                code: None,
-                problem: ProviderProblem::IncompleteStream,
-                retry_after_ms: None,
-            }));
+            return Err(AiError::new(
+                AiErrorReason::Provider {
+                    problem: ProviderProblem::IncompleteStream,
+                    retry_after: None,
+                },
+                "OpenAI Chat stream ended without finish_reason",
+            ));
         }
 
         let mut events = Vec::new();
@@ -2660,9 +2763,7 @@ impl ParserState {
             self.finished_tool_events.extend(flushed);
         }
         let tool_events = std::mem::take(&mut self.finished_tool_events);
-        let has_tool_calls = tool_events
-            .iter()
-            .any(|e| matches!(e, StreamEvent::ToolCall(_)));
+        let has_tool_calls = !tool_events.is_empty();
         events.extend(tool_events);
 
         let mut finish = self.finish.take().unwrap_or_else(|| {
@@ -2674,6 +2775,10 @@ impl ParserState {
         });
         if finish.reason == FinishReason::Stop && has_tool_calls {
             finish.reason = FinishReason::ToolCalls;
+        }
+        if self.refused && finish.reason == FinishReason::Stop {
+            finish.reason = FinishReason::ContentFilter;
+            finish.raw = Some("refusal".into());
         }
 
         events.push(StreamEvent::Finish(FinishEvent {
@@ -2719,22 +2824,24 @@ fn extract_reasoning_delta<'a, 'c>(
 
 fn map_finish_reason(raw: &str, body: &str) -> Result<FinishDetails> {
     match raw {
-        "error" => Err(AiError::new(AiErrorReason::Provider {
-            message: "Provider reported an error (finish_reason: error)".into(),
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Unknown,
-            retry_after_ms: None,
-        })),
-        "network_error" => Err(AiError::new(AiErrorReason::Provider {
-            message: "Provider reported a network error (finish_reason: network_error)".into(),
-            body: Some(body.to_owned()),
-            http: None,
-            code: reported_code(Some(body), None),
-            problem: ProviderProblem::Internal,
-            retry_after_ms: None,
-        })),
+        "error" => Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Unknown,
+                retry_after: None,
+            },
+            "Provider reported an error (finish_reason: error)",
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None))),
+        "network_error" => Err(AiError::new(
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                retry_after: None,
+            },
+            "Provider reported a network error (finish_reason: network_error)",
+        )
+        .with_body(Some(body.to_owned()))
+        .with_code(reported_code(Some(body), None))),
         "stop" | "end" => Ok(FinishDetails::new(FinishReason::Stop).with_raw(raw)),
         "length" | "model_context_window_exceeded" => {
             Ok(FinishDetails::new(FinishReason::Length).with_raw(raw))
@@ -2831,8 +2938,44 @@ mod tests {
             .base_url("https://api.openai.com/v1")
             .api(api())
             .build_builtin()
-            .model("gpt-4.1-mini");
-        ParserState::from_request(&Request::prompt(model, "hi"))
+            .try_model("gpt-4.1-mini")
+            .unwrap();
+        ParserState::from_request(&TextRequest::prompt(model, "hi"))
+    }
+
+    #[test]
+    fn keeps_parallel_calls_apart_when_each_new_id_reuses_index_zero() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        for chunk in [
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_paris","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_london","function":{"name":"lookup","arguments":"{\"city\":\""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"London\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ] {
+            state.step_str_into(chunk, &mut out).unwrap();
+        }
+        out.extend(state.finalize().unwrap());
+        let calls: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id.clone(), call.input.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                (
+                    "call_paris".to_owned(),
+                    serde_json::json!({ "city": "Paris" })
+                ),
+                (
+                    "call_london".to_owned(),
+                    serde_json::json!({ "city": "London" })
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -2867,5 +3010,517 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            !out.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))),
+            "unexpected tool call emitted on unknown finish_reason"
+        );
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+
+        let mut missing_id = test_state();
+        let mut missing_out = VecDeque::new();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"arguments":"{}"}}]}}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_out.extend(missing_id.finalize().unwrap());
+        assert!(
+            !missing_out
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            missing_out.back(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::Unknown
+        ));
+    }
+
+    #[test]
+    fn empty_finish_reason_is_ignored_and_does_not_drop_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]},"finish_reason":""}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(out.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "call_1" && tc.name == "lookup"
+        )));
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::ToolCalls
+                    && f.finish.raw.as_deref() == Some("tool_calls")
+        ));
+    }
+
+    #[test]
+    fn content_filter_populates_detail_from_annotations_and_results() {
+        let run = |frame: &str| {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            state.step_str_into(frame, &mut out).unwrap();
+            out.extend(state.finalize().unwrap());
+            match out.pop_back() {
+                Some(StreamEvent::Finish(f)) => f.finish,
+                other => panic!("expected finish event, got {other:?}"),
+            }
+        };
+
+        let copilot = run(
+            r#"{"choices":[{"delta":{"copilot_annotations":{"TextCopyright":[{"start":0}]}},"content_filter_results":{"hate":{"filtered":true}},"finish_reason":"content_filter"}]}"#,
+        );
+        assert_eq!(copilot.reason, FinishReason::ContentFilter);
+        assert_eq!(copilot.detail.as_deref(), Some("TextCopyright"));
+
+        let azure = run(
+            r#"{"choices":[{"delta":{},"content_filter_results":{"hate":{"filtered":false},"violence":{"filtered":true},"self_harm":{"filtered":true}},"finish_reason":"content_filter"}]}"#,
+        );
+        assert_eq!(azure.reason, FinishReason::ContentFilter);
+        assert_eq!(azure.detail.as_deref(), Some("violence"));
+
+        let falsy = run(
+            r#"{"choices":[{"delta":{"copilot_annotations":{"empty":"","zero":0,"nil":null,"off":false}},"content_filter_results":{"hate":{"filtered":false}},"finish_reason":"content_filter"}]}"#,
+        );
+        assert_eq!(falsy.detail, None);
+
+        let sensitive = run(
+            r#"{"choices":[{"delta":{},"content_filter_results":{"hate":{"filtered":true}},"finish_reason":"sensitive"}]}"#,
+        );
+        assert_eq!(sensitive.reason, FinishReason::ContentFilter);
+        assert_eq!(sensitive.detail, None);
+    }
+
+    #[test]
+    fn refusal_only_rewrites_stop_finish_reason() {
+        let run = |frames: &[&str]| {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for frame in frames {
+                state.step_str_into(frame, &mut out).unwrap();
+            }
+            out.extend(state.finalize().unwrap());
+            match out.pop_back() {
+                Some(StreamEvent::Finish(f)) => f.finish,
+                other => panic!("expected finish event, got {other:?}"),
+            }
+        };
+
+        let stop = run(&[
+            r#"{"choices":[{"delta":{"refusal":"Cannot comply."}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ]);
+        assert_eq!(stop.reason, FinishReason::ContentFilter);
+        assert_eq!(stop.raw.as_deref(), Some("refusal"));
+
+        let length = run(&[
+            r#"{"choices":[{"delta":{"refusal":"Cannot"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"length"}]}"#,
+        ]);
+        assert_eq!(length.reason, FinishReason::Length);
+        assert_eq!(length.raw.as_deref(), Some("length"));
+
+        let tool_calls = run(&[
+            r#"{"choices":[{"delta":{"refusal":"Cannot"}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+        ]);
+        assert_eq!(tool_calls.reason, FinishReason::ToolCalls);
+        assert_eq!(tool_calls.raw.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn preserves_tool_call_id_and_name_split_across_chunks() {
+        for frames in [
+            [
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"{\"q\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"\"a\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ],
+            [
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"\"a\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ],
+        ] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for frame in frames {
+                state.step_str_into(frame, &mut out).unwrap();
+            }
+            out.extend(state.finalize().unwrap());
+            assert!(
+                out.iter().any(|e| matches!(
+                    e,
+                    StreamEvent::ToolCall(tc)
+                        if tc.id == "call_1"
+                            && tc.name == "lookup"
+                            && tc.input == serde_json::json!({ "q": "a" })
+                )),
+                "missing assembled tool call in {out:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn decode_chat_stream_drops_buffered_events_from_failing_chunk() {
+        let model = Provider::builder("openai")
+            .base_url("https://api.openai.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("gpt-4.1-mini")
+            .unwrap();
+        let request = TextRequest::prompt(model, "hi");
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let response = ExecutedResponse {
+            url: "https://api.openai.com/v1/chat/completions".to_owned(),
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Box::pin(futures_util::stream::iter(vec![Ok(bytes::Bytes::from(
+                payload,
+            ))])),
+        };
+        let mut stream = decode_chat_stream(&request, response);
+        let first = stream.next().await.expect("expected error item");
+        assert!(first.is_err(), "expected Err, got {first:?}");
+        let rest = stream.next().await;
+        assert!(
+            rest.is_none(),
+            "unexpected event yielded after Err: {rest:?}"
+        );
+    }
+
+    #[test]
+    fn tool_call_index_usize_max_does_not_overflow() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        let frame = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{},"id":"call_max","function":{{"name":"lookup","arguments":"{{}}"}}}}]}}}}]}}"#,
+            usize::MAX
+        );
+        state.step_str_into(&frame, &mut out).unwrap();
+        assert_eq!(state.next_tool_index, usize::MAX);
+    }
+
+    #[test]
+    fn encodes_cache_control_and_affinity_from_cache_capabilities() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::messages::SystemPart;
+        use crate::schema::options::{
+            CacheCapabilities, CacheHint, CacheTarget, CacheTierConfig, Capabilities,
+            ExplicitCacheCapability,
+        };
+
+        let provider = Provider::builder("custom")
+            .base_url("https://api.example.test/v1")
+            .api(api())
+            .build_builtin();
+
+        // cache.explicit enables cache_control and cache.affinity enables prompt_cache_key.
+        let enabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: Some(4),
+                            targets: Some(vec![CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: Some(true),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let req = apply_cache_policy(
+            TextRequest::prompt(enabled, "hi")
+                .system("sys")
+                .affinity("sess-1"),
+        );
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        assert_eq!(body.get("prompt_cache_key"), Some(&json!("sess-1")));
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            serialized.contains("\"cache_control\""),
+            "expected cache_control in {serialized}"
+        );
+
+        // cache: false suppresses manual cache_control even when explicit_cache is Some(All).
+        let disabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let mut part = SystemPart::new("sys");
+        part.cache = Some(CacheHint::ephemeral());
+        let req = TextRequest::prompt(disabled, "hi").system_parts([part]);
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            !serialized.contains("\"cache_control\""),
+            "unexpected cache_control in {serialized}"
+        );
+    }
+
+    #[test]
+    fn configured_reasoning_field_wins_over_observed_fallback() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::Compatibility;
+
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"fallback"}}]}"#,
+            r#"{"choices":[{"delta":{"thought":"primary","reasoning_content":"ignored"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let model = Provider::builder("custom")
+                .base_url("https://api.example.test/v1")
+                .api(api())
+                .build_builtin()
+                .try_model_with(
+                    "m",
+                    ModelDefinition::default().compatibility(Compatibility {
+                        reasoning_field: Some("thought".into()),
+                        ..Compatibility::default()
+                    }),
+                )
+                .unwrap();
+            let mut state = ParserState::from_request(&TextRequest::prompt(model, "hi"));
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let deltas: Vec<_> = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some((
+                        d.text.as_str(),
+                        d.native
+                            .as_ref()
+                            .and_then(|m| m.get("custom"))
+                            .and_then(|m| m.get("reasoningField"))
+                            .and_then(Value::as_str),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                deltas,
+                vec![("fallback", Some("thought")), ("primary", Some("thought"))]
+            );
+
+            let end_field = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("custom"))
+                    .and_then(|m| m.get("reasoningField"))
+                    .and_then(Value::as_str),
+                _ => None,
+            });
+            assert_eq!(end_field, Some("thought"));
+        }
+    }
+
+    #[test]
+    fn skips_trailing_reasoning_detail_text_after_scalar_reasoning() {
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"Think "}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_content":"hard."}}]}"#,
+            r#"{"choices":[{"delta":{"reasoning_details":[{"type":"reasoning.text","text":"Think hard.","signature":"sig-abc","format":"anthropic-claude-v1","index":0}]}}]}"#,
+            r#"{"choices":[{"delta":{"content":"Done"},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let reasoning: String = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some(d.text.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(reasoning, "Think hard.");
+
+            let details = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("openai"))
+                    .and_then(|m| m.get("reasoningDetails")),
+                _ => None,
+            });
+            assert_eq!(
+                details,
+                Some(&json!([{
+                    "type": "reasoning.text",
+                    "text": "Think hard.",
+                    "signature": "sig-abc",
+                    "format": "anthropic-claude-v1",
+                    "index": 0,
+                }]))
+            );
+        }
+    }
+
+    #[test]
+    fn classifies_string_message_less_and_numeric_status_stream_errors() {
+        fn stream_error(frame: &str) -> AiError {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            state.step_str_into(frame, &mut out).unwrap_err()
+        }
+
+        let string_frame = r#"{"error":"Rate limit exceeded"}"#;
+        let string_error = stream_error(string_frame);
+        assert!(matches!(
+            string_error.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        assert_eq!(string_error.message(), "Rate limit exceeded");
+        assert_eq!(string_error.body(), Some(string_frame));
+        assert!(string_error.is_retryable());
+
+        let message_less_frame = r#"{"error":{"code":502,"details":{"opaque":true}}}"#;
+        let message_less_error = stream_error(message_less_frame);
+        assert!(matches!(
+            message_less_error.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::Internal,
+                ..
+            }
+        ));
+        assert_eq!(message_less_error.message(), "OpenAI Chat stream error");
+        assert_eq!(message_less_error.body(), Some(message_less_frame));
+        assert!(message_less_error.is_retryable());
+
+        for code in [0, 1261, 400003] {
+            let overflow_frame =
+                format!(r#"{{"error":{{"code":{code},"type":"context_length_exceeded"}}}}"#);
+            let overflow_error = stream_error(&overflow_frame);
+            assert!(overflow_error.is_context_overflow(), "code {code}");
+            assert!(!overflow_error.is_retryable(), "code {code}");
+            assert_eq!(overflow_error.body(), Some(overflow_frame.as_str()));
+        }
+
+        let normal_frame =
+            r#"{"error":{"code":429,"message":"Slow down","details":{"opaque":true}}}"#;
+        let normal_error = stream_error(normal_frame);
+        assert!(matches!(
+            normal_error.reason(),
+            AiErrorReason::RateLimit { .. }
+        ));
+        assert_eq!(normal_error.message(), "Slow down");
+        assert_eq!(normal_error.body(), Some(normal_frame));
+        assert!(normal_error.is_retryable());
+
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter().any(
+                |event| matches!(event, StreamEvent::TextDelta(delta) if delta.text == "Hello")
+            )
+        );
+    }
+
+    #[test]
+    fn malformed_tool_call_only_finishes_as_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{bad"}}]},"finish_reason":"stop"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolInputError(_)))
+        );
+        assert!(
+            !out.iter()
+                .any(|event| matches!(event, StreamEvent::ToolCall(_)))
+        );
+        let finish = out
+            .iter()
+            .find_map(StreamEvent::as_finish)
+            .expect("finish event");
+        assert_eq!(finish.finish.reason, FinishReason::ToolCalls);
     }
 }

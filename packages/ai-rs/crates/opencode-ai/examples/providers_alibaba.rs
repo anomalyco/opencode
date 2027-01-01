@@ -3,26 +3,27 @@
 #[cfg(feature = "alibaba")]
 mod example {
     use opencode_ai::providers::alibaba::{self, REGION_AP_SOUTHEAST_1};
-    use opencode_ai::{Client, Request, Result, Secret};
+    use opencode_ai::{Client, Result, Secret, TextRequest};
 
     pub async fn run(client: &Client) -> Result<String> {
         // #region alibaba
         // Configure an explicit region (or `.workspace_id(...)` / `provider_base_url(...)`).
         // Without `.api_key(...)`, Alibaba reads `DASHSCOPE_API_KEY`, then `ALIBABA_API_KEY`.
-        let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)?.api_key(Secret::new("fixture"));
+        let provider =
+            alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)?.api_key(Secret::new("fixture"));
 
         // Default language API is Chat Completions; Messages and Responses are also served.
         let chat = provider.model("qwen3.8-max");
-        let _messages = alibaba::messages_model(&provider, "qwen3.8-max");
-        let _responses = alibaba::responses_model(&provider, "qwen3.8-max");
+        let _messages = provider.messages("qwen3.8-max");
+        let _responses = provider.responses("qwen3.8-max");
 
         let answer = client
             .text(
-                Request::prompt(
+                TextRequest::prompt(
                     chat,
                     "What is 173 multiplied by 219? Reply with only the final integer.",
                 )
-                .native_entry("reasoningEffort", "low")
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
             .await?;
@@ -32,20 +33,23 @@ mod example {
 
     pub async fn run_hosted_code_interpreter(client: &Client) -> Result<String> {
         // #region alibaba-hosted-tools
-        let provider = alibaba::provider(REGION_AP_SOUTHEAST_1)?.api_key(Secret::new("fixture"));
-        let model = alibaba::responses_model(&provider, "qwen3.8-max");
+        let provider =
+            alibaba::Alibaba::region(REGION_AP_SOUTHEAST_1)?.api_key(Secret::new("fixture"));
+        let model = provider.responses("qwen3.8-max");
 
         let answer = client
-            .text(
-                Request::prompt(
+            .generate(
+                TextRequest::prompt(
                     model,
                     "Use the code interpreter to compute the SHA-256 hash of the UTF-8 string hello (no newline). Reply with only the hash.",
                 )
                 .tools([alibaba::code_interpreter()])
-                .native_entry("reasoningEffort", "low")
+                .reasoning(opencode_ai::ReasoningEffort::Low)
                 .max_tokens(4096),
             )
-            .await?;
+            .await?
+            .message
+            .text();
         // #endregion
         Ok(answer)
     }

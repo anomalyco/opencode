@@ -1,13 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { Protocol } from "../route/protocol.js"
-import {
-  AIError,
-  StreamEvent,
-  type LanguageModelCompatibility,
-  type LLMRequest,
-  type Capabilities,
-} from "../schema/index.js"
+import { AIError, StreamEvent, type Compatibility, type TextRequest, type Capabilities } from "../schema/index.js"
 import { classifyProviderFailure } from "../provider-error.js"
 import { OpenAIChat } from "./openai-chat.js"
 import { JsonObject, optionalArray, optionalNull, ProviderShared } from "./shared.js"
@@ -101,7 +95,6 @@ const Event = Schema.StructWithRest(
     ...OpenAIChat.OpenAIChatEvent.schema.fields,
     choices: optionalNull(Schema.Array(Choice)),
     usage: optionalNull(Usage),
-    error: optionalNull(Schema.Union([Schema.String, OpenAIChat.OpenAIChatEvent.schema.fields.error.schema])),
     issues: optionalArray(
       Schema.Struct({
         message: Schema.String,
@@ -127,7 +120,7 @@ const MARKER = "__ENCRYPTED_REASONING__"
 // Request lowering
 // ---------------------------------------------------------------------------
 
-const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMRequest) {
+const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: TextRequest) {
   const options = yield* ProviderShared.validateWith(Schema.decodeUnknownEffect(Options))(request.native ?? {})
   const body = yield* OpenAIChat.fromRequest(request, {
     cacheControl: cacheControl(),
@@ -171,8 +164,11 @@ const fromRequest = Effect.fn("VeniceChat.fromRequest")(function* (request: LLMR
         .filter(([, value]) => value !== undefined)
         .map(([key, value]) => [key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`), value]),
     ),
+    prompt_cache_key: ProviderShared.sendsPromptCacheKey(request)
+      ? (options.promptCacheKey ?? body.prompt_cache_key)
+      : undefined,
     prompt_cache_retention: options.promptCacheRetention ?? body.prompt_cache_retention,
-    parallel_tool_calls: options.parallelToolCalls,
+    parallel_tool_calls: options.parallelToolCalls ?? body.parallel_tool_calls,
     min_p: options.minP,
     top_k: request.topK,
     repetition_penalty: options.repetitionPenalty,
@@ -293,7 +289,7 @@ const onHalt = Effect.fnUntraced(function* (state: State) {
 
 export const compatibility = {
   maxTokensField: "max_completion_tokens",
-} satisfies LanguageModelCompatibility
+} satisfies Compatibility
 
 export const capabilities = { cache: { affinity: true } } satisfies Capabilities
 

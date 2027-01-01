@@ -1,0 +1,327 @@
+/// Unit tests for `extras.blood`.
+namespace ai
+
+// ---------------------------------------------------------------------------
+// Unit tests
+// ---------------------------------------------------------------------------
+
+priv fn aix_test_near(got: f64, want: f64) -> bool {
+    if !std.f64.is_finite(got) || !std.f64.is_finite(want) { return false }
+    let scale: f64 = if want.abs() < 1.0 { 1.0 } else { want.abs() }
+    (got - want).abs() <= 1.0e-12 * scale
+}
+
+priv fn aix_test_opt_near(got: Option<f64>, want: f64) -> bool {
+    match got { .Some(v) => aix_test_near(v, want), .None => false }
+}
+
+priv fn aix_test_str_at(v: std.json.Value, idx: u64, want: str) -> bool {
+    match ais_opt_at(v, idx) {
+        .Some(.Str { value }) => value == want,
+        .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => false,
+    }
+}
+
+priv fn aix_test_val_ext_err(req: ExtractionRequest, resp: ExtractionResponse) -> Option<ErrorKind> {
+    match validate_extraction_response(req, resp) {
+        .Ok(()) => .None,
+        .Err(err) => .Some(err.kind),
+    }
+}
+
+priv fn aix_test_ext_err(status: u16, body: str) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: ExtractionResponse = decode_extraction_response(status, body)?
+        .None
+    } catch { Error { kind, .. } => .Some(kind) }
+    r
+}
+
+priv fn aix_test_ext_err_has_msg(status: u16, body: str, want: str) -> bool {
+    let r: bool = try {
+        let _: ExtractionResponse = decode_extraction_response(status, body)?
+        false
+    } catch { Error { message, .. } => message == want }
+    r
+}
+
+priv fn aix_test_compact_err(status: u16, body: str) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: CompactResponse = decode_compact_response(status, body)?
+        .None
+    } catch { Error { kind, .. } => .Some(kind) }
+    r
+}
+
+priv fn aix_test_chat_err(status: u16, body: str) -> Option<ErrorKind> {
+    let r: Option<ErrorKind> = try {
+        let _: ChatCompletionResponse = decode_chat_completion_response(status, body)?
+        .None
+    } catch { Error { kind, .. } => .Some(kind) }
+    r
+}
+
+test "aix_build_extraction_request_structured_and_raw" {
+    let body: str = build_extraction_request_body(ExtractionRequest {
+        model: "@cf/cloudflare/clairic",
+        state: "Invoice \"INV-1\"\\line\ntotal 1080 USD",
+        fields: [
+            ExtractionFieldSpec { name: "invoiceNumber", kind: "text" },
+            ExtractionFieldSpec { name: "dueDate", kind: "date", description: "Issue date plus net days" },
+            ExtractionFieldSpec { name: "total", kind: "number", description: "Amount due", raw_schema_json: "{\"unit\":\"USD\",\"decimals\":2}" },
+            ExtractionFieldSpec { name: "status", kind: "text", enum_values: ["paid", "open"], nullable: true },
+            ExtractionFieldSpec { name: "invoiceNumber", kind: "ignored_dup" },
+            ExtractionFieldSpec { name: "", kind: "ignored_empty" },
+            ExtractionFieldSpec { name: "override", kind: "text", raw_schema_json: "{\"type\":\"list\",\"items\":\"text\"}" },
+        ],
+    })
+    let root: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert ai.internal.json_str(root, "model") == .Some("@cf/cloudflare/clairic")
+    assert ai.internal.json_str(root, "state") == .Some("Invoice \"INV-1\"\\line\ntotal 1080 USD")
+    let .Some(fields) = ai.internal.json_get(root, "fields") else { assert false; return }
+    let .Some(inv) = ai.internal.json_get(fields, "invoiceNumber") else { assert false; return }
+    assert ai.internal.json_str(inv, "type") == .Some("text") && ai.internal.json_get(inv, "instructions").is_none() && ai.internal.json_get(inv, "nullable").is_none()
+    let .Some(due) = ai.internal.json_get(fields, "dueDate") else { assert false; return }
+    assert ai.internal.json_str(due, "instructions") == .Some("Issue date plus net days")
+    let .Some(tot) = ai.internal.json_get(fields, "total") else { assert false; return }
+    assert ai.internal.json_str(tot, "type") == .Some("number") && ai.internal.json_str(tot, "unit") == .Some("USD") && ai.internal.json_u64(tot, "decimals") == .Some(2u64)
+    let .Some(st) = ai.internal.json_get(fields, "status") else { assert false; return }
+    let .Some(ev) = ai.internal.json_get(st, "enum") else { assert false; return }
+    assert ai.internal.json_bool(st, "nullable") == .Some(true) && aix_test_str_at(ev, 0u64, "paid") && aix_test_str_at(ev, 1u64, "open")
+    let .Some(ov) = ai.internal.json_get(fields, "override") else { assert false; return }
+    assert ai.internal.json_str(ov, "type") == .Some("list") && ai.internal.json_str(ov, "items") == .Some("text")
+
+    let raw_root: std.json.Value = std.json.decode<std.json.Value>(build_extraction_request_body(ExtractionRequest {
+        model: "clairic", state: "hi", raw_fields_json: " { \"x\": { \"type\": \"number\" } } ",
+    }))?
+    let .Some(raw_fields) = ai.internal.json_get(raw_root, "fields") else { assert false; return }
+    assert ai.internal.json_get(raw_fields, "x").is_some()
+    let bad_root: std.json.Value = std.json.decode<std.json.Value>(build_extraction_request_body(ExtractionRequest {
+        model: "clairic", state: "hi", raw_fields_json: "not-json",
+    }))?
+    let .Some(bad_fields) = ai.internal.json_get(bad_root, "fields") else { assert false; return }
+    assert std.json.encode<std.json.Value>(bad_fields) == "{}"
+}
+
+test "aix_decode_extraction_cloudflare_envelope" {
+    let body: str = "{\"result\":{\"model\":\"clairic\",\"answers\":{\"invoiceNumber\":{\"type\":\"text\",\"p_null\":0.000005373362000682391,\"span\":[8,16],\"guess\":\"INV-2291\",\"confidence\":0.9999842643737793,\"value\":\"INV-2291\"},\"total\":{\"type\":\"number\",\"p_null\":5.380287575462717e-7,\"guess\":1080,\"confidence\":0.9999545827141966,\"value\":1080},\"contacts\":{\"type\":\"list\",\"value\":[\"Dana Ruiz\",\"Priya Shah\"],\"spans\":[[120,129],[131,141]],\"confidence\":0.999993443529213},\"poNumber\":{\"type\":\"text\",\"p_null\":0.9999990463256836,\"span\":[8,16],\"guess\":\"INV-2291\",\"confidence\":0.9991962313652039,\"value\":null}},\"truncated\":false,\"usage\":{\"input_tokens\":591,\"output_tokens\":0,\"passes\":3}},\"success\":true,\"errors\":[],\"messages\":[]}"
+    let resp: ExtractionResponse = decode_extraction_response(200u16, body)?
+    assert resp.model == "clairic" && resp.raw_json == body && resp.answers.len() == 4u64
+    assert resp.answers[0u64].name == "invoiceNumber" && resp.answers[0u64].kind == "text" && !resp.answers[0u64].is_null
+    assert resp.answers[0u64].value_json == "\"INV-2291\"" && resp.answers[0u64].guess_json == "\"INV-2291\""
+    assert resp.answers[0u64].span_start == .Some(8u64) && resp.answers[0u64].span_end == .Some(16u64)
+    assert aix_test_opt_near(resp.answers[0u64].confidence, 0.9999842643737793) && aix_test_opt_near(resp.answers[0u64].p_null, 0.000005373362000682391)
+    assert resp.answers[1u64].name == "total" && resp.answers[1u64].value_json == "1080" && resp.answers[1u64].span_start.is_none()
+    assert resp.answers[2u64].name == "contacts" && resp.answers[2u64].guess_json == "" && resp.answers[2u64].p_null.is_none()
+    let contacts_val: std.json.Value = std.json.decode<std.json.Value>(resp.answers[2u64].value_json)?
+    assert aix_test_str_at(contacts_val, 0u64, "Dana Ruiz") && aix_test_str_at(contacts_val, 1u64, "Priya Shah")
+    assert resp.answers[3u64].name == "poNumber" && resp.answers[3u64].is_null && resp.answers[3u64].value_json == "null" && resp.answers[3u64].guess_json == "\"INV-2291\""
+    let usage_val: std.json.Value = std.json.decode<std.json.Value>(resp.usage_json)?
+    assert ai.internal.json_u64(usage_val, "input_tokens") == .Some(591u64) && ai.internal.json_u64(usage_val, "passes") == .Some(3u64)
+}
+
+test "aix_decode_extraction_bare_payload" {
+    let resp: ExtractionResponse = decode_extraction_response(200u16, "{\"model\":\"clairic\",\"answers\":{\"code\":{\"type\":\"text\",\"value\":\"OK\"},\"empty\":{\"type\":\"number\",\"value\":null}}}")?
+    assert resp.model == "clairic" && resp.usage_json == "" && resp.answers.len() == 2u64
+    assert resp.answers[0u64].name == "code" && resp.answers[0u64].value_json == "\"OK\"" && !resp.answers[0u64].is_null && resp.answers[0u64].confidence.is_none()
+    assert resp.answers[1u64].name == "empty" && resp.answers[1u64].is_null && resp.answers[1u64].value_json == "null"
+}
+
+test "aix_decode_extraction_rejects_errors_and_malformed" {
+    assert aix_test_ext_err(401u16, "unauthorized") == .Some(.Authentication)
+    assert aix_test_ext_err(429u16, "rate_limit_exceeded") == .Some(.RateLimit)
+    assert aix_test_ext_err(500u16, "internal error") == .Some(.ProviderInternal)
+    assert aix_test_ext_err(302u16, "redirect").is_some()
+    let cf_fail: str = "{\"success\":false,\"errors\":[{\"code\":7003,\"message\":\"bad input\"}],\"result\":{}}"
+    assert aix_test_ext_err(200u16, cf_fail) == .Some(.InvalidOutput) && aix_test_ext_err_has_msg(200u16, cf_fail, "bad input")
+    assert aix_test_ext_err(200u16, "{\"success\":false}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"success\":\"yes\",\"answers\":{}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"result\":null}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"model\":\"clairic\"}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":[]}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"a\":{\"value\":1,\"span\":[1]}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"a\":{\"value\":1,\"span\":[-1,2]}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"a\":{\"value\":1,\"confidence\":\"high\"}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"a\":{\"value\":1},\"a\":{\"value\":2}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "not json") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"missing\":{}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"missing\":{\"type\":\"text\"}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"total\":{\"type\":\"number\",\"value\":\"lots\"}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"total\":{\"type\":\"number\",\"value\":true}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "{\"answers\":{\"total\":{\"type\":\"number\",\"value\":1e400}}}") == .Some(.InvalidOutput)
+    assert aix_test_ext_err(200u16, "[]") == .Some(.InvalidOutput) && aix_test_ext_err(200u16, "") == .Some(.InvalidOutput)
+}
+
+test "aix_validate_extraction_response_checks_requested_fields" {
+    let resp: ExtractionResponse = decode_extraction_response(200u16, "{\"answers\":{\"code\":{\"type\":\"text\",\"value\":\"OK\"},\"total\":{\"value\":null},\"extra\":{\"value\":1}}}")?
+    let ok_req: ExtractionRequest = ExtractionRequest {
+        model: "clairic",
+        state: "hi",
+        fields: [
+            ExtractionFieldSpec { name: "code", kind: "text" },
+            ExtractionFieldSpec { name: "total", kind: "number" },
+        ],
+    }
+    assert aix_test_val_ext_err(ok_req, resp) == .None
+    let miss_req: ExtractionRequest = ExtractionRequest {
+        model: "clairic",
+        state: "hi",
+        fields: [
+            ExtractionFieldSpec { name: "code", kind: "text" },
+            ExtractionFieldSpec { name: "due", kind: "date" },
+        ],
+    }
+    assert aix_test_val_ext_err(miss_req, resp) == .Some(.InvalidOutput)
+    let raw_req: ExtractionRequest = ExtractionRequest {
+        model: "clairic",
+        state: "hi",
+        raw_fields_json: "{\"code\":{\"type\":\"text\"},\"missing\":{\"type\":\"text\"}}",
+    }
+    assert aix_test_val_ext_err(raw_req, resp) == .Some(.InvalidOutput)
+    let bad_num_resp: ExtractionResponse = decode_extraction_response(200u16, "{\"answers\":{\"total\":{\"value\":\"lots\"}}}")?
+    let num_req: ExtractionRequest = ExtractionRequest {
+        model: "clairic",
+        state: "hi",
+        fields: [ExtractionFieldSpec { name: "total", kind: "number" }],
+    }
+    assert aix_test_val_ext_err(num_req, bad_num_resp) == .Some(.InvalidOutput)
+}
+
+test "aix_build_compact_request_omits_optional_and_normalizes_input" {
+    let min_root: std.json.Value = std.json.decode<std.json.Value>(build_compact_request_body(CompactRequest {
+        model: "gpt-4.1-mini",
+        input_json: "[{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}]",
+    }))?
+    assert ai.internal.json_str(min_root, "model") == .Some("gpt-4.1-mini") && ai.internal.json_get(min_root, "input").is_some()
+    assert ai.internal.json_get(min_root, "instructions").is_none() && ai.internal.json_get(min_root, "previous_response_id").is_none()
+    assert ai.internal.json_get(min_root, "stream").is_none() && ai.internal.json_get(min_root, "store").is_none()
+
+    let full_root: std.json.Value = std.json.decode<std.json.Value>(build_compact_request_body(CompactRequest {
+        model: "gpt-4.1-mini", input_json: "{}", instructions: "Keep facts concise.", previous_response_id: "resp_prev_1",
+    }))?
+    assert ai.internal.json_str(full_root, "instructions") == .Some("Keep facts concise.")
+    assert ai.internal.json_str(full_root, "previous_response_id") == .Some("resp_prev_1")
+    let .Some(inp) = ai.internal.json_get(full_root, "input") else { assert false; return }
+    assert std.json.encode<std.json.Value>(inp) == "[]"
+}
+
+test "aix_decode_compact_response_full_and_minimal" {
+    let body: str = "{\"id\":\"resp_test_1\",\"object\":\"response.compaction\",\"created_at\":1796970237,\"output\":[{\"id\":\"msg_test_1\",\"type\":\"message\",\"status\":\"completed\",\"role\":\"assistant\",\"phase\":\"commentary\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]},{\"id\":\"cmp_test_1\",\"type\":\"compaction\",\"encrypted_content\":\"opaque-blob\"}],\"usage\":{\"input_tokens\":68,\"input_tokens_details\":{\"cached_tokens\":12,\"cache_write_tokens\":4},\"output_tokens\":106,\"output_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":174,\"cost\":0.0025}}"
+    let resp: CompactResponse = decode_compact_response(200u16, body)?
+    assert resp.id == "resp_test_1" && resp.object_kind == "response.compaction" && resp.created_at == .Some(1796970237u64) && resp.raw_json == body
+    assert resp.output.len() == 2u64
+    assert resp.output[0u64].id == "msg_test_1" && resp.output[0u64].item_type == "message" && resp.output[0u64].role == "assistant" && resp.output[0u64].status == "completed"
+    let item0_raw: std.json.Value = std.json.decode<std.json.Value>(resp.output[0u64].raw_json)?
+    assert ai.internal.json_str(item0_raw, "phase") == .Some("commentary")
+    assert resp.output[1u64].id == "cmp_test_1" && resp.output[1u64].item_type == "compaction" && resp.output[1u64].encrypted_content == "opaque-blob"
+    assert resp.usage.input_tokens == 68u64 && resp.usage.output_tokens == 106u64 && resp.usage.total_tokens == 174u64
+    assert resp.usage.cache_read_tokens == 12u64 && resp.usage.cache_write_tokens == 4u64 && resp.usage.reasoning_tokens == 20u64
+    assert resp.usage.has_cost && aix_test_near(resp.usage.cost_usd, 0.0025)
+
+    let minimal: CompactResponse = decode_compact_response(200u16, "{\"object\":\"response.compaction\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"x\"}]}")?
+    assert minimal.id == "" && minimal.created_at.is_none() && minimal.output.len() == 1u64 && minimal.usage.total_tokens == 0u64 && !minimal.usage.has_cost
+}
+
+test "aix_decode_compact_rejects_errors_and_malformed" {
+    assert aix_test_compact_err(400u16, "{\"error\":{\"message\":\"context_length_exceeded\"}}") == .Some(.ContextOverflow)
+    assert aix_test_compact_err(429u16, "too many requests") == .Some(.RateLimit)
+    assert aix_test_compact_err(503u16, "unavailable") == .Some(.ProviderInternal)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response\",\"output\":[]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"output\":[]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\"}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":{}}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[123]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[{}]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[{\"type\":\"message\",\"role\":\"user\"}]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[{\"type\":\"compaction\"}]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"\"}]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"   \"}]}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{\"object\":\"response.compaction\",\"output\":[{\"type\":\"compaction\",\"encrypted_content\":\"x\"}],\"usage\":\"bad\"}") == .Some(.InvalidOutput)
+    assert aix_test_compact_err(200u16, "{") == .Some(.InvalidOutput)
+}
+
+test "aix_decode_chat_completion_text_reasoning_and_usage" {
+    let body: str = "{\"id\":\"chatcmpl-test-1\",\"object\":\"chat.completion\",\"created\":1796970310,\"model\":\"gpt-4.1-mini\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"custom\",\"refusal\":null,\"annotations\":[]},\"logprobs\":null,\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":15,\"completion_tokens\":1,\"total_tokens\":16,\"prompt_tokens_details\":{\"cached_tokens\":3},\"completion_tokens_details\":{\"reasoning_tokens\":0},\"cost\":0.00125},\"system_fingerprint\":\"fp_test\"}"
+    let resp: ChatCompletionResponse = decode_chat_completion_response(200u16, body)?
+    assert resp.id == "chatcmpl-test-1" && resp.model == "gpt-4.1-mini" && resp.created == .Some(1796970310u64) && resp.system_fingerprint == "fp_test" && resp.raw_json == body
+    assert resp.choices.len() == 1u64 && resp.choices[0u64].index == 0u64 && resp.choices[0u64].role == "assistant"
+    assert resp.choices[0u64].content == "custom" && resp.choices[0u64].refusal == "" && resp.choices[0u64].reasoning == ""
+    assert resp.choices[0u64].finish_reason == "stop" && resp.choices[0u64].raw_finish == "stop"
+    assert resp.usage.input_tokens == 15u64 && resp.usage.output_tokens == 1u64 && resp.usage.cache_read_tokens == 3u64 && resp.usage.total_tokens == 16u64
+    assert resp.usage.has_cost && aix_test_near(resp.usage.cost_usd, 0.00125)
+
+    // Scalar reasoning preference, separate reasoning_tokens normalization, and billed cost rules.
+    let extra: ChatCompletionResponse = decode_chat_completion_response(200u16, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"reasoning_content\":\"think-a\",\"reasoning\":\"think-b\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":50,\"completion_tokens_details\":{\"reasoning_tokens\":20},\"total_tokens\":170,\"cost\":-0.5,\"opencode\":{\"list_cost\":1.25}}}")?
+    assert extra.choices[0u64].reasoning == "think-a" && extra.usage.output_tokens == 70u64 && extra.usage.reasoning_tokens == 20u64 && !extra.usage.has_cost
+
+    let nano: ChatCompletionResponse = decode_chat_completion_response(200u16, "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\",\"reasoning\":\"think-b\"},\"finish_reason\":\"end\"}],\"copilot_usage\":{\"total_nano_aiu\":100000000000}}")?
+    assert nano.choices[0u64].reasoning == "think-b" && nano.choices[0u64].finish_reason == "stop" && nano.choices[0u64].raw_finish == "end"
+    assert nano.usage.has_cost && nano.usage.cost_usd == 1.0
+
+    let ch_usage: ChatCompletionResponse = decode_chat_completion_response(200u16, "{\"usage\":null,\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\",\"usage\":{\"opencode\":{\"tokens\":{\"input\":9,\"output\":4,\"cache_read\":2,\"cache_write_5m\":3,\"cache_write_1h\":5}}}}]}")?
+    assert ch_usage.usage.input_tokens == 9u64 && ch_usage.usage.output_tokens == 4u64 && ch_usage.usage.total_tokens == 13u64
+    assert ch_usage.usage.cache_read_tokens == 2u64 && ch_usage.usage.cache_write_tokens == 8u64
+}
+
+test "aix_decode_chat_completion_tool_calls_refusal_and_finish_reasons" {
+    let body: str = "{\"object\":\"chat.completion\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"k\\\":1}\"}}]},\"finish_reason\":\"tool_calls\"},{\"index\":1,\"message\":{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"stop\"},{\"index\":2,\"message\":{\"role\":\"assistant\",\"content\":null,\"refusal\":\"cannot comply\"},\"finish_reason\":\"stop\"},{\"index\":3,\"message\":{\"role\":\"assistant\",\"content\":\"cut\"},\"finish_reason\":\"model_context_window_exceeded\"},{\"index\":4,\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":\"sensitive\"},{\"index\":5,\"message\":{\"role\":\"assistant\",\"content\":\"x\"},\"finish_reason\":\"other_code\"},{\"index\":6,\"message\":{\"role\":\"assistant\",\"content\":\"y\"},\"finish_reason\":null}]}"
+    let resp: ChatCompletionResponse = decode_chat_completion_response(200u16, body)?
+    assert resp.choices.len() == 7u64
+    assert resp.choices[0u64].finish_reason == "tool-calls" && resp.choices[0u64].raw_finish == "tool_calls" && resp.choices[0u64].tool_calls.len() == 1u64
+    assert resp.choices[0u64].tool_calls[0u64].id == "call_1" && resp.choices[0u64].tool_calls[0u64].name == "lookup" && resp.choices[0u64].tool_calls[0u64].arguments == "{\"k\":1}"
+    assert resp.choices[1u64].finish_reason == "tool-calls" && resp.choices[1u64].raw_finish == "stop"
+    assert resp.choices[2u64].refusal == "cannot comply" && resp.choices[2u64].finish_reason == "content-filter" && resp.choices[2u64].raw_finish == "stop"
+    assert resp.choices[3u64].finish_reason == "length" && resp.choices[4u64].finish_reason == "content-filter"
+    assert resp.choices[5u64].finish_reason == "unknown" && resp.choices[6u64].finish_reason == "" && resp.choices[6u64].raw_finish == ""
+}
+
+test "aix_decode_chat_completion_rejects_errors_and_malformed" {
+    assert aix_test_chat_err(401u16, "{\"error\":{\"message\":\"bad key\"}}") == .Some(.Authentication)
+    assert aix_test_chat_err(429u16, "{\"error\":{\"message\":\"rate limit\"}}") == .Some(.RateLimit)
+    assert aix_test_chat_err(500u16, "boom") == .Some(.ProviderInternal)
+    assert aix_test_chat_err(200u16, "{\"error\":{\"message\":\"rate limit exceeded\"}}") == .Some(.RateLimit)
+    assert aix_test_chat_err(200u16, "{\"object\":\"chat.completion.chunk\",\"choices\":[]}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{\"message\":{\"role\":\"assistant\"},\"finish_reason\":\"error\"}]}") == .Some(.ProviderUnknown)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{\"message\":{\"role\":\"assistant\"},\"finish_reason\":\"network_error\"}]}") == .Some(.ProviderInternal)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{\"message\":{\"role\":\"assistant\"},\"finish_reason\":\"function_call\"}]}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{}") == .Some(.InvalidOutput) && aix_test_chat_err(200u16, "{\"choices\":{}}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{}]}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{\"message\":{\"content\":123}}]}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{\"message\":{\"tool_calls\":[{\"function\":{\"name\":\"\"}}]}}]}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{\"choices\":[{\"message\":{\"tool_calls\":[{\"function\":{\"name\":\"f\",\"arguments\":{}}}]}}]}") == .Some(.InvalidOutput)
+    assert aix_test_chat_err(200u16, "{\"choices\":[],\"usage\":42}") == .Some(.InvalidOutput) && aix_test_chat_err(200u16, "not-json") == .Some(.InvalidOutput)
+}
+
+test "aix_decode_chat_completion_reasoning_separate_and_null_usage_copilot_cost" {
+    // Separate reasoning: prompt + completion + reasoning == total adds reasoning into output_tokens.
+    let sep: ChatCompletionResponse = decode_chat_completion_response(
+        200u16,
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":15,\"completion_tokens_details\":{\"reasoning_tokens\":10},\"total_tokens\":65}}",
+    )?
+    assert sep.usage.input_tokens == 40u64 && sep.usage.output_tokens == 25u64
+    assert sep.usage.reasoning_tokens == 10u64 && sep.usage.total_tokens == 65u64 && !sep.usage.has_cost
+
+    // Inclusive reasoning: prompt + completion == total keeps output_tokens equal to completion_tokens.
+    let inc: ChatCompletionResponse = decode_chat_completion_response(
+        200u16,
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":15,\"completion_tokens_details\":{\"reasoning_tokens\":10},\"total_tokens\":55}}",
+    )?
+    assert inc.usage.input_tokens == 40u64 && inc.usage.output_tokens == 15u64
+    assert inc.usage.reasoning_tokens == 10u64 && inc.usage.total_tokens == 55u64
+
+    // Explicit usage: null still records copilot_usage frame cost (with choices present and empty).
+    let with_choice: ChatCompletionResponse = decode_chat_completion_response(
+        200u16,
+        "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"finish_reason\":\"stop\"}],\"usage\":null,\"copilot_usage\":{\"total_nano_aiu\":25000000000}}",
+    )?
+    assert with_choice.usage.input_tokens == 0u64 && with_choice.usage.output_tokens == 0u64 && with_choice.usage.total_tokens == 0u64
+    assert with_choice.usage.has_cost && aix_test_near(with_choice.usage.cost_usd, 0.25)
+
+    let empty_choices: ChatCompletionResponse = decode_chat_completion_response(
+        200u16,
+        "{\"choices\":[],\"usage\":null,\"copilot_usage\":{\"total_nano_aiu\":12500000000}}",
+    )?
+    assert empty_choices.usage.total_tokens == 0u64
+    assert empty_choices.usage.has_cost && aix_test_near(empty_choices.usage.cost_usd, 0.125)
+}

@@ -3,6 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use bytes::Bytes;
 use divan::counter::BytesCount;
+use opencode_ai::provider::ModelDefinition;
 use opencode_ai::providers::anthropic::{AnthropicOptions, AnthropicThinking};
 use opencode_ai::providers::{amazon_bedrock, anthropic, google, openai_compatible, opencode};
 use opencode_ai::schema::events::{
@@ -18,7 +19,7 @@ use opencode_ai::schema::tools::{ToolChoice, ToolDefinition, ToolResultValue};
 use opencode_ai::transport::{
     BodyStream, BoxFuture, HttpRequest, HttpResponse, Transport, TransportError,
 };
-use opencode_ai::{Client, ModelDefinition, Request};
+use opencode_ai::{Client, TextRequest};
 use opencode_ai_replay::{Cassette, CassetteTransport, Interaction, RedactOptions, load_cassette};
 use serde_json::{Map, json};
 
@@ -147,11 +148,11 @@ impl Transport for StaticChunkTransport {
                 .map(|start| Ok(raw.slice(start..(start + chunk_size).min(raw.len()))))
                 .collect();
             let body: BodyStream = Box::pin(futures_util::stream::iter(chunks));
-            Ok(HttpResponse {
-                status: 200,
-                headers: BTreeMap::from([("content-type".to_owned(), content_type.to_owned())]),
+            Ok(HttpResponse::new(
+                200,
+                BTreeMap::from([("content-type".to_owned(), content_type.to_owned())]),
                 body,
-            })
+            ))
         })
     }
 }
@@ -216,10 +217,11 @@ mod protocol_decode {
     #[divan::bench]
     fn openai_chat_single_chunk(bencher: divan::Bencher) {
         let raw = &*OPENAI_CHAT_SSE;
-        let model = openai_compatible::provider_with_id("groq", "https://api.groq.com/openai/v1")
-            .api_key("bench")
-            .model("qwen/qwen3.6-27b");
-        let req = Request::prompt(model, "bench");
+        let model =
+            openai_compatible::OpenAiCompatible::with_id("groq", "https://api.groq.com/openai/v1")
+                .api_key("bench")
+                .model("qwen/qwen3.6-27b");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), raw.len()))
             .build()
@@ -237,10 +239,11 @@ mod protocol_decode {
     #[divan::bench]
     fn openai_chat_decode_and_fold(bencher: divan::Bencher) {
         let raw = &*OPENAI_CHAT_SSE;
-        let model = openai_compatible::provider_with_id("groq", "https://api.groq.com/openai/v1")
-            .api_key("bench")
-            .model("qwen/qwen3.6-27b");
-        let req = Request::prompt(model, "bench");
+        let model =
+            openai_compatible::OpenAiCompatible::with_id("groq", "https://api.groq.com/openai/v1")
+                .api_key("bench")
+                .model("qwen/qwen3.6-27b");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -258,10 +261,10 @@ mod protocol_decode {
     #[divan::bench]
     fn anthropic_messages_decode_and_fold(bencher: divan::Bencher) {
         let raw = &*ANTHROPIC_SSE;
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("bench")
             .model("claude-sonnet-4-6");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -284,13 +287,13 @@ mod protocol_decode {
     #[divan::bench]
     fn bedrock_converse_decode_and_fold(bencher: divan::Bencher) {
         let raw = &*BEDROCK_EVENTSTREAM;
-        let model = amazon_bedrock::builder()
+        let model = amazon_bedrock::AmazonBedrock::builder()
             .api_key("bench")
             .region("us-east-1")
             .build()
             .expect("bedrock provider")
             .model("us.anthropic.claude-sonnet-4-6-v1:0");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::eventstream(raw.clone(), 256))
             .build()
@@ -308,8 +311,10 @@ mod protocol_decode {
     #[divan::bench]
     fn open_responses_decode_and_fold(bencher: divan::Bencher) {
         let raw = &*OPENAI_RESPONSES_SSE;
-        let model = opencode::provider().api_key("bench").model("gpt-5.5");
-        let req = Request::prompt(model, "bench");
+        let model = opencode::OpenCode::from_env()
+            .api_key("bench")
+            .model("gpt-5.5");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -332,11 +337,11 @@ mod protocol_decode {
     #[divan::bench]
     fn google_interactions_decode_and_fold(bencher: divan::Bencher) {
         let raw = &*GEMINI_INTERACTIONS_SSE;
-        let model = google::provider()
+        let model = google::Google::from_env()
             .api_key("bench")
             .model_with("gemini-2.5-flash", ModelDefinition::api("interactions"))
             .expect("google interactions model");
-        let req = Request::prompt(model, "bench");
+        let req = TextRequest::prompt(model, "bench");
         let client = Client::builder()
             .transport(StaticChunkTransport::sse(raw.clone(), 256))
             .build()
@@ -359,44 +364,25 @@ mod protocol_decode {
     #[divan::bench]
     fn response_fold_1000_deltas(bencher: divan::Bencher) {
         let mut events = Vec::with_capacity(1006);
-        events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
-            id: "r-0".into(),
-            native: None,
-        }));
+        events.push(StreamEvent::ReasoningStart(ReasoningStartEvent::new("r-0")));
         for _ in 0..400 {
-            events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent {
-                id: "r-0".into(),
-                text: "thinking token ".into(),
-                native: None,
-            }));
+            events.push(StreamEvent::ReasoningDelta(ReasoningDeltaEvent::new(
+                "r-0",
+                "thinking token ",
+            )));
         }
-        events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
-            id: "r-0".into(),
-            text: None,
-            native: None,
-        }));
-        events.push(StreamEvent::TextStart(TextStartEvent {
-            id: "t-0".into(),
-            native: None,
-        }));
+        events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent::new("r-0")));
+        events.push(StreamEvent::TextStart(TextStartEvent::new("t-0")));
         for _ in 0..600 {
-            events.push(StreamEvent::TextDelta(TextDeltaEvent {
-                id: "t-0".into(),
-                text: "output token ".into(),
-                native: None,
-            }));
+            events.push(StreamEvent::TextDelta(TextDeltaEvent::new(
+                "t-0",
+                "output token ",
+            )));
         }
-        events.push(StreamEvent::TextEnd(TextEndEvent {
-            id: "t-0".into(),
-            text: None,
-            native: None,
-        }));
-        events.push(StreamEvent::Finish(FinishEvent {
-            finish: FinishDetails::new(FinishReason::Stop),
-            usage: None,
-            message: None,
-            native: None,
-        }));
+        events.push(StreamEvent::TextEnd(TextEndEvent::new("t-0")));
+        events.push(StreamEvent::Finish(FinishEvent::new(FinishDetails::new(
+            FinishReason::Stop,
+        ))));
 
         bencher.bench_local(|| {
             let batch = events.clone();
@@ -421,11 +407,13 @@ mod request_lower {
     #[divan::bench]
     fn openai_chat_20_tools_25_msgs(bencher: divan::Bencher) {
         let client = Client::builder().build().expect("client");
-        let model =
-            openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-                .api_key("bench")
-                .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
-        let req = Request::messages(model, sample_conversation())
+        let model = openai_compatible::OpenAiCompatible::with_id(
+            "togetherai",
+            "https://api.together.xyz/v1",
+        )
+        .api_key("bench")
+        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+        let req = TextRequest::messages(model, sample_conversation())
             .system("You are a concise Rust performance engineer.")
             .tools(sample_tools(20))
             .tool_choice(ToolChoice::tool("tool_0"))
@@ -438,10 +426,10 @@ mod request_lower {
     #[divan::bench]
     fn anthropic_messages_20_tools_25_msgs(bencher: divan::Bencher) {
         let client = Client::builder().build().expect("client");
-        let model = anthropic::provider()
+        let model = anthropic::Anthropic::from_env()
             .api_key("bench")
             .model("claude-opus-5-1");
-        let req = Request::messages(model, sample_conversation())
+        let req = TextRequest::messages(model, sample_conversation())
             .system("You are a concise Rust performance engineer.")
             .tools(sample_tools(20))
             .tool_choice(ToolChoice::tool("tool_0"))
@@ -465,11 +453,13 @@ mod replay_e2e {
     #[divan::bench]
     fn openai_chat_cassette_single_chunk(bencher: divan::Bencher) {
         let cassette = &*TOGETHER_CASSETTE;
-        let model =
-            openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-                .api_key("fixture")
-                .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
-        let req = Request::prompt(model, "Reply with exactly: Hello!")
+        let model = openai_compatible::OpenAiCompatible::with_id(
+            "togetherai",
+            "https://api.together.xyz/v1",
+        )
+        .api_key("fixture")
+        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+        let req = TextRequest::prompt(model, "Reply with exactly: Hello!")
             .system("You are concise.")
             .max_tokens(20)
             .temperature(0.0);
@@ -495,11 +485,13 @@ mod replay_e2e {
     #[divan::bench]
     fn openai_chat_cassette_64b_chunks(bencher: divan::Bencher) {
         let cassette = &*TOGETHER_CASSETTE;
-        let model =
-            openai_compatible::provider_with_id("togetherai", "https://api.together.xyz/v1")
-                .api_key("fixture")
-                .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
-        let req = Request::prompt(model, "Reply with exactly: Hello!")
+        let model = openai_compatible::OpenAiCompatible::with_id(
+            "togetherai",
+            "https://api.together.xyz/v1",
+        )
+        .api_key("fixture")
+        .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
+        let req = TextRequest::prompt(model, "Reply with exactly: Hello!")
             .system("You are concise.")
             .max_tokens(20)
             .temperature(0.0);
@@ -525,11 +517,11 @@ mod replay_e2e {
     #[divan::bench]
     fn anthropic_messages_cassette_64b_chunks(bencher: divan::Bencher) {
         let cassette = &*OPENCODE_MESSAGES_CASSETTE;
-        let model = opencode::provider()
+        let model = opencode::OpenCode::from_env()
             .api_key("fixture")
             .model_with("claude-haiku-5-5", ModelDefinition::api("messages"))
             .expect("opencode messages model");
-        let req = Request::prompt(model, "Reply with exactly one word: hello").max_tokens(1024);
+        let req = TextRequest::prompt(model, "Reply with exactly one word: hello").max_tokens(1024);
 
         bencher.bench(|| {
             let transport = CassetteTransport::from_cassette(

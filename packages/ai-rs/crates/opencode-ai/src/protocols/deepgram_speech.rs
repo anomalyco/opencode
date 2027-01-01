@@ -16,59 +16,80 @@ use crate::protocols::speech_common::{
     pull_raw_audio_stream,
 };
 use crate::schema::media::MediaInfo;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeMap;
 use crate::transport::ExecutedResponse;
 
 pub const DEFAULT_BASE_URL: &str = "https://api.deepgram.com";
 pub const PATH: &str = "/v1/speak";
 
-/// Typed provider-native options for Deepgram Speech; unknown keys pass through as query parameters.
+/// Typed provider-native options for Deepgram Speech. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DeepgramSpeechOptions {
+    /// Encoding.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// Container.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub container: Option<String>,
+    /// Sample rate.
     #[serde(rename = "sampleRate", skip_serializing_if = "Option::is_none")]
     pub sample_rate: Option<u32>,
+    /// Bit rate.
     #[serde(rename = "bitRate", skip_serializing_if = "Option::is_none")]
     pub bit_rate: Option<u32>,
+    /// Mip opt out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mip_opt_out: Option<bool>,
+    /// Tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<String>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl DeepgramSpeechOptions {
+    /// Create a new `DeepgramSpeechOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set encoding.
     pub fn encoding(mut self, encoding: impl Into<String>) -> Self {
         self.encoding = Some(encoding.into());
         self
     }
 
+    /// Set container.
     pub fn container(mut self, container: impl Into<String>) -> Self {
         self.container = Some(container.into());
         self
     }
 
+    /// Set sample rate.
     pub fn sample_rate(mut self, rate: u32) -> Self {
         self.sample_rate = Some(rate);
         self
     }
 
+    /// Set bit rate.
     pub fn bit_rate(mut self, rate: u32) -> Self {
         self.bit_rate = Some(rate);
         self
     }
 
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+    /// Set mip opt out.
+    pub fn mip_opt_out(mut self, mip_opt_out: bool) -> Self {
+        self.mip_opt_out = Some(mip_opt_out);
+        self
+    }
+
+    /// Set tag.
+    pub fn tag(mut self, tag: impl Into<String>) -> Self {
+        self.tag = Some(tag.into());
         self
     }
 }
 
-impl From<DeepgramSpeechOptions> for NativeOptions {
+impl From<DeepgramSpeechOptions> for NativeMap {
     fn from(options: DeepgramSpeechOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -93,15 +114,19 @@ fn format_defaults(format: &str) -> Option<(&'static str, Option<&'static str>)>
 }
 
 fn resolved_audio_format(request: &SpeechRequest) -> (Option<String>, Option<String>) {
-    let from_fmt = request.format.as_deref().and_then(format_defaults);
+    let from_fmt = request
+        .format
+        .as_ref()
+        .map(|f| f.as_str())
+        .and_then(format_defaults);
     let encoding = request
-        .native
+        .native_raw
         .get("encoding")
         .and_then(Value::as_str)
         .map(str::to_owned)
         .or_else(|| from_fmt.map(|(e, _)| e.to_owned()));
     let container = request
-        .native
+        .native_raw
         .get("container")
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -165,9 +190,9 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
                 format!("{} does not return timestamps", self.name()),
             ));
         }
-        if let Some(format) = request.format.as_deref()
+        if let Some(format) = request.format.as_ref().map(|f| f.as_str())
             && format_defaults(format).is_none()
-            && request.native.get("encoding").is_none()
+            && request.native_raw.get("encoding").is_none()
         {
             return Err(AiError::unsupported_for(
                 "media.format",
@@ -181,7 +206,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
         }
 
         let mut query_map = Map::new();
-        for (k, v) in &request.native {
+        for (k, v) in &request.native_raw {
             if !matches!(
                 k.as_str(),
                 "encoding" | "container" | "sampleRate" | "bitRate"
@@ -200,12 +225,12 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
         if let Some(cont) = container_opt {
             query_map.insert("container".into(), Value::String(cont));
         }
-        if let Some(sr) = request.native.get("sampleRate")
+        if let Some(sr) = request.native_raw.get("sampleRate")
             && !sr.is_null()
         {
             query_map.insert("sample_rate".into(), sr.clone());
         }
-        if let Some(br) = request.native.get("bitRate")
+        if let Some(br) = request.native_raw.get("bitRate")
             && !br.is_null()
         {
             query_map.insert("bit_rate".into(), br.clone());
@@ -220,9 +245,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
 
         let mut body = Map::new();
         body.insert("text".into(), Value::String(request.text.clone()));
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json_with_query(body, query))
     }
@@ -242,7 +265,7 @@ impl SpeechProtocol for DeepgramSpeechProtocol {
         let usage = header_input_characters(response.header("dg-char-count"));
         let (encoding, container_opt) = resolved_audio_format(request);
         let native_sample_rate = request
-            .native
+            .native_raw
             .get("sampleRate")
             .and_then(Value::as_u64)
             .and_then(|v| u32::try_from(v).ok());

@@ -227,7 +227,7 @@ export const dict = {
   "go.faq.a5.gptRetention":
     "Abuse monitoring logs are generated for all API feature usage and retained for up to 30 days.",
   "go.faq.a5.deepseekRetention":
-    "ZDR agreement is renewed monthly. The current agreement is valid through December 31, 2026.",
+    "ZDR agreement is renewed monthly. The current agreement is valid through January 31, 2027.",
   "go.faq.a5.learnMore": "Learn more",
   "go.faq.q6": "Can I top up credit?",
   "go.faq.a6": "If you need more usage, you can top up credit in your account.",
@@ -348,6 +348,7 @@ export const dict = {
   "site.action.installMethod": "Install method",
   "site.action.viewSource": "View source",
   "site.action.addToChrome": "Add to Chrome",
+  "site.action.addToFirefox": "Add to Firefox",
   "site.action.learnMoreAbout": "Learn more about {{name}}",
   "site.nav.product": "Product",
   "site.breadcrumb": "Breadcrumb",

@@ -86,6 +86,8 @@ export type Endpoint = {
   readonly errors: ReadonlyArray<{ readonly status: number; readonly schema: Schema.Top }>
   readonly successes: ReadonlyArray<Schema.Top>
   readonly effectPortable: boolean
+  readonly deprecated: boolean
+  readonly description: string | undefined
 }
 
 export type Group = {
@@ -237,6 +239,8 @@ export function compile<Id extends string, Groups extends HttpApiGroup.Constrain
         successes: [success.schema],
         errors: errorSchemas.map((item) => ({ status: item.status, schema: item.schema })),
         effectPortable,
+        deprecated: Context.getOrElse(endpoint.annotations, OpenApi.Deprecated, () => false),
+        description: Context.getOrElse(endpoint.annotations, OpenApi.Description, () => undefined),
         operation: {
           group: groupName,
           name: clientPath.join("."),
@@ -554,15 +558,17 @@ function renderEffectShape(
           return `readonly ${JSON.stringify(field.name)}${field.optional ? "?" : ""}: ${effectType(schema, references, imports)}`
         })
         .join("; ")
-      const inputType = endpoint.operation.inputMode === "none" ? "" : `export type ${prefix}Input = { ${input} }`
+      const deprecated = deprecatedEndpointDoc(endpoint)
+      const doc = deprecated === undefined ? "" : `${deprecated}\n`
+      const inputType = endpoint.operation.inputMode === "none" ? "" : `${doc}export type ${prefix}Input = { ${input} }`
       const output = effectOutputSchema(endpoint)
       const override = outputTypes?.[clientOperationKey(group, endpoint)]
       if (override !== undefined) imports.add(override.import)
-      const outputType = `export type ${prefix}Output = ${override?.name ?? (output === undefined ? "void" : effectType(output, references, imports))}`
+      const outputType = `${doc}export type ${prefix}Output = ${override?.name ?? (output === undefined ? "void" : effectType(output, references, imports))}`
       return [
         endpoint.operation.inputMode === "none" ? "" : inputType,
         outputType,
-        `export type ${groupShapeTypeName(group, endpoint)}<E = never> = (${endpoint.operation.inputMode === "none" ? "" : `input${endpoint.operation.inputMode === "optional" ? "?" : ""}: ${prefix}Input`}) => ${endpoint.operation.success === "stream" ? `Stream.Stream<${prefix}Output, E>` : `Effect.Effect<${prefix}Output, E>`}`,
+        `${doc}export type ${groupShapeTypeName(group, endpoint)}<E = never> = (${endpoint.operation.inputMode === "none" ? "" : `input${endpoint.operation.inputMode === "optional" ? "?" : ""}: ${prefix}Input`}) => ${endpoint.operation.success === "stream" ? `Stream.Stream<${prefix}Output, E>` : `Effect.Effect<${prefix}Output, E>`}`,
       ]
         .filter(Boolean)
         .join("\n")
@@ -1047,9 +1053,11 @@ function renderPromiseTypes(
                 : Schema.make<Schema.Top>(successSchema.events.ast)
               : successSchema,
           )
+        const deprecated = deprecatedEndpointDoc(endpoint)
+        const doc = deprecated === undefined ? "" : `${deprecated}\n`
         return [
-          ...(promiseInputMode(endpoint) === "none" ? [] : [`export type ${prefix}Input = { ${input} }`]),
-          `export type ${prefix}Output = ${endpoint.unwrapData ? `(${success})["data"]` : success}`,
+          ...(promiseInputMode(endpoint) === "none" ? [] : [`${doc}export type ${prefix}Input = { ${input} }`]),
+          `${doc}export type ${prefix}Output = ${endpoint.unwrapData ? `(${success})["data"]` : success}`,
         ]
       }),
     )
@@ -1254,11 +1262,24 @@ function renderClientTree(
           : child.alias !== undefined
             ? child.alias.value
             : `{ ${render(child, depth + 1)} }`
-      if (child.real) return field(name, value)
+      if (child.real) {
+        const doc = child.endpoint === undefined ? undefined : deprecatedEndpointDoc(child.endpoint.value)
+        return doc === undefined ? field(name, value) : `\n${doc}\n${field(name, value)}`
+      }
       const { alias, depth: aliasDepth } = firstAlias(child)
       return `\n${deprecatedAliasDoc(alias.to.slice(0, alias.to.length - (aliasDepth - depth - 1)))}\n${field(name, value)}`
     }).join(separator)
   return render(root, 0)
+}
+
+function deprecatedEndpointDoc(endpoint: Endpoint) {
+  if (!endpoint.deprecated) return undefined
+  const note = endpoint.description?.trim().replaceAll("*/", "*\\/")
+  if (!note) return "/** @deprecated */"
+  const lines = note.split(/\r?\n/)
+  if (lines.length === 1) return `/** @deprecated ${lines[0]} */`
+  const rest = lines.slice(1).map((line) => (line.trim() === "" ? " *" : ` * ${line}`))
+  return `/**\n * @deprecated ${lines[0]}\n${rest.join("\n")}\n */`
 }
 
 function deprecatedAliasDoc(replacement: ReadonlyArray<string>) {

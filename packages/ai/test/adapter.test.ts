@@ -5,7 +5,6 @@ import { Api } from "../src/api.js"
 import { Protocol } from "../src/route/protocol.js"
 import type { Framing } from "../src/route/framing.js"
 import { compileRequest } from "../src/route/client.js"
-import { type LanguageModel } from "../src/schema/index.js"
 import { responseOf } from "./lib/response.js"
 import { testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
@@ -26,7 +25,6 @@ type FakeEvent = Schema.Schema.Type<typeof FakeEvent>
 const decodeFakeEvents = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Array(FakeEvent)))
 
 const fakeFraming: Framing.Definition<FakeEvent> = {
-  id: "fake-json-array",
   frame: (bytes) =>
     Stream.fromEffect(
       bytes.pipe(

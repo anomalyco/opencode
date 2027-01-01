@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -21,7 +21,7 @@ use crate::error::{
     TransportOperation, TransportType,
 };
 use crate::schema::options::Timeout;
-use crate::schema::request::Request;
+use crate::schema::request::TextRequest;
 pub use crate::transport::continuation::ChannelCheckpoint;
 use crate::transport::ws_trait::{
     SplitWebSocketChannel, WebSocketChannel, WebSocketConnector, WebSocketFrame,
@@ -31,6 +31,8 @@ use crate::transport::ws_trait::{
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const DEFAULT_ROTATE_AFTER: Duration = Duration::from_secs(55 * 60);
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// Frames a pooled duplex socket reads ahead of a slow consumer before it stops reading.
+pub(crate) const EXCHANGE_FRAME_BUFFER: usize = 128;
 /// Consecutive exchanges lost to the socket before a sticky session stays on HTTP.
 pub const MAX_STREAM_FAILURES: usize = 5;
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -42,32 +44,51 @@ const OVERSIZED_BODY_PREFIX: usize = 2000;
 /// - `Request`: falls back to HTTP for that request only and retries WebSocket next time.
 /// - `Never`: surfaces the WebSocket failure without falling back to HTTP.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WebSocketFallback {
+    /// Sticky variant.
     #[default]
     Sticky,
+    /// Request variant.
     Request,
+    /// Never variant.
     Never,
 }
 
 /// Lifecycle events emitted by [`WebSocketPool`] to `on_event`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum WebSocketEventType {
+    /// Connect variant.
     Connect,
+    /// Connect failure variant.
     ConnectFailure,
+    /// Reuse variant.
     Reuse,
+    /// Rotation variant.
     Rotation,
+    /// Reconnect variant.
     Reconnect,
+    /// Send variant.
     Send,
+    /// Terminal variant.
     Terminal,
+    /// Rejection variant.
     Rejection,
+    /// Cancellation variant.
     Cancellation,
+    /// Ambiguous delivery variant.
     AmbiguousDelivery,
+    /// Protocol failure variant.
     ProtocolFailure,
+    /// Fallback variant.
     Fallback,
+    /// Close variant.
     Close,
 }
 
 impl WebSocketEventType {
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Connect => "connect",
@@ -89,17 +110,57 @@ impl WebSocketEventType {
 
 /// Event delivered to [`WebSocketPoolSettings::on_event`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct WebSocketEvent {
+    /// Event type.
     pub event_type: WebSocketEventType,
+    /// Session.
     pub session: String,
+    /// Attributes.
     pub attributes: BTreeMap<String, String>,
+}
+
+impl WebSocketEvent {
+    /// Create a new `WebSocketEvent`.
+    pub fn new(event_type: WebSocketEventType, session: impl Into<String>) -> Self {
+        Self {
+            event_type,
+            session: session.into(),
+            attributes: BTreeMap::new(),
+        }
+    }
+
+    /// Set event attributes.
+    pub fn attributes(mut self, attributes: BTreeMap<String, String>) -> Self {
+        self.attributes = attributes;
+        self
+    }
 }
 
 /// Context passed to pool hooks (`on_handshake`, `on_send`, `on_receive`).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct WebSocketHookContext {
+    /// Session.
     pub session: String,
-    pub request: Option<Request>,
+    /// Request.
+    pub request: Option<TextRequest>,
+}
+
+impl WebSocketHookContext {
+    /// Create a new `WebSocketHookContext`.
+    pub fn new(session: impl Into<String>) -> Self {
+        Self {
+            session: session.into(),
+            request: None,
+        }
+    }
+
+    /// Attach the associated request.
+    pub fn request(mut self, request: TextRequest) -> Self {
+        self.request = Some(request);
+        self
+    }
 }
 
 pub type HandshakeHook = Arc<
@@ -116,6 +177,7 @@ pub type EventHook = Arc<dyn Fn(WebSocketEvent) + Send + Sync>;
 
 /// Configuration for [`WebSocketPool`].
 #[derive(Clone)]
+#[non_exhaustive]
 pub struct WebSocketPoolSettings {
     /// Connector used to open new sockets. Defaults to `TungsteniteConnector` when `websocket`
     /// feature is enabled.
@@ -128,9 +190,13 @@ pub struct WebSocketPoolSettings {
     pub fallback: WebSocketFallback,
     /// Close a session's socket after staying idle between calls for this long (default: off).
     pub close_idle_after: Option<Duration>,
+    /// On event.
     pub on_event: Option<EventHook>,
+    /// On handshake.
     pub on_handshake: Option<HandshakeHook>,
+    /// On send.
     pub on_send: Option<FrameHook>,
+    /// On receive.
     pub on_receive: Option<FrameHook>,
 }
 
@@ -151,40 +217,48 @@ impl Default for WebSocketPoolSettings {
 }
 
 impl WebSocketPoolSettings {
+    /// Create a new `WebSocketPoolSettings`.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Set connector.
     pub fn connector(mut self, connector: Arc<dyn WebSocketConnector>) -> Self {
         self.connector = Some(connector);
         self
     }
 
+    /// Set connect timeout.
     pub fn connect_timeout(mut self, timeout: Duration) -> Self {
         self.connect_timeout = timeout;
         self
     }
 
+    /// Set rotate after.
     pub fn rotate_after(mut self, age: Duration) -> Self {
         self.rotate_after = Some(age);
         self
     }
 
+    /// Set fallback.
     pub fn fallback(mut self, fallback: WebSocketFallback) -> Self {
         self.fallback = fallback;
         self
     }
 
+    /// Set close idle after.
     pub fn close_idle_after(mut self, idle: Duration) -> Self {
         self.close_idle_after = Some(idle);
         self
     }
 
+    /// Set on event.
     pub fn on_event(mut self, f: impl Fn(WebSocketEvent) + Send + Sync + 'static) -> Self {
         self.on_event = Some(Arc::new(f));
         self
     }
 
+    /// Set on handshake.
     pub fn on_handshake<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WebSocketHookContext, WebSocketHandshake) -> Fut + Send + Sync + 'static,
@@ -194,6 +268,7 @@ impl WebSocketPoolSettings {
         self
     }
 
+    /// Set on send.
     pub fn on_send<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WebSocketHookContext, String) -> Fut + Send + Sync + 'static,
@@ -203,6 +278,7 @@ impl WebSocketPoolSettings {
         self
     }
 
+    /// Set on receive.
     pub fn on_receive<F, Fut>(mut self, f: F) -> Self
     where
         F: Fn(WebSocketHookContext, String) -> Fut + Send + Sync + 'static,
@@ -264,7 +340,7 @@ pub struct WebSocketChannelExchange {
     pub rotate_after: Option<Duration>,
     pub fallback: FallbackFactory,
     pub driver: Box<dyn WebSocketChannelDriver>,
-    pub request: Option<Request>,
+    pub request: Option<TextRequest>,
 }
 
 /// Active WebSocket exchange returned by a pool or direct executor.
@@ -303,8 +379,11 @@ impl WebSocketChannelExecution {
 
 /// Either a reusable session [`WebSocketPool`] or a direct [`WebSocketConnector`] (one socket per call).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum WebSocketSource {
+    /// Pool variant.
     Pool(Arc<WebSocketPool>),
+    /// Connector variant.
     Connector(Arc<dyn WebSocketConnector>),
 }
 
@@ -368,6 +447,7 @@ async fn execute_direct(
     options: &WebSocketOptions,
     mut exchange: WebSocketChannelExchange,
 ) -> Result<WebSocketChannelExecution> {
+    let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref())?;
     let url = exchange.handshake.url.clone();
     let mut channel = connector
         .connect(&options.session, exchange.handshake)
@@ -376,15 +456,16 @@ async fn execute_direct(
     let http_ctx = channel.http().cloned();
     let http_slot = Arc::new(Mutex::new(http_ctx.clone()));
 
-    let create = match exchange.driver.create(None) {
+    let mut create = match exchange.driver.create(None) {
         Ok(c) => c,
         Err(err) => {
             let _ = channel.close().await;
             return Err(err);
         }
     };
+    // Drain the serialized payload on send; drivers only inspect `create.mode` in `observe`.
     if let Err(err) = channel
-        .send(WebSocketFrame::Text(create.message.clone()))
+        .send(WebSocketFrame::Text(std::mem::take(&mut create.message)))
         .await
     {
         let _ = channel.close().await;
@@ -398,6 +479,8 @@ async fn execute_direct(
             create,
             url,
             http: http_ctx,
+            idle_timeout,
+            idle_sleep: None,
             observed: false,
             done: false,
         }),
@@ -416,6 +499,9 @@ struct DirectWsState {
     create: ChannelCreate,
     url: String,
     http: Option<HttpContext>,
+    idle_timeout: Option<Duration>,
+    /// Single lazily-allocated reusable timer for per-frame idle deadlines.
+    idle_sleep: Option<Pin<Box<tokio::time::Sleep>>>,
     observed: bool,
     done: bool,
 }
@@ -484,7 +570,47 @@ impl Drop for DirectWsStream {
 }
 
 async fn direct_next_step(mut state: DirectWsState) -> (Option<Result<String>>, DirectWsState) {
-    match state.channel.recv().await {
+    let recv_res = match state
+        .idle_timeout
+        .and_then(|dur| Instant::now().checked_add(dur))
+    {
+        Some(deadline) => {
+            let sleep = match state.idle_sleep.as_mut() {
+                Some(sleep) => {
+                    sleep.as_mut().reset(deadline);
+                    sleep.as_mut()
+                }
+                None => state
+                    .idle_sleep
+                    .insert(Box::pin(tokio::time::sleep_until(deadline)))
+                    .as_mut(),
+            };
+            tokio::select! {
+                biased;
+                res = state.channel.recv() => res,
+                () = sleep => {
+                    state.done = true;
+                    let delivery = if state.observed {
+                        NetworkDelivery::Accepted
+                    } else {
+                        NetworkDelivery::Ambiguous
+                    };
+                    let err = ws_read_error(
+                        "Timed out waiting for WebSocket data",
+                        "idle-timeout",
+                        &state.url,
+                        Some(delivery),
+                    );
+                    return (
+                        Some(Err(attach_http_if_missing(err, state.http.as_ref()))),
+                        state,
+                    );
+                }
+            }
+        }
+        None => state.channel.recv().await,
+    };
+    match recv_res {
         Ok(Some(frame)) => {
             state.observed = true;
             let text = match decode_ws_frame(frame, &state.url) {
@@ -583,6 +709,10 @@ enum ActiveDelivery {
 
 struct ActiveExchange {
     tx: mpsc::UnboundedSender<Result<String>>,
+    /// Frames the reader may queue ahead of the consumer. Failures skip it, so a full buffer never blocks them.
+    credits: Arc<Semaphore>,
+    /// Data frames claimed by the duplex reader for this exchange (including any not yet sent to `tx`).
+    claimed: usize,
     delivery: ActiveDelivery,
 }
 
@@ -647,6 +777,63 @@ impl<T> TransportSlot<T> {
     }
 }
 
+trait CloseableTransport: Send + 'static {
+    fn close_transport(&mut self) -> WsBoxFuture<'_, Result<()>>;
+}
+
+impl CloseableTransport for Box<dyn WebSocketSink> {
+    fn close_transport(&mut self) -> WsBoxFuture<'_, Result<()>> {
+        self.as_mut().close()
+    }
+}
+
+impl CloseableTransport for Box<dyn WebSocketChannel> {
+    fn close_transport(&mut self) -> WsBoxFuture<'_, Result<()>> {
+        self.as_mut().close()
+    }
+}
+
+/// RAII guard for a checked-out `TransportSlot` value so dropping mid-`.await` returns it to
+/// the slot (or spawns `close()` if retirement already requested closure).
+struct TransportCheckout<T: CloseableTransport> {
+    slot: Arc<Mutex<TransportSlot<T>>>,
+    transport: Option<T>,
+}
+
+impl<T: CloseableTransport> TransportCheckout<T> {
+    fn checkout(slot: &Arc<Mutex<TransportSlot<T>>>) -> Option<Self> {
+        TransportSlot::checkout(slot).map(|transport| Self {
+            slot: slot.clone(),
+            transport: Some(transport),
+        })
+    }
+
+    fn as_mut(&mut self) -> Option<&mut T> {
+        self.transport.as_mut()
+    }
+
+    async fn checkin(mut self) {
+        if let Some(transport) = self.transport.take()
+            && let Some(mut to_close) = TransportSlot::checkin(&self.slot, transport)
+        {
+            let _ = to_close.close_transport().await;
+        }
+    }
+}
+
+impl<T: CloseableTransport> Drop for TransportCheckout<T> {
+    fn drop(&mut self) {
+        if let Some(transport) = self.transport.take()
+            && let Some(mut to_close) = TransportSlot::checkin(&self.slot, transport)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                let _ = to_close.close_transport().await;
+            });
+        }
+    }
+}
+
 enum ConnectionTransport {
     Duplex {
         sink: Arc<Mutex<TransportSlot<Box<dyn WebSocketSink>>>>,
@@ -665,13 +852,13 @@ enum ConnectionLifecycle {
     /// Ready for the next exchange. `pending` holds a checkpoint staged by the just-finished
     /// exchange until the outer stream commits it; starting a new exchange without commit clears it.
     Idle {
-        checkpoint: Option<ChannelCheckpoint>,
-        pending: Option<(u64, ChannelCheckpoint)>,
+        checkpoint: Option<Arc<ChannelCheckpoint>>,
+        pending: Option<(u64, Arc<ChannelCheckpoint>)>,
     },
     /// Serving one in-flight exchange.
     Active {
         exchange: ActiveExchange,
-        pending: Option<(u64, ChannelCheckpoint)>,
+        pending: Option<(u64, Arc<ChannelCheckpoint>)>,
     },
     /// Terminal state after retirement or close.
     Closing,
@@ -695,7 +882,7 @@ impl ConnectionLifecycle {
 
     /// Read the committed checkpoint before starting a new exchange, discarding any uncommitted
     /// pending checkpoint left by an abandoned previous exchange.
-    fn checkpoint_for_create(&mut self) -> Option<ChannelCheckpoint> {
+    fn checkpoint_for_create(&mut self) -> Option<Arc<ChannelCheckpoint>> {
         match self {
             Self::Idle {
                 checkpoint,
@@ -727,11 +914,17 @@ impl ConnectionLifecycle {
         }
     }
 
-    fn begin_exchange(&mut self, tx: mpsc::UnboundedSender<Result<String>>) {
+    fn begin_exchange(
+        &mut self,
+        tx: mpsc::UnboundedSender<Result<String>>,
+        credits: Arc<Semaphore>,
+    ) {
         if !matches!(self, Self::Closing) {
             *self = Self::Active {
                 exchange: ActiveExchange {
                     tx,
+                    credits,
+                    claimed: 0,
                     delivery: ActiveDelivery::SendAttempted,
                 },
                 pending: None,
@@ -758,10 +951,13 @@ impl ConnectionLifecycle {
         }
     }
 
-    fn send_to_active(&self, frame: String) -> bool {
+    fn active_sender(&mut self) -> Option<(mpsc::UnboundedSender<Result<String>>, Arc<Semaphore>)> {
         match self {
-            Self::Active { exchange, .. } => exchange.tx.send(Ok(frame)).is_ok(),
-            Self::Idle { .. } | Self::Closing => false,
+            Self::Active { exchange, .. } => {
+                exchange.claimed += 1;
+                Some((exchange.tx.clone(), exchange.credits.clone()))
+            }
+            Self::Idle { .. } | Self::Closing => None,
         }
     }
 
@@ -775,12 +971,12 @@ impl ConnectionLifecycle {
     fn stage_terminal(&mut self, staged: Option<(u64, ChannelCheckpoint)>) {
         if let Self::Active { exchange, pending } = self {
             exchange.delivery = ActiveDelivery::Terminal;
-            *pending = staged;
+            *pending = staged.map(|(token, cp)| (token, Arc::new(cp)));
         }
     }
 
-    /// Transition `Active -> Idle`, returning the delivery phase reached by the exchange.
-    fn finish_exchange(&mut self) -> ActiveDelivery {
+    /// Transition `Active -> Idle`, returning the delivery phase and duplex frames claimed.
+    fn finish_exchange(&mut self) -> (ActiveDelivery, usize) {
         let prev = std::mem::replace(self, Self::idle());
         match prev {
             Self::Active { exchange, pending } => {
@@ -788,11 +984,11 @@ impl ConnectionLifecycle {
                     checkpoint: None,
                     pending,
                 };
-                exchange.delivery
+                (exchange.delivery, exchange.claimed)
             }
             other => {
                 *self = other;
-                ActiveDelivery::SendAttempted
+                (ActiveDelivery::SendAttempted, 0)
             }
         }
     }
@@ -922,8 +1118,12 @@ impl SessionLifecycle {
     }
 
     /// Increment consecutive stream failures; transitions `Active -> HttpFallback` when threshold
-    /// is met under sticky fallback and returns `(became_sticky, orphaned_idle_timer)`.
-    fn record_stream_failure(&mut self, sticky: bool) -> (bool, Option<JoinHandle<()>>) {
+    /// is met under sticky fallback and returns
+    /// `(became_sticky, orphaned_idle_timer, orphaned_socket)`.
+    fn record_stream_failure(
+        &mut self,
+        sticky: bool,
+    ) -> (bool, Option<JoinHandle<()>>, Option<Arc<PooledConnection>>) {
         let should_fallback = match self {
             Self::Active {
                 stream_failures, ..
@@ -934,20 +1134,22 @@ impl SessionLifecycle {
             Self::HttpFallback | Self::Closed => false,
         };
         if !should_fallback {
-            return (false, None);
+            return (false, None, None);
         }
-        let idle = self.enter_http_fallback();
-        (true, idle)
+        let (idle, socket) = self.enter_http_fallback();
+        (true, idle, socket)
     }
 
-    fn enter_http_fallback(&mut self) -> Option<JoinHandle<()>> {
+    fn enter_http_fallback(&mut self) -> (Option<JoinHandle<()>>, Option<Arc<PooledConnection>>) {
         if matches!(self, Self::Closed) {
-            return None;
+            return (None, None);
         }
         let prev = std::mem::replace(self, Self::HttpFallback);
         match prev {
-            Self::Active { idle_timer, .. } => idle_timer,
-            Self::HttpFallback | Self::Closed => None,
+            Self::Active {
+                socket, idle_timer, ..
+            } => (idle_timer, socket),
+            Self::HttpFallback | Self::Closed => (None, None),
         }
     }
 
@@ -965,7 +1167,82 @@ impl SessionLifecycle {
 struct SessionState {
     session: String,
     lock: Arc<Semaphore>,
+    /// Calls currently waiting to acquire `lock`.
+    users: AtomicUsize,
     lifecycle: Mutex<SessionLifecycle>,
+}
+
+/// Explicit cleanup state for an in-flight `WebSocketPool::execute` call holding the session lock.
+enum ExecuteGuardState {
+    /// Holds the session lock before an exchange is sent; reschedules idle close on drop.
+    Idle,
+    /// Socket is mid-setup (`on_send` or `send`); retire it before releasing the lock on drop.
+    Retire(Arc<PooledConnection>),
+    /// Disarmed after transferring the permit to `PooledExchangeState` or releasing explicitly.
+    Disarmed,
+}
+
+struct SessionExecuteGuard {
+    pool: Arc<WebSocketPool>,
+    owner: Arc<SessionState>,
+    permit: Option<OwnedSemaphorePermit>,
+    state: ExecuteGuardState,
+}
+
+impl SessionExecuteGuard {
+    fn new(
+        pool: Arc<WebSocketPool>,
+        owner: Arc<SessionState>,
+        permit: OwnedSemaphorePermit,
+    ) -> Self {
+        Self {
+            pool,
+            owner,
+            permit: Some(permit),
+            state: ExecuteGuardState::Idle,
+        }
+    }
+
+    fn retire_on_drop(&mut self, socket: Arc<PooledConnection>) {
+        self.state = ExecuteGuardState::Retire(socket);
+    }
+
+    fn release(mut self) {
+        self.cleanup_and_release();
+    }
+
+    fn into_permit(mut self) -> Option<OwnedSemaphorePermit> {
+        self.state = ExecuteGuardState::Disarmed;
+        self.permit.take()
+    }
+
+    fn cleanup_and_release(&mut self) {
+        match std::mem::replace(&mut self.state, ExecuteGuardState::Disarmed) {
+            ExecuteGuardState::Idle => {
+                self.pool.schedule_idle_close(&self.owner);
+            }
+            ExecuteGuardState::Retire(socket) => {
+                self.pool.spawn_retire(&self.owner, &socket, None);
+                self.pool.schedule_idle_close(&self.owner);
+            }
+            ExecuteGuardState::Disarmed => return,
+        }
+        self.permit.take();
+    }
+}
+
+impl Drop for SessionExecuteGuard {
+    fn drop(&mut self) {
+        self.cleanup_and_release();
+    }
+}
+
+struct SessionUserGuard(Arc<SessionState>);
+
+impl Drop for SessionUserGuard {
+    fn drop(&mut self) {
+        self.0.users.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Reusable pool keeping one WebSocket per session across requests.
@@ -1016,18 +1293,50 @@ impl WebSocketPool {
         }
     }
 
-    fn session_state(&self, session: &str) -> Arc<SessionState> {
+    #[cfg(test)]
+    pub(crate) fn session_count(&self) -> usize {
+        self.sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn session_lock_and_fallback(&self, session: &str) -> Option<(bool, bool)> {
+        let owner = self
+            .sessions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(session)?
+            .clone();
+        let locked = owner.lock.available_permits() == 0;
+        let is_fallback = matches!(
+            *owner
+                .lifecycle
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            SessionLifecycle::HttpFallback
+        );
+        Some((locked, is_fallback))
+    }
+
+    fn acquire_session(&self, session: &str) -> (Arc<SessionState>, SessionUserGuard) {
         let mut map = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(existing) = map.get(session) {
-            return existing.clone();
-        }
-        let state = Arc::new(SessionState {
-            session: session.to_owned(),
-            lock: Arc::new(Semaphore::new(1)),
-            lifecycle: Mutex::new(SessionLifecycle::new()),
-        });
-        map.insert(session.to_owned(), state.clone());
-        state
+        let state = match map.get(session) {
+            Some(existing) => existing.clone(),
+            None => {
+                let state = Arc::new(SessionState {
+                    session: session.to_owned(),
+                    lock: Arc::new(Semaphore::new(1)),
+                    users: AtomicUsize::new(0),
+                    lifecycle: Mutex::new(SessionLifecycle::new()),
+                });
+                map.insert(session.to_owned(), state.clone());
+                state
+            }
+        };
+        state.users.fetch_add(1, Ordering::AcqRel);
+        (state.clone(), SessionUserGuard(state))
     }
 
     /// Close one session's socket and forget its state (including HTTP fallback).
@@ -1088,14 +1397,36 @@ impl WebSocketPool {
         }
     }
 
+    async fn enter_http_fallback(&self, owner: &Arc<SessionState>) {
+        let (idle, socket) = owner
+            .lifecycle
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .enter_http_fallback();
+        if let Some(h) = idle {
+            h.abort();
+        }
+        if let Some(sock) = socket {
+            self.retire(owner, &sock, None, false).await;
+        }
+    }
+
     fn record_stream_failure(&self, owner: &Arc<SessionState>) {
-        let (became_sticky, idle) = owner
+        let (became_sticky, idle, socket) = owner
             .lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .record_stream_failure(self.settings.fallback == WebSocketFallback::Sticky);
         if let Some(h) = idle {
             h.abort();
+        }
+        if let Some(sock) = socket
+            && self.retire_sync_mark(owner, &sock, None, false)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            handle.spawn(async move {
+                Self::close_connection_transport(&sock).await;
+            });
         }
         if became_sticky {
             self.emit(
@@ -1126,9 +1457,14 @@ impl WebSocketPool {
         else {
             return false;
         };
-        let _ = socket.close_tx.send(true);
         let had_active = active.is_some();
         let is_poison = error.is_some();
+        // Record the failure before waking the consumer so it cannot settle, release the session
+        // permit, or reset `stream_failures` ahead of this increment.
+        if is_poison && had_active {
+            self.record_stream_failure(owner);
+        }
+        let _ = socket.close_tx.send(true);
         if let Some(active) = active {
             let delivery = if active.delivery == ActiveDelivery::SendAttempted {
                 NetworkDelivery::Ambiguous
@@ -1147,9 +1483,6 @@ impl WebSocketPool {
                 )
             });
             let _ = active.tx.send(Err(fail_err));
-        }
-        if is_poison && had_active {
-            self.record_stream_failure(owner);
         }
         self.emit(
             &owner.session,
@@ -1237,7 +1570,9 @@ impl WebSocketPool {
         else {
             return;
         };
-        let deadline = Instant::now() + idle_after;
+        let Some(deadline) = Instant::now().checked_add(idle_after) else {
+            return;
+        };
         let pool_weak: Weak<WebSocketPool> = Arc::downgrade(self);
         let owner_clone = owner.clone();
         let socket_id = socket.id;
@@ -1267,6 +1602,14 @@ impl WebSocketPool {
                 });
             if let Some(sock) = target {
                 pool.retire(&owner_clone, &sock, None, false).await;
+                let mut map = pool.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+                if owner_clone.users.load(Ordering::Acquire) == 0
+                    && map
+                        .get(&owner_clone.session)
+                        .is_some_and(|existing| Arc::ptr_eq(existing, &owner_clone))
+                {
+                    map.remove(&owner_clone.session);
+                }
             }
         });
         owner
@@ -1358,13 +1701,15 @@ impl WebSocketPool {
                 loop {
                     match stream.recv().await {
                         Ok(Some(frame)) => {
-                            let frame_state = sock_clone
-                                .lifecycle
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .on_provider_frame();
-                            match frame_state {
-                                Ok(()) => {}
+                            let frame_state = {
+                                let mut conn = sock_clone
+                                    .lifecycle
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner);
+                                conn.on_provider_frame().map(|()| conn.active_sender())
+                            };
+                            let active = match frame_state {
+                                Ok(active) => active,
                                 Err(true) => break,
                                 Err(false) => {
                                     let err = ws_read_error(
@@ -1379,15 +1724,32 @@ impl WebSocketPool {
                                     }
                                     break;
                                 }
-                            }
+                            };
                             match decode_ws_frame(frame, &reader_url) {
                                 Ok(text) => {
-                                    let sent = sock_clone
-                                        .lifecycle
-                                        .lock()
-                                        .unwrap_or_else(PoisonError::into_inner)
-                                        .send_to_active(text);
-                                    if !sent {
+                                    // Wait outside the lifecycle lock: a slow consumer pauses reads
+                                    // instead of buffering every frame.
+                                    let delivered = if let Some((tx, credits)) = active
+                                        && let Ok(credit) = credits.acquire_owned().await
+                                    {
+                                        credit.forget();
+                                        tx.send(Ok(text)).is_ok()
+                                    } else {
+                                        false
+                                    };
+                                    if !delivered {
+                                        // The exchange settled (or closed) after `on_provider_frame`;
+                                        // retire the socket so it is never left pooled without a reader.
+                                        if let Some(pool) = pool_weak.upgrade() {
+                                            let err = ws_read_error(
+                                                "WebSocket data arrived without an active exchange",
+                                                "idle-data",
+                                                &reader_url,
+                                                None,
+                                            );
+                                            pool.retire(&owner_clone, &sock_clone, Some(err), true)
+                                                .await;
+                                        }
                                         break;
                                     }
                                 }
@@ -1433,8 +1795,8 @@ impl WebSocketPool {
                         }
                         Err(err) => {
                             let (phase, code) = match err.reason() {
-                                AiErrorReason::Network { phase, code, .. } => {
-                                    (*phase, code.clone())
+                                AiErrorReason::Network { phase, .. } => {
+                                    (*phase, err.code().map(str::to_owned))
                                 }
                                 _ => (None, None),
                             };
@@ -1513,10 +1875,13 @@ impl WebSocketPool {
         options: &WebSocketOptions,
         mut exchange: WebSocketChannelExchange,
     ) -> Result<WebSocketChannelExecution> {
-        let owner = self.session_state(&options.session);
+        let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref())?;
+        let (owner, user_guard) = self.acquire_session(&options.session);
         let permit = owner.lock.clone().acquire_owned().await.map_err(|_| {
             owner_closed_error("Session WebSocket owner is closed", NetworkPhase::Queue)
         })?;
+        let mut guard = SessionExecuteGuard::new(self.clone(), owner.clone(), permit);
+        drop(user_guard);
 
         Self::cancel_idle(&owner);
 
@@ -1536,14 +1901,14 @@ impl WebSocketPool {
         };
         let existing = match entry {
             ExecuteEntry::Closed => {
-                drop(permit);
+                guard.release();
                 return Err(owner_closed_error(
                     "Session WebSocket owner is closed",
                     NetworkPhase::Queue,
                 ));
             }
             ExecuteEntry::HttpFallback => {
-                drop(permit);
+                guard.release();
                 let frames = (exchange.fallback)().await?;
                 return Ok(WebSocketChannelExecution {
                     frames,
@@ -1603,19 +1968,14 @@ impl WebSocketPool {
             {
                 Ok(sock) => sock,
                 Err(err) => {
-                    let is_owner_closed = matches!(
-                        err.reason(),
-                        AiErrorReason::Network {
-                            code: Some(c),
-                            ..
-                        } if c == "owner-closed"
-                    );
+                    let is_owner_closed = matches!(err.reason(), AiErrorReason::Network { .. })
+                        && err.code() == Some("owner-closed");
                     if is_owner_closed {
-                        drop(permit);
+                        guard.release();
                         return Err(err);
                     }
                     if self.settings.fallback == WebSocketFallback::Never {
-                        drop(permit);
+                        guard.release();
                         return Err(annotate_ws_error(
                             err,
                             NetworkPhase::Connect,
@@ -1623,18 +1983,11 @@ impl WebSocketPool {
                         ));
                     }
                     if self.settings.fallback == WebSocketFallback::Sticky {
-                        let idle = owner
-                            .lifecycle
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .enter_http_fallback();
-                        if let Some(h) = idle {
-                            h.abort();
-                        }
+                        self.enter_http_fallback(&owner).await;
                     }
                     self.emit(&owner.session, WebSocketEventType::ConnectFailure, &[]);
                     self.emit(&owner.session, WebSocketEventType::Fallback, &[]);
-                    drop(permit);
+                    guard.release();
                     let frames = (exchange.fallback)().await?;
                     return Ok(WebSocketChannelExecution {
                         frames,
@@ -1651,14 +2004,15 @@ impl WebSocketPool {
             .unwrap_or_else(PoisonError::into_inner)
             .checkpoint_for_create();
 
-        let create = match exchange.driver.create(checkpoint.as_ref()) {
+        let mut create = match exchange.driver.create(checkpoint.as_deref()) {
             Ok(c) => c,
             Err(err) => {
                 self.retire(&owner, &socket, None, false).await;
-                drop(permit);
+                guard.release();
                 return Err(err);
             }
         };
+        drop(checkpoint);
         if create.mode == ChannelMode::Full {
             socket
                 .lifecycle
@@ -1666,68 +2020,71 @@ impl WebSocketPool {
                 .unwrap_or_else(PoisonError::into_inner)
                 .clear_checkpoint();
         }
+        guard.retire_on_drop(socket.clone());
 
+        // Drain the serialized payload on send; drivers only inspect `create.mode` in `observe`.
+        let message = std::mem::take(&mut create.message);
         let outbound = if let Some(hook) = &self.settings.on_send {
             let ctx = WebSocketHookContext {
                 session: owner.session.clone(),
                 request: exchange.request.clone(),
             };
-            match hook(ctx, create.message.clone()).await {
+            match hook(ctx, message).await {
                 Ok(frame) => frame,
                 Err(err) => {
                     self.retire(&owner, &socket, None, false).await;
-                    drop(permit);
+                    guard.release();
                     return Err(err);
                 }
             }
         } else {
-            create.message.clone()
+            message
         };
 
         let (tx, rx) = mpsc::unbounded_channel::<Result<String>>();
+        let credits = Arc::new(Semaphore::new(EXCHANGE_FRAME_BUFFER));
         socket
             .lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .begin_exchange(tx);
+            .begin_exchange(tx, credits.clone());
 
+        let not_open_err = || {
+            ws_transport_error(
+                "WebSocket is not open",
+                TransportOperation::Write,
+                Some(&exchange.handshake.url),
+                Some("closed"),
+                Some(NetworkPhase::Send),
+                Some(NetworkDelivery::NotSent),
+                None,
+            )
+        };
         let send_res = match &socket.transport {
-            ConnectionTransport::Duplex { sink, .. } => match TransportSlot::checkout(sink) {
-                Some(mut s) => {
-                    let res = s.send(WebSocketFrame::Text(outbound)).await;
-                    if let Some(mut to_close) = TransportSlot::checkin(sink, s) {
-                        let _ = to_close.close().await;
-                    }
+            ConnectionTransport::Duplex { sink, .. } => match TransportCheckout::checkout(sink) {
+                Some(mut checkout) => {
+                    let res = match checkout.as_mut() {
+                        Some(s) => s.send(WebSocketFrame::Text(outbound)).await,
+                        None => Err(not_open_err()),
+                    };
+                    checkout.checkin().await;
                     res
                 }
-                None => Err(ws_transport_error(
-                    "WebSocket is not open",
-                    TransportOperation::Write,
-                    Some(&exchange.handshake.url),
-                    Some("closed"),
-                    Some(NetworkPhase::Send),
-                    Some(NetworkDelivery::NotSent),
-                    None,
-                )),
+                None => Err(not_open_err()),
             },
-            ConnectionTransport::HalfDuplex { channel } => match TransportSlot::checkout(channel) {
-                Some(mut ch) => {
-                    let res = ch.send(WebSocketFrame::Text(outbound)).await;
-                    if let Some(mut to_close) = TransportSlot::checkin(channel, ch) {
-                        let _ = to_close.close().await;
+            ConnectionTransport::HalfDuplex { channel } => {
+                match TransportCheckout::checkout(channel) {
+                    Some(mut checkout) => {
+                        let res = match checkout.as_mut() {
+                            Some(ch) => ch.send(WebSocketFrame::Text(outbound)).await,
+                            None => Err(not_open_err()),
+                        };
+                        checkout.checkin().await;
+                        res
                     }
-                    res
+                    None => Err(not_open_err()),
                 }
-                None => Err(ws_transport_error(
-                    "WebSocket is not open",
-                    TransportOperation::Write,
-                    Some(&exchange.handshake.url),
-                    Some("closed"),
-                    Some(NetworkPhase::Send),
-                    Some(NetworkDelivery::NotSent),
-                    None,
-                )),
-            },
+            }
         };
 
         if let Err(err) = send_res {
@@ -1746,12 +2103,12 @@ impl WebSocketPool {
                 .abort_before_send();
             self.retire(&owner, &socket, None, false).await;
             if not_sent && self.settings.fallback == WebSocketFallback::Never {
-                drop(permit);
+                guard.release();
                 return Err(failure);
             }
             if not_sent {
                 self.emit(&owner.session, WebSocketEventType::Fallback, &[]);
-                drop(permit);
+                guard.release();
                 let frames = (exchange.fallback)().await?;
                 return Ok(WebSocketChannelExecution {
                     frames,
@@ -1761,7 +2118,7 @@ impl WebSocketPool {
             }
             self.emit(&owner.session, WebSocketEventType::AmbiguousDelivery, &[]);
             self.record_stream_failure(&owner);
-            drop(permit);
+            guard.release();
             return Err(annotate_ws_error(
                 failure,
                 NetworkPhase::Send,
@@ -1771,7 +2128,6 @@ impl WebSocketPool {
 
         self.emit(&owner.session, WebSocketEventType::Send, &[]);
 
-        let idle_timeout = resolve_idle_timeout(options, exchange.request.as_ref());
         let token = self.next_id.fetch_add(1, Ordering::Relaxed);
         let http_slot = Arc::new(Mutex::new(socket.http.clone()));
 
@@ -1799,14 +2155,21 @@ impl WebSocketPool {
             pool: self.clone(),
             owner,
             socket,
-            permit: Some(permit),
+            permit: guard.into_permit(),
             rx,
+            credits,
+            received: 0,
             close_rx,
             driver: exchange.driver,
             create,
             url: exchange.handshake.url,
-            request: exchange.request,
-            fallback: Some(exchange.fallback),
+            request: if self.settings.on_receive.is_some() {
+                exchange.request
+            } else {
+                None
+            },
+            fallback: (self.settings.fallback != WebSocketFallback::Never)
+                .then_some(exchange.fallback),
             fallback_stream: None,
             idle_timeout,
             token,
@@ -1861,25 +2224,28 @@ fn handshake_affinity(hs: &WebSocketHandshake) -> String {
     format!("{}:{headers_json}", hs.url)
 }
 
-fn resolve_idle_timeout(options: &WebSocketOptions, request: Option<&Request>) -> Option<Duration> {
+fn resolve_idle_timeout(
+    options: &WebSocketOptions,
+    request: Option<&TextRequest>,
+) -> Result<Option<Duration>> {
+    let request_timeout = request.and_then(|req| req.model.http().merge(&req.http).timeout);
+    if let Some(cfg) = request_timeout {
+        cfg.validate()?;
+    }
     if let Some(t) = options.idle_timeout {
-        return match t {
+        t.validate()?;
+        return Ok(match t {
             Timeout::Duration(d) => Some(d),
             Timeout::Disabled => None,
-        };
+        });
     }
-    if let Some(req) = request {
-        let merged = req.model.http().merge(&req.http);
-        if let Some(cfg) = merged.timeout
-            && let Some(chunk) = cfg.chunk
-        {
-            return match chunk {
-                Timeout::Duration(d) => Some(d),
-                Timeout::Disabled => None,
-            };
-        }
+    if let Some(chunk) = request_timeout.and_then(|cfg| cfg.chunk) {
+        return Ok(match chunk {
+            Timeout::Duration(d) => Some(d),
+            Timeout::Disabled => None,
+        });
     }
-    Some(DEFAULT_IDLE_TIMEOUT)
+    Ok(Some(DEFAULT_IDLE_TIMEOUT))
 }
 
 struct PooledExchangeState {
@@ -1888,11 +2254,14 @@ struct PooledExchangeState {
     socket: Arc<PooledConnection>,
     permit: Option<OwnedSemaphorePermit>,
     rx: mpsc::UnboundedReceiver<Result<String>>,
+    credits: Arc<Semaphore>,
+    /// Data frames popped from `rx` on the duplex path, compared against `ActiveExchange::claimed`.
+    received: usize,
     close_rx: watch::Receiver<bool>,
     driver: Box<dyn WebSocketChannelDriver>,
     create: ChannelCreate,
     url: String,
-    request: Option<Request>,
+    request: Option<TextRequest>,
     fallback: Option<FallbackFactory>,
     fallback_stream: Option<FrameStream>,
     idle_timeout: Option<Duration>,
@@ -1922,22 +2291,36 @@ impl TerminalKind {
 }
 
 impl PooledExchangeState {
-    fn settle_sync(&mut self) {
+    /// Perform the synchronous half of settlement (idempotent). Returns `true` when the caller
+    /// must also close the socket's transport asynchronously.
+    fn settle_sync_core(&mut self) -> bool {
         if self.settled {
-            return;
+            return false;
         }
         self.settled = true;
 
-        let delivery = self
+        let (delivery, claimed) = self
             .socket
             .lifecycle
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .finish_exchange();
+        self.credits.close();
+        // Prevent the reader from enqueueing a stray frame after we drain `rx` below; any
+        // subsequent `tx.send` fails and triggers socket retirement in the reader.
+        self.rx.close();
 
-        let mut has_trailing = false;
-        while self.rx.try_recv().is_ok() {
-            has_trailing = true;
+        // Any frame the duplex reader already claimed under the lifecycle lock beyond what we
+        // popped is trailing data (even if still awaiting a credit or preempted before `tx.send`),
+        // so retire the socket before releasing `self.permit` rather than letting a later exchange
+        // reuse and get poisoned by it.
+        let mut has_trailing = claimed > self.received;
+        let mut has_queued_error = false;
+        while let Ok(item) = self.rx.try_recv() {
+            match item {
+                Ok(_) => has_trailing = true,
+                Err(_) => has_queued_error = true,
+            }
         }
 
         if let Some(term) = self.terminal
@@ -1960,15 +2343,18 @@ impl PooledExchangeState {
                     &[("recovery", recovery_str(rec))],
                 );
             }
-            match term {
-                TerminalKind::Completed | TerminalKind::Incomplete => {}
-                TerminalKind::ProviderFailure | TerminalKind::Rejected(_) => {
-                    self.pool.spawn_retire(&self.owner, &self.socket, None);
+            let needs_close = match term {
+                TerminalKind::Completed | TerminalKind::Incomplete if !has_queued_error => false,
+                TerminalKind::Completed
+                | TerminalKind::Incomplete
+                | TerminalKind::ProviderFailure
+                | TerminalKind::Rejected(_) => {
+                    self.pool
+                        .retire_sync_mark(&self.owner, &self.socket, None, false)
                 }
-            }
+            };
             self.pool.schedule_idle_close(&self.owner);
-            self.permit.take();
-            return;
+            return needs_close;
         }
 
         self.pool
@@ -1998,91 +2384,32 @@ impl PooledExchangeState {
             )
         };
         self.pool
-            .spawn_retire(&self.owner, &self.socket, Some(reason));
+            .retire_sync_mark(&self.owner, &self.socket, Some(reason), false)
+    }
+
+    fn settle_sync(&mut self) {
+        if self.settle_sync_core()
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let sock = self.socket.clone();
+            handle.spawn(async move {
+                WebSocketPool::close_connection_transport(&sock).await;
+            });
+        }
         self.permit.take();
     }
 
     async fn settle_async(&mut self) {
-        if self.settled {
-            return;
+        if self.settle_sync_core() {
+            WebSocketPool::close_connection_transport(&self.socket).await;
         }
-        self.settled = true;
-
-        let delivery = self
-            .socket
-            .lifecycle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .finish_exchange();
-
-        let mut has_trailing = false;
-        while self.rx.try_recv().is_ok() {
-            has_trailing = true;
-        }
-
-        if let Some(term) = self.terminal
-            && !has_trailing
-        {
-            self.owner
-                .lifecycle
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .reset_stream_failures();
-            self.pool.emit(
-                &self.owner.session,
-                WebSocketEventType::Terminal,
-                &[("type", term.as_str())],
-            );
-            if let TerminalKind::Rejected(rec) = term {
-                self.pool.emit(
-                    &self.owner.session,
-                    WebSocketEventType::Rejection,
-                    &[("recovery", recovery_str(rec))],
-                );
-            }
-            match term {
-                TerminalKind::Completed | TerminalKind::Incomplete => {}
-                TerminalKind::ProviderFailure | TerminalKind::Rejected(_) => {
-                    self.pool
-                        .retire(&self.owner, &self.socket, None, false)
-                        .await;
-                }
-            }
-            self.pool.schedule_idle_close(&self.owner);
-            self.permit.take();
-            return;
-        }
-
-        self.pool
-            .emit(&self.owner.session, WebSocketEventType::Cancellation, &[]);
-        self.socket
-            .lifecycle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clear_checkpoint();
-        let reason = if self.terminal.is_some() {
-            ws_read_error(
-                "WebSocket data arrived after the terminal event",
-                "idle-data",
-                &self.url,
-                Some(NetworkDelivery::Accepted),
-            )
-        } else {
-            ws_read_error(
-                "Session WebSocket exchange did not reach a terminal event",
-                "incomplete",
-                &self.url,
-                Some(if delivery == ActiveDelivery::ProviderObserved {
-                    NetworkDelivery::Accepted
-                } else {
-                    NetworkDelivery::Ambiguous
-                }),
-            )
-        };
-        self.pool
-            .retire(&self.owner, &self.socket, Some(reason), false)
-            .await;
         self.permit.take();
+    }
+}
+
+impl Drop for PooledExchangeState {
+    fn drop(&mut self) {
+        self.settle_sync();
     }
 }
 
@@ -2183,6 +2510,9 @@ impl Stream for PooledExchangeStream {
                         match state.rx.poll_recv(cx) {
                             Poll::Ready(Some(Ok(frame))) => {
                                 this.idle_armed = false;
+                                state.fallback = None;
+                                state.received += 1;
+                                state.credits.add_permits(1);
                                 match Self::process_duplex_frame(&mut state, frame) {
                                     Ok(out_frame) => {
                                         this.phase = if state.done {
@@ -2205,11 +2535,10 @@ impl Stream for PooledExchangeStream {
                                 let is_1009_rejected = matches!(
                                     err.reason(),
                                     AiErrorReason::Network {
-                                        code: Some(c),
                                         delivery: Some(NetworkDelivery::Rejected),
                                         ..
-                                    } if c == "1009"
-                                );
+                                    }
+                                ) && err.code() == Some("1009");
                                 if is_1009_rejected
                                     && state.pool.settings.fallback != WebSocketFallback::Never
                                     && state.fallback.is_some()
@@ -2246,8 +2575,9 @@ impl Stream for PooledExchangeStream {
                             }
                             Poll::Pending => {
                                 if let Some(dur) = state.idle_timeout {
-                                    if !this.idle_armed {
-                                        let deadline = Instant::now() + dur;
+                                    if !this.idle_armed
+                                        && let Some(deadline) = Instant::now().checked_add(dur)
+                                    {
                                         match this.idle_sleep.as_mut() {
                                             Some(sleep) => sleep.as_mut().reset(deadline),
                                             None => {
@@ -2258,7 +2588,8 @@ impl Stream for PooledExchangeStream {
                                         }
                                         this.idle_armed = true;
                                     }
-                                    if let Some(sleep) = this.idle_sleep.as_mut()
+                                    if this.idle_armed
+                                        && let Some(sleep) = this.idle_sleep.as_mut()
                                         && sleep.as_mut().poll(cx).is_ready()
                                     {
                                         this.idle_armed = false;
@@ -2317,16 +2648,6 @@ impl Stream for PooledExchangeStream {
     }
 }
 
-impl Drop for PooledExchangeStream {
-    fn drop(&mut self) {
-        if let PooledStreamPhase::Ready(mut state) =
-            std::mem::replace(&mut self.phase, PooledStreamPhase::Done)
-        {
-            state.settle_sync();
-        }
-    }
-}
-
 async fn settle_and_yield_err(
     mut state: PooledExchangeState,
     err: AiError,
@@ -2339,23 +2660,21 @@ async fn settle_and_yield_err(
 async fn handle_1009_fallback(
     mut state: PooledExchangeState,
 ) -> (Option<Result<String>>, PooledExchangeState) {
-    state.settle_async().await;
+    let needs_close = state.settle_sync_core();
+    // Transition to `HttpFallback` before releasing `state.permit` so a queued caller cannot
+    // observe `Active` and open another WebSocket for this session.
     if state.pool.settings.fallback == WebSocketFallback::Sticky {
-        let idle = state
-            .owner
-            .lifecycle
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .enter_http_fallback();
-        if let Some(h) = idle {
-            h.abort();
-        }
+        state.pool.enter_http_fallback(&state.owner).await;
+    }
+    if needs_close {
+        WebSocketPool::close_connection_transport(&state.socket).await;
     }
     state.pool.emit(
         &state.owner.session,
         WebSocketEventType::Fallback,
         &[("reason", "message-too-large")],
     );
+    state.permit.take();
     let Some(fb_factory) = state.fallback.take() else {
         state.done = true;
         return (None, state);
@@ -2390,53 +2709,25 @@ async fn pooled_next_step(
 
     let raw_result = receive_one_frame(&mut state).await;
     let raw_frame = match raw_result {
-        Ok(frame) => frame,
+        Ok(frame) => {
+            state.fallback = None;
+            frame
+        }
         Err(err) => {
             let is_1009_rejected = matches!(
                 err.reason(),
                 AiErrorReason::Network {
-                    code: Some(c),
                     delivery: Some(NetworkDelivery::Rejected),
                     ..
-                } if c == "1009"
-            );
-            state.settle_async().await;
+                }
+            ) && err.code() == Some("1009");
             if is_1009_rejected
                 && state.pool.settings.fallback != WebSocketFallback::Never
-                && let Some(fb_factory) = state.fallback.take()
+                && state.fallback.is_some()
             {
-                if state.pool.settings.fallback == WebSocketFallback::Sticky {
-                    let idle = state
-                        .owner
-                        .lifecycle
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .enter_http_fallback();
-                    if let Some(h) = idle {
-                        h.abort();
-                    }
-                }
-                state.pool.emit(
-                    &state.owner.session,
-                    WebSocketEventType::Fallback,
-                    &[("reason", "message-too-large")],
-                );
-                match fb_factory().await {
-                    Ok(mut fb_stream) => {
-                        let first = fb_stream.next().await;
-                        if first.is_none() {
-                            state.done = true;
-                        } else {
-                            state.fallback_stream = Some(fb_stream);
-                        }
-                        return (first, state);
-                    }
-                    Err(fb_err) => {
-                        state.done = true;
-                        return (Some(Err(fb_err)), state);
-                    }
-                }
+                return handle_1009_fallback(state).await;
             }
+            state.settle_async().await;
             state.done = true;
             return (
                 Some(Err(attach_http_if_missing(err, state.socket.http.as_ref()))),
@@ -2563,7 +2854,11 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
             None => fut.await,
         };
         match recv_opt {
-            Some(Ok(frame)) => Ok(frame),
+            Some(Ok(frame)) => {
+                state.received += 1;
+                state.credits.add_permits(1);
+                Ok(frame)
+            }
             Some(Err(err)) => Err(err),
             None => Err(ws_transport_error(
                 "Session WebSocket closed",
@@ -2582,8 +2877,8 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
         let channel = channel.clone();
         let read_fut = async {
             let mut close_rx = state.close_rx.clone();
-            if *close_rx.borrow() {
-                return Err(ws_transport_error(
+            let closed_read_err = || {
+                ws_transport_error(
                     "Session WebSocket closed",
                     TransportOperation::Read,
                     Some(&state.url),
@@ -2591,75 +2886,69 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
                     Some(NetworkPhase::Close),
                     Some(NetworkDelivery::Ambiguous),
                     None,
-                ));
-            }
-            let Some(mut ch) = TransportSlot::checkout(&channel) else {
-                return Err(ws_transport_error(
-                    "Session WebSocket closed",
-                    TransportOperation::Read,
-                    Some(&state.url),
-                    Some("close"),
-                    Some(NetworkPhase::Close),
-                    Some(NetworkDelivery::Ambiguous),
-                    None,
-                ));
+                )
             };
-            let outcome = tokio::select! {
-                _ = close_rx.changed() => Err(ws_transport_error(
-                    "Session WebSocket closed",
-                    TransportOperation::Read,
-                    Some(&state.url),
-                    Some("close"),
-                    Some(NetworkPhase::Close),
-                    Some(NetworkDelivery::Ambiguous),
-                    None,
-                )),
-                res = ch.recv() => match res {
-                    Ok(Some(frame)) => {
-                        let _ = state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).on_provider_frame();
-                        decode_ws_frame(frame, &state.url)
-                    }
-                    Ok(None) => {
-                        let delivery = match state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).active_delivery() {
-                            Some(d) if d != ActiveDelivery::SendAttempted => NetworkDelivery::Accepted,
-                            _ => NetworkDelivery::Ambiguous,
-                        };
-                        Err(ws_transport_error(
-                            "WebSocket closed",
-                            TransportOperation::Read,
-                            Some(&state.url),
-                            Some("close"),
-                            Some(NetworkPhase::Close),
-                            Some(delivery),
-                            None,
-                        ))
-                    }
-                    Err(err) => {
-                        let (phase, code) = match err.reason() {
-                            AiErrorReason::Network { phase, code, .. } => (*phase, code.clone()),
-                            _ => (None, None),
-                        };
-                        let delivery = match state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).active_delivery() {
-                            Some(d) if d != ActiveDelivery::SendAttempted => NetworkDelivery::Accepted,
-                            _ if code.as_deref() == Some("1009") => NetworkDelivery::Rejected,
-                            _ => NetworkDelivery::Ambiguous,
-                        };
-                        let final_phase = if phase == Some(NetworkPhase::Close) {
-                            NetworkPhase::Close
-                        } else {
-                            NetworkPhase::Receive
-                        };
-                        Err(annotate_ws_error(err, final_phase, delivery))
+            if *close_rx.borrow() {
+                return Err((closed_read_err(), false));
+            }
+            let Some(mut checkout) = TransportCheckout::checkout(&channel) else {
+                return Err((closed_read_err(), false));
+            };
+            let outcome = if let Some(ch) = checkout.as_mut() {
+                tokio::select! {
+                    _ = close_rx.changed() => Err((closed_read_err(), false)),
+                    res = ch.recv() => match res {
+                        Ok(Some(frame)) => {
+                            let _ = state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).on_provider_frame();
+                            decode_ws_frame(frame, &state.url).map_err(|err| (err, true))
+                        }
+                        Ok(None) => {
+                            let delivery = match state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).active_delivery() {
+                                Some(d) if d != ActiveDelivery::SendAttempted => NetworkDelivery::Accepted,
+                                _ => NetworkDelivery::Ambiguous,
+                            };
+                            Err((
+                                ws_transport_error(
+                                    "WebSocket closed",
+                                    TransportOperation::Read,
+                                    Some(&state.url),
+                                    Some("close"),
+                                    Some(NetworkPhase::Close),
+                                    Some(delivery),
+                                    None,
+                                ),
+                                true,
+                            ))
+                        }
+                        Err(err) => {
+                            let (phase, code) = match err.reason() {
+                                AiErrorReason::Network { phase, .. } => {
+                                    (*phase, err.code().map(str::to_owned))
+                                }
+                                _ => (None, None),
+                            };
+                            let delivery = match state.socket.lifecycle.lock().unwrap_or_else(PoisonError::into_inner).active_delivery() {
+                                Some(d) if d != ActiveDelivery::SendAttempted => NetworkDelivery::Accepted,
+                                _ if code.as_deref() == Some("1009") => NetworkDelivery::Rejected,
+                                _ => NetworkDelivery::Ambiguous,
+                            };
+                            let final_phase = if phase == Some(NetworkPhase::Close) {
+                                NetworkPhase::Close
+                            } else {
+                                NetworkPhase::Receive
+                            };
+                            Err((annotate_ws_error(err, final_phase, delivery), true))
+                        }
                     }
                 }
+            } else {
+                Err((closed_read_err(), false))
             };
-            if let Some(mut to_close) = TransportSlot::checkin(&channel, ch) {
-                let _ = to_close.close().await;
-            }
+            checkout.checkin().await;
             outcome
         };
 
-        match state.idle_timeout {
+        let read_res = match state.idle_timeout {
             Some(dur) => match tokio::time::timeout(dur, read_fut).await {
                 Ok(res) => res,
                 Err(_) => {
@@ -2673,19 +2962,41 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
                         Some(ActiveDelivery::ProviderObserved) => NetworkDelivery::Accepted,
                         _ => NetworkDelivery::Ambiguous,
                     };
-                    Err(ws_read_error(
+                    return Err(ws_read_error(
                         "Timed out waiting for WebSocket data",
                         "idle-timeout",
                         &state.url,
                         Some(delivery),
-                    ))
+                    ));
                 }
             },
             None => read_fut.await,
+        };
+        match read_res {
+            Ok(frame) => Ok(frame),
+            Err((err, true)) => {
+                // Match the duplex reader: poison-retire while the exchange is still `Active`
+                // so `retire_sync_mark` counts this socket loss toward `stream_failures`.
+                let poison = ws_transport_error(
+                    err.message().to_owned(),
+                    TransportOperation::Read,
+                    Some(&state.url),
+                    err.code(),
+                    Some(NetworkPhase::Receive),
+                    None,
+                    None,
+                );
+                state
+                    .pool
+                    .retire(&state.owner, &state.socket, Some(poison), false)
+                    .await;
+                Err(err)
+            }
+            Err((err, false)) => Err(err),
         }
     }
 }
-fn decode_ws_frame(frame: WebSocketFrame, url: &str) -> Result<String> {
+pub(crate) fn decode_ws_frame(frame: WebSocketFrame, url: &str) -> Result<String> {
     match frame {
         WebSocketFrame::Text(text) => {
             if text.len() > MAX_FRAME_BYTES {
@@ -2730,18 +3041,19 @@ pub(crate) fn ws_transport_error(
     delivery: Option<NetworkDelivery>,
     body: Option<String>,
 ) -> AiError {
-    AiError::new(AiErrorReason::Network {
-        message: message.into(),
-        body,
-        http: None,
-        code: code.map(str::to_owned),
-        transport: TransportType::Websocket,
-        operation,
-        url: url.map(str::to_owned),
-        phase,
-        delivery,
-        recovery: None,
-    })
+    AiError::new(
+        AiErrorReason::Network {
+            transport: TransportType::Websocket,
+            operation,
+            url: url.map(str::to_owned),
+            phase,
+            delivery,
+            recovery: None,
+        },
+        message.into(),
+    )
+    .with_body(body)
+    .with_code(code.map(str::to_owned))
 }
 
 fn ws_read_error(
@@ -2778,32 +3090,38 @@ fn annotate_ws_error(
     new_phase: NetworkPhase,
     new_delivery: NetworkDelivery,
 ) -> AiError {
+    let message = error.message().to_owned();
+    let body = error.body().map(str::to_owned);
+    let http = error.http().cloned();
+    let code = error.code().map(str::to_owned);
     let partial = error.partial().cloned();
     match error.into_reason() {
         AiErrorReason::Network {
-            message,
-            body,
-            http,
-            code,
             transport,
             operation,
             url,
             recovery,
             ..
-        } => AiError::new(AiErrorReason::Network {
+        } => AiError::new(
+            AiErrorReason::Network {
+                transport,
+                operation,
+                url,
+                phase: Some(new_phase),
+                delivery: Some(new_delivery),
+                recovery,
+            },
             message,
-            body,
-            http,
-            code,
-            transport,
-            operation,
-            url,
-            phase: Some(new_phase),
-            delivery: Some(new_delivery),
-            recovery,
-        })
+        )
+        .with_body(body)
+        .with_http(http)
+        .with_code(code)
         .with_partial(partial),
-        other => AiError::new(other).with_partial(partial),
+        other => AiError::new(other, message)
+            .with_body(body)
+            .with_http(http)
+            .with_code(code)
+            .with_partial(partial),
     }
 }
 
@@ -2811,148 +3129,19 @@ fn attach_http_if_missing(error: AiError, http: Option<&HttpContext>) -> AiError
     let Some(ctx) = http else {
         return error;
     };
-    if error.reason().http().is_some() {
-        return error;
-    }
-    let partial = error.partial().cloned();
-    let updated = match error.into_reason() {
-        AiErrorReason::Network {
-            message,
-            body,
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-            ..
-        } => AiErrorReason::Network {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-        },
-        AiErrorReason::Provider {
-            message,
-            body,
-            code,
-            problem,
-            retry_after_ms,
-            ..
-        } => AiErrorReason::Provider {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            problem,
-            retry_after_ms,
-        },
-        AiErrorReason::InvalidOutput {
-            message,
-            body,
-            code,
-            route,
-            ..
-        } => AiErrorReason::InvalidOutput {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            route,
-        },
-        AiErrorReason::InvalidRequest {
-            message,
-            body,
-            code,
-            parameter,
-            ..
-        } => AiErrorReason::InvalidRequest {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            parameter,
-        },
-        AiErrorReason::RateLimit {
-            message,
-            body,
-            code,
-            retry_after_ms,
-            rate_limit,
-            ..
-        } => AiErrorReason::RateLimit {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-            retry_after_ms,
-            rate_limit,
-        },
-        AiErrorReason::Authentication {
-            message,
-            body,
-            code,
-            ..
-        } => AiErrorReason::Authentication {
-            message,
-            body,
-            http: Some(ctx.clone()),
-            code,
-        },
-        other => other,
-    };
-    AiError::new(updated).with_partial(partial)
+    error.with_http_context(ctx.clone())
 }
 
 fn attach_body_if_missing(error: AiError, frame: &str) -> AiError {
-    let partial = error.partial().cloned();
-    let updated = match error.into_reason() {
-        AiErrorReason::InvalidOutput {
-            message,
-            body,
-            http,
-            code,
-            route,
-        } => AiErrorReason::InvalidOutput {
-            message,
-            body: body.or_else(|| Some(frame.to_owned())),
-            http,
-            code,
-            route,
-        },
-        AiErrorReason::Network {
-            message,
-            body,
-            http,
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-        } => AiErrorReason::Network {
-            message,
-            body: body.or_else(|| Some(frame.to_owned())),
-            http,
-            code,
-            transport,
-            operation,
-            url,
-            phase,
-            delivery,
-            recovery,
-        },
-        other => other,
-    };
-    AiError::new(updated).with_partial(partial)
+    if error.body().is_some()
+        || !matches!(
+            error.reason(),
+            AiErrorReason::InvalidOutput { .. } | AiErrorReason::Network { .. }
+        )
+    {
+        return error;
+    }
+    error.with_body(Some(frame.to_owned()))
 }
 
 // =============================================================================
@@ -2962,7 +3151,8 @@ fn attach_body_if_missing(error: AiError, frame: &str) -> AiError {
 #[cfg(feature = "websocket")]
 mod live {
     use std::collections::BTreeMap;
-    use std::sync::Once;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use bytes::Bytes;
     use futures_util::stream::{SplitSink, SplitStream};
@@ -2970,7 +3160,8 @@ mod live {
     use tokio::net::TcpStream;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
     use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream as TungsteniteStream};
 
@@ -2984,10 +3175,9 @@ mod live {
         WebSocketHandshake, WebSocketSink, WebSocketStream, WsBoxFuture,
     };
 
-    static CRYPTO_INIT: Once = Once::new();
-
     /// Live WebSocket connector backed by `tokio-tungstenite` + `rustls` (`ring`).
     #[derive(Debug, Clone, Default)]
+    #[allow(clippy::exhaustive_structs, reason = "deliberately closed unit struct")]
     pub struct TungsteniteConnector;
 
     impl WebSocketConnector for TungsteniteConnector {
@@ -2997,11 +3187,6 @@ mod live {
             handshake: WebSocketHandshake,
         ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
             Box::pin(async move {
-                CRYPTO_INIT.call_once(|| {
-                    #[allow(deprecated)]
-                    let _ = rustls::crypto::ring::default_provider().install_default();
-                });
-
                 let mut req = handshake
                     .url
                     .as_str()
@@ -3036,10 +3221,16 @@ mod live {
                 config.max_message_size = Some(MAX_FRAME_BYTES + 1);
                 config.max_frame_size = Some(MAX_FRAME_BYTES + 1);
 
-                let (ws_stream, response) =
-                    tokio_tungstenite::connect_async_with_config(req, Some(config), false)
-                        .await
-                        .map_err(|err| map_connect_error(err, &handshake.url))?;
+                let connector =
+                    tokio_tungstenite::Connector::Rustls(crate::transport::tls_config());
+                let (ws_stream, response) = tokio_tungstenite::connect_async_tls_with_config(
+                    req,
+                    Some(config),
+                    false,
+                    Some(connector),
+                )
+                .await
+                .map_err(|err| map_connect_error(err, &handshake.url))?;
                 let mut headers = BTreeMap::new();
                 for (k, v) in response.headers() {
                     if let Ok(val) = v.to_str() {
@@ -3092,7 +3283,18 @@ mod live {
                 let Some(stream) = self.stream.as_mut() else {
                     return Ok(None);
                 };
-                recv_ws_message(stream, &self.url).await
+                let res = recv_ws_message(stream, &self.url).await;
+                if let Err(err) = &res
+                    && err.code() == Some("message-too-large")
+                {
+                    let _ = stream
+                        .close(Some(CloseFrame {
+                            code: CloseCode::Size,
+                            reason: "Message too large".into(),
+                        }))
+                        .await;
+                }
+                res
             })
         }
 
@@ -3112,14 +3314,17 @@ mod live {
         fn take_split(&mut self) -> Option<SplitWebSocketChannel> {
             let stream = self.stream.take()?;
             let (sink, reader) = stream.split();
+            let oversized = Arc::new(AtomicBool::new(false));
             Some(SplitWebSocketChannel {
                 sink: Box::new(TungsteniteSink {
                     url: self.url.clone(),
                     sink,
+                    oversized: Arc::clone(&oversized),
                 }),
                 stream: Box::new(TungsteniteReader {
                     url: self.url.clone(),
                     reader,
+                    oversized,
                 }),
                 http: self.http.clone(),
             })
@@ -3129,6 +3334,7 @@ mod live {
     struct TungsteniteSink {
         url: String,
         sink: SplitSink<InnerStream, WsMessage>,
+        oversized: Arc<AtomicBool>,
     }
 
     impl WebSocketSink for TungsteniteSink {
@@ -3138,6 +3344,15 @@ mod live {
 
         fn close(&mut self) -> WsBoxFuture<'_, Result<()>> {
             Box::pin(async move {
+                if self.oversized.load(Ordering::Acquire) {
+                    let _ = self
+                        .sink
+                        .send(WsMessage::Close(Some(CloseFrame {
+                            code: CloseCode::Size,
+                            reason: "Message too large".into(),
+                        })))
+                        .await;
+                }
                 let _ = self.sink.close().await;
                 Ok(())
             })
@@ -3147,11 +3362,20 @@ mod live {
     struct TungsteniteReader {
         url: String,
         reader: SplitStream<InnerStream>,
+        oversized: Arc<AtomicBool>,
     }
 
     impl WebSocketStream for TungsteniteReader {
         fn recv(&mut self) -> WsBoxFuture<'_, Result<Option<WebSocketFrame>>> {
-            Box::pin(async move { recv_ws_message(&mut self.reader, &self.url).await })
+            Box::pin(async move {
+                let res = recv_ws_message(&mut self.reader, &self.url).await;
+                if let Err(err) = &res
+                    && err.code() == Some("message-too-large")
+                {
+                    self.oversized.store(true, Ordering::Release);
+                }
+                res
+            })
         }
     }
 
@@ -3199,6 +3423,19 @@ mod live {
                     return Ok(Some(WebSocketFrame::Text(s)));
                 }
                 Ok(WsMessage::Binary(bytes)) => {
+                    if bytes.len() > MAX_FRAME_BYTES {
+                        let end = bytes.len().min(OVERSIZED_BODY_PREFIX);
+                        let prefix = String::from_utf8_lossy(&bytes[..end]).into_owned();
+                        return Err(ws_transport_error(
+                            "WebSocket message exceeds the 16 MiB limit",
+                            TransportOperation::Read,
+                            Some(url),
+                            Some("message-too-large"),
+                            Some(NetworkPhase::Receive),
+                            None,
+                            Some(prefix),
+                        ));
+                    }
                     return Ok(Some(WebSocketFrame::Binary(Bytes::from(bytes.to_vec()))));
                 }
                 Ok(WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_)) => continue,
@@ -3261,22 +3498,24 @@ mod live {
                 .body()
                 .as_ref()
                 .map(|b| String::from_utf8_lossy(b).into_owned());
-            return AiError::new(AiErrorReason::Network {
-                message: format!("Failed to open WebSocket: HTTP {status}"),
-                body,
-                http: Some(HttpContext {
-                    url: url.to_owned(),
-                    status,
-                    headers,
-                }),
-                code: Some(status.to_string()),
-                transport: TransportType::Websocket,
-                operation: TransportOperation::Request,
-                url: Some(url.to_owned()),
-                phase: Some(NetworkPhase::Connect),
-                delivery: Some(NetworkDelivery::NotSent),
-                recovery: None,
-            });
+            return AiError::new(
+                AiErrorReason::Network {
+                    transport: TransportType::Websocket,
+                    operation: TransportOperation::Request,
+                    url: Some(url.to_owned()),
+                    phase: Some(NetworkPhase::Connect),
+                    delivery: Some(NetworkDelivery::NotSent),
+                    recovery: None,
+                },
+                format!("Failed to open WebSocket: HTTP {status}"),
+            )
+            .with_body(body)
+            .with_http(Some(HttpContext {
+                url: url.to_owned(),
+                status,
+                headers,
+            }))
+            .with_code(Some(status.to_string()));
         }
         ws_transport_error(
             format!("Failed to open WebSocket: {err}"),
@@ -3287,6 +3526,126 @@ mod live {
             Some(NetworkDelivery::NotSent),
             None,
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tokio::net::TcpListener;
+
+        #[tokio::test]
+        async fn recv_ws_message_rejects_oversized_binary_frame() {
+            let oversized = WsMessage::Binary(vec![b'x'; MAX_FRAME_BYTES + 1].into());
+            let mut stream = futures_util::stream::iter(vec![Ok(oversized)]);
+            let Err(err) = recv_ws_message(&mut stream, "wss://example.invalid").await else {
+                panic!("oversized binary frame must fail");
+            };
+            assert_eq!(err.code(), Some("message-too-large"));
+            assert_eq!(err.body().map(str::len), Some(OVERSIZED_BODY_PREFIX));
+
+            let exact = WsMessage::Binary(vec![b'x'; MAX_FRAME_BYTES].into());
+            let mut ok_stream = futures_util::stream::iter(vec![Ok(exact)]);
+            let frame = recv_ws_message(&mut ok_stream, "wss://example.invalid")
+                .await
+                .expect("exact limit binary frame must succeed");
+            assert!(matches!(
+                frame,
+                Some(WebSocketFrame::Binary(b)) if b.len() == MAX_FRAME_BYTES
+            ));
+        }
+
+        #[tokio::test]
+        async fn tungstenite_channel_sends_1009_on_oversized_frame() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut cfg = WebSocketConfig::default();
+                cfg.max_message_size = Some(MAX_FRAME_BYTES + 16);
+                cfg.max_frame_size = Some(MAX_FRAME_BYTES + 16);
+                let mut ws = tokio_tungstenite::accept_async_with_config(tcp, Some(cfg))
+                    .await
+                    .unwrap();
+                ws.send(WsMessage::Binary(vec![b'a'; MAX_FRAME_BYTES + 1].into()))
+                    .await
+                    .unwrap();
+                ws.next().await
+            });
+
+            let connector = TungsteniteConnector;
+            let mut channel = connector
+                .connect(
+                    "test",
+                    WebSocketHandshake {
+                        url: format!("ws://{addr}"),
+                        headers: BTreeMap::new(),
+                        protocols: Vec::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            let Err(err) = channel.recv().await else {
+                panic!("oversized binary frame must fail");
+            };
+            assert_eq!(err.code(), Some("message-too-large"));
+
+            let reply = server.await.unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    Some(Ok(WsMessage::Close(Some(ref cf)))) if cf.code == CloseCode::Size
+                ),
+                "expected 1009 close frame, got {reply:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn tungstenite_split_channel_sends_1009_on_oversized_frame() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut cfg = WebSocketConfig::default();
+                cfg.max_message_size = Some(MAX_FRAME_BYTES + 16);
+                cfg.max_frame_size = Some(MAX_FRAME_BYTES + 16);
+                let mut ws = tokio_tungstenite::accept_async_with_config(tcp, Some(cfg))
+                    .await
+                    .unwrap();
+                ws.send(WsMessage::Binary(vec![b'a'; MAX_FRAME_BYTES + 1].into()))
+                    .await
+                    .unwrap();
+                ws.next().await
+            });
+
+            let connector = TungsteniteConnector;
+            let mut channel = connector
+                .connect(
+                    "test",
+                    WebSocketHandshake {
+                        url: format!("ws://{addr}"),
+                        headers: BTreeMap::new(),
+                        protocols: Vec::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            let mut split = channel.take_split().expect("split channel");
+            let Err(err) = split.stream.recv().await else {
+                panic!("oversized binary frame must fail");
+            };
+            assert_eq!(err.code(), Some("message-too-large"));
+            split.sink.close().await.unwrap();
+
+            let reply = server.await.unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    Some(Ok(WsMessage::Close(Some(ref cf))))
+                        if cf.code == CloseCode::Size && cf.reason == "Message too large"
+                ),
+                "expected 1009 close frame, got {reply:?}"
+            );
+        }
     }
 }
 

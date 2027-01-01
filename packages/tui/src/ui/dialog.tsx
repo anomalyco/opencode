@@ -19,7 +19,7 @@ import { BoxRenderable, InputRenderable, MouseButton, Renderable, RGBA, TextAttr
 import { createStore } from "solid-js/store"
 import { useToast } from "./toast"
 import { useClipboard } from "../context/clipboard"
-import { useConfig, useNewDesigns } from "../config"
+import { copyMode, useConfig, useNewDesigns } from "../config"
 import { copy, copyOnSelectRelease } from "../util/selection"
 
 export type DialogSize = "medium" | "large" | "xlarge"
@@ -32,6 +32,10 @@ export function dialogWidth(size: DialogSize) {
   if (size === "xlarge") return 116
   if (size === "large") return 88
   return 60
+}
+
+export function dialogTopGap(height: number, centered = false) {
+  return centered ? 0 : height / 4
 }
 
 export function Dialog(
@@ -54,9 +58,9 @@ export function Dialog(
   // A tightly spaced dialog has no padding rows, so nothing is left over.
   const trailing = () => (dialog.tight ? 0 : 1)
   const topGap = () => {
-    if (props.centered) return 0
-    if (!props.fit) return dimensions().height / 4
-    return Math.max(0, Math.min(dimensions().height / 4, dimensions().height - (contentHeight() - trailing())))
+    const base = dialogTopGap(dimensions().height, props.centered)
+    if (!props.fit) return base
+    return Math.max(0, Math.min(base, dimensions().height - (contentHeight() - trailing())))
   }
   const measure = () => {
     if (!content || content.isDestroyed) return setContentHeight(0)
@@ -67,6 +71,7 @@ export function Dialog(
   }
   createEffect(() => {
     dimensions()
+    props.fit
     dialog.setTight(false)
     queueMicrotask(measure)
   })
@@ -568,8 +573,7 @@ export function DialogProvider(props: ParentProps) {
   const toast = useToast()
   const clipboard = useClipboard()
   const config = useConfig()
-  const copyOnSelectEnabled = () =>
-    (config.data.terminal?.copy ?? (process.platform === "win32" ? "manual" : "select")) === "select"
+  const copyOnSelectEnabled = () => ["select", "both"].includes(copyMode(config.data))
 
   return (
     <ctx.Provider value={value}>
@@ -586,7 +590,9 @@ export function DialogProvider(props: ParentProps) {
           evt.stopPropagation()
         }}
         onMouseUp={
-          copyOnSelectEnabled() ? (event) => copyOnSelectRelease(event, renderer, toast, clipboard) : undefined
+          copyMode(config.data) === "manual"
+            ? undefined
+            : (event) => copyOnSelectRelease(event, renderer, toast, clipboard, copyMode(config.data))
         }
       >
         <Show when={value.stack.length}>

@@ -1,20 +1,22 @@
 export * as SessionStore from "./store.js"
 
-import { and, asc, desc, eq, gt, isNotNull, isNull, lt, notInArray, or, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { Model } from "@opencode/schema/model"
 import { Project } from "@opencode/schema/project"
 import { Workspace } from "@opencode/schema/workspace"
 import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema"
 import { Database } from "../database/database.js"
+import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
-import { SessionInbox } from "./inbox.js"
+import { JobTable } from "../job/sql.js"
 import { fromRow } from "./info.js"
+import { SessionSide } from "./side.js"
 import { LiveText } from "./runner/live-text.js"
 import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
@@ -57,6 +59,8 @@ export type MessagesInput = {
 
 export interface Interface {
   readonly get: (sessionID: Session.ID) => Effect.Effect<Session.Info | undefined>
+  readonly listSides: (sessionID: Session.ID) => Effect.Effect<Session.Info[]>
+  readonly sideParent: (sessionID: Session.ID) => Effect.Effect<Session.ID | undefined>
   readonly list: (input?: ListInput) => Effect.Effect<Session.Info[]>
   readonly messages: (input: MessagesInput) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
   readonly context: (sessionID: Session.ID) => Effect.Effect<SessionMessage.Info[], MessageDecodeError>
@@ -64,13 +68,22 @@ export interface Interface {
   readonly lastModel: (sessionID: Session.ID) => Effect.Effect<Model.Ref | undefined>
   /**
    * The newest completed, error-free assistant message above the sequence
-   * bound. Reads newest-first in pages so a long run of incomplete steps does
-   * not decode the whole history.
+   * bound. Filters in SQL so only the matching row is decoded and hydrated.
    */
   readonly lastAssistantAfter: (input: {
     readonly sessionID: Session.ID
     readonly afterSeq?: number
   }) => Effect.Effect<SessionMessage.Assistant | undefined, MessageDecodeError>
+  /**
+   * The final completed, error-free assistant message of each turn (idle-delimited)
+   * above the sequence bound, oldest first. Intermediate tool-calling narration in a
+   * turn is skipped. Switching to every assistant message is a one-line change in the
+   * reducer below.
+   */
+  readonly turnFinalAssistantsAfter: (input: {
+    readonly sessionID: Session.ID
+    readonly afterSeq?: number
+  }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
   readonly message: (
     messageID: SessionMessage.ID,
   ) => Effect.Effect<{ readonly sessionID: Session.ID; readonly message: SessionMessage.Info } | undefined>
@@ -91,12 +104,25 @@ export interface Interface {
    * down mid-turn.
    */
   readonly claim: (sessionID: Session.ID) => Effect.Effect<void>
-  /** Releases the claim and resets resume accounting. Terminal events call this on commit. */
-  readonly release: (sessionID: Session.ID, wakeThroughSeq?: number) => Effect.Effect<void>
   /**
-   * Release abandoned claims when the child's parent was deleted.
+   * Releases the claim and resets resume accounting. Terminal events call this on commit. The
+   * doorbell is left alone: work recorded during settlement still needs a successor.
    */
-  readonly releaseOrphanedChildClaims: () => Effect.Effect<void>
+  readonly release: (sessionID: Session.ID) => Effect.Effect<void>
+  /**
+   * Abandons every Session nobody will drain again, with its whole subtree: children whose parent
+   * was deleted, and Code Mode workers (`agent()` and `agents.start()` children), idle or not,
+   * whose script died with the previous process (marked by `agentMarker`, the metadata key whose
+   * `childID` names the Session itself). Callers keep the workers they still hold open. Clears their claims and
+   * doorbells and deletes the still-running Job rows they own or are, so no Job resume revives
+   * them; settled reports stay for the caller to deliver without waking anyone. Sessions in `keep`
+   * and their subtrees are left alone. Returns the abandoned Session IDs that had state to clear or
+   * own Job rows.
+   */
+  readonly abandonSubtrees: (input: {
+    readonly marker?: string
+    readonly keep?: ReadonlySet<Session.ID>
+  }) => Effect.Effect<ReadonlyArray<Session.ID>>
   /**
    * Durably counts one more resume of an orphaned claim, returning the new
    * total — or undefined when the Session no longer exists.
@@ -107,6 +133,12 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionStore") {}
 
 const decodeModelRef = Schema.decodeUnknownOption(Schema.fromJsonString(Model.Ref))
+
+// json_type distinguishes a missing error key from a JSON null, which is not a valid error-free row.
+const completedAssistant = and(
+  sql`json_extract(${SessionMessageTable.data}, '$.time.completed') IS NOT NULL`,
+  sql`json_type(${SessionMessageTable.data}, '$.error') IS NULL`,
+)
 
 const layer = Layer.effect(
   Service,
@@ -157,16 +189,59 @@ const layer = Layer.effect(
         const row = yield* db.select().from(SessionTable).where(eq(SessionTable.id, sessionID)).get().pipe(Effect.orDie)
         return row ? fromRow(row) : undefined
       }),
+      listSides: Effect.fnUntraced(function* (sessionID) {
+        const rows = yield* db
+          .select()
+          .from(SessionTable)
+          .where(
+            and(
+              eq(SessionTable.fork_session_id, sessionID),
+              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
+            ),
+          )
+          .orderBy(desc(SessionTable.time_updated), desc(SessionTable.id))
+          .all()
+          .pipe(Effect.orDie)
+        return rows.map(fromRow)
+      }),
+      sideParent: Effect.fnUntraced(function* (sessionID) {
+        const row = yield* db
+          .select({ parent: SessionTable.fork_session_id })
+          .from(SessionTable)
+          .where(
+            and(
+              eq(SessionTable.id, sessionID),
+              sql`json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) = 'true'`,
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        return row?.parent ?? undefined
+      }),
       list: Effect.fn("SessionStore.list")(function* (input = {}) {
         const direction = input.anchor?.direction ?? "next"
         const requestedOrder = input.order ?? "desc"
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
-        const conditions: SQL[] = []
+        // Only forks can be side threads, so short-circuit before inspecting metadata JSON.
+        const conditions: SQL[] = [
+          sql`(${SessionTable.fork_session_id} IS NULL OR ${SessionTable.metadata} IS NULL OR json_type(${SessionTable.metadata}, ${SessionSide.METADATA_PATH}) IS NOT 'true')`,
+        ]
         if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
-        if ("project" in input && input.subpath !== undefined) conditions.push(eq(SessionTable.path, input.subpath))
+        if ("project" in input && input.subpath !== undefined) {
+          const exact = eq(SessionTable.path, input.subpath)
+          // V1 could leave path unset. Only the project's own directory proves that such a row is at the root.
+          const root =
+            input.subpath === ""
+              ? db
+                  .select({ worktree: ProjectTable.worktree })
+                  .from(ProjectTable)
+                  .where(eq(ProjectTable.id, input.project))
+              : undefined
+          conditions.push(root ? or(exact, and(isNull(SessionTable.path), eq(SessionTable.directory, root)))! : exact)
+        }
         if (input.search) conditions.push(sql`${SessionTable.title} GLOB ${titlePattern(input.search)}`)
         if (input.parentID !== undefined)
           conditions.push(
@@ -190,7 +265,7 @@ const layer = Layer.effect(
         const query = db
           .select()
           .from(SessionTable)
-          .where(conditions.length > 0 ? and(...conditions) : undefined)
+          .where(and(...conditions))
           .orderBy(
             order === "asc" ? asc(sortColumn) : desc(sortColumn),
             order === "asc" ? asc(SessionTable.id) : desc(SessionTable.id),
@@ -223,30 +298,59 @@ const layer = Layer.effect(
         return row?.model ? Option.getOrUndefined(decodeModelRef(row.model)) : undefined
       }),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
-        let cursorSeq: number | undefined
-        while (true) {
-          const rows = yield* db
-            .select()
-            .from(SessionMessageTable)
-            .where(
-              and(
-                eq(SessionMessageTable.session_id, input.sessionID),
-                eq(SessionMessageTable.type, "assistant"),
-                input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
-                cursorSeq === undefined ? undefined : lt(SessionMessageTable.seq, cursorSeq),
-              ),
-            )
-            .orderBy(desc(SessionMessageTable.seq))
-            .limit(20)
-            .all()
-            .pipe(Effect.orDie)
-          for (const message of yield* SessionHistory.decodeMessageRows(db, rows)) {
-            if (message.type === "assistant" && message.time.completed !== undefined && message.error === undefined)
-              return message
-          }
-          if (rows.length < 20) return undefined
-          cursorSeq = rows[rows.length - 1]!.seq
-        }
+        const row = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              eq(SessionMessageTable.type, "assistant"),
+              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+              completedAssistant,
+            ),
+          )
+          .orderBy(desc(SessionMessageTable.seq))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (!row) return undefined
+        const [message] = yield* SessionHistory.decodeMessageRows(db, [row])
+        return message?.type === "assistant" ? message : undefined
+      }),
+      turnFinalAssistantsAfter: Effect.fn("SessionStore.turnFinalAssistantsAfter")(function* (input) {
+        // Read only (id, type) first so intermediate assistant rows never pull data, parts, or blobs.
+        const headers = yield* db
+          .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, input.sessionID),
+              inArray(SessionMessageTable.type, ["assistant", "idle"]),
+              input.afterSeq === undefined ? undefined : gt(SessionMessageTable.seq, input.afterSeq),
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        const ids = headers.flatMap((row, index) =>
+          row.type === "assistant" && headers[index + 1]?.type !== "assistant" ? [row.id] : [],
+        )
+        if (ids.length === 0) return []
+        const rows = yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(
+            and(
+              sql`${SessionMessageTable.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+              completedAssistant,
+            ),
+          )
+          .orderBy(asc(SessionMessageTable.seq))
+          .all()
+          .pipe(Effect.orDie)
+        if (rows.length === 0) return []
+        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
+        return messages.filter((message): message is SessionMessage.Assistant => message.type === "assistant")
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)
@@ -283,10 +387,7 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      release: Effect.fn("SessionStore.release")(function* (sessionID, wakeThroughSeq) {
-        // A terminal retires wakes this execution started with. A later admission may
-        // have rung the doorbell during settlement and still need a successor.
-        if (wakeThroughSeq !== undefined) yield* SessionInbox.retireWakes(db, sessionID, wakeThroughSeq)
+      release: Effect.fn("SessionStore.release")(function* (sessionID) {
         yield* db
           .update(SessionTable)
           .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
@@ -294,18 +395,63 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      releaseOrphanedChildClaims: Effect.fn("SessionStore.releaseOrphanedChildClaims")(() =>
+      abandonSubtrees: Effect.fn("SessionStore.abandonSubtrees")((input) =>
         db
-          .update(SessionTable)
-          .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })
-          .where(
-            and(
-              isNotNull(SessionTable.time_suspended),
-              notInArray(SessionTable.parent_id, db.select({ id: SessionTable.id }).from(SessionTable)),
-            ),
+          .transaction(() =>
+            Effect.gen(function* () {
+              const markerPath = input.marker === undefined ? undefined : `$.${input.marker}.childID`
+              const structuredPath = input.marker === undefined ? undefined : `$.${input.marker}.structured`
+              const markerRoot =
+                markerPath === undefined || structuredPath === undefined
+                  ? sql``
+                  : sql`
+                      OR (
+                        (CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, ${markerPath}) END) = s.id
+                        AND (CASE WHEN json_valid(s.metadata) THEN json_type(s.metadata, ${structuredPath}) END) IN ('true', 'false')
+                      )`
+              // One JSON parameter, so a large `keep` never meets SQLite's bind-variable limit.
+              const keep = JSON.stringify([...(input.keep ?? [])])
+              // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
+              // restart, idle or not: its script and handle died with the previous process, so nothing
+              // under it may revive it.
+              // Only Sessions with state to clear or reports owed to them count as abandoned: a
+              // long-finished agent() child is left untouched. Both writes below only touch this
+              // subset of dead_tree, so evaluate the recursive CTE once and reuse the IDs.
+              const rows = yield* db.all<{ id: Session.ID }>(sql`
+                WITH RECURSIVE dead_tree(id) AS (
+                  SELECT s.id FROM ${SessionTable} AS s
+                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = s.id)
+                    AND ((s.parent_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${SessionTable} AS p WHERE p.id = s.parent_id))
+                      ${markerRoot})
+                  UNION
+                  SELECT child.id FROM ${SessionTable} AS child JOIN dead_tree ON child.parent_id = dead_tree.id
+                  WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = child.id)
+                )
+                SELECT s.id FROM ${SessionTable} AS s
+                WHERE s.id IN (SELECT id FROM dead_tree)
+                  AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell = 1
+                    OR s.id IN (SELECT session_id FROM ${JobTable})
+                    OR s.id IN (SELECT child_session_id FROM ${JobTable}))
+              `)
+              const ids = rows.map((row) => row.id)
+              if (ids.length === 0) return ids
+              const abandoned = JSON.stringify(ids)
+              yield* db.run(sql`
+                UPDATE ${SessionTable}
+                SET time_suspended = NULL, resume_attempts = 0, doorbell = 0, time_updated = time_updated
+                WHERE id IN (SELECT value FROM json_each(${abandoned}))
+                  AND (time_suspended IS NOT NULL OR resume_attempts <> 0 OR doorbell = 1)
+              `)
+              yield* db.run(sql`
+                DELETE FROM ${JobTable}
+                WHERE status = 'running'
+                  AND (session_id IN (SELECT value FROM json_each(${abandoned}))
+                    OR child_session_id IN (SELECT value FROM json_each(${abandoned})))
+              `)
+              return ids
+            }),
           )
-          .run()
-          .pipe(Effect.orDie, Effect.asVoid),
+          .pipe(Effect.orDie),
       ),
       countResume: Effect.fn("SessionStore.countResume")(function* (sessionID) {
         const row = yield* db

@@ -20,7 +20,7 @@ use crate::media::transcription::{
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, read_document};
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
 use crate::schema::media::media_type_extension;
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::NativeMap;
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
@@ -36,33 +36,85 @@ const RESERVED_FORM_FIELDS: &[&str] = &[
     "stream",
 ];
 
-/// Typed provider-native options for OpenAI Transcription; unknown keys pass through unchanged.
+/// Typed provider-native options for OpenAI Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiTranscriptionOptions {
+    /// Chunking strategy.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chunking_strategy: Option<Value>,
+    /// Include.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub include: Option<Vec<String>>,
+    /// Keywords.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keywords: Option<Vec<String>>,
+    /// Known speaker names.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_speaker_names: Option<Vec<String>>,
+    /// Known speaker references.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub known_speaker_references: Option<Vec<String>>,
+    /// Sampling temperature controlling randomness.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f64>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl OpenAiTranscriptionOptions {
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+    /// Create a new `OpenAiTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set chunking strategy.
+    pub fn chunking_strategy(mut self, chunking_strategy: Value) -> Self {
+        self.chunking_strategy = Some(chunking_strategy);
+        self
+    }
+
+    /// Set include.
+    pub fn include(mut self, include: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.include = Some(include.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set keywords.
+    pub fn keywords(mut self, keywords: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.keywords = Some(keywords.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set known speaker names.
+    pub fn known_speaker_names(
+        mut self,
+        known_speaker_names: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.known_speaker_names = Some(known_speaker_names.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Set known speaker references.
+    pub fn known_speaker_references(
+        mut self,
+        known_speaker_references: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.known_speaker_references = Some(
+            known_speaker_references
+                .into_iter()
+                .map(Into::into)
+                .collect(),
+        );
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
         self
     }
 }
 
-impl From<OpenAiTranscriptionOptions> for NativeOptions {
+impl From<OpenAiTranscriptionOptions> for NativeMap {
     fn from(options: OpenAiTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -113,6 +165,15 @@ fn capabilities(model_id: &str) -> ModelCaps {
     if model_id.starts_with("whisper") {
         return ModelCaps {
             stream: false,
+            timestamps: TimestampSupport::SegmentAndWord,
+            diarize: false,
+            language_field: LanguageField::Language,
+        };
+    }
+    // OpenCode's jeff-asr answers verbose_json with word and segment times.
+    if model_id == "jeff-asr" {
+        return ModelCaps {
+            stream: true,
             timestamps: TimestampSupport::SegmentAndWord,
             diarize: false,
             language_field: LanguageField::Language,
@@ -272,7 +333,7 @@ fn parse_sse_frame(route_id: &str, frame: &str) -> Result<OpenAiTxFrame> {
                 retry_after_ms: None,
                 rate_limit: None,
             });
-            Ok(OpenAiTxFrame::Error(AiError::new(reason)))
+            Ok(OpenAiTxFrame::Error(reason))
         }
         _ => Ok(OpenAiTxFrame::Unknown),
     }
@@ -490,10 +551,8 @@ impl TranscriptionProtocol for OpenAiTranscriptionProtocol {
             fields.insert("stream".into(), Value::Bool(true));
         }
 
-        let mut overlay = request.native.clone();
-        if let Some(http_body) = &request.http.body {
-            deep_merge_json(&mut overlay, http_body.clone());
-        }
+        let mut overlay = request.native_raw.clone();
+        request.http.merge_body_into(&mut overlay)?;
         form.append_fields(
             fields,
             (!overlay.is_empty()).then_some(&overlay),

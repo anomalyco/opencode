@@ -17,7 +17,7 @@ use crate::media::protocol::{
 };
 use crate::protocols::image_sizing::{self, Limits, Shape};
 use crate::schema::events::{ImageMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/services/aigc/multimodal-generation/generation";
@@ -27,26 +27,81 @@ const ROUTE: MediaIdentity = MediaIdentity::new("alibaba-images", "Alibaba Image
 
 /// Typed native `parameters` options for Alibaba Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct AlibabaImageOptions {
+    /// Size.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub size: Option<String>,
+    /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
+    /// Negative prompt.
     #[serde(rename = "negativePrompt", skip_serializing_if = "Option::is_none")]
     pub negative_prompt: Option<String>,
+    /// Prompt extend.
     #[serde(rename = "promptExtend", skip_serializing_if = "Option::is_none")]
     pub prompt_extend: Option<bool>,
+    /// Watermark.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub watermark: Option<bool>,
+    /// Thinking mode.
     #[serde(rename = "thinkingMode", skip_serializing_if = "Option::is_none")]
     pub thinking_mode: Option<bool>,
+    /// Enable sequential.
     #[serde(rename = "enableSequential", skip_serializing_if = "Option::is_none")]
     pub enable_sequential: Option<bool>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
-impl From<AlibabaImageOptions> for NativeOptions {
+impl AlibabaImageOptions {
+    /// Create a new `AlibabaImageOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set size.
+    pub fn size(mut self, size: impl Into<String>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set negative prompt.
+    pub fn negative_prompt(mut self, negative_prompt: impl Into<String>) -> Self {
+        self.negative_prompt = Some(negative_prompt.into());
+        self
+    }
+
+    /// Set prompt extend.
+    pub fn prompt_extend(mut self, prompt_extend: bool) -> Self {
+        self.prompt_extend = Some(prompt_extend);
+        self
+    }
+
+    /// Set watermark.
+    pub fn watermark(mut self, watermark: bool) -> Self {
+        self.watermark = Some(watermark);
+        self
+    }
+
+    /// Set thinking mode.
+    pub fn thinking_mode(mut self, thinking_mode: bool) -> Self {
+        self.thinking_mode = Some(thinking_mode);
+        self
+    }
+
+    /// Set enable sequential.
+    pub fn enable_sequential(mut self, enable_sequential: bool) -> Self {
+        self.enable_sequential = Some(enable_sequential);
+        self
+    }
+}
+
+impl From<AlibabaImageOptions> for NativeMap {
     fn from(options: AlibabaImageOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -61,7 +116,7 @@ pub fn api() -> Api {
     Api::image("alibaba-images", Arc::new(AlibabaImagesProtocol))
 }
 
-fn normalize_native(native: &NativeOptions) -> Map<String, Value> {
+fn normalize_native(native: &NativeMap) -> Map<String, Value> {
     let mut out = Map::new();
     let aliases = [
         ("negativePrompt", "negative_prompt"),
@@ -109,8 +164,8 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         content.push(json!({ "text": request.prompt }));
 
         let shape = Shape {
-            aspect: request.aspect.as_deref(),
-            resolution: request.resolution.as_deref(),
+            aspect: request.aspect.as_ref().map(|a| a.as_str()),
+            resolution: request.resolution.as_ref().map(|r| r.as_str()),
         };
         let size = image_sizing::exact(
             ROUTE,
@@ -135,7 +190,7 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         if let Some(n) = request.n {
             parameters.insert("n".into(), json!(n.get()));
         }
-        let native_params = normalize_native(&request.native);
+        let native_params = normalize_native(&request.native_raw);
         deep_merge_json(&mut parameters, native_params);
 
         let mut body = Map::new();
@@ -150,9 +205,7 @@ impl ImageRouteProtocol for AlibabaImagesProtocol {
         if !parameters.is_empty() {
             body.insert("parameters".into(), Value::Object(parameters));
         }
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

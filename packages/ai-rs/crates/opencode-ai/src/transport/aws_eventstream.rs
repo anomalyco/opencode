@@ -42,7 +42,7 @@ const CRC32_TABLE: [u32; 256] = {
 };
 
 /// Compute standard IEEE CRC-32 matching AWS Event-Stream prelude and message checksums.
-pub fn crc32(bytes: &[u8]) -> u32 {
+pub(crate) fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in bytes {
         let idx = ((crc ^ u32::from(b)) & 0xFF) as usize;
@@ -214,7 +214,7 @@ impl TypedEventStreamFrame {
 
 /// Encode string headers and payload bytes into a valid AWS binary event-stream frame with CRC-32 checksums.
 #[cfg(test)]
-pub fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
+pub(crate) fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     let mut header_bytes = Vec::new();
     for (name, value) in headers {
         let name_b = name.as_bytes();
@@ -243,7 +243,7 @@ pub fn encode_frame(headers: &[(&str, &str)], payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn decode_typed_frame(
+pub(crate) fn decode_typed_frame(
     frame: &Bytes,
 ) -> std::result::Result<(Vec<(String, HeaderValue)>, Bytes), EventStreamError> {
     if frame.len() < MIN_FRAME_LEN {
@@ -295,9 +295,11 @@ fn decode_typed_frame(
 
 /// Decode one complete AWS event-stream frame slice, verifying length bounds and both CRC-32 checksums.
 #[cfg(test)]
-pub fn decode_raw_frame(frame: &[u8]) -> std::result::Result<DecodedRawFrame, String> {
+pub(crate) fn decode_raw_frame(frame: &[u8]) -> crate::error::Result<DecodedRawFrame> {
     let bytes = Bytes::copy_from_slice(frame);
-    let (headers, payload) = decode_typed_frame(&bytes).map_err(|err| err.to_string())?;
+    let (headers, payload) = decode_typed_frame(&bytes).map_err(|err| {
+        crate::error::AiError::invalid_output("aws-eventstream", err.to_string(), None)
+    })?;
     Ok(DecodedRawFrame {
         headers: headers_to_json_map(&headers),
         payload: payload.to_vec(),
@@ -312,18 +314,19 @@ fn decode_typed_headers(
     let bytes = &frame[start..end];
     let mut pos = 0usize;
     let mut headers = Vec::with_capacity(4);
-    while pos < bytes.len() {
-        let name_len = bytes[pos] as usize;
+    while let Some(&name_len_byte) = bytes.get(pos) {
+        let name_len = name_len_byte as usize;
         pos += 1;
-        if pos + name_len + 1 > bytes.len() {
+        let Some(name_and_type) = bytes.get(pos..).and_then(|rest| rest.get(..name_len + 1)) else {
             return Err(EventStreamError::TruncatedHeaderName);
-        }
-        let name = std::str::from_utf8(&bytes[pos..pos + name_len])
+        };
+        let (&value_type, name_bytes) = name_and_type
+            .split_last()
+            .ok_or(EventStreamError::TruncatedHeaderName)?;
+        let name = std::str::from_utf8(name_bytes)
             .map_err(|e| EventStreamError::InvalidHeaderNameUtf8(e.to_string()))?
             .to_owned();
-        pos += name_len;
-        let value_type = bytes[pos];
-        pos += 1;
+        pos += name_len + 1;
 
         let value = match value_type {
             0 => HeaderValue::Boolean(true),
@@ -386,10 +389,10 @@ fn take_bytes<'a>(
     pos: &mut usize,
     len: usize,
 ) -> std::result::Result<&'a [u8], EventStreamError> {
-    if *pos + len > bytes.len() {
-        return Err(EventStreamError::TruncatedHeaderValue);
-    }
-    let slice = &bytes[*pos..*pos + len];
+    let slice = bytes
+        .get(*pos..)
+        .and_then(|rest| rest.get(..len))
+        .ok_or(EventStreamError::TruncatedHeaderValue)?;
     *pos += len;
     Ok(slice)
 }
@@ -503,13 +506,15 @@ impl TypedAwsEventStream {
 
     fn invalid_output(&self, message: String, body: Option<String>) -> AiError {
         let code = reported_code(body.as_deref(), self.http.as_ref());
-        AiError::new(AiErrorReason::InvalidOutput {
+        AiError::new(
+            AiErrorReason::InvalidOutput {
+                route: Some(self.route.to_owned()),
+            },
             message,
-            body,
-            http: self.http.clone(),
-            code,
-            route: Some(self.route.to_owned()),
-        })
+        )
+        .with_body(body)
+        .with_http(self.http.clone())
+        .with_code(code)
     }
 }
 
@@ -530,28 +535,23 @@ impl Stream for TypedAwsEventStream {
                 Poll::Ready(Some(Ok(chunk))) => {
                     this.buf.extend_from_slice(&chunk);
                     if let Err(err) = this.drain_frames() {
+                        this.pending.clear();
                         this.phase = EventStreamPhase::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
                 }
                 Poll::Ready(Some(Err(err))) => {
+                    this.pending.clear();
                     this.phase = EventStreamPhase::Done;
                     return Poll::Ready(Some(Err(err)));
                 }
                 Poll::Ready(None) => {
                     this.phase = EventStreamPhase::Done;
                     if !this.buf.is_empty() {
-                        return Poll::Ready(Some(Err(AiError::new(AiErrorReason::Provider {
-                            message: format!(
+                        return Poll::Ready(Some(Err(AiError::new(AiErrorReason::Provider { problem: ProviderProblem::IncompleteStream, retry_after: None }, format!(
                                 "Incomplete Bedrock Converse event-stream frame: {} buffered bytes remain at end of stream",
                                 this.buf.len()
-                            ),
-                            body: Some(STANDARD.encode(&this.buf)),
-                            http: this.http.clone(),
-                            code: None,
-                            problem: ProviderProblem::IncompleteStream,
-                            retry_after_ms: None,
-                        }))));
+                            )).with_body(Some(STANDARD.encode(&this.buf))).with_http(this.http.clone()))));
                     }
                     return Poll::Ready(None);
                 }
@@ -590,6 +590,7 @@ impl Stream for AwsEventStream {
                 match typed.to_wrapped_json() {
                     Ok(event) => Poll::Ready(Some(Ok(EventStreamFrame { event, raw_body }))),
                     Err(err) => {
+                        this.inner.pending.clear();
                         this.inner.phase = EventStreamPhase::Done;
                         Poll::Ready(Some(Err(this.inner.invalid_output(
                             format!("Failed to parse Bedrock Converse event-stream payload: {err}"),
@@ -649,6 +650,7 @@ mod tests {
         assert!(
             decode_raw_frame(&bad_prelude)
                 .unwrap_err()
+                .message()
                 .contains("Prelude CRC")
         );
 
@@ -659,6 +661,7 @@ mod tests {
         assert!(
             decode_raw_frame(&bad_msg)
                 .unwrap_err()
+                .message()
                 .contains("Message CRC")
         );
     }
@@ -731,7 +734,7 @@ mod tests {
             AwsEventStream::new(body_from_chunks(vec![err_frame]), "bedrock-converse", None);
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
-        assert_eq!(err.reason().message(), "BadStream: Stream failed");
+        assert_eq!(err.message(), "BadStream: Stream failed");
 
         let bad_json = encode_frame(
             &[(":message-type", "event"), (":event-type", "messageStart")],
@@ -740,9 +743,43 @@ mod tests {
         let mut stream =
             AwsEventStream::new(body_from_chunks(vec![bad_json]), "bedrock-converse", None);
         let err = stream.next().await.unwrap().unwrap_err();
-        assert!(matches!(
-            err.reason(),
-            AiErrorReason::InvalidOutput { body: Some(_), .. }
-        ));
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+        assert!(err.body().is_some());
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_yield_buffered_frames_after_error() {
+        let valid = encode_frame(
+            &[(":message-type", "event"), (":event-type", "messageStart")],
+            br#"{"role":"assistant"}"#,
+        );
+        let err_frame = encode_frame(
+            &[
+                (":message-type", "error"),
+                (":error-code", "BadStream"),
+                (":error-message", "boom"),
+            ],
+            b"",
+        );
+        let mut chunk = valid.clone();
+        chunk.extend_from_slice(&err_frame);
+        let mut typed =
+            TypedAwsEventStream::new(body_from_chunks(vec![chunk]), "bedrock-converse", None);
+        assert!(typed.next().await.unwrap().is_err());
+        assert!(typed.next().await.is_none());
+
+        let bad_json = encode_frame(
+            &[(":message-type", "event"), (":event-type", "messageStart")],
+            br#"{"malformed":"#,
+        );
+        let mut wrapped_chunk = bad_json;
+        wrapped_chunk.extend_from_slice(&valid);
+        let mut wrapped = AwsEventStream::new(
+            body_from_chunks(vec![wrapped_chunk]),
+            "bedrock-converse",
+            None,
+        );
+        assert!(wrapped.next().await.unwrap().is_err());
+        assert!(wrapped.next().await.is_none());
     }
 }

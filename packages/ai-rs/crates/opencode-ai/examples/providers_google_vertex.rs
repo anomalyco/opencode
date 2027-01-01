@@ -5,38 +5,37 @@
 #[cfg(feature = "google-vertex")]
 use opencode_ai::apis;
 #[cfg(feature = "google-vertex")]
+use opencode_ai::provider::ModelDefinition;
+#[cfg(feature = "google-vertex")]
 use opencode_ai::providers::google_vertex;
 #[cfg(feature = "google-vertex")]
-use opencode_ai::{AuthSource, Client, ModelDefinition, Provider, Request, Result};
+use opencode_ai::{AuthSource, Client, Provider, Result, TextRequest};
 
 #[cfg(feature = "google-vertex")]
 pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
     // #region catalog
-    let vertex = google_vertex::provider()
+    let vertex = google_vertex::GoogleVertex::builder()
         .project("my-project")
         .location("global")
         .build();
     let catalog_models = [
-        vertex.model("gemini-3.5-flash"),
-        vertex.model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))?,
-        vertex.model_with(
-            "deepseek-ai/deepseek-v3.2-maas",
-            ModelDefinition::api("chat-completions"),
-        )?,
-        vertex.model_with("xai/grok-4.20-reasoning", ModelDefinition::api("responses"))?,
-        vertex.model_with("claude-sonnet-4-6", ModelDefinition::api("messages"))?,
-        vertex.model_with("mistral-large-2411", ModelDefinition::api("mistral-chat"))?,
+        vertex.gemini("gemini-3.5-flash")?,
+        vertex.interactions("gemini-3.8-flash")?,
+        vertex.chat("deepseek-ai/deepseek-v3.2-maas")?,
+        vertex.responses("xai/grok-4.20-reasoning")?,
+        vertex.messages("claude-sonnet-4-6")?,
+        vertex.mistral("mistral-large-2411")?,
     ];
 
     let custom_host = Provider::builder("my-host")
         .base_url("https://llm.example.com/v1")
         .auth(AuthSource::bearer_env(["MY_HOST_API_KEY"]))
         .api(apis::gemini())
-        .api(apis::google_interactions())
+        .api(apis::interactions())
         .build()?;
     let served = [
-        custom_host.model("gemini-3.5-flash"),
-        custom_host.model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))?,
+        custom_host.try_model("gemini-3.5-flash")?,
+        custom_host.try_model_with("gemini-3.8-flash", ModelDefinition::api("interactions"))?,
     ];
 
     let descriptions: Vec<String> = catalog_models
@@ -45,11 +44,12 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
         .map(|m| format!("{}/{} {}", m.provider(), m.id(), m.api().name()))
         .collect();
 
-    let express = google_vertex::provider()
+    let express = google_vertex::GoogleVertex::builder()
         .api_key("fixture")
-        .model("gemini-3.5-flash");
+        .build()
+        .gemini("gemini-3.5-flash")?;
     let text = client
-        .text(Request::prompt(
+        .text(TextRequest::prompt(
             express,
             "Reply with exactly one word: hello",
         ))
@@ -62,11 +62,15 @@ pub async fn run_vertex(client: &Client) -> Result<(String, Vec<String>)> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let client = Client::default_http();
-    let model = google_vertex::provider()
+    let model = google_vertex::GoogleVertex::builder()
         .location("global")
-        .model("gemini-3.5-flash");
+        .build()
+        .model("gemini-3.5-flash")?;
     let answer = client
-        .text(Request::prompt(model, "Reply with the single word: ready."))
+        .text(TextRequest::prompt(
+            model,
+            "Reply with the single word: ready.",
+        ))
         .await?;
     println!("{answer}");
     Ok(())

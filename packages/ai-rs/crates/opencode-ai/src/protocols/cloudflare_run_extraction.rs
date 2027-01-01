@@ -74,7 +74,7 @@ impl ExtractionProtocol for CloudflareRunExtractionProtocol {
             fields.insert(name.clone(), Value::Object(obj));
         }
 
-        let mut body = merge_json_records(&request.native, request.http.body.as_ref());
+        let mut body = merge_json_records(&request.native_raw, request.http.body_object()?);
         body.insert(
             "model".into(),
             Value::String(request.model.id().as_str().to_owned()),
@@ -211,14 +211,20 @@ fn decode_field_answer(
 
 /// Settings for [`cloudflare_workers_ai_extraction_model`].
 #[derive(Debug, Clone, Default)]
+#[non_exhaustive]
 pub struct CloudflareExtractionSettings {
+    /// Account ID.
     pub account_id: Option<String>,
+    /// Base URL override for outbound requests.
     pub base_url: Option<String>,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    /// No auth.
     pub no_auth: bool,
 }
 
 impl CloudflareExtractionSettings {
+    /// Account.
     pub fn account(account_id: impl Into<String>) -> Self {
         Self {
             account_id: Some(account_id.into()),
@@ -226,6 +232,7 @@ impl CloudflareExtractionSettings {
         }
     }
 
+    /// Base URL.
     pub fn base_url(base_url: impl Into<String>) -> Self {
         Self {
             base_url: Some(base_url.into()),
@@ -233,11 +240,13 @@ impl CloudflareExtractionSettings {
         }
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
     }
 
+    /// Set no auth.
     pub fn no_auth(mut self) -> Self {
         self.no_auth = true;
         self
@@ -251,26 +260,30 @@ pub(crate) fn cloudflare_run_base_url(
     provider_id: &str,
     name: &str,
 ) -> Result<String> {
-    let ai_v1 = match (base_url, account_id) {
+    let ai_v1 = match (base_url.filter(|s| !s.is_empty()), account_id) {
         (Some(url), _) => url.trim_end_matches('/').to_owned(),
         (None, Some(account)) if !account.trim().is_empty() => format!(
             "https://api.cloudflare.com/client/v4/accounts/{}/ai/v1",
             url::form_urlencoded::byte_serialize(account.as_bytes()).collect::<String>()
         ),
         (None, _) => {
-            return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-                message: format!("{name}.configure requires accountId unless baseURL is supplied"),
-                provider: provider_id.into(),
-            }));
+            return Err(AiError::new(
+                AiErrorReason::ProviderConfiguration {
+                    provider: provider_id.into(),
+                },
+                format!("{name}.configure requires accountId unless baseURL is supplied"),
+            ));
         }
     };
     let Some(prefix) = ai_v1.strip_suffix("/ai/v1") else {
-        return Err(AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
+        return Err(AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: provider_id.into(),
+            },
+            format!(
                 "{name} needs accountId or a baseURL ending in /ai/v1 to derive the Run API base"
             ),
-            provider: provider_id.into(),
-        }));
+        ));
     };
     Ok(format!("{prefix}/ai/run"))
 }
@@ -303,4 +316,18 @@ pub fn cloudflare_workers_ai_extraction_model(
         model_id,
         Default::default(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_base_url_falls_back_to_account_id() {
+        assert_eq!(
+            cloudflare_run_base_url(Some("acct-1"), Some(""), PROVIDER_ID, "CloudflareWorkersAI",)
+                .unwrap(),
+            "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run"
+        );
+    }
 }

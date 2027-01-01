@@ -1,0 +1,211 @@
+/// Unit tests for `ws_cassette.blood`.
+namespace ai_replay
+
+priv fn airws_load_status(raw: str) -> str {
+    let status: str = try {
+        let ixs: Vec<WsInteraction> = load_ws_cassette(raw)?
+        let _ = ixs.len()
+        "ok"
+    } catch {
+        std.json.Bad { .. } => "json",
+        std.Malformed { .. } => "malformed",
+    }
+    status
+}
+
+test "loads mixed synthetic cassette, skips HTTP rows, and converts WS text frames to SSE" {
+    let http_row: str = "{\"transport\":\"http\",\"request\":{\"method\":\"POST\",\"url\":\"https://example.test/v1/responses\",\"body\":\"{}\"},\"response\":{\"status\":200,\"body\":\"\"}}"
+    let http_legacy: str = "{\"request\":{\"method\":\"GET\",\"url\":\"https://example.test/health\",\"body\":\"\"},\"response\":{\"status\":200,\"body\":\"ok\"}}"
+    let e0: str = "{\"direction\":\"client\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.create\\\",\\\"model\\\":\\\"test-model\\\"}\",\"t_ms\":10}"
+    let e1: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.created\\\",\\\"response\\\":{\\\"id\\\":\\\"resp_test_1\\\"}}\"}"
+    let e2: str = "{\"direction\":\"server\",\"kind\":\"binary\",\"body\":\"//8=\",\"bodyEncoding\":\"base64\"}"
+    let e3: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.output_text.delta\\\",\\\"delta\\\":\\\"Hi\\\"}\"}"
+    let e4: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"eyJ0eXBlIjoicmVzcG9uc2Uub3V0cHV0X3RleHQuZGVsdGEiLCJkZWx0YSI6IiEifQ==\",\"bodyEncoding\":\"base64\"}"
+    let e5: str = "{\"direction\":\"proxy\",\"kind\":\"text\",\"body\":\"ignored\"}"
+    let e6: str = "{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"{\\\"type\\\":\\\"response.completed\\\",\\\"response\\\":{\\\"id\\\":\\\"resp_test_1\\\",\\\"output\\\":[]}}\",\"t_ms\":42}"
+    let ws0: str = "{\"transport\":\"websocket\",\"connection\":{\"sequence\":0,\"url\":\"wss://example.test/v1/responses\",\"protocols\":[],\"close\":{\"code\":1000,\"reason\":\"\"}},\"events\":[${e0},${e1},${e2},${e3},${e4},${e5},${e6}]}"
+    let ws1: str = "{\"transport\":\"websocket\",\"events\":[]}"
+    let doc: str = "{\"version\":1,\"metadata\":{\"name\":\"synthetic\"},\"interactions\":[${http_row},${ws0},${http_legacy},${ws1}]}"
+
+    let ixs: Vec<WsInteraction> = load_ws_cassette(doc)?
+    assert ixs.len() == 2u64
+    assert ixs[0].url == "wss://example.test/v1/responses"
+    assert ixs[0].events.len() == 7u64
+    assert ixs[0].events[0].dir == .Send && ixs[0].events[0].t_ms == 10u64
+    assert ixs[0].events[1].dir == .Recv && ixs[0].events[1].kind == "text" && ixs[0].events[1].t_ms == 0u64
+    assert ixs[0].events[2].dir == .Recv && ixs[0].events[2].kind == "binary" && ixs[0].events[2].data == "//8="
+    assert ixs[0].events[5].dir == .Unknown
+    assert ixs[0].events[6].t_ms == 42u64
+    assert ixs[1].url == "" && ixs[1].events.len() == 0u64
+
+    let rep: AirwsReplay = airws_replay_invariant(ixs[0])?
+    assert rep.invariant
+    assert rep.summary.text == "Hi!"
+    assert rep.summary.finish == .Some(.Stop)
+    assert rep.summary.raw_finish == ""
+
+    let default_kind_ix: WsInteraction = WsInteraction {
+        url: "wss://example.test/v1/responses",
+        events: [
+            WsEvent { dir: .Recv, data: "{\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test_2\",\"output\":[]}}" },
+        ],
+    }
+    assert ws_to_sse(default_kind_ix) == "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_test_2\",\"output\":[]}}\n\n"
+    let dk_rep: AirwsReplay = airws_replay_invariant(default_kind_ix)?
+    assert dk_rep.invariant && dk_rep.summary.finish == .Some(.Stop)
+}
+
+test "preserves multiline LF and CRLF payloads when formatting WS frames as SSE" {
+    let multiline: str = "{\n  \"type\": \"response.completed\",\r\n  \"response\": {\n    \"id\": \"resp_test_ml\",\n    \"output\": []\n  }\n}"
+    let ix: WsInteraction = WsInteraction {
+        url: "wss://example.test/v1/responses",
+        events: [
+            WsEvent { dir: .Recv, kind: "text", data: multiline },
+        ],
+    }
+    let sse: str = ws_to_sse(ix)
+    assert sse == "data: {\ndata:   \"type\": \"response.completed\",\ndata:   \"response\": {\ndata:     \"id\": \"resp_test_ml\",\ndata:     \"output\": []\ndata:   }\ndata: }\n\n"
+    let rep: AirwsReplay = airws_replay_invariant(ix)?
+    assert rep.invariant
+    assert rep.summary.finish == .Some(.Stop)
+
+    let err_ix: WsInteraction = WsInteraction {
+        url: "wss://example.test/v1/responses",
+        events: [
+            WsEvent { dir: .Recv, kind: "text", data: "{\n  \"type\": \"error\",\n  \"error\": {\n    \"type\": \"invalid_request_error\",\n    \"message\": \"bad ref\"\n  },\n  \"status\": 400\n}" },
+        ],
+    }
+    assert airws_expect_err_invariant(ws_to_sse(err_ix), .InvalidRequest, 400u16, false, "bad ref")
+
+    let trailing_nl: WsInteraction = WsInteraction {
+        url: "wss://example.test/v1/responses",
+        events: [
+            WsEvent { dir: .Recv, kind: "text", data: "" },
+            WsEvent { dir: .Recv, kind: "text", data: "a\rb\n" },
+        ],
+    }
+    assert ws_to_sse(trailing_nl) == "data: \n\ndata: a\ndata: b\ndata: \n\n"
+}
+
+test "rejects malformed WebSocket cassette JSON and invalid fields" {
+    assert airws_load_status("{bad") == "json"
+    assert airws_load_status("[]") == "malformed"
+    assert airws_load_status("{}") == "malformed"
+    assert airws_load_status("{\"interactions\":{}}") == "malformed"
+    assert airws_load_status("{\"interactions\":[42]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":1}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\"}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":{}}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"connection\":\"bad\",\"events\":[]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"connection\":{\"url\":9},\"events\":[]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":[{}]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":[{\"direction\":\"server\",\"body\":\"x\"}]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":[{\"direction\":\"server\",\"kind\":\"text\"}]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":[{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"x\",\"t_ms\":-1}]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":[{\"direction\":\"server\",\"kind\":\"text\",\"body\":\"x\",\"t_ms\":\"1\"}]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[{\"transport\":\"websocket\",\"events\":[{\"direction\":\"server\",\"kind\":\"binary\",\"body\":\"YQ==\",\"bodyEncoding\":\"gzip\"}]}]}") == "malformed"
+    assert airws_load_status("{\"interactions\":[]}") == "ok"
+}
+
+test "airws_replay_invariant matches across WholeBody, Fixed(1), and Fixed(n)" {
+    let ix: WsInteraction = WsInteraction {
+        url: "wss://api.openai.com/v1/responses",
+        events: [
+            WsEvent { dir: .Send, data: "{\"type\":\"response.create\"}", kind: "text" },
+            WsEvent { dir: .Recv, data: "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}", kind: "text" },
+            WsEvent { dir: .Recv, data: "{\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}", kind: "text" },
+            WsEvent { dir: .Recv, data: "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}", kind: "text" },
+        ],
+    }
+    let sse: str = ws_to_sse(ix)
+    let sw = air_analyze(replay_ws_responses(sse, .WholeBody)?)
+    let s1 = air_analyze(replay_ws_responses(sse, .Fixed(1u64))?)
+    let s5 = air_analyze(replay_ws_responses(sse, .Fixed(5u64))?)
+    assert air_same(sw, s1) && air_same(sw, s5)
+    let rep: AirwsReplay = airws_replay_invariant(ix)?
+    assert rep.invariant && rep.summary.text == "hello" && rep.summary.finish == .Some(.Stop)
+}
+
+priv fn airws_public_replay_is_invalid_output(ix: WsInteraction, mode: ChunkMode) -> bool {
+    let sse: str = ws_to_sse(ix)
+    let matched: bool = try {
+        let evs: Vec<ai.StreamEvent> = replay_ws_responses(sse, mode)?
+        evs.len() == std.u64.MAX
+    } catch {
+        ai.Error { kind, .. } => kind == .InvalidOutput,
+        http.BadReply { .. } => false,
+    }
+    matched
+}
+
+test "replay_ws_responses rejects null and keepalive server text frames" {
+    let done: str = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}"
+    let payloads: Vec<str> = ["null", ": keepalive"]
+    for i in 0u64..payloads.len() {
+        let ix = WsInteraction {
+            url: "wss://api.openai.com/v1/responses",
+            events: [
+                WsEvent { dir: .Send, data: "{\"type\":\"response.create\"}", kind: "text" },
+                WsEvent { dir: .Recv, data: payloads[i].clone(), kind: "text" },
+                WsEvent { dir: .Recv, data: done.clone(), kind: "text" },
+            ],
+        }
+        assert airws_public_replay_is_invalid_output(ix, .WholeBody)
+        assert airws_public_replay_is_invalid_output(ix, .Fixed(7u64))
+    }
+}
+
+priv fn airws_capture_replay_err(sse: str, mode: ChunkMode) -> Option<ai.Error> {
+    let res: Option<ai.Error> = try {
+        let _ = replay_ws_responses(sse, mode)?
+        .None
+    } catch {
+        ai.Error { kind, status, message, retryable, retry_after_ms } => {
+            .Some(ai.Error { kind, status, message, retryable, retry_after_ms })
+        }
+        http.BadReply { .. } => .None,
+    }
+    res
+}
+
+test "inserted null frame leaves HTTP Responses SSE unchanged and fails WS SSE identically at 1B and whole body" {
+    let created = "{\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}"
+    let delta = "{\"type\":\"response.output_text.delta\",\"delta\":\"hello\"}"
+    let done = "{\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}"
+    let clean_sse = ws_to_sse(WsInteraction {
+        url: "wss://api.openai.com/v1/responses",
+        events: [
+            WsEvent { dir: .Recv, data: created.clone(), kind: "text" },
+            WsEvent { dir: .Recv, data: delta.clone(), kind: "text" },
+            WsEvent { dir: .Recv, data: done.clone(), kind: "text" },
+        ],
+    })
+    let null_sse = ws_to_sse(WsInteraction {
+        url: "wss://api.openai.com/v1/responses",
+        events: [
+            WsEvent { dir: .Recv, data: created, kind: "text" },
+            WsEvent { dir: .Recv, data: delta, kind: "text" },
+            WsEvent { dir: .Recv, data: "null", kind: "text" },
+            WsEvent { dir: .Recv, data: done, kind: "text" },
+        ],
+    })
+
+    let base = air_analyze(replay_protocol(.OpenAiResponses, clean_sse, .WholeBody)?)
+    let http_whole = air_analyze(replay_protocol(.OpenAiResponses, null_sse, .WholeBody)?)
+    let http_byte = air_analyze(replay_protocol(.OpenAiResponses, null_sse, .Fixed(1u64))?)
+    assert air_same(base, http_whole) && air_same(base, http_byte)
+    assert http_whole.text == "hello" && http_whole.finish == .Some(.Stop)
+
+    let .Some(ew) = airws_capture_replay_err(null_sse, .WholeBody) else {
+        assert false
+        return
+    }
+    let .Some(eb) = airws_capture_replay_err(null_sse, .Fixed(1u64)) else {
+        assert false
+        return
+    }
+    assert ew.kind == .InvalidOutput && ew.status == 0u16 && !ew.retryable
+    assert ew.message == "SSE event must be a JSON object"
+    assert ew.kind == eb.kind && ew.status == eb.status && ew.retryable == eb.retryable
+    assert ew.message == eb.message && ew.retry_after_ms == eb.retry_after_ms
+}

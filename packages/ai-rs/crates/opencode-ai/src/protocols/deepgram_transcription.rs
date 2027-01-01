@@ -16,53 +16,124 @@ use crate::media::transcription::{
 use crate::media::{MediaBody, MediaMode, query_from_map};
 use crate::protocols::speaker_turns::group_by_speaker;
 use crate::schema::events::{AudioMeter, Usage, UsageFlow};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/v1/listen";
 
-/// Typed provider-native options for Deepgram Transcription; unknown keys pass through as query params.
+/// Typed provider-native options for Deepgram Transcription. Raw query overrides go through `HttpOptions::query`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DeepgramTranscriptionOptions {
+    /// Smart format.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub smart_format: Option<bool>,
+    /// Punctuate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub punctuate: Option<bool>,
+    /// Paragraphs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paragraphs: Option<bool>,
+    /// Utterances.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub utterances: Option<bool>,
+    /// Detect language.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detect_language: Option<Value>,
+    /// Keyterm.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub keyterm: Option<Vec<String>>,
+    /// Diarize model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub diarize_model: Option<String>,
+    /// Filler words.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub filler_words: Option<bool>,
+    /// Numerals.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub numerals: Option<bool>,
+    /// Mip opt out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mip_opt_out: Option<bool>,
+    /// Tag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tag: Option<Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl DeepgramTranscriptionOptions {
+    /// Create a new `DeepgramTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set keyterm.
     pub fn keyterm(mut self, terms: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.keyterm = Some(terms.into_iter().map(Into::into).collect());
         self
     }
 
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+    /// Set smart format.
+    pub fn smart_format(mut self, smart_format: bool) -> Self {
+        self.smart_format = Some(smart_format);
+        self
+    }
+
+    /// Set punctuate.
+    pub fn punctuate(mut self, punctuate: bool) -> Self {
+        self.punctuate = Some(punctuate);
+        self
+    }
+
+    /// Set paragraphs.
+    pub fn paragraphs(mut self, paragraphs: bool) -> Self {
+        self.paragraphs = Some(paragraphs);
+        self
+    }
+
+    /// Set utterances.
+    pub fn utterances(mut self, utterances: bool) -> Self {
+        self.utterances = Some(utterances);
+        self
+    }
+
+    /// Set detect language.
+    pub fn detect_language(mut self, detect_language: Value) -> Self {
+        self.detect_language = Some(detect_language);
+        self
+    }
+
+    /// Set diarize model.
+    pub fn diarize_model(mut self, diarize_model: impl Into<String>) -> Self {
+        self.diarize_model = Some(diarize_model.into());
+        self
+    }
+
+    /// Set filler words.
+    pub fn filler_words(mut self, filler_words: bool) -> Self {
+        self.filler_words = Some(filler_words);
+        self
+    }
+
+    /// Set numerals.
+    pub fn numerals(mut self, numerals: bool) -> Self {
+        self.numerals = Some(numerals);
+        self
+    }
+
+    /// Set mip opt out.
+    pub fn mip_opt_out(mut self, mip_opt_out: bool) -> Self {
+        self.mip_opt_out = Some(mip_opt_out);
+        self
+    }
+
+    /// Set tag.
+    pub fn tag(mut self, tag: Value) -> Self {
+        self.tag = Some(tag);
         self
     }
 }
 
-impl From<DeepgramTranscriptionOptions> for NativeOptions {
+impl From<DeepgramTranscriptionOptions> for NativeMap {
     fn from(options: DeepgramTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -194,17 +265,15 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
         {
             query_map.insert("utterances".into(), Value::Bool(true));
         }
-        if !request.native.is_empty() {
-            deep_merge_json(&mut query_map, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut query_map, request.native_raw.clone());
         }
         let query = query_from_map(self.id(), &query_map)?;
 
         if let Some(url) = request.audio.remote_url() {
             let mut body = Map::new();
             body.insert("url".into(), Value::String(url.to_owned()));
-            if let Some(overlay) = &request.http.body {
-                deep_merge_json(&mut body, overlay.clone());
-            }
+            request.http.merge_body_into(&mut body)?;
             return Ok(MediaBody::json_with_query(body, query));
         }
 
@@ -238,7 +307,7 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
                     format!("Deepgram returned an invalid response: {err}"),
                     Some(raw.clone()),
                 )
-                .with_http_if_missing(http.clone())
+                .with_http_context(http.clone())
             })?;
 
             let channel = parsed.results.channels.first();
@@ -251,7 +320,7 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
                     "Deepgram returned no transcript",
                     Some(raw),
                 )
-                .with_http_if_missing(http));
+                .with_http_context(http));
             };
 
             let segments = parsed.results.utterances.map(|utterances| {

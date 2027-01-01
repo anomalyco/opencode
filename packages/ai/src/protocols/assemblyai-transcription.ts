@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage, type OpenString } from "../schema/index.js"
-import { type TranscriptionModel, TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
+import { TranscriptionResponse, type TranscriptionRequest } from "../transcription.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 import { MediaInput } from "./utils/media-input.js"
 
@@ -33,7 +34,7 @@ export type AssemblyAITranscriptionOptions = {
   readonly speech_models?: ReadonlyArray<OpenString<"universal-3-5-pro" | "universal-2">>
 } & Record<string, unknown>
 
-export type Request = TranscriptionRequest<TranscriptionModel<AssemblyAITranscriptionOptions>>
+export type Request = TranscriptionRequest<Model<"transcription", AssemblyAITranscriptionOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas
@@ -138,25 +139,17 @@ const decodeStart = Effect.fn("AssemblyAITranscription.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeTranscript(response)
+  if (!Object.hasOwn(STATUS, output.value.status))
+    return { token: output.value.id, status: { status: "running" as const } }
   return { token: output.value.id, status: yield* jobStatus(output) }
-})
-
-const decodeStatus = Effect.fn("AssemblyAITranscription.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  return yield* jobStatus(yield* decodeTranscript(response))
 })
 
 const seconds = (milliseconds: number) => milliseconds / 1000
 
 const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-  context: MediaProtocol.PollContext<Token>,
+  output: Effect.Success<ReturnType<typeof decodeTranscript>>,
 ) {
-  const output = yield* decodeTranscript(response)
   const transcript = output.value
-  const status = yield* jobStatus(output)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token)
   const duration = transcript.audio_duration ?? undefined
   return new TranscriptionResponse({
     text: transcript.text ?? "",
@@ -186,13 +179,12 @@ const decodeResult = Effect.fn("AssemblyAITranscription.decodeResult")(function*
 // 7. Protocol and route
 // ---------------------------------------------------------------------------
 
-const transcriptPath = (token: Token) => `${PATH}/${token}`
+const transcriptPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 
 export const protocol = MediaProtocol.queued<Request, TranscriptionResponse, Token>(route, {
   token: Token,
   start: { prepare, body: { from: fromRequest }, decode: decodeStart },
-  status: { path: transcriptPath, decode: decodeStatus },
-  result: { path: transcriptPath, decode: decodeResult },
+  job: route.job({ path: transcriptPath, decode: decodeTranscript, status: jobStatus, result: decodeResult }),
 })
 
 /** The API any host of this format binds with its own base URL and auth. */

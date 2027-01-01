@@ -7,22 +7,26 @@
 
 #[cfg(feature = "azure")]
 mod example {
+    use opencode_ai::provider::ModelDefinition;
     use opencode_ai::providers::azure;
-    use opencode_ai::{Client, ModelDefinition, Request};
+    use opencode_ai::{Client, TextRequest};
 
     pub async fn run_azure_chat(
         client: &Client,
         resource_name: &str,
     ) -> opencode_ai::Result<String> {
         // #region azure
-        let provider = azure::resource(resource_name)
+        let provider = azure::Azure::resource(resource_name)
             .api_key(std::env::var("AZURE_OPENAI_API_KEY").unwrap_or_else(|_| "fixture".into()))
             .build()?;
         let model =
             provider.model_with("gpt-5.6-luna", ModelDefinition::api("chat-completions"))?;
 
         let answer = client
-            .text(Request::prompt(model, "Reply with exactly one word: hello"))
+            .text(TextRequest::prompt(
+                model,
+                "Reply with exactly one word: hello",
+            ))
             .await?;
         // #endregion
         Ok(answer)
@@ -33,7 +37,7 @@ mod example {
         resource_name: &str,
     ) -> opencode_ai::Result<String> {
         // #region azure-foundry
-        let provider = azure::base_url(format!(
+        let provider = azure::Azure::from_base_url(format!(
             "https://{resource_name}.services.ai.azure.com/models"
         ))
         .api_key(std::env::var("AZURE_OPENAI_API_KEY").unwrap_or_else(|_| "fixture".into()))
@@ -41,7 +45,10 @@ mod example {
         let model = provider.model_with("Kimi-K2.5", ModelDefinition::api("chat-completions"))?;
 
         let answer = client
-            .text(Request::prompt(model, "Reply with exactly one word: hello"))
+            .text(TextRequest::prompt(
+                model,
+                "Reply with exactly one word: hello",
+            ))
             .await?;
         // #endregion
         Ok(answer)

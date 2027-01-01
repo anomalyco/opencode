@@ -1,10 +1,11 @@
 import { Effect, Schema } from "effect"
 import type { HttpClientResponse } from "effect/http"
 import { Api } from "../api.js"
+import type { Model } from "../model.js"
 import { Media } from "../media.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords, Usage } from "../schema/index.js"
-import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
+import { VideoResponse, type VideoRequest } from "../video.js"
 import { ProviderShared, optionalNull } from "./shared.js"
 
 const route = MediaProtocol.identity({ id: "openrouter-video", name: "OpenRouter Video", provider: "openrouter" })
@@ -36,7 +37,7 @@ export type OpenRouterVideoOptions = {
   readonly session_id?: string
 } & Record<string, unknown>
 
-export type Request = VideoRequest<VideoModel<OpenRouterVideoOptions>>
+export type Request = VideoRequest<Model<"video", OpenRouterVideoOptions>>
 
 // ---------------------------------------------------------------------------
 // 2. Token and response schemas
@@ -146,29 +147,22 @@ const decodeStart = Effect.fn("OpenRouterVideo.decodeStart")(function* (
   response: HttpClientResponse.HttpClientResponse,
 ) {
   const output = yield* decodeStartResponse(response)
+  const raw = output.value.status ?? "pending"
+  if (!Object.hasOwn(STATUS, raw)) return { token: output.value.id, status: { status: "running" as const } }
   return {
     token: output.value.id,
-    status: yield* output.status(STATUS, output.value.status ?? "pending", () => failed(output, undefined)),
+    status: yield* output.status(STATUS, raw, () => failed(output, undefined)),
   }
 })
 
 const jobStatus = (output: Effect.Success<ReturnType<typeof decodeJob>>) =>
   output.status(STATUS, output.value.status, () => failed(output, output.value.error))
 
-const decodeStatus = Effect.fn("OpenRouterVideo.decodeStatus")(function* (
-  response: HttpClientResponse.HttpClientResponse,
-) {
-  return yield* jobStatus(yield* decodeJob(response))
-})
-
 const decodeResult = Effect.fn("OpenRouterVideo.decodeResult")(function* (
-  response: HttpClientResponse.HttpClientResponse,
+  output: Effect.Success<ReturnType<typeof decodeJob>>,
   context: MediaProtocol.PollContext<Token>,
 ) {
-  const output = yield* decodeJob(response)
   const job = output.value
-  const status = yield* jobStatus(output)
-  if (status.status !== "completed") return yield* output.unfinished(status, context.token, job.error || undefined)
   const urls = job.unsigned_urls ?? []
   if (urls.length === 0) return yield* output.invalid(`${route.name} completed without a video URL`)
   // The content URLs are OpenRouter's own and only download with the API key.
@@ -208,8 +202,13 @@ const jobPath = (token: Token) => `${PATH}/${encodeURIComponent(token)}`
 export const protocol = MediaProtocol.queued<Request, VideoResponse, Token>(route, {
   token: Token,
   start: { body: { from: fromRequest }, decode: decodeStart },
-  status: { path: jobPath, decode: decodeStatus },
-  result: { path: jobPath, decode: decodeResult },
+  job: route.job({
+    path: jobPath,
+    decode: decodeJob,
+    status: jobStatus,
+    result: decodeResult,
+    unfinishedDetail: (job) => job.error || undefined,
+  }),
 })
 
 /** The API any host of this format binds with its own base URL and auth. */

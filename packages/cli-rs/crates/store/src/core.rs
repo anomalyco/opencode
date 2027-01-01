@@ -5,6 +5,7 @@
 
 use opencode_api::generated::*;
 
+use crate::assets::AssetRead;
 use crate::location::{Catalog, Loaded, Location};
 use crate::messages::{HeadPages, Older, Page, StreamPart, WindowRead};
 use crate::reads::{LocationKey, ReadKey};
@@ -24,6 +25,8 @@ pub(crate) struct Ticket {
 pub(crate) enum Completion {
     /// A failure of the session's own read (`evicts`), not its children's, may find it missing.
     Session(Info, Result<(SessionInfo, Vec<SessionInfo>), Error>, bool),
+    /// A forked session's `/btw` side-thread parent lookup (`None` for an ordinary fork or unrouted `404`).
+    Side(SideRead, Result<Option<SessionID>, Error>),
     /// This client's creation of session `id`, which admitted it when `fresh`.
     Created {
         id: SessionID,
@@ -108,6 +111,12 @@ pub(crate) enum Completion {
         location: Location,
     },
     Projects(Projects, Result<Vec<Project>, Error>),
+    Assets(AssetRead, Result<Vec<SessionAssetInfo>, Error>),
+    AssetsSettled {
+        key: ReadKey,
+        token: u64,
+        session: SessionID,
+    },
 }
 
 // The requests: what a `State::begin_*` says to fetch, with what its completion needs back. Each is its own type, so
@@ -118,6 +127,13 @@ pub(crate) struct Info {
     pub(crate) ticket: Ticket,
     pub(crate) id: SessionID,
     pub(crate) children: bool,
+    pub(crate) started: u64,
+}
+
+/// A read of a forked session's `/btw` side-thread metadata.
+pub(crate) struct SideRead {
+    pub(crate) ticket: Ticket,
+    pub(crate) id: SessionID,
     pub(crate) started: u64,
 }
 
@@ -230,6 +246,10 @@ pub(crate) enum Effect {
     /// The other forms of a location one of whose forms this client settled (already invalidated): read at once, also
     /// offline, and a failure goes unreported.
     FormsReplied(Location),
+    /// Indexed visual assets of a tracked session.
+    Assets(SessionID),
+    /// Indexed visual assets of a tracked session once a burst of add/remove events goes quiet.
+    SettleAssets(SessionID),
 }
 
 /// A streaming delta, borrowed from its event, so it applies without an owned event. Deltas are not durable, and no
@@ -285,6 +305,7 @@ impl Completion {
     fn ticket(&self) -> Option<Ticket> {
         Some(match self {
             Self::Session(read, ..) => read.ticket,
+            Self::Side(read, _) => read.ticket,
             Self::Messages(read, _) => read.ticket,
             Self::Pending(read, _) => read.ticket,
             Self::Permissions(read, _) => read.ticket,
@@ -302,6 +323,7 @@ impl Completion {
     pub(crate) fn error(&self) -> Option<&Error> {
         match self {
             Self::Session(_, result, _) => result.as_ref().err(),
+            Self::Side(_, result) => result.as_ref().err(),
             Self::Created { result, .. } => result.as_ref().err(),
             Self::Active(_, result) => result.as_ref().err(),
             Self::Messages(_, result) => result.as_ref().err(),
@@ -316,6 +338,7 @@ impl Completion {
             Self::Location(_, result) => result.as_ref().err(),
             Self::Websearch(result) => result.as_ref().err(),
             Self::Projects(_, result) => result.as_ref().err(),
+            Self::Assets(_, result) => result.as_ref().err(),
             Self::Renamed { .. }
             | Self::Missing(_)
             | Self::Older { .. }
@@ -324,7 +347,8 @@ impl Completion {
             | Self::Prompted { .. }
             | Self::PermissionReplied { .. }
             | Self::FormReplied { .. }
-            | Self::Settled { .. } => None,
+            | Self::Settled { .. }
+            | Self::AssetsSettled { .. } => None,
         }
     }
 }
@@ -335,6 +359,7 @@ impl State {
         let settles = completion.ticket().map(|ticket| (ticket, completion.error().is_none()));
         match completion {
             Completion::Session(read, result, evicts) => self.complete_session_read(read, result, evicts, effects),
+            Completion::Side(read, Ok(parent)) => self.complete_side_read(read, parent),
             Completion::Created { id, token, fresh, result } => self.complete_creation(&id, token, fresh, result),
             Completion::Renamed { session, title } => self.rename(&session, title),
             Completion::Active(token, result) => self.complete_active(token, result, effects),
@@ -370,6 +395,10 @@ impl State {
                 self.complete_settle(key, token, catalog, location, effects)
             }
             Completion::Projects(_, Ok(projects)) => self.replace_projects(projects),
+            Completion::Assets(read, result) => self.finish_asset_read(read, result, effects),
+            Completion::AssetsSettled { key, token, session } => {
+                self.complete_asset_settle(key, token, session, effects)
+            }
             // A failed read of these changes nothing but its keyed load.
             Completion::Message { .. }
             | Completion::Restored { .. }
@@ -377,6 +406,7 @@ impl State {
             | Completion::Shells(..)
             | Completion::Location(..)
             | Completion::Websearch(_)
+            | Completion::Side(..)
             | Completion::Projects(..) => {}
         }
         if let Some((ticket, ok)) = settles {
@@ -392,6 +422,12 @@ impl State {
             return self.apply_delta(delta);
         }
         self.event_seq = event.durable_seq();
+        if let Some((session, seq)) = compaction_settlement(event)
+            && self.seen_compaction(session, seq)
+        {
+            return;
+        }
+        self.check_missed_assistant(event);
         self.record_edit(event);
         match event {
             V2Event::ServerConnected(_) => {
@@ -417,8 +453,18 @@ impl State {
                 self.active_updates = Some((token, Default::default()));
                 effects.extend([Effect::Active(token), Effect::Rehydrate]);
                 self.job_roots(effects);
+                self.reconnect_assets(effects);
             }
             V2Event::SessionCreated(event) => self.on_session_created(&event.data, effects),
+            V2Event::SessionForked(event) => {
+                let side = event
+                    .metadata
+                    .as_ref()
+                    .and_then(|metadata| metadata.get("sideThread"))
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true);
+                self.set_side_parent(&event.data.session_id, side.then(|| event.data.parent_id.clone()));
+            }
             V2Event::SessionDeleted(event) => self.mark_deleted(&event.data.session_id),
             V2Event::SessionUsageUpdated(event) => self.on_usage_updated(&event.data),
             V2Event::SessionAgentSelected(event) => self.on_agent_selected(event),
@@ -430,7 +476,7 @@ impl State {
             V2Event::SessionMetadataUpdated(event) => self.on_metadata(&event.data),
             V2Event::SessionArchived(event) => self.on_archived(&event.data.session_id, Some(event.created)),
             V2Event::SessionUnarchived(event) => self.on_archived(&event.data.session_id, None),
-            V2Event::SessionMoved(event) => self.on_moved(event),
+            V2Event::SessionMoved(event) => self.on_moved(event, effects),
             V2Event::SessionInboxDelivered(event) => self.on_inbox_delivered(event, effects),
             V2Event::SessionInboxDeliveryChanged(event) => self.on_inbox_delivery_changed(&event.data),
             V2Event::SessionInboxCancelled(event) => self.on_inbox_cancelled(&event.data),
@@ -510,8 +556,8 @@ impl State {
                 effects,
             ),
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
-            V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data),
-            V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id),
+            V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data, effects),
+            V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id, effects),
             V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data, effects),
             V2Event::SessionCompactionEnded(event) => self.on_compaction_ended(event),
             V2Event::SessionCompactionFailed(event) => self.on_compaction_failed_inbox(event),
@@ -529,7 +575,18 @@ impl State {
                 self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::ExperimentalJobUpdated(event) => self.on_job_updated(&event.data.info),
+            V2Event::SessionAssetAdded(event) => self.on_asset_added(&event.data, effects),
+            V2Event::SessionAssetUpdated(event) => self.on_asset_updated(&event.data),
+            V2Event::SessionAssetRemoved(event) => self.on_asset_removed(&event.data, effects),
             _ => self.on_catalog_event(event, effects),
         }
+    }
+}
+
+fn compaction_settlement(event: &V2Event) -> Option<(&SessionID, i64)> {
+    match event {
+        V2Event::SessionCompactionEnded(event) => Some((&event.data.session_id, event.durable.seq)),
+        V2Event::SessionCompactionFailed(event) => Some((&event.data.session_id, event.durable.seq)),
+        _ => None,
     }
 }

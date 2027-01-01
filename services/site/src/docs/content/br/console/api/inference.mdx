@@ -3,8 +3,10 @@ title: "API de inferência"
 description: "Chame modelos compatíveis com OpenAI, Anthropic e Gemini pela inferência do Console com um único cabeçalho de autenticação."
 ---
 
-A inferência do Console oferece APIs compatíveis com OpenAI, Anthropic e Gemini em `https://opencode.ai/inference`. Envie uma
-requisição `POST` com corpo JSON para o endpoint que corresponde à família de API do modelo.
+A inferência do Console oferece APIs compatíveis com OpenAI, Anthropic e Gemini em `https://opencode.ai/inference`. Para
+modelos de texto, envie uma requisição `POST` com corpo JSON para o endpoint que corresponde à família de API do modelo,
+ou use o provedor [AI SDK](/console/api/ai-sdk). Use o [Responses WebSocket](/console/api/responses-websocket) para uma
+conexão persistente e as APIs de [Imagens](/console/api/images) e [Vídeos](/console/api/videos) para mídia.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -32,14 +34,17 @@ Authorization: Bearer <token>
 | ----------------------- | --------------------------------------------------------- |
 | OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
 | OpenAI Responses        | `/inference/openai/v1/responses`                          |
+| Responses WebSocket | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
 | Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
 | Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
 | System One (decisões)  | `/inference/systemone/v1/systemone`                       |
 | OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
 | OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| [Imagens](/console/api/images) | APIs nativas de cada provedor                             |
+| [Vídeos](/console/api/videos) | APIs nativas de cada provedor                             |
 
-Cada modelo é servido por uma família de API. Consulte a tabela de [endpoints dos modelos](/console/models#endpoints) ou busque a lista
-atualizada:
+Cada modelo de texto é servido por uma família de API. Imagens e vídeos usam as APIs nativas de seu provedor. Consulte a
+tabela de [endpoints dos modelos](/console/models#endpoints) ou busque a lista atualizada:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -75,6 +80,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Para manter uma conexão aberta entre turnos, use o [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -141,6 +148,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 O [Go](/console/go#endpoints) serve os modelos de decisão e de embedding que inclui nos mesmos caminhos em
 `/inference/go`.
 
+Para enviar muitas requisições Messages, Chat Completions, Responses, Embeddings ou de geração de imagens com desconto e ler os resultados depois, use a [API de Lotes](/console/api/batches).
+
 ## Custo
 
 Toda resposta informa quanto a requisição custou, junto aos dados de uso que a própria API já retorna: em `usage` para OpenAI e
@@ -170,6 +179,6 @@ trecho de uso final para Chat Completions com `stream_options.include_usage`, `r
 | `opencode.allowance`      | Apenas no Go: quanto a requisição consumiu dos seus [limites de uso](/console/go#usage-limits), em dólares do limite mensal do plano. |
 | `opencode.tokens`         | Os tokens pelos quais você foi cobrado. `input` exclui leituras e gravações de cache; `output` inclui `reasoning`.                      |
 
-A geração de imagens informa os mesmos campos na resposta e em cada imagem concluída de um stream, com o custo até o momento.
+A [API de Imagens](/console/api/images) informa os mesmos campos na resposta e em cada imagem concluída de um stream, com o custo até o momento.
 O custo é conhecido quando a resposta termina, antes de o saldo ou o uso do Go serem atualizados. Se o saldo ou os limites do Go acabarem
 durante uma requisição, você pode ser cobrado menos do que o informado, nunca mais.

@@ -8,7 +8,7 @@ mod example {
     use opencode_ai::{AiErrorReason, Client, JobStatus, Result, TranscriptionRequest};
 
     pub async fn run(client: &Client, audio_path: &Path, api_key: Option<&str>) -> Result<String> {
-        let base = assemblyai::provider().base_url("https://api.eu.assemblyai.com");
+        let base = assemblyai::AssemblyAi::from_env().base_url("https://api.eu.assemblyai.com");
         let provider = match api_key {
             Some(key) => base.api_key(key),
             None => base,
@@ -16,7 +16,7 @@ mod example {
         // #region transcription-jobs
         // AssemblyAI is queued: `generate` and `stream` poll it for you, or manage the job yourself.
         let model = provider.transcription("universal-3-5-pro");
-        let audio = client.file(audio_path).await?;
+        let audio = client.media().file(audio_path).await?;
 
         let job = client
             .transcription()
@@ -31,11 +31,12 @@ mod example {
                 return Err(err);
             }
             return Ok(match status {
-                JobStatus::Running { .. } => "running".into(),
+                JobStatus::Running(_) => "running".into(),
                 JobStatus::Completed => "completed".into(),
                 JobStatus::Failed { .. } => "failed".into(),
                 JobStatus::Cancelled => "cancelled".into(),
                 JobStatus::Expired => "expired".into(),
+                _ => "unknown".into(),
             });
         }
         let transcript = client.transcription().result(&model, &job.id).await?;

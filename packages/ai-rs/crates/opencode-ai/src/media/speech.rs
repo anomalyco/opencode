@@ -7,36 +7,45 @@ use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::StreamExt;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
 
 use crate::api::ApiImpl;
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, Result};
 use crate::media::job::ProgressEvent;
-use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http};
+use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http, merge_native_defaults};
 use crate::provider::Model;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::native_options::SpeechNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
 
 /// Provider-native voice identifier: a voice name or ID string, or `{ id }` for OpenAI custom voices.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SpeechVoice {
+    /// Name variant.
     Name(String),
-    Id { id: String },
+    /// ID variant.
+    Id {
+        /// Provider-specific custom voice identifier.
+        id: String,
+    },
 }
 
 impl SpeechVoice {
+    /// Name.
     pub fn name(value: impl Into<String>) -> Self {
         Self::Name(value.into())
     }
 
+    /// Return ID.
     pub fn id(value: impl Into<String>) -> Self {
         Self::Id { id: value.into() }
     }
 
+    /// Return the canonical string representation.
     pub fn as_str(&self) -> &str {
         match self {
             Self::Name(s) | Self::Id { id: s } => s,
@@ -87,12 +96,27 @@ impl<'de> Deserialize<'de> for SpeechVoice {
 
 /// One alignment timestamp entry (characters on ElevenLabs, words on Cartesia).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechTimestamp {
+    /// Text content.
     pub text: String,
+    /// Start offset in seconds.
     #[serde(rename = "startSeconds")]
     pub start_seconds: f64,
+    /// End offset in seconds.
     #[serde(rename = "endSeconds")]
     pub end_seconds: f64,
+}
+
+impl SpeechTimestamp {
+    /// Create a new `SpeechTimestamp`.
+    pub fn new(text: impl Into<String>, start_seconds: f64, end_seconds: f64) -> Self {
+        Self {
+            text: text.into(),
+            start_seconds,
+            end_seconds,
+        }
+    }
 }
 
 /// Strictly positive, finite speech playback speed (`> 0.0` and finite), mirroring
@@ -112,6 +136,7 @@ impl SpeechSpeed {
         Ok(Self(value))
     }
 
+    /// Get.
     pub fn get(self) -> f64 {
         self.0
     }
@@ -135,20 +160,33 @@ impl<'de> Deserialize<'de> for SpeechSpeed {
 /// Normalized speech generation request constructed with [`SpeechRequest::new`].
 #[derive(Debug, Clone)]
 pub struct SpeechRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Text content.
     pub text: String,
+    /// Provider-specific voice identifier.
     pub voice: Option<SpeechVoice>,
-    pub format: Option<String>,
+    /// Target output audio format.
+    pub format: Option<crate::schema::options::SpeechFormat>,
+    /// Playback speed multiplier.
     pub speed: Option<SpeechSpeed>,
+    /// BCP-47 or provider language identifier.
     pub language: Option<String>,
+    /// Guidance or style instructions for the model.
     pub instructions: Option<String>,
+    /// Timestamp granularity requested from the provider.
     pub timestamps: Option<bool>,
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider speech options.
+    pub native: Option<SpeechNativeOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl SpeechRequest {
+    /// Create a new `SpeechRequest`.
     pub fn new(model: Model, text: impl Into<String>) -> Self {
         Self {
             model,
@@ -159,57 +197,62 @@ impl SpeechRequest {
             language: None,
             instructions: None,
             timestamps: None,
-            native: NativeOptions::new(),
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
+            native_raw: NativeMap::new(),
         }
     }
 
+    /// Set voice.
     pub fn voice(mut self, voice: impl Into<SpeechVoice>) -> Self {
         self.voice = Some(voice.into());
         self
     }
 
-    pub fn format(mut self, format: impl Into<String>) -> Self {
+    /// Set the desired output audio format.
+    pub fn format(mut self, format: impl Into<crate::schema::options::SpeechFormat>) -> Self {
         self.format = Some(format.into());
         self
     }
 
+    /// Set speed.
     pub fn speed(mut self, speed: SpeechSpeed) -> Self {
         self.speed = Some(speed);
         self
     }
 
+    /// Set language.
     pub fn language(mut self, language: impl Into<String>) -> Self {
         self.language = Some(language.into());
         self
     }
 
+    /// Set instructions.
     pub fn instructions(mut self, instructions: impl Into<String>) -> Self {
         self.instructions = Some(instructions.into());
         self
     }
 
+    /// Set timestamps.
     pub fn timestamps(mut self, timestamps: bool) -> Self {
         self.timestamps = Some(timestamps);
         self
     }
 
-    pub fn native(mut self, native: impl Into<NativeOptions>) -> Self {
-        self.native = native.into();
+    /// Attach typed, protocol-checked per-provider speech options.
+    pub fn native(mut self, options: impl Into<SpeechNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -218,24 +261,86 @@ impl SpeechRequest {
 
 /// Completed speech generation response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechResponse {
+    /// Audio asset payload.
     pub audio: MediaAsset,
+    /// Timestamp granularity requested from the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamps: Option<Vec<SpeechTimestamp>>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
 }
 
+impl SpeechResponse {
+    /// Create a new `SpeechResponse`.
+    pub fn new(audio: MediaAsset) -> Self {
+        Self {
+            audio,
+            timestamps: None,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Set alignment timestamps.
+    pub fn timestamps(mut self, timestamps: impl IntoIterator<Item = SpeechTimestamp>) -> Self {
+        self.timestamps = Some(timestamps.into_iter().collect());
+        self
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
+}
+
 /// Terminal speech stream event carrying the assembled audio clip.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct SpeechFinishEvent {
+    /// Audio asset payload.
     pub audio: MediaAsset,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl SpeechFinishEvent {
+    /// Create a new `SpeechFinishEvent`.
+    pub fn new(audio: MediaAsset) -> Self {
+        Self {
+            audio,
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Provider-neutral speech streaming event.
@@ -243,14 +348,20 @@ pub struct SpeechFinishEvent {
 #[serde(tag = "type", rename_all = "kebab-case")]
 #[non_exhaustive]
 pub enum SpeechEvent {
+    /// Generation progress variant.
     GenerationProgress(ProgressEvent),
+    /// Audio delta variant.
     AudioDelta {
+        /// Streamed data chunk.
         #[serde(with = "bytes_as_base64")]
         chunk: Bytes,
     },
+    /// Timestamps variant.
     Timestamps {
+        /// Collection of items.
         items: Vec<SpeechTimestamp>,
     },
+    /// Finish variant.
     Finish(Box<SpeechFinishEvent>),
 }
 
@@ -290,12 +401,19 @@ pub struct SpeechEventStream {
 }
 
 impl SpeechEventStream {
+    /// Create a new `SpeechEventStream`.
     pub fn new(stream: impl Stream<Item = Result<SpeechEvent>> + Send + 'static) -> Self {
         Self {
             inner: Box::pin(stream),
         }
     }
 
+    /// Pull the next [`SpeechEvent`] from this stream without requiring `futures_util::StreamExt`.
+    pub async fn next(&mut self) -> Option<Result<SpeechEvent>> {
+        self.inner.next().await
+    }
+
+    /// Set collect response.
     pub async fn collect_response(mut self) -> Result<SpeechResponse> {
         let mut events = Vec::new();
         while let Some(item) = self.inner.next().await {
@@ -341,54 +459,88 @@ pub struct SpeechClient<'a> {
     client: &'a Client,
 }
 
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`SpeechClient::generate`].
+    pub struct SpeechGenerateCall<'a>(SpeechClient, SpeechRequest) -> SpeechResponse {
+        run = run_generate;
+    }
+}
+
+define_media_run_call! {
+    /// Fluent [`IntoFuture`] call builder returned by [`SpeechClient::stream`].
+    pub struct SpeechStreamCall<'a>(SpeechClient, SpeechRequest) -> SpeechEventStream {
+        run = run_stream;
+    }
+}
+
 impl<'a> SpeechClient<'a> {
     pub(crate) fn new(client: &'a Client) -> Self {
         Self { client }
     }
 
-    pub async fn generate(&self, request: SpeechRequest) -> Result<SpeechResponse> {
-        self.generate_with(request, RunOptions::default()).await
+    /// Generate speech audio and collect the full [`SpeechResponse`].
+    pub fn generate(&self, request: SpeechRequest) -> SpeechGenerateCall<'a> {
+        SpeechGenerateCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
+        }
     }
 
-    pub async fn generate_with(
+    async fn run_generate(
         &self,
         request: SpeechRequest,
         options: RunOptions,
     ) -> Result<SpeechResponse> {
         self.client.ensure_not_disposed()?;
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.speech.generate else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "speech.generate",
-                ));
-            };
-            return handler(request).await;
+        crate::retry::retry_future(
+            self.client.retry_for(&options),
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().as_ref(),
+            || async {
+                self.run_mode(request.clone(), MediaMode::Generate, options.clone())
+                    .await?
+                    .collect_response()
+                    .await
+            },
+        )
+        .await
+    }
+
+    /// Stream incremental speech audio chunks and timestamps.
+    pub fn stream(&self, request: SpeechRequest) -> SpeechStreamCall<'a> {
+        SpeechStreamCall {
+            client: *self,
+            request,
+            options: RunOptions::default(),
         }
-        self.run_mode(request, MediaMode::Generate, options)
-            .await?
-            .collect_response()
-            .await
     }
 
-    pub async fn stream(&self, request: SpeechRequest) -> Result<SpeechEventStream> {
-        self.stream_with(request, RunOptions::default()).await
-    }
-
-    pub async fn stream_with(
+    async fn run_stream(
         &self,
         request: SpeechRequest,
         options: RunOptions,
     ) -> Result<SpeechEventStream> {
         self.client.ensure_not_disposed()?;
-        if let Some(test) = self.client.test_backend() {
-            let Some(handler) = &test.speech.stream else {
-                return Err(crate::testing::TestBackend::not_implemented(
-                    "speech.stream",
-                ));
-            };
-            return handler(request).await;
-        }
-        self.run_mode(request, MediaMode::Stream, options).await
+        let client = self.client.clone();
+        let retry = self.client.retry_for(&options).clone();
+        let stream = crate::retry::retry_stream(
+            &retry,
+            crate::retry::RetryKind::Unexecuted,
+            self.client.clock().clone(),
+            move || {
+                let client = client.clone();
+                let request = request.clone();
+                let options = options.clone();
+                async move {
+                    SpeechClient::new(&client)
+                        .run_mode(request, MediaMode::Stream, options)
+                        .await
+                }
+            },
+        )
+        .await?;
+        Ok(SpeechEventStream::new(stream))
     }
 
     async fn run_mode(
@@ -410,11 +562,11 @@ impl<'a> SpeechClient<'a> {
         };
 
         let mut resolved = request;
-        if !resolved.model.native_defaults().is_empty() {
-            let mut merged = resolved.model.native_defaults().clone();
-            deep_merge_json(&mut merged, resolved.native.clone());
-            resolved.native = merged;
+        if let Some(opts) = &resolved.native {
+            opts.validate_for(protocol.id())?;
+            deep_merge_json(&mut resolved.native_raw, opts.to_wire_map());
         }
+        resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
         let merged_http = resolved.model.http().merge(&resolved.http);
         resolved.http = merged_http.clone();
 
@@ -443,8 +595,8 @@ impl<'a> SpeechClient<'a> {
 
         let http_ctx = response.http_context();
         let raw_stream = protocol.decode_stream(&resolved, mode, &meta, response);
-        let mapped = raw_stream
-            .map(move |item| item.map_err(|err| err.with_http_if_missing(http_ctx.clone())));
+        let mapped =
+            raw_stream.map(move |item| item.map_err(|err| err.with_http_context(http_ctx.clone())));
         Ok(SpeechEventStream::new(mapped))
     }
 }

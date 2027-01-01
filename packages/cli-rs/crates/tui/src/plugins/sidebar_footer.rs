@@ -46,7 +46,7 @@ fn view(read: &dyn abi::Read, session: &str) -> Node {
         children.push(card());
     }
     let home = opencode_local::paths::home();
-    let directory = opencode_ui::path::abbreviate_home(&location.directory, &home);
+    let directory = opencode_tui_ui::path::abbreviate_home(&location.directory, &home);
     let value = match branch {
         Some(branch) => format!("{directory}:{branch}"),
         None => directory,
@@ -76,7 +76,7 @@ fn card() -> Node {
         ])
         .justify(Justify::SpaceBetween),
         muted("OpenCode includes free models so you can start immediately."),
-        muted("Connect from 75+ providers to use other models, including Claude, GPT, Gemini etc"),
+        muted("Connect from 75+ providers to use other models, including Claude, GPT, Gemini etc."),
         Node::row(vec![
             Node::text([Span::new("Connect provider").fg("text.base")]),
             Node::text([Span::new("/connect").fg("text.muted")]),

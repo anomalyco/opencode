@@ -45,11 +45,24 @@ if (process.env.OPENCODE_SSH_ASKPASS_PORT) {
 let terminated = false
 
 // `service set <key> <value>` and `service set env <name> <value>` carry secrets such as the password or a provider
-// key; keep values out of the logged arguments. Flags and their values may come first, so find the pair anywhere.
+// key, and so do the values of `--answer`, `--header`, `--env` and `--data`; keep values out of the logged
+// arguments. Flags and their values may come first, so find the pair anywhere. URLs keep only their scheme, host and path.
 const args = process.argv.slice(2)
 const set = args.findIndex((arg, index) => arg === "service" && args[index + 1] === "set")
 const kept = set === -1 ? args.length : set + (args[set + 2] === "env" ? 4 : 3)
-const loggedArgs = args.map((arg, index) => (index < kept ? arg : "<redacted>"))
+const secret = ["--answer", "--header", "--env", "--data", "-H", "-d", "--H", "--d"]
+const urls = ["--url", "--server"]
+const loggedUrl = (url: string) => url.replace(/\?.*$/s, "?<redacted>").replace(/^((?:[^/?]*:\/\/)?)[^/?]*@/, "$1")
+const loggedArgs = args.map((arg, index) => {
+  const previous = args[index - 1] ?? ""
+  if (index >= kept || secret.includes(previous)) return "<redacted>"
+  if (urls.includes(previous)) return loggedUrl(arg)
+  const equals = arg.indexOf("=")
+  const flag = arg.slice(0, equals)
+  if (equals > 0 && secret.includes(flag)) return `${flag}=<redacted>`
+  if (equals > 0 && urls.includes(flag)) return `${flag}=${loggedUrl(arg.slice(equals + 1))}`
+  return arg
+})
 
 const Handlers = Runtime.handlers(Commands, {
   $: () => import("./commands/handlers/default"),
@@ -89,11 +102,11 @@ const Handlers = Runtime.handlers(Commands, {
   stats: () => import("./commands/handlers/stats"),
   mini: () => import("./commands/handlers/mini"),
   run: () => import("./commands/handlers/run"),
-  machine: {
-    add: () => import("./commands/handlers/machine/add"),
-    list: () => import("./commands/handlers/machine/list"),
-    remove: () => import("./commands/handlers/machine/remove"),
-    update: () => import("./commands/handlers/machine/update"),
+  device: {
+    add: () => import("./commands/handlers/device/add"),
+    list: () => import("./commands/handlers/device/list"),
+    remove: () => import("./commands/handlers/device/remove"),
+    update: () => import("./commands/handlers/device/update"),
   },
   pair: () => import("./commands/handlers/pair"),
   reload: () => import("./commands/handlers/reload"),

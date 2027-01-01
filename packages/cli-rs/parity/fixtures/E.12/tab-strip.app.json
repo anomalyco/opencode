@@ -31,7 +31,7 @@
   {"keys":["ctrl+shift+t"]},
   {"checkpoint":"reopened","until":"The parser drops the last token.","fixture":"E.12/tab-strip/reopened"},
   {"keys":["ctrl+x","n"]},
-  {"checkpoint":"new","until":"New session","masks":[{"x":16,"y":17,"width":72,"height":1,"reason":"the home placeholder example: random in TS and Rust"}],"fixture":"E.12/tab-strip/new"}
+  {"checkpoint":"new","until":"New session","masks":[{"x":16,"y":15,"width":72,"height":1,"reason":"the home placeholder example: random in TS and Rust"}],"fixture":"E.12/tab-strip/new"}
  ],
  "requests": {
   "writes": [],
@@ -39,6 +39,7 @@
    {"method":"GET","path":"/api/agent","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/command","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":[]}},
    {"method":"GET","path":"/api/config","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":[]},
+   {"method":"GET","path":"/api/experimental/flag","query":{"location[directory]":["/tmp/opencode/packages/tui"]},"status":200,"json":{"location":{"directory":"/tmp/opencode/packages/tui","project":{"id":"proj_test","directory":"/tmp/opencode","canonical":"/tmp/opencode"}},"data":{}}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_a"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/job","query":{"descendants":["true"],"sessionID":["ses_b"],"status":["running"]},"status":200,"json":{"data":[]}},
    {"method":"GET","path":"/api/experimental/migration/v1","query":{},"status":200,"json":{"status":"completed"}},

@@ -5,50 +5,61 @@
 use std::borrow::Cow;
 use std::collections::HashSet;
 
-use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::read_executed_body;
-use crate::protocols::shared::join_url;
+use crate::media::{merge_native_defaults, read_executed_body};
+use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaSource, detect_media_type};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::media::{MediaAsset, MediaSource};
+use crate::schema::native_options::DecisionNativeOptions;
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
 use crate::secret::Secret;
-use crate::transport::{HttpRequest, RequestExecutor};
+use crate::transport::RequestExecutor;
 
 /// One input item submitted to a decision model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionPart {
+    /// Text variant.
     Text {
+        /// Text content.
         text: String,
     },
+    /// JSON variant.
     Json {
+        /// Extracted or configured value.
         value: Value,
     },
+    /// Media variant.
     Media {
+        /// Attached media asset.
         media: MediaAsset,
+        /// Filename.
         #[serde(skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
     },
 }
 
 impl DecisionPart {
+    /// Text.
     pub fn text(text: impl Into<String>) -> Self {
         Self::Text { text: text.into() }
     }
 
+    /// JSON.
     pub fn json(value: impl Into<Value>) -> Self {
         Self::Json {
             value: value.into(),
         }
     }
 
+    /// Media.
     pub fn media(media: MediaAsset) -> Self {
         Self::Media {
             media,
@@ -56,6 +67,7 @@ impl DecisionPart {
         }
     }
 
+    /// Media with filename.
     pub fn media_with_filename(media: MediaAsset, filename: impl Into<String>) -> Self {
         Self::Media {
             media,
@@ -67,8 +79,11 @@ impl DecisionPart {
 /// Typed choice value: `ChoiceValue::Bool(true)` and `ChoiceValue::String("true")` are distinct.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum ChoiceValue {
+    /// Bool variant.
     Bool(bool),
+    /// String variant.
     String(String),
 }
 
@@ -103,14 +118,21 @@ impl From<String> for ChoiceValue {
 
 /// Optional truth/falsehood definitions for a [`DecisionQuestion::Predicate`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct PredicateCriteria {
+    /// When true.
     #[serde(rename = "true", skip_serializing_if = "Option::is_none")]
     pub when_true: Option<String>,
+    /// When false.
     #[serde(rename = "false", skip_serializing_if = "Option::is_none")]
     pub when_false: Option<String>,
 }
 
 impl PredicateCriteria {
+    /// Create a new `PredicateCriteria`.
     pub fn new(
         when_true: Option<impl Into<String>>,
         when_false: Option<impl Into<String>>,
@@ -124,13 +146,20 @@ impl PredicateCriteria {
 
 /// One offered option on a [`DecisionQuestion::Choice`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ChoiceOption {
+    /// Extracted or configured value.
     pub value: ChoiceValue,
+    /// Human-readable description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 impl ChoiceOption {
+    /// Create a new `ChoiceOption`.
     pub fn new(value: impl Into<ChoiceValue>) -> Self {
         Self {
             value: value.into(),
@@ -138,6 +167,7 @@ impl ChoiceOption {
         }
     }
 
+    /// Return a copy with updated description.
     pub fn with_description(value: impl Into<ChoiceValue>, description: impl Into<String>) -> Self {
         Self {
             value: value.into(),
@@ -148,13 +178,20 @@ impl ChoiceOption {
 
 /// One ordered level on a [`DecisionQuestion::Score`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ScoreLevel {
+    /// Human-readable level or option label.
     pub label: String,
+    /// Human-readable description.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
 }
 
 impl ScoreLevel {
+    /// Create a new `ScoreLevel`.
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -162,6 +199,7 @@ impl ScoreLevel {
         }
     }
 
+    /// Return a copy with updated description.
     pub fn with_description(label: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -173,26 +211,40 @@ impl ScoreLevel {
 /// Typed question posed to a decision model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionQuestion {
+    /// Predicate variant.
     Predicate {
+        /// Item or tool name.
         name: String,
+        /// Guidance or style instructions for the model.
         instructions: String,
+        /// Criteria.
         #[serde(skip_serializing_if = "Option::is_none")]
         criteria: Option<PredicateCriteria>,
     },
+    /// Choice variant.
     Choice {
+        /// Item or tool name.
         name: String,
+        /// Guidance or style instructions for the model.
         instructions: String,
+        /// Choices.
         choices: Vec<ChoiceOption>,
     },
+    /// Score variant.
     Score {
+        /// Item or tool name.
         name: String,
+        /// Guidance or style instructions for the model.
         instructions: String,
+        /// Levels.
         levels: Vec<ScoreLevel>,
     },
 }
 
 impl DecisionQuestion {
+    /// Predicate.
     pub fn predicate(name: impl Into<String>, instructions: impl Into<String>) -> Self {
         Self::Predicate {
             name: name.into(),
@@ -201,6 +253,7 @@ impl DecisionQuestion {
         }
     }
 
+    /// Predicate with criteria.
     pub fn predicate_with_criteria(
         name: impl Into<String>,
         instructions: impl Into<String>,
@@ -213,6 +266,7 @@ impl DecisionQuestion {
         }
     }
 
+    /// Choice.
     pub fn choice(
         name: impl Into<String>,
         instructions: impl Into<String>,
@@ -225,6 +279,7 @@ impl DecisionQuestion {
         }
     }
 
+    /// Score.
     pub fn score(
         name: impl Into<String>,
         instructions: impl Into<String>,
@@ -237,6 +292,7 @@ impl DecisionQuestion {
         }
     }
 
+    /// Return name.
     pub fn name(&self) -> &str {
         match self {
             Self::Predicate { name, .. } | Self::Choice { name, .. } | Self::Score { name, .. } => {
@@ -246,58 +302,96 @@ impl DecisionQuestion {
     }
 }
 
+/// Choice probability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ChoiceProbability {
+    /// Extracted or configured value.
     pub value: ChoiceValue,
+    /// Estimated probability in `0.0..=1.0`.
     pub probability: f64,
 }
 
+/// Score probability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed value struct"
+)]
 pub struct ScoreProbability {
+    /// Extracted or configured value.
     pub value: i64,
+    /// Human-readable level or option label.
     pub label: String,
+    /// Estimated probability in `0.0..=1.0`.
     pub probability: f64,
 }
 
 /// Why one question in a decision response has no answer while other answers succeeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionErrorReason {
+    /// Refusal variant.
     Refusal,
+    /// Unknown variant.
     Unknown,
 }
 
 /// Answer to one [`DecisionQuestion`], returned in question order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case")]
+#[non_exhaustive]
 pub enum DecisionAnswer {
+    /// Predicate variant.
     Predicate {
+        /// Item or tool name.
         name: String,
+        /// Estimated probability in `0.0..=1.0`.
         probability: f64,
     },
+    /// Choice variant.
     Choice {
+        /// Item or tool name.
         name: String,
+        /// Selected choice value.
         choice: ChoiceValue,
+        /// Per-option probability distribution.
         probabilities: Vec<ChoiceProbability>,
+        /// Model confidence score, when reported.
         confidence: f64,
     },
+    /// Score variant.
     Score {
+        /// Item or tool name.
         name: String,
+        /// Numeric score or index.
         score: f64,
+        /// Per-option probability distribution.
         probabilities: Vec<ScoreProbability>,
+        /// Model confidence score, when reported.
         confidence: f64,
     },
+    /// Error variant.
     Error {
+        /// Item or tool name.
         name: String,
+        /// Normalized reason code.
         reason: DecisionErrorReason,
+        /// Raw provider string or payload.
         #[serde(skip_serializing_if = "Option::is_none")]
         raw: Option<String>,
+        /// Human-readable message.
         #[serde(skip_serializing_if = "Option::is_none")]
         message: Option<String>,
     },
 }
 
 impl DecisionAnswer {
+    /// Return name.
     pub fn name(&self) -> &str {
         match self {
             Self::Predicate { name, .. }
@@ -311,12 +405,19 @@ impl DecisionAnswer {
 /// Canonical plain-data decision request.
 #[derive(Debug, Clone)]
 pub struct DecisionRequest {
+    /// Target model selected from a configured provider.
     pub model: Model,
+    /// Input payload or arguments.
     pub input: Vec<DecisionPart>,
+    /// Ordered decision questions to evaluate.
     pub questions: Vec<DecisionQuestion>,
-    pub native: NativeOptions,
+    /// Typed, protocol-validated per-provider decision options.
+    pub native: Option<DecisionNativeOptions>,
+    /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     pub http: HttpOptions,
+    /// Per-request credential override taking precedence over provider auth.
     pub api_key: Option<Secret>,
+    pub(crate) native_raw: NativeMap,
 }
 
 impl DecisionRequest {
@@ -330,9 +431,10 @@ impl DecisionRequest {
             model,
             input: input.into_iter().collect(),
             questions: questions.into_iter().collect(),
-            native: NativeOptions::new(),
+            native: None,
             http: HttpOptions::default(),
             api_key: None,
+            native_raw: NativeMap::new(),
         }
     }
 
@@ -354,21 +456,19 @@ impl DecisionRequest {
         Self::new(model, [DecisionPart::json(value)], questions)
     }
 
-    pub fn native(mut self, options: impl Into<NativeOptions>) -> Self {
-        self.native = options.into();
+    /// Attach typed, protocol-checked per-provider decision options.
+    pub fn native(mut self, options: impl Into<DecisionNativeOptions>) -> Self {
+        self.native = Some(options.into());
         self
     }
 
-    pub fn native_entry(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.native.insert(key.into(), value.into());
-        self
-    }
-
+    /// Set HTTP.
     pub fn http(mut self, http: HttpOptions) -> Self {
-        self.http = http;
+        self.http = self.http.merge(&http);
         self
     }
 
+    /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         self.api_key = Some(key.into());
         self
@@ -377,17 +477,46 @@ impl DecisionRequest {
 
 /// Decision response with answers in question order plus optional usage and native metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DecisionResponse {
+    /// Answers returned in question/field order.
     pub answers: Vec<DecisionAnswer>,
+    /// Token, modality, or billing usage reported by the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
+    /// Provider-native metadata returned by or replayed to the provider.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native: Option<NativeMetadata>,
+}
+
+impl DecisionResponse {
+    /// Create a new `DecisionResponse`.
+    pub fn new(answers: impl IntoIterator<Item = DecisionAnswer>) -> Self {
+        Self {
+            answers: answers.into_iter().collect(),
+            usage: None,
+            native: None,
+        }
+    }
+
+    /// Attach usage reported for the response.
+    pub fn usage(mut self, usage: Usage) -> Self {
+        self.usage = Some(usage);
+        self
+    }
+
+    /// Attach provider-native metadata.
+    pub fn native(mut self, native: NativeMetadata) -> Self {
+        self.native = Some(native);
+        self
+    }
 }
 
 /// Validate, materialize URL media when required, execute, and post-validate a [`DecisionRequest`].
 pub(crate) async fn execute_decision(
     executor: &RequestExecutor,
+    retry: &crate::retry::RetryOptions,
+    clock: &dyn crate::media::job::Clock,
     request: DecisionRequest,
     options: RunOptions,
 ) -> Result<DecisionResponse> {
@@ -396,17 +525,19 @@ pub(crate) async fn execute_decision(
     let protocol = match &request.model.api().implementation {
         ApiImpl::Decision(protocol) => protocol.clone(),
         _ => {
-            return Err(AiError::new(AiErrorReason::Unsupported {
-                message: format!(
+            return Err(AiError::new(
+                AiErrorReason::Unsupported {
+                    operation: "decision.generate".into(),
+                    provider: Some(request.model.provider().to_owned()),
+                    route: Some(request.model.api().name().to_owned()),
+                },
+                format!(
                     "Model `{}` uses `{:?}` API `{}`, not a decision API",
                     request.model.id(),
                     request.model.kind(),
                     request.model.api().name()
                 ),
-                operation: "decision.generate".into(),
-                provider: Some(request.model.provider().to_owned()),
-                route: Some(request.model.api().name().to_owned()),
-            }));
+            ));
         }
     };
 
@@ -414,6 +545,10 @@ pub(crate) async fn execute_decision(
     let timeouts = merged_http.timeout.unwrap_or_default();
 
     let mut resolved = request.clone();
+    if let Some(opts) = &resolved.native {
+        opts.validate_for(protocol.id())?;
+        deep_merge_json(&mut resolved.native_raw, opts.to_wire_map());
+    }
     if protocol.inline_media() {
         let mut materialized = Vec::with_capacity(resolved.input.len());
         for part in resolved.input {
@@ -422,72 +557,49 @@ pub(crate) async fn execute_decision(
         resolved.input = materialized;
     }
 
-    let base_url = resolved.model.base_url().ok_or_else(|| {
-        AiError::new(AiErrorReason::ProviderConfiguration {
-            message: format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                resolved.model.provider(),
-                resolved.model.api().name()
-            ),
-            provider: resolved.model.provider().to_owned(),
-        })
-    })?;
+    let base_url = resolved.model.require_base_url()?;
 
     let default_path = protocol.path(resolved.model.id());
     let path = resolved.model.resolve_path(&default_path);
-    let mut query = resolved.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &path, &query)?;
 
-    if !resolved.model.native_defaults().is_empty() {
-        let mut effective = resolved.model.native_defaults().clone();
-        deep_merge_json(&mut effective, resolved.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!("Failed to serialize decision request body: {err}"))
-    })?;
+    let http_request = build_json_request(JsonRequestSpec {
+        model: &resolved.model,
+        base_url,
+        path: &path,
+        merged_http: &merged_http,
+        api_key: resolved.api_key.as_ref(),
+        fixed_headers: protocol.fixed_headers(),
+        text_request: None,
+        body: &body,
+        body_label: "decision request body",
+    })
+    .await?;
 
-    let mut http_request = HttpRequest::new("POST", url);
-    http_request.set_header("content-type", "application/json");
-    for (k, v) in protocol.fixed_headers() {
-        http_request.set_header(*k, *v);
-    }
-    for (k, v) in resolved.model.headers() {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    if let Some((auth_header, auth_value)) = resolved
-        .model
-        .auth()
-        .resolve(resolved.model.provider(), resolved.api_key.as_ref())?
-    {
-        http_request.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_request.set_header(k.clone(), v.clone());
-    }
-    http_request.body = Some(Bytes::from(bytes));
-
-    let executed = executor
-        .execute(http_request, timeouts, &options.middlewares)
-        .await?;
-    let body_bytes = read_executed_body(executed.body).await?;
-    let body_text = String::from_utf8_lossy(&body_bytes);
-    let response = protocol.decode_response(&resolved, &body_text)?;
+    let (body_text, response) = crate::retry::retry_future(
+        retry,
+        crate::retry::RetryKind::Unexecuted,
+        clock,
+        || async {
+            let executed = executor
+                .execute(http_request.clone(), timeouts, &options.middlewares)
+                .await?;
+            let body_bytes = read_executed_body(executed.body).await?;
+            let body_text = String::from_utf8_lossy(&body_bytes).into_owned();
+            let response = protocol.decode_response(&resolved, &body_text)?;
+            Ok((body_text, response))
+        },
+    )
+    .await?;
 
     if !answers_match(&resolved.questions, &response.answers) {
         return Err(AiError::invalid_output(
             protocol.id(),
             "Decision answers do not match the requested questions",
-            Some(body_text.into_owned()),
+            Some(body_text),
         ));
     }
 
@@ -521,34 +633,16 @@ fn validate_decision_request(request: &DecisionRequest) -> Result<()> {
 async fn materialize_part(
     executor: &RequestExecutor,
     part: DecisionPart,
-    timeouts: crate::schema::options::TimeoutConfig,
+    timeouts: crate::schema::options::TimeoutOptions,
 ) -> Result<DecisionPart> {
     let DecisionPart::Media { media, filename } = part else {
         return Ok(part);
     };
-    let MediaSource::Url { url } = &media.source else {
+    if !matches!(media.source, MediaSource::Url { .. }) {
         return Ok(DecisionPart::Media { media, filename });
-    };
-    let req = HttpRequest::new("GET", url.clone());
-    // Do not run per-call provider middlewares on third-party media downloads (matches TS MediaIO.download).
-    let executed = executor.execute(req, timeouts, &[]).await?;
-    let content_type = executed
-        .headers
-        .get("content-type")
-        .map(|s| s.split(';').next().unwrap_or(s).trim().to_owned());
-    let data = read_executed_body(executed.body).await?;
-    let media_type =
-        if !media.media_type.is_empty() && media.media_type != "application/octet-stream" {
-            media.media_type
-        } else if let Some(sniffed) = detect_media_type(&data) {
-            sniffed.to_owned()
-        } else {
-            content_type.unwrap_or_else(|| "application/octet-stream".to_owned())
-        };
-    Ok(DecisionPart::Media {
-        media: MediaAsset::bytes(data, media_type),
-        filename,
-    })
+    }
+    let media = crate::media::io::materialize_with_executor(executor, &media, timeouts).await?;
+    Ok(DecisionPart::Media { media, filename })
 }
 
 fn is_prob(v: f64) -> bool {

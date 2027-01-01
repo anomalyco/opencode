@@ -12,11 +12,11 @@ mod example {
     use opencode_ai::providers::amazon_bedrock::{
         self, AwsCredentials, BedrockConverseOptions, BedrockThinking,
     };
-    use opencode_ai::{CachePolicy, Client, ReasoningEffort, Request};
+    use opencode_ai::{CachePolicy, Client, ReasoningEffort, TextRequest};
 
     pub async fn run_converse(client: &Client) -> opencode_ai::Result<String> {
         // #region amazon-bedrock
-        let provider = amazon_bedrock::builder()
+        let provider = amazon_bedrock::AmazonBedrock::builder()
             .credentials(AwsCredentials::new(
                 std::env::var("AWS_REGION").unwrap_or_else(|_| "us-east-1".into()),
                 std::env::var("AWS_ACCESS_KEY_ID").unwrap_or_else(|_| "fixture".into()),
@@ -27,7 +27,7 @@ mod example {
 
         let answer = client
             .text(
-                Request::prompt(model, "Say hello.")
+                TextRequest::prompt(model, "Say hello.")
                     .system("Reply with the single word 'Hello'.")
                     .cache(CachePolicy::None)
                     .max_tokens(16)
@@ -43,10 +43,10 @@ mod example {
         let mut metadata = BTreeMap::new();
         metadata.insert("suite".into(), "opencode-ai".into());
 
-        let provider = amazon_bedrock::builder()
+        let provider = amazon_bedrock::AmazonBedrock::builder()
             .api_key(std::env::var("AWS_BEARER_TOKEN_BEDROCK").unwrap_or_else(|_| "fixture".into()))
             .region("us-east-1")
-            .native_defaults(
+            .converse_options(
                 BedrockConverseOptions::new()
                     .effort(ReasoningEffort::High)
                     .thinking(BedrockThinking::adaptive_display("summarized"))
@@ -58,7 +58,7 @@ mod example {
 
         let response = client
             .generate(
-                Request::prompt(
+                TextRequest::prompt(
                     model,
                     "How many primes are below 60? Reply with the number only.",
                 )

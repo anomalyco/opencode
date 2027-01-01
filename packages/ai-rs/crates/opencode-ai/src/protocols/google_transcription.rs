@@ -17,30 +17,36 @@ use crate::media::transcription::{
 };
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, read_document};
 use crate::protocols::google_media::{self, GeminiChunk, GeminiMetadata};
-use crate::schema::options::{NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMap, deep_merge_json};
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
 
-/// Typed provider-native `generationConfig` options for Google Transcription; unknown keys pass through.
+/// Typed provider-native `generationConfig` options for Google Transcription. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct GoogleTranscriptionOptions {
     #[serde(
         rename = "audioTranscriptionConfig",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Audio transcription config.
     pub audio_transcription_config: Option<Value>,
-    #[serde(flatten)]
-    pub extra: Map<String, Value>,
 }
 
 impl GoogleTranscriptionOptions {
-    pub fn extra(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
-        self.extra.insert(key.into(), value.into());
+    /// Create a new `GoogleTranscriptionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set audio transcription config.
+    pub fn audio_transcription_config(mut self, audio_transcription_config: Value) -> Self {
+        self.audio_transcription_config = Some(audio_transcription_config);
         self
     }
 }
 
-impl From<GoogleTranscriptionOptions> for NativeOptions {
+impl From<GoogleTranscriptionOptions> for NativeMap {
     fn from(options: GoogleTranscriptionOptions) -> Self {
         match serde_json::to_value(options) {
             Ok(Value::Object(map)) => map,
@@ -202,8 +208,8 @@ impl TranscriptionProtocol for GoogleTranscriptionProtocol {
             "audioTranscriptionConfig".to_owned(),
             Value::Object(tx_config),
         )]);
-        if !request.native.is_empty() {
-            deep_merge_json(&mut gen_config, request.native.clone());
+        if !request.native_raw.is_empty() {
+            deep_merge_json(&mut gen_config, request.native_raw.clone());
         }
 
         let mut body = Map::from_iter([
@@ -213,9 +219,7 @@ impl TranscriptionProtocol for GoogleTranscriptionProtocol {
             ),
             ("generationConfig".to_owned(), Value::Object(gen_config)),
         ]);
-        if let Some(overlay) = &request.http.body {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }

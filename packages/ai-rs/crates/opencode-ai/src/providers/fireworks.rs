@@ -1,4 +1,4 @@
-//! Fireworks AI inference provider (`fireworks::provider()`).
+//! Fireworks AI inference provider ([`Fireworks`]).
 
 use std::sync::LazyLock;
 
@@ -22,9 +22,24 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
     {
         pb = pb.api(crate::protocols::openai_embeddings::api());
     }
+    #[cfg(feature = "catalog")]
+    {
+        pb = pb.catalog(crate::catalog::fireworks());
+    }
     pb.build_builtin()
 });
 
-pub fn provider() -> Provider {
-    PROVIDER.clone()
+define_provider_handle! {
+    /// Typed Fireworks AI provider handle serving Chat Completions and embeddings.
+    pub struct Fireworks;
+}
+impl_provider_default_from_env!(Fireworks);
+impl_provider_language!(Fireworks);
+impl_provider_embedding!(Fireworks);
+
+impl Fireworks {
+    /// Build the Fireworks AI provider reading `FIREWORKS_API_KEY` lazily on each request.
+    pub fn from_env() -> Self {
+        Self::from_provider(PROVIDER.clone())
+    }
 }
