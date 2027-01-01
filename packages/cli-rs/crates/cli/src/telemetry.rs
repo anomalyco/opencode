@@ -38,7 +38,7 @@ pub struct Options {
     pub print: bool,
     /// Resolved OTLP logs URL (including `/v1/logs` when derived from `OTEL_EXPORTER_OTLP_ENDPOINT`).
     pub endpoint: Option<String>,
-    pub headers: Option<String>,
+    pub headers: Vec<(String, String)>,
     pub resource: Value,
 }
 
@@ -52,7 +52,10 @@ impl Options {
             dir: opencode_local::paths::Paths::from_env().ok().map(|paths| paths.log),
             print: var("OPENCODE_PRINT_LOGS").as_deref() == Some("1"),
             endpoint: logs_url(var),
-            headers: var("OTEL_EXPORTER_OTLP_HEADERS").filter(|value| !value.is_empty()),
+            headers: merge_headers(
+                var("OTEL_EXPORTER_OTLP_HEADERS").as_deref(),
+                var("OTEL_EXPORTER_OTLP_LOGS_HEADERS").as_deref(),
+            ),
             resource: resource(&crate::env::client(), crate::help::VERSION, &channel, run, |name| var(name)),
             channel,
         }
@@ -67,6 +70,13 @@ pub fn logs_url(var: impl Fn(&str) -> Option<String>) -> Option<String> {
     if let Some(exporter) = var("OTEL_LOGS_EXPORTER").filter(|value| !value.trim().is_empty())
         && !exporter.split(',').any(|entry| entry.trim().eq_ignore_ascii_case("otlp"))
     {
+        return None;
+    }
+    let protocol = var("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL")
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| var("OTEL_EXPORTER_OTLP_PROTOCOL").filter(|value| !value.trim().is_empty()));
+    // Skip unsupported protocols instead of posting JSON to a grpc or protobuf-only endpoint.
+    if protocol.is_some_and(|value| !value.trim().eq_ignore_ascii_case("http/json")) {
         return None;
     }
     if let Some(url) = var("OTEL_EXPORTER_OTLP_LOGS_ENDPOINT").map(|v| v.trim().to_owned()).filter(|v| !v.is_empty()) {
@@ -170,10 +180,11 @@ impl Logger {
             .as_ref()
             .and_then(|dir| std::fs::create_dir_all(dir).ok().map(|()| dir.join(file_name(&options.channel))));
         let file = path.as_ref().and_then(|path| OpenOptions::new().create(true).append(true).open(path).ok());
-        let otlp =
-            options.endpoint.as_deref().and_then(|endpoint| opencode_api::js::parse_url(endpoint).ok()).map(|url| {
-                Otlp { url, headers: parse_headers(options.headers.as_deref()), resource: options.resource }.start()
-            });
+        let otlp = options
+            .endpoint
+            .as_deref()
+            .and_then(|endpoint| opencode_api::js::parse_url(endpoint).ok())
+            .map(|url| Otlp { url, headers: options.headers, resource: options.resource }.start());
         Self { level: options.level, path: file.as_ref().and(path), file, print: options.print, otlp }
     }
 
@@ -379,6 +390,19 @@ pub fn parse_headers(value: Option<&str>) -> Vec<(String, String)> {
             Some((key, value))
         })
         .collect()
+}
+
+/// Merges per-signal OTLP headers on top of base headers with case-insensitive key override.
+pub fn merge_headers(base: Option<&str>, overrides: Option<&str>) -> Vec<(String, String)> {
+    let mut merged: Vec<(String, String)> = Vec::new();
+    for (key, value) in parse_headers(base).into_iter().chain(parse_headers(overrides)) {
+        let lower = key.to_ascii_lowercase();
+        match merged.iter_mut().find(|(existing, _)| *existing == lower) {
+            Some(entry) => entry.1 = value,
+            None => merged.push((lower, value)),
+        }
+    }
+    merged
 }
 
 /// OTLP resource attributes for this process.
@@ -643,7 +667,7 @@ mod tests {
             channel: "local".into(),
             print: false,
             endpoint: None,
-            headers: None,
+            headers: Vec::new(),
             resource: json!({}),
         });
         let record = |level, target, message: &str| {
@@ -666,7 +690,7 @@ mod tests {
             channel: "local".into(),
             print: false,
             endpoint: None,
-            headers: None,
+            headers: Vec::new(),
             resource: json!({}),
         });
         let enabled = |level, target| logger.enabled(&Metadata::builder().level(level).target(target).build());
@@ -849,7 +873,10 @@ mod tests {
             endpoint: logs_url(|name| {
                 (name == "OTEL_EXPORTER_OTLP_ENDPOINT").then(|| format!("http://127.0.0.1:{port}/"))
             }),
-            headers: Some("x-team=core, Authorization=Bearer%20test-token".into()),
+            headers: merge_headers(
+                Some("x-team=core, Authorization=Bearer%20base"),
+                Some("authorization=Bearer%20test-token, x-log=1"),
+            ),
             resource: resource("opencode-native", "local", "local", "r", |_| None),
         });
         logger.log(&Record::builder().level(Level::Info).target("opencode_cli").args(format_args!("exported")).build());
@@ -858,6 +885,8 @@ mod tests {
         assert_eq!(head[0], "POST /v1/logs HTTP/1.1");
         assert!(head.contains(&"x-team: core".to_owned()), "{head:?}");
         assert!(head.contains(&"authorization: Bearer test-token".to_owned()), "{head:?}");
+        assert!(!head.iter().any(|line| line.contains("Bearer base")), "{head:?}");
+        assert!(head.contains(&"x-log: 1".to_owned()), "{head:?}");
         let body: Value = serde_json::from_str(&body).unwrap();
         let records = &body["resourceLogs"][0]["scopeLogs"][0]["logRecords"];
         assert_eq!(records[0]["body"]["stringValue"], "exported");
@@ -899,6 +928,33 @@ mod tests {
                 ("OTEL_LOGS_EXPORTER", "console, OTLP"),
             ]),
             Some("http://127.0.0.1:4318/v1/logs".to_owned())
+        );
+        assert_eq!(
+            resolve(&[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4317"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc")
+            ]),
+            None
+        );
+        assert_eq!(
+            resolve(&[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+                ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", "  "),
+            ]),
+            None
+        );
+        assert_eq!(
+            resolve(&[
+                ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+                ("OTEL_EXPORTER_OTLP_LOGS_PROTOCOL", " HTTP/JSON "),
+            ]),
+            Some("http://127.0.0.1:4318/v1/logs".to_owned())
+        );
+        assert_eq!(
+            merge_headers(None, Some("X-Api-Key=secret%201")),
+            [("x-api-key".to_owned(), "secret 1".to_owned())]
         );
     }
 }
