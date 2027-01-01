@@ -104,6 +104,15 @@ impl LanguageProtocol for CohereChatProtocol {
         ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport {
+            image: crate::MediaSupportRule::Any,
+            document: crate::MediaSupportRule::None,
+            audio: crate::MediaSupportRule::None,
+            video: crate::MediaSupportRule::None,
+        })
+    }
+
     fn path(&self) -> &'static str {
         PATH
     }

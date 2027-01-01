@@ -135,9 +135,32 @@ pub fn api() -> Api {
     Api::language("interactions", Arc::new(GoogleInteractionsProtocol))
 }
 
+const DOCUMENT_MIMES: [&str; 2 + OFFICE_DOCUMENT_MIME_TYPES.len()] = {
+    let mut out = [""; 2 + OFFICE_DOCUMENT_MIME_TYPES.len()];
+    out[0] = "application/pdf";
+    out[1] = "text/csv";
+    let mut i = 0;
+    while i < OFFICE_DOCUMENT_MIME_TYPES.len() {
+        out[i + 2] = OFFICE_DOCUMENT_MIME_TYPES[i];
+        i += 1;
+    }
+    out
+};
+
+const MEDIA_SUPPORT: crate::MediaSupport = crate::MediaSupport {
+    image: crate::MediaSupportRule::Any,
+    document: crate::MediaSupportRule::Types(&DOCUMENT_MIMES),
+    audio: crate::MediaSupportRule::Any,
+    video: crate::MediaSupportRule::Any,
+};
+
 impl LanguageProtocol for GoogleInteractionsProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
+    }
+
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(MEDIA_SUPPORT)
     }
 
     fn path(&self) -> &'static str {

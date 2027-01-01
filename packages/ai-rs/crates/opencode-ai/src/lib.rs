@@ -260,7 +260,7 @@ pub use schema::events::{
 };
 pub use schema::finish::{FinishDetails, FinishReason, PartialResponse};
 pub use schema::ids::{ModelId, ProviderId};
-pub use schema::media::{MediaAsset, MediaKind, MediaSource};
+pub use schema::media::{MediaAsset, MediaKind, MediaSource, MediaSupport, MediaSupportRule};
 pub use schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionContent, CompactionPart, EffortPart,
     MediaPart, Message, MessagePhase, ReasoningPart, SystemMessage, SystemPart, TextPart,

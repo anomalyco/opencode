@@ -69,6 +69,169 @@ pub fn kind_of(media_type: &str) -> MediaKind {
     MediaKind::Other
 }
 
+/// Support rule for one media kind on a language [`Api`](crate::Api).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub enum MediaSupportRule {
+    /// The API does not encode this media kind.
+    #[default]
+    None,
+    /// The API encodes any MIME subtype of this kind.
+    Any,
+    /// The API encodes only these exact lowercase MIME types.
+    Types(&'static [&'static str]),
+}
+
+impl MediaSupportRule {
+    fn allows(self, essence: &str) -> bool {
+        match self {
+            Self::None => false,
+            Self::Any => true,
+            Self::Types(types) => types.contains(&essence),
+        }
+    }
+}
+
+/// Per-kind media input support declared by a language [`Api`](crate::Api).
+///
+/// Mirrors `Media.Support` in `@opencode/ai`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[non_exhaustive]
+pub struct MediaSupport {
+    /// Image (`image/*`) input support.
+    pub image: MediaSupportRule,
+    /// Document (`application/pdf`, `text/*`, and other non-image/audio/video files) input support.
+    pub document: MediaSupportRule,
+    /// Audio (`audio/*`) input support.
+    pub audio: MediaSupportRule,
+    /// Video (`video/*`) input support.
+    pub video: MediaSupportRule,
+}
+
+impl MediaSupport {
+    /// Support for all four media kinds (any subtype).
+    pub const ALL: Self = Self {
+        image: MediaSupportRule::Any,
+        document: MediaSupportRule::Any,
+        audio: MediaSupportRule::Any,
+        video: MediaSupportRule::Any,
+    };
+
+    /// Support for image, PDF-only document, audio, and video (Chat Completions).
+    #[cfg(proto_openai_chat)]
+    pub(crate) const CHAT: Self = Self {
+        image: MediaSupportRule::Any,
+        document: MediaSupportRule::Types(&["application/pdf"]),
+        audio: MediaSupportRule::Any,
+        video: MediaSupportRule::Any,
+    };
+
+    /// Support for image, any document, and video (no audio; generic Open Responses).
+    #[cfg(proto_open_responses)]
+    pub(crate) const IMAGE_DOC_VIDEO: Self = Self {
+        image: MediaSupportRule::Any,
+        document: MediaSupportRule::Any,
+        audio: MediaSupportRule::None,
+        video: MediaSupportRule::Any,
+    };
+
+    /// Support for image, PDF/plain-text documents, and video (no audio; Anthropic Messages).
+    #[cfg(proto_anthropic_messages)]
+    pub(crate) const MESSAGES: Self = Self {
+        image: MediaSupportRule::Any,
+        document: MediaSupportRule::Types(&["application/pdf", "text/plain"]),
+        audio: MediaSupportRule::None,
+        video: MediaSupportRule::Any,
+    };
+}
+
+fn mime_essence(value: &str) -> String {
+    value
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn canonical_mime(essence: &str) -> &str {
+    match essence {
+        "image/jpg" => "image/jpeg",
+        "audio/x-wav" | "audio/wave" | "audio/vnd.wave" => "audio/wav",
+        "audio/mp3" | "audio/mpga" => "audio/mpeg",
+        "audio/x-aac" => "audio/aac",
+        "audio/x-flac" => "audio/flac",
+        "audio/m4a" | "audio/x-m4a" => "audio/mp4",
+        "audio/x-aiff" => "audio/aiff",
+        "video/mov" => "video/quicktime",
+        "video/avi" => "video/x-msvideo",
+        "video/wmv" => "video/x-ms-wmv",
+        "video/mpg" | "video/mpegs" => "video/mpeg",
+        other => other,
+    }
+}
+
+/// Whether `model` (its API's declared [`MediaSupport`] and its input modalities, when present)
+/// accepts `media_type`.
+///
+/// Undeclared `api.media()` or `model.modalities()` are treated as permissive so custom APIs and
+/// unknown models are not rejected. Mirrors `Media.supports` in `@opencode/ai`.
+pub fn supports(model: &crate::provider::Model, media_type: &str) -> bool {
+    let essence = mime_essence(media_type);
+    if !essence.contains('/') {
+        return false;
+    }
+    let kind = match kind_of(&essence) {
+        MediaKind::Image => "image",
+        MediaKind::Audio => "audio",
+        MediaKind::Video => "video",
+        MediaKind::Document | MediaKind::Other => "document",
+    };
+    if let Some(declared) = model.api().media() {
+        let rule = match kind {
+            "image" => declared.image,
+            "audio" => declared.audio,
+            "video" => declared.video,
+            _ => declared.document,
+        };
+        // Protocol allowlists match exact MIME keys as each encoder looks them up (e.g. Bedrock rejects `video/mov`).
+        if !rule.allows(&essence) {
+            return false;
+        }
+    }
+    let Some(modalities) = model.modalities() else {
+        return true;
+    };
+    if modalities.input.is_empty() {
+        return false;
+    }
+    if kind == "document" {
+        if essence == "application/pdf" {
+            return modalities.input.iter().any(|entry| {
+                matches!(
+                    mime_essence(entry).as_str(),
+                    "application/pdf" | "pdf" | "document"
+                )
+            });
+        }
+        if essence.starts_with("text/") {
+            return modalities.input.iter().any(|entry| {
+                let normalized = mime_essence(entry);
+                normalized == essence || normalized == "text" || normalized == "document"
+            });
+        }
+        // Catalogs only enumerate text, PDF, and image/audio/video modalities; other documents
+        // (e.g. Office files) are governed by `api.media().document`.
+        return true;
+    }
+    let canonical = canonical_mime(&essence);
+    modalities.input.iter().any(|entry| {
+        let normalized = mime_essence(entry);
+        let entry_canonical = canonical_mime(&normalized);
+        entry_canonical == kind || entry_canonical == canonical
+    })
+}
+
 /// Container-independent facts about a media payload.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -954,6 +1117,234 @@ mod tests {
         ] {
             assert!(MediaAsset::parse_data_url(input).is_none());
             assert!(MediaAsset::from_data_url(input).is_err());
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "all-providers")]
+    fn supports_matches_protocol_declarations_and_base_inheritance() {
+        use crate::providers::{
+            AmazonBedrock, Anthropic, Cohere, Google, GoogleVertex, Meta, Mistral, OpenAi,
+            OpenRouter, Venice, Xai,
+        };
+
+        const DOCX: &str =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+        let vertex = GoogleVertex::builder()
+            .project("p")
+            .location("us-central1")
+            .no_auth()
+            .build();
+        let bedrock = AmazonBedrock::builder()
+            .region("us-east-1")
+            .build()
+            .expect("bedrock");
+
+        type Case = (&'static str, crate::Model, &'static [(&'static str, bool)]);
+        let cases: Vec<Case> = vec![
+            (
+                "openai-responses",
+                OpenAi::from_env().responses("unknown"),
+                &[
+                    ("image/png", true),
+                    ("application/pdf", true),
+                    (DOCX, true),
+                    ("audio/wav", true),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "openai-chat",
+                OpenAi::from_env().chat("unknown"),
+                &[
+                    ("image/png", true),
+                    ("application/pdf", true),
+                    ("text/plain", false),
+                    ("audio/wav", true),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "venice-chat",
+                Venice::from_env().model("unknown"),
+                &[("application/pdf", true), ("text/plain", false)],
+            ),
+            (
+                "openrouter-responses",
+                OpenRouter::from_env().responses("unknown"),
+                &[
+                    ("image/png", true),
+                    (DOCX, true),
+                    ("audio/wav", false),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "meta-responses",
+                Meta::from_env().responses("unknown"),
+                &[("audio/wav", true), ("video/mp4", true)],
+            ),
+            (
+                "anthropic-messages",
+                Anthropic::from_env().messages("unknown"),
+                &[
+                    ("image/png", true),
+                    ("application/pdf", true),
+                    ("text/plain", true),
+                    ("text/csv", false),
+                    ("audio/wav", false),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "gemini",
+                Google::from_env().model("unknown"),
+                &[
+                    ("image/png", true),
+                    (DOCX, true),
+                    ("audio/wav", true),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "google-interactions",
+                Google::from_env().interactions("unknown"),
+                &[
+                    ("application/pdf", true),
+                    ("text/csv", true),
+                    (DOCX, true),
+                    ("text/plain", false),
+                    ("audio/wav", true),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "mistral-chat",
+                Mistral::from_env().model("unknown"),
+                &[
+                    ("image/png", true),
+                    ("application/pdf", true),
+                    ("text/plain", false),
+                    ("audio/wav", true),
+                    ("video/mp4", false),
+                ],
+            ),
+            (
+                "cohere-chat",
+                Cohere::from_env().model("unknown"),
+                &[
+                    ("image/png", true),
+                    ("application/pdf", false),
+                    ("audio/wav", false),
+                    ("video/mp4", false),
+                ],
+            ),
+            (
+                "bedrock-converse",
+                bedrock.converse("unknown"),
+                &[
+                    ("image/png", true),
+                    ("image/svg+xml", false),
+                    ("text/markdown", true),
+                    ("application/json", false),
+                    ("audio/x-wav", true),
+                    ("audio/aiff", false),
+                    ("video/quicktime", true),
+                    ("video/mov", false),
+                ],
+            ),
+            (
+                "vertex-messages (via base)",
+                vertex.messages("unknown").expect("vertex messages"),
+                &[
+                    ("text/plain", true),
+                    ("audio/wav", false),
+                    ("video/mp4", true),
+                ],
+            ),
+            (
+                "vertex-mistral (via base)",
+                vertex.mistral("unknown").expect("vertex mistral"),
+                &[
+                    ("application/pdf", true),
+                    ("audio/wav", true),
+                    ("video/mp4", false),
+                ],
+            ),
+        ];
+
+        for (name, model, expected) in cases {
+            for &(mime, want) in expected {
+                assert_eq!(supports(&model, mime), want, "{name}: {mime}");
+            }
+        }
+
+        #[cfg(feature = "catalog")]
+        {
+            let grok = Xai::from_env().model("grok-4.6");
+            assert!(supports(&grok, "image/webp"));
+            assert!(!supports(&grok, "image/gif"));
+            assert!(!supports(&grok, "audio/wav"));
+        }
+    }
+
+    #[test]
+    fn supports_filters_modalities_and_normalizes_aliases() {
+        use crate::api::Api;
+        use crate::provider::{ModelDefinition, Provider};
+        use crate::schema::options::ModelModalities;
+
+        const DOCX: &str =
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+        let custom_api =
+            Api::custom_language("custom", |_req| Err(AiError::invalid_request("unused")));
+        let with_input = |input: Option<&[&str]>| {
+            let mut builder = Provider::builder("custom").api(custom_api.clone());
+            if let Some(entries) = input {
+                let def = ModelDefinition {
+                    modalities: Some(ModelModalities {
+                        input: entries.iter().map(|s| (*s).to_owned()).collect(),
+                        output: vec!["text".to_owned()],
+                    }),
+                    ..Default::default()
+                };
+                builder = builder.catalog_model("custom", "m", def);
+            }
+            builder
+                .build()
+                .expect("provider")
+                .try_model("m")
+                .expect("model")
+        };
+
+        let undeclared = with_input(None);
+        assert!(supports(&undeclared, "application/octet-stream"));
+        assert!(!supports(&undeclared, "invalid"));
+        assert!(!supports(&undeclared, ""));
+
+        let cases: &[(&[&str], &str, bool)] = &[
+            (&[], "image/png", false),
+            (&["text"], "image/png", false),
+            (&["text"], "text/plain; charset=utf-8", true),
+            (&["text"], "application/pdf", false),
+            (&["text"], DOCX, true),
+            (&["pdf"], "APPLICATION/PDF; version=1.7", true),
+            (&["document"], "application/pdf", true),
+            (&["document"], "text/csv", true),
+            (&["image"], "IMAGE/PNG", true),
+            (&["image/jpeg"], "image/jpg", true),
+            (&["image/jpg"], "image/jpeg", true),
+            (&["image/jpeg"], "image/png", false),
+            (&["audio/wav"], "audio/x-wav; codecs=1", true),
+            (&["audio/mpeg"], "audio/mp3", true),
+            (&["video/quicktime"], "video/mov", true),
+            (&["video/x-msvideo"], "video/avi", true),
+        ];
+        for &(input, mime, want) in cases {
+            let model = with_input(Some(input));
+            assert_eq!(supports(&model, mime), want, "{input:?} <- {mime}");
         }
     }
 }

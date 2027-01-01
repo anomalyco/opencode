@@ -136,8 +136,11 @@ const EXTENSION_ALIASES: Readonly<Record<string, string>> = {
   "audio/x-flac": "flac",
 }
 
+/** Lowercase bare MIME essence with any `; ...` parameters stripped. */
+export const mimeEssence = (mediaType: string): string => mediaType.split(";", 1)[0].trim().toLowerCase()
+
 export const mediaTypeExtension = (mediaType: string): string | undefined => {
-  const type = mediaType.split(";", 1)[0].trim().toLowerCase()
+  const type = mimeEssence(mediaType)
   if (Object.hasOwn(EXTENSION_ALIASES, type)) return EXTENSION_ALIASES[type]
   return Object.entries(EXTENSIONS).find(([, known]) => known === type)?.[0]
 }

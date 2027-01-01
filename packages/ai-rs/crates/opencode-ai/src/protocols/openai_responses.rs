@@ -605,6 +605,10 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
         OPENAI_RESPONSES_ADAPTER
     }
 
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(crate::MediaSupport::ALL)
+    }
+
     fn path(&self) -> &'static str {
         PATH
     }

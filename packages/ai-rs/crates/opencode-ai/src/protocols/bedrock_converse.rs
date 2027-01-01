@@ -309,9 +309,68 @@ pub fn api() -> Api {
     })
 }
 
+const MEDIA_SUPPORT: crate::MediaSupport = crate::MediaSupport {
+    image: crate::MediaSupportRule::Types(&[
+        "image/png",
+        "image/jpeg",
+        "image/jpg",
+        "image/gif",
+        "image/webp",
+    ]),
+    document: crate::MediaSupportRule::Types(&[
+        "application/pdf",
+        "text/csv",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/html",
+        "text/plain",
+        "text/markdown",
+    ]),
+    audio: crate::MediaSupportRule::Types(&[
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/wave",
+        "audio/vnd.wave",
+        "audio/opus",
+        "audio/aac",
+        "audio/x-aac",
+        "audio/flac",
+        "audio/x-flac",
+        "audio/mp4",
+        "audio/ogg",
+        "audio/mkv",
+        "audio/mka",
+        "audio/x-matroska",
+        "audio/m4a",
+        "audio/x-m4a",
+        "audio/mpga",
+        "audio/pcm",
+        "audio/webm",
+    ]),
+    video: crate::MediaSupportRule::Types(&[
+        "video/x-matroska",
+        "video/quicktime",
+        "video/mp4",
+        "video/webm",
+        "video/x-flv",
+        "video/mpeg",
+        "video/mpg",
+        "video/x-ms-wmv",
+        "video/3gpp",
+    ]),
+};
+
 impl LanguageProtocol for BedrockConverseProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
+    }
+
+    fn media_support(&self) -> Option<crate::MediaSupport> {
+        Some(MEDIA_SUPPORT)
     }
 
     fn path(&self) -> &'static str {
