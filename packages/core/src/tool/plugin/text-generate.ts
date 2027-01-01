@@ -80,7 +80,7 @@ export const Plugin = {
               const parent = yield* sessions.get(toolContext.sessionID)
               const model = yield* lowVariant(
                 models,
-                input.model === undefined ? parent.model : yield* resolveModelRef(models, input.model),
+                input.model === undefined ? inherited(parent.model) : yield* resolveModelRef(models, input.model),
               )
               const agent = parent.agent ?? Agent.defaultID
               const selected = yield* sessionContext.resolveModel(model === undefined ? parent : { ...parent, model }, {
@@ -186,6 +186,10 @@ export const Plugin = {
       .pipe(Effect.orDie)
   }),
 }
+
+// Sessions read a missing variant back as "default", which would otherwise count as an explicit choice.
+const inherited = (ref: Model.Ref | undefined) =>
+  ref?.variant === "default" ? Model.Ref.make({ providerID: ref.providerID, id: ref.id }) : ref
 
 // Prefers the model's low variant (else minimal/none) unless the ref already has one, so fast calls don't burn heavy reasoning tokens.
 const lowVariant = Effect.fn("TextGenerateTool.lowVariant")(function* (

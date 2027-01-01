@@ -114,7 +114,7 @@ const modelLayer = Layer.succeed(
   SessionRunnerModel.Service,
   SessionRunnerModel.Service.of({
     select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
-    resolve: (_session, _available, request) =>
+    resolve: (session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
           languageModel({
@@ -124,6 +124,7 @@ const modelLayer = Layer.succeed(
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
+            ...(session.model?.variant === undefined ? {} : { variant: session.model.variant }),
             cost: [],
             limit: { context: 200_000, output: 32_000 },
           },
@@ -814,6 +815,57 @@ describe("tools.generate.text()", () => {
       expect(calls).toHaveLength(2)
       expect(calls[0]?.toolChoice?.type).toBe("tool")
       expect(calls[1]?.toolChoice?.type).toBe("auto")
+    }),
+  )
+
+  e2e.live("enforces bare-model permission rules and picks the low variant when model is omitted", () =>
+    Effect.gen(function* () {
+      const setup = (rules: ReadonlyArray<{ action: string; resource: string; effect: "allow" | "deny" }>) =>
+        Effect.gen(function* () {
+          const h = yield* harness()
+          const loc = h.locations.get(h.location)
+          const providerID = Provider.ID.make("test")
+          yield* Provider.Service.use((providers) =>
+            providers.transform((editor) => {
+              editor.update(providerID, () => {})
+              editor.models.update(providerID, Model.ID.make("build"), (model) => {
+                model.variants = [{ id: Model.VariantID.make("low") }]
+              })
+            }),
+          ).pipe(Effect.provide(loc))
+          const seen: Array<string | undefined> = []
+          const hooks = yield* PluginHooks.Service.pipe(Effect.provide(loc))
+          yield* hooks.register("session", "model.request", (event) =>
+            Effect.sync(() => {
+              if (event.kind === "generate") seen.push(event.model.variant)
+            }),
+          )
+          yield* Agent.Service.use((agents) =>
+            agents.transform((editor) => {
+              editor.update(Agent.ID.make("build"), (agent) => {
+                agent.permissions.push(...rules)
+              })
+            }),
+          ).pipe(Effect.provide(loc))
+          return { h, seen }
+        })
+
+      const deny = yield* setup([{ action: "generate_text", resource: "test/build", effect: "deny" }])
+      expect(yield* deny.h.run(`return await tools.generate.text({ prompt: "blocked" })`, {})).toContain(
+        "Permission denied",
+      )
+      expect(deny.seen).toEqual([])
+
+      const allow = yield* setup([
+        { action: "generate_text", resource: "*", effect: "deny" },
+        { action: "generate_text", resource: "test/build", effect: "allow" },
+      ])
+      expect(
+        yield* allow.h.run(`return await tools.generate.text({ prompt: "ok" })`, {
+          build: [TestLLM.text("yes", "low-ok")],
+        }),
+      ).toContain("yes")
+      expect(allow.seen).toEqual(["low"])
     }),
   )
 })
