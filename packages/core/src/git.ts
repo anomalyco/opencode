@@ -1386,6 +1386,8 @@ const layer = Layer.effect(
       const trees = types.text.split("\n").flatMap((line) => (line.startsWith("tree ") ? [line.slice(5)] : []))
       if (!trees.length) return new Map<string, string>()
       // rev-list prints each object once, however many trees share it. Missing objects belong to the source repository.
+      // Its paths start at whichever listed tree holds the object first, which can be a subfolder. The file name alone
+      // is the same in every snapshot.
       const objects = yield* repositoryOperation(
         "pack",
         repository,
@@ -1395,7 +1397,7 @@ const layer = Layer.effect(
       return new Map(
         objects.text.split("\n").flatMap((line): [string, string][] => {
           const space = line.indexOf(" ")
-          return space > 0 ? [[line.slice(0, space), line.slice(space + 1)]] : []
+          return space > 0 ? [[line.slice(0, space), path.posix.basename(line.slice(space + 1))]] : []
         }),
       )
     })

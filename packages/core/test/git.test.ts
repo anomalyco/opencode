@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import { $ } from "bun"
-import { randomBytes } from "crypto"
+import { createHash } from "crypto"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Exit } from "effect"
@@ -542,10 +542,12 @@ describe("Git objects", () => {
     () =>
       Effect.gen(function* () {
         const { project, repository, service, capture } = yield* captureSetup
-        // Random content of equal size: only the file name tells which objects are versions of one file.
+        // Unrelated content of equal size: only the file name tells which objects are versions of one file.
         const files = Array.from({ length: 30 }, (_, index) => ({
-          file: path.join(project, `f${index}.txt`),
-          text: randomBytes(3_000).toString("hex"),
+          file: path.join(project, `src/d${index % 3}/f${index}.txt`),
+          text: Array.from({ length: 50 }, (_, line) =>
+            createHash("sha512").update(`${index}:${line}`).digest("hex"),
+          ).join(""),
         }))
         const versions = 4
         for (let version = 0; version < versions; version++) {
@@ -562,9 +564,9 @@ describe("Git objects", () => {
           ),
         )
         // Hex halves when compressed, so storing each file once takes about this much.
-        const once = files.length * 3_000
+        const once = files.length * 50 * 64
         expect(sizes.length).toBe(1)
-        expect(sizes[0]!).toBeLessThan(once * 1.5)
+        expect(sizes[0]!).toBeLessThan(once * 1.25)
       }),
     { timeout: 60_000 },
   )
