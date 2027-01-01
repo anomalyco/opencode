@@ -37,8 +37,6 @@ const escapeList = (block: string) => {
   return [lines[0], escapeCheckpoint(lines.slice(1, -1).join("\n")), lines.at(-1)].join("\n")
 }
 
-const imageMimes = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-
 const media = (file: FileAttachment): MediaPart => ({
   type: "media",
   media: Media.base64(file.data, file.mime),
@@ -83,11 +81,8 @@ const directoryAttachment = (file: FileAttachment): TextPart => ({
 /** Where a pasted attachment's stored file is, by attachment; see {@link SessionBlob.attachmentPaths}. */
 export type AttachmentPaths = ReadonlyMap<FileAttachment, string>
 
-const isMediaAttachment = (file: FileAttachment) =>
-  imageMimes.has(file.mime) || file.mime === "application/pdf" || Mime.audioVideo.has(file.mime)
-
 export const canInline = (file: FileAttachment) =>
-  file.mime === "text/plain" || file.mime === "application/x-directory" || isMediaAttachment(file)
+  file.mime === "text/plain" || file.mime === "application/x-directory" || Mime.isMedia(file.mime)
 
 const mediaLabel = (file: FileAttachment, labelAllInline: boolean) => {
   if (file.source.type !== "inline") return undefined
@@ -147,7 +142,7 @@ const attachmentContent = (
   if (file.mime === "text/plain") return [textAttachment(file)]
   if (file.mime === "application/x-directory") return [directoryAttachment(file)]
   const saved = paths?.get(file)
-  if (isMediaAttachment(file)) {
+  if (Mime.isMedia(file.mime)) {
     const location = attachmentLocation(file)
     if (location !== undefined) return [TextPart.make(`Attached file: ${location}`), media(file)]
     if (saved !== undefined) return [storedFile(file, saved, true), media(file)]
@@ -167,16 +162,16 @@ export const userContent = (message: Prompt, paths?: AttachmentPaths) => [
 
 const userAttachmentContent = (files: readonly FileAttachment[], paths?: AttachmentPaths) => {
   const labelAllInline = files.some(
-    (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text.startsWith("@"),
+    (file) => Mime.isMedia(file.mime) && file.source.type === "inline" && file.mention?.text.startsWith("@"),
   )
   const eligible = files.filter(
-    (file) => isMediaAttachment(file) && file.source.type === "inline" && file.mention?.text,
+    (file) => Mime.isMedia(file.mime) && file.source.type === "inline" && file.mention?.text,
   )
   if (eligible.length < 2) return files.flatMap((file) => attachmentContent(file, labelAllInline, paths))
 
   const seen = new Map<string, Set<string>>()
   return files.flatMap((file) => {
-    if (!isMediaAttachment(file) || file.source.type !== "inline" || !file.mention?.text)
+    if (!Mime.isMedia(file.mime) || file.source.type !== "inline" || !file.mention?.text)
       return attachmentContent(file, labelAllInline, paths)
     const metadata = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
     const payloads = seen.get(metadata) ?? new Set<string>()
