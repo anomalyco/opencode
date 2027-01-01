@@ -1,5 +1,6 @@
 //! SIGINT and SIGTERM run teardown handlers newest first. A second signal or a 10-second timeout reports pending work
-//! and forces exit. SIGHUP is handled only with a terminal attached, preserving nohup behavior.
+//! and forces exit. SIGHUP is handled only with a terminal attached, preserving nohup behavior. SIGUSR2 is caught and
+//! discarded so theme switchers do not stop commands without a theme.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -88,12 +89,16 @@ fn listen(shutdown: Arc<Shutdown>, hangup: bool) -> std::io::Result<()> {
 
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     // Register on this thread, so a signal that arrives once the command starts is already handled.
-    let (mut terminate, mut interrupt, mut hangup) = {
+    let (mut terminate, mut interrupt, mut hangup, mut usr2) = {
         let _guard = runtime.enter();
         (
             signal(SignalKind::terminate())?,
             signal(SignalKind::interrupt())?,
             hangup.then(|| signal(SignalKind::hangup())).transpose()?,
+            // Theme switchers send SIGUSR2 to every `opencode` process to refresh the TUI theme. A handler keeps
+            // commands without a theme alive, lets other listeners (such as mini) still receive it, and resets to the
+            // default on `exec` (unlike `SIG_IGN`).
+            signal(SignalKind::user_defined2())?,
         )
     };
     std::thread::Builder::new().name("opencode-signals".into()).spawn(move || {
@@ -110,6 +115,7 @@ fn listen(shutdown: Arc<Shutdown>, hangup: bool) -> std::io::Result<()> {
                     _ = interrupt.recv() => "SIGINT",
                     // TS re-sends SIGHUP to itself as SIGTERM.
                     _ = hangup => "SIGTERM",
+                    Some(()) = usr2.recv() => continue,
                 };
                 shutdown.signal(name);
             }
