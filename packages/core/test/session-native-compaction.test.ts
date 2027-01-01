@@ -364,8 +364,8 @@ it.live("trigger compaction stops paging at keep without decoding older, assista
         "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, 0, 0, ?)",
         [SessionMessage.ID.create(), fixture.sessionID, type, seq, data],
       )
-    // 26 prompts of 40 chars (10 tokens each): page 1 (8 = 80) fits `keep: 100`, page 2 (16, total 24 = 240) stops.
-    const texts = Array.from({ length: 26 }, (_, index) => `req-${String(index).padStart(2, "0")}-`.padEnd(40, "x"))
+    // 26 prompts of 35 bytes (10 tokens each): page 1 (8 = 80) fits `keep: 100`, page 2 (16, total 24 = 240) stops.
+    const texts = Array.from({ length: 26 }, (_, index) => `req-${String(index).padStart(2, "0")}-`.padEnd(35, "x"))
     yield* Effect.forEach(texts.slice(0, 20), (text) => fixture.prompt(text))
     yield* fixture.prompt("subagent report", "subagent")
     // Place a native checkpoint after the first 20 prompts so `fixture.load` ignores the corrupt rows below,
@@ -561,11 +561,11 @@ test("retained user budget counts attachments and drops whole oldest messages", 
       time: { created: DateTime.makeUnsafe(0) },
     })
   const newest = {
-    ...user("x".repeat(63_000 * 4)),
+    ...user("x".repeat(63_000 * 3.5)),
     files: [{ mime: "image/png", data: "aGVsbG8=", source: { type: "inline" as const } }],
   }
   expect(SessionCompaction.recentUserMessages([user("old"), newest], model, 64_000)).toEqual([])
   expect(
-    SessionCompaction.recentUserMessages([user("x".repeat(63_000 * 4)), { ...newest, text: "new" }], model, 64_000),
+    SessionCompaction.recentUserMessages([user("x".repeat(63_000 * 3.5)), { ...newest, text: "new" }], model, 64_000),
   ).toHaveLength(1)
 })

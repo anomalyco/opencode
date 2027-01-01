@@ -15,6 +15,7 @@ import type { Skill } from "../skill.js"
 import { SessionPrompt } from "./prompt.js"
 import { canInline, userContent } from "./runner/to-llm-message.js"
 import { type AgentNotFoundError, AttachmentError, type SkillNotFoundError } from "./error.js"
+import { Token } from "../util/token.js"
 import { SessionCompaction } from "./compaction.js"
 import { SessionHistory } from "./history.js"
 import { SessionModelRequest } from "./model-request.js"
@@ -108,7 +109,9 @@ export const generate = Effect.fn("SessionGenerate.generate")(function* (input: 
         estimated:
           estimate.estimated +
           added.reduce(
-            (sum, item) => sum + item.content.reduce((total, part) => total + SessionCompaction.estimatePart(part), 0),
+            (sum, item) =>
+              sum +
+              item.content.reduce((total, part) => total + SessionCompaction.estimatePart(part, Token.scale(model)), 0),
             0,
           ),
       },
