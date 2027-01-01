@@ -180,9 +180,6 @@ impl AmazonBedrockBuilder {
     /// Set a Bedrock bearer API key (takes precedence over SigV4 unless `auth_mode(AwsAuthMode::SigV4)`).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
         let secret = key.into();
-        if secret.expose().is_empty() {
-            return self;
-        }
         self.auth = match self.auth {
             AmazonBedrockAuth::Credential {
                 mode, credentials, ..
@@ -515,5 +512,52 @@ mod tests {
                 .credentials(credentials())
                 .no_auth(),
         );
+        assert_conflict(AmazonBedrock::builder().no_auth().api_key(""));
+        assert_conflict(AmazonBedrock::builder().api_key("").no_auth());
+    }
+
+    #[test]
+    fn empty_api_key_fails_authentication_instead_of_falling_back() {
+        let creds = AwsCredentials::new("us-east-1", "AKIA", "secret");
+        let auto = AmazonBedrock::builder()
+            .region("us-east-1")
+            .api_key("")
+            .credentials(creds)
+            .build()
+            .expect("empty api_key builds and fails at request time");
+        let err = compile_request_standalone(&TextRequest::prompt(auto.model("m"), "hi"))
+            .expect_err("empty api_key must fail instead of signing with SigV4");
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
+
+        let bearer = AmazonBedrock::builder()
+            .region("us-east-1")
+            .auth_mode(AwsAuthMode::Bearer)
+            .api_key("")
+            .build()
+            .expect("empty api_key satisfies bearer presence check at build time");
+        let err = compile_request_standalone(&TextRequest::prompt(bearer.model("m"), "hi"))
+            .expect_err("empty bearer api_key must fail with Authentication");
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
+
+        let sigv4_err = AmazonBedrock::builder()
+            .region("us-east-1")
+            .auth_mode(AwsAuthMode::SigV4)
+            .api_key("")
+            .build()
+            .expect_err("SigV4 must reject explicit empty api_key");
+        assert!(matches!(
+            sigv4_err.reason(),
+            AiErrorReason::ProviderConfiguration { .. }
+        ));
+
+        let keyed = AmazonBedrock::builder()
+            .region("us-east-1")
+            .api_key("sk-provider")
+            .build()
+            .expect("keyed provider builds");
+        let err =
+            compile_request_standalone(&TextRequest::prompt(keyed.model("m"), "hi").api_key(""))
+                .expect_err("empty per-request api_key must not fall back to provider key");
+        assert!(matches!(err.reason(), AiErrorReason::Authentication));
     }
 }

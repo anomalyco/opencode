@@ -134,13 +134,9 @@ impl GoogleVertex {
 
     /// Return a modified copy with an explicit Express Mode API key (`x-goog-api-key`).
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        let secret = key.into();
-        if secret.expose().is_empty() {
-            return self;
-        }
         self.config.access_token = None;
         self.config.custom_auth = None;
-        self.config.api_key = Some(secret);
+        self.config.api_key = Some(key.into());
         self.rebuild()
     }
 
@@ -405,10 +401,7 @@ impl GoogleVertexBuilder {
 
     /// Set API key.
     pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
-        let secret = key.into();
-        if !secret.expose().is_empty() {
-            self.api_key = Some(secret);
-        }
+        self.api_key = Some(key.into());
         self
     }
 
@@ -1167,6 +1160,107 @@ mod tests {
             GoogleVertex::builder().no_auth().api_key("k").build(),
         ] {
             let err = conflict.model("gemini-2.5-flash").unwrap_err();
+            assert!(
+                matches!(err.reason(), AiErrorReason::ProviderConfiguration { .. }),
+                "expected ProviderConfiguration, got {err:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn empty_api_key_fails_authentication_and_keeps_project_url() {
+        let fake_env = |name: &str| match name {
+            "GOOGLE_VERTEX_API_KEY" => Some("ambient-secret".to_owned()),
+            "GOOGLE_VERTEX_PROJECT" => Some("env-proj".to_owned()),
+            _ => None,
+        };
+        let provider = GoogleVertex::builder()
+            .api_key("")
+            .build_provider_with_env(&fake_env);
+        let model = provider.try_model("gemini-2.5-flash").unwrap();
+        assert_eq!(
+            model.base_url(),
+            Some(
+                "https://aiplatform.googleapis.com/v1beta1/projects/env-proj/locations/global/publishers/google"
+            )
+        );
+        let sync_err = model.auth().resolve(PROVIDER_ID, None).unwrap_err();
+        assert!(matches!(sync_err.reason(), AiErrorReason::Authentication));
+        let async_err = model
+            .auth()
+            .resolve_async(PROVIDER_ID, None)
+            .await
+            .unwrap_err();
+        assert!(matches!(async_err.reason(), AiErrorReason::Authentication));
+
+        let post_build = GoogleVertex::builder()
+            .project("p")
+            .access_token("tok")
+            .build()
+            .api_key("");
+        let post_model = post_build.model("gemini-2.5-flash").unwrap();
+        assert_eq!(
+            post_model.base_url(),
+            Some(
+                "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google"
+            )
+        );
+        assert!(matches!(
+            post_model
+                .auth()
+                .resolve(PROVIDER_ID, None)
+                .unwrap_err()
+                .reason(),
+            AiErrorReason::Authentication
+        ));
+
+        let interactions = GoogleVertex::builder()
+            .project("p")
+            .api_key("")
+            .build()
+            .interactions("gemini-2.5-flash")
+            .unwrap();
+        assert_eq!(
+            interactions.base_url(),
+            Some("https://aiplatform.googleapis.com/v1beta1/locations/global")
+        );
+        assert!(matches!(
+            interactions
+                .auth()
+                .resolve(PROVIDER_ID, None)
+                .unwrap_err()
+                .reason(),
+            AiErrorReason::Authentication
+        ));
+
+        for err in [
+            GoogleVertex::builder()
+                .project("p")
+                .api_key("")
+                .access_token("tok")
+                .build()
+                .model("gemini-2.5-flash")
+                .unwrap_err(),
+            GoogleVertex::builder()
+                .project("p")
+                .api_key("")
+                .no_auth()
+                .build()
+                .model("gemini-2.5-flash")
+                .unwrap_err(),
+            GoogleVertex::builder()
+                .project("p")
+                .api_key("")
+                .build()
+                .messages("claude-sonnet-4-6")
+                .unwrap_err(),
+            GoogleVertex::builder()
+                .project("p")
+                .api_key("")
+                .build()
+                .model("endpoints/123")
+                .unwrap_err(),
+        ] {
             assert!(
                 matches!(err.reason(), AiErrorReason::ProviderConfiguration { .. }),
                 "expected ProviderConfiguration, got {err:?}"
