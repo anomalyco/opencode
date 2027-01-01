@@ -42,7 +42,6 @@ pub(super) trait ToolsOps: 'static {
     fn session_directory(&self, session: &str) -> Option<&str>;
     fn timeline_detail(&self) -> Detail;
     fn springing(&self) -> bool;
-    fn full_codemode(&self, session: &str) -> bool;
     fn flatten_code_mode(&self) -> bool;
     fn expanded(&self) -> &Disclosures;
     fn tool_row_action_version(&self, id: &str) -> u64;
@@ -65,7 +64,6 @@ impl<S: TimelineHost> ToolsOps for S {
     fn session_directory(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_directory(self, session) }
     fn timeline_detail(&self) -> Detail { <S as TimelineHost>::timeline_detail(self) }
     fn springing(&self) -> bool { crate::disclosure::springing(self) }
-    fn full_codemode(&self, session: &str) -> bool { <S as TimelineHost>::full_codemode(self, session) }
     fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
     fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
     fn tool_row_action_version(&self, id: &str) -> u64 { <S as TimelineHost>::tool_row_action_version(self, id) }
@@ -123,8 +121,7 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
         "shell" | "bash" => current_output_len(s, c) > log::INLINE || display_open(s, cx, c, true),
         "execute" => {
             (c.script_failed() && !c.summary().job_id_is_non_null())
-                || (s.full_codemode(cx.session)
-                    && !s.flatten_code_mode()
+                || (!s.flatten_code_mode()
                     && execute::shows_flat_body(&as_flat_execute(c), after_changes))
         }
         "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
@@ -143,16 +140,16 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
 }
 
 #[inline(never)]
-pub(super) fn classify_tool(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, is_shell_msg: bool) -> ToolRoute {
+pub(super) fn classify_tool(s: &dyn ToolsOps, c: &Call<'_>, is_shell_msg: bool) -> ToolRoute {
     if c.shows_error_card() {
         return ToolRoute::ErrorCard;
     }
     match c.name {
         "shell" if is_shell_msg => ToolRoute::ShellMessage,
         "shell" | "bash" => ToolRoute::Shell,
-        // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
+        // Without flattening, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
         // `opencode#67434`); a stopped flat script draws as completed rather than failed.
-        "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => ToolRoute::FlatExecute,
+        "execute" if !s.flatten_code_mode() => ToolRoute::FlatExecute,
         "execute" => ToolRoute::ScriptTool,
         crate::turns::codemode::CODEMODE_SEARCH_TOOL => ToolRoute::CodemodeSearch,
         crate::turns::codemode::CODEMODE_LLM_TOOL => ToolRoute::CodemodeLlm,
@@ -178,9 +175,8 @@ pub(super) fn cached_version(
     (after_changes, tag): (bool, (u8, u64)),
 ) -> u64 {
     let mut h = DefaultHasher::new();
-    let full_codemode = s.full_codemode(cx.session);
     let flatten = s.flatten_code_mode();
-    let flat = full_codemode && !flatten;
+    let flat = !flatten;
     chrome::begin_cached_hash(
         &mut h,
         &chrome::CachedHashHeader {
@@ -192,7 +188,6 @@ pub(super) fn cached_version(
             session_dir: s.session_directory(cx.session),
             detail: s.timeline_detail(),
             springing: s.springing(),
-            full_codemode,
             flatten,
             after_changes,
             tag,

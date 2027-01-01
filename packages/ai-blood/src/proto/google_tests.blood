@@ -1,0 +1,1466 @@
+/// Regression tests for `proto_google` escaped lone surrogate decoding (`prefix gglrt_`).
+namespace ai
+
+priv fn gglrt_feed_all(frame: str) -> Vec<StreamEvent> fails { Error } {
+    let st = GoogleStreamState.new()
+    let out: Vec<StreamEvent> = []
+    google_feed_data(mut st, frame, mut out)?
+    google_finish(mut st, mut out, .RequireReason)?
+    out
+}
+
+priv fn gglrt_join_text(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextDelta { text, .. } {
+            buf.push_str(text)
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn gglrt_first_tool_args(evs: Vec<StreamEvent>) -> str {
+    let buf = std.bytes.Bytes.new()
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { arguments_json, .. } {
+            buf.push_str(arguments_json)
+            break
+        }
+    }
+    buf.to_str() ?? ""
+}
+
+priv fn gglrt_has_finish_reason(evs: Vec<StreamEvent>, want: FinishReason) -> bool {
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .Finish { reason, .. } {
+            return reason == want
+        }
+    }
+    false
+}
+
+test "ggl decodes escaped lone surrogates in text and tool args to U+FFFD" {
+    let hi: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"\\ud800\"}]}}]}")?
+    assert gglrt_join_text(hi) == "\u{fffd}"
+    assert gglrt_has_finish_reason(hi, .Stop)
+
+    let lo: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"\\udc00\"}]}}]}")?
+    assert gglrt_join_text(lo) == "\u{fffd}"
+
+    let mixed: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"\\ud800\\ud83d\\ude00\"}]}}]}")?
+    assert gglrt_join_text(mixed) == "\u{fffd}\u{1f600}"
+
+    let call_evs: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{\"\\ud800\":\"\\udc00\"}}}]}}]}")?
+    assert gglrt_first_tool_args(call_evs) == "{\"\u{fffd}\":\"\u{fffd}\"}"
+}
+priv fn gglrt_first_tool_sig(evs: Vec<StreamEvent>) -> Option<str> {
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { thought_signature, .. } {
+            return thought_signature.clone()
+        }
+    }
+    .None
+}
+
+priv fn gglrt_first_text_sig(evs: Vec<StreamEvent>) -> Option<str> {
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .TextEnd { thought_signature, .. } {
+            return thought_signature.clone()
+        }
+    }
+    .None
+}
+
+priv fn gglrt_parallel_media_request(model: str) -> Request {
+    Request {
+        model: model.clone(),
+        messages: [
+            Message {
+                role: .User,
+                parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "YWJj" } }],
+            },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "", signature: .Some("reason"), protocol: "google" },
+                    .ToolCall { id: "a", name: "read", arguments_json: "{}", thought_signature: .Some("sig") },
+                    .ToolCall { id: "b", name: "show", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "a",
+                    tool_name: "read",
+                    parts: [
+                        .Text { text: "one" },
+                        .Media { media: MediaPart { media_type: "application/pdf", data_base64: "ZGVm" } },
+                        .Text { text: "two" },
+                    ],
+                }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "b",
+                    tool_name: "show",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/movie" } }],
+                }],
+            },
+        ],
+    }
+}
+
+test "ggl encodes user inline and file media including http, https, and gs video uris" {
+    let req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [Message {
+            role: .User,
+            parts: [
+                .Text { text: "describe" },
+                .Media { media: MediaPart { media_type: "image/png", data_base64: "R0hJ" } },
+                .Media { media: MediaPart { media_type: "video/mp4", url: "http://example.com/a.mp4" } },
+                .Media { media: MediaPart { media_type: "video/webm", url: "https://example.com/b.webm" } },
+                .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/c.mp4" } },
+                .Media { media: MediaPart { media_type: "application/pdf", file_uri: "gs://bucket/doc.pdf" } },
+                .Media { media: MediaPart { media_type: "image/png" } },
+            ],
+        }],
+    }
+    let body: str = google_encode_request(req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body.contains("{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"R0hJ\"}}")
+    assert body.contains("{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"http://example.com/a.mp4\"}}")
+    assert body.contains("{\"fileData\":{\"mimeType\":\"video/webm\",\"fileUri\":\"https://example.com/b.webm\"}}")
+    assert body.contains("{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"gs://bucket/c.mp4\"}}")
+    assert body.contains("{\"fileData\":{\"mimeType\":\"application/pdf\",\"fileUri\":\"gs://bucket/doc.pdf\"}}")
+    assert !body.contains("\"data\":\"\"")
+}
+
+test "ggl nests multi-part tool result media on modern models and defers video uris" {
+    let two_inline_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "describe" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "R0hJ" } },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "screen", name: "execute", arguments_json: "{}" }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "screen",
+                    tool_name: "execute",
+                    content: "capture",
+                    parts: [
+                        .Media { media: MediaPart { media_type: "image/jpeg", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG" } },
+                    ],
+                }],
+            },
+        ],
+    }
+    let body_two: str = google_encode_request(two_inline_req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(body_two)?
+    assert !body_two.contains("data:image")
+    assert body_two.contains("\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"R0hJ\"}")
+    assert body_two.contains("\"content\":\"capture\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"QUJD\"}},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"REVG\"}}]")
+
+    let ordered_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "screen",
+                    tool_name: "execute",
+                    parts: [
+                        .Text { text: "capture" },
+                        .Media { media: MediaPart { media_type: "image/jpeg", data_base64: "QUJD" } },
+                        .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG" } },
+                    ],
+                }],
+            },
+        ],
+    }
+    let body_ordered: str = google_encode_request(ordered_req, provider_google("k"))
+    assert body_ordered.contains("\"content\":\"capture\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"QUJD\"}},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"REVG\"}}]")
+
+    let par_body: str = google_encode_request(gglrt_parallel_media_request("gemini-3-pro-preview"), provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(par_body)?
+    assert par_body.contains("\"functionCall\":{\"id\":\"a\",\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"sig\"")
+    assert par_body.contains("\"functionCall\":{\"id\":\"b\",\"name\":\"show\",\"args\":{}}}")
+    assert !par_body.contains("skip_thought_signature_validator")
+    assert par_body.contains("\"functionResponse\":{\"id\":\"a\",\"name\":\"read\",\"response\":{\"name\":\"read\",\"content\":\"one\\ntwo\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"application/pdf\",\"data\":\"ZGVm\"}}]}")
+    assert par_body.contains("{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"gs://bucket/movie\"}}]}")
+
+    let schemes_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [Message {
+            role: .Tool,
+            parts: [.ToolResult {
+                call_id: "v",
+                tool_name: "fetch",
+                parts: [
+                    .Media { media: MediaPart { media_type: "video/mp4", url: "http://example.com/a.mp4" } },
+                    .Media { media: MediaPart { media_type: "Video/MP4", url: "https://example.com/b.mp4" } },
+                    .Media { media: MediaPart { media_type: "Video/MP4; codecs=avc1", url: "https://example.com/params.mp4" } },
+                    .Media { media: MediaPart { media_type: "", url: "https://example.com/empty.mp4" } },
+                    .Media { media: MediaPart { media_type: "", file_uri: "gs://bucket/empty.mp4" } },
+                    .Media { media: MediaPart { media_type: "video/mp4", data_base64: "AAAA" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "gs://bucket/doc.pdf" } },
+                ],
+            }],
+        }],
+    }
+    let schemes_body: str = google_encode_request(schemes_req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(schemes_body)?
+    assert !schemes_body.contains("params.mp4")
+    assert !schemes_body.contains("empty.mp4")
+    assert !schemes_body.contains("\"mimeType\":\"\"")
+    assert schemes_body.contains("\"parts\":[{\"inlineData\":{\"mimeType\":\"video/mp4\",\"data\":\"AAAA\"}}]")
+    assert schemes_body.contains("{\"text\":\"Attached media from tool result:\"},{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"http://example.com/a.mp4\"}},{\"fileData\":{\"mimeType\":\"Video/MP4\",\"fileUri\":\"https://example.com/b.mp4\"}},{\"fileData\":{\"mimeType\":\"application/pdf\",\"fileUri\":\"gs://bucket/doc.pdf\"}}")
+}
+
+test "ggl defers tool result media on legacy models and explicit cfg.legacy_media" {
+    let body_25: str = google_encode_request(gglrt_parallel_media_request("gemini-2.5-pro"), provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(body_25)?
+    assert body_25.contains("{\"role\":\"user\",\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"YWJj\"}}]}")
+    assert !body_25.contains("\"id\":")
+    assert body_25.contains("\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"sig\"")
+    assert body_25.contains("\"functionCall\":{\"name\":\"show\",\"args\":{}}}")
+    assert body_25.contains("\"response\":{\"name\":\"read\",\"content\":\"one\\ntwo\"}}},{\"functionResponse\":{\"name\":\"show\"")
+    assert body_25.contains("{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"inlineData\":{\"mimeType\":\"application/pdf\",\"data\":\"ZGVm\"}},{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"gs://bucket/movie\"}}]}")
+
+    assert ggl_is_legacy_tool_media("gemini-2.5-pro")
+    assert ggl_is_legacy_tool_media("route/Gemini-2-5-flash")
+    assert ggl_is_legacy_tool_media("gemini-2.5")
+    assert !ggl_is_legacy_tool_media("gemini-2.50")
+    assert !ggl_is_legacy_tool_media("gemini-3-pro-preview")
+    assert !ggl_is_legacy_tool_media("custom-alias")
+
+    assert ggl_omit_call_ids("gemini-2.5-pro")
+    assert ggl_omit_call_ids("gemini-2.0-flash")
+    assert ggl_omit_call_ids("gemini-1.5-pro")
+    assert ggl_omit_call_ids("Gemini-Live-2.5")
+    assert !ggl_omit_call_ids("gemini-20")
+    assert !ggl_omit_call_ids("gemini-3-pro-preview")
+    assert !ggl_omit_call_ids("gemma-4")
+    assert !ggl_omit_call_ids("custom-alias")
+    assert !ggl_omit_call_ids("route/gemini-2.5-pro")
+
+    // ID omission is independent of cfg.legacy_media.
+    let cfg = provider_google("k")
+    cfg.legacy_media = true
+    let body_flag: str = google_encode_request(gglrt_parallel_media_request("custom-alias"), cfg)
+    assert body_flag != body_25
+    assert body_flag.contains("\"functionCall\":{\"id\":\"a\",\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"sig\"")
+    assert body_flag.contains("\"response\":{\"name\":\"read\",\"content\":\"one\\ntwo\"}}},{\"functionResponse\":{\"id\":\"b\",\"name\":\"show\"")
+    assert body_flag.contains("{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"inlineData\":{\"mimeType\":\"application/pdf\",\"data\":\"ZGVm\"}},{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"gs://bucket/movie\"}}]}")
+}
+
+test "ggl rejects unsupported media schemes and normalizes data uris to inlineData" {
+    let bad_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "keep" },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "file:///tmp/secret.png" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file:/tmp/a.pdf" } },
+                    .Media { media: MediaPart { media_type: "video/mp4", url: "ftp://example.com/a.mp4" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", file_uri: "file-abc" } },
+                    .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64," } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", url: "data:image/png;base64,file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", file_uri: "data:image/png;base64,file:///tmp/private.png" } },
+                    .Media { media: MediaPart { media_type: "image/png", url: "data:text/plain,hi" } },
+                    .Media { media: MediaPart { media_type: "", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "http://example.com/no-mt.png" } },
+                    .Media { media: MediaPart { media_type: "", url: "https://example.com/no-mt.png" } },
+                    .Media { media: MediaPart { media_type: "", file_uri: "gs://bucket/no-mt.png" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:data:image/png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "", url: "data:file:///tmp/private.png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "image/png; charset=binary", data_base64: "QUJD" } },
+                    .Media { media: MediaPart { media_type: "data:image/png", url: "https://example.com/bad-mt.png" } },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [.Media { media: MediaPart { media_type: "image/png", file_uri: "file:///tmp/out.png" } }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c1",
+                    tool_name: "clip",
+                    content: "done",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "file:///tmp/movie.mp4" } }],
+                }],
+            },
+        ],
+    }
+    let bad_body: str = google_encode_request(bad_req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(bad_body)?
+    assert !bad_body.contains("file:///")
+    assert !bad_body.contains("private.png")
+    assert !bad_body.contains("no-mt.png")
+    assert !bad_body.contains("bad-mt.png")
+    assert !bad_body.contains("\"mimeType\":\"\"")
+    assert !bad_body.contains("file:/tmp")
+    assert !bad_body.contains("ftp://")
+    assert !bad_body.contains("file-abc")
+    assert !bad_body.contains("gs://")
+    assert !bad_body.contains("fileData")
+    assert !bad_body.contains("inlineData")
+    assert !bad_body.contains("Attached media from tool result:")
+    assert bad_body.contains("{\"functionResponse\":{\"id\":\"c1\",\"name\":\"clip\",\"response\":{\"name\":\"clip\",\"content\":\"done\"}}}")
+
+    let data_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "" },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,QUJD" } },
+                    .Media { media: MediaPart { media_type: "image/png", url: "data:image/png;base64,REVG" } },
+                    .Media { media: MediaPart { media_type: "", file_uri: "DATA:Image/JPEG;BASE64,R0hJ" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "iVBO\nRw0KGgo=" } },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "YQ" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "c2",
+                    tool_name: "clip",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "data:video/mp4;base64,iVBORw0KGgo" } }],
+                }],
+            },
+        ],
+    }
+    let data_body: str = google_encode_request(data_req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(data_body)?
+    assert !data_body.contains("{\"text\":\"\"}")
+    assert !data_body.contains("fileData")
+    assert !data_body.contains("data:image")
+    assert !data_body.contains("data:video")
+    assert !data_body.contains("Attached media from tool result:")
+    assert data_body.contains("{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}}")
+    assert data_body.contains("{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"REVG\"}}")
+    assert data_body.contains("{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"R0hJ\"}}")
+    assert data_body.contains("{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"iVBORw0KGgo=\"}}")
+    assert data_body.contains("{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"YQ==\"}}")
+    assert data_body.contains("\"functionResponse\":{\"id\":\"c2\",\"name\":\"clip\",\"response\":{\"name\":\"clip\",\"content\":\"\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"video/mp4\",\"data\":\"iVBORw0KGgo=\"}}]}")
+
+    // Without sibling media, an empty user text part is preserved verbatim.
+    let empty_txt_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [Message { role: .User, parts: [.Text { text: "" }] }],
+    }
+    assert google_encode_request(empty_txt_req, provider_google("k")) == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"\"}]}]}"
+}
+
+test "ggl thought signature fallback, assistant media, plain parity, and sentinel strip" {
+    let unsigned_req = Request {
+        model: "gemini-2.5-flash",
+        messages: [
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+                    .ToolCall { id: "c2", name: "list", arguments_json: "{}", thought_signature: .Some("") },
+                    .Media { media: MediaPart { media_type: "image/png", data_base64: "AQID" } },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "c1", tool_name: "read", content: "missing", is_error: true }],
+            },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "c3", name: "read", arguments_json: "{}", thought_signature: .Some("real-sig") },
+                    .ToolCall { id: "c4", name: "read", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c5", name: "read", arguments_json: "{}" }],
+            },
+        ],
+    }
+    let body: str = google_encode_request(unsigned_req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert !body.contains("\"id\":")
+    assert body.contains("[{\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"skip_thought_signature_validator\"},{\"functionCall\":{\"name\":\"list\",\"args\":{}},\"thoughtSignature\":\"skip_thought_signature_validator\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"AQID\"}}]")
+    assert body.contains("{\"functionResponse\":{\"name\":\"read\",\"response\":{\"name\":\"read\",\"content\":\"missing\"}}}")
+    assert body.contains("[{\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"real-sig\"},{\"functionCall\":{\"name\":\"read\",\"args\":{}}}]")
+    assert body.contains("[{\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"skip_thought_signature_validator\"}]")
+
+    let plain_req = Request {
+        model: "gemini-3.5-flash",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "c1", tool_name: "f", content: "ok" }] },
+        ],
+    }
+    let plain_body: str = google_encode_request(plain_req, provider_google("k"))
+    assert plain_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"c1\",\"name\":\"f\",\"response\":{\"name\":\"f\",\"content\":\"ok\"}}}]}]}"
+
+    let sentinel_call: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"skip_thought_signature_validator\"}]}}]}")?
+    assert gglrt_first_tool_sig(sentinel_call).is_none()
+
+    let real_call: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"sig-ok\"}]}}]}")?
+    assert gglrt_first_tool_sig(real_call) == .Some("sig-ok")
+
+    let sentinel_text: Vec<StreamEvent> = gglrt_feed_all("{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"hi\",\"thoughtSignature\":\"skip_thought_signature_validator\"}]}}]}")?
+    assert gglrt_first_text_sig(sentinel_text).is_none()
+}
+
+test "ggl folds intervening system messages without splitting parallel tool turns or deferred media" {
+    let cfg = provider_google("k")
+    cfg.legacy_media = true
+    let req = Request {
+        model: "custom-alias",
+        system: "s0",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "s1" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a", name: "cap", arguments_json: "{}", thought_signature: .Some("sig") },
+                    .ToolCall { id: "b", name: "cap", arguments_json: "{}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "a",
+                    tool_name: "cap",
+                    content: "first",
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "s2 <&>" }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "b",
+                    tool_name: "cap",
+                    content: "second",
+                    parts: [.Media { media: MediaPart { media_type: "image/jpeg", data_base64: "REVG" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "s3" }] },
+            Message { role: .User, parts: [.Text { text: "done" }] },
+            Message { role: .System, parts: [.Text { text: "s4" }] },
+        ],
+    }
+    let body: str = google_encode_request(req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(body)?
+    assert body == "{\"systemInstruction\":{\"parts\":[{\"text\":\"s0\"},{\"text\":\"s1\"}]},\"contents\":[{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"a\",\"name\":\"cap\",\"args\":{}},\"thoughtSignature\":\"sig\"},{\"functionCall\":{\"id\":\"b\",\"name\":\"cap\",\"args\":{}}}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"a\",\"name\":\"cap\",\"response\":{\"name\":\"cap\",\"content\":\"first\"}}},{\"functionResponse\":{\"id\":\"b\",\"name\":\"cap\",\"response\":{\"name\":\"cap\",\"content\":\"second\"}}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}},{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"REVG\"}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\ns2 &lt;&amp;&gt;\\n</system-update>\"},{\"text\":\"<system-update>\\ns3\\n</system-update>\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"done\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\ns4\\n</system-update>\"}]}]}"
+
+    let vid_req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "a",
+                    tool_name: "clip",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/a.mp4" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "mid" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "b",
+                    tool_name: "clip",
+                    parts: [.Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs://bucket/b.mp4" } }],
+                }],
+            },
+        ],
+    }
+    let vid_body: str = google_encode_request(vid_req, provider_google("k"))
+    let _: std.json.Value = std.json.decode<std.json.Value>(vid_body)?
+    assert vid_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"a\",\"name\":\"clip\",\"response\":{\"name\":\"clip\",\"content\":\"\"}}},{\"functionResponse\":{\"id\":\"b\",\"name\":\"clip\",\"response\":{\"name\":\"clip\",\"content\":\"\"}}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"gs://bucket/a.mp4\"}},{\"fileData\":{\"mimeType\":\"video/mp4\",\"fileUri\":\"gs://bucket/b.mp4\"}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\nmid\\n</system-update>\"}]}]}"
+
+    let split_req = Request {
+        model: "custom-alias",
+        messages: [
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "a",
+                    tool_name: "cap",
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .User, parts: [.Text { text: "mid" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "b",
+                    tool_name: "cap",
+                    parts: [.Media { media: MediaPart { media_type: "image/jpeg", data_base64: "REVG" } }],
+                }],
+            },
+        ],
+    }
+    let split_body: str = google_encode_request(split_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(split_body)?
+    assert split_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"a\",\"name\":\"cap\",\"response\":{\"name\":\"cap\",\"content\":\"\"}}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"mid\"}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"b\",\"name\":\"cap\",\"response\":{\"name\":\"cap\",\"content\":\"\"}}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"REVG\"}}]}]}"
+
+    // System updates immediately before the first functionResponse wait past results and deferred media.
+    let pre_req = Request {
+        model: "custom-alias",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "go" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .ToolCall { id: "a", name: "cap", arguments_json: "{}", thought_signature: .Some("sig") },
+                    .ToolCall { id: "b", name: "cap", arguments_json: "{}" },
+                ],
+            },
+            Message { role: .System, parts: [.Text { text: "pre-1" }] },
+            Message { role: .System, parts: [.Text { text: "" }] },
+            Message { role: .System, parts: [.Text { text: "pre-2" }] },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult {
+                    call_id: "a",
+                    tool_name: "cap",
+                    content: "first",
+                    parts: [.Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } }],
+                }],
+            },
+            Message { role: .System, parts: [.Text { text: "between" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "b", tool_name: "cap", content: "second" }] },
+        ],
+    }
+    let pre_body: str = google_encode_request(pre_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(pre_body)?
+    assert pre_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"go\"}]},{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"a\",\"name\":\"cap\",\"args\":{}},\"thoughtSignature\":\"sig\"},{\"functionCall\":{\"id\":\"b\",\"name\":\"cap\",\"args\":{}}}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"a\",\"name\":\"cap\",\"response\":{\"name\":\"cap\",\"content\":\"first\"}}},{\"functionResponse\":{\"id\":\"b\",\"name\":\"cap\",\"response\":{\"name\":\"cap\",\"content\":\"second\"}}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"Attached media from tool result:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"QUJD\"}}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\npre-1\\n</system-update>\"},{\"text\":\"<system-update>\\npre-2\\n</system-update>\"},{\"text\":\"<system-update>\\nbetween\\n</system-update>\"}]}]}"
+
+    // Updates not bridging a model functionCall to a following tool result flush in place.
+    let no_hold_req = Request {
+        model: "custom-alias",
+        messages: [
+            Message { role: .Assistant, parts: [.ToolCall { id: "a", name: "read", arguments_json: "{}", thought_signature: .Some("sig") }] },
+            Message { role: .System, parts: [.Text { text: "before-user" }] },
+            Message { role: .User, parts: [.Text { text: "interrupt" }] },
+            Message { role: .System, parts: [.Text { text: "after-user" }] },
+            Message { role: .Tool, parts: [.ToolResult { call_id: "a", tool_name: "read", content: "late" }] },
+            Message { role: .Assistant, parts: [.ToolCall { id: "b", name: "read", arguments_json: "{}", thought_signature: .Some("sig2") }] },
+            Message { role: .System, parts: [.Text { text: "tail" }] },
+        ],
+    }
+    let no_hold_body: str = google_encode_request(no_hold_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(no_hold_body)?
+    assert no_hold_body == "{\"contents\":[{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"a\",\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"sig\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\nbefore-user\\n</system-update>\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"interrupt\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\nafter-user\\n</system-update>\"}]},{\"role\":\"user\",\"parts\":[{\"functionResponse\":{\"id\":\"a\",\"name\":\"read\",\"response\":{\"name\":\"read\",\"content\":\"late\"}}}]},{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"b\",\"name\":\"read\",\"args\":{}},\"thoughtSignature\":\"sig2\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"<system-update>\\ntail\\n</system-update>\"}]}]}"
+}
+
+test "ggl rejects non-object root JSON before STOP releases tools and preserves object frames" {
+    let fc: str = "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"g1\",\"name\":\"read\",\"args\":{\"k\":1}}}]}}]}"
+    let stop_frame: str = "{\"candidates\":[{\"finishReason\":\"STOP\"}]}"
+    let bad_roots: Vec<str> = ["[]", "null", "42", "\"x\"", "true"]
+    for bi: u64 in 0u64..bad_roots.len() {
+        let st0 = GoogleStreamState.new()
+        let out0: Vec<StreamEvent> = []
+        assert gglt_err_matches(gglt_try_feed(mut st0, bad_roots[bi], mut out0), .InvalidOutput, false)
+        assert st0.failed_error.is_some() && !st0.step_started && out0.len() == 0u64
+
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        assert gglt_try_feed(mut st, fc, mut out).is_none()
+        assert gglt_err_matches(gglt_try_feed(mut st, bad_roots[bi], mut out), .InvalidOutput, false)
+        assert gglt_err_matches(gglt_try_feed(mut st, stop_frame, mut out), .InvalidOutput, false)
+        assert gglt_err_matches(gglt_try_finish(mut st, mut out, .RequireReason), .InvalidOutput, false)
+        assert st.failed_error.is_some() && st.finish_reason.is_none() && gglt_tool_ids(out).len() == 0u64
+
+        let st_p = GoogleStreamState.new()
+        let out_p: Vec<StreamEvent> = []
+        assert gglt_try_feed(mut st_p, fc, mut out_p).is_none()
+        assert gglt_err_matches(gglt_try_feed(mut st_p, bad_roots[bi], mut out_p), .InvalidOutput, false)
+        assert gglt_err_matches(gglt_try_feed(mut st_p, stop_frame, mut out_p), .InvalidOutput, false)
+        google_finish(mut st_p, mut out_p, .AllowPartial)?
+        assert st_p.failed_error.is_some() && gglt_tool_ids(out_p).len() == 0u64
+        assert gglrt_has_finish_reason(out_p, .Error)
+    }
+
+    let st_ok = GoogleStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    google_feed_data(mut st_ok, "{}", mut out_ok)?
+    google_feed_data(mut st_ok, fc, mut out_ok)?
+    google_feed_data(mut st_ok, "{\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5,\"totalTokenCount\":17}}", mut out_ok)?
+    google_feed_data(mut st_ok, stop_frame, mut out_ok)?
+    google_finish(mut st_ok, mut out_ok, .RequireReason)?
+    let ids: Vec<str> = gglt_tool_ids(out_ok)
+    assert st_ok.failed_error.is_none() && st_ok.finish_reason == .Some(.ToolCalls)
+    assert st_ok.usage.input_tokens == 12u64 && st_ok.usage.output_tokens == 5u64 && st_ok.usage.total_tokens == 17u64
+    assert ids.len() == 1u64 && ids[0u64] == "g1"
+
+    let st_u = GoogleStreamState.new()
+    let out_u: Vec<StreamEvent> = []
+    google_feed_data(mut st_u, "{\"usageMetadata\":{\"promptTokenCount\":4,\"candidatesTokenCount\":1,\"totalTokenCount\":5}}", mut out_u)?
+    google_feed_data(mut st_u, stop_frame, mut out_u)?
+    google_finish(mut st_u, mut out_u, .RequireReason)?
+    assert st_u.failed_error.is_none() && st_u.finish_reason == .Some(.Stop)
+    assert st_u.usage.input_tokens == 4u64 && st_u.usage.output_tokens == 1u64 && st_u.usage.total_tokens == 5u64
+}
+
+test "ggl doc parity: duplicate keys, escaped finishReason, and canonical functionCall args" {
+    let evs: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"text\":\"old\",\"text\":\"ok\\n\"},{\"functionCall\":{\"name\":\"go\",\"args\":{ \"b\" : 1 , \"a\" : \"\\ud83d\\ude00\" }}}]},\"finishReason\":\" \\u0053TOP \"}]}"
+    )?
+    assert gglrt_join_text(evs) == "ok\n"
+    assert gglrt_first_tool_args(evs) == "{\"b\":1,\"a\":\"\u{1f600}\"}"
+    assert gglrt_has_finish_reason(evs, .ToolCalls)
+}
+
+test "ggl doc parity: preserves exact decimal text in functionCall args" {
+    let evs: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"index\":1,\"content\":{\"parts\":[{\"text\":\"skip\"}]}},{\"index\":0,\"content\":{\"parts\":[{\"text\":\"hi\"},{\"functionCall\":{\"id\":\"c1\",\"name\":\"pay\",\"args\":{ \"amount\" : 1.00000000000000000001 , \"trail\" : 1.50 , \"sci\" : 1e2 }}},{\"functionCall\":{\"id\":\"c2\",\"name\":\"pay2\",\"args\":{ \"v\" : 2.00000000000000000002 }}},{\"functionCall\":{\"id\":\"c3\",\"name\":\"empty\",\"args\":{}}}]},\"finishReason\":\"STOP\"}]}"
+    )?
+    let a1: str = ""
+    let a2: str = ""
+    let a3: str = ""
+    for i: u64 in 0u64..evs.len() {
+        if evs[i] is .ToolCall { id, arguments_json, .. } {
+            if id == "c1" { a1 = arguments_json.clone() }
+            if id == "c2" { a2 = arguments_json.clone() }
+            if id == "c3" { a3 = arguments_json.clone() }
+        }
+    }
+    assert a1 == "{\"amount\":1.00000000000000000001,\"trail\":1.50,\"sci\":1e2}"
+    assert a2 == "{\"v\":2.00000000000000000002}"
+    assert a3 == "{}"
+    assert gglrt_has_finish_reason(evs, .ToolCalls)
+}
+
+test "ggl validates all candidate parts atomically before starting step, usage, or deltas" {
+    let bad_frames: Vec<str> = [
+        "{\"usageMetadata\":{\"promptTokenCount\":9},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"},false]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"},{\"text\":123}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9},\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"ok\",\"args\":{}}},{\"functionCall\":{\"name\":\"  \"}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"x\"},{\"thoughtSignature\":99}]}}]}",
+    ]
+    for i: u64 in 0u64..bad_frames.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        assert gglt_err_matches(gglt_try_feed(mut st, bad_frames[i], mut out), .InvalidOutput, false)
+        assert st.failed_error.is_some() && !st.step_started && !st.text_open && !st.reasoning_open
+        assert st.usage.input_tokens == 0u64 && st.usage.total_tokens == 0u64
+        assert out.len() == 0u64 && st.pending_tools.len() == 0u64
+        google_finish(mut st, mut out, .AllowPartial)?
+        assert gglrt_join_text(out) == ""
+        assert st.usage.input_tokens == 0u64 && gglrt_has_finish_reason(out, .Error)
+    }
+
+    // Invalid MIME types (non-alnum first byte or 128-byte subtype) and empty gs:// authority are dropped.
+    let sub128: str = std.text.repeat("a", 128u64)
+    let req = Request {
+        model: "gemini-2.5-pro",
+        messages: [Message {
+            role: .User,
+            parts: [
+                .Media { media: MediaPart { media_type: "image/-png", data_base64: "QUJD" } },
+                .Media { media: MediaPart { media_type: "image/${sub128}", data_base64: "QUJD" } },
+                .Media { media: MediaPart { media_type: "video/mp4", file_uri: "gs:///clip.mp4" } },
+            ],
+        }],
+    }
+    let body: str = google_encode_request(req, provider_google("k"))
+    assert !body.contains("QUJD") && !body.contains("clip.mp4") && !body.contains("inlineData")
+}
+test "ggl handles partialArgs and willContinue atomically after valid text parts" {
+    let bad_frames: Vec<str> = [
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[]}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[{\"jsonPath\":\"$.q\"}]}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[{\"jsonPath\":\"$.q\"}],\"args\":{}}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":\"bad\",\"args\":{}}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"willContinue\":false}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"willContinue\":true}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"willContinue\":true,\"args\":{\"q\":\"x\"}}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"willContinue\":1,\"args\":{}}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[],\"args\":null}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[],\"willContinue\":false}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":9,\"candidatesTokenCount\":3,\"totalTokenCount\":12},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"},{\"functionCall\":{\"name\":\"ok\",\"args\":{}}},{\"functionCall\":{\"name\":\"bad\",\"willContinue\":false}}]}}]}",
+    ]
+    for i: u64 in 0u64..bad_frames.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        assert gglt_err_matches(gglt_try_feed(mut st, bad_frames[i], mut out), .InvalidOutput, false)
+        assert st.failed_error.is_some() && !st.step_started && !st.text_open && !st.reasoning_open
+        assert st.usage.input_tokens == 0u64 && st.usage.output_tokens == 0u64 && st.usage.total_tokens == 0u64
+        assert out.len() == 0u64 && st.pending_tools.len() == 0u64
+        assert gglt_err_matches(gglt_try_finish(mut st, mut out, .RequireReason), .InvalidOutput, false)
+        google_finish(mut st, mut out, .AllowPartial)?
+        assert gglrt_join_text(out) == "" && gglt_tool_ids(out).len() == 0u64
+        assert gglrt_has_finish_reason(out, .Error)
+    }
+
+    // Midstream rejection leaves prior events and usage unchanged and clears pending tools.
+    let st_mid = GoogleStreamState.new()
+    let out_mid: Vec<StreamEvent> = []
+    google_feed_data(mut st_mid, "{\"usageMetadata\":{\"promptTokenCount\":5,\"totalTokenCount\":5},\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"prev\"}]}}]}", mut out_mid)?
+    let before_mid: u64 = out_mid.len()
+    assert gglt_err_matches(gglt_try_feed(mut st_mid, bad_frames[0u64], mut out_mid), .InvalidOutput, false)
+    assert out_mid.len() == before_mid && st_mid.usage.input_tokens == 5u64 && st_mid.usage.total_tokens == 5u64
+    assert st_mid.pending_tools.len() == 0u64
+    assert gglt_err_matches(gglt_try_finish(mut st_mid, mut out_mid, .RequireReason), .InvalidOutput, false)
+
+    // Accepted partialArgs/willContinue forms with present args (or null with missing args).
+    let ev_pa: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"ok\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[],\"args\":{\"k\":1}}}]}}]}"
+    )?
+    assert gglrt_join_text(ev_pa) == "ok" && gglrt_first_tool_args(ev_pa) == "{\"k\":1}" && gglrt_has_finish_reason(ev_pa, .ToolCalls)
+
+    let ev_wc: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"ok\"},{\"functionCall\":{\"name\":\"go\",\"willContinue\":false,\"args\":{\"k\":2}}}]}}]}"
+    )?
+    assert gglrt_join_text(ev_wc) == "ok" && gglrt_first_tool_args(ev_wc) == "{\"k\":2}" && gglrt_has_finish_reason(ev_wc, .ToolCalls)
+
+    let ev_both: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"ok\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":[],\"willContinue\":false,\"args\":{}}}]}}]}"
+    )?
+    assert gglrt_join_text(ev_both) == "ok" && gglrt_first_tool_args(ev_both) == "{}" && gglrt_has_finish_reason(ev_both, .ToolCalls)
+
+    let ev_null: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"ok\"},{\"functionCall\":{\"name\":\"go\",\"partialArgs\":null,\"willContinue\":null}}]}}]}"
+    )?
+    assert gglrt_join_text(ev_null) == "ok" && gglrt_first_tool_args(ev_null) == "{}" && gglrt_has_finish_reason(ev_null, .ToolCalls)
+
+    // Interleaved text and multiple functionCalls keep FIFO order, decimal spelling, and duplicate-id dedup.
+    let ev_multi: Vec<StreamEvent> = gglrt_feed_all(
+        "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"a\"},{\"functionCall\":{\"id\":\"dup\",\"name\":\"f1\",\"args\":{\"v\":1.50}}},{\"text\":\"b\"},{\"functionCall\":{\"id\":\"dup\",\"name\":\"f2\",\"args\":{\"w\":2}}}]}}]}"
+    )?
+    let mids: Vec<str> = gglt_tool_ids(ev_multi)
+    assert gglrt_join_text(ev_multi) == "ab" && mids.len() == 2u64 && mids[0u64] == "dup" && mids[1u64] != "dup"
+    let first_args: str = ""
+    let second_args: str = ""
+    for ei: u64 in 0u64..ev_multi.len() {
+        if ev_multi[ei] is .ToolCall { name, arguments_json, .. } {
+            if name == "f1" { first_args = arguments_json.clone() }
+            if name == "f2" { second_args = arguments_json.clone() }
+        }
+    }
+    assert first_args == "{\"v\":1.50}" && second_args == "{\"w\":2}"
+}
+
+test "ggl rejects mistyped part and candidate index fields while a functionCall is pending" {
+    let setup: str = "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c0\",\"name\":\"read\",\"args\":{}}}]}}]}"
+    let stop: str = "{\"candidates\":[{\"finishReason\":\"STOP\"}]}"
+    let bad: Vec<str> = [
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":123}]}}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thoughtSignature\":123}]}}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":123}}]}}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":\"w\",\"id\":true}}]}}]}",
+        "{\"candidates\":[{\"index\":\"0\",\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}",
+    ]
+    for bi: u64 in 0u64..bad.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        google_feed_data(mut st, setup, mut out)?
+        assert gglt_err_matches(gglt_try_feed(mut st, bad[bi], mut out), .InvalidOutput, false)
+        assert gglt_err_matches(gglt_try_feed(mut st, stop, mut out), .InvalidOutput, false)
+        assert gglt_err_matches(gglt_try_finish(mut st, mut out, .RequireReason), .InvalidOutput, false)
+        assert st.pending_tools.len() == 0u64 && !ait_has_tool_call(out)
+    }
+}
+
+test "ggl decodes [functionCall, text, functionCall] in order and rejects later malformed parts atomically" {
+    let frame: str = "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"first\",\"args\":{\"x\":1.50}}},{\"text\":\"mid\"},{\"functionCall\":{\"id\":\"c2\",\"name\":\"second\",\"args\":{\"y\":2.00}}}]}}]}"
+    let st = GoogleStreamState.new()
+    let out: Vec<StreamEvent> = []
+    google_feed_data(mut st, frame, mut out)?
+    assert out.len() == 4u64
+    assert out[0u64] is .StepStart
+    assert out[1u64] is .TextStart
+    assert out[2u64] is .TextDelta
+    assert out[3u64] is .TextEnd
+    assert !st.text_open && st.pending_tools.len() == 2u64
+    google_finish(mut st, mut out, .RequireReason)?
+    assert gglrt_join_text(out) == "mid"
+    assert gglrt_has_finish_reason(out, .ToolCalls)
+    let ids: Vec<str> = []
+    let names: Vec<str> = []
+    let args: Vec<str> = []
+    for ei: u64 in 0u64..out.len() {
+        if out[ei] is .ToolCall { id, name, arguments_json, .. } {
+            ids.push(id.clone())
+            names.push(name.clone())
+            args.push(arguments_json.clone())
+        }
+    }
+    assert ids.len() == 2u64 && ids[0u64] == "c1" && ids[1u64] == "c2"
+    assert names[0u64] == "first" && names[1u64] == "second"
+    assert args[0u64] == "{\"x\":1.50}" && args[1u64] == "{\"y\":2.00}"
+
+    let bad_frames: Vec<str> = [
+        "{\"usageMetadata\":{\"promptTokenCount\":11,\"totalTokenCount\":11},\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"first\",\"args\":{\"x\":1.50}}},{\"text\":\"mid\"},{\"functionCall\":{\"name\":\"bad\",\"args\":\"nope\"}}]}}]}",
+        "{\"usageMetadata\":{\"promptTokenCount\":11,\"totalTokenCount\":11},\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c1\",\"name\":\"first\",\"args\":{}}},{\"text\":\"mid\"},{\"text\":123}]}}]}",
+    ]
+    for bi: u64 in 0u64..bad_frames.len() {
+        let st_bad = GoogleStreamState.new()
+        let out_bad: Vec<StreamEvent> = []
+        assert gglt_err_matches(gglt_try_feed(mut st_bad, bad_frames[bi], mut out_bad), .InvalidOutput, false)
+        assert out_bad.len() == 0u64
+        assert !st_bad.step_started && !st_bad.text_open
+        assert st_bad.pending_tools.len() == 0u64 && st_bad.usage.input_tokens == 0u64
+        assert st_bad.failed_error.is_some()
+    }
+}
+
+test "ggl encodes thinkingConfig and sampling options while preserving default JSON" {
+    let cfg = provider_google("k")
+    let def_req = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let def_body: str = google_encode_request(def_req, cfg)
+    assert def_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}]}"
+
+    let full_req = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        max_tokens: .Some(2048u64),
+        temperature_raw: .Some("0.2"),
+        top_p_raw: .Some(" 0.95 "),
+        top_k: .Some(32u64),
+        frequency_penalty_raw: .Some("-0.25"),
+        presence_penalty_raw: .Some("0.5"),
+        seed: .Some(0u64),
+        stop_sequences: ["DONE"],
+        reasoning: .Some(RequestReasoning { include_thoughts: .Some(true), budget_tokens: .Some(1024u64) }),
+    }
+    let full_body: str = google_encode_request(full_req, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(full_body)?
+    assert full_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"maxOutputTokens\":2048,\"temperature\":0.2,\"topP\":0.95,\"topK\":32,\"frequencyPenalty\":-0.25,\"presencePenalty\":0.5,\"seed\":0,\"stopSequences\":[\"DONE\"],\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":1024}}}"
+
+    // Explicit false and 0 must still serialize (not be dropped by omit_empty).
+    let off_zero = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, include_thoughts: .Some(false), budget_tokens: .Some(0u64) }),
+    }
+    let off_zero_body: str = google_encode_request(off_zero, cfg)
+    let _: std.json.Value = std.json.decode<std.json.Value>(off_zero_body)?
+    assert off_zero_body == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":false,\"thinkingBudget\":0}}}"
+
+    let off_128 = Request {
+        model: "gemini-2.5-pro",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, include_thoughts: .Some(false), budget_tokens: .Some(128u64) }),
+    }
+    assert google_encode_request(off_128, cfg) == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":false,\"thinkingBudget\":128}}}"
+
+    let level_req = Request {
+        model: "gemini-3-pro",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { include_thoughts: .Some(true), level: "high" }),
+    }
+    assert google_encode_request(level_req, cfg) == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"high\"}}}"
+
+    let seed_zero = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        seed: .Some(0u64),
+    }
+    assert google_encode_request(seed_zero, cfg) == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"seed\":0}}"
+
+    let top_k_zero = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        top_k: .Some(0u64),
+    }
+    assert google_encode_request(top_k_zero, cfg) == "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"hi\"}]}],\"generationConfig\":{\"topK\":0}}"
+
+    // Empty reasoning and malformed raw floats omit thinkingConfig and generationConfig.
+    let empty_opts = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        top_p_raw: .Some("Infinity"),
+        frequency_penalty_raw: .Some(".5"),
+        presence_penalty_raw: .Some("1,2"),
+        reasoning: .Some(RequestReasoning {}),
+    }
+    assert google_encode_request(empty_opts, cfg) == def_body
+}
+
+// --- Extracted from src/proto_google.blood ---
+
+priv fn gglt_try_feed(mut st: GoogleStreamState, data: str, mut out: Vec<StreamEvent>) -> Option<Error> {
+    let r: Option<Error> = try {
+        google_feed_data(mut st, data, mut out)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    r
+}
+
+priv fn gglt_try_finish(mut st: GoogleStreamState, mut out: Vec<StreamEvent>, mode: FinishMode) -> Option<Error> {
+    let r: Option<Error> = try {
+        google_finish(mut st, mut out, mode)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    r
+}
+
+priv fn gglt_tool_ids(evs: Vec<StreamEvent>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for i in 0..evs.len() {
+        if evs[i] is .ToolCall { id, .. } { ids.push(id.clone()) }
+    }
+    ids
+}
+
+priv fn gglt_err_matches(err_opt: Option<Error>, want_kind: ErrorKind, want_retryable: bool) -> bool {
+    match err_opt {
+        .Some(e) => e.kind == want_kind && e.retryable == want_retryable,
+        .None => false,
+    }
+}
+
+test "ggl allocates unique fallback ids for repeated supplier call ids" {
+    let st_diff = GoogleStreamState.new()
+    let out_diff: Vec<StreamEvent> = []
+    google_feed_data(mut st_diff, "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}},{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"b\"}}}]},\"finishReason\":\"STOP\"}]}", mut out_diff)?
+    google_finish(mut st_diff, mut out_diff, .RequireReason)?
+    let diff_ids: Vec<str> = gglt_tool_ids(out_diff)
+    assert diff_ids.len() == 2 && diff_ids[0] == "dup" && diff_ids[1] != "dup" && diff_ids[1].starts_with("tool_")
+
+    let st_same = GoogleStreamState.new()
+    let out_same: Vec<StreamEvent> = []
+    google_feed_data(mut st_same, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}}]}}]}", mut out_same)?
+    google_feed_data(mut st_same, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"dup\",\"name\":\"lookup\",\"args\":{\"q\":\"a\"}}}]}}]}", mut out_same)?
+    google_feed_data(mut st_same, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"tool_1\",\"name\":\"lookup\",\"args\":{\"q\":\"c\"}}}]},\"finishReason\":\"STOP\"}]}", mut out_same)?
+    google_finish(mut st_same, mut out_same, .RequireReason)?
+    let same_ids: Vec<str> = gglt_tool_ids(out_same)
+    assert same_ids.len() == 3 && same_ids[0] == "dup" && same_ids[1] == "tool_2" && same_ids[2] == "tool_1"
+}
+
+test "ggl rejects malformed candidates, content, and parts before STOP releases tools" {
+    let fc: str = "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"g1\",\"name\":\"read\",\"args\":{\"k\":1}}}]}}]}"
+    let bad_frames: Vec<str> = [
+        "{\"candidates\":[{\"content\":{\"parts\":{}},\"finishReason\":\"STOP\"}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":\"bad\"},\"finishReason\":\"STOP\"}]}",
+        "{\"candidates\":[{\"content\":\"bad\",\"finishReason\":\"STOP\"}]}",
+        "{\"candidates\":[{\"content\":[],\"finishReason\":\"STOP\"}]}",
+        "{\"candidates\":[\"bad\"]}",
+        "{\"candidates\":[null]}",
+        "{\"candidates\":{}}",
+    ]
+    let all_bad_ok: bool = true
+    for bi in 0..bad_frames.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        let e0: Option<Error> = gglt_try_feed(mut st, fc, mut out)
+        let e1: Option<Error> = gglt_try_feed(mut st, bad_frames[bi], mut out)
+        let e2: Option<Error> = gglt_try_finish(mut st, mut out, .RequireReason)
+        let e3: Option<Error> = gglt_try_finish(mut st, mut out, .AllowPartial)
+        let row_ok: bool = e0.is_none()
+            && gglt_err_matches(e1, .InvalidOutput, false)
+            && gglt_err_matches(e2, .InvalidOutput, false)
+            && e3.is_none()
+            && st.failed_error.is_some()
+            && st.finish_reason.is_none()
+            && gglt_tool_ids(out).len() == 0
+        if !row_ok { all_bad_ok = false }
+    }
+    assert all_bad_ok
+
+    let st_ok = GoogleStreamState.new()
+    let out_ok: Vec<StreamEvent> = []
+    google_feed_data(mut st_ok, "{\"candidates\":null}", mut out_ok)?
+    google_feed_data(mut st_ok, "{\"candidates\":[{\"content\":null}]}", mut out_ok)?
+    google_feed_data(mut st_ok, "{\"candidates\":[{\"content\":{\"parts\":null},\"finishReason\":\"STOP\"}]}", mut out_ok)?
+    google_finish(mut st_ok, mut out_ok, .RequireReason)?
+    assert st_ok.finish_reason == .Some(.Stop)
+}
+
+test "ggl marks recoverable malformed finish reasons retryable" {
+    let rec: Vec<str> = ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "MALFORMED_RESPONSE"]
+    let rec_ok: bool = true
+    for i in 0..rec.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        let raw_r: str = rec[i]
+        let frame: str = "{\"candidates\":[{\"finishReason\":\"${raw_r}\"}]}"
+        if !gglt_err_matches(gglt_try_feed(mut st, frame, mut out), .IncompleteStream, true) {
+            rec_ok = false
+        }
+    }
+    assert rec_ok
+
+    let perm: Vec<str> = ["NO_IMAGE", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE"]
+    let perm_ok: bool = true
+    for i in 0..perm.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        let raw_p: str = perm[i]
+        let frame: str = "{\"candidates\":[{\"finishReason\":\"${raw_p}\"}]}"
+        if !gglt_err_matches(gglt_try_feed(mut st, frame, mut out), .InvalidOutput, false) {
+            perm_ok = false
+        }
+    }
+    assert perm_ok
+}
+
+priv fn gglt_feed_all(frames: Vec<str>) -> Vec<StreamEvent> fails { Error } {
+    let st = GoogleStreamState.new()
+    let out: Vec<StreamEvent> = []
+    for i in 0..frames.len() {
+        google_feed_data(mut st, frames[i], mut out)?
+    }
+    google_finish(mut st, mut out, .RequireReason)?
+    out
+}
+
+priv fn gglt_collect_parts(evs: Vec<StreamEvent>) -> Option<Vec<Part>> {
+    let parts: Vec<Part> = []
+    let t_open: bool = false
+    let t_buf = std.bytes.Bytes.new()
+    let r_open: bool = false
+    let r_buf = std.bytes.Bytes.new()
+    for i in 0..evs.len() {
+        if evs[i] is .TextStart {
+            if t_open || r_open { return .None }
+            t_open = true
+        } else if evs[i] is .TextDelta { text, .. } {
+            if !t_open { return .None }
+            t_buf.push_str(text)
+        } else if evs[i] is .TextEnd { thought_signature, .. } {
+            if !t_open { return .None }
+            t_open = false
+            parts.push(Part.Text { text: t_buf.to_str() ?? "", thought_signature: thought_signature.clone() })
+            t_buf.clear()
+        } else if evs[i] is .ReasoningStart {
+            if r_open || t_open { return .None }
+            r_open = true
+        } else if evs[i] is .ReasoningDelta { text, .. } {
+            if !r_open { return .None }
+            r_buf.push_str(text)
+        } else if evs[i] is .ReasoningEnd { signature, .. } {
+            if !r_open { return .None }
+            r_open = false
+            parts.push(Part.Reasoning { text: r_buf.to_str() ?? "", signature: signature.clone(), protocol: "google" })
+            r_buf.clear()
+        }
+    }
+    if t_open || r_open { return .None }
+    .Some(parts)
+}
+
+priv fn gglt_roundtrip_summary(evs: Vec<StreamEvent>) -> str {
+    let .Some(parts) = gglt_collect_parts(evs) else { return "BAD_ORDER" }
+    let req = Request {
+        model: "test-model",
+        messages: [Message { role: .Assistant, parts }],
+    }
+    let enc: str = google_encode_request(req, provider_google("k"))
+    let root_opt: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(enc)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    let .Some(root) = root_opt else { return "BAD_JSON" }
+    let .Some(contents) = ai.internal.json_get(root, "contents") else { return "BAD_CONTENTS" }
+    let .Some(m0) = ais_opt_at(contents, 0) else { return "BAD_M0" }
+    let .Some(.List { items }) = ai.internal.json_get(m0, "parts") else { return "BAD_PARTS" }
+    let out = std.bytes.Bytes.new()
+    for pi in 0..items.len() {
+        if pi > 0 { out.push_byte('|') }
+        let p: std.json.Value = items.get(pi).clone()
+        let is_t: bool = ai.internal.json_bool(p, "thought") ?? false
+        let txt: str = ai.internal.json_str(p, "text") ?? "!"
+        let sig: str = ai.internal.json_str(p, "thoughtSignature") ?? "-"
+        if is_t { out.push_byte('R') } else { out.push_byte('T') }
+        out.push_byte(':')
+        out.push_str(txt)
+        out.push_byte(':')
+        out.push_str(sig)
+    }
+    out.to_str() ?? ""
+}
+
+test "ggl closes signed text spans across adjacent signed and unsigned parts" {
+    let one: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\",\"thoughtSignature\":\"A\"},{\"text\":\"second\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(one) == "T:first:A|T:second:B"
+
+    let two: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\",\"thoughtSignature\":\"A\"}]}}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"second\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(two) == "T:first:A|T:second:B"
+
+    let same: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\",\"thoughtSignature\":\"A\"},{\"text\":\"second\",\"thoughtSignature\":\"A\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(same) == "T:first:A|T:second:A"
+
+    let trailing_unsigned: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\",\"thoughtSignature\":\"A\"},{\"text\":\"tail\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(trailing_unsigned) == "T:first:A|T:tail:-"
+
+    let leading_unsigned: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"pre\"},{\"text\":\"post\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(leading_unsigned) == "T:prepost:B"
+
+    let trailing_empty_sig: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"pre\"},{\"text\":\"\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(trailing_empty_sig) == "T:pre:B"
+
+    let trailing_empty: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\",\"thoughtSignature\":\"A\"},{\"text\":\"\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(trailing_empty) == "T:first:A"
+
+    let signed_then_empty_sig: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"first\",\"thoughtSignature\":\"A\"},{\"text\":\"\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(signed_then_empty_sig) == "T:first:A|T::B"
+
+    let empty_sig_then_unsigned: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thoughtSignature\":\"A\"},{\"text\":\"tail\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(empty_sig_then_unsigned) == "T::A|T:tail:-"
+
+    let streamed_two: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"a\"},{\"text\":\"\",\"thoughtSignature\":\"A\"},{\"text\":\"b\"},{\"text\":\"\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(streamed_two) == "T:a:A|T:b:B"
+}
+
+test "ggl closes signed reasoning spans across adjacent signed and unsigned parts" {
+    let one: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\",\"thoughtSignature\":\"A\"},{\"thought\":true,\"text\":\"p2\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(one) == "R:p1:A|R:p2:B"
+
+    let two: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\",\"thoughtSignature\":\"A\"}]}}]}",
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p2\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(two) == "R:p1:A|R:p2:B"
+
+    let trailing_unsigned: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\",\"thoughtSignature\":\"A\"},{\"thought\":true,\"text\":\"p2\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(trailing_unsigned) == "R:p1:A|R:p2:-"
+
+    let leading_unsigned: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\"},{\"thought\":true,\"text\":\"p2\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(leading_unsigned) == "R:p1p2:B"
+
+    let trailing_empty_sig: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\"},{\"thought\":true,\"text\":\"\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(trailing_empty_sig) == "R:p1:B"
+
+    let trailing_empty: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\",\"thoughtSignature\":\"A\"},{\"thought\":true,\"text\":\"\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(trailing_empty) == "R:p1:A"
+
+    let signed_then_empty_sig: Vec<StreamEvent> = gglt_feed_all([
+        "{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"p1\",\"thoughtSignature\":\"A\"},{\"thought\":true,\"text\":\"\",\"thoughtSignature\":\"B\"}]},\"finishReason\":\"STOP\"}]}",
+    ])?
+    assert gglt_roundtrip_summary(signed_then_empty_sig) == "R:p1:A|R::B"
+}
+
+test "ggl validates temperature_raw and tool parameters_json" {
+    let config = provider_google("k")
+    let bad_temps: Vec<str> = ["Infinity", "not-a-num"]
+    for i in 0u64..bad_temps.len() {
+        let req = Request {
+            model: "gemini-2.5-flash",
+            messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+            temperature_raw: .Some(bad_temps[i].clone()),
+        }
+        let body = google_encode_request(req, config)
+        let root = std.json.decode<std.json.Value>(body)?
+        assert ai.internal.json_get(root, "generationConfig").is_none()
+    }
+
+    let ok_req = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        temperature_raw: .Some("0.25"),
+        tools: [
+            ToolDef { name: "bad", description: "d", parameters_json: "{bad" },
+            ToolDef { name: "arr", description: "d", parameters_json: "[1]" },
+            ToolDef { name: "ok", description: "d", parameters_json: " { \"type\" : \"object\" , \"properties\" : { \"q\" : { \"type\" : \"string\" } } } " },
+        ],
+    }
+    let ok_body = google_encode_request(ok_req, config)
+    let ok_root = std.json.decode<std.json.Value>(ok_body)?
+    let .Some(gen_v) = ai.internal.json_get(ok_root, "generationConfig") else { assert false; return }
+    let .Some(temp_v) = ai.internal.json_get(gen_v, "temperature") else { assert false; return }
+    assert std.json.encode<std.json.Value>(temp_v) == "0.25"
+    let .Some(tools_v) = ai.internal.json_get(ok_root, "tools") else { assert false; return }
+    let .Some(entry0) = ais_opt_at(tools_v, 0u64) else { assert false; return }
+    let .Some(decls) = ai.internal.json_get(entry0, "functionDeclarations") else { assert false; return }
+    let .Some(d0) = ais_opt_at(decls, 0u64) else { assert false; return }
+    let .Some(d1) = ais_opt_at(decls, 1u64) else { assert false; return }
+    let .Some(d2) = ais_opt_at(decls, 2u64) else { assert false; return }
+    let .Some(s0) = ai.internal.json_get(d0, "parametersJsonSchema") else { assert false; return }
+    let .Some(s1) = ai.internal.json_get(d1, "parametersJsonSchema") else { assert false; return }
+    let .Some(s2) = ai.internal.json_get(d2, "parametersJsonSchema") else { assert false; return }
+    assert std.json.encode<std.json.Value>(s0) == "{}"
+    assert std.json.encode<std.json.Value>(s1) == "{}"
+    assert std.json.encode<std.json.Value>(s2) == "{\"type\":\"object\",\"properties\":{\"q\":{\"type\":\"string\"}}}"
+}
+
+test "ggl_apply_usage tracks cache, tool prompt, thoughts, cost precedence, and total recomputation" {
+    let st = GoogleStreamState.new()
+
+    // Explicit totalTokenCount wins; usageMetadata.cost beats frame_cost.
+    let d1 = std.json.Doc.parse("{\"promptTokenCount\":100,\"toolUsePromptTokenCount\":25,\"cachedContentTokenCount\":40,\"candidatesTokenCount\":10,\"thoughtsTokenCount\":15,\"totalTokenCount\":200,\"cost\":0.125}")?
+    ggl_apply_usage(mut st, d1.root(), .Some(0.5))
+    assert st.usage.input_tokens == 125u64
+    assert st.usage.cache_read_tokens == 40u64
+    assert st.usage.reasoning_tokens == 15u64
+    assert st.usage.output_tokens == 25u64
+    assert st.usage.total_tokens == 200u64
+    assert st.usage.has_cost && st.usage.cost_usd == 0.125
+
+    // Cache-only update preserves explicit total; absent usageMetadata.cost falls back to frame_cost.
+    let d2 = std.json.Doc.parse("{\"cachedContentTokenCount\":50}")?
+    ggl_apply_usage(mut st, d2.root(), .Some(0.25))
+    assert st.usage.input_tokens == 125u64
+    assert st.usage.cache_read_tokens == 50u64
+    assert st.usage.output_tokens == 25u64
+    assert st.usage.total_tokens == 200u64
+    assert st.usage.has_cost && st.usage.cost_usd == 0.25
+
+    // Updating a count without totalTokenCount clears explicit total and recomputes; negative cost with no frame_cost keeps prior cost.
+    let d3 = std.json.Doc.parse("{\"candidatesTokenCount\":30,\"cost\":-1.0}")?
+    ggl_apply_usage(mut st, d3.root(), .None)
+    assert st.usage.output_tokens == 45u64
+    assert st.usage.total_tokens == 170u64
+    assert st.explicit_total_tokens.is_none()
+    assert st.usage.has_cost && st.usage.cost_usd == 0.25
+
+    // Updating toolUsePromptTokenCount and thoughtsTokenCount recomputes both totals; negative cost falls back to frame_cost.
+    let d4 = std.json.Doc.parse("{\"toolUsePromptTokenCount\":5,\"thoughtsTokenCount\":20,\"cost\":-2.0}")?
+    ggl_apply_usage(mut st, d4.root(), .Some(0.75))
+    assert st.usage.input_tokens == 105u64
+    assert st.usage.reasoning_tokens == 20u64
+    assert st.usage.output_tokens == 50u64
+    assert st.usage.total_tokens == 155u64
+    assert st.usage.has_cost && st.usage.cost_usd == 0.75
+
+    // Fresh state without totalTokenCount or cost computes total from input + output and leaves has_cost false.
+    let st_fresh = GoogleStreamState.new()
+    let d5 = std.json.Doc.parse("{\"promptTokenCount\":7,\"thoughtsTokenCount\":3}")?
+    ggl_apply_usage(mut st_fresh, d5.root(), .None)
+    assert st_fresh.usage.input_tokens == 7u64
+    assert st_fresh.usage.reasoning_tokens == 3u64
+    assert st_fresh.usage.output_tokens == 3u64
+    assert st_fresh.usage.total_tokens == 10u64
+    assert !st_fresh.usage.has_cost
+}
+
+priv struct GglrtToolChoiceCase {
+    priv choice: ToolChoice,
+    priv want_mode: str,
+    priv want_allowed: Option<str>,
+}
+
+test "google_encode_request maps all four tool choices and scopes allowedFunctionNames to Named" {
+    let config = provider_google("k")
+    let cases: Vec<GglrtToolChoiceCase> = [
+        GglrtToolChoiceCase { choice: .Auto, want_mode: "AUTO", want_allowed: .None },
+        GglrtToolChoiceCase { choice: .Disabled, want_mode: "NONE", want_allowed: .None },
+        GglrtToolChoiceCase { choice: .Required, want_mode: "ANY", want_allowed: .None },
+        GglrtToolChoiceCase { choice: .Named { name: "lookup" }, want_mode: "ANY", want_allowed: .Some("lookup") },
+    ]
+    for i in 0u64..cases.len() {
+        let req = Request {
+            model: "gemini-2.5-flash",
+            messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+            tools: [ToolDef { name: "lookup", description: "d", parameters_json: "{}" }],
+            tool_choice: .Some(cases[i].choice.clone()),
+        }
+        let body = google_encode_request(req, config)
+        let root = std.json.decode<std.json.Value>(body)?
+        let .Some(tc) = ai.internal.json_get(root, "toolConfig") else {
+            assert false
+            return
+        }
+        let .Some(fcc) = ai.internal.json_get(tc, "functionCallingConfig") else {
+            assert false
+            return
+        }
+        assert ai.internal.json_str(fcc, "mode") == .Some(cases[i].want_mode.clone())
+        match cases[i].want_allowed {
+            .Some(name) => {
+                let .Some(allowed) = ai.internal.json_get(fcc, "allowedFunctionNames") else {
+                    assert false
+                    return
+                }
+                assert std.json.encode<std.json.Value>(allowed) == "[\"${name}\"]"
+            }
+            .None => assert ai.internal.json_get(fcc, "allowedFunctionNames").is_none(),
+        }
+    }
+}
+
+test "ggl latches promptFeedback.blockReason and ignores FINISH_REASON_UNSPECIFIED" {
+    let st_blk = GoogleStreamState.new()
+    let out_blk: Vec<StreamEvent> = []
+    google_feed_data(mut st_blk, "{\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c0\",\"name\":\"read\",\"args\":{}}}]}}]}", mut out_blk)?
+    let .Some(err) = gglt_try_feed(mut st_blk, "{\"promptFeedback\":{\"blockReason\":\" SAFETY \"}}", mut out_blk) else {
+        assert false
+        return
+    }
+    assert err.kind == .ContentFilter && !err.retryable && err.message == "SAFETY"
+    assert st_blk.failed_error.is_some() && st_blk.pending_tools.len() == 0u64
+    assert gglt_err_matches(gglt_try_finish(mut st_blk, mut out_blk, .RequireReason), .ContentFilter, false)
+
+    let st_u = GoogleStreamState.new()
+    let out_u: Vec<StreamEvent> = []
+    google_feed_data(mut st_u, "{\"candidates\":[{\"finishReason\":\"FINISH_REASON_UNSPECIFIED\",\"content\":{\"parts\":[{\"text\":\"hi\"}]}}]}", mut out_u)?
+    assert st_u.finish_reason.is_none()
+    assert gglt_err_matches(gglt_try_finish(mut st_u, mut out_u, .RequireReason), .IncompleteStream, true)
+    google_feed_data(mut st_u, "{\"candidates\":[{\"finishReason\":\"STOP\",\"content\":{\"parts\":[{\"text\":\"!\"}]}}]}", mut out_u)?
+    google_finish(mut st_u, mut out_u, .RequireReason)?
+    assert st_u.failed_error.is_none() && gglrt_join_text(out_u) == "hi!" && gglrt_has_finish_reason(out_u, .Stop)
+}
+
+test "ggl rejects non-object usageMetadata before StepStart and skips empty error.message" {
+    let bad_usage: Vec<str> = [
+        "{\"usageMetadata\":123}",
+        "{\"usageMetadata\":\"bad\"}",
+        "{\"usageMetadata\":true}",
+        "{\"usageMetadata\":[]}",
+    ]
+    for i: u64 in 0u64..bad_usage.len() {
+        let st = GoogleStreamState.new()
+        let out: Vec<StreamEvent> = []
+        assert gglt_err_matches(gglt_try_feed(mut st, bad_usage[i], mut out), .InvalidOutput, false)
+        assert st.failed_error.is_some() && !st.step_started && out.len() == 0u64
+    }
+
+    let st_null = GoogleStreamState.new()
+    let out_null: Vec<StreamEvent> = []
+    google_feed_data(mut st_null, "{\"usageMetadata\":null,\"candidates\":[{\"finishReason\":\"STOP\"}]}", mut out_null)?
+    google_finish(mut st_null, mut out_null, .RequireReason)?
+    assert st_null.failed_error.is_none() && st_null.finish_reason == .Some(.Stop)
+
+    let st_err = GoogleStreamState.new()
+    let out_err: Vec<StreamEvent> = []
+    let .Some(err) = gglt_try_feed(mut st_err, "{\"error\":{\"code\":503,\"status\":\"UNAVAILABLE\",\"message\":\"\"}}", mut out_err) else {
+        assert false
+        return
+    }
+    assert err.kind == .ProviderInternal && err.status == 503u16 && err.retryable && err.message == "provider error"
+}
+
+test "ggl maps policy finish reasons, surfaces finishMessage, and gates cacheControl on google" {
+    let reasons: Vec<str> = ["ESCALATION", "PUP_LIMITED_DISABLED"]
+    for i in 0u64..reasons.len() {
+        let st = CodecState.new(.Google)
+        let out: Vec<StreamEvent> = []
+        let frame = "{\"candidates\":[{\"finishReason\":\"${reasons[i]}\",\"finishMessage\":\"Blocked by policy.\"}]}"
+        st.feed(frame, mut out)?
+        st.finish(mut out, .RequireReason)?
+        assert st.finish_reason() == .Some(.ContentFilter)
+        assert st.raw_finish() == reasons[i]
+        assert st.finish_detail() == .Some("Blocked by policy.")
+    }
+
+    let st_empty = GoogleStreamState.new()
+    let out_empty: Vec<StreamEvent> = []
+    google_feed_data(mut st_empty, "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"finishMessage\":\"\"}]}", mut out_empty)?
+    google_finish(mut st_empty, mut out_empty, .RequireReason)?
+    assert st_empty.finish_detail().is_none()
+
+    let st_null = GoogleStreamState.new()
+    let out_null: Vec<StreamEvent> = []
+    google_feed_data(mut st_null, "{\"candidates\":[{\"finishReason\":\"SAFETY\",\"finishMessage\":null}]}", mut out_null)?
+    google_finish(mut st_null, mut out_null, .RequireReason)?
+    assert st_null.finish_detail().is_none()
+
+    let st_bad = GoogleStreamState.new()
+    let out_bad: Vec<StreamEvent> = []
+    assert gglt_err_matches(
+        gglt_try_feed(mut st_bad, "{\"candidates\":[{\"finishReason\":\"STOP\",\"finishMessage\":42}]}", mut out_bad),
+        .InvalidOutput,
+        false,
+    )
+
+    let req = Request {
+        model: "gemini-2.5-flash",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        cache_policy: .Some(.Disabled),
+    }
+    let g_body = google_encode_request(req, provider_google("k"))
+    assert g_body.contains("\"cacheControl\":{\"mode\":\"OFF\"}")
+    let v_cfg = provider_with_protocol("google-vertex", .Google, "https://aiplatform.googleapis.com", "")
+    assert !google_encode_request(req, v_cfg).contains("cacheControl")
+    assert !google_encode_request(req, provider_opencode_for(.Google, "k")).contains("cacheControl")
+
+    // cachedContent omits systemInstruction, tools, and toolConfig.
+    let cached_req = Request {
+        model: "gemini-2.5-flash",
+        system: "Be concise.",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Auto),
+        cached_content: "cachedContents/abc123",
+    }
+    let cached_body = google_encode_request(cached_req, provider_google("k"))
+    assert cached_body.contains("\"cachedContent\":\"cachedContents/abc123\"")
+    assert !cached_body.contains("systemInstruction")
+    assert !cached_body.contains("\"tools\"")
+    assert !cached_body.contains("toolConfig")
+
+    // thinkingBudget is omitted on Gemini 4+ (including models/ prefix and gemini-live-) and alongside thinkingLevel.
+    assert ggl_rejects_thinking_budget("gemini-4-pro")
+    assert ggl_rejects_thinking_budget("models/gemini-4")
+    assert ggl_rejects_thinking_budget("publishers/google/models/gemini-live-4.0-flash")
+    assert ggl_rejects_thinking_budget("gemini-10-flash")
+    assert !ggl_rejects_thinking_budget("gemini-3-pro")
+    assert !ggl_rejects_thinking_budget("gemini-2.5-flash")
+    assert !ggl_rejects_thinking_budget("gemini-4foo")
+    let g4_req = Request {
+        model: "models/gemini-4-pro",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { include_thoughts: .Some(true), budget_tokens: .Some(1024u64) }),
+    }
+    let g4_body = google_encode_request(g4_req, provider_google("k"))
+    assert g4_body.contains("\"includeThoughts\":true")
+    assert !g4_body.contains("thinkingBudget")
+    let both_req = Request {
+        model: "gemini-3-pro",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { budget_tokens: .Some(1024u64), level: "high" }),
+    }
+    let both_body = google_encode_request(both_req, provider_google("k"))
+    assert both_body.contains("\"thinkingLevel\":\"high\"")
+    assert !both_body.contains("thinkingBudget")
+}

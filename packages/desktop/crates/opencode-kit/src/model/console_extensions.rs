@@ -77,6 +77,10 @@ pub fn console_mcps(entries: &[Value], active: Option<&[Value]>) -> Vec<ConsoleM
         }
         let Some(servers) = entry["info"]["mcp"]["servers"].as_object() else { continue };
         for (name, config) in servers {
+            // A bare `{ "disabled": true }` disables the inherited server without replacing it.
+            if config.get("type").is_none() {
+                continue;
+            }
             effective.insert(name.as_str(), config);
         }
     }

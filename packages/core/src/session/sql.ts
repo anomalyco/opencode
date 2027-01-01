@@ -90,7 +90,23 @@ export const SessionTable = sqliteTable(
   (table) => [
     index("session_v2_project_idx").on(table.project_id),
     index("session_v2_workspace_idx").on(table.workspace_id),
-    index("session_v2_parent_time_updated_idx").on(table.parent_id, table.time_updated),
+    index("session_v2_time_updated_id_idx").on(table.time_updated, table.id),
+    index("session_v2_parent_updated_id_idx").on(table.parent_id, table.time_updated, table.id),
+    index("session_v2_project_parent_updated_id_idx").on(
+      table.project_id,
+      table.parent_id,
+      table.time_updated,
+      table.id,
+    ),
+    index("session_v2_directory_parent_updated_id_idx").on(
+      table.directory,
+      table.parent_id,
+      table.time_updated,
+      table.id,
+    ),
+    index("session_v2_fork_idx")
+      .on(table.fork_session_id, table.time_updated, table.id)
+      .where(sql`${table.fork_session_id} is not null`),
     index("session_v2_time_suspended_idx")
       .on(table.time_suspended)
       .where(sql`${table.time_suspended} is not null`),

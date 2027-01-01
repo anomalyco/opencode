@@ -30,7 +30,7 @@ pub use fetch::{
     bind_preview_tab, bind_preview_tab_for, has_pending_preview_work, pump_preview_fetches,
     revoke_preview_binding,
 };
-pub use reload::{PreviewReload, plan_preview_reload};
+pub use reload::{PreviewReload, can_navigate_preview_in_place, plan_preview_reload};
 
 use super::activity::mark_browser_tab_unseen;
 use super::host::{BrowserPaneTarget, BrowserSurfaceHost, browser_panel_key};
@@ -109,8 +109,7 @@ pub fn browser_session_directory(app: &dyn BrowserSurfaceHost, sid: &str) -> Str
 
 /// Resolves `sid`'s workspace directory strictly on `owner` when provided (otherwise via
 /// `App::browser_server_for_session`, never falling back to `app.draft_dir()` off-active),
-/// consulting `fallback_dir` (e.g. an in-flight RPC attachment's `location.directory`) while
-/// `BROWSER_RPC.sessions` is temporarily taken during poll dispatch.
+/// consulting `fallback_dir` when the session is not yet indexed locally.
 pub fn browser_session_directory_for(
     app: &dyn BrowserSurfaceHost,
     owner: Option<&ServerKey>,
@@ -126,7 +125,6 @@ pub fn browser_session_directory_for(
     {
         return app
             .parked_session_directory(key, sid)
-            .or_else(|| app.rpc_session_directory(key, sid))
             .or_else(|| fallback.map(str::to_owned))
             .or_else(|| app.open_tab_directory(key, sid))
             .unwrap_or_default();
@@ -135,7 +133,6 @@ pub fn browser_session_directory_for(
         .map(|info| info.directory.as_str())
         .filter(|d| !d.is_empty())
         .map(str::to_owned)
-        .or_else(|| app.rpc_session_directory(active, sid))
         .or_else(|| fallback.map(str::to_owned))
         .or_else(|| app.open_tab_directory(active, sid))
         .unwrap_or_else(|| {
@@ -427,6 +424,7 @@ pub fn finish_opened_browser_tab_for(
     if is_agent {
         mark_browser_tab_unseen(app, id);
     }
+    crate::browse::pairing::on_new_browser_tab_opened(app);
     id
 }
 

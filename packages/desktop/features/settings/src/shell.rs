@@ -68,7 +68,7 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
 pub(crate) fn groups_with(_s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
     let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts];
-    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers];
+    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers, Page::Devices];
     let mut tools = vec![Page::Terminal];
     let mut last = Vec::new();
     for p in plugin_pages {
@@ -98,6 +98,7 @@ fn is_builtin_page_visible(_s: &dyn SettingsHost, page: &Page) -> bool {
             | Page::Extensions
             | Page::Projects
             | Page::Servers
+            | Page::Devices
             | Page::Terminal
             | Page::Experimental
             | Page::About
@@ -314,6 +315,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
     match page {
         Page::Providers => s.now_minute_ms().hash(&mut h),
         Page::Worktrees => (opencode_kit::model::project_sandboxes_version(), s.now_minute_ms()).hash(&mut h),
+        Page::Devices => (s.settings_pages().devices.stamp(), s.now_minute_ms()).hash(&mut h),
         Page::Project(_, tab) => {
             opencode_kit::model::project_sandboxes_version().hash(&mut h);
             match tab {

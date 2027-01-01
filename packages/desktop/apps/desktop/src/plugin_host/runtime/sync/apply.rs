@@ -36,10 +36,6 @@ pub(super) fn stop_plugin_in_window(app: &mut App, id: &str, auth: &PluginAuth) 
         dormant::forget(app, id);
         changed |= transition_stopped(app, idx);
     }
-    #[cfg(not(target_arch = "wasm32"))]
-    if id == crate::surfaces::browser::PLUGIN {
-        crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
-    }
     changed
 }
 
@@ -58,10 +54,6 @@ pub(super) fn apply_settled_state(app: &mut App, id: &str, auth: &PluginAuth) ->
     {
         start_or_doze_enabled(app, idx);
         changed = true;
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    if id == crate::surfaces::browser::PLUGIN {
-        crate::surfaces::browser::rpc::on_browser_plugin_changed(app);
     }
     changed
 }

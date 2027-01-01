@@ -366,6 +366,20 @@ describe("SessionModelRequest.unsupportedParts audio and video", () => {
       TextPart.make('ERROR: Cannot read "clip.mp4" (the responses API does not support video input). Inform the user.'),
     ])
   })
+
+  test("carries audio and video to AI SDK models, as the model's modalities allow", () => {
+    const audio = Message.user({ type: "media", media: Media.base64("AAAA", "audio/wav"), filename: "clip.wav" })
+    const video = Message.user({ type: "media", media: Media.base64("AAAA", "video/mp4"), filename: "clip.mp4" })
+
+    expect(unsupportedParts([audio], capabilities(["text", "audio"]), "custom", "ai-sdk")[0]).toBe(audio)
+    expect(unsupportedParts([audio], capabilities(["text"]), "custom", "ai-sdk")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.wav" (this model does not support audio input). Inform the user.'),
+    ])
+    expect(unsupportedParts([video], capabilities(["text", "video"]), "custom", "ai-sdk")[0]).toBe(video)
+    expect(unsupportedParts([video], capabilities(["text", "audio"]), "custom", "ai-sdk")[0]?.content).toEqual([
+      TextPart.make('ERROR: Cannot read "clip.mp4" (this model does not support video input). Inform the user.'),
+    ])
+  })
 })
 
 describe("SessionModelRequest.boundMedia", () => {

@@ -54,25 +54,25 @@ impl Transport for MockTransport {
 fn json_response(status: u16, body: Value) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), "application/json".into());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(async move {
+        Box::pin(futures_util::stream::once(async move {
             Ok(Bytes::from(serde_json::to_vec(&body).unwrap()))
         })),
-    }
+    )
 }
 
 fn text_response(status: u16, content_type: &str, body: String) -> HttpResponse {
     let mut headers = BTreeMap::new();
     headers.insert("content-type".into(), content_type.into());
-    HttpResponse {
+    HttpResponse::new(
         status,
         headers,
-        body: Box::pin(futures_util::stream::once(
+        Box::pin(futures_util::stream::once(
             async move { Ok(Bytes::from(body)) },
         )),
-    }
+    )
 }
 
 fn sse_events(events: &[Value]) -> HttpResponse {
@@ -179,12 +179,9 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
 
     let stream = opencode_ai::EventStream::new(Box::pin(futures_util::stream::iter([
         Ok(StreamEvent::Compaction(encrypted.clone())),
-        Ok(StreamEvent::Finish(opencode_ai::FinishEvent {
-            finish: opencode_ai::FinishDetails::new(opencode_ai::FinishReason::Stop),
-            usage: None,
-            message: None,
-            native: None,
-        })),
+        Ok(StreamEvent::Finish(opencode_ai::FinishEvent::new(
+            opencode_ai::FinishDetails::new(opencode_ai::FinishReason::Stop),
+        ))),
     ])));
     let res = stream.collect_response().await.unwrap();
     // Compaction part must never bleed into visible assistant text.
@@ -196,10 +193,7 @@ async fn compaction_part_serialization_representation_and_fold_isolation() {
     ));
 
     // CompactionResponse serializes `replacement` without a `messages` alias.
-    let resp = CompactionResponse {
-        replacement: vec![Message::assistant(res.message)],
-        usage: None,
-    };
+    let resp = CompactionResponse::new(vec![Message::assistant(res.message)]);
     let val = serde_json::to_value(&resp).unwrap();
     assert!(val.get("replacement").is_some());
     assert!(val.get("messages").is_none());
@@ -489,11 +483,9 @@ async fn explicit_compaction_lowers_cache_ttl() {
         .model("gpt-5.4-mini");
 
     for secs in [24 * 3600, 3600] {
-        let req =
-            TextRequest::prompt(model.clone(), "hello").cache(CachePolicy::Custom(CacheOptions {
-                ttl: Some(std::time::Duration::from_secs(secs)),
-                ..Default::default()
-            }));
+        let req = TextRequest::prompt(model.clone(), "hello").cache(CachePolicy::Custom(
+            CacheOptions::new().ttl(std::time::Duration::from_secs(secs)),
+        ));
         client.compact(req).await.unwrap();
     }
 

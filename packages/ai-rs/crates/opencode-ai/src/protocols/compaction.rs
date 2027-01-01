@@ -7,13 +7,10 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-#[cfg(feature = "openai-responses")]
-use crate::api::ApiImpl;
-use crate::api::CompactionProtocol;
+use crate::api::{ApiImpl, CompactionProtocol};
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
 #[cfg(feature = "openai-responses")]
@@ -31,7 +28,9 @@ use crate::protocols::prepare::{plan_tool_updates, strip_effort_updates};
 use crate::protocols::shared::flatten_request;
 #[cfg(feature = "openai-responses")]
 use crate::protocols::shared::mint_item_id;
-use crate::protocols::shared::{apply_openai_request_ttl, join_url, prompt_cache_key};
+use crate::protocols::shared::{
+    JsonRequestSpec, apply_openai_request_ttl, build_json_request, prompt_cache_key,
+};
 #[cfg(feature = "openai-responses")]
 use crate::schema::events::CompactionCheckpointResponse;
 use crate::schema::events::CompactionResponse;
@@ -48,7 +47,7 @@ use crate::transport::WebSocketOptions;
 use crate::transport::sse::{SseOptions, SseStream};
 #[cfg(feature = "openai-responses")]
 use crate::transport::websocket::{FrameStream, WebSocketChannelExchange, WebSocketSource};
-use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor};
+use crate::transport::{BoxFuture, HttpMiddleware, RequestExecutor};
 
 /// Allowed top-level wire keys on `POST /responses/compact` before lowered `NativeOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
@@ -336,41 +335,23 @@ async fn send_endpoint_compaction(
         .as_deref()
         .unwrap_or(PATH);
     let compact_path = format!("{}/compact", base_path.trim_end_matches('/'));
-    let mut query = request.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, &compact_path, &query)?;
-
-    let bytes = serde_json::to_vec(&final_body).map_err(|err| {
-        AiError::invalid_request(format!("Failed to serialize compaction body: {err}"))
-    })?;
-
-    let mut http_req = HttpRequest::new("POST", url.clone());
-    http_req.set_header("content-type", "application/json");
-    for (k, v) in request.model.headers() {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_req.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    http_req.body = Some(Bytes::from(bytes));
-    http_req.apply_encoding(merged_http.encoding)?;
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_req, request.api_key.as_ref())?;
+    let fixed_headers = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.fixed_headers(),
+        _ => &[],
+    };
+    let http_req = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path: &compact_path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers,
+        text_request: Some(request),
+        body: &final_body,
+        body_label: "compaction body",
+    })
+    .await?;
+    let url = http_req.url.clone();
 
     let timeouts = merged_http.timeout.unwrap_or_default();
     let executed = executor.execute(http_req, timeouts, middlewares).await?;
@@ -744,42 +725,23 @@ async fn execute_trigger_compaction(
         .path
         .as_deref()
         .unwrap_or(PATH);
-    let mut query = request.model.query().clone();
-    query.extend(
-        merged_http
-            .query
-            .iter()
-            .map(|(k, v)| (k.clone(), v.clone())),
-    );
-    let url = join_url(base_url, path, &query)?;
-
-    let mut http_req = HttpRequest::new("POST", url.clone());
-    http_req.set_header("content-type", "application/json");
-    for (k, v) in request.model.headers() {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    for (auth_header, auth_value) in request
-        .model
-        .auth()
-        .resolve_async(request.model.provider(), request.api_key.as_ref())
-        .await?
-    {
-        http_req.set_header(auth_header, auth_value);
-    }
-    for (k, v) in &merged_http.headers {
-        http_req.set_header(k.clone(), v.clone());
-    }
-    let bytes = serde_json::to_vec(&body).map_err(|err| {
-        AiError::invalid_request(format!(
-            "Failed to serialize trigger compaction body: {err}"
-        ))
-    })?;
-    http_req.body = Some(Bytes::from(bytes));
-    http_req.apply_encoding(merged_http.encoding)?;
-    request
-        .model
-        .auth()
-        .apply_custom(&mut http_req, request.api_key.as_ref())?;
+    let fixed_headers = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.fixed_headers(),
+        _ => &[],
+    };
+    let http_req = build_json_request(JsonRequestSpec {
+        model: &request.model,
+        base_url,
+        path,
+        merged_http: &merged_http,
+        api_key: request.api_key.as_ref(),
+        fixed_headers,
+        text_request: Some(request),
+        body: &body,
+        body_label: "trigger compaction body",
+    })
+    .await?;
+    let url = http_req.url.clone();
 
     let timeouts = merged_http.timeout.unwrap_or_default();
 

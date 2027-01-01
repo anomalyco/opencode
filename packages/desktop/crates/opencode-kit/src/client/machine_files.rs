@@ -1,6 +1,6 @@
 //! Files on the server's machines (`crate::machine_path`), read and listed through the server:
-//! `GET /api/experimental/machine/file/read?path=…` streams one (ranged, with `ETag` and its
-//! type), `GET /api/experimental/machine/file/list?path=…` lists a folder, each entry its full
+//! `GET /api/experimental/device/file/read?path=…` streams one (ranged, with `ETag` and its
+//! type), `GET /api/experimental/device/file/list?path=…` lists a folder, each entry its full
 //! machine path, folders first. A relative path is 400, an unknown machine or a missing file
 //! 404, an offline machine 503.
 
@@ -12,7 +12,7 @@ use crate::machine_path;
 use crate::wire_error::{WireError, WireKind};
 
 /// A signed read URL for one machine file, valid across range requests without credentials
-/// (`POST /api/experimental/machine/file/ticket`, `opencode#68279`).
+/// (`POST /api/experimental/device/file/ticket`, `opencode#68279`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MachineFileTicket {
     /// Full URL under the server's base path, carrying `ticket=` when the server has a password.
@@ -30,7 +30,7 @@ pub fn machine_file_route(path: &str) -> String {
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn route(op: &str, path: &str) -> String {
     let path = machine_path::canonical(path).unwrap_or_else(|| path.to_owned());
-    format!("/api/experimental/machine/file/{op}?path={}", encode_component(&path))
+    format!("/api/experimental/device/file/{op}?path={}", encode_component(&path))
 }
 
 impl Server {

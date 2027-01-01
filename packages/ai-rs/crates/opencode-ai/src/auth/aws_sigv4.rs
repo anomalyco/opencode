@@ -17,6 +17,7 @@ use crate::transport::HttpRequest;
 
 /// AWS credentials for SigV4 signing.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct AwsCredentials {
     /// Region.
     pub region: String,
@@ -52,6 +53,7 @@ impl AwsCredentials {
 
 /// Authentication mode for Amazon Bedrock (`auto`, `bearer`, or `sigv4`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AwsAuthMode {
     /// Bearer token (`api_key` or `AWS_BEARER_TOKEN_BEDROCK`) wins over SigV4.
     #[default]
@@ -67,6 +69,7 @@ pub type AwsCredentialProvider = Arc<dyn Fn() -> Result<AwsCredentials> + Send +
 
 /// Where SigV4 credentials come from on each request.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AwsCredentialSource {
     /// Static variant.
     Static(AwsCredentials),

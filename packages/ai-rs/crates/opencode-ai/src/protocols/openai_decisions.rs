@@ -29,6 +29,7 @@ pub const PATH: &str = "/decisions";
 
 /// Typed prompt-cache options for OpenAI `/decisions`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct PromptCacheOptions {
     /// Mode.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -38,8 +39,28 @@ pub struct PromptCacheOptions {
     pub ttl: Option<String>,
 }
 
+impl PromptCacheOptions {
+    /// Create a new `PromptCacheOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set mode.
+    pub fn mode(mut self, mode: impl Into<String>) -> Self {
+        self.mode = Some(mode.into());
+        self
+    }
+
+    /// Set ttl.
+    pub fn ttl(mut self, ttl: impl Into<String>) -> Self {
+        self.ttl = Some(ttl.into());
+        self
+    }
+}
+
 /// Typed options for OpenAI `/decisions`. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct OpenAiDecisionOptions {
     /// Prompt cache key.
     #[serde(rename = "promptCacheKey", skip_serializing_if = "Option::is_none")]
@@ -50,6 +71,31 @@ pub struct OpenAiDecisionOptions {
     /// Safety identifier.
     #[serde(rename = "safetyIdentifier", skip_serializing_if = "Option::is_none")]
     pub safety_identifier: Option<String>,
+}
+
+impl OpenAiDecisionOptions {
+    /// Create a new `OpenAiDecisionOptions`.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set prompt cache key.
+    pub fn prompt_cache_key(mut self, prompt_cache_key: impl Into<String>) -> Self {
+        self.prompt_cache_key = Some(prompt_cache_key.into());
+        self
+    }
+
+    /// Set prompt cache options.
+    pub fn prompt_cache_options(mut self, prompt_cache_options: PromptCacheOptions) -> Self {
+        self.prompt_cache_options = Some(prompt_cache_options);
+        self
+    }
+
+    /// Set safety identifier.
+    pub fn safety_identifier(mut self, safety_identifier: impl Into<String>) -> Self {
+        self.safety_identifier = Some(safety_identifier.into());
+        self
+    }
 }
 
 impl From<OpenAiDecisionOptions> for NativeMap {
@@ -292,7 +338,7 @@ fn encode_input_part(request: &DecisionRequest, part: &DecisionPart) -> Result<V
                 ));
             }
             let reference = media_reference(media, None, &format!("{NAME} image input"))?;
-            Ok(json!({ "type": "input_image", "image_url": reference }))
+            Ok(json!({ "type": "input_image", "image_url": reference.value() }))
         }
     }
 }

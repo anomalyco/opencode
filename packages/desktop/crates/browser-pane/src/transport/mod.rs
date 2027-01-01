@@ -369,7 +369,7 @@ pub(super) fn classify_engine_msg(msg: &EngineMsg) -> Route {
 pub(super) fn host_request_id(msg: &HostMsg) -> Option<u64> {
     match msg {
         HostMsg::ListExtensions { request_id } | HostMsg::CdpCall { request_id, .. }
-        | HostMsg::TypedCdpCall { request_id, .. } | HostMsg::SiteCookies { request_id, .. }
+        | HostMsg::TypedCdpCall { request_id, .. } | HostMsg::NavigatePreview { request_id, .. } | HostMsg::SiteCookies { request_id, .. }
         | HostMsg::ClearSite { request_id, .. } | HostMsg::ClearSiteCache { request_id, .. }
         | HostMsg::UploadFiles { request_id, .. } | HostMsg::DropFiles { request_id, .. }
         | HostMsg::ProfileCookiesList { request_id, .. } | HostMsg::ProfileCookiesSet { request_id, .. }

@@ -1,0 +1,682 @@
+/// Pure upstream provider catalog JSON loader (`namespace ai`, prefix `aicat_`).
+/// Decodes upstream `catalog/<provider>.json` documents (`{ "<protocol>": { "<model_id>": { ... } } }`)
+/// into typed limits, capabilities, and `ModelPricing` without I/O or external dependencies.
+/// Reuses `ModelPricing`, `CacheWriteRate`, `ContextTier`, `CostFactor`, `CostWhen`, and
+/// `CostMultiplier` from `src/cost.blood`, and `CacheCapability`, `ExplicitCache`, `CacheTargets`,
+/// and `CacheTtl` from `src/cache_policy.blood`.
+namespace ai
+
+/// Token limits for a cataloged model (`0` when omitted upstream).
+@derive(Copy, Eq, Show)
+pub struct ModelLimits {
+    pub context: u64 = 0u64,
+    pub input: u64 = 0u64,
+    pub output: u64 = 0u64,
+}
+
+/// Model capabilities decoded from an upstream catalog entry (`capabilities`).
+/// Defaults `temperature` and `top_p` to `true` when omitted, and optional feature flags to `false`.
+@derive(Eq, Show)
+pub struct ModelCapabilities {
+    pub tools_supported: bool = false,
+    pub tools_strict: bool = false,
+    pub reasoning_supported: bool = false,
+    pub reasoning_toggle: bool = false,
+    pub reasoning_updates: bool = false,
+    pub structured_output: bool = false,
+    pub temperature: bool = true,
+    pub top_p: bool = true,
+    pub top_k: bool = false,
+    pub system_updates: bool = false,
+    pub store: bool = false,
+    pub stream_usage: bool = false,
+    pub cache: Option<CacheCapability> = .None,
+    pub cache_implicit: bool = false,
+    pub cache_affinity: Option<bool> = .None,
+    pub cache_explicit_ttls: Vec<CacheTtl> = [],
+    pub cache_implicit_ttls: Vec<CacheTtl> = [],
+}
+
+/// One model entry within a provider catalog, preserving the raw upstream `protocol_key`.
+@derive(Eq, Show)
+pub struct CatalogEntry {
+    pub protocol_key: str,
+    pub protocol: Option<Protocol>,
+    pub model_id: str,
+    pub limits: ModelLimits,
+    pub capabilities: ModelCapabilities,
+    pub pricing: ModelPricing,
+}
+
+/// Decoded provider catalog preserving source entry order across protocol groups.
+@derive(Eq, Show)
+pub struct ProviderCatalog {
+    pub provider: str,
+    pub entries: Vec<CatalogEntry>,
+}
+
+priv struct AicatCachePrices {
+    read: Option<f64> = .None,
+    write_scalar: Option<f64> = .None,
+    write_rates: Vec<CacheWriteRate> = [],
+}
+
+priv fn aicat_map_protocol(key: str) -> Option<Protocol> {
+    match key {
+        "chat-completions" => .Some(.OpenAiChat),
+        "responses" => .Some(.OpenAiResponses),
+        "messages" => .Some(.Anthropic),
+        "generate-content" | "gemini" => .Some(.Google),
+        _ => .None,
+    }
+}
+
+priv fn aicat_parse_limits(lv: std.json.Value) -> ModelLimits {
+    if !lv.is_object() { return ModelLimits {} }
+    ModelLimits {
+        context: ai.internal.json_u64(lv, "context") ?? 0u64,
+        input: ai.internal.json_u64(lv, "input") ?? 0u64,
+        output: ai.internal.json_u64(lv, "output") ?? 0u64,
+    }
+}
+
+priv fn aicat_parse_ttl_list(v: std.json.Value) -> Vec<CacheTtl> {
+    let out: Vec<CacheTtl> = []
+    match v {
+        .List { items } => {
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                match items.get(i) {
+                    .Str { value } => {
+                        if CacheTtl.parse(value) is .Some(ttl) {
+                            out.push(ttl)
+                        }
+                    }
+                    .Null | .Bool | .Number | .List | .Object => ()
+                }
+            }
+        }
+        .Null | .Bool | .Number | .Str | .Object => ()
+    }
+    out
+}
+
+priv fn aicat_parse_cache_targets(v: std.json.Value) -> Option<CacheTargets> {
+    match v {
+        .List { items } => {
+            let targets: CacheTargets = CacheTargets {}
+            let n: u64 = items.len()
+            for i: u64 in 0u64..n {
+                match items.get(i) {
+                    .Str { value } => match value {
+                        "tools" => { targets.tools = true }
+                        "system" => { targets.system = true }
+                        "messages" => { targets.messages = true }
+                        _ => ()
+                    }
+                    .Null | .Bool | .Number | .List | .Object => ()
+                }
+            }
+            .Some(targets)
+        }
+        .Null | .Bool | .Number | .Str | .Object => .None,
+    }
+}
+
+priv fn aicat_parse_explicit_cache(ev: std.json.Value, mut caps: ModelCapabilities) -> Option<ExplicitCache> {
+    let is_obj: bool = match ev {
+        .Bool { value } => {
+            if value { return .Some(ExplicitCache.all()) }
+            return .None
+        }
+        .Object => true,
+        .Null | .Number | .Str | .List => false,
+    }
+    if !is_obj { return .None }
+    let max_bp: Option<u64> = ai.internal.json_u64(ev, "maxBreakpoints")
+    let targets: Option<CacheTargets> = match ai.internal.json_get(ev, "targets") {
+        .Some(tv) => aicat_parse_cache_targets(tv),
+        .None => .None,
+    }
+    if ai.internal.json_get(ev, "ttl") is .Some(ttlv) {
+        caps.cache_explicit_ttls = aicat_parse_ttl_list(ttlv)
+    }
+    .Some(ExplicitCache { max_breakpoints: max_bp, targets })
+}
+
+priv fn aicat_apply_implicit_cache(iv: std.json.Value, mut caps: ModelCapabilities) {
+    let is_obj: bool = match iv {
+        .Bool { value } => {
+            caps.cache_implicit = value
+            false
+        }
+        .Object => true,
+        .Null | .Number | .Str | .List => false,
+    }
+    if !is_obj { return }
+    caps.cache_implicit = true
+    if ai.internal.json_get(iv, "ttl") is .Some(ttlv) {
+        caps.cache_implicit_ttls = aicat_parse_ttl_list(ttlv)
+    }
+}
+
+priv fn aicat_apply_cache_cap(mut caps: ModelCapabilities, cache_v: std.json.Value) {
+    let is_obj: bool = match cache_v {
+        .Bool { value } => {
+            caps.cache = if value { .Some(.Enabled { explicit: .None }) } else { .Some(.Disabled) }
+            false
+        }
+        .Object => true,
+        .Null | .Number | .Str | .List => false,
+    }
+    if !is_obj { return }
+    caps.cache_affinity = ai.internal.json_bool(cache_v, "affinity")
+    let explicit_opt: Option<ExplicitCache> = match ai.internal.json_get(cache_v, "explicit") {
+        .Some(ev) => aicat_parse_explicit_cache(ev, mut caps),
+        .None => .None,
+    }
+    if ai.internal.json_get(cache_v, "implicit") is .Some(iv) {
+        aicat_apply_implicit_cache(iv, mut caps)
+    }
+    caps.cache = .Some(.Enabled { explicit: explicit_opt })
+}
+
+priv fn aicat_parse_capabilities(cv: std.json.Value) -> ModelCapabilities {
+    let caps: ModelCapabilities = ModelCapabilities {}
+    if !cv.is_object() { return caps }
+    if ai.internal.json_get(cv, "tools") is .Some(tv) {
+        caps.tools_supported = ai.internal.json_bool(tv, "supported") ?? false
+        caps.tools_strict = ai.internal.json_bool(tv, "strict") ?? false
+    }
+    if ai.internal.json_get(cv, "reasoning") is .Some(rv) {
+        caps.reasoning_supported = ai.internal.json_bool(rv, "supported") ?? false
+        caps.reasoning_toggle = ai.internal.json_bool(rv, "toggle") ?? false
+        caps.reasoning_updates = ai.internal.json_bool(rv, "updates") ?? false
+    }
+    caps.structured_output = ai.internal.json_bool(cv, "structuredOutput") ?? false
+    caps.temperature = ai.internal.json_bool(cv, "temperature") ?? true
+    caps.top_p = ai.internal.json_bool(cv, "topP") ?? true
+    caps.top_k = ai.internal.json_bool(cv, "topK") ?? false
+    caps.system_updates = ai.internal.json_bool(cv, "systemUpdates") ?? false
+    caps.store = ai.internal.json_bool(cv, "store") ?? false
+    caps.stream_usage = ai.internal.json_bool(cv, "streamUsage") ?? false
+    if ai.internal.json_get(cv, "cache") is .Some(cache_v) {
+        aicat_apply_cache_cap(mut caps, cache_v)
+    }
+    caps
+}
+
+priv fn aicat_make_write_rate(ttl: CacheTtl, per_million: f64) -> CacheWriteRate {
+    CacheWriteRate { ttl, per_million }
+}
+
+priv fn aicat_parse_write_rates(v: std.json.Value) -> Vec<CacheWriteRate> fails { Error } {
+    let out: Vec<CacheWriteRate> = []
+    match v {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i: u64 in 0u64..n {
+                let key = keys.get(i)
+                let .Some(ttl) = CacheTtl.parse(key) else {
+                    fail Error {
+                        kind: .InvalidOutput,
+                        message: "catalog cache write TTL key is unsupported: ${key}",
+                    }
+                }
+                if ttl.wire() != key {
+                    fail Error {
+                        kind: .InvalidOutput,
+                        message: "catalog cache write TTL key is not canonical: ${key}",
+                    }
+                }
+                if values.get(i).as_f64() is .Some(rate) {
+                    out.push(aicat_make_write_rate(ttl, rate))
+                }
+            }
+        },
+        .Null | .Bool | .Number | .Str | .List => (),
+    }
+    out
+}
+
+priv fn aicat_fill_cache_prices(mut cp: AicatCachePrices, v: std.json.Value) fails { Error } {
+    if !v.is_object() { return }
+    if cp.read.is_none() {
+        cp.read = ai.internal.json_f64(v, "read")
+    }
+    if cp.write_scalar.is_none() && cp.write_rates.len() == 0u64 {
+        if ai.internal.json_get(v, "write") is .Some(wv) {
+            if wv.as_f64() is .Some(ws) {
+                cp.write_scalar = .Some(ws)
+            } else {
+                cp.write_rates = aicat_parse_write_rates(wv)?
+            }
+        }
+    }
+}
+
+priv fn aicat_parse_cache_prices(cv: std.json.Value) -> AicatCachePrices fails { Error } {
+    let cp: AicatCachePrices = AicatCachePrices {}
+    if !cv.is_object() { return cp }
+    aicat_fill_cache_prices(mut cp, cv)?
+    if ai.internal.json_get(cv, "explicit") is .Some(ev) {
+        aicat_fill_cache_prices(mut cp, ev)?
+    }
+    cp
+}
+
+priv fn aicat_is_token_unit(v: std.json.Value) -> bool {
+    match ai.internal.json_get(v, "unit") {
+        .None | .Some(.Null) => true,
+        .Some(.Str { value }) => value == "token",
+        .Some(.Bool) | .Some(.Number) | .Some(.List) | .Some(.Object) => false,
+    }
+}
+
+priv fn aicat_parse_eq_str(v: std.json.Value) -> Option<str> {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() != 1u64 || values.len() != 1u64 || keys.get(0u64) != "equals" {
+                return .None
+            }
+            match values.get(0u64) {
+                .Str { value } => .Some(value.clone()),
+                .Null | .Bool | .Number | .List | .Object => .None,
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+priv fn aicat_parse_eq_bool(v: std.json.Value) -> Option<bool> {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() != 1u64 || values.len() != 1u64 || keys.get(0u64) != "equals" {
+                return .None
+            }
+            match values.get(0u64) {
+                .Bool { value } => .Some(value),
+                .Null | .Number | .Str | .List | .Object => .None,
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+priv fn aicat_parse_gt_u64(v: std.json.Value) -> Option<u64> {
+    match v {
+        .Object { keys, values } => {
+            if keys.len() != 1u64 || values.len() != 1u64 || keys.get(0u64) != "gt" {
+                return .None
+            }
+            values.get(0u64).as_u64()
+        }
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+priv fn aicat_parse_override_gt(ov: std.json.Value) -> Option<u64> {
+    let .Some(wh) = ai.internal.json_get(ov, "when") else { return .None }
+    match wh {
+        .Object { keys, values } => {
+            if keys.len() != 1u64 || values.len() != 1u64 || keys.get(0u64) != "context" {
+                return .None
+            }
+            aicat_parse_gt_u64(values.get(0u64))
+        }
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+priv fn aicat_find_or_push_tier(mut tiers: Vec<ContextTier>, after_tokens: u64) -> u64 {
+    let n: u64 = tiers.len()
+    for i: u64 in 0u64..n {
+        if tiers[i].after_tokens == after_tokens {
+            return i
+        }
+    }
+    tiers.push(ContextTier { after_tokens })
+    n
+}
+
+priv fn aicat_apply_one_input_override(
+    mut tiers: Vec<ContextTier>,
+    ov: std.json.Value,
+) fails { Error } {
+    if !ov.is_object() { return }
+    let .Some(after_tokens) = aicat_parse_override_gt(ov) else { return }
+    let idx: u64 = aicat_find_or_push_tier(mut tiers, after_tokens)
+    if ai.internal.json_f64(ov, "price") is .Some(p) {
+        tiers[idx].input_per_million = .Some(p)
+    }
+    if ai.internal.json_get(ov, "cache") is .Some(cv) {
+        let AicatCachePrices { read, write_scalar, write_rates } = aicat_parse_cache_prices(cv)?
+        if read is .Some(r) {
+            tiers[idx].cache_read_per_million = .Some(r)
+        }
+        if write_rates.len() > 0u64 {
+            tiers[idx].cache_write_rates = write_rates
+            tiers[idx].cache_write_per_million = .None
+        } else if write_scalar is .Some(w) {
+            tiers[idx].cache_write_per_million = .Some(w)
+            tiers[idx].cache_write_rates.clear()
+        }
+    }
+}
+
+priv fn aicat_apply_one_output_override(mut tiers: Vec<ContextTier>, ov: std.json.Value) {
+    if !ov.is_object() { return }
+    let .Some(after_tokens) = aicat_parse_override_gt(ov) else { return }
+    let idx: u64 = aicat_find_or_push_tier(mut tiers, after_tokens)
+    if ai.internal.json_f64(ov, "price") is .Some(p) {
+        tiers[idx].output_per_million = .Some(p)
+    }
+    if ai.internal.json_f64(ov, "reasoning") is .Some(r) {
+        tiers[idx].reasoning_per_million = .Some(r)
+    }
+}
+
+priv fn aicat_parse_when_atom(v: std.json.Value) -> Option<CostWhen> {
+    let out: CostWhen = CostWhen {}
+    match v {
+        .Object { keys, values } => {
+            if keys.len() != values.len() { return .None }
+            let n: u64 = keys.len()
+            for i: u64 in 0u64..n {
+                match keys.get(i) {
+                    "serviceTier" => {
+                        let .Some(s) = aicat_parse_eq_str(values.get(i)) else { return .None }
+                        out.service_tier = .Some(s)
+                    }
+                    "region" => {
+                        let .Some(r) = aicat_parse_eq_str(values.get(i)) else { return .None }
+                        out.r#region = .Some(r)
+                    }
+                    "batch" => {
+                        let .Some(b) = aicat_parse_eq_bool(values.get(i)) else { return .None }
+                        out.batch = .Some(b)
+                    }
+                    "context" => {
+                        let .Some(gt) = aicat_parse_gt_u64(values.get(i)) else { return .None }
+                        out.context_gt = .Some(gt)
+                    }
+                    _ => return .None,
+                }
+            }
+            .Some(out)
+        }
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+/// Parses a `CostWhen` condition. Any unsupported predicate (such as `date`, `all`, `any`, or
+/// mixed `not` with sibling keys) returns `.None` so callers skip the rule rather than broadening
+/// it, preserving upstream three-valued unknown-condition skipping.
+priv fn aicat_parse_when(v: std.json.Value) -> Option<CostWhen> {
+    let is_not: bool = match v {
+        .Object { keys, values } => keys.len() == 1u64 && values.len() == 1u64 && keys.get(0u64) == "not",
+        .Null | .Bool | .Number | .Str | .List => return .None,
+    }
+    if is_not {
+        let .Some(nv) = ai.internal.json_get(v, "not") else { return .None }
+        let w: CostWhen = match aicat_parse_when_atom(nv) {
+            .Some(inner) => inner,
+            .None => return .None,
+        }
+        w.negated = true
+        return .Some(w)
+    }
+    aicat_parse_when_atom(v)
+}
+
+priv fn aicat_first_obj_f64(v: std.json.Value) -> Option<f64> {
+    match v {
+        .Object { values, .. } => {
+            if values.len() == 0u64 { return .None }
+            values.get(0u64).as_f64()
+        }
+        .Null | .Bool | .Number | .Str | .List => .None,
+    }
+}
+
+priv fn aicat_apply_input_factor(mut f: CostFactor, iv: std.json.Value) {
+    if iv.as_f64() is .Some(s) {
+        f.input = s
+        f.cache_read = s
+        f.cache_write = s
+        return
+    }
+    if !iv.is_object() { return }
+    if ai.internal.json_f64(iv, "price") is .Some(p) {
+        f.input = p
+    }
+    if ai.internal.json_get(iv, "cache") is .Some(cv) {
+        if cv.as_f64() is .Some(c) {
+            f.cache_read = c
+            f.cache_write = c
+        } else if cv.is_object() {
+            if ai.internal.json_f64(cv, "read") is .Some(r) {
+                f.cache_read = r
+            }
+            if ai.internal.json_get(cv, "write") is .Some(wv) {
+                if wv.as_f64() is .Some(w) {
+                    f.cache_write = w
+                } else if aicat_first_obj_f64(wv) is .Some(fw) {
+                    f.cache_write = fw
+                }
+            }
+        }
+    }
+}
+
+priv fn aicat_apply_output_factor(mut f: CostFactor, ov: std.json.Value) {
+    if ov.as_f64() is .Some(s) {
+        f.output = s
+        f.reasoning = .Some(s)
+        return
+    }
+    if !ov.is_object() { return }
+    if ai.internal.json_f64(ov, "price") is .Some(p) {
+        f.output = p
+    }
+    if ai.internal.json_f64(ov, "reasoning") is .Some(r) {
+        f.reasoning = .Some(r)
+    }
+}
+
+priv fn aicat_parse_text_factor(fv: std.json.Value) -> Option<CostFactor> {
+    if fv.as_f64() is .Some(s) {
+        return .Some(CostFactor.all(s))
+    }
+    if !fv.is_object() { return .None }
+    let .Some(tv) = ai.internal.json_get(fv, "text") else { return .None }
+    if tv.as_f64() is .Some(ts) {
+        return .Some(CostFactor.all(ts))
+    }
+    if !tv.is_object() { return .None }
+    let factor: CostFactor = CostFactor {}
+    if ai.internal.json_get(tv, "input") is .Some(iv) {
+        aicat_apply_input_factor(mut factor, iv)
+    }
+    if ai.internal.json_get(tv, "output") is .Some(ov) {
+        aicat_apply_output_factor(mut factor, ov)
+    }
+    .Some(factor)
+}
+
+priv fn aicat_parse_multiplier(mv: std.json.Value) -> Option<CostMultiplier> {
+    if !mv.is_object() { return .None }
+    let .Some(wv) = ai.internal.json_get(mv, "when") else { return .None }
+    let .Some(fv) = ai.internal.json_get(mv, "factor") else { return .None }
+    let .Some(when) = aicat_parse_when(wv) else { return .None }
+    let .Some(factor) = aicat_parse_text_factor(fv) else { return .None }
+    .Some(CostMultiplier { when, factor })
+}
+
+priv fn aicat_parse_pricing(cost_v: std.json.Value) -> ModelPricing fails { Error } {
+    let pricing: ModelPricing = ModelPricing {}
+    if !cost_v.is_object() { return pricing }
+    if ai.internal.json_get(cost_v, "text") is .Some(text_v) {
+        if ai.internal.json_get(text_v, "input") is .Some(input_v) {
+            if input_v.is_object() && aicat_is_token_unit(input_v) {
+                pricing.input_per_million = ai.internal.json_f64(input_v, "price")
+                if ai.internal.json_get(input_v, "cache") is .Some(cv) {
+                    let AicatCachePrices { read, write_scalar, write_rates } = aicat_parse_cache_prices(cv)?
+                    if read is .Some(r) { pricing.cache_read_per_million = .Some(r) }
+                    if write_rates.len() > 0u64 {
+                        pricing.cache_write_rates = write_rates
+                        pricing.cache_write_per_million = .None
+                    } else if write_scalar is .Some(w) {
+                        pricing.cache_write_per_million = .Some(w)
+                        pricing.cache_write_rates.clear()
+                    }
+                }
+                if ai.internal.json_get(input_v, "overrides") is .Some(.List { items }) {
+                    let n: u64 = items.len()
+                    for i: u64 in 0u64..n {
+                        aicat_apply_one_input_override(mut pricing.tiers, items.get(i))?
+                    }
+                }
+            }
+        }
+        if ai.internal.json_get(text_v, "output") is .Some(output_v) {
+            if output_v.is_object() && aicat_is_token_unit(output_v) {
+                pricing.output_per_million = ai.internal.json_f64(output_v, "price")
+                pricing.reasoning_per_million = ai.internal.json_f64(output_v, "reasoning")
+                if ai.internal.json_get(output_v, "overrides") is .Some(.List { items }) {
+                    let n: u64 = items.len()
+                    for i: u64 in 0u64..n {
+                        aicat_apply_one_output_override(mut pricing.tiers, items.get(i))
+                    }
+                }
+            }
+        }
+    }
+    if ai.internal.json_get(cost_v, "multipliers") is .Some(.List { items }) {
+        let n: u64 = items.len()
+        for i: u64 in 0u64..n {
+            if aicat_parse_multiplier(items.get(i)) is .Some(m) {
+                pricing.multipliers.push(m)
+            }
+        }
+    }
+    pricing
+}
+
+priv fn aicat_parse_entry(
+    protocol_key: str,
+    protocol: Option<Protocol>,
+    model_id: str,
+    entry_v: std.json.Value,
+) -> CatalogEntry fails { Error } {
+    if !entry_v.is_object() {
+        fail Error { kind: .InvalidOutput, message: "catalog model entry must be a JSON object" }
+    }
+    let limits: ModelLimits = match ai.internal.json_get(entry_v, "limits") {
+        .Some(lv) => aicat_parse_limits(lv),
+        .None => ModelLimits {},
+    }
+    let capabilities: ModelCapabilities = match ai.internal.json_get(entry_v, "capabilities") {
+        .Some(cv) => aicat_parse_capabilities(cv),
+        .None => ModelCapabilities {},
+    }
+    let pricing: ModelPricing = match ai.internal.json_get(entry_v, "cost") {
+        .Some(cost_v) => aicat_parse_pricing(cost_v)?,
+        .None => ModelPricing {},
+    }
+    CatalogEntry {
+        protocol_key: protocol_key.clone(),
+        protocol,
+        model_id: model_id.clone(),
+        limits,
+        capabilities,
+        pricing,
+    }
+}
+
+priv fn aicat_parse_protocol_group(
+    protocol_key: str,
+    group: std.json.Value,
+    mut entries: Vec<CatalogEntry>,
+) fails { Error } {
+    let proto: Option<Protocol> = aicat_map_protocol(protocol_key)
+    match group {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i: u64 in 0u64..n {
+                let entry: CatalogEntry = aicat_parse_entry(protocol_key, proto, keys.get(i), values.get(i))?
+                entries.push(entry)
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => {
+            fail Error { kind: .InvalidOutput, message: "catalog protocol entry must be a JSON object" }
+        }
+    }
+}
+
+/// Parses an upstream provider catalog JSON document (`{ "<protocol>": { "<model_id>": { ... } } }`)
+/// into a `ProviderCatalog`.
+///
+/// Fails with `std.json.Bad` on malformed JSON, or `Error` (`kind: .InvalidOutput`) when the root,
+/// any protocol group value, or any model entry is not a JSON object, or when a cache write TTL key
+/// is unsupported, overflows `u64`, or is non-canonical (such as `"05m"`). Unknown protocol keys
+/// are preserved with `protocol: .None`. Omitted `limits`, `capabilities`, or `cost` blocks yield defaults.
+pub fn parse_provider_catalog(provider: str, json_text: str) -> ProviderCatalog fails { std.json.Bad, Error } {
+    let root: std.json.Value = std.json.decode<std.json.Value>(json_text)?
+    let entries: Vec<CatalogEntry> = []
+    match root {
+        .Object { keys, values } => {
+            let n: u64 = std.num.min<u64>(keys.len(), values.len())
+            for i: u64 in 0u64..n {
+                aicat_parse_protocol_group(keys.get(i), values.get(i), mut entries)?
+            }
+        }
+        .Null | .Bool | .Number | .Str | .List => {
+            fail Error { kind: .InvalidOutput, message: "catalog root must be a JSON object" }
+        }
+    }
+    ProviderCatalog {
+        provider: provider.clone(),
+        entries,
+    }
+}
+
+/// Returns the first catalog entry matching `model_id` (exact match), or `.None`.
+pub fn ProviderCatalog.find(cat: ProviderCatalog, model_id: str) -> Option<CatalogEntry> {
+    let n: u64 = cat.entries.len()
+    let hit: Option<u64> = .None
+    for i: u64 in 0u64..n {
+        if cat.entries[i].model_id == model_id {
+            hit = .Some(i)
+            break
+        }
+    }
+    match hit {
+        .Some(idx) => .Some(cat.entries[idx].clone()),
+        .None => .None,
+    }
+}
+
+/// Returns the first catalog entry matching both `protocol` and `model_id` (exact match), or `.None`.
+/// Entries whose upstream protocol key mapped to `.None` are skipped.
+pub fn ProviderCatalog.find_for_protocol(cat: ProviderCatalog, protocol: Protocol, model_id: str) -> Option<CatalogEntry> {
+    let n: u64 = cat.entries.len()
+    let hit: Option<u64> = .None
+    for i: u64 in 0u64..n {
+        if cat.entries[i].model_id == model_id {
+            match cat.entries[i].protocol {
+                .Some(p) => {
+                    if p == protocol {
+                        hit = .Some(i)
+                        break
+                    }
+                }
+                .None => ()
+            }
+        }
+    }
+    match hit {
+        .Some(idx) => .Some(cat.entries[idx].clone()),
+        .None => .None,
+    }
+}

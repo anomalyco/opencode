@@ -171,13 +171,13 @@ const setup = (providerID = "test") =>
     return { session, run, notice, directory: location.directory }
   })
 
-const configure = (video_generate: ConfigExperimental.Info["video_generate"], machines?: boolean) =>
+const configure = (video_generate: ConfigExperimental.Info["video_generate"], devices?: boolean) =>
   Effect.gen(function* () {
     const config = yield* Config.Test
     yield* config.setEntries([
       new Document({
         type: "document",
-        info: new Info({ experimental: new ConfigExperimental.Info({ video_generate, machines }) }),
+        info: new Info({ experimental: new ConfigExperimental.Info({ video_generate, devices }) }),
       }),
     ])
     const bus = yield* Bus.Service
@@ -188,8 +188,10 @@ const registered = Tool.Service.use((registry) => registry.list()).pipe(
   Effect.map((tools) =>
     tools.some(
       (tool) =>
-        tool.name === VideoGenerateTool.name &&
-        typeof tool.options?.codemode === "object" &&
+        tool.id === VideoGenerateTool.name &&
+        tool.name === "video" &&
+        tool.options?.namespace === "generate" &&
+        typeof tool.options.codemode === "object" &&
         tool.options.codemode.pinned === true,
     ),
   ),

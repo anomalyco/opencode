@@ -24,6 +24,10 @@ pub type CustomAuthFn = Arc<dyn Fn(&mut HttpRequest, Option<&Secret>) -> Result<
 
 /// Custom per-request authentication hook (e.g. AWS SigV4 signing or Azure header rewriting).
 #[derive(Clone)]
+#[allow(
+    clippy::exhaustive_structs,
+    reason = "deliberately closed newtype wrapper"
+)]
 pub struct CustomAuth(pub CustomAuthFn);
 
 impl fmt::Debug for CustomAuth {
@@ -53,6 +57,7 @@ pub trait AuthResolver: Send + Sync {
 
 /// How a provider authenticates outbound HTTP requests.
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum AuthSource {
     /// Read the first non-empty environment variable in `env_vars` when a request is sent.
     Env {
@@ -439,6 +444,10 @@ impl Model {
         &self.0.api
     }
 
+    pub(crate) fn route_label(&self) -> String {
+        format!("{}/{}", self.0.provider, self.0.api.name())
+    }
+
     /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
@@ -503,11 +512,6 @@ impl Model {
     /// Return default portable generation options applied under each language request.
     pub fn generation(&self) -> &GenerationOptions {
         &self.0.generation
-    }
-
-    /// Return default top p.
-    pub fn default_top_p(&self) -> Option<f64> {
-        self.0.generation.top_p
     }
 
     /// Return limits.
@@ -898,6 +902,10 @@ impl Provider {
 
     /// Resolve the default language model on a statically-guaranteed typed built-in provider.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_default_language_model(&self, model_id: impl Into<ModelId>) -> Model {
         self.try_model(model_id)
             .expect("typed built-in provider serves at least one language API")
@@ -932,6 +940,10 @@ impl Provider {
     /// Dynamic [`Provider`] callers use fallible `try_*` methods; only typed built-in provider
     /// handles (which only expose modalities/APIs they register) route through this helper.
     #[cfg(any_provider)]
+    #[allow(
+        clippy::expect_used,
+        reason = "statically guaranteed on typed built-in providers"
+    )]
     pub(crate) fn expect_model_for_kind(
         &self,
         kind: ApiKind,

@@ -35,7 +35,8 @@ pub fn poll(host: &mut dyn McpAppsHost, tx: &mut Tx) -> bool {
         host.try_mcp_apps_untracked()
             .is_some_and(McpApps::has_pending_reveal)
     };
-    let mut changed = revealing(host) && poll_selections(host, tx);
+    let mut changed = super::chat::drain_send_outcomes(host, tx);
+    changed |= revealing(host) && poll_selections(host, tx);
     changed |= poll_views(host, tx);
     changed |= revealing(host) && poll_reveals(host, tx);
     changed

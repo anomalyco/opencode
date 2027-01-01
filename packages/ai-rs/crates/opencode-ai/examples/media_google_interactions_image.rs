@@ -32,11 +32,11 @@ mod example {
                 )
                 .aspect("1:1")
                 .resolution("1K")
-                .native(GoogleInteractionsImageOptions {
-                    response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                    generation_config: Some(json!({ "thinking_level": "minimal" })),
-                    ..Default::default()
-                }),
+                .native(
+                    GoogleInteractionsImageOptions::new()
+                        .response_format(json!({ "mime_type": "image/jpeg" }))
+                        .generation_config(json!({ "thinking_level": "minimal" })),
+                ),
             )
             .poll(poll)
             .await?;
@@ -57,12 +57,12 @@ mod example {
                 ImageRequest::new(model, "Add a bright yellow sun in the top right corner.")
                     .aspect("1:1")
                     .resolution("1K")
-                    .native(GoogleInteractionsImageOptions {
-                        previous_interaction_id: Some(interaction_id),
-                        response_format: Some(json!({ "mime_type": "image/jpeg" })),
-                        generation_config: Some(json!({ "thinking_level": "minimal" })),
-                        ..Default::default()
-                    }),
+                    .native(
+                        GoogleInteractionsImageOptions::new()
+                            .previous_interaction_id(interaction_id)
+                            .response_format(json!({ "mime_type": "image/jpeg" }))
+                            .generation_config(json!({ "thinking_level": "minimal" })),
+                    ),
             )
             .poll(poll)
             .await?;

@@ -1,0 +1,318 @@
+/// Shared streaming block, tool-slot, lifecycle, SSE frame decoding, and ended-tool finalization
+/// helpers for extended protocol codecs (`bedrock_converse`, `cohere`, `google_interactions`),
+/// plus `stream_ensure_step` (shared with all four core codecs: `anthropic`, `google`,
+/// `openai_chat`, `openai_responses`) and `stream_alloc_fallback_id` (shared with `openai_chat`
+/// and `openai_responses`) (`namespace ai`, all `priv`).
+namespace ai
+
+priv enum StreamLifecycle {
+    Open,
+    Sealed,
+    Finished,
+    Failed { err: Error },
+}
+
+priv fn stream_check_latched(lifecycle: StreamLifecycle) fails { Error } {
+    if lifecycle is .Failed { err } {
+        fail ais_copy_error(err)
+    }
+}
+
+priv fn stream_is_sealed(lifecycle: StreamLifecycle) -> bool {
+    match lifecycle {
+        .Open => false,
+        .Sealed | .Finished | .Failed => true,
+    }
+}
+
+priv fn stream_is_finished(lifecycle: StreamLifecycle) -> bool {
+    match lifecycle {
+        .Open | .Sealed => false,
+        .Finished | .Failed => true,
+    }
+}
+
+@derive(Copy, Eq)
+priv enum StreamBlockKind {
+    Text,
+    Reasoning,
+    RedactedReasoning,
+}
+
+priv struct StreamBlock {
+    index: u64,
+    /// `.None` once closed so `stream_open_block` only accepts live block kinds.
+    kind: Option<StreamBlockKind>,
+    id: str,
+    signature: Option<str> = .None,
+    redacted_bytes: Option<std.bytes.Bytes> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum StreamToolPhase {
+    Pending,
+    Started,
+    EndedPending,
+    Closed,
+}
+
+priv fn stream_tool_is_ended(phase: StreamToolPhase) -> bool {
+    phase == .EndedPending || phase == .Closed
+}
+
+priv struct StreamToolSlot {
+    index: u64,
+    id: str,
+    name: str,
+    args: std.bytes.Bytes,
+    signature: Option<str> = .None,
+    phase: StreamToolPhase = .Pending,
+}
+
+priv fn stream_ensure_step(mut step_started: bool, mut out: Vec<StreamEvent>) {
+    if !step_started {
+        step_started = true
+        out.push(StreamEvent.StepStart { index: 0u32 })
+    }
+}
+
+priv fn stream_block_id(prefix: str, index: u64, prior_count: u64) -> str {
+    if prior_count == 0u64 {
+        "${prefix}_${index}"
+    } else {
+        "${prefix}_${index}_${prior_count}"
+    }
+}
+
+priv fn stream_count_prior_blocks(blocks: Vec<StreamBlock>, prefix: str, index: u64) -> u64 {
+    let tag: str = "${prefix}_"
+    let count: u64 = 0u64
+    for bi: u64 in 0u64..blocks.len() {
+        if blocks[bi].index == index && blocks[bi].id.starts_with(tag) {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn stream_open_block(
+    mut blocks: Vec<StreamBlock>,
+    index: u64,
+    kind: StreamBlockKind,
+    move signature: Option<str>,
+) -> (u64, str) {
+    let prefix: str = match kind {
+        .Text => "t",
+        .Reasoning | .RedactedReasoning => "r",
+    }
+    let prior: u64 = stream_count_prior_blocks(blocks, prefix, index)
+    let bid: str = stream_block_id(prefix, index, prior)
+    let pos: u64 = blocks.len()
+    blocks.push(StreamBlock {
+        index,
+        kind: .Some(kind),
+        id: bid.clone(),
+        signature: move signature,
+    })
+    (pos, bid)
+}
+
+priv fn stream_find_block(blocks: Vec<StreamBlock>, index: u64) -> Option<u64> {
+    for bi: u64 in 0u64..blocks.len() {
+        if blocks[bi].index == index && blocks[bi].kind.is_some() {
+            return .Some(bi)
+        }
+    }
+    .None
+}
+
+priv fn stream_close_block(mut blocks: Vec<StreamBlock>, pos: u64, mut out: Vec<StreamEvent>) {
+    let .Some(kind) = blocks[pos].kind else { return }
+    let bid: str = blocks[pos].id.clone()
+    let sig: Option<str> = std.mem.replace(mut blocks[pos].signature, .None)
+    let redacted: Option<std.bytes.Bytes> = std.mem.replace(mut blocks[pos].redacted_bytes, .None)
+    blocks[pos].kind = .None
+    match kind {
+        .Text => out.push(StreamEvent.TextEnd { id: bid, thought_signature: sig }),
+        .Reasoning | .RedactedReasoning => {
+            let sig_opt: Option<str> = match move sig {
+                .Some(s) => .Some(s),
+                .None => match redacted {
+                    .Some(rb) => {
+                        let encoded: str = ""
+                        let rv: [u8] = rb.view_of()
+                        std.enc.push_base64(mut encoded, rv, rv.len(), .Standard)
+                        .Some(encoded)
+                    }
+                    .None => .None,
+                },
+            }
+            out.push(StreamEvent.ReasoningEnd { id: bid, signature: sig_opt })
+        }
+    }
+}
+
+priv fn stream_find_open_tool(tools: Vec<StreamToolSlot>, index: u64) -> Option<u64> {
+    for ti: u64 in 0u64..tools.len() {
+        if tools[ti].index == index && !stream_tool_is_ended(tools[ti].phase) {
+            return .Some(ti)
+        }
+    }
+    .None
+}
+
+priv fn stream_close_tool(mut tools: Vec<StreamToolSlot>, pos: u64, mut out: Vec<StreamEvent>) {
+    match tools[pos].phase {
+        .Pending => {
+            tools[pos].phase = .EndedPending
+        }
+        .Started => {
+            tools[pos].phase = .Closed
+            out.push(StreamEvent.ToolInputEnd {
+                id: tools[pos].id.clone(),
+                name: tools[pos].name.clone(),
+            })
+        }
+        .EndedPending | .Closed => (),
+    }
+}
+
+priv fn stream_claim_tool_id_owner(
+    mut owners: std.BTreeMap<str, u64>,
+    id_str: str,
+    slot: u64,
+    label: str,
+) fails { Error } {
+    if id_str.len() == 0u64 { return }
+    let owner_opt: Option<u64> = owners.get_cloned(id_str)
+    if owner_opt is .Some(owner) {
+        if owner != slot {
+            fail ais_invalid_out("duplicate ${label} id ${id_str}")
+        }
+        return
+    }
+    owners.insert(id_str.clone(), slot)
+}
+
+priv fn stream_alloc_fallback_id(
+    mut used_ids: std.BTreeSet<str>,
+    reserved_ids: std.BTreeSet<str>,
+    start_index: u64,
+) -> str {
+    loop (cand: u64 = start_index) {
+        let s: str = "call_${cand}"
+        if !used_ids.contains(s) && !reserved_ids.contains(s) {
+            let _ = used_ids.insert(s.clone())
+            break s
+        }
+        continue(std.u64.wrapping_add(cand, 1u64))
+    }
+}
+
+priv fn stream_validate_ended_tools(
+    tools: Vec<StreamToolSlot>,
+    mut used_ids: std.BTreeSet<str>,
+    id_label: str,
+    tool_label: str,
+) -> Option<Error> {
+    for ti: u64 in 0u64..tools.len() {
+        if tools[ti].id.len() > 0u64 && !used_ids.insert(tools[ti].id.clone()) {
+            let dup_id = tools[ti].id.clone()
+            return .Some(ais_invalid_out("duplicate ${id_label} id ${dup_id}"))
+        }
+        if !stream_tool_is_ended(tools[ti].phase) { continue }
+        if tools[ti].name.trim().len() == 0u64 {
+            return .Some(ais_invalid_out("${tool_label} is missing name"))
+        }
+        if tools[ti].args.len() > 0u64 && !ais_is_valid_json_bytes(tools[ti].args.view_of()) {
+            return .Some(ais_invalid_out("${tool_label} has invalid JSON arguments"))
+        }
+    }
+    .None
+}
+
+/// Emits ended tool calls (and deferred input lifecycle events for `EndedPending` slots),
+/// discarding unclosed slots without emitting `ToolInputEnd` or `ToolCall`.
+priv fn stream_emit_ended_tools(
+    tools: Vec<StreamToolSlot>,
+    mut used_ids: std.BTreeSet<str>,
+    reserved_ids: std.BTreeSet<str>,
+    mut out: Vec<StreamEvent>,
+) {
+    for t in tools {
+        if !stream_tool_is_ended(t.phase) { continue }
+        let tid = if t.id.len() > 0u64 {
+            t.id.clone()
+        } else {
+            stream_alloc_fallback_id(mut used_ids, reserved_ids, t.index)
+        }
+        let tname = t.name.clone()
+        let args_s = t.args.to_str() ?? ""
+        if t.phase == .EndedPending {
+            out.push(.ToolInputStart { id: tid.clone(), name: tname.clone() })
+            if args_s.len() > 0u64 {
+                out.push(.ToolInputDelta { id: tid.clone(), name: tname.clone(), text: args_s.clone() })
+            }
+            out.push(.ToolInputEnd { id: tid.clone(), name: tname.clone() })
+        }
+        let aj = if args_s.len() == 0u64 { "{}" } else { args_s }
+        out.push(.ToolCall {
+            id: tid,
+            name: tname,
+            arguments_json: aj,
+            thought_signature: t.signature.clone(),
+        })
+    }
+}
+
+@derive(Copy, Eq)
+priv enum StreamSseTypeField {
+    Type,
+    EventType,
+}
+
+priv enum StreamSseFrame {
+    Skip,
+    Error { root: std.json.Value, raw: str },
+    Event { root: std.json.Value, raw: str, typ: str },
+}
+
+priv fn stream_decode_sse_frame(
+    event_type: str,
+    data: str,
+    type_field: StreamSseTypeField,
+) -> StreamSseFrame fails { Error } {
+    let trimmed: str = data.trim()
+    let ev_hdr: str = event_type.trim()
+    let is_err_event: bool = std.text.eq_ignore_ascii_case(ev_hdr, "error")
+    if aih_classify_sse_sentinel_error(trimmed) is .Some(err) {
+        if is_err_event { fail err }
+        return .Skip
+    }
+    // Decode JSON objects before `is_err_event` to match upstream `Protocol.jsonEvent` and
+    // `replay/src/cassette_tests.blood` (`event: error` + `data: null` -> `InvalidOutput`).
+    let root: std.json.Value = ais_decode_json_obj(trimmed, "SSE event")?
+    if is_err_event {
+        return .Error { root, raw: trimmed }
+    }
+    let (type_key, type_label): (str, str) = match type_field {
+        .Type => ("type", "event type"),
+        .EventType => ("event_type", "event_type"),
+    }
+    let json_typ_opt: Option<str> = ais_opt_str_strict(root, type_key, type_label)?
+    let json_typ: str = json_typ_opt ?? ""
+    let typ: str = if json_typ.len() > 0u64 {
+        json_typ
+    } else if ev_hdr == "message" {
+        ""
+    } else {
+        ev_hdr
+    }
+    if typ == "error" || ais_has_error_field(root) {
+        return .Error { root, raw: trimmed }
+    }
+    if typ.len() == 0u64 {
+        fail ais_invalid_out("missing event type")
+    }
+    .Event { root, raw: trimmed, typ }
+}

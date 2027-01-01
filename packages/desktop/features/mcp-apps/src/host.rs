@@ -11,6 +11,7 @@ use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::Pal;
 use rune::{El, TextStyle, Tx};
 
+use super::chat::McpAppChat;
 use super::state::McpApps;
 
 /// Reactive cell `(id, version)` pair read without subscribing.
@@ -44,6 +45,9 @@ pub trait McpAppsHost: AppEnv {
     fn mcp_apps_untracked(&self) -> &McpApps;
     fn try_mcp_apps_untracked(&self) -> Option<&McpApps>;
     fn mcp_apps_mut(&mut self) -> &mut McpApps;
+    fn mcp_app_chat_untracked(&self) -> &McpAppChat;
+    fn try_mcp_app_chat_untracked(&self) -> Option<&McpAppChat>;
+    fn mcp_app_chat_mut(&mut self) -> &mut McpAppChat;
     fn quiet_host_cells(&self) -> QuietHostCells;
 
     // --- Browser engine & view surface ---
@@ -78,6 +82,15 @@ pub trait McpAppsHost: AppEnv {
     fn mcp_apps_disabled(&self, session: &str) -> bool;
     fn app_version(&self) -> String;
     fn open_external_url(&mut self, tx: &mut Tx, url: &str);
+    fn can_send_to(&self, server: &ServerKey) -> bool;
+    fn is_active_session(&self, server: &ServerKey, session: &str) -> bool;
+    fn session_title(&self, server: &ServerKey, session: &str) -> Option<String>;
+    fn toast(&mut self, title: String, body: String);
+    /// Whether the open session's composer is on screen and free to show a consent card.
+    fn consent_dock_available(&self) -> bool;
+    /// The consent card took the composer's place (`open`) or gave it back.
+    fn consent_dock_changed(&mut self, open: bool, tx: &mut Tx);
+    fn image_cache(&self) -> std::sync::Arc<rune::ImageCache>;
 
     // --- Side-panel integration ---
 

@@ -391,7 +391,11 @@ export const make = Effect.gen(function* () {
   const lookupDirectory = Effect.fnUntraced(function* (directory: string) {
     if (isLocal) {
       if (!project) return miss(true)
-      const realDir = fs ? yield* fs.resolve(directory) : directory
+      // Tool inputs can hold paths realpath rejects (NUL bytes, a file as a parent); those must not fail the request.
+      const realDir = fs
+        ? yield* fs.resolve(directory).pipe(Effect.catchDefect(() => Effect.succeed(undefined)))
+        : directory
+      if (realDir === undefined) return miss(true)
       if (realDir !== directory && isInternal(realDir, localInternalRoots)) return miss(true)
       const resolved = yield* project.resolve(AbsolutePath.make(directory), { persist: false, local: true }).pipe(
         Effect.timeoutOption(RESOLVE_TIMEOUT),

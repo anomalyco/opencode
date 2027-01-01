@@ -659,17 +659,17 @@ fn log_row(p: &Pal, idx: usize, line: &console::Line) -> El {
     let (tag, tag_color, border_color) = match line.level {
         LogLevel::Error => ("ERR", p.danger, p.danger),
         LogLevel::Warn => ("WARN", p.warning, p.border),
-        LogLevel::Info if is_prompt => ("EVAL", p.interactive, p.border_muted),
+        LogLevel::Info if is_prompt => ("EVAL", p.accent, p.border_muted),
         LogLevel::Info => ("LOG", p.faint, p.border_muted),
     };
     let mut meta = row().w_full().gap(8.0).center_y().child(text(tag).font(MONO_SMALL).color(tag_color));
     if let Some((file, ln)) = &line.at {
-        meta = meta.child(rune::el::text_fmt(format_args!("{file}:{ln}")).font(MONO_SMALL).color(p.interactive));
+        meta = meta.child(rune::el::text_fmt(format_args!("{file}:{ln}")).font(MONO_SMALL).color(p.accent));
     }
     if line.count > 1 {
         meta = meta.child(rune::el::text_fmt(format_args!("×{}", line.count)).font(MONO_SMALL).color(p.faint));
     }
-    let body_color = if is_prompt { p.interactive } else if line.level == LogLevel::Error { p.danger } else { p.text };
+    let body_color = if line.level == LogLevel::Error { p.danger } else { p.text };
     with_u64_key("plugin-inspector-log-", idx as u64, |k| col().key(k))
         .w_full().px(10.0).py(6.0).gap(2.0).radius(6.0)
         .fill(p.bg_base)
@@ -736,7 +736,7 @@ fn repl_bar(p: &Pal, lp: &Plugin, session: &InspectorSession) -> El {
         .key("plugin-inspector-repl")
         .w_full().px(16.0).py(10.0).gap(8.0).center_y()
         .fill(p.layer1)
-        .child(text(">").font(UI_MED).color(p.interactive))
+        .child(text(">").font(UI_MED).color(p.accent))
         .child(el().grow(1.0).min_w(0.0).child(field))
         .child(run_btn)
 }

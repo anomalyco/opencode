@@ -119,8 +119,8 @@ Packing, sharing & collection rules:
   - Set SQLite `CACHE_SIZE_KIB = -512` + idle `PRAGMA shrink_memory`; clear FTS5 writer `IndexCache` hash maps only on writer `IdleHeapStep::Collect` and `Cmd::ShrinkMemory` (never per-batch `Outcome::Empty`).
   - In `crates/opencode-storage/src/cache.rs`, `trim_cold` evicts **only clean, unguarded documents**, skipping dirty or `DocGuard`-pinned documents and preserving the `JustLoaded` one-pass grace window (runs on full rest, 5-minute maintenance, and once on `SweepMode::Active` after `60 s` uptime).
 - **Quiet polls & timers (`apps/desktop/src/shell/tick_cadence.rs`):**
-  - Gate per-frame systems (`working.sync`, `panels.poll`, `browser.poll`, `browser_rpc.poll`) on narrow structural stamps — never hash coarse `self.transcripts`/`self.sessions` per streaming token.
-  - Gate background polls via `PollCadence`, `SettingsGate`, and `BgServerCadence` without starving `App::on_rest` or delaying interactive pickers, `browser_rpc`, `rune_mcp`, `egg`, or `message_nav`.
+  - Gate per-frame systems (`working.sync`, `panels.poll`, `browser.poll`, `browse_bridge.poll`) on narrow structural stamps — never hash coarse `self.transcripts`/`self.sessions` per streaming token.
+  - Gate background polls via `PollCadence`, `SettingsGate`, and `BgServerCadence` without starving `App::on_rest` or delaying interactive pickers, `rune_mcp`, `egg`, or `message_nav`.
   - Gate `NOW_SECOND` via `SecondClockState` and window placement via `App::on_window_placement` (wired with `.on_placement(App::on_window_placement)` in `apps/desktop/src/lib.rs`, never polling synchronous `placement()` at 2 Hz on stationary windows).
 
 ## Telemetry & live-scan hygiene

@@ -101,6 +101,11 @@ export const make = <Key, E, Reason = never>(options: {
    * it completes).
    */
   readonly settled?: (key: Key, exit: Exit.Exit<void, E>, reason?: Reason) => Effect.Effect<void>
+  /**
+   * Runs after a non-teardown execution leaves the active map with no successor, before waiters
+   * resolve.
+   */
+  readonly idle?: (key: Key) => Effect.Effect<void>
   /** Defaults to an in-memory doorbell, for callers without durable state. */
   readonly doorbell?: Doorbell<Key>
   /**
@@ -254,20 +259,37 @@ export const make = <Key, E, Reason = never>(options: {
                 // Fold the final recheck and map mutation into this synchronous callback so a poke
                 // cannot slip between deciding there is no successor and deleting the execution.
                 if (!teardown && execution.recheck) return "retry" as const
-                if (next) start(key, false)
-                else executions.delete(key)
-                Deferred.doneUnsafe(execution.done, exit)
-                return "done" as const
+                if (next) {
+                  start(key, false)
+                  Deferred.doneUnsafe(execution.done, exit)
+                  return "done" as const
+                }
+                executions.delete(key)
+                if (teardown || options.idle === undefined) {
+                  Deferred.doneUnsafe(execution.done, exit)
+                  return "done" as const
+                }
+                return "idle" as const
               }),
-              (result) =>
-                result === "retry"
-                  ? finish()
-                  : result === "closed"
-                    ? Effect.sync(() => {
-                        executions.delete(key)
-                        Deferred.doneUnsafe(execution.done, exit)
-                      })
-                    : Effect.void,
+              (result) => {
+                if (result === "retry") return finish()
+                if (result === "closed")
+                  return Effect.sync(() => {
+                    executions.delete(key)
+                    Deferred.doneUnsafe(execution.done, exit)
+                  })
+                const onIdle = options.idle
+                if (result === "idle" && onIdle !== undefined)
+                  return onIdle(key).pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.void
+                        : Effect.logWarning("Failed to run idle hook after an execution", cause).pipe(Effect.asVoid),
+                    ),
+                    Effect.ensuring(Effect.sync(() => void Deferred.doneUnsafe(execution.done, exit))),
+                  )
+                return Effect.void
+              },
             ),
           ),
         )

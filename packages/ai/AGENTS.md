@@ -2,7 +2,7 @@
 
 ## Sync with `opencode-ai` (`packages/ai-rs`)
 
-`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai-rs/AGENTS.md` for the Rust side.
+`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai-rs/AGENTS.md` for the Rust side, and `packages/ai-blood/AGENTS.md` for the pure Sans-I/O Blood port (which replays the same catalogs and cassettes in `.github/workflows/check-ai-blood.yml`).
 
 - **Ship changes together.** Any change to capabilities, wire behavior, defaults, error classification, options, providers, or models ships with the matching change in `packages/ai-rs`: in the same PR, or in a linked follow-up PR opened at the same time when the change is large. Never let them drift.
 - **Idiomatic per language, same capabilities & wire behavior.** Both libraries keep the same capabilities, wire behavior, and cassettes, while Rust uses Rust-idiomatic public API shapes rather than mirroring TypeScript literally. Intentional Rust API divergences are tracked in `packages/ai-rs/AGENTS.md` under **Divergences from `@opencode/ai`**.

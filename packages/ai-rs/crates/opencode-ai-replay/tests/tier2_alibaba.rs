@@ -66,11 +66,7 @@ impl Transport for DynamicTransport {
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
             let stream = futures_util::stream::iter(vec![Ok(Bytes::from(body))]);
-            Ok(HttpResponse {
-                status: 200,
-                headers,
-                body: Box::pin(stream),
-            })
+            Ok(HttpResponse::new(200, headers, Box::pin(stream)))
         })
     }
 }
@@ -1123,9 +1119,8 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
         .native(
             opencode_ai::providers::anthropic::AnthropicOptions::new()
                 .thinking(opencode_ai::providers::anthropic::AnthropicThinking::disabled())
-                .output_config(opencode_ai::providers::anthropic::OutputConfig {
-                    effort: None,
-                    format: Some(
+                .output_config(
+                    opencode_ai::providers::anthropic::OutputConfig::new().format(
                         opencode_ai::providers::anthropic::JsonOutputFormat::json_schema(json!({
                             "type": "object",
                             "properties": { "city": { "type": "string" } },
@@ -1133,7 +1128,7 @@ async fn replays_alibaba_structured_output_stored_response_and_hosted_tools() {
                             "additionalProperties": false
                         })),
                     ),
-                }),
+                ),
         )
         .max_tokens(1024);
         let (res, _) = collect_events(&client, req).await;

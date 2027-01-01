@@ -51,8 +51,8 @@ export type Refusal = typeof Refusal.Type
 export const Transport = Schema.Union([
   Schema.Struct({ type: Schema.Literal("websocket") }),
   Schema.Struct({
-    type: Schema.Literal("iroh"),
-    /** The path Iroh selected, once it has one. */
+    type: Schema.Literal("blood-p2p"),
+    /** The path blood-p2p selected, once it has one. */
     route: Schema.optionalKey(
       Schema.Struct({
         path: Schema.Literals(["direct", "relayed"]),
@@ -130,36 +130,32 @@ const isRelayAuthority = (authority: string) => {
   return isRelayHost(authority.slice(0, colon)) && isRelayPort(authority.slice(colon + 1))
 }
 
-// Kept identical to opencode-worker's `join::is_valid_relay_url` so invites emitted by the server are never dropped.
 const isRelayUrl = (value: string) => {
   if (value.length === 0 || /[\x00-\x20\x7f\\]/.test(value)) return false
-  const rest = value.startsWith("https://")
-    ? value.slice("https://".length)
-    : value.startsWith("http://")
-      ? value.slice("http://".length)
-      : undefined
-  if (rest === undefined) return false
+  const prefix = ["wss://", "ws://", "https://", "http://"].find((p) => value.startsWith(p))
+  if (prefix === undefined) return false
+  const rest = value.slice(prefix.length)
   const end = rest.search(/[/?#]/)
   const authority = end < 0 ? rest : rest.slice(0, end)
   return isRelayAuthority(authority) && URL.canParse(value)
 }
 
-/** An `http://` or `https://` URL for an Iroh relay server. */
+/** A `wss://`, `ws://`, `https://`, or `http://` URL for a blood-p2p relay server. */
 export const RelayUrl = Schema.String.check(
   Schema.makeFilter(isRelayUrl, {
     // Provide portable metadata for httpapi-codegen's `checksPortable`; `isRelayUrl` enforces the full rule set.
-    ...Schema.isPattern(/^https?:\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
-    expected: "an http:// or https:// relay URL",
+    ...Schema.isPattern(/^(?:wss?|https?):\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
+    expected: "a wss://, ws://, https://, or http:// relay URL",
   }),
 )
 export type RelayUrl = typeof RelayUrl.Type
 
-/** A way a join string tells the worker to reach this server. `iroh` dials the join string's `home` key. */
+/** A way a join string tells the worker to reach this server. `blood-p2p` dials the join string's `home` key. */
 export const InviteReach = Schema.Union([
   Reach,
   Schema.Struct({
-    type: Schema.Literal("iroh"),
-    /** Custom Iroh relay URLs to use instead of n0's public relays. Omitted when using n0 defaults. */
+    type: Schema.Literal("blood-p2p"),
+    /** Custom blood-p2p relay URLs to use instead of the default relay. Omitted when using defaults. */
     relays: Schema.optionalKey(Schema.Array(RelayUrl)),
   }),
 ])

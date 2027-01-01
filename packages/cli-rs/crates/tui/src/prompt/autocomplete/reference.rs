@@ -1,6 +1,6 @@
 //! `@alias/…` completion inside a configured reference (`reference-completion.ts`). A reference's directory is
-//! listed in the active location, one directory per typed segment, so no other location starts and nothing outside
-//! the reference shows.
+//! listed in the active location, one directory per typed segment, so no other location starts. Symlinks are
+//! followed, so a link inside the reference can show entries from outside it.
 
 use std::future::Future;
 
@@ -139,8 +139,9 @@ pub fn resolve_file(root: &str, alias: &str, path: &str, is_directory: bool) -> 
 
 /// The entries inside the reference at `reference` that `subquery` names, as paths relative to it
 /// (`listReferenceEntries`). `list` lists one server directory in the active location, whose `directory` is the
-/// fallback base for listed paths. Each directory segment must be listed as a directory, so a symlink, which is not,
-/// is never followed; `..` and absolute segments list nothing. `None` when the reference cannot be listed.
+/// fallback base for listed paths. Each directory segment must be listed as a directory (including symlinks that
+/// `/api/fs/list` resolves to directories, while broken or looping links are omitted); `..` and absolute segments
+/// list nothing. `None` when the reference cannot be listed.
 pub async fn list_entries<F, R>(
     list: F,
     directory: &str,
@@ -414,7 +415,7 @@ mod tests {
     }
 
     #[test]
-    fn listing_walks_listed_directories_in_the_active_location_and_refuses_escapes_and_symlinks() {
+    fn listing_walks_listed_directories_in_the_active_location_and_refuses_escapes_and_unlisted() {
         use FileSystemEntryType::{Directory, File};
         let calls = RefCell::new(Vec::new());
         let posix = lister("/project", &calls, |path| match path {
@@ -434,8 +435,8 @@ mod tests {
         assert_eq!(list("guides/in", 20).unwrap(), entries(&[("guides/intro.md", File)]));
         assert_eq!(list("./guides//IN", 20).unwrap(), entries(&[("guides/intro.md", File)]));
         assert_eq!(list("read", 20).unwrap(), entries(&[("README.md", File)]));
-        // A symlink is not listed as a directory, so the walk never descends into it.
-        for subquery in ["link/", "README.md/", "../etc/passwd", "guides/../../etc/", "/etc/"] {
+        // Unlisted segments (including broken or looping symlinks omitted by /api/fs/list) are never descended into.
+        for subquery in ["broken/", "README.md/", "../etc/passwd", "guides/../../etc/", "/etc/"] {
             assert_eq!(list(subquery, 20).unwrap(), Some(Vec::new()), "{subquery}");
         }
         assert!(calls.borrow().iter().all(|path| path == "/refs/home" || path == "/refs/home/guides"), "{calls:?}");

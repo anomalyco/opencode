@@ -1,0 +1,793 @@
+/// Decision cassette replay, lossless semantic JSON comparison, and outbound
+/// `ai.encode_decision_request` parity verification (`namespace ai_replay`).
+namespace ai_replay
+
+priv struct CanonicalDecimal {
+    priv neg: bool,
+    priv digits: str,
+    priv scale: i64,
+}
+
+priv fn airo_decision_protocol_label(p: ai.DecisionProtocol) -> str {
+    match p {
+        .SystemOne => "SystemOne",
+        .OpenAi => "OpenAi",
+        .Google => "Google",
+        .Cloudflare => "Cloudflare",
+    }
+}
+
+/// Normalizes an RFC 8259 JSON number into `(sign, trimmed significant digits, base-10 scale)`
+/// without `f64` rounding. Returns `.None` if malformed or if the exponent overflows `i64`.
+priv fn canonicalize_json_number(raw: str) -> Option<CanonicalDecimal> {
+    let n = raw.len()
+    if n == 0u64 { return .None }
+    let pos = 0u64
+    let neg = false
+    if raw.byte(0u64) == 45u8 {
+        neg = true
+        pos = 1u64
+    }
+    let buf = std.bytes.Bytes.with_capacity(n)
+    let saw_dot = false
+    let saw_digit = false
+    let frac_digits = 0i64
+    while pos < n {
+        let ch = raw.byte(pos)
+        if ch >= 48u8 && ch <= 57u8 {
+            buf.push_byte(ch)
+            saw_digit = true
+            if saw_dot {
+                frac_digits = frac_digits + 1i64
+            }
+            pos = pos + 1u64
+        } else if ch == 46u8 && !saw_dot {
+            saw_dot = true
+            pos = pos + 1u64
+        } else {
+            break
+        }
+    }
+    if !saw_digit { return .None }
+    let exp = 0i64
+    if pos < n {
+        let ch = raw.byte(pos)
+        if ch != 101u8 && ch != 69u8 { return .None }
+        pos = pos + 1u64
+        if pos < n && raw.byte(pos) == 43u8 {
+            pos = pos + 1u64
+        }
+        if pos >= n { return .None }
+        let exp_text = raw[pos..n].clone()
+        exp = try {
+            std.num.parse_i64(exp_text)?
+        } catch {
+            std.Malformed { .. } => return .None,
+            std.Overflow { .. } => return .None,
+        }
+    }
+    let all_digits = try {
+        buf.to_str()?
+    } catch {
+        std.Malformed { .. } => return .None,
+    }
+    let dlen = all_digits.len()
+    let start = 0u64
+    while start < dlen && all_digits.byte(start) == 48u8 {
+        start = start + 1u64
+    }
+    if start == dlen {
+        return .Some(CanonicalDecimal { neg: false, digits: "0", scale: 0i64 })
+    }
+    let end = dlen
+    let trimmed = 0i64
+    while end > start && all_digits.byte(end - 1u64) == 48u8 {
+        end = end - 1u64
+        trimmed = trimmed + 1i64
+    }
+    let scale = try {
+        let after_frac = std.i64.checked_add(exp, 0i64 - frac_digits)?
+        std.i64.checked_add(after_frac, trimmed)?
+    } catch {
+        std.Overflow { .. } => return .None,
+    }
+    .Some(CanonicalDecimal {
+        neg,
+        digits: all_digits[start..end].clone(),
+        scale,
+    })
+}
+
+priv fn json_numbers_equal(a: str, b: str) -> bool {
+    if a == b { return true }
+    let .Some(ca) = canonicalize_json_number(a) else { return false }
+    let .Some(cb) = canonicalize_json_number(b) else { return false }
+    ca.neg == cb.neg && ca.scale == cb.scale && ca.digits == cb.digits
+}
+
+priv fn json_object_has_equal_entry(
+    keys: buf<str>,
+    values: buf<std.json.Value>,
+    key: str,
+    want: std.json.Value,
+) -> bool {
+    for j in 0u64..keys.len() {
+        if keys.get(j) == key {
+            return json_values_equal(want, values.get(j))
+        }
+    }
+    false
+}
+
+priv fn json_values_equal(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .Null => b is .Null,
+        .Bool { value: av } => match b {
+            .Bool { value: bv } => av == bv,
+            _ => false,
+        },
+        .Str { value: av } => match b {
+            .Str { value: bv } => av == bv,
+            _ => false,
+        },
+        .Number { value: av } => match b {
+            .Number { value: bv } => json_numbers_equal(av.text, bv.text),
+            _ => false,
+        },
+        .List { items: a_items } => match b {
+            .List { items: b_items } => {
+                let n = a_items.len()
+                if n != b_items.len() { return false }
+                for i in 0u64..n {
+                    if !json_values_equal(a_items.get(i), b_items.get(i)) {
+                        return false
+                    }
+                }
+                true
+            },
+            _ => false,
+        },
+        .Object { keys: ak, values: av } => match b {
+            .Object { keys: bk, values: bv } => {
+                let n = ak.len()
+                if n != av.len() || n != bk.len() || n != bv.len() { return false }
+                for i in 0u64..n {
+                    for prev in 0u64..i {
+                        if ak.get(prev) == ak.get(i) { return false }
+                    }
+                    if !json_object_has_equal_entry(bk, bv, ak.get(i), av.get(i)) {
+                        return false
+                    }
+                }
+                true
+            },
+            _ => false,
+        },
+    }
+}
+
+priv fn is_valid_base64(s: str) -> bool {
+    let decoded = try {
+        air_decode_base64(s)?
+    } catch {
+        std.Malformed { .. } => return false,
+    }
+    decoded.len() > 0u64
+}
+
+/// Parses a `data:<media-type>;base64,<payload>` URL via `ai.parse_data_url`, rejecting any extra
+/// parameter or segment between `<media-type>` and `;base64` (including `charset`, which
+/// `ai.DecisionPart.Media` does not preserve), whitespace-containing or unpadded payloads (which
+/// `ai.parse_data_url` normalizes), and non-canonical trailing pad bits via `is_valid_base64`.
+/// Preserves the original validated `<media-type>` spelling rather than `ai.parse_data_url`'s
+/// lowercased form so reconstructed requests match `ai.encode_decision_request` verbatim.
+priv fn parse_data_url(raw: str) -> Option<(str, str)> {
+    let .Some(parsed) = ai.parse_data_url(raw) else { return .None }
+    let ai.DataUrl { media_type, charset, data_base64 } = parsed
+    if charset.len() > 0u64 { return .None }
+    let trimmed = raw.trim()
+    let n = trimmed.len()
+    let comma = std.text.find_byte_in(trimmed, 5u64, n, 44u8)
+    if comma >= n || comma + 1u64 >= n { return .None }
+    // `data:` is 5 bytes, `;base64` is 7 bytes, and `ai.parse_data_url` validates ASCII-only MIME.
+    if comma < 12u64 || comma - 12u64 != media_type.len() { return .None }
+    let payload_start = comma + 1u64
+    if n - payload_start != data_base64.len() || !std.text.matches_at(trimmed, payload_start, data_base64) {
+        return .None
+    }
+    if !is_valid_base64(data_base64) { return .None }
+    let raw_media_type = trimmed[5u64..(5u64 + media_type.len())].clone()
+    .Some((raw_media_type, data_base64))
+}
+
+priv fn parse_s1_plain_part(v: std.json.Value) -> ai.DecisionPart {
+    match v {
+        .Str { value } => .Text { text: value.clone() },
+        _ => .Json { value_json: std.json.encode<std.json.Value>(v) },
+    }
+}
+
+priv fn parse_s1_plain_state(sv: std.json.Value) -> Vec<ai.DecisionPart> {
+    let out: Vec<ai.DecisionPart> = []
+    match sv {
+        .Str { value } => out.push(.Text { text: value.clone() }),
+        .List { items } => {
+            if items.len() == 1u64 {
+                // Preserve singleton arrays: `aid_encode_plain_state` unwraps a 1-part input.
+                let elem = std.json.encode<std.json.Value>(items.get(0u64))
+                out.push(.Json { value_json: "[${elem}]" })
+            } else {
+                for i in 0u64..items.len() {
+                    out.push(parse_s1_plain_part(items.get(i)))
+                }
+            }
+        },
+        _ => out.push(.Json { value_json: std.json.encode<std.json.Value>(sv) }),
+    }
+    out
+}
+
+priv fn json_object_has_len(v: std.json.Value, want: u64) -> bool {
+    match v {
+        .Object { keys, values } => keys.len() == want && values.len() == want,
+        _ => false,
+    }
+}
+
+/// Probes `ai.encode_decision_request` so audio subtype canonicalization stays owned by `ai`
+/// instead of duplicating its alias table here.
+priv fn is_canonical_s1_audio_format(format: str) -> bool {
+    if format.len() == 0u64 || format != format.trim() { return false }
+    let probe = ai.DecisionRequest {
+        model: "probe",
+        input: [.Media { media_type: "audio/${format}", data_base64: "AAAA" }],
+        questions: [.Predicate { name: "q", instructions: "q" }],
+        media_placement: .State,
+    }
+    let encoded = try {
+        ai.encode_decision_request(.SystemOne, probe)?
+    } catch {
+        ai.Error { .. } => return false,
+    }
+    let root = try {
+        std.json.decode<std.json.Value>(encoded)?
+    } catch {
+        std.json.Bad { .. } => return false,
+    }
+    let .Some(.List { items }) = ai.internal.json_get(root, "state") else { return false }
+    if items.len() != 1u64 { return false }
+    let .Some(inner) = ai.internal.json_get(items.get(0u64), "input_audio") else { return false }
+    let .Some(got) = ai.internal.json_str(inner, "format") else { return false }
+    got == format
+}
+
+/// Matches only the exact object shapes emitted by `aid_encode_s1_media_chat_part` so arbitrary
+/// plain `.Json` state values with extra fields or non-canonical encodings are not rewritten.
+priv fn parse_s1_media_chat_part(part: std.json.Value) -> Option<ai.DecisionPart> {
+    if !json_object_has_len(part, 2u64) { return .None }
+    let .Some(ptype) = ai.internal.json_str(part, "type") else { return .None }
+    if ptype == "image_url" || ptype == "video_url" {
+        let .Some(inner) = ai.internal.json_get(part, ptype) else { return .None }
+        if !json_object_has_len(inner, 1u64) { return .None }
+        let .Some(url) = ai.internal.json_str(inner, "url") else { return .None }
+        let .Some((media_type, data_base64)) = parse_data_url(url) else { return .None }
+        if url != "data:${media_type};base64,${data_base64}" { return .None }
+        let low = std.text.ascii_lower_str(media_type.trim())
+        let want_prefix = if ptype == "image_url" { "image/" } else { "video/" }
+        if !low.starts_with(want_prefix) { return .None }
+        return .Some(.Media { media_type, data_base64 })
+    }
+    if ptype == "input_audio" {
+        let .Some(inner) = ai.internal.json_get(part, "input_audio") else { return .None }
+        if !json_object_has_len(inner, 2u64) { return .None }
+        let .Some(data_base64) = ai.internal.json_str(inner, "data") else { return .None }
+        let .Some(format) = ai.internal.json_str(inner, "format") else { return .None }
+        if !is_canonical_s1_audio_format(format) || !is_valid_base64(data_base64) {
+            return .None
+        }
+        return .Some(.Media { media_type: "audio/${format}", data_base64 })
+    }
+    if ptype == "file" {
+        let .Some(inner) = ai.internal.json_get(part, "file") else { return .None }
+        let .Some(file_data) = ai.internal.json_str(inner, "file_data") else { return .None }
+        let filename = ai.internal.json_str(inner, "filename")
+        let want_len = if filename.is_some() { 2u64 } else { 1u64 }
+        if !json_object_has_len(inner, want_len) { return .None }
+        let .Some((media_type, data_base64)) = parse_data_url(file_data) else { return .None }
+        if file_data != "data:${media_type};base64,${data_base64}" { return .None }
+        let low = std.text.ascii_lower_str(media_type.trim())
+        if low.starts_with("image/") || low.starts_with("audio/") || low.starts_with("video/") {
+            return .None
+        }
+        return .Some(.Media { media_type, data_base64, filename })
+    }
+    .None
+}
+
+priv fn parse_s1_state_messages(sv: std.json.Value) -> Option<Vec<ai.DecisionPart>> {
+    if !json_object_has_len(sv, 1u64) { return .None }
+    let .Some(.List { items: msgs }) = ai.internal.json_get(sv, "messages") else { return .None }
+    if msgs.len() != 1u64 { return .None }
+    let msg = msgs.get(0u64)
+    if !json_object_has_len(msg, 2u64) { return .None }
+    if ai.internal.json_str(msg, "role") != .Some("user") { return .None }
+    let .Some(.List { items: content }) = ai.internal.json_get(msg, "content") else { return .None }
+    let out: Vec<ai.DecisionPart> = []
+    let saw_media = false
+    for i in 0u64..content.len() {
+        let item = content.get(i)
+        let .Some(itype) = ai.internal.json_str(item, "type") else { return .None }
+        if itype == "text" {
+            if !json_object_has_len(item, 2u64) { return .None }
+            let .Some(text) = ai.internal.json_str(item, "text") else { return .None }
+            out.push(.Text { text })
+        } else if itype != "file" {
+            let .Some(media) = parse_s1_media_chat_part(item) else { return .None }
+            out.push(media)
+            saw_media = true
+        } else {
+            return .None
+        }
+    }
+    if !saw_media { return .None }
+    .Some(out)
+}
+
+priv fn parse_s1_state_list_media(sv: std.json.Value) -> Option<Vec<ai.DecisionPart>> {
+    let .List { items } = sv else { return .None }
+    let out: Vec<ai.DecisionPart> = []
+    let saw_media = false
+    for i in 0u64..items.len() {
+        let item = items.get(i)
+        if parse_s1_media_chat_part(item) is .Some(media) {
+            out.push(media)
+            saw_media = true
+        } else {
+            out.push(parse_s1_plain_part(item))
+        }
+    }
+    if !saw_media { return .None }
+    .Some(out)
+}
+
+priv fn parse_s1_assets_input(
+    sv: std.json.Value,
+    assets: std.json.Value,
+) -> Vec<ai.DecisionPart> fails { std.Malformed } {
+    let asset_count = match assets {
+        .Object { keys, .. } => keys.len(),
+        _ => fail std.Malformed { at: 0u64 },
+    }
+    if asset_count == 0u64 { fail std.Malformed { at: 0u64 } }
+    let .List { items } = sv else { fail std.Malformed { at: 0u64 } }
+    let out: Vec<ai.DecisionPart> = []
+    // Consume each encoder-generated `<image-N>` reference once in order so literal text matching
+    // an asset key stays `.Text` instead of duplicating the asset on re-encode.
+    let next_img = 1u64
+    for i in 0u64..items.len() {
+        let item = items.get(i)
+        match item {
+            .Str { value } => {
+                if next_img <= asset_count && value == "<image-${next_img}>" {
+                    let .Some(entry) = ai.internal.json_get(assets, value) else {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    if ai.internal.json_str(entry, "type") != .Some("image") {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    let .Some(fmt) = ai.internal.json_str(entry, "format") else {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    let .Some(data_base64) = ai.internal.json_str(entry, "data_base64") else {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    if fmt.len() == 0u64 || data_base64.len() == 0u64 {
+                        fail std.Malformed { at: 0u64 }
+                    }
+                    out.push(.Media { media_type: "image/${fmt}", data_base64 })
+                    next_img = next_img + 1u64
+                } else {
+                    out.push(.Text { text: value.clone() })
+                }
+            },
+            _ => out.push(.Json { value_json: std.json.encode<std.json.Value>(item) }),
+        }
+    }
+    if next_img - 1u64 != asset_count { fail std.Malformed { at: 0u64 } }
+    out
+}
+
+priv fn append_s1_root_media(
+    body: std.json.Value,
+    field: str,
+    mut out: Vec<ai.DecisionPart>,
+) fails { std.Malformed } {
+    let .Some(mv) = ai.internal.json_get(body, field) else { return }
+    let .List { items } = mv else { fail std.Malformed { at: 0u64 } }
+    if items.len() == 0u64 { fail std.Malformed { at: 0u64 } }
+    for i in 0u64..items.len() {
+        let .Str { value } = items.get(i) else { fail std.Malformed { at: 0u64 } }
+        let .Some((media_type, data_base64)) = parse_data_url(value) else {
+            fail std.Malformed { at: 0u64 }
+        }
+        out.push(.Media { media_type, data_base64 })
+    }
+}
+
+priv fn parse_s1_questions(
+    qv: std.json.Value,
+    proto: ai.DecisionProtocol,
+) -> Vec<ai.DecisionQuestion> fails { std.Malformed } {
+    let (true_key, false_key): (str, str) = match proto {
+        .Google => ("true_description", "false_description"),
+        .SystemOne | .Cloudflare => ("true", "false"),
+        .OpenAi => fail std.Malformed { at: 0u64 },
+    }
+    let out: Vec<ai.DecisionQuestion> = []
+    let .Object { keys, values } = qv else { fail std.Malformed { at: 0u64 } }
+    let n = std.num.min<u64>(keys.len(), values.len())
+    for i in 0u64..n {
+        let name = keys.get(i).clone()
+        let q = values.get(i)
+        let .Some(qtype) = ai.internal.json_str(q, "type") else { fail std.Malformed { at: 0u64 } }
+        let .Some(instructions) = ai.internal.json_str(q, "instructions") else {
+            fail std.Malformed { at: 0u64 }
+        }
+        if qtype == "noul" {
+            let (true_criteria, false_criteria): (Option<str>, Option<str>) =
+                match ai.internal.json_get(q, "criteria") {
+                    .Some(crit) => (
+                        ai.internal.json_str(crit, true_key),
+                        ai.internal.json_str(crit, false_key),
+                    ),
+                    .None => (.None, .None),
+                }
+            out.push(.Predicate { name, instructions, true_criteria, false_criteria })
+        } else if qtype == "choice" {
+            let .Some(.Object { keys: ck, values: cv }) = ai.internal.json_get(q, "criteria") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            let choices: Vec<ai.DecisionChoice> = []
+            let cn = std.num.min<u64>(ck.len(), cv.len())
+            for ci in 0u64..cn {
+                let .Str { value: desc } = cv.get(ci) else { fail std.Malformed { at: 0u64 } }
+                choices.push(ai.DecisionChoice {
+                    value: .Str { value: ck.get(ci).clone() },
+                    description: .Some(desc.clone()),
+                })
+            }
+            out.push(.Choice { name, instructions, choices })
+        } else if qtype == "score" {
+            let .Some(.List { items }) = ai.internal.json_get(q, "criteria") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            let levels: Vec<ai.DecisionLevel> = []
+            for li in 0u64..items.len() {
+                let .Str { value: label } = items.get(li) else { fail std.Malformed { at: 0u64 } }
+                levels.push(ai.DecisionLevel { label: label.clone() })
+            }
+            out.push(.Score { name, instructions, levels })
+        } else {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+    out
+}
+
+priv fn parse_s1_decision_request(
+    model: str,
+    proto: ai.DecisionProtocol,
+    body: std.json.Value,
+) -> ai.DecisionRequest fails { std.Malformed } {
+    let .Some(sv) = ai.internal.json_get(body, "state") else { fail std.Malformed { at: 0u64 } }
+    let .Some(qv) = ai.internal.json_get(body, "questions") else { fail std.Malformed { at: 0u64 } }
+    let has_root_media = ai.internal.json_get(body, "images").is_some()
+        || ai.internal.json_get(body, "audio").is_some()
+        || ai.internal.json_get(body, "videos").is_some()
+    let (input, media_placement): (Vec<ai.DecisionPart>, ai.DecisionMediaPlacement) =
+        if ai.internal.json_get(body, "assets") is .Some(assets) {
+            if has_root_media { fail std.Malformed { at: 0u64 } }
+            (parse_s1_assets_input(sv, assets)?, .Assets)
+        } else if has_root_media {
+            let parts = parse_s1_plain_state(sv)
+            append_s1_root_media(body, "images", mut parts)?
+            append_s1_root_media(body, "audio", mut parts)?
+            append_s1_root_media(body, "videos", mut parts)?
+            (parts, .Root)
+        } else if parse_s1_state_messages(sv) is .Some(parts) {
+            (parts, .StateMessages)
+        } else if parse_s1_state_list_media(sv) is .Some(parts) {
+            (parts, .State)
+        } else {
+            (parse_s1_plain_state(sv), .Default)
+        }
+    ai.DecisionRequest {
+        model: model.clone(),
+        input,
+        questions: parse_s1_questions(qv, proto)?,
+        media_placement,
+    }
+}
+
+priv fn parse_google_decision_request(
+    model: str,
+    root: std.json.Value,
+) -> ai.DecisionRequest fails { std.Malformed } {
+    let .Some(.List { items }) = ai.internal.json_get(root, "input") else {
+        fail std.Malformed { at: 0u64 }
+    }
+    let input: Vec<ai.DecisionPart> = []
+    let media_resolution: Option<str> = .None
+    let after_text = false
+    for i in 0u64..items.len() {
+        let part = items.get(i)
+        let .Some(ptype) = ai.internal.json_str(part, "type") else { fail std.Malformed { at: 0u64 } }
+        if ptype == "text" {
+            let .Some(raw_text) = ai.internal.json_str(part, "text") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            let text = if after_text {
+                std.text.strip_prefix(raw_text, "\n") ?? raw_text
+            } else {
+                raw_text
+            }
+            input.push(.Text { text })
+            after_text = true
+        } else if ptype == "image" || ptype == "audio" || ptype == "video" || ptype == "document" {
+            let .Some(media_type) = ai.internal.json_str(part, "mime_type") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            if ai.internal.json_str(part, "resolution") is .Some(res) {
+                media_resolution = .Some(res)
+            }
+            if ai.internal.json_str(part, "data") is .Some(data_base64) {
+                input.push(.Media { media_type, data_base64 })
+            } else if ai.internal.json_str(part, "uri") is .Some(uri) {
+                let uri_low = std.text.ascii_lower_str(uri.trim())
+                if uri_low.starts_with("https://") || uri_low.starts_with("http://") {
+                    input.push(.Media { media_type, url: uri })
+                } else {
+                    input.push(.Media { media_type, file_uri: uri })
+                }
+            } else {
+                fail std.Malformed { at: 0u64 }
+            }
+            after_text = false
+        } else {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+    let .Some(qv) = ai.internal.json_get(root, "questions") else { fail std.Malformed { at: 0u64 } }
+    let questions = parse_s1_questions(qv, .Google)?
+    ai.DecisionRequest { model: model.clone(), input, questions, media_resolution }
+}
+
+priv fn parse_openai_decision_request(
+    model: str,
+    root: std.json.Value,
+) -> ai.DecisionRequest fails { std.Malformed } {
+    let .Some(.List { items: msgs }) = ai.internal.json_get(root, "input") else {
+        fail std.Malformed { at: 0u64 }
+    }
+    if msgs.len() != 1u64 { fail std.Malformed { at: 0u64 } }
+    let .Some(.List { items: citems }) = ai.internal.json_get(msgs.get(0u64), "content") else {
+        fail std.Malformed { at: 0u64 }
+    }
+    let input: Vec<ai.DecisionPart> = []
+    for i in 0u64..citems.len() {
+        let part = citems.get(i)
+        let .Some(ptype) = ai.internal.json_str(part, "type") else { fail std.Malformed { at: 0u64 } }
+        if ptype == "input_text" {
+            let .Some(text) = ai.internal.json_str(part, "text") else { fail std.Malformed { at: 0u64 } }
+            input.push(.Text { text })
+        } else if ptype == "input_json" {
+            let .Some(data) = ai.internal.json_get(part, "data") else { fail std.Malformed { at: 0u64 } }
+            input.push(.Json { value_json: std.json.encode<std.json.Value>(data) })
+        } else if ptype == "input_image" {
+            let .Some(image_url) = ai.internal.json_str(part, "image_url") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            if std.text.ascii_lower_str(image_url.trim()).starts_with("data:") {
+                let .Some((media_type, data_base64)) = parse_data_url(image_url) else {
+                    fail std.Malformed { at: 0u64 }
+                }
+                input.push(.Media { media_type, data_base64 })
+            } else {
+                input.push(.Media { media_type: "image/*", url: image_url })
+            }
+        } else {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+    let .Some(.List { items: qitems }) = ai.internal.json_get(root, "questions") else {
+        fail std.Malformed { at: 0u64 }
+    }
+    let questions: Vec<ai.DecisionQuestion> = []
+    for qi in 0u64..qitems.len() {
+        let q = qitems.get(qi)
+        let .Some(name) = ai.internal.json_str(q, "name") else { fail std.Malformed { at: 0u64 } }
+        let .Some(qtype) = ai.internal.json_str(q, "type") else { fail std.Malformed { at: 0u64 } }
+        let .Some(instructions) = ai.internal.json_str(q, "instructions") else {
+            fail std.Malformed { at: 0u64 }
+        }
+        if qtype == "predicate" {
+            questions.push(.Predicate { name, instructions })
+        } else if qtype == "choice" {
+            let .Some(.List { items: cs }) = ai.internal.json_get(q, "choices") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            let choices: Vec<ai.DecisionChoice> = []
+            for ci in 0u64..cs.len() {
+                let c = cs.get(ci)
+                let value: ai.DecisionChoiceValue = match ai.internal.json_get(c, "value") {
+                    .Some(.Str { value: s }) => .Str { value: s },
+                    .Some(.Bool { value: b }) => .Bool { value: b },
+                    _ => fail std.Malformed { at: 0u64 },
+                }
+                choices.push(ai.DecisionChoice {
+                    value,
+                    description: ai.internal.json_str(c, "description"),
+                })
+            }
+            questions.push(.Choice { name, instructions, choices })
+        } else if qtype == "score" {
+            let .Some(.List { items: ls }) = ai.internal.json_get(q, "levels") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            let levels: Vec<ai.DecisionLevel> = []
+            for li in 0u64..ls.len() {
+                let lv = ls.get(li)
+                let .Some(label) = ai.internal.json_str(lv, "label") else {
+                    fail std.Malformed { at: 0u64 }
+                }
+                levels.push(ai.DecisionLevel {
+                    label,
+                    description: ai.internal.json_str(lv, "description"),
+                })
+            }
+            questions.push(.Score { name, instructions, levels })
+        } else {
+            fail std.Malformed { at: 0u64 }
+        }
+    }
+    let (prompt_cache_mode, prompt_cache_ttl): (Option<str>, Option<str>) =
+        match ai.internal.json_get(root, "prompt_cache_options") {
+            .Some(pco) => (ai.internal.json_str(pco, "mode"), ai.internal.json_str(pco, "ttl")),
+            .None => (.None, .None),
+        }
+    ai.DecisionRequest {
+        model: model.clone(),
+        input,
+        questions,
+        prompt_cache_key: ai.internal.json_str(root, "prompt_cache_key"),
+        prompt_cache_mode,
+        prompt_cache_ttl,
+        safety_identifier: ai.internal.json_str(root, "safety_identifier"),
+    }
+}
+
+priv fn reconstruct_decision_request(
+    proto: ai.DecisionProtocol,
+    root: std.json.Value,
+) -> ai.DecisionRequest fails { std.Malformed } {
+    let .Some(model) = ai.internal.json_str(root, "model") else { fail std.Malformed { at: 0u64 } }
+    match proto {
+        .SystemOne => parse_s1_decision_request(model, proto, root)?,
+        .Cloudflare => {
+            let .Some(inner) = ai.internal.json_get(root, "input") else {
+                fail std.Malformed { at: 0u64 }
+            }
+            parse_s1_decision_request(model, proto, inner)?
+        },
+        .Google => parse_google_decision_request(model, root)?,
+        .OpenAi => parse_openai_decision_request(model, root)?,
+    }
+}
+
+priv fn check_decision_request_parity(
+    proto: ai.DecisionProtocol,
+    req_body: str,
+) -> Option<str> {
+    let label = airo_decision_protocol_label(proto)
+    let want = try {
+        std.json.decode<std.json.Value>(req_body)?
+    } catch {
+        std.json.Bad { at, .. } => {
+            return .Some("decision request json invalid at byte ${at}")
+        },
+    }
+    let req = try {
+        reconstruct_decision_request(proto, want)?
+    } catch {
+        std.Malformed { .. } => {
+            return .Some("decision request could not be reconstructed for ${label}")
+        },
+    }
+    let encoded = try {
+        ai.encode_decision_request(proto, req)?
+    } catch {
+        ai.Error { kind, .. } => {
+            let kname = airo_error_kind_name(kind)
+            return .Some("decision request encode failed (${kname})")
+        },
+    }
+    let got = try {
+        std.json.decode<std.json.Value>(encoded)?
+    } catch {
+        std.json.Bad { at, .. } => {
+            return .Some("encoded decision request json invalid at byte ${at}")
+        },
+    }
+    if !json_values_equal(want, got) {
+        return .Some("decision request encoding mismatch for ${label}")
+    }
+    .None
+}
+
+/// Decodes a 2xx decision response and, when `request.body` is present (`.Some`), checks that it
+/// is non-blank, matches `resp.protocol`, and round-trips through `ai.encode_decision_request`.
+/// Absent or `null` `request.body` (`.None`) is treated as a response-only fixture and skips
+/// outbound request parity.
+priv fn airo_decode_decision_body(url: str, req_body: Option<str>, resp_body: str) -> AiroStep {
+    let resp = try {
+        match req_body {
+            .Some(body) => ai.decode_decision_auto(url, body, resp_body)?,
+            .None => ai.decode_decision_auto(url, "", resp_body)?,
+        }
+    } catch {
+        ai.Error { kind, .. } => {
+            let kname = airo_error_kind_name(kind)
+            return .Failed { detail: "invalid decision (${kname})" }
+        },
+    }
+    let ans_count = resp.answers.len()
+    if ans_count == 0u64 {
+        return .Failed { detail: "decision response has no answers" }
+    }
+    if !ai.validate_decision_response(resp) {
+        return .Failed { detail: "decision response failed probability validation" }
+    }
+    if req_body is .Some(body) {
+        if body.trim().len() == 0u64 {
+            return .Failed { detail: "decision request body is empty or whitespace-only" }
+        }
+        if ai.detect_decision_protocol(url, body) is .Some(req_proto) {
+            if req_proto != resp.protocol {
+                let req_label = airo_decision_protocol_label(req_proto)
+                let resp_label = airo_decision_protocol_label(resp.protocol)
+                return .Failed {
+                    detail: "decision request protocol ${req_label} does not match response protocol ${resp_label}",
+                }
+            }
+        }
+        if check_decision_request_parity(resp.protocol, body) is .Some(detail) {
+            return .Failed { detail }
+        }
+    }
+    .Ok { count: ans_count, protocol: airo_decision_protocol_label(resp.protocol) }
+}
+
+priv fn airo_replay_decision_interaction(it: std.json.Value, parsed: AiroParsedResp) -> AiroStep {
+    if parsed.status < 200u16 || parsed.status >= 300u16 {
+        return .Skip
+    }
+    match airo_parse_req(it) {
+        .Err { error } => .Invalid { error },
+        .Ok { url, req_encoding, req_raw, has_body, .. } => {
+            let req_dec = match airo_decode_utf8_or_err(req_raw, req_encoding, "request") {
+                .Ok(text) => text,
+                .Err(error) => return .Invalid { error },
+            }
+            let req_body: Option<str> = if has_body { .Some(req_dec) } else { .None }
+            let resp_dec = match airo_decode_utf8_or_err(parsed.resp_body, parsed.body_encoding, "response") {
+                .Ok(text) => text,
+                .Err(error) => return .Invalid { error },
+            }
+            airo_decode_decision_body(url, req_body, resp_dec)
+        },
+    }
+}
+
+priv fn airo_replay_decision_text(json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.Decision, json_text, "no 2xx HTTP interactions", .StopFirst)
+}

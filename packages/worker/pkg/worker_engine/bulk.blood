@@ -1,0 +1,241 @@
+/// Streaming bulk file reader and atomic/append writer for `mux-v1` `bulk-read` / `bulk-write`.
+///
+/// Structurally linear: every open descriptor and sibling temp file is guaranteed by Blood's
+/// linear type system to be closed, committed, or aborted cleanly with zero leaked FDs or `.tmp` files.
+namespace worker_engine
+
+pub struct BulkReader {
+    priv fd: std.os.Fd,
+    pub path: str,
+    pub info: worker_proto.FileInfo,
+    priv pos: u64,
+    priv remaining: Option<u64>,
+}
+
+/// Opens a regular file (following symlinks for stat), rejects directories and non-regular files
+/// with `FsErrorKind.WrongKind`, and rejects missing files with `FsErrorKind.NotFound`.
+pub fn BulkReader.open(
+    path: str,
+    range: Option<worker_proto.BulkRange>,
+) -> BulkReader needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let st = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    } catch {
+        e => { fail io_to_fs_error(e, path) }
+    }
+    if !(st.kind is .File) {
+        fail worker_proto.FsError {
+            kind: worker_proto.FsErrorKind.WrongKind,
+            message: "${path} is not a file",
+            actual: .Some(map_file_kind(st.kind)),
+        }
+    }
+    let info = stat_to_file_info(st)
+    let fd = try {
+        std.sys.Fs.open(path, .Read)?
+    } catch {
+        e => { fail io_to_fs_error(e, path) }
+    }
+    let pos = if range is .Some(r) { r.offset } else { 0u64 }
+    let remaining: Option<u64> = if range is .Some(r) { .Some(r.length) } else { .None }
+    BulkReader {
+        fd,
+        path: path.clone(),
+        info,
+        pos,
+        remaining,
+    }
+}
+
+pub fn BulkReader.info(br: BulkReader) -> worker_proto.FileInfo {
+    br.info
+}
+
+/// Reads the next bounded chunk (at most `max_chunk` bytes, also bounded by any remaining range).
+/// Returns `.None` on EOF or range completion.
+pub fn BulkReader.read_next(
+    mut br: BulkReader,
+    max_chunk: u64,
+) -> Option<Vec<u8>> needs { std.sys.Fs } fails { worker_proto.FsError } {
+    if max_chunk == 0u64 { return .None }
+    let limit = if br.remaining is .Some(rem) {
+        if rem == 0u64 { return .None }
+        if rem < max_chunk { rem } else { max_chunk }
+    } else {
+        max_chunk
+    }
+    let init_cap = if limit < 65536u64 { limit } else { 65536u64 }
+    let buf = std.bytes.Bytes.with_capacity(init_cap)
+    let n = try {
+        std.sys.Fs.read_at(br.fd, br.pos, limit, mut buf)?
+    } catch {
+        e => { fail io_to_fs_error(e, br.path) }
+    }
+    if n == 0u64 { return .None }
+    br.pos += n
+    if br.remaining is .Some(rem) {
+        let next_rem = if rem >= n { rem - n } else { 0u64 }
+        br.remaining = .Some(next_rem)
+    }
+    .Some(std.bytes.Bytes.into_vec(move buf))
+}
+
+/// Closes the underlying file descriptor cleanly.
+pub fn BulkReader.close(move br: BulkReader) needs { std.sys.Fs } {
+    let BulkReader { fd, .. } = move br
+    std.sys.Fs.close_quiet(move fd)
+}
+
+priv enum BulkWriterInner {
+    Atomic { file: std.sys.AtomicFile, keep_mode: Option<u32> },
+    Append { fd: std.os.Fd },
+}
+
+pub struct BulkWriter {
+    priv inner: BulkWriterInner,
+    pub path: str,
+    pub bytes_written: u64,
+}
+
+/// Opens a streaming writer for `path`:
+/// - `BulkWriteMode.Write`: stages into a sibling temp file (`0600`), synced & atomically renamed on `commit`.
+/// - `BulkWriteMode.Append`: opens target with `.Append`, synced on `commit`.
+pub fn BulkWriter.open(
+    path: str,
+    mode: worker_proto.BulkWriteMode,
+) -> BulkWriter needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let existing: Option<std.sys.Stat> = try {
+        .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .NotFound || kind is .NotDir {
+                .None
+            } else {
+                fail worker_proto.FsError {
+                    kind: worker_proto.FsErrorKind.Failed,
+                    message: "io error on ${path}",
+                    actual: .None,
+                }
+            }
+        }
+    }
+    if existing is .Some(st) {
+        if st.kind is .Dir {
+            fail worker_proto.FsError {
+                kind: worker_proto.FsErrorKind.WrongKind,
+                message: "${path} is a directory",
+                actual: .Some(worker_proto.FileType.Directory),
+            }
+        }
+    }
+
+    match mode {
+        .Write => {
+            if std.path.parent_view(path) is .Some(parent) {
+                if !parent.is_empty() {
+                    try {
+                        std.sys.Fs.make_dir_all(parent.to_owned())?
+                    } catch {
+                        e => { fail io_to_fs_error(e, path) }
+                    }
+                }
+            }
+            let keep_mode: Option<u32> = if existing is .Some(_) { existing_file_mode(path)? } else { .None }
+            // 384 == 0o600; existing regular file permissions are restored via fchmod on commit.
+            let af = try {
+                std.sys.AtomicFile.create(path, 384u32)?
+            } catch {
+                e => { fail io_to_fs_error(e, path) }
+            }
+            BulkWriter {
+                inner: BulkWriterInner.Atomic { file: move af, keep_mode },
+                path: path.clone(),
+                bytes_written: 0u64,
+            }
+        }
+        .Append => {
+            let fd = try {
+                std.sys.Fs.open(path, .Append)?
+            } catch {
+                e => { fail io_to_fs_error(e, path) }
+            }
+            BulkWriter {
+                inner: BulkWriterInner.Append { fd: move fd },
+                path: path.clone(),
+                bytes_written: 0u64,
+            }
+        }
+    }
+}
+
+/// Returns the sibling temp file path when opened in `Write` mode, or `.None` in `Append` mode.
+pub fn BulkWriter.temp_path(bw: BulkWriter) -> Option<str> {
+    match bw.inner {
+        .Atomic { file, .. } => .Some(file.temp_path().display_safe()),
+        .Append { .. } => .None,
+    }
+}
+
+pub fn BulkWriter.write_chunk(
+    mut bw: BulkWriter,
+    bytes: [u8],
+) needs { std.sys.Fs } fails { worker_proto.FsError } {
+    if bytes.len == 0u64 { return () }
+    match bw.inner {
+        .Atomic { file, .. } => {
+            try {
+                std.sys.AtomicFile.write_all(file, bytes)?
+            } catch {
+                e => { fail io_to_fs_error(e, bw.path) }
+            }
+        }
+        .Append { fd } => {
+            try {
+                std.sys.Fs.write_all(fd, bytes)?
+            } catch {
+                e => { fail io_to_fs_error(e, bw.path) }
+            }
+        }
+    }
+    bw.bytes_written += bytes.len
+}
+
+/// Flushes data (`SyncMode.Ordered` / `fdatasync`), closes the descriptor, and for `Write` mode
+/// atomically renames the sibling temp file over the target. Returns total bytes written.
+pub fn BulkWriter.commit(move bw: BulkWriter) -> u64 needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let BulkWriter { inner, path, bytes_written } = move bw
+    match move inner {
+        .Atomic { file, keep_mode } => {
+            try {
+                commit_atomic_with_mode(move file, path, keep_mode, .Some(std.os.SyncMode.Ordered))?
+            } catch {
+                e => { fail io_to_fs_error(e, path) }
+            }
+        }
+        .Append { fd } => {
+            try {
+                std.sys.Fs.sync(fd, std.os.SyncMode.Ordered)?
+            } catch {
+                e => {
+                    std.sys.Fs.close_quiet(move fd)
+                    fail io_to_fs_error(e, path)
+                }
+            }
+            try {
+                std.sys.Fs.close(move fd)?
+            } catch {
+                e => { fail io_to_fs_error(e, path) }
+            }
+        }
+    }
+    bytes_written
+}
+
+/// Closes the descriptor and removes any sibling temporary file so no partial writes remain.
+pub fn BulkWriter.abort(move bw: BulkWriter) needs { std.sys.Fs } {
+    let BulkWriter { inner, .. } = move bw
+    match move inner {
+        .Atomic { file, .. } => std.sys.AtomicFile.abort(move file),
+        .Append { fd } => std.sys.Fs.close_quiet(move fd),
+    }
+}

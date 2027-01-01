@@ -370,7 +370,7 @@ fn side_region_inner(
         {
             card = card.child(body);
         }
-        finish_side_card(card, prep.col_open, shown)
+        finish_side_card(card, prep.col_open)
     });
     #[cfg(target_arch = "wasm32")]
     if crate::split_bridge::tracks_reopen()
