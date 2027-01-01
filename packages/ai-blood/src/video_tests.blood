@@ -5,6 +5,15 @@ namespace ai
 // Inline tests
 // ---------------------------------------------------------------------------
 
+priv fn aiv_test_submit_err_kind(proto: VideoProtocol, req: VideoRequest) -> Option<ErrorKind> {
+    try {
+        let _ = build_video_submit_request(proto, req)?
+        .None
+    } catch {
+        e => .Some(e.kind),
+    }
+}
+
 priv fn aiv_test_decode_err_kind(proto: VideoProtocol, status: u16, body: str, is_poll: bool) -> Option<ErrorKind> {
     let r: Option<ErrorKind> = try {
         let _: VideoJobSnapshot = decode_video_response_kind(proto, status, body, is_poll)?
@@ -46,13 +55,13 @@ test "xai submit, poll, and response decoding match wire contract" {
     req.duration_sec = .Some(2u64)
     req.aspect_ratio = "16:9"
     req.resolution = "480p"
-    let sub: MediaHttpRequest = build_video_submit_request(.Xai, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Xai, req)?
     assert sub.method == "POST" && sub.path == "/videos/generations"
     assert sub.body == "{\"model\":\"vid-x\",\"prompt\":\"A drifting red balloon.\",\"duration\":2,\"aspect_ratio\":\"16:9\",\"resolution\":\"480p\"}"
 
     let edit_req: VideoRequest = VideoRequest.new("vid-x", "Make it glow.")
     edit_req.extra_json = "{\"mode\":\"edit\",\"video\":{\"url\":\"https://example.com/in.mp4\"}}"
-    let edit_sub: MediaHttpRequest = build_video_submit_request(.Xai, edit_req)
+    let edit_sub: MediaHttpRequest = build_video_submit_request(.Xai, edit_req)?
     assert edit_sub.path == "/videos/edits"
     assert !edit_sub.body.contains("\"mode\"") && edit_sub.body.contains("\"video\"")
 
@@ -87,7 +96,7 @@ test "meta submit, poll, and completed asset decoding" {
     let req: VideoRequest = VideoRequest.new("vid-m", "A drifting balloon.")
     req.duration_sec = .Some(4u64)
     req.aspect_ratio = "16:9"
-    let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)?
     assert sub.method == "POST" && sub.path == "/videos"
     assert sub.body == "{\"model\":\"vid-m\",\"prompt\":\"A drifting balloon.\",\"duration\":4,\"ratio\":\"16:9\"}"
     assert build_video_poll_request(.Meta, "video_abc", "")?.path == "/videos/video_abc"
@@ -110,7 +119,7 @@ test "minimax v2 submit, poll, legacy v1, and file retrieval" {
     let req: VideoRequest = VideoRequest.new("vid-mm", "A balloon.")
     req.resolution = "480p"
     req.duration_sec = .Some(4u64)
-    let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)?
     assert sub.path == "/v2/video_generation"
     assert sub.body == "{\"model\":\"vid-mm\",\"content\":[{\"type\":\"text\",\"text\":\"A balloon.\"}],\"resolution\":\"480P\",\"duration\":4,\"ratio\":\"16:9\"}"
     assert build_video_poll_request(.Minimax, "462821", "")?.path == "/v2/query/video_generation/462821"
@@ -143,7 +152,7 @@ test "openrouter submit, polling_url fallback, and whitespace-padded 202 decode"
     req.aspect_ratio = "auto"
     req.resolution = "4k"
     req.generate_audio = .Some(true)
-    let sub: MediaHttpRequest = build_video_submit_request(.OpenRouter, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.OpenRouter, req)?
     assert sub.path == "/videos"
     assert !sub.body.contains("aspect_ratio")
     assert sub.body.contains("\"resolution\":\"4K\"")
@@ -174,13 +183,13 @@ test "google interactions submit, poll, inline and uri asset decode, and errors"
     req.aspect_ratio = "16:9"
     req.resolution = "360P"
     req.duration_sec = .Some(3u64)
-    let sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, req)?
     assert sub.path == "/interactions"
     assert sub.body == "{\"model\":\"vid-g\",\"input\":[{\"type\":\"text\",\"text\":\"Ocean waves.\"}],\"background\":true,\"response_format\":{\"type\":\"video\",\"aspect_ratio\":\"16:9\",\"resolution\":\"360p\",\"duration\":\"3s\"}}"
 
     let i2v: VideoRequest = VideoRequest.new("vid-g", "Animate.")
     i2v.image_url = "https://example.com/start.png"
-    let i2v_sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, i2v)
+    let i2v_sub: MediaHttpRequest = build_video_submit_request(.GoogleInteractions, i2v)?
     assert i2v_sub.body.contains("\"uri\":\"https://example.com/start.png\"")
     assert i2v_sub.body.contains("\"task\":\"image_to_video\"")
 
@@ -205,7 +214,7 @@ test "seedance submit, poll, and mov/frames duration decoding" {
     req.resolution = "720p"
     req.seed = .Some(42i64)
     req.image_url = "https://example.com/frame.png"
-    let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)?
     assert sub.path == "/contents/generations/tasks"
     assert sub.body.contains("\"ratio\":\"adaptive\"")
     assert sub.body.contains("\"role\":\"first_frame\"")
@@ -228,7 +237,7 @@ test "seedance submit, poll, and mov/frames duration decoding" {
 test "seedance omits text item on empty prompt and percent-encodes poll id" {
     let req: VideoRequest = VideoRequest.new("vid-s", "")
     req.image_url = "https://example.com/frame.png"
-    let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Seedance, req)?
     assert !sub.body.contains("\"type\":\"text\"")
     assert sub.body.contains("\"type\":\"image_url\"")
     assert build_video_poll_request(.Xai, "a/b c", "")?.path == "/videos/a%2Fb%20c"
@@ -238,7 +247,7 @@ test "minimax image-to-video maps auto ratio to adaptive" {
     let req: VideoRequest = VideoRequest.new("vid-mm", "Pan left.")
     req.aspect_ratio = "auto"
     req.image_url = "https://example.com/a.jpg"
-    let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Minimax, req)?
     assert sub.body.contains("\"ratio\":\"adaptive\"")
     assert sub.body.contains("\"role\":\"first_frame\"")
 }
@@ -247,7 +256,7 @@ test "extra_json merges and overrides standard fields without duplicate keys" {
     let req: VideoRequest = VideoRequest.new("vid-m", "Hi")
     req.duration_sec = .Some(4u64)
     req.extra_json = "{\"duration\":8,\"moderation\":\"low\"}"
-    let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)
+    let sub: MediaHttpRequest = build_video_submit_request(.Meta, req)?
     assert !sub.body.contains("\"duration\":4")
     assert sub.body.contains("\"duration\":8")
     assert sub.body.contains("\"moderation\":\"low\"")
@@ -255,7 +264,7 @@ test "extra_json merges and overrides standard fields without duplicate keys" {
     let dup_req: VideoRequest = VideoRequest.new("vid-m", "Hi")
     dup_req.duration_sec = .Some(4u64)
     dup_req.extra_json = "{\"duration\":8,\"moderation\":\"low\",\"duration\":12}"
-    let dup_sub: MediaHttpRequest = build_video_submit_request(.Meta, dup_req)
+    let dup_sub: MediaHttpRequest = build_video_submit_request(.Meta, dup_req)?
     assert !dup_sub.body.contains("\"duration\":4")
     assert !dup_sub.body.contains("\"duration\":8")
     assert dup_sub.body.contains("\"duration\":12")
@@ -660,7 +669,7 @@ test "alibaba video protocol names, wire shapes, submit headers, poll, and cance
         generate_audio: .Some(true),
         image_url: "https://example.com/start.png",
     }
-    let sub = build_video_submit_request(.Alibaba, modern)
+    let sub = build_video_submit_request(.Alibaba, modern)?
     assert sub.method == "POST"
     assert sub.path == "/api/v1/services/aigc/video-generation/video-synthesis"
     assert sub.content_type == "application/json"
@@ -668,29 +677,47 @@ test "alibaba video protocol names, wire shapes, submit headers, poll, and cance
     assert sub.body == "{\"model\":\"wan3.0-video\",\"input\":{\"prompt\":\"a red fox\",\"media\":[{\"type\":\"first_frame\",\"url\":\"https://example.com/start.png\"}]},\"parameters\":{\"resolution\":\"1080P\",\"ratio\":\"16:9\",\"duration\":5,\"audio\":true,\"seed\":42}}"
 
     // `auto` ratio is omitted on resolution-ratio models; empty prompt/params stay minimal.
-    let auto_req = VideoRequest { model: "wan2.7-t2v", prompt: "", aspect_ratio: "auto", image_url: "https://example.com/ignored.png" }
-    let auto_sub = build_video_submit_request(.Alibaba, auto_req)
+    let auto_req = VideoRequest { model: "wan2.7-t2v", prompt: "", aspect_ratio: "auto" }
+    let auto_sub = build_video_submit_request(.Alibaba, auto_req)?
     assert auto_sub.body == "{\"model\":\"wan2.7-t2v\",\"input\":{}}"
+
+    // Nested `extra_json` merges `input` and `parameters` key-by-key with extra values winning.
+    let merged_req = VideoRequest {
+        model: "wan3.0-video",
+        prompt: "fox",
+        duration_sec: .Some(5u64),
+        aspect_ratio: "16:9",
+        resolution: "720p",
+        image_url: "https://example.com/start.png",
+        extra_json: "{\"input\":{\"negative_prompt\":\"blurry\"},\"parameters\":{\"prompt_extend\":false,\"duration\":8},\"custom\":1}",
+    }
+    let merged_sub = build_video_submit_request(.Alibaba, merged_req)?
+    assert merged_sub.body == "{\"model\":\"wan3.0-video\",\"input\":{\"prompt\":\"fox\",\"media\":[{\"type\":\"first_frame\",\"url\":\"https://example.com/start.png\"}],\"negative_prompt\":\"blurry\"},\"parameters\":{\"resolution\":\"720P\",\"ratio\":\"16:9\",\"prompt_extend\":false,\"duration\":8},\"custom\":1}"
+
+    // Unsupported start frames and unmapped legacy sizes fail with ErrorKind.Unsupported.
+    assert aiv_test_submit_err_kind(.Alibaba, VideoRequest { model: "wan2.7-t2v", prompt: "hi", image_url: "https://example.com/a.png" }) == .Some(.Unsupported)
+    assert aiv_test_submit_err_kind(.Alibaba, VideoRequest { model: "wan2.6-r2v", prompt: "hi", image_url: "https://example.com/a.png" }) == .Some(.Unsupported)
+    assert aiv_test_submit_err_kind(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "hi", resolution: "480p", aspect_ratio: "4:3" }) == .Some(.Unsupported)
 
     // Legacy i2v uses img_url and resolution-only (no ratio).
     let li2v = VideoRequest { model: "wan2.6-i2v", prompt: "wave", resolution: "720p", aspect_ratio: "9:16", image_url: "https://example.com/a.png" }
-    let li2v_sub = build_video_submit_request(.Alibaba, li2v)
+    let li2v_sub = build_video_submit_request(.Alibaba, li2v)?
     assert li2v_sub.body == "{\"model\":\"wan2.6-i2v\",\"input\":{\"prompt\":\"wave\",\"img_url\":\"https://example.com/a.png\"},\"parameters\":{\"resolution\":\"720P\"}}"
 
     // Legacy t2v / r2v map tier+ratio to width*height size, defaulting to 1080P / 16:9, and normalize WxH.
-    let lt2v = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "sky", resolution: "720p", aspect_ratio: "4:3" })
+    let lt2v = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "sky", resolution: "720p", aspect_ratio: "4:3" })?
     assert lt2v.body == "{\"model\":\"wan2.6-t2v\",\"input\":{\"prompt\":\"sky\"},\"parameters\":{\"size\":\"1088*832\"}}"
-    let lt2v_def = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-r2v", prompt: "sky", aspect_ratio: "9:16" })
+    let lt2v_def = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-r2v", prompt: "sky", aspect_ratio: "9:16" })?
     assert lt2v_def.body == "{\"model\":\"wan2.6-r2v\",\"input\":{\"prompt\":\"sky\"},\"parameters\":{\"size\":\"1080*1920\"}}"
-    let lt2v_dims = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "sky", resolution: "1280x720" })
+    let lt2v_dims = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.6-t2v", prompt: "sky", resolution: "1280x720" })?
     assert lt2v_dims.body == "{\"model\":\"wan2.6-t2v\",\"input\":{\"prompt\":\"sky\"},\"parameters\":{\"size\":\"1280*720\"}}"
 
     // wan2.7-i2v and happyhorse-*-i2v / happyhorse-*-video-edit use resolution-only; wan2.7-video-edit uses resolution+ratio.
-    let w27_i2v = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.7-i2v", prompt: "go", resolution: "4k", aspect_ratio: "16:9" })
+    let w27_i2v = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.7-i2v", prompt: "go", resolution: "4k", aspect_ratio: "16:9" })?
     assert w27_i2v.body == "{\"model\":\"wan2.7-i2v\",\"input\":{\"prompt\":\"go\"},\"parameters\":{\"resolution\":\"4K\"}}"
-    let hh_edit = build_video_submit_request(.Alibaba, VideoRequest { model: "happyhorse-1.0-video-edit", prompt: "go", resolution: "720p", aspect_ratio: "16:9" })
+    let hh_edit = build_video_submit_request(.Alibaba, VideoRequest { model: "happyhorse-1.0-video-edit", prompt: "go", resolution: "720p", aspect_ratio: "16:9" })?
     assert hh_edit.body == "{\"model\":\"happyhorse-1.0-video-edit\",\"input\":{\"prompt\":\"go\"},\"parameters\":{\"resolution\":\"720P\"}}"
-    let w27_edit = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.7-video-edit", prompt: "go", resolution: "720p", aspect_ratio: "16:9" })
+    let w27_edit = build_video_submit_request(.Alibaba, VideoRequest { model: "wan2.7-video-edit", prompt: "go", resolution: "720p", aspect_ratio: "16:9" })?
     assert w27_edit.body == "{\"model\":\"wan2.7-video-edit\",\"input\":{\"prompt\":\"go\"},\"parameters\":{\"resolution\":\"720P\",\"ratio\":\"16:9\"}}"
 
     // Poll and cancel must NOT carry X-DashScope-Async (Token Plan hosts reject it on polls).
