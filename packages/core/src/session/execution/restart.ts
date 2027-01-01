@@ -1,6 +1,6 @@
 export * as SessionRestart from "./restart.js"
 
-import { Cause, Context, Effect, Exit, Layer, Option, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schema } from "effect"
 import { isReadonlyArrayNonEmpty } from "effect/Array"
 import { and, asc, eq, inArray, sql } from "drizzle-orm"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -1465,25 +1465,29 @@ export const layer = (options?: Options) =>
                 ),
               { discard: true },
             )
-            // Every script and child is classified and every shell is settled: a resumed script may now wait on its
-            // agent() children. Start the deepest children first (recovery appends them after the parent that kept them),
-            // so a kept child's call is settled before its parent's wait resumes that child.
-            const resumeScript = (script: ResumableCodeModeScript) =>
-              CodeModeJob.resume({
-                jobs,
-                notices,
-                output: script.output,
-                scope,
-                background: script.background,
-                sessionID: script.sessionID,
-                worker: script.worker,
-                closed: script.closed,
-                execute: script.execute,
-                started: script.started,
-                repl,
-              })
-            // A resumed script's wait reads surviving subagent jobs from state.jobs, so resume scripts only after
-            // recoverSubagent and SubagentJob.rehydrate have registered them.
+            // Register each resumed script job and settle its running execute part as backgrounded before any session
+            // resumes, so SessionRunner cannot fail the part as interrupted while the script keeps running. Start
+            // deepest children first (recovery appends them after the parent that kept them). Hold each script's wait
+            // until SubagentJob.start and SubagentJob.rehydrate have registered surviving subagent jobs in state.jobs.
+            const subagentsReady = yield* Deferred.make<void>()
+            yield* Effect.forEach(
+              [...resumableScripts].reverse(),
+              (script) =>
+                CodeModeJob.resume({
+                  jobs,
+                  notices,
+                  output: script.output,
+                  scope,
+                  background: script.background,
+                  sessionID: script.sessionID,
+                  worker: script.worker,
+                  closed: script.closed,
+                  execute: Deferred.await(subagentsReady).pipe(Effect.andThen(script.execute)),
+                  started: script.started,
+                  repl,
+                }),
+              { discard: true },
+            )
             const resumable: ResumableSubagent[] = []
             const heldSubagents: ResumableSubagent[] = []
             yield* Effect.forEach(
@@ -1570,7 +1574,7 @@ export const layer = (options?: Options) =>
               }),
               { discard: true },
             )
-            yield* Effect.forEach([...resumableScripts].reverse(), resumeScript, { discard: true })
+            yield* Deferred.succeed(subagentsReady, undefined)
             yield* Effect.forEach(
               heldSubagents,
               Effect.fnUntraced(function* ({ recovery }) {
