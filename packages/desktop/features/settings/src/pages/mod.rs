@@ -187,7 +187,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         #[cfg(target_arch = "wasm32")]
         Page::About => about::request_brush_on_open(host.waker()),
         Page::Servers => servers::load(host),
-        Page::Devices => devices::load(host),
+        Page::Link => devices::load(host),
         Page::Worktrees => {
             host.settings_pages_mut().worktrees.filter = worktrees::Filter::All;
             worktrees::load(host);
@@ -201,7 +201,7 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
     if host.settings_pages().page == Page::Providers && page != Page::Providers {
         go_usage::close(host);
     }
-    if host.settings_pages().page == Page::Devices && page != Page::Devices {
+    if host.settings_pages().page == Page::Link && page != Page::Link {
         devices::leave(host);
     }
     if host.settings_pages().page == Page::Appearance && page != Page::Appearance {
@@ -725,7 +725,7 @@ fn unavailable_page_meta(s: &dyn SettingsHost, page: &Page) -> Option<(&'static 
         Page::Roles => ("settings-roles-page", t!("settings.roles.title"), t!("settings.roles.description")),
         Page::Extensions => ("settings-extensions-page", t!("settings.tab.extensions"), t!("settings.extensions.description")),
         Page::Worktrees => ("settings-workspaces-page", t!("settings.tab.workspaces"), t!("settings.workspaces.description")),
-        Page::Devices => ("settings-devices-page", t!("rune.settings.tab.devices"), t!("rune.settings.devices.description")),
+        Page::Link => ("settings-devices-page", t!("rune.settings.tab.devices"), t!("rune.settings.devices.description")),
         _ => ("settings-projects-page", t!("settings.projects.title"), t!("settings.projects.description")),
     })
 }
@@ -751,7 +751,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         Page::Shortcuts => shortcuts::view(s, p),
         Page::Terminal => terminal::view(s, p),
         Page::Servers => servers::view(s, p),
-        Page::Devices => devices::view(s, p),
+        Page::Link => devices::view(s, p),
         Page::Experimental => experimental::view(s, p),
         Page::About => about::view(s, p),
         Page::Plugin(id) => plugin_page(s, p, id),

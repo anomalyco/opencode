@@ -335,7 +335,7 @@ pub fn parse_pair_status(value: &Value) -> PairPollOutcome {
         Some("expired") => PairPollOutcome::Ended { reason: "Code expired.".to_owned() },
         Some("guess_limit") => PairPollOutcome::Ended { reason: "Code cancelled after too many invalid attempts.".to_owned() },
         Some("policy") => PairPollOutcome::Ended {
-            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Pairing was disabled by policy.".to_owned()),
+            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Linking was disabled by policy.".to_owned()),
         },
         Some("cancelled") => PairPollOutcome::Ended { reason: "Code cancelled.".to_owned() },
         _ => PairPollOutcome::Pending,

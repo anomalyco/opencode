@@ -76,6 +76,7 @@ function create(deps) {
     const {
         I18n,
         Dialog,
+        Layout,
         Server,
         Servers,
         System,
@@ -1067,6 +1068,9 @@ function create(deps) {
             uiState.invalid = false;
             dispatch({ type: "dialog.closed" });
             resetCopies();
+        },
+        openLink() {
+            Layout.OpenSettings("link");
         },
         renderPage(v) {
             return getView().render(v, ctrl);

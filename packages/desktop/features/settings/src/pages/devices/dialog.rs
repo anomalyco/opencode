@@ -1,4 +1,4 @@
-//! Modal pairing dialog for Settings › Devices: keeps the QR code and pairing code anchored
+//! Modal dialog for Settings › Link: keeps the QR code and 22-character code anchored
 //! at the top across all three device-type tabs (`Mobile` | `Desktop` | `Headless server`).
 
 use opencode_i18n::t;
@@ -40,14 +40,14 @@ fn is_published_version(v: &str) -> bool {
 }
 
 fn headless_join_command(version: Option<&str>, code: &str) -> (String, bool) {
-    let sep = if code.starts_with('-') { "-- " } else { "" };
     let Some(ver) = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v)) else {
-        return (format!("opencode-worker join --install {sep}{code}"), false);
+        let sep = if code.starts_with('-') { "-- " } else { "" };
+        return (format!("opencode-link join --install {sep}{code}"), false);
     };
     let cmd = if ver.contains("-dev-") {
-        format!("curl -fsSL https://opencode.ai/worker | CHANNEL=dev VERSION={ver} sh -s -- join {sep}{code}")
+        format!("curl -fsSL https://opencode.ai/link/install | CHANNEL=dev VERSION={ver} sh -s -- {code}")
     } else {
-        format!("curl -fsSL https://opencode.ai/worker | VERSION={ver} sh -s -- join {sep}{code}")
+        format!("curl -fsSL https://opencode.ai/link/install | VERSION={ver} sh -s -- {code}")
     };
     (cmd, true)
 }
@@ -162,7 +162,7 @@ fn desktop_instructions<H: SettingsHost + 'static>(p: &Pal, data: &PairCodeData)
         .gap(10.0)
         .child(text(t!("rune.settings.devices.pair.desktopDesc")).font(META).color(p.muted).wrap());
     if data.id.is_some() {
-        out = out.child(link_row::<H>(p, data, format!("opencode://pair#{}", data.code)));
+        out = out.child(link_row::<H>(p, data, format!("opencode://link#{}", data.code)));
     } else if let Some(link) = reachable_connect_link(data) {
         out = out.child(link_row::<H>(p, data, link));
     } else {
@@ -259,7 +259,7 @@ pub fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> 
                 .gap(8.0)
                 .center_y()
                 .child(icon(&ic::CHECK, 18.0).color(widgets::status_ink(p, "connected")))
-                .child(text(format!("Paired: {label}")).font(TITLE).color(p.text).wrap());
+                .child(text(format!("Linked: {label}")).font(TITLE).color(p.text).wrap());
             for badge in badges {
                 status_row = status_row.child(capability_pill(p, badge));
             }

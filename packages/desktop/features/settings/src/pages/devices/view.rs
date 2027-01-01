@@ -1,4 +1,4 @@
-//! Settings › Devices view: unified list of computers and phones paired with the selected server,
+//! Settings › Link view: unified list of computers and phones linked with the selected server,
 //! showing capability badges (`Desktop`, `Worker`, `Mobile`, `Client`), connection status, and
 //! inline per-device removal confirmation.
 
@@ -145,9 +145,10 @@ pub(super) fn capability_pill(p: &Pal, badge: CapabilityBadge) -> El {
 }
 
 fn remove_warning(d: &DeviceInfo) -> String {
+    let name = display_name(d);
     let procs = d.is_worker().then(|| d.running_processes.filter(|&n| n > 0)).flatten();
-    if d.current {
-        return match procs {
+    let detail = if d.current {
+        match procs {
             Some(1) => format!(
                 "{} 1 running process on this device will also be stopped immediately.",
                 t!("rune.settings.devices.removeConfirm.currentBody")
@@ -157,19 +158,19 @@ fn remove_warning(d: &DeviceInfo) -> String {
                 t!("rune.settings.devices.removeConfirm.currentBody")
             ),
             None => t!("rune.settings.devices.removeConfirm.currentBody").to_owned(),
-        };
-    }
-    if let Some(n) = procs {
-        return if n == 1 {
+        }
+    } else if let Some(n) = procs {
+        if n == 1 {
             "This device has 1 running process that will be stopped immediately.".to_owned()
         } else {
             format!("This device has {n} running processes that will be stopped immediately.")
-        };
-    }
-    if d.kind == DeviceKind::Legacy {
-        return t!("rune.settings.devices.removeConfirm.legacyBody").to_owned();
-    }
-    t!("rune.settings.devices.removeConfirm.body").to_owned()
+        }
+    } else if d.kind == DeviceKind::Legacy {
+        t!("rune.settings.devices.removeConfirm.legacyBody").to_owned()
+    } else {
+        t!("rune.settings.devices.removeConfirm.body").to_owned()
+    };
+    format!("Unlink {name}? {detail}")
 }
 
 fn device_row<H: SettingsHost + 'static>(s: &H, p: &Pal, d: &DeviceInfo, now_ms: i64) -> El {

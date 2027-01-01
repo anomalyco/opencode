@@ -128,7 +128,7 @@ pub(crate) fn local_hostname() -> String {
     "desktop".to_owned()
 }
 
-/// Platform identifier matching `opencode-worker` (`darwin/arm64`, `linux/x64`, `win32/x64`, …).
+/// Platform identifier matching `opencode-link` (`darwin/arm64`, `linux/x64`, `win32/x64`, …).
 pub(crate) fn local_platform() -> &'static str {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("macos", "aarch64") => "darwin/arm64",

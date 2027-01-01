@@ -1,4 +1,4 @@
-//! Settings › Devices: per-server paired workers, clients, and older devices (`GET /api/experimental/device`).
+//! Settings › Link: per-server linked workers, clients, and older devices (`GET /api/experimental/device`).
 
 pub mod dialog;
 pub mod machine;
@@ -43,7 +43,7 @@ pub fn leave(host: &mut dyn SettingsHost) {
 }
 
 pub fn on_event(host: &mut dyn SettingsHost) {
-    if !host.settings_open() || host.settings_pages().page != super::Page::Devices {
+    if !host.settings_open() || host.settings_pages().page != super::Page::Link {
         return;
     }
     let server = host.settings_pages().server.key.clone();

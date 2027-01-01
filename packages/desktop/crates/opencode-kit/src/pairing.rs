@@ -1,5 +1,5 @@
-//! Connect links from `opencode pair`: `<server>/auth/connect/<code>`, universal pairing token
-//! links (`opencode://pair#<token>`, `https://opencode.ai/pair#<token>`), and bare 22-character
+//! Connect links from `opencode pair`: `<server>/auth/connect/<code>`, universal OpenCode Link
+//! URLs (`opencode://link#<token>`, `https://opencode.ai/link#<token>`), and bare 22-character
 //! canonical base64url pairing tokens. Redeeming an HTTP connect link asks the server for JSON
 //! and gets back a session token, which is then the server's password (`Server::with_password`).
 
@@ -25,9 +25,9 @@ pub fn is_pair_token(value: &str) -> bool {
         && matches!(bytes[21], b'A' | b'Q' | b'g' | b'w')
 }
 
-/// Extracts a canonical 22-character pairing token (preserving exact case) from
-/// `opencode://pair#<token>`, `opencode-rune://pair#<token>`, `https://opencode.ai/pair#<token>`,
-/// or a bare 22-character token.
+/// Extracts a canonical 22-character token (preserving exact case) from
+/// `opencode://link#<token>`, `opencode-rune://link#<token>`, `https://opencode.ai/link#<token>`
+/// (also accepting legacy `pair#` URLs), or a bare 22-character token.
 pub fn parse_pair_token(value: &str) -> Option<String> {
     if !value.is_ascii() {
         return None;
@@ -40,7 +40,7 @@ pub fn parse_pair_token(value: &str) -> Option<String> {
         if scheme.eq_ignore_ascii_case("opencode") || scheme.eq_ignore_ascii_case("opencode-rune") {
             let (before, frag) = rest.split_once('#')?;
             let host = before.split_once('?').map_or(before, |(h, _)| h).trim_end_matches('/');
-            if !host.eq_ignore_ascii_case("pair") {
+            if !host.eq_ignore_ascii_case("link") && !host.eq_ignore_ascii_case("pair") {
                 return None;
             }
             frag.trim_ascii()
@@ -51,7 +51,8 @@ pub fn parse_pair_token(value: &str) -> Option<String> {
             if !host.eq_ignore_ascii_case("opencode.ai") {
                 return None;
             }
-            if !path.trim_end_matches('/').eq_ignore_ascii_case("pair") {
+            let seg = path.trim_end_matches('/');
+            if !seg.eq_ignore_ascii_case("link") && !seg.eq_ignore_ascii_case("pair") {
                 return None;
             }
             frag.trim_ascii()

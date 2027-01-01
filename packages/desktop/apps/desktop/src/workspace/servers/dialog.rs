@@ -38,7 +38,7 @@ struct Open {
     redeemed: Option<(String, pairing::Pairing)>,
     /// Last `(servers::version, health::version, runtime::version)` synced into `state.target`.
     synced_stamp: (u64, u64, u64),
-    /// Whether `opencode-worker` was detected on this computer when the dialog opened.
+    /// Whether `opencode-link` was detected on this computer when the dialog opened.
     #[cfg(not(target_arch = "wasm32"))]
     worker_available: bool,
 }
@@ -201,7 +201,7 @@ pub(crate) fn open_impl(s: &mut App, edit: Option<&str>, tx: &mut Tx) {
     };
     let mut state = State::new(target);
     // Default worker ON only when the user manually opens Add server in pairing mode on a machine
-    // with `opencode-worker` installed (never on external deep links or password-only auth).
+    // with `opencode-link` installed (never on external deep links or password-only auth).
     #[cfg(not(target_arch = "wasm32"))]
     if state.target == Target::Add
         && state.method == Method::Link
@@ -231,7 +231,7 @@ pub(crate) fn open_page_server_impl(s: &mut App, tx: &mut Tx) {
 }
 
 /// Opens Add server pre-filled with a pairing link or pairing code from an external deep link
-/// (`opencode://pair#<token>`). Always leaves worker tool-execution UNCHECKED so the user must
+/// (`opencode://link#<token>`). Always leaves worker tool-execution UNCHECKED so the user must
 /// explicitly opt in before granting command execution to an external deep-linked server.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_pair(s: &mut App, code: &str, tx: &mut Tx) {

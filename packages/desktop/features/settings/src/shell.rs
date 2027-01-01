@@ -70,7 +70,7 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
     let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts];
     let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers];
     if s.devices_enabled() {
-        workspace.push(Page::Devices);
+        workspace.push(Page::Link);
     }
     let mut tools = vec![Page::Terminal];
     let mut last = Vec::new();
@@ -90,7 +90,7 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
 /// Whether a built-in Settings page is included in [`groups_with`].
 fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
     match page {
-        Page::Devices => s.devices_enabled(),
+        Page::Link => s.devices_enabled(),
         Page::General
         | Page::Appearance
         | Page::Chat
@@ -318,7 +318,7 @@ fn content_region_inputs(s: &dyn SettingsHost, p: &Pal, page: &Page, frame: &Fra
     match page {
         Page::Providers => s.now_minute_ms().hash(&mut h),
         Page::Worktrees => (opencode_kit::model::project_sandboxes_version(), s.now_minute_ms()).hash(&mut h),
-        Page::Devices => (s.settings_pages().devices.stamp(), s.now_minute_ms()).hash(&mut h),
+        Page::Link => (s.settings_pages().devices.stamp(), s.now_minute_ms()).hash(&mut h),
         Page::Project(_, tab) => {
             opencode_kit::model::project_sandboxes_version().hash(&mut h);
             match tab {

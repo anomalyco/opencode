@@ -1,5 +1,5 @@
-//! Automatic Desktop -> `opencode-worker` handoff (`POST/DELETE /api/experimental/device/self/worker`
-//! + `opencode-worker pubkey / add-server / remove-server / start`).
+//! Automatic Desktop -> `opencode-link` handoff (`POST/DELETE /api/experimental/device/self/worker`
+//! + `opencode-link pubkey / add-server / remove-server / start`).
 //!
 //! All handoff operations run strictly in FIFO order on one dedicated background thread so
 //! rapid Remove -> Undo or Enable -> Disable sequences can never race out of order.
@@ -17,9 +17,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 #[cfg(windows)]
-const WORKER_BIN_NAME: &str = "opencode-worker.exe";
+const WORKER_BIN_NAME: &str = "opencode-link.exe";
 #[cfg(not(windows))]
-const WORKER_BIN_NAME: &str = "opencode-worker";
+const WORKER_BIN_NAME: &str = "opencode-link";
 
 type EnableCallback = Box<dyn FnOnce(Result<String, String>) + Send + 'static>;
 
@@ -44,7 +44,7 @@ fn queue() -> &'static Sender<HandoffOp> {
     QUEUE.get_or_init(|| {
         let (tx, rx) = channel::<HandoffOp>();
         let _ = std::thread::Builder::new()
-            .name("opencode-worker-handoff".to_owned())
+            .name("opencode-link-handoff".to_owned())
             .spawn(move || {
                 let mut known_pubs: std::collections::HashMap<String, String> =
                     std::collections::HashMap::new();
@@ -74,10 +74,10 @@ fn queue() -> &'static Sender<HandoffOp> {
     })
 }
 
-/// Locates the `opencode-worker` binary (`OPENCODE_WORKER_BIN` -> executable dir ->
-/// `~/.local/bin/opencode-worker` -> `PATH`).
+/// Locates the `opencode-link` binary (`OPENCODE_LINK_BIN` -> executable dir ->
+/// `~/.local/bin/opencode-link` -> `PATH`).
 pub(crate) fn find_worker_binary() -> Option<PathBuf> {
-    if let Some(env_path) = std::env::var_os("OPENCODE_WORKER_BIN")
+    if let Some(env_path) = std::env::var_os("OPENCODE_LINK_BIN")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         && env_path.is_file()
@@ -110,7 +110,7 @@ pub(crate) fn find_worker_binary() -> Option<PathBuf> {
     None
 }
 
-/// Whether `opencode-worker` is installed on this machine and available for automatic handoff.
+/// Whether `opencode-link` is installed on this machine and available for automatic handoff.
 pub(crate) fn is_worker_available() -> bool {
     find_worker_binary().is_some()
 }
@@ -149,7 +149,7 @@ fn decode_server_pub_hex(raw: Option<&str>) -> Option<String> {
 
 fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String>) -> Result<String, String> {
     let Some(worker_bin) = find_worker_binary() else {
-        return Err("opencode-worker is not installed on this computer.".to_owned());
+        return Err("opencode-link is not installed on this computer.".to_owned());
     };
 
     // 1. Read worker's public key only (never touches worker's private key file).
@@ -159,10 +159,10 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         .map_err(|e| format!("failed to run {} pubkey --json: {e}", worker_bin.display()))?;
     if !pub_out.status.success() {
         let stderr = String::from_utf8_lossy(&pub_out.stderr);
-        return Err(format!("opencode-worker pubkey failed ({}): {}", pub_out.status, stderr.trim()));
+        return Err(format!("opencode-link pubkey failed ({}): {}", pub_out.status, stderr.trim()));
     }
     let pk: PubkeyOutput = serde_json::from_slice(&pub_out.stdout)
-        .map_err(|e| format!("invalid opencode-worker pubkey JSON: {e}"))?;
+        .map_err(|e| format!("invalid opencode-link pubkey JSON: {e}"))?;
     let hostname = pk
         .hostname
         .as_deref()
@@ -223,7 +223,7 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         .or_else(|| super::p2p_identity::default_relays().into_iter().next())
         .unwrap_or_else(|| opencode_p2p::DEFAULT_RELAY_URL.to_owned());
 
-    // 3. Hand off server coordinates to opencode-worker and reload running daemon.
+    // 3. Hand off server coordinates to opencode-link and reload running daemon.
     let add_out = match Command::new(&worker_bin)
         .args([
             "add-server",
@@ -243,13 +243,13 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         Ok(out) => out,
         Err(e) => {
             rollback_enable(&server, &worker_bin, Some(&resolved_pub));
-            return Err(format!("failed to run opencode-worker add-server: {e}"));
+            return Err(format!("failed to run opencode-link add-server: {e}"));
         }
     };
     if !add_out.status.success() {
         let stderr = String::from_utf8_lossy(&add_out.stderr);
         rollback_enable(&server, &worker_bin, Some(&resolved_pub));
-        return Err(format!("opencode-worker add-server failed ({}): {}", add_out.status, stderr.trim()));
+        return Err(format!("opencode-link add-server failed ({}): {}", add_out.status, stderr.trim()));
     }
 
     let reloaded = serde_json::from_slice::<AddServerOutput>(&add_out.stdout)
@@ -262,13 +262,13 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
             Ok(out) => out,
             Err(e) => {
                 rollback_enable(&server, &worker_bin, Some(&resolved_pub));
-                return Err(format!("failed to run opencode-worker start: {e}"));
+                return Err(format!("failed to run opencode-link start: {e}"));
             }
         };
         if !start_out.status.success() {
             let stderr = String::from_utf8_lossy(&start_out.stderr);
             rollback_enable(&server, &worker_bin, Some(&resolved_pub));
-            return Err(format!("opencode-worker start failed ({}): {}", start_out.status, stderr.trim()));
+            return Err(format!("opencode-link start failed ({}): {}", start_out.status, stderr.trim()));
         }
     }
     Ok(resolved_pub)
@@ -305,7 +305,7 @@ fn run_disable(server: Server, server_pub_hex: Option<String>) {
 }
 
 /// Enqueues serialized worker registration (`POST /api/experimental/device/self/worker` +
-/// `opencode-worker add-server --reload` + `start` if needed) and invokes `on_done` with the
+/// `opencode-link add-server --reload` + `start` if needed) and invokes `on_done` with the
 /// resolved 64-hex `serverPub` or an error description.
 pub(crate) fn enable_worker_for_server(
     server_key: String,
@@ -324,7 +324,7 @@ pub(crate) fn enable_worker_for_server(
 }
 
 /// Enqueues serialized worker unlinking (`DELETE /api/experimental/device/self/worker` +
-/// `opencode-worker remove-server --pub <hex> --reload`), best-effort. Falls back to the
+/// `opencode-link remove-server --pub <hex> --reload`), best-effort. Falls back to the
 /// queue-cached `resolved_pub` for `server_key` when a preceding `Enable` was still in flight.
 pub(crate) fn disable_worker_for_server(
     server_key: String,

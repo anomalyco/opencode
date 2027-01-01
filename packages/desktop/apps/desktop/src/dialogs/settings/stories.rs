@@ -53,7 +53,7 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
         qr::{build_qr_icon, qr_payload},
         wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus},
     };
-    on(s, Page::Devices);
+    on(s, Page::Link);
     let active = crate::servers::runtime::active(s).clone();
     s.kernel.slots.get_mut(&crate::session::meta::flags::FLAGS).set_fixture(&active, None, "devices", true);
     let now_ms = *s.now_ms;
@@ -299,11 +299,11 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
     ("settings-server", |s| on(s, Page::Servers)),
-    ("settings-devices", |s| seed_devices(s, None, false)),
-    ("settings-devices-pair-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
-    ("settings-devices-pair-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
-    ("settings-devices-pair-headless", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Headless), false)),
-    ("settings-devices-remove", |s| seed_devices(s, None, true)),
+    ("settings-link", |s| seed_devices(s, None, false)),
+    ("settings-link-mobile", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Mobile), false)),
+    ("settings-link-desktop", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Desktop), false)),
+    ("settings-link-headless", |s| seed_devices(s, Some(crate::settings::pages::devices::machine::PairTab::Headless), false)),
+    ("settings-link-unlink", |s| seed_devices(s, None, true)),
     ("settings-server-add-pair", |s| {
         seed_devices(s, None, false);
         #[cfg(not(target_arch = "wasm32"))]

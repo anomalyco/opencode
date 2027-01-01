@@ -150,7 +150,7 @@ fn valid_code(code: &str) -> bool {
 pub use opencode_kit::pairing::{is_pair_token, parse_pair_token};
 
 /// `pairingLink`: `opencode pair`'s `<server>/auth/connect/<code>` link, its QR code's
-/// `{"code","urls"}` JSON, `opencode://pair#<token>`, `https://opencode.ai/pair#<token>`,
+/// `{"code","urls"}` JSON, `opencode://link#<token>`, `https://opencode.ai/link#<token>`,
 /// or a bare 22-character canonical base64url pairing token.
 pub fn pairing_link(value: &str) -> Option<Link> {
     let trimmed = value.trim();

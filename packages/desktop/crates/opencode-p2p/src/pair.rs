@@ -179,7 +179,7 @@ fn extract_token_span(trimmed: &[u8]) -> Result<&[u8], P2pError> {
 }
 
 /// Parses and strictly validates a case-sensitive 22-character canonical unpadded base64url
-/// pairing token (or a URL such as `opencode://pair#<token>`, `https://opencode.ai/pair#<token>`,
+/// pairing token (or a URL such as `opencode://link#<token>`, `https://opencode.ai/link#<token>`,
 /// or `https://host/auth/connect/<token>?x=1`).
 ///
 /// Rejects non-ASCII bytes, wrong lengths, padding, invalid characters, and non-zero unused

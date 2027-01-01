@@ -34,6 +34,7 @@ module.exports = plugin.defineWindow((ctx) => {
             controller = getControllerModule().create({
                 I18n,
                 Dialog,
+                Layout,
                 Server,
                 Servers,
                 System,
