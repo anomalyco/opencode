@@ -1,6 +1,6 @@
 //! Fallback view for unrecognized tools.
 
-use opencode_tui_ui::tool_info::call_summary;
+use opencode_tui_ui::tool_info::{ToolKind, call_summary, model_tool_chrome, model_tool_summary};
 
 use super::dispatch::{ICON_WIDTH, Inline, InlineTool, Props, Status};
 use crate::prelude::*;
@@ -57,7 +57,7 @@ impl Generic {
         self.0.paint();
     }
 
-    pub fn update(&self, _cx: &Context<'_>, props: &Props<'_>) {
+    pub fn update(&self, cx: &Context<'_>, props: &Props<'_>) {
         let inner = &self.0;
         inner.expanded.key(format!("details {}", props.part.id));
         let inputs: Vec<(String, String)> = props
@@ -87,11 +87,34 @@ impl Generic {
         let tool = props.part.name.as_str();
         let details = inner.entries.borrow();
         let details = details.as_ref().expect("the details");
+        let running = matches!(status, Status::Streaming | Status::Running);
+        let kind = ToolKind::of(tool);
+        let (icon, pending, text, complete) = if let Some((glyph, pending)) = model_tool_chrome(kind) {
+            let raw_model = props.input.get("model").str();
+            let find = |provider: &str, model: &str| cx.tui.local.find_model(cx.models, provider, model);
+            let model = super::subagent::model_label(raw_model, find);
+            let summary = model_tool_summary(kind, |k| props.input.get(k).value(), running, model.as_deref())
+                .unwrap_or_else(|| call_summary(tool, props.input.iter()));
+            let has_input = !details.inputs.is_empty();
+            (
+                if status == Status::Error { "✗" } else { glyph },
+                pending,
+                summary,
+                has_input || status == Status::Completed,
+            )
+        } else {
+            (
+                if status == Status::Error { "✗" } else { "✓" },
+                tool,
+                call_summary(tool, props.input.iter()),
+                status == Status::Completed,
+            )
+        };
         inner.inline.set(Inline {
-            spinner: matches!(status, Status::Streaming | Status::Running),
-            text: call_summary(tool, props.input.iter()),
+            spinner: running,
+            text,
             clickable: !details.inputs.is_empty() || details.shows_output,
-            ..Inline::new(props, if status == Status::Error { "✗" } else { "✓" }, tool, status == Status::Completed)
+            ..Inline::new(props, icon, pending, complete)
         });
     }
 }

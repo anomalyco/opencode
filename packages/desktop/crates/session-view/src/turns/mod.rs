@@ -735,6 +735,11 @@ pub fn tool_title(name: &str) -> &str {
         "patch" | "apply_patch" => t!("ui.tool.patch"),
         "question" => t!("ui.tool.questions"),
         "skill" => t!("ui.tool.skill"),
+        "generate_text" => t!("rune.generateTool.text"),
+        "generate_image" => t!("rune.mediaTool.image"),
+        "generate_video" => t!("rune.mediaTool.video"),
+        "generate_speech" => t!("rune.mediaTool.speech"),
+        "classify" => t!("rune.classifyTool.title"),
         _ => name,
     }
 }
