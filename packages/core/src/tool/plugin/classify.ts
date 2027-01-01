@@ -24,7 +24,7 @@ export const name = "classify"
 
 export const description = [
   "A fast classifier: labels content, answers yes/no and rates on a scale, with probabilities instead of text. It can't reason or write.",
-  "Use it instead of judging items yourself to label, filter or rate many of them, or for a calibrated yes/no. Use generate.text when a judgment needs reasoning or free-form output.",
+  "Use it instead of judging items yourself to label, filter or rate many of them, or for a calibrated yes/no.",
   '"predicate": how likely a statement is true. "choice": one value from a fixed set. "score": ordered levels, lowest first.',
   'Split vague judgments into small checkable ones and combine them in code: instead of "Is this review negative?", ask "The reviewer asks for a refund.", "The reviewer mentions a defect." and score their tone.',
   "Ask every question about one input in one call; run inputs in parallel.",

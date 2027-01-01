@@ -21,7 +21,7 @@ const SCHEMA_ATTEMPTS = 3
 export const description = [
   "Makes one stateless model call with no tools or conversation history.",
   "Without schema it returns text; with schema (a JSON Schema object) it returns the validated value directly, so do not parse it.",
-  "Use it to extract, summarize, rewrite, or judge text that needs reasoning. For fast, calibrated yes/no, choice, or score checks that don't need reasoning, prefer classify when available.",
+  "Use it to extract, summarize, rewrite, or judge text that needs reasoning.",
   "Without a #variant, it prefers the model's low variant, then minimal, then none.",
 ].join("\n")
 
@@ -37,7 +37,7 @@ export const Input = Schema.Struct({
   }),
   model: Schema.optionalKey(Schema.String).annotate({
     description:
-      'Model reference as "providerID/modelID" or "providerID/modelID#variant". Omit to inherit the session model; look up IDs with opencode.models.',
+      'Model reference as "providerID/modelID" or "providerID/modelID#variant". Omit to inherit the session model.',
   }),
 })
 
