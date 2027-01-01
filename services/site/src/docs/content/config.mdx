@@ -72,11 +72,16 @@ override the system directory. Settings alone cannot stop users from adding
 providers, MCP servers, agents, or plugins; use [policies](/policies#precedence)
 in managed configuration to enforce restrictions.
 
-Put user settings for every project in the global configuration:
+Put settings that apply to all your projects in the global configuration file.
+OpenCode looks in the same directory as [your CLI settings](/cli/config).
 
-```text
-~/.config/opencode/opencode.json(c)
-```
+| Environment | Global configuration file |
+| --- | --- |
+| Default | `~/.config/opencode/opencode.json(c)` |
+| `$XDG_CONFIG_HOME` is set | `$XDG_CONFIG_HOME/opencode/opencode.json(c)` |
+
+For example, if `XDG_CONFIG_HOME=/home/user/settings`, edit
+`/home/user/settings/opencode/opencode.jsonc`.
 
 Put project settings in either of these files:
 
