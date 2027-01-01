@@ -15,8 +15,9 @@ test "replays all six recorded upstream WebSocket interactions cleanly and chunk
         assert cont_ixs[0].events.len() == 111u64
         assert airws_count_dir(cont_ixs[0], .Send) == 2u64
         assert airws_count_dir(cont_ixs[0], .Recv) == 109u64
-        // Concatenating two completed turns into one stream is rejected once the first turn seals.
-        assert airws_expect_err_invariant(ws_to_sse(cont_ixs[0]), .InvalidOutput, 0u16, false, "terminal response")
+        // Concatenating two completed turns stops at the first terminal response and ignores trailing frames.
+        let cont_all: AirwsReplay = airws_replay_invariant(cont_ixs[0])?
+        assert cont_all.invariant && cont_all.summary.finish == .Some(.ToolCalls) && cont_all.summary.text.len() == 0u64
         let cont_turns: Vec<WsInteraction> = airws_split_turns(cont_ixs[0])
         assert cont_turns.len() == 2u64
         let ct0: AirwsReplay = airws_replay_invariant(cont_turns[0])?
@@ -67,7 +68,8 @@ test "replays all six recorded upstream WebSocket interactions cleanly and chunk
         assert pool_ixs.len() == 1u64
         total = total + pool_ixs.len()
         assert pool_ixs[0].events.len() == 30u64
-        assert airws_expect_err_invariant(ws_to_sse(pool_ixs[0]), .InvalidOutput, 0u16, false, "terminal response")
+        let pool_all: AirwsReplay = airws_replay_invariant(pool_ixs[0])?
+        assert pool_all.invariant && pool_all.summary.text == "Ok." && pool_all.summary.finish == .Some(.Stop)
         let pool_turns: Vec<WsInteraction> = airws_split_turns(pool_ixs[0])
         assert pool_turns.len() == 2u64
         let pt0: AirwsReplay = airws_replay_invariant(pool_turns[0])?

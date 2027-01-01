@@ -94,7 +94,8 @@ test "aix_build_extraction_request_structured_and_raw" {
     let raw_root: std.json.Value = std.json.decode<std.json.Value>(build_extraction_request_body(ExtractionRequest {
         model: "clairic", state: "hi", raw_fields_json: " { \"x\": { \"type\": \"number\" } } ",
     }))?
-    assert aix_opt_get2(raw_root, "fields", "x").is_some()
+    let .Some(raw_fields) = ai.internal.json_get(raw_root, "fields") else { assert false; return }
+    assert ai.internal.json_get(raw_fields, "x").is_some()
     let bad_root: std.json.Value = std.json.decode<std.json.Value>(build_extraction_request_body(ExtractionRequest {
         model: "clairic", state: "hi", raw_fields_json: "not-json",
     }))?

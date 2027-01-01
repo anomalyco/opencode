@@ -82,11 +82,10 @@ test "mistral_chat_encode_request normalizes tool IDs, reserves valid IDs, sets 
     assert with_pm.contains("\"prompt_mode\":\"reasoning\"")
     assert !with_pm.contains("\"reasoning_effort\"")
 
-    // Dispatched through try_encode_request / encode_request when config.id == "mistral".
+    // Dispatched through try_encode_request when config.id == "mistral".
     let .Some(preset) = provider_preset("mistral") else { assert false; return }
     let cfg = preset.to_config("sk-m", "mistral-large-latest")
     assert try_encode_request(req, cfg)? == body
-    assert encode_request(req, cfg) == body
 
     // Mutual exclusion of options.reasoning_effort and options.prompt_mode.
     let bad_opts = try {

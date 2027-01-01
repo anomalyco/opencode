@@ -181,10 +181,6 @@ priv fn aix_buf_has_dup_before(xs: buf<str>, idx: u64) -> bool {
     false
 }
 
-priv fn aix_opt_get2(v: std.json.Value, k1: str, k2: str) -> Option<std.json.Value> {
-    let .Some(inner) = ai.internal.json_get(v, k1) else { return .None }
-    ai.internal.json_get(inner, k2)
-}
 
 priv fn aix_with_reported_cost(u: std.json.Value, frame_cost: Option<f64>, usage: Usage) -> Usage {
     let from_u: Option<f64> = ais_opt_cost_f64(u, "cost")

@@ -1485,7 +1485,7 @@ test "encode_request lowers portable reasoning_effort, merges include, preserves
         reasoning_effort: "high",
         headers: [Header { name: "authorization", value: "Bearer sk-caller" }],
     }
-    let body = encode_request(req, oar_cfg)
+    let body = try_encode_request(req, oar_cfg)?
     assert body.contains("\"reasoning\":{\"effort\":\"high\",\"summary\":\"auto\"}")
     assert body.contains("\"include\":[\"file_search_call.results\",\"reasoning.encrypted_content\"]")
 
@@ -1496,7 +1496,7 @@ test "encode_request lowers portable reasoning_effort, merges include, preserves
         reasoning_effort: "high",
         reasoning: .Some(RequestReasoning { enabled: true, effort: "low" }),
     }
-    let ov_body = encode_request(ov, oar_cfg)
+    let ov_body = try_encode_request(ov, oar_cfg)?
     assert ov_body.contains("\"reasoning\":{\"effort\":\"low\"}")
 
     // Caller-supplied req.headers overrides Auth case-insensitively with no duplicate.
@@ -1517,55 +1517,55 @@ test "encode_request lowers portable reasoning_effort, merges include, preserves
     let toggle_caps = Option.Some(ReasoningCapabilities { toggle: true })
     let budget_caps = Option.Some(ReasoningCapabilities { budget: .Some(ReasoningBudgetBounds {}) })
 
-    let ali_off = encode_request(Request {
+    let ali_off = try_encode_request(Request {
         model: "qwen3",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         reasoning_effort: "none",
         reasoning_capabilities: toggle_caps.clone(),
-    }, ali_chat)
+    }, ali_chat)?
     let _: std.json.Value = std.json.decode<std.json.Value>(ali_off)?
     assert ali_off.contains("\"enable_thinking\":false")
 
-    let ali_on = encode_request(Request {
+    let ali_on = try_encode_request(Request {
         model: "qwen3",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         reasoning_effort: "high",
         reasoning_capabilities: toggle_caps.clone(),
-    }, ali_chat)
+    }, ali_chat)?
     assert ali_on.contains("\"enable_thinking\":true")
 
-    let ali_b = encode_request(Request {
+    let ali_b = try_encode_request(Request {
         model: "qwen3",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         max_tokens: .Some(1000u64),
         reasoning_effort: "low",
         reasoning_capabilities: budget_caps,
-    }, ali_chat)
+    }, ali_chat)?
     let _: std.json.Value = std.json.decode<std.json.Value>(ali_b)?
     assert ali_b.contains("\"enable_thinking\":true,\"thinking_budget\":500")
 
-    let ali_r_off = encode_request(Request {
+    let ali_r_off = try_encode_request(Request {
         model: "qwen3",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         reasoning_effort: "none",
         reasoning_capabilities: toggle_caps.clone(),
-    }, ali_resp)
+    }, ali_resp)?
     let _: std.json.Value = std.json.decode<std.json.Value>(ali_r_off)?
     assert ali_r_off.contains("\"enable_thinking\":false")
 
-    let ggl_dyn = encode_request(Request {
+    let ggl_dyn = try_encode_request(Request {
         model: "gemini-2.5-flash",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         reasoning_effort: "high",
         reasoning_capabilities: toggle_caps.clone(),
-    }, provider_google("k"))
+    }, provider_google("k"))?
     assert ggl_dyn.contains("\"thinkingConfig\":{\"thinkingBudget\":-1}")
 
-    let ggl_4 = encode_request(Request {
+    let ggl_4 = try_encode_request(Request {
         model: "gemini-4-pro",
         messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
         reasoning_effort: "high",
         reasoning_capabilities: toggle_caps,
-    }, provider_google("k"))
+    }, provider_google("k"))?
     assert !ggl_4.contains("thinkingBudget")
 }

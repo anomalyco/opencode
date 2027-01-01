@@ -853,7 +853,7 @@ priv fn airo_eval_interaction_target(
         } else {
             resp_body.clone()
         }
-        let classified = ai.classify_http_response(proto, status, headers, decoded_body)
+        let classified = ai.classify_http_response_at(proto, status, headers, decoded_body, 0u64)
         let kname = airo_error_kind_name(classified.kind)
         let kind_label = "HttpError:${kname}"
         let display = "status ${status}: ${classified.message}"

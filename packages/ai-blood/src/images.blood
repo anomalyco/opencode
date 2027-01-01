@@ -112,7 +112,7 @@ pub fn ImageJobStatus.is_terminal(s: ImageJobStatus) -> bool {
     }
 }
 
-/// Normalized response from `decode_image_response` and `decode_image_auto`.
+/// Normalized response from `decode_image_response`.
 @derive(Eq, Show)
 pub struct ImageResponse {
     pub protocol: ImageProtocol,
@@ -2534,18 +2534,5 @@ pub fn decode_image_response(
         }
         .Minimax => aii_decode_minimax(resp_body)?,
         .Zai => aii_decode_data_array(.Zai, resp_body, "", "Z.ai Images")?,
-    }
-}
-
-/// Classifies non-2xx HTTP statuses via `classify_http_error`, then detects the image protocol
-/// via `detect_image_protocol` and decodes `resp_body`. Fails with `.Unsupported` when no image
-/// protocol matches.
-pub fn decode_image_auto(url: str, status: u16, content_type: str, resp_body: str) -> ImageResponse fails { Error } {
-    if status < 200u16 || status >= 300u16 {
-        fail classify_http_error(status, resp_body, .None, .None)
-    }
-    match detect_image_protocol(url, resp_body, content_type) {
-        .Some(proto) => decode_image_response(proto, status, content_type, resp_body)?,
-        .None => fail ais_unsupported("unable to detect image protocol from URL, content type, or body"),
     }
 }
