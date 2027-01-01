@@ -9,8 +9,8 @@ import { directory, json } from "./fixture/tui-client"
 // Earlier app tests in this process can leave a home draft that the prompt would restore.
 beforeEach(() => takeDraft(undefined))
 
-test.each([44, 100])("Windows Terminal Bangla paste and cursor movement preserve conjuncts at width %s", async (width) => {
-  const text = "আমি বাংলায় গান গাই\nবিশ্ববিদ্যালয় স্বাধীনতা\nOpenCode এ বাংলা text 123 🚀 কাজ করছে ক্ষ"
+test.each([44, 100])("Windows Terminal Indic paste and cursor movement preserve conjuncts at width %s", async (width) => {
+  const text = "আমি বাংলায় লিখছি\nবিশ্ববিদ্যালয় স্বাধীনতা\nहिन्दी తెలుగు தமிழ்\nOpenCode এ বাংলা text 123 🚀 কাজ করছে ক্ষ"
   await using terminal = await createTestRenderer({
     width,
     height: 30,
