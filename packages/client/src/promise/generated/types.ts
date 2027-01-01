@@ -489,6 +489,8 @@ export type ArtifactTime = { created: number; updated: number }
 
 export type DeviceKind = "worker" | "client" | "legacy"
 
+export type DeviceCapability = "client" | "worker"
+
 export type DeviceTransport =
   | { type: "p2p"; route?: { path: "direct" | "relayed"; rtt?: number } }
   | { type: "websocket" }
@@ -498,6 +500,14 @@ export type DeviceTransport =
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
 export type DeviceAddResult = { id: string; code: string; expires_in: number }
+
+export type DeviceSelfWorkerResult = {
+  id: string
+  assignedName: string
+  workerId: string
+  serverPub: string
+  relayUrls: Array<string>
+}
 
 export type MachineVersion = string
 
@@ -2820,6 +2830,8 @@ export type DeviceInfo = {
   name?: string | null | undefined
   role: string
   kind: DeviceKind
+  capabilities?: Array<DeviceCapability> | undefined
+  workerId?: string | null | undefined
   platform?: string | null | undefined
   pairedAt?: number | null | undefined
   lastSeen?: number | null | undefined
@@ -5694,6 +5706,16 @@ export type ExperimentalDeviceRemoveOutput = void
 export type ExperimentalDeviceAddInput = { readonly name: string }
 
 export type ExperimentalDeviceAddOutput = { data: DeviceAddResult }["data"]
+
+export type ExperimentalDeviceSelfWorkerRegisterInput = {
+  readonly key: string
+  readonly name?: string | undefined
+  readonly platform?: string | undefined
+}
+
+export type ExperimentalDeviceSelfWorkerRegisterOutput = { data: DeviceSelfWorkerResult }["data"]
+
+export type ExperimentalDeviceSelfWorkerRemoveOutput = void
 
 export type ExperimentalDeviceUpdateInput = {
   readonly id: string

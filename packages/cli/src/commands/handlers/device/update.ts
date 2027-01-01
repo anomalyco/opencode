@@ -3,8 +3,8 @@ import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import {
-  deviceRoleLabel,
   ensureDeviceClient,
+  isWorkerDevice,
   formatDeviceStatusDetails,
   formatDeviceUpdate,
   formatDeviceUpdateError,
@@ -104,7 +104,7 @@ const select = Effect.fnUntraced(function* (
     try: (signal) => client.list({ signal }),
     catch: (cause) => cause,
   })
-  const workers = devices.filter((device) => deviceRoleLabel(device) === "worker")
+  const workers = devices.filter((device) => isWorkerDevice(device))
   workers
     .filter((worker) => worker.status?.type !== "online")
     .forEach((worker) => output.stdout(`Skipping ${worker.id}: ${skipReason(worker.status)}.`))

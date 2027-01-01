@@ -16359,6 +16359,138 @@
         }
       }
     },
+    "/api/experimental/device/self/worker": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.device.self.worker.register",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Device.SelfWorkerResult"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Link or rotate a 32-byte Ed25519 worker public key on the calling paired client device so it can also connect as a worker over opencode-link/1. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Register caller's worker key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Device.RegisterSelfWorkerPayload"
+              }
+            }
+          },
+          "required": true
+        }
+      },
+      "delete": {
+        "tags": ["experimental"],
+        "operationId": "experimental.device.self.worker.remove",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Unlink caller's worker key"
+      }
+    },
     "/api/experimental/device/{id}/update": {
       "post": {
         "tags": ["experimental"],
@@ -23470,6 +23602,10 @@
         "required": ["id", "code", "expires_in"],
         "additionalProperties": false
       },
+      "Device.Capability": {
+        "type": "string",
+        "enum": ["client", "worker"]
+      },
       "Device.FileEntry": {
         "type": "object",
         "properties": {
@@ -23533,6 +23669,32 @@
           },
           "kind": {
             "$ref": "#/components/schemas/Device.Kind"
+          },
+          "capabilities": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Device.Capability"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "workerId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "platform": {
             "anyOf": [
@@ -23628,6 +23790,47 @@
           }
         },
         "required": ["id", "status"],
+        "additionalProperties": false
+      },
+      "Device.RegisterSelfWorkerPayload": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      },
+      "Device.SelfWorkerResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "assignedName": {
+            "type": "string"
+          },
+          "workerId": {
+            "type": "string"
+          },
+          "serverPub": {
+            "type": "string"
+          },
+          "relayUrls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["id", "assignedName", "workerId", "serverPub", "relayUrls"],
         "additionalProperties": false
       },
       "Device.Status": {
