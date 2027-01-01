@@ -1,7 +1,7 @@
 export * as Credential from "./credential.js"
 
 import { asc, desc, eq, type SQL } from "drizzle-orm"
-import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Schema } from "effect"
+import { Cause, Clock, Context, Data, Duration, Effect, Fiber, Layer, Schema } from "effect"
 import { Credential } from "@opencode/schema/credential"
 import { CredentialLegacy } from "@opencode/schema/credential-legacy"
 import { Integration } from "@opencode/schema/integration"
@@ -48,6 +48,9 @@ export const invalidated = (credential: OAuth): OAuth => ({
 /** Whether a refused refresh left this credential unusable; see {@link invalidated}. */
 export const isInvalidated = (value: Value) => value.type === "oauth" && value.metadata?.rejected === true
 
+/** Fails a refresh the issuer refused for good: only a new sign-in helps, so the credential is {@link invalidated}. */
+export class RefreshRejected extends Data.TaggedError("Credential.RefreshRejected")<{ readonly message: string }> {}
+
 export class Info extends Schema.Class<Info>("Credential.Info")({
   id: ID,
   integrationID: Integration.ID,
@@ -67,7 +70,9 @@ export interface Interface {
    * refreshes a credential one at a time, and concurrent callers share the running refresh, including its
    * failure. The row is read again under the lock: if `stale` is false, another caller already refreshed it and
    * that row is returned. If the row changes while `refresh` runs, the stored row wins. Resolves undefined when
-   * the credential is gone. A caller fails after 30 seconds, but a refresh that answers later is still saved.
+   * the credential is gone. A refresh that fails with RefreshRejected invalidates the stored credential and still
+   * fails, unless the row changed meanwhile. A caller fails after 30 seconds, but a refresh that answers later is
+   * still saved.
    */
   readonly refresh: (
     id: ID,
@@ -188,7 +193,15 @@ const layer = Layer.effect(
             // Callers stop waiting after 30 seconds, but the refresh runs on: its request may already have reached a
             // server that rotates refresh tokens, so its result must still be saved. This longer bound only frees the
             // lock when the token endpoint never answers.
-            const value = yield* input.refresh(current.value).pipe(Effect.timeout("5 minutes"))
+            const previous = current.value
+            const { value, rejected } = yield* input.refresh(previous).pipe(
+              Effect.timeout("5 minutes"),
+              Effect.map((value) => ({ value, rejected: undefined })),
+              Effect.catchIf(
+                (error) => error instanceof RefreshRejected,
+                (rejected) => Effect.succeed({ value: invalidated(previous), rejected }),
+              ),
+            )
             const latest = yield* service.get(id)
             if (latest?.value.type !== "oauth") return undefined
             if (latest.value.access !== current.value.access || latest.value.refresh !== current.value.refresh) {
@@ -207,6 +220,7 @@ const layer = Layer.effect(
                 { integrationID: current.integrationID, credentialID: id },
                 { global: true },
               )
+            if (rejected) return yield* rejected
             return value
           }),
         ),

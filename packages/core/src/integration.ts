@@ -456,7 +456,14 @@ const layer = Layer.effect(
         })
         for (let i = items.length - 1; i >= 0; i--) connections.push(items[i])
       }
-      for (let i = saved.length - 1; i >= 0; i--) connections.push(credential(saved[i]))
+      for (let i = saved.length - 1; i >= 0; i--)
+        connections.push({
+          ...credential(saved[i]),
+          // A refused refresh is saved with the credential, so every Location and a restarted server show it.
+          ...(Credential.isInvalidated(saved[i].value)
+            ? { status: { status: "needs_auth" as const, message: "The sign-in expired" } }
+            : {}),
+        })
       if (!entry) return connections
       for (const method of entry.methods) {
         if (method.type !== "env") continue
@@ -835,6 +842,12 @@ const layer = Layer.effect(
           const credential = yield* credentials.get(connection.id)
           if (!credential) return undefined
           if (credential.value.type !== "oauth") return credential.value
+          if (Credential.isInvalidated(credential.value)) {
+            const name = state.get().integrations.get(credential.integrationID)?.ref.name ?? credential.label
+            return yield* new AuthorizationError({
+              cause: new Error(`Your ${name} sign-in expired. Run /connect to sign in again.`),
+            })
+          }
           const refresh = implementationFor(credential.integrationID, credential.value.methodID)?.refresh
           if (!refresh || !Credential.expiring(credential.value, yield* Clock.currentTimeMillis))
             return credential.value

@@ -370,7 +370,9 @@ const refresh = (http: HttpClient.HttpClient, value: Credential.OAuth) =>
       result = yield* post(http, form, { ...proof, jti: OauthLoopback.random(24) })
     }
     if (result.error === "invalid_grant" || result.error === "unauthorized_client")
-      return yield* Effect.fail(new Error(`Your ${name} sign-in expired. Run /connect to sign in with Google again.`))
+      return yield* new Credential.RefreshRejected({
+        message: `Your ${name} sign-in expired. Run /connect to sign in with Google again.`,
+      })
     const tokens = result.tokens
     if (!tokens)
       return yield* Effect.fail(new Error(`Google sign-in failed: ${result.error ?? `HTTP ${result.status}`}`))
