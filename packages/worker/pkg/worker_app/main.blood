@@ -272,11 +272,6 @@ pub fn main() fails { std.sys.IoError } {
                         std.sys.Process.exit(1u8)
                         return ()
                     }
-                    if servers.is_empty() {
-                        std.sys.Stdio.eprintln("error: not paired yet; run `opencode-worker join <link>` or `add-server` first")
-                        std.sys.Process.exit(1u8)
-                        return ()
-                    }
                     let seed = try { worker_engine.load_or_create_identity(dir)? } catch {
                         _ => { std.sys.Stdio.eprintln("error: failed to load identity.key"); std.sys.Process.exit(1u8); return () }
                     }
@@ -291,12 +286,15 @@ pub fn main() fails { std.sys.IoError } {
                     }
                     let .Some(lock) = move lock_opt else {
                         std.sys.Stdio.eprintln("error: another opencode-worker is already running for ${dir}")
-                        std.sys.Process.exit(1u8)
+                        if !running_under_service_manager() {
+                            std.sys.Process.exit(1u8)
+                        }
                         return ()
                     }
                     let my_pid = std.sys.Process.pid()
                     let pid_wr: Result<(), std.sys.IoError> = try {
                         write_pid_file(dir, my_pid)?
+                        write_reload_marker(dir, my_pid)?
                         .Ok(())
                     } catch {
                         e => .Err(e)
@@ -307,6 +305,7 @@ pub fn main() fails { std.sys.IoError } {
                     let logger = WorkerLogger.both(dir) catch {
                         std.sys.IoError { .. } => WorkerLogger.stderr()
                     }
+                    // Open signal watcher BEFORE spawning PoolTasks threads so Linux threads inherit the blocked mask.
                     let sig_res: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
                         .Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?)
                     } catch {
@@ -324,7 +323,12 @@ pub fn main() fails { std.sys.IoError } {
                         enable_udp: !no_udp,
                         stun_addr: stun,
                     }
-                    p2p_run_daemon(dir, servers, seed, instance, opts, logger, sig_opt)
+                    if servers.is_empty() {
+                        logger.log("No servers configured yet; waiting for servers.json or SIGHUP...")
+                    }
+                    provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+                        p2p_run_daemon(dir, servers, seed, instance, opts, logger, sig_opt)
+                    }
                     close_signal_watcher_opt(move sig_opt)
                     remove_pid_file_if_mine(dir, my_pid)
                     std.sys.Fs.Lock.release(move lock)

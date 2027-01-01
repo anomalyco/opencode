@@ -567,11 +567,48 @@ test "pre-handshake signaling reject hardening (PR #77826)" {
     // Matching pre-handshake Busy (code 13) is honored
     assert parse_unauth_signal_reject(d_busy, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.Busy)
 
-    // Unauthenticated Revoked (code 9) and WrongRole (code 12) MUST be downgraded to Transient
+    // Relay-authenticated pre-handshake Revoked / WrongRole from `peer_pub` with matching protocol
+    // IS honored so offline-removed workers exit cleanly, while foreign-peer / post-handshake are blocked.
     let rev_code = p2p_conn.mn_close_reason_code(p2p_conn.CloseReason.Revoked)
     let wr_code = p2p_conn.mn_close_reason_code(p2p_conn.CloseReason.WrongRole)
     let d_rev = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-link/1\",\"reason\":${rev_code}}")?
     let d_wr = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-link/1\",\"reason\":${wr_code}}")?
-    assert parse_unauth_signal_reject(d_rev, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.Transient)
-    assert parse_unauth_signal_reject(d_wr, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.Transient)
+    let d_rev_foreign = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_b}\",\"protocol\":\"opencode-link/1\",\"reason\":${rev_code}}")?
+    assert parse_unauth_signal_reject(d_rev, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.Revoked)
+    assert parse_unauth_signal_reject(d_wr, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") == .Some(p2p_conn.CloseReason.WrongRole)
+    assert parse_unauth_signal_reject(d_rev_foreign, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+    assert parse_unauth_signal_reject(d_rev, .Connected, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+    assert parse_unauth_signal_reject(d_rev, .Connecting, true, peer_a, PROTOCOL_LINK, "deadbeef") is .None
+}
+
+test "worker.reload SIGHUP capability marker gates reload signaling by PID" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-reload-cap-")?
+        let dir = td.path().clone()
+        let ok = try {
+            // Older daemon: only worker.pid exists -> MUST NOT advertise SIGHUP support.
+            write_pid_file(dir, 55555u32)?
+            assert !daemon_supports_sighup(dir, 55555u32)
+
+            // New daemon writes matching worker.reload marker.
+            write_reload_marker(dir, 55555u32)?
+            assert daemon_supports_sighup(dir, 55555u32)
+            // Stale marker for a different PID MUST NOT match.
+            assert !daemon_supports_sighup(dir, 66666u32)
+
+            // Cleanup removes both worker.pid and worker.reload only for owning PID.
+            remove_pid_file_if_mine(dir, 66666u32)
+            assert read_pid_file(dir) == .Some(55555u32)
+            assert daemon_supports_sighup(dir, 55555u32)
+
+            remove_pid_file_if_mine(dir, 55555u32)
+            assert read_pid_file(dir) is .None
+            assert !daemon_supports_sighup(dir, 55555u32)
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
 }
