@@ -260,7 +260,8 @@ function normalize(input: ReadonlyArray<SchemaAST.AST>) {
         "id" in representation &&
         representation.id === "effect/schema/Json"
       ) {
-        return Schema.Json.ast
+        // Keep `ast` (and its `context`, such as `isOptional`) when Codegen handles built-in Json.
+        return ast.annotations !== undefined && "toCode" in ast.annotations ? Schema.Json.ast : ast
       }
       if (ast.annotations?.["~constructor"] !== undefined && ast.typeParameters[0] !== undefined) {
         const identifier = SchemaAST.resolveIdentifier(ast)

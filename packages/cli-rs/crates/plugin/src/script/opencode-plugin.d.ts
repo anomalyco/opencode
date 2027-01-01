@@ -1911,8 +1911,6 @@ declare module "opencode:plugin" {
 
   export type FormAnswer = Record<string, FormValue>
 
-  export type FormAnswer1 = Record<string, FormValue1>
-
   export type FormBooleanField = {
     key: string
     title?: string
@@ -1924,24 +1922,13 @@ declare module "opencode:plugin" {
     default?: boolean
   }
 
-  export type FormBooleanField1 = {
-    key: string
-    title?: string
-    description?: string
-    required?: boolean
-    hidden?: boolean
-    when?: FormWhen1[]
-    type: "boolean"
-    default?: boolean
-  }
-
   export type FormCancelled = _Event1<"form.cancelled", {
     id: FormID
     sessionID: string
   }>
 
   export type FormCreated = _Event1<"form.created", {
-    form: FormInfo1
+    form: FormInfo
   }>
 
   export type FormDetail = {
@@ -1963,11 +1950,7 @@ declare module "opencode:plugin" {
 
   export type FormField = FormStringField | FormNumberField | FormIntegerField | FormBooleanField | FormMultiselectField | FormExternalField
 
-  export type FormField1 = FormStringField1 | FormNumberField1 | FormIntegerField1 | FormBooleanField1 | FormMultiselectField1 | FormExternalField
-
   export type FormFields = [FormField, ...FormField[]]
-
-  export type FormFields1 = [FormField1, ...FormField1[]]
 
   export type FormID = string
 
@@ -1977,14 +1960,6 @@ declare module "opencode:plugin" {
     title: string
     metadata?: FormMetadata
     fields: FormFields
-  }
-
-  export type FormInfo1 = {
-    id: FormID
-    sessionID: string
-    title: string
-    metadata?: FormMetadata
-    fields: FormFields1
   }
 
   export type FormIntegerField = {
@@ -2000,19 +1975,6 @@ declare module "opencode:plugin" {
     default?: number | "Infinity" | "-Infinity" | "NaN"
   }
 
-  export type FormIntegerField1 = {
-    key: string
-    title?: string
-    description?: string
-    required?: boolean
-    hidden?: boolean
-    when?: FormWhen1[]
-    type: "integer"
-    minimum?: number | "NaN" | "Infinity" | "-Infinity"
-    maximum?: number | "NaN" | "Infinity" | "-Infinity"
-    default?: number | "NaN" | "Infinity" | "-Infinity"
-  }
-
   export type FormMetadata = Record<string, unknown>
 
   export type FormMultiselectField = {
@@ -2022,21 +1984,6 @@ declare module "opencode:plugin" {
     required?: boolean
     hidden?: boolean
     when?: FormWhen[]
-    type: "multiselect"
-    options: FormOption[]
-    minItems?: number
-    maxItems?: number
-    custom?: boolean
-    default?: string[]
-  }
-
-  export type FormMultiselectField1 = {
-    key: string
-    title?: string
-    description?: string
-    required?: boolean
-    hidden?: boolean
-    when?: FormWhen1[]
     type: "multiselect"
     options: FormOption[]
     minItems?: number
@@ -2058,19 +2005,6 @@ declare module "opencode:plugin" {
     default?: number | "Infinity" | "-Infinity" | "NaN"
   }
 
-  export type FormNumberField1 = {
-    key: string
-    title?: string
-    description?: string
-    required?: boolean
-    hidden?: boolean
-    when?: FormWhen1[]
-    type: "number"
-    minimum?: number | "NaN" | "Infinity" | "-Infinity"
-    maximum?: number | "NaN" | "Infinity" | "-Infinity"
-    default?: number | "NaN" | "Infinity" | "-Infinity"
-  }
-
   export type FormOption = {
     value: string
     label: string
@@ -2080,7 +2014,7 @@ declare module "opencode:plugin" {
   export type FormReplied = _Event1<"form.replied", {
     id: FormID
     sessionID: string
-    answer: FormAnswer1
+    answer: FormAnswer
   }>
 
   export type FormState = {
@@ -2111,38 +2045,12 @@ declare module "opencode:plugin" {
     custom?: boolean
   }
 
-  export type FormStringField1 = {
-    key: string
-    title?: string
-    description?: string
-    required?: boolean
-    hidden?: boolean
-    when?: FormWhen1[]
-    type: "string"
-    format?: "email" | "uri" | "date" | "date-time"
-    minLength?: number
-    maxLength?: number
-    pattern?: string
-    placeholder?: string
-    default?: string
-    options?: FormOption[]
-    custom?: boolean
-  }
-
   export type FormValue = string | number | "Infinity" | "-Infinity" | "NaN" | boolean | string[]
-
-  export type FormValue1 = string | number | "NaN" | "Infinity" | "-Infinity" | boolean | string[]
 
   export type FormWhen = {
     key: string
     op: "eq" | "neq"
     value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
-  }
-
-  export type FormWhen1 = {
-    key: string
-    op: "eq" | "neq"
-    value: string | number | "NaN" | "Infinity" | "-Infinity" | boolean
   }
 
   export type GenerateChoiceAnswer = {

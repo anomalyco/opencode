@@ -265,6 +265,7 @@ describe("ripgrep environment", () => {
             return makeHandle({
               pid: ProcessId(1),
               exitCode: Effect.succeed(ExitCode(1)),
+              exitStatus: Effect.succeed({ _tag: "Exited", code: ExitCode(1) }),
               isRunning: Effect.succeed(false),
               kill: () => Effect.void,
               stdin: Sink.drain,

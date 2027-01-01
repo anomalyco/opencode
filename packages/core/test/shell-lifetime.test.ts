@@ -31,6 +31,7 @@ const neverEnding = (record: (event: string) => Effect.Effect<unknown>) =>
               return makeHandle({
                 pid: ProcessId(1),
                 exitCode: Effect.never.pipe(Effect.onInterrupt(() => record("exit watch"))),
+                exitStatus: Effect.never,
                 isRunning: Effect.succeed(true),
                 kill: () => Effect.void,
                 stdin: Sink.drain,

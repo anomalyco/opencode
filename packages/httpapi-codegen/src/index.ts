@@ -1,5 +1,5 @@
 import { isAbsolute, join } from "node:path"
-import { Context, Effect, FileSystem, PlatformError, Schema, SchemaAST, SchemaRepresentation } from "effect"
+import { Codegen, Context, Effect, FileSystem, PlatformError, Schema, SchemaAST, SchemaRepresentation } from "effect"
 import { HttpMethod, type HttpRouter } from "effect/http"
 import { HttpApi, HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api"
 import { format } from "prettier"
@@ -618,15 +618,158 @@ ${[clientFields, rootAliasFields].filter(Boolean).join("\n")}
 `
 }
 
+type CodeEntry = { readonly Type: string; readonly runtime: string }
+
+type CodeDocument = {
+  readonly codes: ReadonlyArray<CodeEntry>
+  readonly references: {
+    readonly nonRecursives: ReadonlyArray<{ readonly $ref: string; readonly originalRef: string; readonly code: CodeEntry }>
+    readonly recursives: Readonly<Record<string, CodeEntry>>
+  }
+  readonly artifacts: ReadonlyArray<string>
+}
+
+// Effect 4.1.5 replaced SchemaRepresentation.toCodeDocument with Codegen.Module.
+function toCodeDocument(
+  document: SchemaRepresentation.MultiDocument,
+  options?: { readonly typeOnly?: boolean },
+): CodeDocument {
+  const typeOnly = options?.typeOnly === true
+  const module = new Codegen.Module()
+  module.provideImport({
+    module: "effect/Schema",
+    kind: "Namespace",
+    imported: "*",
+    local: "Schema",
+    typeOnly: false,
+    attributes: "",
+  })
+  const schemas: Record<string, SchemaRepresentation.Representation> = {}
+  const refKeys = Object.keys(document.references)
+  // A root referencing a definition of the same name reuses that definition's binding.
+  for (const $ref of refKeys) schemas[$ref] = { _tag: "Reference", $ref }
+  const rootKeys = document.representations.map((representation, index) => {
+    let key = `__opencode_codegen_root_${index}`
+    while (Object.hasOwn(document.references, key)) key = `_${key}`
+    schemas[key] = representation
+    return key
+  })
+  const bindings = module.addSchemas(schemas, { references: document.references, typeOnly })
+  const finalized = module.finalize()
+  const refByBinding = new Map<Codegen.Binding, string>()
+  for (const $ref of refKeys) {
+    const binding = bindings.get($ref)
+    if (binding !== undefined) refByBinding.set(binding, $ref)
+  }
+  const rootBindings = new Set<Codegen.Binding>(rootKeys.map((key) => bindings.get(key)!))
+  const byBinding = new Map<Codegen.Binding, CodeEntry>()
+  const artifacts: Array<string> = [...finalized.imports]
+  const orderedRefs: Array<{ readonly $ref: string; readonly originalRef: string; readonly code: CodeEntry }> = []
+  const stripGlobal = (type: string) => type.replaceAll(/\bglobalThis\.(ReadonlyArray|Array)\b/g, "$1")
+  for (const declaration of finalized.declarations) {
+    const originalRef = refByBinding.get(declaration.binding)
+    if (originalRef === undefined && !rootBindings.has(declaration.binding)) {
+      artifacts.push(...declaration.fragments)
+      continue
+    }
+    const name = finalized.names.get(declaration.binding)!
+    const typePrefix = `export type ${name} = `
+    const constPrefix = `export const ${name} = `
+    const typeFragment = declaration.fragments[0] ?? ""
+    const runtimeFragment = declaration.fragments[1] ?? ""
+    const code: CodeEntry = {
+      Type: stripGlobal(typeFragment.startsWith(typePrefix) ? typeFragment.slice(typePrefix.length) : typeFragment),
+      runtime: runtimeFragment.startsWith(constPrefix) ? runtimeFragment.slice(constPrefix.length) : runtimeFragment,
+    }
+    byBinding.set(declaration.binding, code)
+    if (originalRef !== undefined) orderedRefs.push({ $ref: name, originalRef, code })
+  }
+  const recursive = recursiveReferences(document.references)
+  const nonRecursives: Array<{ readonly $ref: string; readonly originalRef: string; readonly code: CodeEntry }> = []
+  const recursives: Record<string, CodeEntry> = {}
+  for (const entry of orderedRefs) {
+    if (recursive.has(entry.originalRef)) recursives[entry.$ref] = entry.code
+    else nonRecursives.push(entry)
+  }
+  return {
+    codes: rootKeys.map((key) => byBinding.get(bindings.get(key)!)!),
+    references: { nonRecursives, recursives },
+    artifacts,
+  }
+}
+
+function recursiveReferences(references: SchemaRepresentation.References): Set<string> {
+  const edges = (node: SchemaRepresentation.Representation, out: Set<string>): void => {
+    switch (node._tag) {
+      case "Reference":
+        out.add(node.$ref)
+        return
+      case "Suspend":
+        edges(node.thunk, out)
+        return
+      case "Declaration":
+        for (const param of node.typeParameters) edges(param, out)
+        return
+      case "Union":
+        for (const type of node.types) edges(type, out)
+        return
+      case "Arrays":
+        for (const element of node.elements) edges(element.type, out)
+        for (const item of node.rest) edges(item, out)
+        return
+      case "Objects":
+        for (const property of node.propertySignatures) edges(property.type, out)
+        for (const index of node.indexSignatures) {
+          edges(index.parameter, out)
+          edges(index.type, out)
+        }
+        return
+      case "TemplateLiteral":
+        for (const part of node.parts) edges(part, out)
+        return
+      default:
+        return
+    }
+  }
+  const graph = new Map<string, Set<string>>()
+  for (const [key, node] of Object.entries(references)) {
+    const out = new Set<string>()
+    edges(node, out)
+    graph.set(key, out)
+  }
+  const reaches = (start: string, target: string, seen = new Set<string>()): boolean => {
+    for (const next of graph.get(start) ?? []) {
+      if (next === target) return true
+      if (seen.has(next)) continue
+      seen.add(next)
+      if (reaches(next, target, seen)) return true
+    }
+    return false
+  }
+  return new Set(Object.keys(references).filter((key) => reaches(key, key)))
+}
+
+function hasBuiltInCodegen(ast: SchemaAST.AST): boolean {
+  if (ast.annotations !== undefined && "toCode" in ast.annotations) return false
+  const representation = ast.annotations?.representation
+  return (
+    typeof representation === "object" &&
+    representation !== null &&
+    "id" in representation &&
+    typeof representation.id === "string" &&
+    representation.id.startsWith("effect/schema/")
+  )
+}
+
 function effectTypeReferences(input: ReadonlyArray<EffectTypeReference>) {
   const names = new Map<string, ResolvedEffectTypeReference>()
   const asts = new Map<SchemaAST.AST, ResolvedEffectTypeReference>()
   for (const reference of input) {
     if (SchemaAST.resolveIdentifier(reference.schema.ast) === undefined) continue
     const projected = Schema.toType(reference.schema)
-    const document = SchemaRepresentation.toCodeDocument(
-      SchemaRepresentation.toRepresentations([codegenAst(projected.ast)]),
-    )
+    const document = toCodeDocument(SchemaRepresentation.toRepresentations([codegenAst(projected.ast)]), {
+      typeOnly: true,
+    })
     const name = document.codes[0]?.Type
     const type =
       name === undefined ? undefined : document.references.nonRecursives.find((item) => item.$ref === name)?.code.Type
@@ -653,9 +796,9 @@ function effectType(schema: Schema.Top, references: ReturnType<typeof effectType
     imports.add(direct.import)
     return direct.name
   }
-  const document = SchemaRepresentation.toCodeDocument(
-    SchemaRepresentation.toRepresentations([codegenAst(projected.ast)]),
-  )
+  const document = toCodeDocument(SchemaRepresentation.toRepresentations([codegenAst(projected.ast)]), {
+    typeOnly: true,
+  })
   const source = new Map(document.references.nonRecursives.map((reference) => [reference.$ref, reference.code.Type]))
   const expand = (type: string, seen = new Set<string>()): string => {
     for (const [name, value] of source) {
@@ -1415,27 +1558,30 @@ function structuralTypes(schemas: ReadonlyArray<Schema.Top>, mutable: boolean, r
   const representations = SchemaRepresentation.toRepresentations(
     promiseTypeAsts(schemas) as [SchemaAST.AST, ...Array<SchemaAST.AST>],
   )
-  const document = SchemaRepresentation.toCodeDocument(representations)
+  const document = toCodeDocument(representations, { typeOnly: true })
   if (document.artifacts.length > 0 || Object.keys(document.references.recursives).length > 0) {
     throw new GenerationError({ reason: "Referenced Promise types are not implemented" })
   }
+  const hasIdentifier = (annotations: Schema.Annotations.Annotations | undefined) =>
+    annotations?.identifier !== undefined || annotations?.["~identifier"] !== undefined
   const anonymous = new Set(
     Object.entries(representations.references)
       .filter(([, reference]) => {
-        if (!("annotations" in reference) || reference.annotations === undefined) return true
-        return reference.annotations.identifier === undefined && reference.annotations["~identifier"] === undefined
+        if ("annotations" in reference && hasIdentifier(reference.annotations)) return false
+        if ("checks" in reference && reference.checks.some((check) => hasIdentifier(check.annotations))) return false
+        return true
       })
       .map(([name]) => name),
   )
   const anonymousTypes = new Map(
     document.references.nonRecursives
-      .filter((reference) => anonymous.has(reference.$ref))
+      .filter((reference) => anonymous.has(reference.originalRef))
       .map((reference) => [reference.$ref, reference.code.Type]),
   )
   const inlineAnonymous = expandReferences(anonymousTypes)
   const names = new Map<string, string>()
   const usedNames = new Set(reservedNames)
-  const references = document.references.nonRecursives.filter((reference) => !anonymous.has(reference.$ref))
+  const references = document.references.nonRecursives.filter((reference) => !anonymous.has(reference.originalRef))
   const referenceNames = new Set(references.map((reference) => reference.$ref))
   for (const reference of references) {
     const seed = identifierPart(reference.$ref)
@@ -1508,7 +1654,7 @@ function uniqueTypeName(seed: string, used: ReadonlySet<string>, suffix = 1): st
 }
 
 function structuralType(schema: Schema.Top) {
-  const document = SchemaRepresentation.toCodeDocument(SchemaRepresentation.toRepresentations([promiseTypeAst(schema)]))
+  const document = toCodeDocument(SchemaRepresentation.toRepresentations([promiseTypeAst(schema)]), { typeOnly: true })
   if (document.artifacts.length > 0 || Object.keys(document.references.recursives).length > 0) {
     throw new GenerationError({ reason: "Referenced Promise types are not implemented" })
   }
@@ -1565,7 +1711,8 @@ function codegenAsts(roots: ReadonlyArray<SchemaAST.AST>) {
         "id" in representation &&
         representation.id === "effect/schema/Json"
       ) {
-        return Schema.Json.ast
+        // Keep `ast` (and its `context`, such as `isOptional`) when Codegen handles built-in Json.
+        return ast.annotations !== undefined && "toCode" in ast.annotations ? Schema.Json.ast : ast
       }
       if (ast.annotations?.["~constructor"] !== undefined && ast.typeParameters[0] !== undefined) {
         const identifier = SchemaAST.resolveIdentifier(ast)
@@ -1959,13 +2106,9 @@ function assertPortable(schema: Schema.Top, path: string, portable: Map<SchemaAS
     if (!annotationsPortable(ast.annotations)) return false
     if (!checksPortable(ast.checks) || ("encodingChecks" in ast && !checksPortable(ast.encodingChecks))) return false
     if (SchemaAST.isDeclaration(ast)) {
-      const representation = ast.annotations?.representation
       const supported =
         typeof ast.annotations?.toCode === "function" ||
-        (typeof representation === "object" &&
-          representation !== null &&
-          "id" in representation &&
-          representation.id === "effect/schema/Json") ||
+        hasBuiltInCodegen(ast) ||
         (ast.annotations?.["~constructor"] !== undefined && ast.typeParameters[0] !== undefined)
       return supported && ast.typeParameters.every(visit)
     }
@@ -2288,18 +2431,14 @@ function renderSchemas(slots: ReadonlyArray<Slot>) {
       tagged.fields.map(([name, schema]) => ({ name: `Class${classIndex}${name}`, schema })),
     ),
   ]
-  const document = SchemaRepresentation.toCodeDocument(
+  const document = toCodeDocument(
     SchemaRepresentation.toRepresentations(
       codegenAsts(
         expanded.map((slot) => slot.schema.annotate({ httpApiStatus: resolveHttpApiStatus(slot.schema.ast) }).ast),
       ) as [SchemaAST.AST, ...Array<SchemaAST.AST>],
     ),
   )
-  const artifacts = document.artifacts.flatMap((artifact) => {
-    if (artifact._tag === "Import") return [artifact.importDeclaration]
-    if (artifact._tag === "Enum") return [artifact.code.runtime]
-    return [`const ${artifact.identifier} = ${artifact.code.runtime}`]
-  })
+  const artifacts = document.artifacts
   const references = [
     ...document.references.nonRecursives.map(({ $ref, code }) => `const ${$ref} = ${code.runtime}`),
     ...Object.entries(document.references.recursives).map(

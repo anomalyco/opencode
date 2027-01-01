@@ -1118,6 +1118,7 @@ describe("Project.resolve", () => {
         makeHandle({
           pid: ProcessId(1),
           exitCode: Effect.succeed(ExitCode(result.exitCode)),
+          exitStatus: Effect.succeed({ _tag: "Exited", code: ExitCode(result.exitCode) }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           unref: Effect.succeed(Effect.void),
