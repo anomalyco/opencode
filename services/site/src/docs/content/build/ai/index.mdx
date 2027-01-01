@@ -45,11 +45,10 @@ providers.
 cargo add opencode-ai
 ```
 
-Requires Rust 1.88+ and an async runtime like Tokio. Default features cover
-OpenAI, Anthropic, Google, OpenAI-compatible APIs, the model catalog, and TLS
-through rustls (ring backend). Enable `all-providers`, `all-media`, or `full` for the
-rest. Most public types are non-exhaustive, so use constructors and setters like
-`TimeoutOptions::new().total(...)` and add a wildcard arm when matching.
+Requires Rust 1.88+ and an async runtime like Tokio. Defaults include OpenAI,
+Anthropic, Google, OpenAI-compatible, the catalog, and rustls (ring). Enable
+`all-providers`, `all-media`, or `full` for the rest. Most public types are
+non-exhaustive, so use constructors, setters, and a wildcard match arm.
 
 </div>
 <div slot="blood">
@@ -62,10 +61,9 @@ blood pkg add https://github.com/anomalyco/opencode.git \
   --caps=Clock,Env,Fs,Net,Process,Random,Scheduler
 ```
 
-Requires Blood 0.0.30. Calls run over Blood's `http.Client` service with no
-default TLS backend, so provide `tls.awslc` in real apps (or `tls.Unaudited`,
-`tls.Disabled`, or `http.Client.Stub` in tests). Add the three transitive
-grants below to `package.blood` before running `blood pkg add`.
+Requires Blood 0.0.30. Add the transitive grants to `package.blood` first.
+Provide `tls.awslc` for TLS in real apps, or `tls.Unaudited`, `tls.Disabled`,
+or `http.Client.Stub` in tests.
 
 <details>
 <summary>Full package.blood</summary>
@@ -104,8 +102,7 @@ Package {
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-Providers read their API keys from environment variables like `OPENAI_API_KEY`.
-Create a model and pass it to `ai.text`.
+Providers read API keys from the environment, like `OPENAI_API_KEY`.
 
 ```ts example="basics/text.ts#docs"
 import { ai } from "@opencode/ai"
@@ -145,8 +142,7 @@ console.log(answer)
 </div>
 <div slot="rust">
 
-`OpenAi::from_env()` reads `OPENAI_API_KEY`. Create a client and pass it a text
-request.
+`OpenAi::from_env()` reads `OPENAI_API_KEY`.
 
 ```rust example="basics_text.rs#docs"
 use opencode_ai::providers::openai::OpenAi;
@@ -166,9 +162,8 @@ println!("{answer}");
 </div>
 <div slot="blood">
 
-Call `with_env` to read the provider's API key from the environment, then pass
-the model to `ai.text`. Provide `http.Client.Host` and your TLS backend in
-`main`; helper functions only need `http.Client` and `std.sys.Clock`.
+Provide `http.Client.Host` and a TLS backend in `main`. Helper functions only
+need `http.Client` and `std.sys.Clock`.
 
 ```blood
 namespace app
@@ -202,8 +197,6 @@ pub fn main() -> u8 {
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-`ai.stream` yields response events as they arrive, with text in `text-delta`.
-
 ```ts example="basics/stream.ts#docs"
 import { ai } from "@opencode/ai"
 import { openai } from "@opencode/ai/providers"
@@ -222,8 +215,6 @@ for await (const event of stream) {
 
 </div>
 <div slot="effect">
-
-`ai.stream` returns an Effect `Stream` of events.
 
 ```ts example="basics/stream.effect.ts#docs"
 import { Effect, Stream } from "effect"
@@ -250,9 +241,6 @@ console.log(text)
 </div>
 <div slot="rust">
 
-`client.stream` yields response events as they arrive, with text in
-`StreamEvent::TextDelta`.
-
 ```rust example="basics_stream.rs#docs"
 use opencode_ai::providers::openai::OpenAi;
 use opencode_ai::{Client, Result, StreamEvent, TextRequest};
@@ -273,8 +261,7 @@ while let Some(event) = stream.next().await {
 </div>
 <div slot="blood">
 
-`ai.stream` returns a linear stream handle that yields events as they arrive.
-Close it with `defer` when you finish.
+`ai.stream` returns a linear handle, so close it with `defer`.
 
 ```blood
 let model = ai.openai().with_env()?.model("gpt-6-luna")
@@ -297,9 +284,8 @@ loop {
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-`ai.loop` executes tool calls and feeds results back until the model returns a
-final answer. Tool inputs accept an Effect Schema, any Standard Schema like Zod,
-or a JSON Schema object.
+`ai.loop` runs tools until the model finishes. Inputs accept Effect Schema,
+Standard Schema (like Zod), or JSON Schema.
 
 ```ts example="tools/loop.ts#docs"
 import { Schema } from "effect"
@@ -364,7 +350,6 @@ console.log(answer)
 </div>
 <div slot="rust">
 
-`client.agent_loop` runs tool calls until the model returns a final answer.
 Define typed tool inputs with serde and schemars.
 
 ```rust example="tools_loop.rs#docs"
@@ -403,9 +388,8 @@ println!("{}", result.message.text());
 </div>
 <div slot="blood">
 
-`ai.agent_loop` runs tool calls through your callback until the model returns a
-final answer or hits `max_steps`. The inline callback inherits the caller's
-capabilities, so tools can read files or call other services directly.
+The callback inherits the caller's capabilities, so tools can use services like
+`std.sys.Fs` directly.
 
 ```blood
 let model = ai.openai().with_env()?.model("gpt-6-luna")
@@ -437,9 +421,6 @@ std.sys.Stdio.write_out("${res.text()}\n")?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-Generate images with `ai.image.generate` and save them to disk with
-`ai.media.write`.
-
 ```ts example="media/image.ts#docs"
 import { ai } from "@opencode/ai"
 import { openai } from "@opencode/ai/providers"
@@ -455,8 +436,7 @@ await ai.media.write(images[0], "lighthouse.png")
 </div>
 <div slot="effect">
 
-`ai.media.write` and `ai.media.file` depend on Effect's FileSystem. Provide
-`NodeFileSystem.layer` from `@effect/platform-node` when running them.
+Provide `NodeFileSystem.layer` when reading or writing files with `ai.media`.
 
 ```ts example="media/image.effect.ts#docs"
 import { NodeFileSystem } from "@effect/platform-node"
@@ -479,8 +459,7 @@ await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSyst
 </div>
 <div slot="rust">
 
-Enable the `image` feature (or `all-media`). Read or write the generated images
-with `client.media()`.
+Enable the `image` feature (or `all-media`).
 
 ```rust example="media_image.rs#docs"
 let response = client
@@ -507,9 +486,6 @@ let bytes = client.media().bytes(image).await?; // also client.media().write, ba
 </div>
 <div slot="blood">
 
-Generate images with `ai.image.generate`. Queued jobs also expose start,
-status, result, and cancel helpers.
-
 ```blood
 let model = ai.openai().with_env()?.image("gpt-image-2.6-sunburst")?
 let res = ai.image.generate(
@@ -528,9 +504,7 @@ std.sys.Stdio.write_out("${res.images.len()} image(s)\n")?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-`ai.video.generate` submits the job and polls until the video is ready. Video
-generation works with xAI, Google, Meta, MiniMax, Alibaba, BytePlus, Volcengine,
-OpenRouter, and OpenCode.
+Submits the job and polls until it finishes.
 
 ```ts example="media/video.ts#docs"
 import { ai } from "@opencode/ai"
@@ -551,8 +525,8 @@ await ai.media.write(videos[0], "balloon.mp4")
 </div>
 <div slot="effect">
 
-`ai.video.generate` submits the job and polls until the video is ready. Poll
-intervals and timeouts accept Effect durations.
+Submits the job and polls until it finishes. Poll intervals and timeouts accept
+Effect durations.
 
 ```ts example="media/video.effect.ts#docs"
 import { NodeFileSystem } from "@effect/platform-node"
@@ -579,8 +553,7 @@ await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSyst
 </div>
 <div slot="rust">
 
-Enable the `video` feature along with a provider feature like `xai`. The client
-submits the job and polls until it finishes.
+Enable the `video` feature and a provider feature like `xai`.
 
 ```rust example="media_video.rs#video"
 let model = provider.video("grok-imagine-video-1.5");
@@ -610,9 +583,7 @@ let video = client.media().materialize(&response.videos[0]).await?;
 </div>
 <div slot="blood">
 
-`ai.video.generate` submits the job and polls until it finishes. It supports
-xAI, Google, Meta, MiniMax, Alibaba, BytePlus, Volcengine, and OpenRouter, with
-start, status, result, and cancel helpers for managing jobs yourself.
+Submits the job and polls until it finishes.
 
 ```blood
 let model = ai.xai().with_env()?.video("grok-imagine-video-1.5")?
@@ -632,8 +603,6 @@ std.sys.Stdio.write_out("${res.assets.len()} video(s)\n")?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-`ai.speech.generate` turns text into audio.
-
 ```ts example="media/speech.ts#docs"
 import { ai } from "@opencode/ai"
 import { deepgram } from "@opencode/ai/providers"
@@ -647,8 +616,6 @@ await ai.media.write(audio, "hello.mp3")
 
 </div>
 <div slot="effect">
-
-`ai.speech.generate` turns text into audio.
 
 ```ts example="media/speech.effect.ts#docs"
 import { NodeFileSystem } from "@effect/platform-node"
@@ -670,8 +637,7 @@ await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSyst
 </div>
 <div slot="rust">
 
-Enable the `speech` feature along with a provider feature like `deepgram`. The
-client generates a complete audio clip or streams it in chunks.
+Enable the `speech` feature and a provider feature like `deepgram`.
 
 ```rust example="media_speech.rs#speech"
 // The whole file, MP3 unless `format` says otherwise.
@@ -697,7 +663,7 @@ while let Some(event) = stream.next().await {
 </div>
 <div slot="blood">
 
-`ai.speech.generate` returns the audio as raw bytes along with its media type.
+Returns raw audio bytes and the media type.
 
 ```blood
 let model = ai.deepgram().with_env()?.speech("aura-2-thalia-en")?
@@ -712,9 +678,6 @@ std.sys.Fs.write("hello.mp3", res.bytes)?
 
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
-
-Load an audio file with `ai.media.file` and pass it to
-`ai.transcription.generate`.
 
 ```ts example="media/transcription.ts#docs"
 import { ai } from "@opencode/ai"
@@ -731,9 +694,6 @@ console.log(text)
 
 </div>
 <div slot="effect">
-
-Load an audio file with `ai.media.file` and pass it to
-`ai.transcription.generate`.
 
 ```ts example="media/transcription.effect.ts#docs"
 import { NodeFileSystem } from "@effect/platform-node"
@@ -758,8 +718,7 @@ console.log(text)
 </div>
 <div slot="rust">
 
-Enable the `transcription` feature. The client loads the audio file, then
-returns or streams the transcript.
+Enable the `transcription` feature.
 
 ```rust example="media_transcription.rs#docs"
 let model = provider.transcription("gpt-transcribe");
@@ -786,8 +745,6 @@ while let Some(event) = stream.next().await {
 </div>
 <div slot="blood">
 
-Read the audio bytes and pass them to `ai.transcription.generate`.
-
 ```blood
 let model = ai.openai().with_env()?.transcription("gpt-transcribe")?
 let audio = std.sys.Fs.read("meeting.mp3")?
@@ -808,8 +765,6 @@ std.sys.Stdio.write_out("${res.text}\n")?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-`ai.embed` returns one vector for each value.
-
 ```ts example="media/embeddings.ts#docs"
 import { ai } from "@opencode/ai"
 import { openai } from "@opencode/ai/providers"
@@ -824,8 +779,6 @@ console.log(embeddings.map((v) => v.length))
 
 </div>
 <div slot="effect">
-
-`ai.embed` returns one vector for each value.
 
 ```ts example="media/embeddings.effect.ts#docs"
 import { Effect } from "effect"
@@ -845,8 +798,7 @@ console.log(embeddings.map((v) => v.length))
 </div>
 <div slot="rust">
 
-Enable the `embedding` feature. `client.embed` returns one vector for each
-input string.
+Enable the `embedding` feature.
 
 ```rust example="media_embeddings.rs#embeddings"
 use opencode_ai::providers::openai;
@@ -869,8 +821,6 @@ let [charge, password] = response.embeddings.as_slice() else {
 </div>
 <div slot="blood">
 
-Pass one or more strings to `ai.embed` to get back a vector for each input.
-
 ```blood
 let model = ai.openai().with_env()?.embedding("text-embedding-3-small")?
 let res = ai.embed(model, ["hello world"])?
@@ -885,8 +835,7 @@ std.sys.Stdio.write_out("${res.vectors.len()} vector(s)\n")?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-`ai.decide` answers typed questions about an input. A predicate asks a yes/no
-question.
+Answers predicate (yes/no), choice, and score questions.
 
 ```ts example="media/decisions.ts#docs"
 import { ai } from "@opencode/ai"
@@ -909,8 +858,7 @@ console.log(answers[0])
 </div>
 <div slot="effect">
 
-`ai.decide` answers typed questions about an input. A predicate asks a yes/no
-question.
+Answers predicate (yes/no), choice, and score questions.
 
 ```ts example="media/decisions.effect.ts#docs"
 import { Effect } from "effect"
@@ -936,8 +884,8 @@ console.log(answers[0])
 </div>
 <div slot="rust">
 
-Enable the `decision` feature. `client.decide` answers predicate, choice, and
-score questions over text and media inputs.
+Enable the `decision` feature. Answers predicate (yes/no), choice, and score
+questions.
 
 ```rust example="media_decisions.rs#decisions"
 use opencode_ai::providers::openai;
@@ -979,8 +927,7 @@ let response = client
 </div>
 <div slot="blood">
 
-`ai.decide` answers typed predicate, choice, and score questions over text or
-media input.
+Answers predicate (yes/no), choice, and score questions.
 
 ```blood
 let model = ai.openai().with_env()?.decision("gpt-6-luna")?
@@ -1009,8 +956,6 @@ std.sys.Stdio.write_out("${res.answers[0u64].label}\n")?
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-Reasoning and retries are request options.
-
 | Setting     | Behavior |
 | ----------- | -------- |
 | `reasoning` | Accepts none, minimal, low, medium, high, xhigh, max, or a provider-specific string, and maps it to each provider's native field. |
@@ -1023,8 +968,6 @@ APIs, it also requests encrypted reasoning content.
 
 </div>
 <div slot="effect">
-
-Reasoning and retries are request options.
 
 | Setting     | Behavior |
 | ----------- | -------- |
@@ -1048,9 +991,6 @@ const program = send.pipe(
 </div>
 <div slot="rust">
 
-Set reasoning on a text request, and configure retries on the client builder or
-any call builder.
-
 | API             | Behavior |
 | --------------- | -------- |
 | `.reasoning()`  | Takes a `ReasoningEffort` and maps it to each provider's native field, including visible reasoning summaries and encrypted reasoning content on Responses APIs. |
@@ -1065,14 +1005,12 @@ pass `AwsCredentialSource::provider(...)`.
 </div>
 <div slot="blood">
 
-Pass reasoning and retry settings as trailing options on text calls.
-
 | Option | Behavior |
 | --- | --- |
 | `reasoning_effort` | Takes a `ReasoningEffort` and maps it to each provider's native field, including visible reasoning summaries and encrypted reasoning content on Responses APIs. |
 | `retry` | Retries transient failures twice by default, with each wait capped at 60 seconds. Pass `ai.RetryOptions` with `max_retries: 0` to disable retries. |
-| `with_env()` | Reads the provider's standard environment variables into redacted secrets. You can also pass `ai.Auth` directly (keyless, API key, bearer token, or static AWS credentials) without needing environment access. |
-| `amazon_bedrock` | Supports bearer tokens and static AWS SigV4 credentials. SigV4 signing uses Blood's unaudited `std.crypto` so callers don't have to link a separate crypto backend. |
+| `with_env()` | Reads the provider's environment variables into redacted secrets. Or pass `ai.Auth` directly (use `.Keyless` for unauthenticated endpoints). |
+| `amazon_bedrock` | Bearer tokens and static AWS SigV4 credentials (signed with Blood's unaudited `std.crypto`). |
 | `google_vertex` | Supports Express Mode API keys, bearer access tokens, and keyless requests. |
 
 For local HTTP endpoints or custom connection pooling, provide
@@ -1088,14 +1026,13 @@ These APIs may change without compatibility guarantees.
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-Import experimental APIs from `@opencode/ai/experimental`. Both are Effect-only,
-so provide `AI.layerFetch` (or another Effect HttpClient) and run them with
-`Effect.runPromise`.
+Exported from `@opencode/ai/experimental`. Both are Effect-only; provide
+`AI.layerFetch` and run with `Effect.runPromise`.
 
 | API | Behavior |
 | --- | --- |
 | `Extraction` | `Extraction.generate` and `Extraction.request` read typed fields (text, number, date, time, datetime, duration, list, estimate, forecast) from text. Answers include a best guess, confidence, and null probability, plus a source span for text and the median, p10, and p90 for estimates and forecasts. Use `cloudflareWorkersAIExtractionModel` for Cloudflare Clairic (`@cf/cloudflare/clairic`). |
-| `Realtime` | `Realtime.connect` negotiates a voice session and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. `Realtime.engines` lists the supported engines: OpenAI Live (WebRTC), OpenAI Realtime (WebRTC, WebSocket), xAI Realtime (WebSocket), and Gemini Live (WebSocket). |
+| `Realtime` | `Realtime.connect` negotiates a voice session and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. Engines: OpenAI Live (WebRTC), OpenAI Realtime (WebRTC, WebSocket), xAI Realtime (WebSocket), and Gemini Live (WebSocket). |
 
 See the [README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md#experimental)
 for a full extraction example.
@@ -1103,13 +1040,13 @@ for a full extraction example.
 </div>
 <div slot="effect">
 
-Import experimental APIs from `@opencode/ai/experimental` and provide
-`AI.layerFetch` (or another Effect HttpClient).
+Exported from `@opencode/ai/experimental`. Provide `AI.layerFetch` (or any
+Effect HttpClient).
 
 | API | Behavior |
 | --- | --- |
 | `Extraction` | `Extraction.generate` and `Extraction.request` read typed fields (text, number, date, time, datetime, duration, list, estimate, forecast) from text. Answers include a best guess, confidence, and null probability, plus a source span for text and the median, p10, and p90 for estimates and forecasts. Use `cloudflareWorkersAIExtractionModel` for Cloudflare Clairic (`@cf/cloudflare/clairic`). |
-| `Realtime` | `Realtime.connect` negotiates a voice session and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. `Realtime.engines` lists the supported engines: OpenAI Live (WebRTC), OpenAI Realtime (WebRTC, WebSocket), xAI Realtime (WebSocket), and Gemini Live (WebSocket). |
+| `Realtime` | `Realtime.connect` negotiates a voice session and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. Engines: OpenAI Live (WebRTC), OpenAI Realtime (WebRTC, WebSocket), xAI Realtime (WebSocket), and Gemini Live (WebSocket). |
 
 See the [README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md#experimental)
 for a full extraction example.
@@ -1117,13 +1054,12 @@ for a full extraction example.
 </div>
 <div slot="rust">
 
-Enable the `experimental` Cargo feature (included in `full`) to use
-`opencode_ai::experimental`.
+Enable the `experimental` feature (included in `full`).
 
 | API | Behavior |
 | --- | --- |
 | `ai::extract` / `Client::extract` | Runs an `ExtractionRequest` to read typed fields from text. Build the Cloudflare Clairic model with `experimental::cloudflare_workers_ai_extraction_model`. |
-| `ai::realtime_connect` / `Client::realtime_connect` | Negotiates a voice session from `RealtimeConnectInput` and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. `REALTIME_ENGINES` lists the supported engines: OpenAI Live, OpenAI Realtime, xAI Realtime, and Gemini Live. |
+| `ai::realtime_connect` / `Client::realtime_connect` | Negotiates a voice session from `RealtimeConnectInput` and returns a WebRTC SDP answer or a short-lived WebSocket URL and token. Engines: OpenAI Live, OpenAI Realtime, xAI Realtime, and Gemini Live. |
 
 </div>
 <div slot="blood">
@@ -1141,38 +1077,29 @@ Enable the `experimental` Cargo feature (included in `full`) to use
 <LangSwitch syncKey="ai-lang">
 <div slot="typescript">
 
-Import a provider by ID from `@opencode/ai/providers/<id>`, or use its
-camelCase factory from `@opencode/ai/providers`. An `-ai` segment is uppercase in
-the factory name, so `cloudflare-ai-gateway` becomes `cloudflareAIGateway`.
-
-Pass `apiKey: false` for keyless endpoints, or build custom providers with
-`Provider.make`, `Api.make`, and `@opencode/ai/apis`.
+Import from `@opencode/ai/providers` (like `openai` or `cloudflareAIGateway`) or
+`@opencode/ai/providers/<id>`. Pass `apiKey: false` for keyless endpoints, or
+build custom providers with `Provider.make` and `Api.make`.
 
 </div>
 <div slot="effect">
 
-Import a provider by ID from `@opencode/ai/providers/<id>`, or use its
-camelCase factory from `@opencode/ai/providers`. An `-ai` segment is uppercase in
-the factory name, so `cloudflare-ai-gateway` becomes `cloudflareAIGateway`.
-
-Pass `apiKey: false` for keyless endpoints, or build custom providers with
-`Provider.make`, `Api.make`, and `@opencode/ai/apis`.
+Import from `@opencode/ai/providers` (like `openai` or `cloudflareAIGateway`) or
+`@opencode/ai/providers/<id>`. Pass `apiKey: false` for keyless endpoints, or
+build custom providers with `Provider.make` and `Api.make`.
 
 </div>
 <div slot="rust">
 
-Each ID below is a Cargo feature in `opencode-ai`, or enable `all-providers`
-for all of them. Import the matching struct from `opencode_ai::providers`, such
-as `OpenAi` or `AmazonBedrock`.
+Each ID is a Cargo feature (or enable `all-providers`). Import from
+`opencode_ai::providers`, like `OpenAi` or `AmazonBedrock`.
 
 </div>
 <div slot="blood">
 
-Every provider has a snake_case constructor in `ai` matching its ID below, such
-as `ai.openai()`, `ai.anthropic()`, `ai.google()`, and `ai.amazon_bedrock()`.
-Call `.with_env()?` to load credentials from the environment, or pass `auth`
-directly. For custom endpoints, use `ai.openai_compatible` or
-`ai.anthropic_compatible` with a base URL.
+Call `ai.openai()`, `ai.amazon_bedrock()`, and so on, with `.with_env()?` or an
+explicit `auth`. For custom endpoints, use `ai.openai_compatible` or
+`ai.anthropic_compatible`.
 
 </div>
 </LangSwitch>
@@ -1225,19 +1152,16 @@ directly. For custom endpoints, use `ai.openai_compatible` or
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
 and [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples)
-for `ai.generate`, `ai.request`, custom clients, media helpers, queued media jobs
-(start, status, result, and cancel), prompt caching, provider compaction,
-WebSocket mode, timeouts, HTTP middleware and overlays, custom providers, error
-reasons, and testing with a fake fetch.
+for queued media jobs, caching, compaction, WebSockets, timeouts, middleware,
+custom providers, errors, and testing.
 
 </div>
 <div slot="effect">
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai/README.md)
 and [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai/examples)
-for `ai.generate`, `ai.request`, client layers, middleware, TLS settings, media
-helpers, queued media jobs, prompt caching, provider compaction, WebSocket mode,
-timeouts, HTTP overlays, custom providers, error reasons, and testing.
+for client layers, queued media jobs, caching, compaction, WebSockets, timeouts,
+middleware, custom providers, errors, and testing.
 
 </div>
 <div slot="rust">
@@ -1245,18 +1169,16 @@ timeouts, HTTP overlays, custom providers, error reasons, and testing.
 See [docs.rs](https://docs.rs/opencode-ai), the
 [crate README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-rs/README.md),
 and the [examples](https://github.com/anomalyco/opencode/tree/dev/packages/ai-rs/crates/opencode-ai/examples)
-for client configuration, queued media jobs, prompt caching, provider compaction,
-WebSocket pooling (`websocket` feature), timeouts, HTTP middleware and overlays,
-custom providers and APIs, error reasons, and testing with a fake transport.
+for client configuration, queued media jobs, caching, compaction, WebSockets,
+timeouts, middleware, custom providers, errors, and testing.
 
 </div>
 <div slot="blood">
 
 See the [package README](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/README.md)
 and [INTERFACE.md](https://github.com/anomalyco/opencode/blob/dev/packages/ai-blood/INTERFACE.md)
-for the full API, including `ai.generate`, caller-driven tool steps, queued
-media jobs, compaction, cache policy, testing with `http.Client.Stub`, and the
-low-level `ai.codec` helpers for non-blocking event loops.
+for queued media jobs, caller-driven tool steps, caching, compaction, testing
+with `http.Client.Stub`, and `ai.codec` for non-blocking event loops.
 
 </div>
 </LangSwitch>
