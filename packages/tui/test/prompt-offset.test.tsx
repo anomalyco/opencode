@@ -9,19 +9,23 @@ import { directory, json } from "./fixture/tui-client"
 // Earlier app tests in this process can leave a home draft that the prompt would restore.
 beforeEach(() => takeDraft(undefined))
 
-test.each([44, 100])("Windows Terminal Indic paste and cursor movement preserve conjuncts at width %s", async (width) => {
+test.each([44, 100])("wide-grapheme Indic paste and cursor movement preserve conjuncts at width %s", async (width) => {
   const text = "আমি বাংলায় লিখছি\nবিশ্ববিদ্যালয় স্বাধীনতা\nहिन्दी తెలుగు தமிழ்\nOpenCode এ বাংলা text 123 🚀 কাজ করছে ক্ষ"
+  await using state = await tmpdir()
   await using terminal = await createTestRenderer({
     width,
     height: 30,
     kittyKeyboard: true,
     remote: false,
     forwardEnvKeys: [],
-    environment: { WT_SESSION: "fixture" },
+    // Use an identity already supported by the pinned renderer to exercise the
+    // prompt's wide-grapheme contract. Windows Terminal detection belongs upstream.
+    environment: { TERM_PROGRAM: "ghostty", TERM_PROGRAM_VERSION: "1.3.0" },
   })
   await terminal.renderer.setupTerminal()
   await using setup = await createAppFixture({
     setup: terminal,
+    state: state.path,
     config: { animations: false, prompt: { paste: "full" } },
   })
   expect(setup.renderer.widthMethod).toBe("unicode-wide")
