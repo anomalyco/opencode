@@ -65,6 +65,7 @@ struct StreamInner {
     fin_pending: bool,
     local_half_closed: bool,
     local_reset: bool,
+    handle_dropped: bool,
     cancelled: bool,
     nonblocking: bool,
     read_timeout: Option<Duration>,
@@ -85,6 +86,7 @@ impl StreamInner {
             fin_pending: false,
             local_half_closed: false,
             local_reset: false,
+            handle_dropped: false,
             cancelled: false,
             nonblocking: false,
             read_timeout: None,
@@ -196,6 +198,15 @@ impl StreamShared {
     pub(crate) fn has_tx_work(&self) -> bool {
         let st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         !st.tx_queue.is_empty() || st.fin_pending
+    }
+
+    pub(crate) fn is_evictable(&self) -> bool {
+        let st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        st.handle_dropped
+            && (st.local_reset
+                || (st.tx_queue.is_empty()
+                    && !st.fin_pending
+                    && (st.remote_eof || st.rx_error.is_some())))
     }
 }
 
@@ -317,7 +328,11 @@ impl P2pStream {
         };
         if send_now {
             self.cmd_tx
-                .send(DriverCmd::CloseStream { conn_id: self.conn_id, stream_id: self.stream_id })
+                .send(DriverCmd::CloseStream {
+                    conn_id: self.conn_id,
+                    stream_id: self.stream_id,
+                    evict: false,
+                })
                 .ok();
             self.poller.notify().ok();
         } else {
@@ -335,6 +350,8 @@ impl P2pStream {
             }
             st.local_reset = true;
             st.local_half_closed = true;
+            st.rx_queue.clear();
+            st.rx_offset = 0;
             st.tx_queue.clear();
             st.tx_queued_bytes = 0;
             st.fin_pending = false;
@@ -345,6 +362,7 @@ impl P2pStream {
                 conn_id: self.conn_id,
                 stream_id: self.stream_id,
                 code,
+                evict: false,
             })
             .ok();
         self.poller.notify().ok();
@@ -590,6 +608,81 @@ impl Write for P2pStream {
 
 impl Drop for P2pStream {
     fn drop(&mut self) {
-        self.half_close();
+        enum DropAction {
+            Reset,
+            CloseNow,
+            FlushTx,
+            Evict,
+            None,
+        }
+        let action = {
+            let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            st.handle_dropped = true;
+            st.waker = None;
+            st.rx_queue.clear();
+            st.rx_offset = 0;
+            if st.local_reset {
+                DropAction::Evict
+            } else if !st.remote_eof && st.rx_error.is_none() {
+                // Abandoned while remote is still sending: reset both directions so the peer stops
+                // transmitting and buffered RX/TX state is reclaimed immediately.
+                st.local_reset = true;
+                st.local_half_closed = true;
+                st.tx_queue.clear();
+                st.tx_queued_bytes = 0;
+                st.fin_pending = false;
+                self.shared.condvar.notify_all();
+                DropAction::Reset
+            } else if !st.local_half_closed {
+                st.local_half_closed = true;
+                if st.tx_queue.is_empty() {
+                    DropAction::CloseNow
+                } else {
+                    st.fin_pending = true;
+                    DropAction::FlushTx
+                }
+            } else if st.tx_queue.is_empty() && !st.fin_pending {
+                DropAction::Evict
+            } else {
+                DropAction::None
+            }
+        };
+        match action {
+            DropAction::Reset => {
+                self.cmd_tx
+                    .send(DriverCmd::ResetStream {
+                        conn_id: self.conn_id,
+                        stream_id: self.stream_id,
+                        code: 0,
+                        evict: true,
+                    })
+                    .ok();
+                self.poller.notify().ok();
+            }
+            DropAction::CloseNow => {
+                self.cmd_tx
+                    .send(DriverCmd::CloseStream {
+                        conn_id: self.conn_id,
+                        stream_id: self.stream_id,
+                        evict: true,
+                    })
+                    .ok();
+                self.poller.notify().ok();
+            }
+            DropAction::FlushTx => {
+                self.cmd_tx.send(DriverCmd::FlushTx { conn_id: self.conn_id }).ok();
+                self.poller.notify().ok();
+            }
+            DropAction::Evict => {
+                self.cmd_tx
+                    .send(DriverCmd::EvictStream {
+                        conn_id: self.conn_id,
+                        stream_id: self.stream_id,
+                    })
+                    .ok();
+                self.poller.notify().ok();
+            }
+            DropAction::None => {}
+        }
     }
 }

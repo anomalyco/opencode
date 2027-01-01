@@ -82,7 +82,7 @@ pub(crate) enum PollAction<'a> {
     Connected { peer_key: Option<[u8; 32]> },
     PathChanged,
     Frame { stream_id: u16, data: &'a [u8] },
-    StreamOpened { stream_id: u16 },
+    StreamOpened,
     StreamHalfClosed { stream_id: u16 },
     StreamReset { stream_id: u16, code: u16 },
     HalfClosed,
@@ -138,7 +138,7 @@ pub(crate) fn decode_poll_batch<'a>(
                     visit(PollAction::PathChanged);
                 }
             }
-            BP_ACT_EVENT_STREAM_OPENED => visit(PollAction::StreamOpened { stream_id }),
+            BP_ACT_EVENT_STREAM_OPENED => visit(PollAction::StreamOpened),
             BP_ACT_EVENT_STREAM_HALF_CLOSED => visit(PollAction::StreamHalfClosed { stream_id }),
             BP_ACT_EVENT_STREAM_RESET => {
                 let code = if payload.len() >= 2 {

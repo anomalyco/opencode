@@ -1,10 +1,13 @@
 //! Non-blocking signaling and binary-relay WebSocket client with OS root trust (`net-trust`).
+//!
+//! TCP/TLS/WS dialing runs on a short-lived off-driver thread so a stalled or blackholed relay
+//! never blocks healthy direct UDP connections or `open_stream` commands.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
 use polling::{Event, Poller};
@@ -27,6 +30,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const MIN_BACKOFF_MS: u64 = 250;
 const MAX_BACKOFF_MS: u64 = 30_000;
+const DIALER_STACK_BYTES: usize = 512 * 1024;
 
 pub(crate) type WsConn = WebSocket<MaybeTlsStream<TcpStream>>;
 
@@ -84,6 +88,7 @@ struct PendingLookup {
 /// Explicit lifecycle state of the signaling WebSocket connection.
 enum SignalState {
     Disconnected { retry_at: Instant, attempt: u32 },
+    Dialing { dial_gen: u64, rx: Receiver<Result<WsConn, String>>, attempt: u32 },
     AwaitingChallenge { deadline: Instant },
     AwaitingAuthed { deadline: Instant },
     Authed { next_ping_at: Instant },
@@ -97,11 +102,14 @@ pub(crate) struct SignalClient {
     url_index: usize,
     identity: Identity,
     poll_key: usize,
+    dial_gen: u64,
     state: SignalState,
     ws: Option<Polled<WsConn>>,
     tx_queue: VecDeque<Message>,
     wants_write: bool,
-    armed_write: bool,
+    /// Currently armed poller interest (`None` = disarmed after oneshot delivery,
+    /// `Some(false)` = readable, `Some(true)` = readable + writable).
+    armed: Option<bool>,
     ready_waiters: Vec<Sender<Result<(), P2pError>>>,
     pending_lookups: VecDeque<PendingLookup>,
 }
@@ -113,11 +121,12 @@ impl SignalClient {
             url_index: 0,
             identity,
             poll_key,
+            dial_gen: 0,
             state: SignalState::Disconnected { retry_at: Instant::now(), attempt: 0 },
             ws: None,
             tx_queue: VecDeque::new(),
             wants_write: false,
-            armed_write: false,
+            armed: None,
             ready_waiters: Vec::new(),
             pending_lookups: VecDeque::new(),
         }
@@ -133,6 +142,11 @@ impl SignalClient {
 
     pub(crate) fn has_urls(&self) -> bool {
         !self.urls.is_empty()
+    }
+
+    /// Marks the oneshot poller interest disarmed after `poller.wait` delivered `poll_key`.
+    pub(crate) fn on_poll_event(&mut self) {
+        self.armed = None;
     }
 
     pub(crate) fn wait_ready(&mut self, reply: Sender<Result<(), P2pError>>) {
@@ -223,29 +237,36 @@ impl SignalClient {
             SignalState::AwaitingChallenge { deadline }
             | SignalState::AwaitingAuthed { deadline } => Some(deadline),
             SignalState::Authed { next_ping_at } => Some(next_ping_at),
+            SignalState::Dialing { .. } | SignalState::Fatal(_) | SignalState::Closed => None,
             _ => None,
         }
     }
 
-    /// Drives connection attempts, timers, outbound flushing, and inbound reads.
+    /// Drives non-blocking dial handoffs, timers, outbound flushing, and inbound reads.
     pub(crate) fn poll(&mut self, poller: &Arc<Poller>, now: Instant) -> Vec<SignalEvent> {
         let mut events = Vec::new();
-        match self.state {
+        match &self.state {
             SignalState::Closed | SignalState::Fatal(_) => return events,
             SignalState::Disconnected { retry_at, attempt } => {
+                let (retry_at, attempt) = (*retry_at, *attempt);
                 if !self.urls.is_empty() && now >= retry_at {
-                    self.dial_next(poller, attempt, now);
+                    self.start_async_dial(poller, attempt, now);
                 }
                 return events;
             }
+            SignalState::Dialing { .. } => {
+                if !self.poll_dial_result(poller, now) {
+                    return events;
+                }
+            }
             SignalState::AwaitingChallenge { deadline }
             | SignalState::AwaitingAuthed { deadline }
-                if now >= deadline =>
+                if now >= *deadline =>
             {
                 self.drop_ws_and_backoff(now, "signal auth timed out", &mut events);
                 return events;
             }
-            SignalState::Authed { next_ping_at } if now >= next_ping_at => {
+            SignalState::Authed { next_ping_at } if now >= *next_ping_at => {
                 self.enqueue(Message::Text(r#"{"type":"ping"}"#.into()));
                 self.state = SignalState::Authed { next_ping_at: now + KEEPALIVE_INTERVAL };
             }
@@ -268,10 +289,11 @@ impl SignalClient {
         if matches!(self.state, SignalState::Closed) {
             return;
         }
+        self.dial_gen = self.dial_gen.wrapping_add(1);
         self.state = SignalState::Closed;
         self.tx_queue.clear();
         self.wants_write = false;
-        self.armed_write = false;
+        self.armed = None;
         if let Some(ws) = self.ws.take() {
             let mut raw = ws.remove(ws_tcp);
             raw.close(None).ok();
@@ -290,29 +312,68 @@ impl SignalClient {
         }
     }
 
-    fn dial_next(&mut self, poller: &Arc<Poller>, attempt: u32, now: Instant) {
+    fn start_async_dial(&mut self, poller: &Arc<Poller>, attempt: u32, now: Instant) {
         if self.urls.is_empty() {
             return;
         }
         let target = self.urls[self.url_index % self.urls.len()].clone();
-        match connect_ws(&target, CONNECT_TIMEOUT) {
-            Ok(ws) => {
+        self.dial_gen = self.dial_gen.wrapping_add(1);
+        let dial_gen = self.dial_gen;
+        let (tx, rx) = channel();
+        let wake_poller = Arc::clone(poller);
+        let spawned = std::thread::Builder::new()
+            .name("opencode-p2p-sig-dial".to_owned())
+            .stack_size(DIALER_STACK_BYTES)
+            .spawn(move || {
+                let res = connect_ws(&target, CONNECT_TIMEOUT).map_err(|e| e.to_string());
+                tx.send(res).ok();
+                wake_poller.notify().ok();
+            });
+        if spawned.is_ok() {
+            self.state = SignalState::Dialing { dial_gen, rx, attempt };
+        } else {
+            self.schedule_reconnect(attempt, now);
+        }
+    }
+
+    /// Returns `true` if a fresh WebSocket attached and should be drained immediately.
+    fn poll_dial_result(&mut self, poller: &Arc<Poller>, now: Instant) -> bool {
+        let outcome = match &self.state {
+            SignalState::Dialing { dial_gen, rx, attempt } => match rx.try_recv() {
+                Ok(res) => Some((*dial_gen, *attempt, Some(res))),
+                Err(TryRecvError::Disconnected) => Some((*dial_gen, *attempt, None)),
+                Err(TryRecvError::Empty) => None,
+            },
+            _ => None,
+        };
+        let Some((dial_gen, attempt, maybe_res)) = outcome else {
+            return false;
+        };
+        if dial_gen != self.dial_gen {
+            return false;
+        }
+        match maybe_res {
+            Some(Ok(ws)) => {
                 let interest = Event::readable(self.poll_key);
                 match Polled::add(Arc::clone(poller), ws, ws_tcp, interest) {
                     Ok(polled) => {
                         self.ws = Some(polled);
-                        self.armed_write = false;
+                        self.armed = Some(false);
                         self.wants_write = false;
                         self.tx_queue.clear();
-                        self.state = SignalState::AwaitingChallenge { deadline: now + CONNECT_TIMEOUT };
+                        self.state =
+                            SignalState::AwaitingChallenge { deadline: now + CONNECT_TIMEOUT };
+                        true
                     }
                     Err(_) => {
                         self.schedule_reconnect(attempt, now);
+                        false
                     }
                 }
             }
-            Err(_) => {
+            Some(Err(_)) | None => {
                 self.schedule_reconnect(attempt, now);
+                false
             }
         }
     }
@@ -338,7 +399,7 @@ impl SignalClient {
         }
         self.tx_queue.clear();
         self.wants_write = false;
-        self.armed_write = false;
+        self.armed = None;
         for p in self.pending_lookups.drain(..) {
             p.reply
                 .send(Err(P2pError::Signal {
@@ -351,7 +412,9 @@ impl SignalClient {
             events.push(SignalEvent::StateChanged(false));
         }
         let attempt = match self.state {
-            SignalState::Disconnected { attempt, .. } => attempt,
+            SignalState::Disconnected { attempt, .. } | SignalState::Dialing { attempt, .. } => {
+                attempt
+            }
             _ => 0,
         };
         self.schedule_reconnect(attempt, now);
@@ -364,7 +427,8 @@ impl SignalClient {
         }
         self.tx_queue.clear();
         self.wants_write = false;
-        self.armed_write = false;
+        self.armed = None;
+        self.dial_gen = self.dial_gen.wrapping_add(1);
         self.state = SignalState::Fatal(format!("{code}: {message}"));
         if was_authed {
             events.push(SignalEvent::StateChanged(false));
@@ -480,14 +544,14 @@ impl SignalClient {
     fn update_interest(&mut self) {
         let Some(ws) = self.ws.as_ref() else { return };
         let need_write = self.wants_write || ws_tls_wants_write(ws.get());
-        if need_write != self.armed_write {
+        if self.armed != Some(need_write) {
             let ev = if need_write {
                 Event::all(self.poll_key)
             } else {
                 Event::readable(self.poll_key)
             };
             if ws.modify(ws_tcp, ev).is_ok() {
-                self.armed_write = need_write;
+                self.armed = Some(need_write);
             }
         }
     }

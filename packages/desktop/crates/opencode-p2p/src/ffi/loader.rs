@@ -103,6 +103,7 @@ fn lib_filenames() -> &'static [&'static str] {
     }
 }
 
+#[cfg(debug_assertions)]
 fn npm_platform_pkg() -> &'static str {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
@@ -146,7 +147,7 @@ fn push_dir_candidates(out: &mut Vec<PathBuf>, dir: &Path) {
 /// 1. `OPENCODE_P2P_LIB` (and `BLOOD_P2P_LIB` dev override)
 /// 2. Executable directory (`libblood_p2p.{so,dylib}` / `blood_p2p.dll`)
 /// 3. Platform application data directory (`opencode/p2p` and `opencode`)
-/// 4. Dev `node_modules/@anomaly/p2p-<platform>-<arch>` (and sibling `blood-p2p/.build`)
+/// 4. Debug-only dev fallback: `node_modules/@anomaly/p2p-<platform>-<arch>` and `blood-p2p/.build`
 pub(super) fn candidate_paths() -> Vec<PathBuf> {
     let mut out = Vec::with_capacity(16);
 
@@ -195,24 +196,28 @@ pub(super) fn candidate_paths() -> Vec<PathBuf> {
         }
     }
 
-    let pkg = npm_platform_pkg();
-    let mut anchors = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        anchors.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(dir) = exe.parent()
+    // Never dlopen native code from untrusted CWD/ancestor `node_modules` in release builds.
+    #[cfg(debug_assertions)]
     {
-        anchors.push(dir.to_path_buf());
-    }
-    for anchor in anchors {
-        for ancestor in anchor.ancestors().take(7) {
-            push_dir_candidates(&mut out, &ancestor.join("node_modules/@anomaly").join(pkg));
-            push_dir_candidates(
-                &mut out,
-                &ancestor.join("packages/core/node_modules/@anomaly").join(pkg),
-            );
-            push_dir_candidates(&mut out, &ancestor.join("blood-p2p/.build"));
+        let pkg = npm_platform_pkg();
+        let mut anchors = Vec::new();
+        if let Ok(cwd) = std::env::current_dir() {
+            anchors.push(cwd);
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            anchors.push(dir.to_path_buf());
+        }
+        for anchor in anchors {
+            for ancestor in anchor.ancestors().take(7) {
+                push_dir_candidates(&mut out, &ancestor.join("node_modules/@anomaly").join(pkg));
+                push_dir_candidates(
+                    &mut out,
+                    &ancestor.join("packages/core/node_modules/@anomaly").join(pkg),
+                );
+                push_dir_candidates(&mut out, &ancestor.join("blood-p2p/.build"));
+            }
         }
     }
 

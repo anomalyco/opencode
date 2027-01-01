@@ -36,6 +36,7 @@ pub(super) struct ActiveConn {
     pub(super) connected: bool,
     pub(super) closed: Arc<AtomicBool>,
     pub(super) close_info: Arc<Mutex<Option<(CloseReason, bool)>>>,
+    pub(super) active_streams: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) life: Option<Arc<ConnLifetime>>,
     pub(super) connect_reply: Option<Sender<Result<P2pConn, P2pError>>>,
     pub(super) streams: HashMap<u16, Arc<StreamShared>>,
@@ -212,6 +213,7 @@ impl Driver {
                                     u6.modify(|s| s, Event::readable(KEY_UDP6)).ok();
                                 }
                             }
+                            KEY_SIGNAL => self.signal.on_poll_event(),
                             _ => {}
                         }
                     }
@@ -227,13 +229,7 @@ impl Driver {
         for id in ids {
             self.close_conn(id, Some(CloseReason::Shutdown));
         }
-        let flush_deadline = Instant::now() + std::time::Duration::from_millis(100);
-        while self.signal.has_pending_writes() && Instant::now() < flush_deadline {
-            self.poll_signal();
-            if self.signal.has_pending_writes() {
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-        }
+        self.flush_signal_briefly();
         self.signal.close();
         if let Some(u4) = self.udp4.take() {
             let _ = u4.remove(|s| s);
@@ -267,20 +263,33 @@ impl Driver {
                     self.drain_conn(conn_id);
                 }
             }
-            DriverCmd::CloseStream { conn_id, stream_id } => {
+            DriverCmd::CloseStream { conn_id, stream_id, evict } => {
                 if let Some(handle) = self.conns.get(&conn_id).map(|c| c.handle) {
                     self.lib.conn_close_stream(self.engine, handle, stream_id, now_mono_ns());
                     self.drain_conn(conn_id);
                 }
+                if evict {
+                    self.evict_stream_now(conn_id, stream_id);
+                }
             }
-            DriverCmd::ResetStream { conn_id, stream_id, code } => {
+            DriverCmd::ResetStream { conn_id, stream_id, code, evict } => {
                 if let Some(handle) = self.conns.get(&conn_id).map(|c| c.handle) {
                     self.lib.conn_reset_stream(self.engine, handle, stream_id, code, now_mono_ns());
                     self.drain_conn(conn_id);
                 }
+                if evict {
+                    self.evict_stream_now(conn_id, stream_id);
+                }
             }
-            DriverCmd::CloseConn { conn_id, abort_reason } => {
+            DriverCmd::EvictStream { conn_id, stream_id } => {
+                self.evict_stream_if_done(conn_id, stream_id);
+            }
+            DriverCmd::CloseConn { conn_id, abort_reason, done } => {
                 self.close_conn(conn_id, abort_reason);
+                if let Some(tx) = done {
+                    self.flush_signal_briefly();
+                    tx.send(()).ok();
+                }
             }
             DriverCmd::DescribeConn { conn_id, reply } => {
                 let info = self.conns.get(&conn_id).and_then(|c| {
@@ -375,6 +384,7 @@ impl Driver {
             connected: false,
             closed,
             close_info,
+            active_streams: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             life: Some(life),
             connect_reply: Some(reply),
             streams: HashMap::new(),
@@ -460,6 +470,7 @@ impl Driver {
         let stream_id = rc as u16;
         let shared = Arc::new(StreamShared::new());
         conn.streams.insert(stream_id, Arc::clone(&shared));
+        conn.active_streams.store(conn.streams.len(), Ordering::Release);
         let stream = P2pStream::new(
             conn_id,
             stream_id,
@@ -498,12 +509,40 @@ impl Driver {
             s.mark_conn_closed(reason, retryable);
         }
         conn.streams.clear();
+        conn.active_streams.store(0, Ordering::Release);
         conn.life = None;
         if self.by_peer_hex.get(&conn.peer_hex) == Some(&conn_id) {
             self.by_peer_hex.remove(&conn.peer_hex);
         }
         self.udp_routes.retain(|_, &mut cid| cid != conn_id);
         self.lib.conn_free(self.engine, conn.handle);
+    }
+
+    pub(super) fn evict_stream_now(&mut self, conn_id: u64, stream_id: u16) {
+        if let Some(conn) = self.conns.get_mut(&conn_id)
+            && conn.streams.remove(&stream_id).is_some()
+        {
+            conn.active_streams.store(conn.streams.len(), Ordering::Release);
+        }
+    }
+
+    pub(super) fn evict_stream_if_done(&mut self, conn_id: u64, stream_id: u16) {
+        if let Some(conn) = self.conns.get_mut(&conn_id)
+            && conn.streams.get(&stream_id).is_some_and(|s| s.is_evictable())
+        {
+            conn.streams.remove(&stream_id);
+            conn.active_streams.store(conn.streams.len(), Ordering::Release);
+        }
+    }
+
+    fn flush_signal_briefly(&mut self) {
+        let dl = Instant::now() + std::time::Duration::from_millis(100);
+        while self.signal.has_pending_writes() && Instant::now() < dl {
+            self.poll_signal();
+            if self.signal.has_pending_writes() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
     }
 
     fn drain_udp4(&mut self) {

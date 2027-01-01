@@ -322,6 +322,7 @@ impl<T: PollSource, P: Borrow<Poller>> PolledSocket<T, P> {
         self.delete();
         &mut self.inner
     }
+
 }
 
 impl<P: Borrow<Poller>> PolledSocket<WebSocket<MaybeTlsStream<TcpStream>>, P> {
@@ -380,5 +381,102 @@ impl<P: Borrow<Poller>> PolledSocket<TcpSseTransport, P> {
 impl<T: PollSource, P: Borrow<Poller>> Drop for PolledSocket<T, P> {
     fn drop(&mut self) {
         self.delete();
+    }
+}
+
+/// Live native MCP WebSocket owned by the shared `opencode-mcp-rune` reactor: either a polled
+/// TCP/TLS socket or a direct `blood-p2p` stream woken via `ReadinessWaker`.
+pub(crate) enum McpReactorWebSocket {
+    Polled(PolledWebSocket),
+    P2p(Box<WebSocket<opencode_p2p::P2pStream>>),
+}
+
+impl McpReactorWebSocket {
+    pub(crate) fn is_p2p(&self) -> bool {
+        matches!(self, Self::P2p(_))
+    }
+
+    pub(crate) fn p2p_has_readable(&self) -> bool {
+        match self {
+            Self::P2p(ws) => ws.get_ref().has_readable(),
+            Self::Polled(_) => false,
+        }
+    }
+
+    pub(crate) fn tls_wants_write(&self) -> bool {
+        match self {
+            Self::Polled(ws) => ws.tls_wants_write(),
+            Self::P2p(_) => false,
+        }
+    }
+
+    pub(crate) fn is_tls(&self) -> bool {
+        match self {
+            Self::Polled(ws) => ws.is_tls(),
+            Self::P2p(_) => false,
+        }
+    }
+
+    pub(crate) fn read(&mut self) -> tungstenite::Result<Message> {
+        match self {
+            Self::Polled(ws) => ws.read(),
+            Self::P2p(ws) => ws.read(),
+        }
+    }
+
+    pub(crate) fn write(&mut self, message: Message) -> tungstenite::Result<()> {
+        match self {
+            Self::Polled(ws) => ws.write(message),
+            Self::P2p(ws) => ws.write(message),
+        }
+    }
+
+    pub(crate) fn flush(&mut self) -> tungstenite::Result<()> {
+        match self {
+            Self::Polled(ws) => ws.flush(),
+            Self::P2p(ws) => ws.flush(),
+        }
+    }
+
+    pub(crate) fn modify(&self, interest: Event) -> io::Result<()> {
+        match self {
+            Self::Polled(ws) => ws.modify(interest),
+            Self::P2p(_) => Ok(()),
+        }
+    }
+
+    pub(crate) fn delete(&mut self) {
+        match self {
+            Self::Polled(ws) => ws.delete(),
+            Self::P2p(ws) => ws.get_ref().set_readiness_waker(None),
+        }
+    }
+
+    pub(crate) fn close(&mut self, code: Option<CloseFrame>) -> tungstenite::Result<()> {
+        match self {
+            Self::Polled(ws) => ws.close(code),
+            Self::P2p(ws) => ws.close(code),
+        }
+    }
+
+    pub(crate) fn close_blocking(mut self, code: Option<CloseFrame>) {
+        const CLOSE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(250);
+        self.delete();
+        match &mut self {
+            Self::Polled(ws) => {
+                let raw = ws.deregister_mut();
+                let tcp = tcp_ref(raw);
+                tcp.set_nonblocking(false).ok();
+                tcp.set_write_timeout(Some(CLOSE_TIMEOUT)).ok();
+                raw.close(code).ok();
+                raw.flush().ok();
+            }
+            Self::P2p(ws) => {
+                ws.get_ref().set_nonblocking(false);
+                ws.get_ref().set_write_timeout(Some(CLOSE_TIMEOUT));
+                ws.close(code).ok();
+                ws.flush().ok();
+            }
+        }
     }
 }

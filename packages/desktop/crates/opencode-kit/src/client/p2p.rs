@@ -242,14 +242,43 @@ mod native {
     /// Builds a `ureq::Agent` whose HTTP/1.1 requests run directly over pooled `blood-p2p`
     /// `opencode-http/1` streams with zero local proxy ports.
     pub(crate) fn p2p_agent(cfg: &P2pServerConfig, max_idle_connections: usize) -> ureq::Agent {
-        let config = net_trust::agent_config_for("http://p2p.invalid")
+        p2p_agent_with_timeouts(
+            cfg,
+            max_idle_connections,
+            None,
+            None,
+            None,
+            crate::client::http::IDLE_REUSE,
+        )
+    }
+
+    /// Builds a `ureq::Agent` over `blood-p2p` with explicit connect/header/per-read timeouts and
+    /// idle connection pool policy (used by `preview.rs` and `browser_rpc/http.rs`).
+    pub(crate) fn p2p_agent_with_timeouts(
+        cfg: &P2pServerConfig,
+        max_idle_connections: usize,
+        timeout_connect: Option<Duration>,
+        timeout_recv_response: Option<Duration>,
+        timeout_per_read: Option<Duration>,
+        max_idle_age: Duration,
+    ) -> ureq::Agent {
+        let mut builder = net_trust::agent_config_for("http://p2p.invalid")
             .http_status_as_error(false)
             .max_redirects(0)
-            .max_idle_age(crate::client::http::IDLE_REUSE)
+            .max_idle_age(max_idle_age)
             .max_idle_connections(max_idle_connections)
             .max_idle_connections_per_host(max_idle_connections)
-            .proxy(None)
-            .build();
+            .proxy(None);
+        if timeout_connect.is_some() {
+            builder = builder.timeout_connect(timeout_connect);
+        }
+        if timeout_recv_response.is_some() {
+            builder = builder.timeout_recv_response(timeout_recv_response);
+        }
+        if timeout_per_read.is_some() {
+            builder = builder.timeout_per_read(timeout_per_read);
+        }
+        let config = builder.build();
         let fallback = net_trust::connector_for(&config);
         ureq::Agent::with_parts(
             config,
@@ -490,7 +519,7 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{ClientWebSocket, connect_websocket};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::p2p_agent;
+pub(crate) use native::{p2p_agent, p2p_agent_with_timeouts};
 impl super::Server {
     /// A direct `blood-p2p` (`opencode-http/1`) server authenticated by its pinned Ed25519 peer
     /// key with zero local proxy ports and no HTTP `Authorization` header.

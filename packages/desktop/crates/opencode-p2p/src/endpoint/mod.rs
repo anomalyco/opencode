@@ -63,15 +63,22 @@ pub(crate) enum DriverCmd {
     CloseStream {
         conn_id: u64,
         stream_id: u16,
+        evict: bool,
     },
     ResetStream {
         conn_id: u64,
         stream_id: u16,
         code: u16,
+        evict: bool,
+    },
+    EvictStream {
+        conn_id: u64,
+        stream_id: u16,
     },
     CloseConn {
         conn_id: u64,
         abort_reason: Option<CloseReason>,
+        done: Option<Sender<()>>,
     },
     DescribeConn {
         conn_id: u64,
@@ -87,6 +94,7 @@ pub(crate) struct EndpointInner {
     pub(super) cmd_tx: Sender<DriverCmd>,
     pub(super) poller: Arc<Poller>,
     pub(super) public_key: [u8; 32],
+    pub(super) stopped: Arc<AtomicBool>,
 }
 
 impl Drop for EndpointInner {
@@ -112,6 +120,7 @@ impl Drop for ConnLifetime {
                 .send(DriverCmd::CloseConn {
                     conn_id: self.conn_id,
                     abort_reason: Some(CloseReason::LocalClose),
+                    done: None,
                 })
                 .ok();
             self.poller.notify().ok();
@@ -139,6 +148,8 @@ impl P2pEndpoint {
         let (cmd_tx, cmd_rx) = channel();
         let (boot_tx, boot_rx) = channel();
 
+        let stopped = Arc::new(AtomicBool::new(false));
+        let thread_stopped = Arc::clone(&stopped);
         let thread_poller = Arc::clone(&poller);
         let thread_cmd_tx = cmd_tx.clone();
         let stun = stun_addr.or_else(|| {
@@ -149,6 +160,7 @@ impl P2pEndpoint {
             .stack_size(DRIVER_STACK_BYTES)
             .spawn(move || {
                 run_driver(lib, identity, relays, stun, thread_poller, thread_cmd_tx, cmd_rx, boot_tx);
+                thread_stopped.store(true, Ordering::Release);
             })
             .map_err(|e| P2pError::ConnectFailed(format!("failed to spawn p2p driver: {e}")))?;
 
@@ -156,11 +168,16 @@ impl P2pEndpoint {
             .recv()
             .map_err(|_| P2pError::ConnectFailed("p2p driver exited during startup".into()))??;
 
-        Ok(Self { inner: Arc::new(EndpointInner { cmd_tx, poller, public_key }) })
+        Ok(Self { inner: Arc::new(EndpointInner { cmd_tx, poller, public_key, stopped }) })
     }
 
     pub fn public_key(&self) -> &[u8; 32] {
         &self.inner.public_key
+    }
+
+    /// True if this endpoint's driver thread has exited.
+    pub fn is_stopped(&self) -> bool {
+        self.inner.stopped.load(Ordering::Acquire)
     }
 
     /// Flushes any pending close/abort frames and waits up to `timeout` for the driver to exit.
@@ -251,6 +268,7 @@ pub struct P2pConn {
     pub(super) server_pub: [u8; 32],
     pub(super) closed: Arc<AtomicBool>,
     pub(super) close_info: Arc<Mutex<Option<(CloseReason, bool)>>>,
+    pub(super) active_streams: Arc<std::sync::atomic::AtomicUsize>,
     pub(super) life: Arc<ConnLifetime>,
 }
 
@@ -261,6 +279,11 @@ impl P2pConn {
 
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Acquire)
+    }
+
+    /// Number of currently tracked active streams on this connection.
+    pub fn active_stream_count(&self) -> usize {
+        self.active_streams.load(Ordering::Acquire)
     }
 
     pub fn close_reason(&self) -> Option<(CloseReason, bool)> {
@@ -312,7 +335,7 @@ impl P2pConn {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.life
                 .cmd_tx
-                .send(DriverCmd::CloseConn { conn_id: self.conn_id, abort_reason: None })
+                .send(DriverCmd::CloseConn { conn_id: self.conn_id, abort_reason: None, done: None })
                 .ok();
             self.life.poller.notify().ok();
         }
@@ -326,9 +349,31 @@ impl P2pConn {
                 .send(DriverCmd::CloseConn {
                     conn_id: self.conn_id,
                     abort_reason: Some(reason),
+                    done: None,
                 })
                 .ok();
             self.life.poller.notify().ok();
+        }
+    }
+
+    /// Aborts this connection, flushes the `ABORT` frame onto the transport, and waits up to
+    /// `timeout` for the driver to finish evicting it without shutting down the shared endpoint.
+    pub fn abort_and_wait(&self, reason: CloseReason, timeout: Duration) {
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let (tx, rx) = channel();
+            if self
+                .life
+                .cmd_tx
+                .send(DriverCmd::CloseConn {
+                    conn_id: self.conn_id,
+                    abort_reason: Some(reason),
+                    done: Some(tx),
+                })
+                .is_ok()
+            {
+                self.life.poller.notify().ok();
+                rx.recv_timeout(timeout).ok();
+            }
         }
     }
 }

@@ -6,8 +6,9 @@ use std::time::Duration;
 use crate::codec::{decode_enroll_resp, encode_enroll_req};
 use crate::crypto::{Identity, hex_encode, random_bytes};
 use crate::endpoint::{P2pEndpoint, now_unix_secs};
-use crate::error::{DEFAULT_RELAY_URL, P2pError, PAIR_ALPN, PairStatus};
+use crate::error::{CloseReason, DEFAULT_RELAY_URL, P2pError, PAIR_ALPN, PairStatus};
 use crate::ffi::{BloodP2pLib, load_lib};
+use crate::pool::P2pClient;
 
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -64,10 +65,25 @@ pub fn parse_pair_code(input: &str) -> Result<String, P2pError> {
 }
 
 /// Redeems a four-word BIP-39 pairing code over `blood-p2p` (`pair_lookup` + `opencode-pair/1`
-/// SPAKE2 mutual authentication + device enrollment).
+/// SPAKE2 mutual authentication + device enrollment), reusing the shared [`P2pEndpoint`] for
+/// `(client_seed, relays)` so already-connected servers are never kicked with `duplicate_login`.
 pub fn pair_with_words(
     code: &str,
     relays: &[String],
+    client_seed: &[u8; 32],
+    role: &str,
+    name: &str,
+    platform: &str,
+) -> Result<EnrolledServer, P2pError> {
+    P2pClient::shared().pair_with_words(code, relays, client_seed, role, name, platform)
+}
+
+/// Executes `pair_lookup` + `opencode-pair/1` SPAKE2 + enrollment on an existing shared
+/// [`P2pEndpoint`], cleanly aborting only the pairing connection (never shutting down `ep`).
+pub(crate) fn pair_on_endpoint(
+    ep: &P2pEndpoint,
+    code: &str,
+    relay_list: &[String],
     client_seed: &[u8; 32],
     role: &str,
     name: &str,
@@ -78,13 +94,6 @@ pub fn pair_with_words(
     let identity = Identity::from_seed(*client_seed)?;
     let client_pub = *identity.public_key();
 
-    let relay_list: Vec<String> = if relays.is_empty() {
-        vec![DEFAULT_RELAY_URL.to_owned()]
-    } else {
-        relays.to_vec()
-    };
-
-    // Derive `[cur, prev, next]` UTC rendezvous buckets and lookup public keys.
     let mut buckets_raw = [0u8; 24];
     let rc = lib.pair_lookup_buckets(now_unix_secs(), 0, &mut buckets_raw);
     if rc < 0 {
@@ -96,7 +105,6 @@ pub fn pair_with_words(
         u64::from_le_bytes(buckets_raw[16..24].try_into().unwrap_or([0; 8])),
     ];
 
-    let ep = P2pEndpoint::bind(*client_seed, relay_list.clone(), None)?;
     ep.wait_signal_ready(CONNECT_TIMEOUT)?;
 
     let mut found = None;
@@ -131,7 +139,6 @@ pub fn pair_with_words(
         }
     };
 
-    // Dial the host with `opencode-pair/1` and run the 4-frame SPAKE2 + enroll exchange.
     let conn = ep.connect(hit.host_pub, PAIR_ALPN, CONNECT_TIMEOUT)?;
     let stream = conn.open_stream()?;
 
@@ -210,12 +217,19 @@ pub fn pair_with_words(
 
     stream.half_close();
     drop(stream);
-    conn.abort(crate::error::CloseReason::LocalClose);
+    conn.abort_and_wait(CloseReason::LocalClose, Duration::from_millis(250));
     drop(conn);
-    ep.shutdown_wait(Duration::from_millis(250));
 
     let server_pub_hex = hex_encode(&raw.server_pub);
-    let final_relays = if raw.relay_urls.is_empty() { relay_list } else { raw.relay_urls };
+    let final_relays = if raw.relay_urls.is_empty() {
+        if relay_list.is_empty() {
+            vec![DEFAULT_RELAY_URL.to_owned()]
+        } else {
+            relay_list.to_vec()
+        }
+    } else {
+        raw.relay_urls
+    };
     Ok(EnrolledServer {
         server_pub: raw.server_pub,
         server_pub_hex,

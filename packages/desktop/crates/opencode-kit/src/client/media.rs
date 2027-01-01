@@ -37,7 +37,7 @@ impl Server {
     /// (`auth_token`); password-protected servers download media through the authenticated API
     /// (`Authorization` header) instead.
     pub fn stream_url(&self, path: &str) -> Option<String> {
-        if self.auth.is_some() {
+        if self.auth.is_some() || self.p2p.is_some() {
             return None;
         }
         Some(format!("{}{path}", self.base))

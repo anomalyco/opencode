@@ -50,6 +50,9 @@ impl Driver {
                 }
                 break;
             }
+            if shared.is_evictable() {
+                self.evict_stream_now(conn_id, sid);
+            }
         }
         sent_any
     }
@@ -76,9 +79,7 @@ impl Driver {
             let batch_buf = std::mem::take(&mut self.poll_buf);
             decode_poll_batch(&batch_buf[..total], |action| match action {
                 PollAction::SendUdp { to, data } => {
-                    if self.conns.len() > 1 {
-                        self.udp_routes.insert(to, conn_id);
-                    }
+                    self.udp_routes.insert(to, conn_id);
                     match to {
                         SocketAddr::V4(_) => {
                             if let Some(u4) = &self.udp4 {
@@ -139,6 +140,7 @@ impl Driver {
                                 server_pub: conn.server_pub,
                                 closed: Arc::clone(&conn.closed),
                                 close_info: Arc::clone(&conn.close_info),
+                                active_streams: Arc::clone(&conn.active_streams),
                                 life: Arc::clone(life),
                             };
                             reply.send(Ok(p2p_conn)).ok();
@@ -147,26 +149,23 @@ impl Driver {
                 }
                 PollAction::PathChanged => {}
                 PollAction::Frame { stream_id, data } => {
-                    if let Some(conn) = self.conns.get_mut(&conn_id) {
-                        let s = conn
-                            .streams
-                            .entry(stream_id)
-                            .or_insert_with(|| Arc::new(StreamShared::new()));
+                    // Only deliver to live client-opened streams; drop trailing frames for
+                    // already-reset/evicted streams without re-allocating zombie entries.
+                    if let Some(conn) = self.conns.get(&conn_id)
+                        && let Some(s) = conn.streams.get(&stream_id)
+                    {
                         s.push_rx(data.to_vec());
                     }
                 }
-                PollAction::StreamOpened { stream_id } => {
-                    if let Some(conn) = self.conns.get_mut(&conn_id) {
-                        conn.streams
-                            .entry(stream_id)
-                            .or_insert_with(|| Arc::new(StreamShared::new()));
-                    }
-                }
+                PollAction::StreamOpened => {}
                 PollAction::StreamHalfClosed { stream_id } => {
                     if let Some(conn) = self.conns.get(&conn_id)
                         && let Some(s) = conn.streams.get(&stream_id)
                     {
                         s.mark_remote_eof();
+                        if s.is_evictable() {
+                            self.evict_stream_now(conn_id, stream_id);
+                        }
                     }
                 }
                 PollAction::StreamReset { stream_id, code } => {
@@ -174,6 +173,9 @@ impl Driver {
                         && let Some(s) = conn.streams.get(&stream_id)
                     {
                         s.mark_reset(stream_id, code);
+                        if s.is_evictable() {
+                            self.evict_stream_now(conn_id, stream_id);
+                        }
                     }
                 }
                 PollAction::HalfClosed => {
