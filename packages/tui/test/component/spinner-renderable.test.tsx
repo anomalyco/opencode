@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { expect, test } from "bun:test"
-import { RGBA } from "@opentui/core"
-import { ManualClock } from "@opentui/core/testing"
+import { RGBA, type WidthMethod } from "@opentui/core"
+import { ManualClock, setRendererCapabilities } from "@opentui/core/testing"
 import { testRender, type JSX } from "@opentui/solid"
 import { createSignal, Show } from "solid-js"
 import type { ColorGenerator, SpinnerRenderable } from "../../src/component/spinner-renderable"
@@ -11,7 +11,8 @@ const RED = RGBA.fromInts(255, 0, 0)
 const GREEN = RGBA.fromInts(0, 255, 0)
 const BLUE = RGBA.fromInts(0, 0, 255)
 
-async function mount(spinner: () => JSX.Element) {
+// The width method is pinned: otherwise it depends on the terminal that runs the tests.
+async function mount(spinner: () => JSX.Element, widthMethod: WidthMethod = "unicode") {
   const clock = new ManualClock()
   const app = await testRender(
     () => (
@@ -20,7 +21,12 @@ async function mount(spinner: () => JSX.Element) {
         <text>|</text>
       </box>
     ),
-    { width: 12, height: 1, clock },
+    {
+      width: 12,
+      height: 1,
+      clock,
+      environment: { [widthMethod === "unicode" ? "OPENTUI_FORCE_UNICODE" : "OPENTUI_FORCE_WCWIDTH"]: "1" },
+    },
   )
   await app.renderOnce()
   return Object.assign(app, {
@@ -104,6 +110,23 @@ test.each([
   await using _ = await mount(() => <spinner ref={(value) => (node = value)} frames={[...item.frames]} />)
   expect(node?.width).toBe(item.width)
   expect(node?.height).toBe(1)
+})
+
+test("draws an emoji sequence whole when the terminal uses wcwidth", async () => {
+  let node: SpinnerRenderable | undefined
+  await using spinner = await mount(() => <spinner ref={(value) => (node = value)} frames={["a👍🏽b"]} />, "wcwidth")
+  expect(spinner.renderer.widthMethod).toBe("wcwidth")
+  expect(node?.width).toBe(6)
+  expect(spinner.captureCharFrame()).toStartWith("a👍🏽b|")
+})
+
+test("measures the frames again when the terminal's width method changes", async () => {
+  let node: SpinnerRenderable | undefined
+  await using spinner = await mount(() => <spinner ref={(value) => (node = value)} frames={["a👍🏽b"]} />)
+  expect(node?.width).toBe(4)
+  setRendererCapabilities(spinner.renderer, { unicode: "wcwidth" })
+  await spinner.renderOnce()
+  expect(node?.width).toBe(6)
 })
 
 test("paints per-character generator colors over the parent background", async () => {

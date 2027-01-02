@@ -1,4 +1,5 @@
 import {
+  measureEditText,
   parseColor,
   Renderable,
   RGBA,
@@ -6,9 +7,9 @@ import {
   type OptimizedBuffer,
   type RenderableOptions,
   type RenderContext,
+  type WidthMethod,
 } from "@opentui/core"
 import { extend } from "@opentui/solid"
-import { stringWidth } from "../util/string-width"
 import { SPINNER_FRAMES } from "./spinner-frames"
 
 export type ColorGenerator = (
@@ -34,6 +35,7 @@ export class SpinnerRenderable extends Renderable {
   private frameTexts: string[] = []
   private glyphs: { char: string; width: number }[][] = []
   private frameWidth = 0
+  private widthMethod: WidthMethod
   private _interval: number
   private _autoplay: boolean
   private _color: RGBA | ColorGenerator
@@ -42,27 +44,27 @@ export class SpinnerRenderable extends Renderable {
 
   constructor(ctx: RenderContext, options: SpinnerOptions = {}) {
     super(ctx, options)
+    this.widthMethod = ctx.widthMethod
     this._interval = options.interval ?? 80
     this._autoplay = options.autoplay ?? true
     this._color = toColor(options.color ?? RGBA.defaultForeground())
     this._backgroundColor = parseColor(options.backgroundColor ?? "transparent")
     this.setMeasureProvider(() => ({ width: this.frameWidth, height: 1 }))
     this.frames = options.frames ?? SPINNER_FRAMES
+    // The terminal's capability replies can change the width method after the frames were measured.
+    this.setBuiltinLifecyclePass(() => {
+      if (this._ctx.widthMethod === this.widthMethod) return
+      this.widthMethod = this._ctx.widthMethod
+      this.measureFrames()
+    })
   }
 
   set frames(value: string[]) {
     if (value.length === this.frameTexts.length && value.every((frame, index) => frame === this.frameTexts[index]))
       return
     this.frameTexts = value
-    this.glyphs = value.map((frame) =>
-      Array.from(graphemes.segment(frame), (part) => ({ char: part.segment, width: stringWidth(part.segment) })),
-    )
     this.index = 0
-    const width = Math.max(0, ...this.glyphs.map((glyphs) => glyphs.reduce((sum, glyph) => sum + glyph.width, 0)))
-    if (width !== this.frameWidth) {
-      this.frameWidth = width
-      this.invalidateIntrinsicSize()
-    }
+    this.measureFrames()
     this.restart()
   }
 
@@ -86,6 +88,19 @@ export class SpinnerRenderable extends Renderable {
   set backgroundColor(value: ColorInput) {
     this._backgroundColor = parseColor(value)
     this.requestRender()
+  }
+
+  private measureFrames() {
+    this.glyphs = this.frameTexts.map((frame) =>
+      Array.from(graphemes.segment(frame), (part) => ({
+        char: part.segment,
+        width: measureEditText(part.segment, { widthMethod: this.widthMethod }),
+      })),
+    )
+    const width = Math.max(0, ...this.glyphs.map((glyphs) => glyphs.reduce((sum, glyph) => sum + glyph.width, 0)))
+    if (width === this.frameWidth) return
+    this.frameWidth = width
+    this.invalidateIntrinsicSize()
   }
 
   private restart() {
