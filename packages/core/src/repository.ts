@@ -66,7 +66,8 @@ export function parse(input: string): Reference | undefined {
     return buildRemote({
       host: url.host,
       segments,
-      remote: url.host === "github.com" ? githubRemote(segments.join("/")) : cleaned,
+      // An SSH URL stays as written, like `git@github.com:owner/repo`, so private repositories use the SSH key.
+      remote: url.host === "github.com" && url.protocol !== "ssh:" ? githubRemote(segments.join("/")) : cleaned,
       protocol: url.protocol,
     })
   } catch {
