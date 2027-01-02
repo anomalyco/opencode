@@ -85,7 +85,10 @@ export async function writePluginConfig(configPath: string, spec: string) {
   const updated = applyEdits(
     text,
     index < 0
-      ? modify(text, ["plugins"], [...plugins, spec], { formattingOptions: { tabSize: 2, insertSpaces: true } })
+      ? modify(text, ["plugins", plugins.length], spec, {
+          formattingOptions: { tabSize: 2, insertSpaces: true },
+          isArrayInsertion: true,
+        })
       : modify(text, typeof plugins[index] === "string" ? ["plugins", index] : ["plugins", index, "package"], spec, {}),
   )
   await mkdir(path.dirname(configPath), { recursive: true })

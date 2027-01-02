@@ -28,6 +28,17 @@ test("changing a plugin version preserves its options and JSONC comments", async
   expect(await Bun.file(file).text()).toBe(text.replace("example@1", "example@2") + "\n")
 })
 
+test("adding a new plugin preserves JSONC comments in the plugins array", async () => {
+  await using root = await tmpdir()
+  const file = path.join(root.path, "opencode.jsonc")
+  await Bun.write(file, '{\n  "plugins": [\n    // note\n    "example@1",\n    // "disabled@1",\n  ]\n}')
+
+  expect(await writePluginConfig(file, "github:fixture/plugin#main")).toBe(true)
+  expect(await Bun.file(file).text()).toBe(
+    '{\n  "plugins": [\n    // note\n    "example@1",\n    "github:fixture/plugin#main",\n    // "disabled@1",\n  ]\n}\n',
+  )
+})
+
 const parts = {
   server: { ".": "./index.js" },
   tui: { "./tui": "./tui.js" },
