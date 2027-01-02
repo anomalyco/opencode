@@ -7,7 +7,7 @@ import { Global } from "@opencode/util/global"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
 import { randomBytes, randomUUID } from "node:crypto"
-import { mkdir, open, readFile, rm } from "node:fs/promises"
+import { mkdir, open, readFile, rm, stat, utimes } from "node:fs/promises"
 import path from "node:path"
 import { Effect, Option, Redacted, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
@@ -286,6 +286,12 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+const P2P_LOCK_STALE_MS = 30_000
+const P2P_LOCK_HEARTBEAT_MS = 10_000
+const decodeP2pLock = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Struct({ pid: Schema.Int, token: Schema.String })),
+)
+
 async function tryAcquireP2pLock(
   dbPath: string,
 ): Promise<{ readonly release: () => Promise<void> } | undefined> {
@@ -304,8 +310,14 @@ async function tryAcquireP2pLock(
       } finally {
         await handle.close()
       }
+      const heartbeat = setInterval(() => {
+        const now = new Date()
+        void utimes(lockPath, now, now).catch(() => undefined)
+      }, P2P_LOCK_HEARTBEAT_MS)
+      heartbeat.unref()
       return {
         release: async () => {
+          clearInterval(heartbeat)
           const current = await readFile(lockPath, "utf8").catch(() => undefined)
           if (current === payload) await rm(lockPath, { force: true }).catch(() => undefined)
         },
@@ -314,12 +326,18 @@ async function tryAcquireP2pLock(
       if (typeof error !== "object" || error === null || !("code" in error) || error.code !== "EEXIST") {
         throw error
       }
-      const existing = await readFile(lockPath, "utf8").catch(() => undefined)
+      const [existing, info] = await Promise.all([
+        readFile(lockPath, "utf8").catch(() => undefined),
+        stat(lockPath).catch(() => undefined),
+      ])
       if (existing === undefined) continue
-      const parsed = Schema.decodeUnknownOption(
-        Schema.fromJsonString(Schema.Struct({ pid: Schema.Int, token: Schema.String })),
-      )(existing)
-      if (Option.isSome(parsed) && isPidAlive(parsed.value.pid)) return undefined
+      const parsed = decodeP2pLock(existing)
+      // Ignore our own PID (e.g. a container restarting as PID 1) and reclaim locks whose heartbeat went stale
+      // after a crash or reboot recycled the PID to an unrelated process.
+      const fresh = info !== undefined && Date.now() - info.mtimeMs <= P2P_LOCK_STALE_MS
+      if (Option.isSome(parsed) && parsed.value.pid !== process.pid && isPidAlive(parsed.value.pid) && fresh) {
+        return undefined
+      }
       await rm(lockPath, { force: true }).catch(() => undefined)
     }
   }
