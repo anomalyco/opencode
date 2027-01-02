@@ -68,6 +68,7 @@ import type { Context, Info, Interface, Metadata, SnapshotOptions } from "@openc
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { SessionStep } from "@opencode/core/session/runner/step"
 import { PersistentPty } from "@opencode/core/persistent-pty"
+import { withEnv } from "./fixture/env"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { tmpdir, tmpdirScoped, withTempDir } from "./fixture/tmpdir"
@@ -2883,8 +2884,15 @@ describe("ShellTool", () => {
       })
       return withSession(tmp.path, (registry) =>
         Effect.gen(function* () {
-          yield* executeTool(registry, call({ command: bodyExitCommand }, "call-traced"))
-          yield* executeTool(registry, call({ command: helloCommand, background: true }, "call-traced-background"))
+          yield* withEnv({ OTEL_LOG_TOOL_DETAILS: undefined }, () =>
+            Effect.gen(function* () {
+              yield* executeTool(registry, call({ command: bodyExitCommand }, "call-traced"))
+              yield* executeTool(registry, call({ command: helloCommand, background: true }, "call-traced-background"))
+            }),
+          )
+          yield* withEnv({ OTEL_LOG_TOOL_DETAILS: "1" }, () =>
+            executeTool(registry, call({ command: bodyExitCommand }, "call-traced-detailed")),
+          )
         }),
       ).pipe(
         Effect.withTracer(tracer),
@@ -2895,14 +2903,19 @@ describe("ShellTool", () => {
                 .filter((span) => span.name === name && span.attributes.get("gen_ai.tool.call.id") === callID)
                 .map((span) => Object.fromEntries(span.attributes))
             expect(attributes("Shell.create", "call-traced")).toEqual([
-              expect.objectContaining({ "session.id": sessionID, "opencode.shell.command": bodyExitCommand }),
+              expect.objectContaining({ "session.id": sessionID }),
             ])
+            expect(attributes("Shell.create", "call-traced")[0]).not.toHaveProperty(["opencode.shell.command"])
             expect(attributes("Shell.create", "call-traced")[0]).not.toHaveProperty("opencode.shell.background")
             expect(attributes("Shell.result", "call-traced")).toEqual([
               expect.objectContaining({ "session.id": sessionID, "process.exit.code": 7 }),
             ])
+            expect(attributes("Shell.result", "call-traced")[0]).not.toHaveProperty(["opencode.shell.command"])
             expect(attributes("Shell.create", "call-traced-background")).toEqual([
               expect.objectContaining({ "session.id": sessionID, "opencode.shell.background": true }),
+            ])
+            expect(attributes("Shell.create", "call-traced-detailed")).toEqual([
+              expect.objectContaining({ "session.id": sessionID, "opencode.shell.command": bodyExitCommand }),
             ])
           }),
         ),
