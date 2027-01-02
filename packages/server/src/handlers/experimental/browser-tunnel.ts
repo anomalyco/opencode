@@ -20,7 +20,7 @@ import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effe
 import { IncomingMessage } from "node:http"
 import { ServerAuth } from "../../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../../cors"
-import { isPrincipalRevoked, resolvePrincipal } from "../../middleware/authorization"
+import { resolvePrincipal, validateTicketPrincipal } from "../../middleware/authorization"
 import { RemoteAccess } from "../../remote-access"
 import { DeviceStreamTracker } from "../../stream-tracker"
 import { devicesEnabled } from "../device"
@@ -147,15 +147,8 @@ export const makeBrowserTunnel = Effect.gen(function* () {
     return ServerAuth.principalId(principal)
   })
 
-  const validatePrincipal = Effect.fnUntraced(function* (principalId: string | undefined) {
-    if (ServerAuth.required(auth) && principalId === undefined) return 401 as const
-    if (principalId === undefined || principalId === ServerAuth.PASSWORD_PRINCIPAL_ID) return undefined
-    if (devices && !devices.ready()) return 503 as const
-    if (isPrincipalRevoked(principalId, devices)) return 401 as const
-    if ((yield* policyDenied) !== undefined) return 403 as const
-    if (DeviceStreamTracker.isDevicePrincipal(principalId) && !(yield* enabled)) return 403 as const
-    return undefined
-  })
+  const validatePrincipal = (principalId: string | undefined) =>
+    validateTicketPrincipal(principalId, { auth, devices, policyDenied, devicesEnabled: enabled })
 
   const server = yield* Effect.cached(
     Effect.acquireRelease(

@@ -27,16 +27,17 @@ import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import { requestRef } from "../location"
 import { Devices } from "@opencode/core/device"
 import {
-  isPrincipalRevoked,
   resolvePrincipal,
   singleSearchParam,
+  validateTicketPrincipal,
 } from "../middleware/authorization"
+import { RemoteAccess } from "../remote-access"
 import { DeviceStreamTracker } from "../stream-tracker"
 import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
-import { makeDevice } from "./device"
+import { devicesEnabled, makeDevice } from "./device"
 import { makeJob } from "./job"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
@@ -64,6 +65,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const auth = yield* ServerAuth.Config
     const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
     const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
+    const enabled = yield* devicesEnabled
+    const policyDenied = yield* RemoteAccess.make
     const pty = yield* PersistentPty.Service
     const locations = yield* LocationServiceMap.Service
     const sessions = yield* Session.Service
@@ -250,11 +253,16 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
           if (ticket !== undefined) {
             const consumed = yield* tickets.consumePrincipal({ ticket, ptyID: ctx.params.ptyID })
             if (!consumed.ok) return HttpServerResponse.empty({ status: 403 })
-            if (consumed.principalId !== undefined && isPrincipalRevoked(consumed.principalId, devices))
-              return HttpServerResponse.empty({ status: 401 })
+            const rejected = yield* validateTicketPrincipal(consumed.principalId, {
+              auth,
+              devices,
+              policyDenied,
+              devicesEnabled: enabled,
+            })
+            if (rejected !== undefined) return HttpServerResponse.empty({ status: rejected })
             trackedPrincipal = consumed.principalId
           } else if (ServerAuth.required(auth)) {
-            const principal = yield* resolvePrincipal(ctx.request, auth, devices)
+            const principal = yield* resolvePrincipal(ctx.request, auth, devices, enabled)
             if (!principal) return HttpServerResponse.empty({ status: 401 })
             trackedPrincipal = ServerAuth.principalId(principal)
           }

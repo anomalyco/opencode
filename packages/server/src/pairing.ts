@@ -138,6 +138,13 @@ export interface Interface {
   readonly setPairedDevice: (id: string, device: DeviceSummary) => Effect.Effect<void>
   /** Cancels a single active invitation, records terminal status, and invokes its settlement hooks. */
   readonly cancel: (id: string, reason?: CloseReason) => Effect.Effect<boolean>
+  /**
+   * Cancels an active invitation, or flips an already-committed `paired` P2P invitation back to a closed terminal
+   * status (clearing its device summary) when writing `TokenResp` fails after commit.
+   */
+  readonly rollbackP2p: (id: string, reason?: CloseReason) => Effect.Effect<boolean>
+  /** Whether an active (pending or claimed) invitation already reserves `workerName`. */
+  readonly hasActiveWorkerName: (workerName: string) => Effect.Effect<boolean>
   /** Cancels every active invitation (e.g. live `experimental.server.pair: deny` policy flip). */
   readonly cancelAll: (reason?: CloseReason) => Effect.Effect<number>
   /** Returns current or retained terminal status for an invitation id. */
@@ -405,6 +412,33 @@ export const layer = Layer.sync(Service, () => {
 
       yield* settle(inv, reason, now)
       return true
+    }),
+    rollbackP2p: Effect.fn("ServerPairing.rollbackP2p")(function* (id, reason = "cancelled") {
+      const now = yield* Clock.currentTimeMillis
+      yield* prune(now)
+
+      const inv = invitations.get(id)
+      if (inv === undefined) return false
+      if (isActive(inv)) {
+        yield* settle(inv, reason, now)
+        return true
+      }
+      if (inv.state === "paired") {
+        inv.state = reason
+        inv.device = undefined
+        inv.expiresAt = now + TERMINAL_STATUS_TTL_MS
+        return true
+      }
+      return false
+    }),
+    hasActiveWorkerName: Effect.fn("ServerPairing.hasActiveWorkerName")(function* (workerName) {
+      const now = yield* Clock.currentTimeMillis
+      yield* prune(now)
+
+      for (const inv of invitations.values()) {
+        if (isActive(inv) && inv.workerName === workerName) return true
+      }
+      return false
     }),
     cancelAll: Effect.fn("ServerPairing.cancelAll")(function* (reason = "policy") {
       const now = yield* Clock.currentTimeMillis
