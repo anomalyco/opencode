@@ -13,6 +13,7 @@ import { FileWrite } from "../../file-write.js"
 import { FileAccess } from "../../file-access.js"
 import { Patch } from "@opencode/util/patch"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import DESCRIPTION from "../patch.txt"
 import GRAMMAR from "../patch-grammar.txt"
 import { fileDiff } from "./file-diff.js"
@@ -59,7 +60,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           options: {
             codemode: {

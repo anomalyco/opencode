@@ -6,6 +6,7 @@ import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
 import { Form } from "../../form.js"
 import { Permission } from "../../permission.js"
+import { InteractiveTool } from "../../interactive-tool.js"
 import { WebSearch } from "../../websearch.js"
 import { WebSearchMcp } from "../../plugin/websearch/mcp.js"
 
@@ -44,7 +45,7 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) =>
-        editor.add({
+        InteractiveTool.add(editor, {
           name,
           // Pinned so quick questions call it without searching the catalog first.
           options: { codemode: { pinned: true, idempotent: true } },

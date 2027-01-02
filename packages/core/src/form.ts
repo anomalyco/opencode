@@ -3,8 +3,10 @@ export * as Form from "./form.js"
 import { Form } from "@opencode/schema/form"
 import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { isRecord } from "@opencode/util/record"
 import { Bus } from "./bus.js"
 import { SessionEvent } from "./session/event.js"
+import { Interaction } from "./session/interaction.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 
 const RETENTION = Duration.minutes(10)
@@ -101,6 +103,8 @@ interface Entry {
   readonly form: Info
   readonly state: State
   readonly deferred: Deferred.Deferred<TerminalState>
+  readonly owner?: Interaction.Call
+  claimed?: "reply" | "shutdown"
 }
 
 export const layer = Layer.effect(
@@ -123,7 +127,7 @@ export const layer = Layer.effect(
       ),
     )
 
-    const create = Effect.fn("Form.create")((input: CreateInput) =>
+    const create = Effect.fn("Form.create")((input: CreateInput, owner?: Interaction.Call) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const id = input.id ?? ID.create()
@@ -142,11 +146,12 @@ export const layer = Layer.effect(
             form,
             state: { status: "pending" },
             deferred: yield* Deferred.make<TerminalState>(),
+            owner,
           }
           yield* Cache.set(forms, id, entry)
           yield* bus.publish(Form.Event.Created, { form }).pipe(Effect.onError(() => Cache.invalidate(forms, id)))
-          if (closed) yield* cancel(id).pipe(Effect.orDie)
-          return form
+          if (closed) yield* stop(entry)
+          return entry
         }),
       ),
     )
@@ -154,10 +159,29 @@ export const layer = Layer.effect(
     const ask = Effect.fn("Form.ask")((input: CreateInput) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const form = yield* create(input)
-          const entry = yield* requireEntry(form.id).pipe(Effect.orDie)
+          const current = yield* Interaction.Current
+          const tool = input.metadata?.tool
+          const owner =
+            current &&
+            input.sessionID !== "global" &&
+            input.metadata?.kind === "question" &&
+            isRecord(tool) &&
+            tool.id === current.id
+              ? current
+              : undefined
+          const entry = yield* create(input, owner)
+          if (owner) owner.waiting = { kind: "question", form: entry.form }
           return yield* restore(Deferred.await(entry.deferred)).pipe(
-            Effect.onInterrupt(() => Effect.ignore(cancel(form.id))),
+            Effect.onExit((exit) => {
+              if (Exit.isFailure(exit) && entry.claimed !== "reply" && owner?.suspend()) {
+                // The runner keeps the original form. Closing this cache must not dismiss it.
+                entry.claimed = "shutdown"
+                return Cache.invalidate(forms, entry.form.id)
+              }
+              if (owner) owner.waiting = undefined
+              if (Exit.isFailure(exit)) return Effect.ignore(cancel(entry.form.id))
+              return Effect.void
+            }),
           )
         }),
       ),
@@ -170,7 +194,7 @@ export const layer = Layer.effect(
     const list = Effect.fn("Form.list")(function* (input?: ListInput) {
       const entries = yield* Cache.values(forms)
       return Array.from(entries)
-        .filter((entry) => entry.state.status === "pending")
+        .filter((entry) => entry.state.status === "pending" && !entry.claimed)
         .filter((entry) => input?.sessionID === undefined || entry.form.sessionID === input.sessionID)
         .map((entry) => entry.form)
     })
@@ -179,21 +203,32 @@ export const layer = Layer.effect(
       return (yield* requireEntry(id)).state
     })
 
+    const settle = Effect.fnUntraced(function* (entry: Entry, next: TerminalState) {
+      const id = entry.form.id
+      const sessionID = entry.form.sessionID
+      // Claim before publishing. Another client can reply or cancel while listeners are running.
+      if (entry.claimed || entry.state.status !== "pending") return yield* new AlreadySettledError({ id })
+      entry.claimed = "reply"
+      const publish: Effect.Effect<unknown> =
+        next.status === "answered"
+          ? bus.publish(Form.Event.Replied, { id, sessionID, answer: next.answer })
+          : bus.publish(Form.Event.Cancelled, { id, sessionID })
+      yield* Interaction.consume(entry.owner).pipe(
+        Effect.andThen(publish),
+        Effect.onError(() => Effect.sync(() => void (entry.claimed = undefined))),
+      )
+      yield* Cache.set(forms, id, { form: entry.form, deferred: entry.deferred, state: next })
+      yield* Deferred.succeed(entry.deferred, next)
+    })
+
     const reply = Effect.fn("Form.reply")((input: ReplyInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const entry = yield* requireEntry(input.id)
-          if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id: input.id })
+          if (entry.claimed || entry.state.status !== "pending") return yield* new AlreadySettledError({ id: input.id })
           const invalid = validateAnswer(entry.form.fields, input.answer)
           if (invalid) return yield* new InvalidAnswerError({ id: input.id, message: invalid })
-          const next: TerminalState = { status: "answered", answer: input.answer }
-          yield* bus.publish(Form.Event.Replied, {
-            id: input.id,
-            sessionID: entry.form.sessionID,
-            answer: input.answer,
-          })
-          yield* Cache.set(forms, input.id, { ...entry, state: next })
-          yield* Deferred.succeed(entry.deferred, next)
+          yield* settle(entry, { status: "answered", answer: input.answer })
         }),
       ),
     )
@@ -202,29 +237,27 @@ export const layer = Layer.effect(
       Effect.uninterruptible(
         Effect.gen(function* () {
           const entry = yield* requireEntry(id)
-          if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id })
-          const next: TerminalState = {
+          yield* settle(entry, {
             status: "cancelled",
             ...(options?.message === undefined ? {} : { message: options.message }),
-          }
-          yield* bus.publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID })
-          yield* Cache.set(forms, id, { ...entry, state: next })
-          yield* Deferred.succeed(entry.deferred, next)
+          })
         }),
       ),
     )
+
+    // Location shutdown may reach this cache before the runner interrupts its tool fibers.
+    const stop = Effect.fnUntraced(function* (entry: Entry) {
+      if (entry.claimed || entry.state.status !== "pending") return
+      if (!entry.owner?.suspend()) return yield* Effect.ignore(cancel(entry.form.id))
+      entry.claimed = "shutdown"
+      yield* Deferred.interrupt(entry.deferred)
+    })
 
     const close = Effect.sync(() => {
       closed = true
     }).pipe(
       Effect.andThen(Cache.values(forms)),
-      Effect.flatMap((entries) =>
-        Effect.forEach(
-          Array.from(entries).filter((entry) => entry.state.status === "pending"),
-          (entry) => cancel(entry.form.id).pipe(Effect.ignore),
-          { discard: true },
-        ),
-      ),
+      Effect.flatMap((entries) => Effect.forEach(entries, stop, { discard: true })),
     )
     yield* Effect.addFinalizer(() => close)
     // Forms live in this Location's cache, so settle them when their Session is deleted.
@@ -235,7 +268,16 @@ export const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    return Service.of({ create, ask, get, list, state, reply, cancel, close })
+    return Service.of({
+      create: (input) => Effect.map(create(input), (entry) => entry.form),
+      ask,
+      get,
+      list,
+      state,
+      reply,
+      cancel,
+      close,
+    })
   }),
 )
 

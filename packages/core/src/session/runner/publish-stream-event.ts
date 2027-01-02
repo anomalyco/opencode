@@ -22,6 +22,7 @@ import { HOSTED_JSON_RESULT_KEY } from "./to-llm-message.js"
 import { jsonMetadata, stringify } from "../../tool/runtime.js"
 
 type Input = {
+  readonly running?: ReadonlyArray<SessionMessage.AssistantTool>
   readonly sessionID: SessionSchema.ID
   readonly agent: Agent.ID
   readonly model: Model.Ref
@@ -130,7 +131,10 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     return { metadata: { ...tool.progress, ...metadata } }
   }
   const assistantMessageID = input.assistantMessageID
-  let stepStarted = false
+  for (const call of input.running ?? []) {
+    tools.set(call.id, { name: call.name, called: true, settled: false, providerExecuted: false })
+  }
+  let stepStarted = input.running !== undefined
   let providerFailed = false
   let outputStarted = false
   let hasText = false

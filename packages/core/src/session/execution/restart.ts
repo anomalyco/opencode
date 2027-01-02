@@ -33,6 +33,7 @@ import { SessionDoorbell } from "../doorbell.js"
 import { SessionEvent } from "../event.js"
 import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
+import { Interaction } from "../interaction.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
@@ -145,6 +146,12 @@ export const layer = (options?: Options) =>
       const { stopTree } = SessionStopTree.make(sessions, jobs)
 
       const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+        // A parked step is still waiting for its first reply. A restart is neither a new
+        // model instruction nor a failed execution attempt.
+        const incomplete = yield* SessionHistory.incompleteAssistants(db, sessionID).pipe(
+          Effect.orElseSucceed(() => [] as ReadonlyArray<SessionMessage.Info>),
+        )
+        if (incomplete.some((m) => m.type === "assistant" && Interaction.pending(sessionID, m).length > 0)) return true
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)

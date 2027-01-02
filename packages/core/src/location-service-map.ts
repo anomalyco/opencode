@@ -9,6 +9,8 @@ import { Location } from "./location.js"
 import type { Instance } from "./instance.js"
 
 export interface Interface {
+  /** True during host teardown, never for a single Location reload. */
+  readonly isClosing?: () => boolean
   readonly get: (ref: Location.Ref) => Layer.Layer<Instance.Services, Instance.Error>
   readonly contextEffect: (
     ref: Location.Ref,
