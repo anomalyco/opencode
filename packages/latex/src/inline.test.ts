@@ -17,6 +17,7 @@ test.each([
   ["x^{\\frac{1}{2}}", "x^(1/2)"],
   ["\\mathbb{R}^n", "ℝⁿ"],
   ["\\alpha+\\beta", "α + β"],
+  ["x = 1 \\\\ 2 = y", "x = 1; 2 = y"],
 ])("renders %s on one row", (source, expected) => {
   expect(inlineLatexText(source)).toBe(expected)
 })

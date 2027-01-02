@@ -60,6 +60,8 @@ const variants: Readonly<Record<string, MathVariant>> = {
   mathfrak: "fraktur",
 }
 
+const lineSpacing = /^\[\s*[-+]?\s*(?:\d+\.?\d*|\.\d+)\s*(?:pt|pc|in|bp|cm|mm|dd|cc|sp|ex|em|px)\s*\]/
+
 export function parseLatex(source: string, options: ParseOptions = {}): MathNode {
   const expanded = expandLatexMacros(source, options)
   const maxDepth = resolvePositiveInteger(options.maxDepth, DEFAULT_MAX_NESTING_DEPTH, "maxDepth")
@@ -138,10 +140,19 @@ class Parser {
   ) {}
 
   public parse(): MathNode {
-    const body = this.parseRow()
+    const atBreak = () => this.source.startsWith("\\\\", this.position)
+    const lines = [this.parseRow(atBreak)]
+    while (atBreak()) {
+      this.position += 2
+      // Only an attached length is spacing: `\\ [0,1]` and `\\[0,1]` start the next line with an interval.
+      this.position += lineSpacing.exec(this.source.slice(this.position))?.[0].length ?? 0
+      lines.push(this.parseRow(atBreak))
+    }
     this.skipMathWhitespace()
     if (!this.done()) this.fail(`Unexpected "${this.peek()}"`)
-    return row(body)
+    const filled = lines.filter((line) => line.length > 0)
+    if (filled.length <= 1) return row(filled[0] ?? [])
+    return { type: "matrix", rows: filled.map((line) => [row(line)]), environment: "gathered" }
   }
 
   private parseRow(stop?: () => boolean): MathNode[] {
@@ -202,7 +213,8 @@ class Parser {
     const start = this.position
     const command = this.readCommand()
 
-    if (command === "\\") return { type: "row", body: [] }
+    // A group cannot break into lines, but what is on either side must not read as one term.
+    if (command === "\\") return { type: "space", width: 1 }
     if (command === "begin") return this.parseEnvironment()
     if (command === "frac" || command === "dfrac" || command === "tfrac" || command === "cfrac") {
       this.skipMathWhitespace()
