@@ -26,8 +26,16 @@ type Command = {
   redirectPrefixEnd?: number
 }
 
+export type OpaqueLocation = {
+  line: number
+  token: string
+  match?: string
+}
+
 // Opaque describes a parsing limitation, not a permission decision.
-export type Result = { kind: "scanned"; commands: Command[] } | { kind: "opaque"; reason: OpaqueReason }
+export type Result =
+  | { kind: "scanned"; commands: Command[] }
+  | { kind: "opaque"; reason: OpaqueReason; locations?: OpaqueLocation[] }
 
 const BASH_REDIRECTS = ["&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", ">&", ">|", ">>", ">", "<"]
 const BASH_LIST_OPERATORS = ["&&", "||", "|&"]
@@ -142,20 +150,42 @@ const BASH_ANSI_ESCAPES: Record<string, string> = {
   "?": "?",
 }
 
-type Opaque = { kind: "opaque"; reason: OpaqueReason }
+const MAX_TOKEN_LENGTH = 60
+const MAX_MATCH_LENGTH = 24
+const UNSAFE_DIAGNOSTIC_RE =
+  /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
+
+type Opaque = { kind: "opaque"; reason: OpaqueReason; site?: BashSite }
 
 type BashResult = { kind: "scanned"; commands: Command[]; end: number } | Opaque
 
-// Shared across one scan: the work budget, the shell dialect, and whether a bound expansion reaches a variable sink.
+// Maps offsets in a sliced heredoc or unescaped backtick buffer back to the root command string lazily.
+type BashOrigin = {
+  input: string
+  parent?: { origin: BashOrigin; offset: number; map?: number[] }
+}
+
+type BashSite = {
+  origin: BashOrigin
+  start: number
+  end: number
+  match?: string
+  // Flat [start, end, ...] offsets in `origin.input` of live expansions excluded from literal match lookup.
+  live?: number[]
+}
+
+// Shared across one scan: the work budget, the shell dialect, and the first site of each bound expansion or sink.
 type BashContext = {
   remaining: number
   dialect: Dialect
-  boundDollar?: boolean
-  boundOpen?: boolean
-  boundBracket?: boolean
-  sinkBracket?: boolean
-  variableSink?: boolean
-  evalSink?: boolean
+  origin: BashOrigin
+  boundExpansion?: BashSite
+  boundDollar?: BashSite
+  boundOpen?: BashSite
+  boundBracket?: BashSite
+  sinkBracket?: BashSite
+  variableSink?: BashSite
+  evalSink?: BashSite
 }
 
 type BashHeredoc = {
@@ -176,6 +206,7 @@ type BashState = {
   nestedCommands: Command[]
   words: string[]
   rawWords: string[]
+  wordStarts: number[]
   // Pending heredocs, shared with nested groups: a body starts after the next newline token at any nesting.
   heredocs: BashHeredoc[]
   structures: Array<{
@@ -190,6 +221,8 @@ type BashState = {
   word: string
   literal: string
   output: string
+  match?: BashSite
+  live?: number[]
   wordStarted: boolean
   wordStart: number
   wordEnd: number
@@ -201,7 +234,7 @@ type BashState = {
   commandWordIndex: number
   assignmentWord: boolean
   assignmentHeadUnsafe: boolean
-  invalid: OpaqueReason | undefined
+  invalid: Opaque | undefined
   redirectTarget: boolean
   dupRedirect: boolean
   hereString: boolean
@@ -216,7 +249,7 @@ type BashState = {
 
 // A word's cooked text, the literal text it decodes to apart from its expansions, and the literal text of its
 // command substitutions' words, which stands in for their output.
-type BashText = { word: string; literal: string; output: string }
+type BashText = { word: string; literal: string; output: string; match?: BashSite; live?: number[] }
 
 // Arithmetic text, a builtin operand that names or binds a variable now, or a value bound for later.
 type BashEvaluation = "arithmetic" | "binding" | "deferred"
@@ -227,16 +260,186 @@ export type Dialect = "bash" | "zsh" | "posix"
 
 export function scan(input: string, dialect: Dialect = "posix"): Result {
   if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
-  const context: BashContext = { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH, dialect }
+  const context: BashContext = {
+    remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH,
+    dialect,
+    origin: { input },
+  }
   const result = scanBash(input, 0, 0, context)
-  if (result.kind === "opaque") return result
-  if (
-    context.boundDollar &&
-    context.boundOpen &&
-    (context.evalSink || ((context.boundBracket || context.sinkBracket) && context.variableSink))
-  )
-    return { kind: "opaque", reason: "dynamic-execution" }
+  if (result.kind === "opaque")
+    return result.site
+      ? { kind: "opaque", reason: result.reason, locations: [resolveSite(input, result.site)] }
+      : { kind: "opaque", reason: result.reason }
+  const sink = context.evalSink ?? (context.boundBracket || context.sinkBracket ? context.variableSink : undefined)
+  if (context.boundDollar && context.boundOpen && sink)
+    return {
+      kind: "opaque",
+      reason: "dynamic-execution",
+      locations: dynamicExecutionSites(context, sink).map((site) => resolveSite(input, site)),
+    }
   return { kind: "scanned", commands: result.commands }
+}
+
+function sameSite(a: BashSite, b: BashSite) {
+  return a.origin === b.origin && a.start === b.start && a.end === b.end
+}
+
+function isExpansionMatch(site: BashSite | undefined) {
+  // BASH_EXPANSION_RE matches always begin with `$` or `` ` ``; BASH_ESCAPE_RE matches always begin with `\`.
+  const first = site?.match?.[0]
+  return first === "$" || first === "`"
+}
+
+function mergeMatch(current: BashSite | undefined, next: BashSite | undefined) {
+  if (!current || (!isExpansionMatch(current) && isExpansionMatch(next))) return next
+  return current
+}
+
+function noteLive(text: BashText | undefined, start: number, end: number) {
+  if (text) (text.live ??= []).push(start, end)
+}
+
+function dynamicExecutionSites(context: BashContext, sink: BashSite): BashSite[] {
+  // A single expansion or escape match already satisfies boundDollar, boundOpen, and boundBracket together.
+  const candidates = context.boundExpansion
+    ? [context.boundExpansion]
+    : [
+        context.boundDollar,
+        context.boundOpen,
+        ...(context.evalSink ? [] : [context.sinkBracket ?? context.boundBracket]),
+      ]
+  const sources: BashSite[] = []
+  let sinkMatch: BashSite | undefined
+  for (const site of candidates) {
+    if (!site) continue
+    if (sameSite(site, sink)) {
+      if (site.match) sinkMatch ??= site
+      continue
+    }
+    if (!sources.some((current) => sameSite(current, site))) sources.push(site)
+  }
+  return [...sources, sources.length === 0 ? (sinkMatch ?? sink) : sink]
+}
+
+function dynamicExecution(site: BashSite): Opaque {
+  return { kind: "opaque", reason: "dynamic-execution", site }
+}
+
+function dynamicAt(context: BashContext, start: number, end: number, match?: string): Opaque {
+  return dynamicExecution({ origin: context.origin, start, end, ...(match ? { match } : {}) })
+}
+
+function nearStart(input: string, from: number, at: number) {
+  return at - from > MAX_TOKEN_LENGTH / 2 || input.slice(from, at).includes("\n") ? at : from
+}
+
+function bashBuiltinSite(state: BashState, builtin: number, argIndex = -1): BashSite {
+  const last = argIndex >= 0 ? builtin + 1 + argIndex : builtin
+  return {
+    origin: state.context.origin,
+    start: nearStart(state.input, state.wordStarts[builtin], state.wordStarts[last]),
+    end: state.wordStarts[last] + state.rawWords[last].length,
+  }
+}
+
+function rootOffset(origin: BashOrigin, offset: number): number {
+  const parent = origin.parent
+  if (!parent) return offset
+  const mapped = parent.map
+    ? (parent.map[Math.max(0, Math.min(offset, parent.map.length - 1))] ?? parent.offset)
+    : parent.offset + offset
+  return rootOffset(parent.origin, mapped)
+}
+
+function cleanDiagnostic(value: string) {
+  return value
+    .replace(/[ \t\r\n]+/g, (run) => (/[\t\r\n]/.test(run) ? " " : run))
+    .replace(UNSAFE_DIAGNOSTIC_RE, "?")
+    .toWellFormed()
+}
+
+function boundDiagnostic(value: string, max: number, focus = 0) {
+  const head = focus > 0 ? cleanDiagnostic(value.slice(0, focus)) : ""
+  const joined = head + cleanDiagnostic(value.slice(focus))
+  const trimmedStart = joined.trimStart()
+  const clean = trimmedStart.trimEnd()
+  if (clean.length <= max) return clean
+  const at = Math.max(0, head.length - (joined.length - trimmedStart.length))
+  const rawStart = Math.max(0, Math.min(at - Math.floor(max / 2), clean.length - max))
+  const rawEnd = rawStart + max
+  const start = rawStart > 0 && (clean.charCodeAt(rawStart) & 0xfc00) === 0xdc00 ? rawStart + 1 : rawStart
+  const end = rawEnd < clean.length && (clean.charCodeAt(rawEnd - 1) & 0xfc00) === 0xd800 ? rawEnd - 1 : rawEnd
+  return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`
+}
+
+function maskLive(raw: string, base: number, live: number[]) {
+  let masked = ""
+  let cursor = 0
+  for (let index = 0; index < live.length; index += 2) {
+    const from = Math.max(cursor, live[index] - base)
+    const to = Math.min(raw.length, live[index + 1] - base)
+    if (to <= from) continue
+    masked += raw.slice(cursor, from) + " ".repeat(to - from)
+    cursor = to
+  }
+  return masked + raw.slice(cursor)
+}
+
+function findSiteMatch(raw: string, site: BashSite) {
+  if (!site.match) return -1
+  const search = site.live?.length ? maskLive(raw, site.start, site.live) : raw
+  const exact = search.indexOf(site.match)
+  if (exact >= 0) return exact
+  // ANSI-C quotes decode escapes before matching, so fall back to the first raw escape when the decoded text differs.
+  const escaped = BASH_ESCAPE_RE.exec(search)?.index ?? -1
+  return escaped >= 0 ? escaped : raw.indexOf(site.match)
+}
+
+function resolveSite(root: string, site: BashSite): OpaqueLocation {
+  const raw = site.origin.input.slice(site.start, site.end)
+  const hit = findSiteMatch(raw, site)
+  const limit = Math.max(0, Math.min(rootOffset(site.origin, site.start + Math.max(0, hit)), root.length))
+  const line = root.slice(0, limit).split("\n").length
+  const lineStart = hit >= 0 ? raw.lastIndexOf("\n", hit) + 1 : 0
+  const nextNewline = hit >= 0 ? raw.indexOf("\n", hit) : -1
+  const lineEnd = nextNewline >= 0 ? nextNewline : raw.length
+  const token = boundDiagnostic(raw.slice(lineStart, lineEnd), MAX_TOKEN_LENGTH, Math.max(0, hit - lineStart))
+  const match = site.match ? boundDiagnostic(site.match, MAX_MATCH_LENGTH) : ""
+  return match && match !== token ? { line, token, match } : { line, token }
+}
+
+function bashTokenEnd(input: string, start: number) {
+  const braced = input.startsWith("${", start)
+  let quote: "'" | '"' | undefined
+  let depth = 0
+  for (let index = start; index < input.length; index++) {
+    const char = input[index]
+    if (char === "\n") return index
+    if (char === "\\" && quote !== "'") {
+      if (input[index + 1] === "\n") return index + 1
+      index++
+      continue
+    }
+    if (quote) {
+      if (char === quote) quote = undefined
+      continue
+    }
+    if (char === "'" || char === '"') {
+      if (depth === 0 && index > start && input[start] === "$") return index
+      quote = char
+      continue
+    }
+    if (char === "(" || char === "{") {
+      depth++
+      continue
+    }
+    if ((char === ")" || char === "}") && depth > 0) {
+      if (--depth === 0 && braced && char === "}") return index + 1
+      continue
+    }
+    if (depth === 0 && " \t\r;&|<>)".includes(char)) return index
+  }
+  return input.length
 }
 
 function bashStatement(state: BashState) {
@@ -265,28 +468,50 @@ function endBashList(state: BashState) {
 
 function closeBashList(state: BashState, end: number): BashResult {
   if (!endBashList(state)) return { kind: "opaque", reason: "invalid-structure" }
-  if (state.invalid) return { kind: "opaque", reason: state.invalid }
+  if (state.invalid) return state.invalid
   if (state.structures.length) return { kind: "opaque", reason: "compound-command" }
   return { kind: "scanned", commands: state.commands, end }
 }
 
 function finishBashWord(state: BashState) {
   if (!state.wordStarted) return
-  if (/PS4/.test(state.word)) state.context.evalSink = true
+  const origin = state.context.origin
+  if (/PS4/.test(state.word))
+    state.context.evalSink ??= { origin, start: state.wordStart, end: state.wordEnd, match: "PS4" }
   const evaluation = bashWordEvaluation(state)
-  if (
-    state.context.dialect !== "bash" &&
-    (/(?:READ)?NULLCMD/.test(state.word) ||
+  if (state.context.dialect !== "bash") {
+    const nullcmd = /(?:READ)?NULLCMD/.exec(state.word)
+    if (
+      nullcmd ||
       ((state.assignmentWord || evaluation === "binding") &&
-        /^(?:-[A-Za-z]*v)?(?:(?:dis_)?(?:functions|[gs]?aliases)|options|commands)(?:\+?=|\[|$)/.test(state.word)))
-  )
-    state.invalid ??= "dynamic-execution"
-  if (evaluation && bashEvaluatesExpansion(state, evaluation, state.context)) state.invalid ??= "dynamic-execution"
-  if (state.word !== state.literal && state.commandWordIndex >= 0) {
-    const builtin = state.words[bashBuiltinIndex(state)]
-    if (builtin === "declare" || builtin === "typeset" || builtin === "local") state.context.evalSink = true
+        /^(?:-[A-Za-z]*v)?(?:(?:dis_)?(?:functions|[gs]?aliases)|options|commands)(?:\+?=|\[|$)/.test(state.word))
+    )
+      state.invalid ??= dynamicAt(state.context, state.wordStart, state.wordEnd, nullcmd?.[0])
   }
-  if (state.outer) state.outer.output += ` ${state.literal} ${state.output}`
+  const evaluated = evaluation
+    ? bashEvaluatesExpansion(state, evaluation, state.context, state.wordStart, state.wordEnd)
+    : undefined
+  if (evaluated) state.invalid ??= evaluated
+  if (!state.context.evalSink && state.word !== state.literal && state.commandWordIndex >= 0) {
+    const builtinIndex = bashBuiltinIndex(state)
+    const builtin = state.words[builtinIndex]
+    if (builtin === "declare" || builtin === "typeset" || builtin === "local")
+      state.context.evalSink = {
+        origin,
+        start: nearStart(state.input, state.wordStarts[builtinIndex], state.wordStart),
+        end: state.wordEnd,
+      }
+  }
+  if (state.outer) {
+    state.outer.output += ` ${state.literal} ${state.output}`
+    state.outer.match = mergeMatch(state.outer.match, state.match)
+    if (!isExpansionMatch(state.outer.match)) {
+      const found =
+        BASH_EXPANSION_RE.exec(state.literal) ?? (state.outer.match ? null : BASH_ESCAPE_RE.exec(state.literal))
+      if (found)
+        state.outer.match = { origin, start: state.wordStart, end: state.wordEnd, match: found[0], live: state.live }
+    }
+  }
   const structure = state.structures.at(-1)
   const repeatHeader = structure?.kind === "repeat" && structure.phase === "header"
   if (!state.redirectTarget && repeatHeader) structure.phase = "do"
@@ -296,6 +521,7 @@ function finishBashWord(state: BashState) {
     state.words.push(state.word)
     // Unquoted trailing continuations are ignored syntax, not part of the raw token.
     state.rawWords.push(state.input.slice(state.wordStart, state.wordEnd))
+    state.wordStarts.push(state.wordStart)
   }
   if (state.redirectTarget) {
     if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd)))
@@ -308,6 +534,8 @@ function finishBashWord(state: BashState) {
   state.word = ""
   state.literal = ""
   state.output = ""
+  state.match = undefined
+  state.live = undefined
   state.wordStarted = false
   state.assignmentWord = false
   state.assignmentHeadUnsafe = false
@@ -376,12 +604,12 @@ function bashBuiltinIndex(state: BashState) {
 
 function finishBashCommand(state: BashState, boundary = false, newline = false) {
   finishBashWord(state)
-  if (state.redirectTarget) state.invalid ??= "invalid-redirect"
+  if (state.redirectTarget) state.invalid ??= { kind: "opaque", reason: "invalid-redirect" }
   state.redirectTarget = false
-  if (state.compoundEnd && state.words.length > 0) state.invalid ??= "invalid-structure"
+  if (state.compoundEnd && state.words.length > 0) state.invalid ??= { kind: "opaque", reason: "invalid-structure" }
   const name = state.commandWordIndex
   const inHeader = bashInHeader(state)
-  if (name >= 0 && !state.words[name]) state.invalid ??= "invalid-structure"
+  if (name >= 0 && !state.words[name]) state.invalid ??= { kind: "opaque", reason: "invalid-structure" }
   let owner: Command | undefined
   if (name >= 0 && !inHeader) {
     const resource = state.input.slice(state.commandStart, state.wordEnd).replace(/^[ \t\n]+|[ \t\n]+$/g, "")
@@ -403,37 +631,39 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
     const builtin = bashBuiltinIndex(state)
     const builtinName = state.words[builtin]
     const builtinArgs = state.words.slice(builtin + 1)
-    if (builtinName === "eval") state.context.evalSink = true
-    if (builtinName === "set" && builtinArgs.some((word) => /^-[A-Za-z0-9]*k/.test(word) || word === "keyword"))
-      state.invalid ??= "dynamic-execution"
+    if (builtinName === "eval") state.context.evalSink ??= bashBuiltinSite(state, builtin)
+    const keywordArg =
+      builtinName === "set" ? builtinArgs.findIndex((word) => /^-[A-Za-z0-9]*k/.test(word) || word === "keyword") : -1
+    if (keywordArg >= 0) state.invalid ??= dynamicExecution(bashBuiltinSite(state, builtin, keywordArg))
     // Dash expands an alias defined earlier in the same script, which can name any command.
-    if (builtinName === "alias" && builtinArgs.some((word) => word.includes("="))) state.invalid ??= "dynamic-execution"
+    const aliasArg = builtinName === "alias" ? builtinArgs.findIndex((word) => word.includes("=")) : -1
+    if (aliasArg >= 0) state.invalid ??= dynamicExecution(bashBuiltinSite(state, builtin, aliasArg))
     // Zsh options such as globsubst, kshglob, and promptsubst enable evaluation on expansions and print -P.
-    if (
-      state.context.dialect !== "bash" &&
-      (builtinName === "emulate" ||
-        ((builtinName === "setopt" ||
-          builtinName === "unsetopt" ||
-          (builtinName === "set" && builtinArgs.some((word) => /^[-+][A-Za-z0-9]*o/.test(word)))) &&
-          builtinArgs.some(
-            (word) =>
-              /^-[A-Za-z0-9]*m/.test(word) ||
-              /^(?:no)?(?:globsubst|kshglob|promptsubst|promptvars|aliases)$/.test(
-                word
-                  .replace(/^[-+][A-Za-z0-9]*?o/i, "")
-                  .toLowerCase()
-                  .replace(/[_-]/g, ""),
-              ),
-          )))
-    )
-      state.invalid ??= "dynamic-execution"
+    if (state.context.dialect !== "bash") {
+      if (builtinName === "emulate") state.invalid ??= dynamicExecution(bashBuiltinSite(state, builtin))
+      const zshOptionArg =
+        builtinName === "setopt" ||
+        builtinName === "unsetopt" ||
+        (builtinName === "set" && builtinArgs.some((word) => /^[-+][A-Za-z0-9]*o/.test(word)))
+          ? builtinArgs.findIndex(
+              (word) =>
+                /^-[A-Za-z0-9]*m/.test(word) ||
+                /^(?:no)?(?:globsubst|kshglob|promptsubst|promptvars|aliases)$/.test(
+                  word
+                    .replace(/^[-+][A-Za-z0-9]*?o/i, "")
+                    .toLowerCase()
+                    .replace(/[_-]/g, ""),
+                ),
+            )
+          : -1
+      if (zshOptionArg >= 0) state.invalid ??= dynamicExecution(bashBuiltinSite(state, builtin, zshOptionArg))
+    }
     // Bash compgen -C and -F execute their argument immediately to generate completions.
-    if (
-      state.context.dialect !== "zsh" &&
-      builtinName === "compgen" &&
-      builtinArgs.some((word) => word.startsWith("-") && /[CF]/.test(word))
-    )
-      state.invalid ??= "dynamic-execution"
+    const compgenArg =
+      state.context.dialect !== "zsh" && builtinName === "compgen"
+        ? builtinArgs.findIndex((word) => word.startsWith("-") && /[CF]/.test(word))
+        : -1
+    if (compgenArg >= 0) state.invalid ??= dynamicExecution(bashBuiltinSite(state, builtin, compgenArg))
     if (BASH_BINDING_BUILTINS.has(builtinName ?? "")) {
       for (const heredoc of state.heredocs) heredoc.binding ??= true
     }
@@ -471,12 +701,14 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
     heredoc.owned = true
   }
   if (boundary && !state.words.length && !state.hasRedirect && !state.compoundEnd && !inHeader)
-    state.invalid ??= "invalid-structure"
-  if (state.words.length > (state.ampersandRedirectWords ?? Infinity)) state.invalid ??= "invalid-redirect"
+    state.invalid ??= { kind: "opaque", reason: "invalid-structure" }
+  if (state.words.length > (state.ampersandRedirectWords ?? Infinity))
+    state.invalid ??= { kind: "opaque", reason: "invalid-redirect" }
   state.commands.push(...state.nestedCommands.splice(0))
   if (!inHeader && (state.words.length > 0 || state.hasRedirect)) bashStatement(state)
   state.words.length = 0
   state.rawWords.length = 0
+  state.wordStarts.length = 0
   state.commandWordIndex = -1
   state.commandStart = undefined
   state.dupRedirect = false
@@ -507,6 +739,7 @@ function scanBash(
     nestedCommands: [],
     words: [],
     rawWords: [],
+    wordStarts: [],
     heredocs: heredocs ?? [],
     structures: [],
     word: "",
@@ -582,6 +815,7 @@ function scanBash(
       if (typeof end === "object") return end
       state.wordStarted = true
       state.word += input.slice(index, end + 1)
+      noteLive(state, index, end + 1)
       index = end
       state.wordEnd = index + 1
       continue
@@ -625,6 +859,7 @@ function scanBash(
         state.nestedCommands.push(...subscript)
         state.assignmentWord = true
         state.word += input.slice(index, end + 1)
+        noteLive(state, index + 1, end)
         index = end
         state.wordEnd = index + 1
         continue
@@ -640,6 +875,7 @@ function scanBash(
         return { kind: "opaque", reason: "invalid-structure" }
       state.wordStarted = true
       state.word += input.slice(index, end + 1)
+      noteLive(state, index, end + 1)
       index = end
       state.wordEnd = index + 1
       continue
@@ -679,7 +915,10 @@ function scanBash(
       state.wordEnd = index + 1
       continue
     }
-    if (char === "(") return { kind: "opaque", reason: state.wordStarted ? "dynamic-execution" : "compound-command" }
+    if (char === "(")
+      return state.wordStarted
+        ? dynamicAt(context, nearStart(input, state.wordStart, index), bashTokenEnd(input, index))
+        : { kind: "opaque", reason: "compound-command" }
     if (/\s/.test(char) && !" \t\n".includes(char)) return { kind: "opaque", reason: "invalid-structure" }
     if (char === " " || char === "\t") {
       finishBashWord(state)
@@ -719,13 +958,15 @@ function scanBashOperatorOrSeparator(
   if (redirect) {
     state.hasRedirect = true
     state.commandStart ??= state.wordStart
-    if (state.redirectTarget) state.invalid ??= "invalid-redirect"
+    if (state.redirectTarget) state.invalid ??= { kind: "opaque", reason: "invalid-redirect" }
     const fdPrefix =
       state.wordStarted && !state.assignmentHeadUnsafe && /^(?:\d+|\{[A-Za-z_][A-Za-z0-9_]*\})$/.test(state.word)
     if (fdPrefix) {
       state.word = ""
       state.literal = ""
       state.output = ""
+      state.match = undefined
+      state.live = undefined
       state.wordStarted = false
     }
     if (!fdPrefix) finishBashWord(state)
@@ -807,15 +1048,20 @@ function bashCommandKey(command: Command) {
 function readBashHeredocs(state: BashState, index: number, depth: number, context: BashContext) {
   let end = index
   for (const heredoc of state.heredocs.splice(0)) {
-    const body = bashHeredoc(state.input, end + 1, heredoc)
+    const bodyStart = end + 1
+    const body = bashHeredoc(state.input, bodyStart, heredoc)
     if (!body) return { kind: "opaque", reason: "heredoc" } satisfies Opaque
     if (heredoc.command) heredoc.command.resource = state.input.slice(heredoc.start, body.end).trim()
-    const text = heredoc.quoted ? { word: body.source, literal: body.source, output: "" } : bashText()
-    if (!heredoc.quoted) {
-      const expansion = scanBashSpan(body.source, 0, depth, context, state.commands, BASH_SPANS.heredoc, true, text)
-      if (typeof expansion === "object") return expansion
-    }
-    if (heredoc.binding) bashEvaluatesExpansion(text, "deferred", context)
+    const text: BashText = heredoc.quoted ? { word: body.source, literal: body.source, output: "" } : bashText()
+    const prevOrigin = context.origin
+    context.origin = { input: body.source, parent: { origin: prevOrigin, offset: bodyStart } }
+    const expansion = heredoc.quoted
+      ? undefined
+      : scanBashSpan(body.source, 0, depth, context, state.commands, BASH_SPANS.heredoc, true, text)
+    if (typeof expansion !== "object" && heredoc.binding)
+      bashEvaluatesExpansion(text, "deferred", context, 0, body.source.length)
+    context.origin = prevOrigin
+    if (typeof expansion === "object") return expansion
     end = body.end
   }
   return end
@@ -1117,7 +1363,7 @@ function scanBashUnit(
     return index + 1
   }
   if (char === "$" && context.dialect !== "bash" && zshEvaluates(input, index))
-    return { kind: "opaque", reason: "dynamic-execution" }
+    return dynamicAt(context, index, bashTokenEnd(input, index))
   if (
     char === "$" &&
     context.dialect !== "bash" &&
@@ -1129,7 +1375,10 @@ function scanBashUnit(
     const span = mode === "quoted" ? BASH_SPANS.quotedSubscript : BASH_SPANS.subscript
     const end = scanBashSubscript(input, bracket, depth, context, commands, span, subscript)
     if (typeof end === "object") return end
-    if (text) text.word += `${input.slice(index, bracket)}${subscript.word}]`
+    if (text) {
+      text.word += `${input.slice(index, bracket)}${subscript.word}]`
+      noteLive(text, index, end + 1)
+    }
     return end
   }
   const opener =
@@ -1148,7 +1397,10 @@ function scanBashUnit(
       if (input.slice(quoteStart + 1, nextQuote).includes("\\") && input.includes("'", nextQuote + 1))
         return { kind: "opaque", reason: "unterminated-quote" }
     }
-    if (text) text.word += "$$"
+    if (text) {
+      text.word += "$$"
+      noteLive(text, index, index + 2)
+    }
     return index + 1
   }
   if (mode === "word" && opener === "$'") {
@@ -1163,6 +1415,7 @@ function scanBashUnit(
           (input.indexOf("'", firstQuote + 1) < quote.end || /[#"\n]|\\'/.test(input.slice(firstQuote + 1)))))
     )
       return { kind: "opaque", reason: "unterminated-quote" }
+    noteLive(text, index, index + 1)
     if (text) bashAppend(text, quote.value)
     return quote.end
   }
@@ -1170,6 +1423,7 @@ function scanBashUnit(
     const quote = bashAnsiQuote(input, index + 1, context.dialect)
     if ("reason" in quote || quote.end !== input.indexOf("'", index + 2) || /[()[\];"}]/.test(quote.value))
       return { kind: "opaque", reason: "invalid-structure" }
+    noteLive(text, index, index + 1)
     if (text) bashAppend(text, quote.value)
     return scanBashSpan(input, index + 2, depth, context, commands, BASH_SPANS.arithmeticQuote, allowBracket, text)
   }
@@ -1181,8 +1435,10 @@ function scanBashUnit(
   }
   if (mode === "arithmetic" && char === "'")
     return scanBashSpan(input, index + 1, depth, context, commands, BASH_SPANS.arithmeticQuote, allowBracket, text)
-  if (mode === "word" && opener === '$"')
+  if (mode === "word" && opener === '$"') {
+    noteLive(text, index, index + 1)
     return scanBashSpan(input, index + 2, depth, context, commands, BASH_SPANS.double, allowBracket, text)
+  }
   if (mode !== "quoted" && char === '"') {
     const span = mode === "arithmetic" ? BASH_SPANS.arithmeticDouble : BASH_SPANS.double
     return scanBashSpan(input, index + 1, depth, context, commands, span, allowBracket, text)
@@ -1194,10 +1450,16 @@ function scanBashUnit(
         ? scanBashDollarOrBacktick(input, index, depth, context, commands, mode !== "word", allowBracket, text)
         : undefined
   if (end === undefined && char === "$" && /[A-Za-z_0-9@*#?$!-]/.test(next)) {
-    if (text) text.word += "$"
+    if (text) {
+      text.word += "$"
+      noteLive(text, index, index + 1)
+    }
     return index
   }
-  if (text && typeof end === "number") text.word += input.slice(index, end + 1)
+  if (text && typeof end === "number") {
+    text.word += input.slice(index, end + 1)
+    if (opener !== "${") noteLive(text, index, end + 1)
+  }
   return end
 }
 
@@ -1228,29 +1490,52 @@ function bashAppend(text: BashText, value: string) {
 // A parameter's words count as its value. Text that reaches arithmetic only at runtime, through the
 // environment, a function argument, or the output a command substitution supplies to a later binding, remains
 // out of reach.
-function bashEvaluatesExpansion(text: BashText, evaluation: BashEvaluation, context: BashContext) {
+function bashEvaluatesExpansion(
+  text: BashText,
+  evaluation: BashEvaluation,
+  context: BashContext,
+  start: number,
+  end: number,
+): Opaque | undefined {
+  const origin = context.origin
   const combined = `${text.literal} ${text.output}`
-  const hasExpansion = BASH_EXPANSION_RE.test(combined)
+  const expansion = BASH_EXPANSION_RE.exec(combined)
   // Escapes reach the value through $'...' or a substitution's printf, echo -e, or tr.
-  const hasEscape = BASH_ESCAPE_RE.test(combined)
-  if (hasExpansion || hasEscape || /[$`]/.test(text.literal)) context.boundDollar = true
-  if (hasExpansion || hasEscape || /[({`]/.test(text.literal)) context.boundOpen = true
-  // A substitution's output can hold `[` that the script never spells (printf '\x5b', tr, base64 -d).
-  if (hasExpansion || hasEscape || text.output.trim() || combined.includes("[")) context.boundBracket = true
-  if (evaluation === "deferred") return false
-  if (text.word.includes("[") || combined.includes("[")) context.sinkBracket = true
+  const found = expansion ?? BASH_ESCAPE_RE.exec(combined)
+  const live = text.live
+  if (found) {
+    const foundSite = text.match ?? { origin, start, end, match: found[0], live }
+    context.boundExpansion ??= foundSite
+    context.boundDollar ??= foundSite
+    context.boundOpen ??= foundSite
+    context.boundBracket ??= foundSite
+  }
+  if (!found) {
+    const dollar = /[$`]/.exec(text.literal)
+    const open = /[({`]/.exec(text.literal)
+    if (dollar) context.boundDollar ??= { origin, start, end, match: dollar[0], live }
+    if (open) context.boundOpen ??= { origin, start, end, match: open[0], live }
+    // A substitution's output can hold `[` that the script never spells (printf '\x5b', tr, base64 -d).
+    const hasBracket = combined.includes("[")
+    if (text.output.trim() || hasBracket)
+      context.boundBracket ??= hasBracket ? { origin, start, end, match: "[", live } : { origin, start, end }
+  }
+  if (evaluation === "deferred") return undefined
+  if (text.word.includes("[") || combined.includes("["))
+    context.sinkBracket ??= { origin, start, end, match: "[" }
   if (
     evaluation === "arithmetic"
       ? /[A-Za-z_]|(?:\$(?![?#!-]|\$(?!\[)))/.test(text.word)
       : text.word.includes("$") || combined.includes("[")
   )
-    context.variableSink = true
-  if (evaluation === "arithmetic") return hasExpansion
-  return combined.includes("[") && hasExpansion
+    context.variableSink ??= { origin, start, end }
+  if (!expansion || (evaluation !== "arithmetic" && !combined.includes("["))) return undefined
+  const hit = text.match && isExpansionMatch(text.match) ? text.match : { origin, start, end, match: expansion[0], live }
+  return dynamicExecution(hit)
 }
 
-function bashText(): BashText {
-  return { word: "", literal: "", output: "" }
+function bashText(live?: number[]): BashText {
+  return live ? { word: "", literal: "", output: "", live } : { word: "", literal: "", output: "" }
 }
 
 // Scans a subscript after its `[`; indexed arrays evaluate it as arithmetic.
@@ -1265,8 +1550,8 @@ function scanBashSubscript(
 ): number | Opaque {
   const end = scanBashSpan(input, start, depth, context, commands, span, false, text)
   if (typeof end === "number") {
-    context.sinkBracket = true
-    if (bashEvaluatesExpansion(text, "arithmetic", context)) return { kind: "opaque", reason: "dynamic-execution" }
+    context.sinkBracket ??= { origin: context.origin, start: start - 1, end: end + 1 }
+    return bashEvaluatesExpansion(text, "arithmetic", context, start - 1, end + 1) ?? end
   }
   return end
 }
@@ -1353,10 +1638,14 @@ function scanBashDollarOrBacktick(
   }
   if (input.startsWith("$(", start)) return scanBashNested(input, start + 2, depth, context, commands, ")", text)
   const nofork = matchAt(NOFORK_OPEN_RE, input, start)
-  if (nofork) return scanBashNested(input, start + nofork[0].length, depth, context, commands, "nofork", text)
+  if (nofork) {
+    const end = scanBashNested(input, start + nofork[0].length, depth, context, commands, "nofork", text)
+    if (typeof end === "number") noteLive(text, start, end + 1)
+    return end
+  }
   if (input.startsWith("${", start)) {
     // Literal text in parameter words reaches the enclosing word's value.
-    const parameter = bashText()
+    const parameter = bashText([start, start + 2])
     const end = scanBashParameter(input, start + 2, depth + 1, context, commands, quoted, parameter)
     // ${!name} and Zsh ${(P)name} evaluate the subscript in the referenced name.
     const indirect =
@@ -1366,18 +1655,25 @@ function scanBashDollarOrBacktick(
         testAt(ZSH_SAFE_FLAGS_RE, input, start) &&
         input.slice(start + 3, ZSH_SAFE_FLAGS_RE.lastIndex - 1).replace(ZSH_QUOTED_FLAG_ARG_RE, "").includes("P"))
     if (indirect) {
-      context.variableSink = true
-      if (bashEvaluatesExpansion(parameter, "binding", context)) return { kind: "opaque", reason: "dynamic-execution" }
+      const siteEnd = typeof end === "number" ? end + 1 : bashTokenEnd(input, start)
+      context.variableSink ??= { origin: context.origin, start, end: siteEnd }
+      const evaluated = bashEvaluatesExpansion(parameter, "binding", context, start, siteEnd)
+      if (evaluated) return evaluated
     }
     if (text) {
       text.literal += parameter.literal
       text.output += parameter.output
+      text.match = mergeMatch(text.match, parameter.match)
+      if (parameter.live) {
+        const live = (text.live ??= [])
+        for (const offset of parameter.live) live.push(offset)
+      }
     }
     return end
   }
   // Dash leaves `$[` literal, which splits words differently; Bash and Zsh always read arithmetic.
   if (!allowBracket && context.dialect === "posix") return { kind: "opaque", reason: "command-substitution" }
-  const expression = bashText()
+  const expression = bashText([start, start + 2])
   const end = scanBashSpan(
     input,
     start + 2,
@@ -1388,8 +1684,8 @@ function scanBashDollarOrBacktick(
     true,
     expression,
   )
-  if (typeof end === "number" && bashEvaluatesExpansion(expression, "arithmetic", context))
-    return { kind: "opaque", reason: "dynamic-execution" }
+  if (typeof end === "number")
+    return bashEvaluatesExpansion(expression, "arithmetic", context, start, end + 1) ?? end
   return end
 }
 
@@ -1404,13 +1700,15 @@ function scanBashArithmetic(
   span: BashSpan,
 ): number | Opaque | undefined {
   const arithmetic: Command[] = []
-  const text = bashText()
+  const open = start >= 3 && input[start - 3] === "$" ? start - 3 : start - 2
+  const text = bashText([open, start])
   const end = scanBashSpan(input, start, depth, context, arithmetic, span, true, text)
   if (typeof end === "object") return { kind: "opaque", reason: "invalid-structure" }
   const close = bashOperator(input, end, ["))"])
   if (typeof close === "object") return close
   if (!close) return undefined
-  if (bashEvaluatesExpansion(text, "arithmetic", context)) return { kind: "opaque", reason: "dynamic-execution" }
+  const evaluated = bashEvaluatesExpansion(text, "arithmetic", context, open, end + 2)
+  if (evaluated) return evaluated
   commands.push(...arithmetic)
   return end + 1
 }
@@ -1425,10 +1723,14 @@ function scanBashBacktick(
   text?: BashText,
 ): number | Opaque {
   let source = ""
+  const map: number[] = []
   for (let index = start + 1; index < input.length; index++) {
     if (--context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
     if (input[index] === "`") {
+      const prevOrigin = context.origin
+      context.origin = { input: source, parent: { origin: prevOrigin, offset: start + 1, map } }
       const inner = scanBash(source, 0, depth, context, undefined, undefined, text)
+      context.origin = prevOrigin
       if (inner.kind === "opaque") return { kind: "opaque", reason: "command-substitution" }
       commands.push(...inner.commands)
       return index
@@ -1436,10 +1738,14 @@ function scanBashBacktick(
     const next = input[index + 1] ?? "\0"
     if (input[index] === "\\" && ("$`\\\n".includes(next) || (quoted && next === '"'))) {
       index++
-      if (next !== "\n") source += next
+      if (next !== "\n") {
+        source += next
+        map.push(index)
+      }
       continue
     }
     source += input[index]
+    map.push(index)
   }
   return { kind: "opaque", reason: "command-substitution" }
 }
@@ -1462,8 +1768,9 @@ function scanBashParameter(
     (/^(?:READ)?NULLCMD$/.test(name) ||
       (/^(?:(?:dis_)?(?:functions|[gs]?aliases)|options|commands)$/.test(name) && "[=:".includes(input[colon] ?? "")))
   )
-    return { kind: "opaque", reason: "dynamic-execution" }
-  if (name === "PS4") context.evalSink = true
+    return dynamicAt(context, start - 2, Math.max(colon, bashTokenEnd(input, start - 2)))
+  if (name === "PS4")
+    context.evalSink ??= { origin: context.origin, start: start - 2, end: bashTokenEnd(input, start - 2) }
   let evaluation: BashEvaluation | undefined
   let wordOffset = 0
   let literalOffset = 0
@@ -1471,16 +1778,15 @@ function scanBashParameter(
     if (--context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
     const char = input[index]
     if (char === "}") {
-      if (
-        evaluation &&
-        bashEvaluatesExpansion(
-          { word: text.word.slice(wordOffset), literal: text.literal.slice(literalOffset), output: text.output },
-          evaluation,
-          context,
-        )
-      )
-        return { kind: "opaque", reason: "dynamic-execution" }
-      return index
+      if (!evaluation) return index
+      const slice = {
+        word: text.word.slice(wordOffset),
+        literal: text.literal.slice(literalOffset),
+        output: text.output,
+        match: text.match,
+        live: text.live ? [start - 2, colon].concat(text.live) : [start - 2, colon],
+      }
+      return bashEvaluatesExpansion(slice, evaluation, context, start - 2, index + 1) ?? index
     }
     if (index === colon && !evaluation) {
       if (char === ":" && !"-=?+".includes(input[index + 1] ?? "")) evaluation = "arithmetic"
@@ -1492,11 +1798,14 @@ function scanBashParameter(
     }
     // Bash ${name@P} evaluates the value as prompt text.
     if (char === "@") {
-      if (testAt(PARAMETER_PROMPT_RE, input, index)) return { kind: "opaque", reason: "dynamic-execution" }
+      if (testAt(PARAMETER_PROMPT_RE, input, index))
+        return dynamicAt(context, nearStart(input, start - 2, index), PARAMETER_PROMPT_RE.lastIndex)
     }
     // Zsh globs an unquoted parameter's words, where a parenthesized group can be a glob qualifier.
-    if (!quoted && context.dialect !== "bash" && char === "(" && index > start)
-      return { kind: "opaque", reason: "dynamic-execution" }
+    if (!quoted && context.dialect !== "bash" && char === "(" && index > start) {
+      const open = nearStart(input, start - 2, index)
+      return dynamicAt(context, open, bashTokenEnd(input, open))
+    }
     if (quoted && char === "'" && input[index - 1] === "$") {
       const ansi = bashAnsiQuote(input, index, context.dialect)
       if ("reason" in ansi) return ansi
@@ -1514,6 +1823,7 @@ function scanBashParameter(
     // Bash 3.2 ends a double-quoted parameter at an unquoted `}` inside `$(...)`.
     if (quoted && unit !== undefined && input.startsWith("$(", index) && input.slice(index, unit + 1).includes("}"))
       return { kind: "opaque", reason: "command-substitution" }
+    if (subscript && typeof unit === "number") noteLive(text, index, unit + 1)
     if (subscript || (index === nameStart && input.startsWith("${", index) && unit !== undefined)) {
       colon = matchAt(LINE_CONTINUATION_RE, input, Number(unit) + 1) ? LINE_CONTINUATION_RE.lastIndex : Number(unit) + 1
     }
@@ -1530,15 +1840,17 @@ function scanBashConditional(
   context: BashContext,
   commands: Command[],
 ): number | Opaque {
-  const words: BashText[] = []
+  const words: Array<BashText & { start: number; end: number }> = []
   let text = bashText()
   let wordStarted = false
   let hasWord = false
+  let wordStart = start
+  let wordEnd = start
   let parenDepth = 0
   let patternParenDepth = 0
   const flushWord = () => {
     if (!hasWord) return
-    words.push(text)
+    words.push({ ...text, start: wordStart, end: wordEnd })
     text = bashText()
     hasWord = false
   }
@@ -1556,15 +1868,31 @@ function scanBashConditional(
       if (testAt(BRACE_CLOSE_AHEAD_RE, input, index + 2)) {
         if (parenDepth !== 0) return { kind: "opaque", reason: "invalid-structure" }
         // -v names a variable, -t in Zsh evaluates the descriptor, and arithmetic comparisons evaluate both operands.
-        const evaluated = words.some(
-          (word, at) =>
-            (words[at - 1]?.word === "-v" && bashEvaluatesExpansion(word, "binding", context)) ||
-            (((context.dialect !== "bash" && words[at - 1]?.word === "-t") ||
-              BASH_ARITHMETIC_COMPARISONS.has(words[at - 1]?.word ?? "") ||
-              BASH_ARITHMETIC_COMPARISONS.has(words[at + 1]?.word ?? "")) &&
-              bashEvaluatesExpansion(word, "arithmetic", context)),
-        )
-        if (evaluated) return { kind: "opaque", reason: "dynamic-execution" }
+        for (let at = 0; at < words.length; at++) {
+          const word = words[at]
+          const prev = words[at - 1]
+          const next = words[at + 1]
+          if (prev?.word === "-v") {
+            const evaluated = bashEvaluatesExpansion(word, "binding", context, prev.start, word.end)
+            if (evaluated) return evaluated
+          }
+          const arithOp =
+            (context.dialect !== "bash" && prev?.word === "-t") || BASH_ARITHMETIC_COMPARISONS.has(prev?.word ?? "")
+              ? prev
+              : BASH_ARITHMETIC_COMPARISONS.has(next?.word ?? "")
+                ? next
+                : undefined
+          if (arithOp) {
+            const evaluated = bashEvaluatesExpansion(
+              word,
+              "arithmetic",
+              context,
+              Math.min(word.start, arithOp.start),
+              Math.max(word.end, arithOp.end),
+            )
+            if (evaluated) return evaluated
+          }
+        }
         return index + 1
       }
     }
@@ -1586,25 +1914,30 @@ function scanBashConditional(
       parenDepth += char === "(" ? 1 : -1
       if (inPattern) {
         patternParenDepth += char === "(" ? 1 : -1
+        if (!hasWord) wordStart = index
+        wordEnd = index + 1
         wordStarted = true
         hasWord = true
         bashAppend(text, char)
         continue
       }
       flushWord()
-      words.push({ word: char, literal: "", output: "" })
+      words.push({ word: char, literal: "", output: "", start: index, end: index + 1 })
       wordStarted = false
       continue
     }
+    const unitStart = index
     const unit = scanBashUnit(input, index, depth, context, commands, "word", true, text)
     if (typeof unit === "object") return unit
     if (unit !== undefined) index = unit
     if (unit === undefined && !patternParenDepth && "&|<>".includes(char)) {
       flushWord()
-      words.push({ word: char, literal: "", output: "" })
+      words.push({ word: char, literal: "", output: "", start: index, end: index + 1 })
       wordStarted = false
       continue
     }
+    if (!hasWord) wordStart = unitStart
+    wordEnd = index + 1
     wordStarted = true
     hasWord = true
     if (unit === undefined) bashAppend(text, char)
@@ -1624,6 +1957,7 @@ function scanBashArrayOrPattern(
   // Array elements bind variables, so their decoded text is a subscript sink.
   const text = mode === "array" ? bashText() : undefined
   let wordStarted = false
+  let elementStart = start + 1
   for (let index = start + 1; index < input.length; index++) {
     if (--context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
     const char = input[index]
@@ -1631,10 +1965,12 @@ function scanBashArrayOrPattern(
       index++
       continue
     }
-    if (text && (char === ")" || char === " " || char === "\t" || char === "\n")) {
-      bashEvaluatesExpansion(text, "deferred", context)
+    if (text && wordStarted && (char === ")" || char === " " || char === "\t" || char === "\n")) {
+      bashEvaluatesExpansion(text, "deferred", context, elementStart, index)
       text.literal = ""
       text.output = ""
+      text.match = undefined
+      text.live = undefined
     }
     if (char === ")") return index
     if (mode === "array" && !wordStarted && char === "#") {
@@ -1662,6 +1998,7 @@ function scanBashArrayOrPattern(
     // Array elements are globbed, where a parenthesized group can be a Zsh glob qualifier.
     if (char === "\n" || char === ";" || char === "&" || (mode === "array" && "|(".includes(char)))
       return { kind: "opaque", reason: "command-substitution" }
+    if (!wordStarted) elementStart = index
     wordStarted = true
     const unit =
       mode === "array" && char === "=" && input[index + 1] === "("
@@ -1672,6 +2009,7 @@ function scanBashArrayOrPattern(
             ? scanBashSubscript(input, index + 1, depth, context, commands)
             : scanBashUnit(input, index, depth, context, commands, "word", false, text)
     if (typeof unit === "object") return unit
+    if (unit !== undefined && (char === "[" || char === "=")) noteLive(text, index, unit + 1)
     if (unit !== undefined) index = unit
     else if (text) text.literal += char
   }

@@ -8,9 +8,10 @@ import { ShellParse } from "./parse.js"
 
 export class UnverifiableError extends Schema.TaggedError<UnverifiableError>()("ShellPermissions.UnverifiableError", {
   reason: Schema.String,
+  locations: Schema.optionalKey(Schema.Array(ShellParse.OpaqueLocation)),
 }) {
   override get message() {
-    return `Portable shell scanner cannot analyze command: ${this.reason}. A shell deny rule is configured and the command cannot be checked against it; rewrite it without eval or other dynamic execution.`
+    return `${ShellParse.formatOpaque(this)}. A shell deny rule is configured and the command cannot be checked against it; rewrite it without eval or other dynamic execution.`
   }
 }
 
@@ -35,7 +36,10 @@ export const requests = Effect.fnUntraced(function* <E>(
   if (Result.isFailure(scanned)) {
     // A deny pattern can't be matched against subcommands the scanner couldn't find.
     if (PermissionPolicy.hasDeny(yield* input.policy, "shell"))
-      return yield* new UnverifiableError({ reason: scanned.failure.reason })
+      return yield* new UnverifiableError({
+        reason: scanned.failure.reason,
+        ...(scanned.failure.locations?.length ? { locations: scanned.failure.locations } : {}),
+      })
     // An unanalyzed command may reach any directory, so only rules allowing every directory settle it, and approval
     // is never saved as a pattern.
     return [

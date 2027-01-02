@@ -591,7 +591,7 @@ describe("ShellTool scanner permissions", () => {
             status: "error",
             error: {
               message: expect.stringContaining(
-                "Portable shell scanner cannot analyze command: dynamic-execution. A shell deny rule is configured",
+                "Portable shell scanner cannot analyze command: dynamic-execution (line 1: `alias p=true`). A shell deny rule is configured",
               ),
             },
           },
