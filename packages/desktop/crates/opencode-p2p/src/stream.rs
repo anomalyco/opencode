@@ -49,6 +49,7 @@ struct StreamInner {
     tx_queue: VecDeque<Vec<u8>>,
     tx_queued_bytes: usize,
     fin_pending: bool,
+    fin_sent: bool,
     local_half_closed: bool,
     local_reset: bool,
     handle_dropped: bool,
@@ -70,6 +71,7 @@ impl StreamInner {
             tx_queue: VecDeque::new(),
             tx_queued_bytes: 0,
             fin_pending: false,
+            fin_sent: false,
             local_half_closed: false,
             local_reset: false,
             handle_dropped: false,
@@ -96,14 +98,30 @@ impl StreamShared {
         Self { inner: Mutex::new(StreamInner::new()), condvar: Condvar::new() }
     }
 
-    pub(crate) fn push_rx(&self, data: Vec<u8>) {
+    /// Buffers inbound `data` for the reader. Returns `true` when the handle was already dropped
+    /// and our FIN has gone out, meaning the driver should reset and evict the stream so a peer
+    /// that is still sending is released instead of blocking on a full RX window.
+    pub(crate) fn push_rx(&self, data: &[u8]) -> bool {
         let waker = {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if st.remote_eof || st.rx_error.is_some() || st.local_reset || st.handle_dropped {
-                return;
+            if st.remote_eof || st.rx_error.is_some() || st.local_reset {
+                return false;
+            }
+            if st.handle_dropped {
+                if data.is_empty() {
+                    return false;
+                }
+                if st.fin_sent {
+                    st.local_reset = true;
+                    return true;
+                }
+                // Defer returning credit until `mark_fin_sent` so queued TX + FIN go out first
+                // without letting a peer stall permanently at a zero RX window afterward.
+                st.pending_rx_credit = st.pending_rx_credit.saturating_add(data.len() as u64);
+                return false;
             }
             if !data.is_empty() {
-                st.rx_queue.push_back(data);
+                st.rx_queue.push_back(data.to_vec());
             }
             self.condvar.notify_all();
             st.waker.clone()
@@ -111,6 +129,21 @@ impl StreamShared {
         if let Some(w) = waker {
             w();
         }
+        false
+    }
+
+    /// Records that the driver submitted `ep_stream_close` (FIN). When the handle is already
+    /// dropped and the remote is still open, returns any deferred RX credit to release so a peer
+    /// already blocked on a full window can send again and trigger a stream reset.
+    pub(crate) fn mark_fin_sent(&self) -> u64 {
+        let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        st.fin_sent = true;
+        if st.handle_dropped && !st.remote_eof && st.rx_error.is_none() && !st.local_reset {
+            let credit = st.pending_rx_credit;
+            st.pending_rx_credit = 0;
+            return credit;
+        }
+        0
     }
 
     pub(crate) fn mark_remote_eof(&self) {
@@ -206,7 +239,7 @@ impl StreamShared {
             && (st.local_reset
                 || (st.tx_queue.is_empty()
                     && !st.fin_pending
-                    && (st.remote_eof || st.rx_error.is_some() || st.local_half_closed)))
+                    && (st.remote_eof || st.rx_error.is_some())))
     }
 }
 
@@ -629,19 +662,23 @@ impl Drop for P2pStream {
             Evict,
             None,
         }
-        let action = {
+        let (action, release_credit) = {
             let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
             st.handle_dropped = true;
             st.waker = None;
+            let unread: u64 = st
+                .rx_queue
+                .iter()
+                .map(|chunk| chunk.len() as u64)
+                .sum::<u64>()
+                .saturating_sub(st.rx_offset as u64);
             st.rx_queue.clear();
             st.rx_offset = 0;
-            if st.local_reset {
+            let remote_open = !st.remote_eof && st.rx_error.is_none();
+            let mut release_credit = 0u64;
+            let action = if st.local_reset {
                 DropAction::Evict
-            } else if !st.remote_eof
-                && st.rx_error.is_none()
-                && !st.local_half_closed
-                && st.tx_queue.is_empty()
-            {
+            } else if remote_open && !st.local_half_closed && st.tx_queue.is_empty() {
                 // Abandoned while remote is still sending with no pending outbound frames (such as
                 // a queued WS Close frame) or graceful half-close: reset both directions so the
                 // peer stops transmitting and buffered RX/TX state is reclaimed immediately.
@@ -657,15 +694,32 @@ impl Drop for P2pStream {
                 if st.tx_queue.is_empty() {
                     DropAction::CloseNow
                 } else {
+                    if remote_open {
+                        st.pending_rx_credit = st.pending_rx_credit.saturating_add(unread);
+                    }
                     st.fin_pending = true;
                     DropAction::FlushTx
                 }
-            } else if st.tx_queue.is_empty() && !st.fin_pending {
+            } else if !remote_open && st.tx_queue.is_empty() && !st.fin_pending {
                 DropAction::Evict
             } else {
+                // Keep tracked until remote EOF so further inbound data after FIN triggers a reset.
+                if remote_open {
+                    let total = st.pending_rx_credit.saturating_add(unread);
+                    if st.fin_sent {
+                        st.pending_rx_credit = 0;
+                        release_credit = total;
+                    } else {
+                        st.pending_rx_credit = total;
+                    }
+                }
                 DropAction::None
-            }
+            };
+            (action, release_credit)
         };
+        if release_credit > 0 {
+            self.notify_rx_consumed(release_credit);
+        }
         match action {
             DropAction::Reset => {
                 self.cmd_tx

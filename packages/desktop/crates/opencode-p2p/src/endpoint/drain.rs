@@ -75,6 +75,10 @@ impl Driver {
                 if rc == BP_OK {
                     if shared.pop_tx_front() {
                         self.lib.ep_stream_close(self.ep, conn_id, sid, now_ns);
+                        let credit = shared.mark_fin_sent();
+                        if credit > 0 {
+                            self.lib.ep_stream_credit(self.ep, conn_id, sid, credit, now_ns);
+                        }
                     }
                     continue;
                 }
@@ -159,10 +163,14 @@ impl Driver {
                 self.finalize_conn(conn_id, reason, retryable, timed_out);
             }
             EpAction::StreamData { conn_id, stream_id, data } => {
-                if let Some(conn) = self.conns.get(&conn_id)
-                    && let Some(s) = conn.streams.get(&stream_id)
-                {
-                    s.push_rx(data.to_vec());
+                let should_reset = self
+                    .conns
+                    .get(&conn_id)
+                    .and_then(|conn| conn.streams.get(&stream_id))
+                    .is_some_and(|s| s.push_rx(data));
+                if should_reset {
+                    self.lib.ep_stream_reset(self.ep, conn_id, stream_id, 0, now_mono_ns());
+                    self.evict_stream_now(conn_id, stream_id);
                 }
             }
             EpAction::StreamEof { conn_id, stream_id } => {
