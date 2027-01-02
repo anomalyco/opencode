@@ -2,6 +2,8 @@ import { describe, expect } from "bun:test"
 import { Effect, Exit, Fiber, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
+import { SyncDecision } from "@opencode/core/plugin/provider/claude-agent/sync/decide"
+import { SessionRecord } from "@opencode/core/plugin/provider/claude-agent/sync/record"
 import { it } from "../../../../lib/effect"
 import { FakeClaude } from "../lib/fake-claude"
 import { TestSessions } from "../lib/sessions"
@@ -240,6 +242,13 @@ describe("Claude tool steps", () => {
       expect(messages.filter((message) => message.type === "user").at(-1).message.content).toEqual(
         prompt.at(-1)!.content,
       )
+      // Claude never echoed the queued input as a user message. Branch from the preceding tool results.
+      const record = yield* SessionRecord.make(test.storage).get("session-a")
+      const boundary = SyncDecision.boundary(
+        [...prompt, { role: "assistant", content: [{ type: "text", text: "Changed reply" }] }],
+        record,
+      )
+      expect(boundary).toMatchObject({ role: "tool", start: prompt.length - 1 })
       const results = messages.filter((message) => message.response?.response?.mcp_response?.result)
       expect(results).toHaveLength(2)
       for (const message of results)
