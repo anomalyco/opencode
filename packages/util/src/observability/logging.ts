@@ -73,7 +73,15 @@ export function fileLogger(target = file(), id: string = runID()) {
       Effect.forkScoped({ startImmediately: true }),
     )
     return logger
-  })
+  }).pipe(
+    // Logging is diagnostic only, so a log that cannot be opened must not stop the process.
+    Effect.catchTag("PlatformError", (error) =>
+      Effect.sync(() => {
+        process.stderr.write(`Warning: file logging is disabled: ${error.message}\n`)
+        return Logger.make(() => {})
+      }),
+    ),
+  )
 }
 
 // Compacts in place rather than writing a temp file and renaming over the log. Other processes hold
