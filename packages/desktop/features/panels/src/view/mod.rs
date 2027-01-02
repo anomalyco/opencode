@@ -58,6 +58,20 @@ pub static LAYOUT_FULL: Icon = Icon {
     body: r#"<path d="M2.917 2.916H17.084V17.083H2.917Z" fill="currentColor" fill-opacity="0.20"/><path d="M2.917 2.916H17.084V17.083H2.917Z" stroke="currentColor" stroke-linecap="square"/><rect x="6.25" y="13.3" width="7.5" height="1.6" fill="currentColor"/>"#,
 };
 
+/// Expand glyph (`⤢`) for the per-pane layout switcher's Split state.
+pub static PANEL_EXPAND: Icon = Icon {
+    name: "panel-expand",
+    view: 20.0,
+    body: r#"<path d="M11.5 4.5h4v4M8.5 15.5h-4v-4M15.5 4.5l-4.5 4.5M4.5 15.5L9 11" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
+/// Restore glyph (`⤡`) for the per-pane layout switcher's Full panel state.
+pub static PANEL_RESTORE: Icon = Icon {
+    name: "panel-restore",
+    view: 20.0,
+    body: r#"<path d="M15 9h-4V5M5 11h4v4M11 9l4.5-4.5M9 11l-4.5 4.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>"#,
+};
+
 /// The review toggle's own glyphs (`session-header-actions.tsx`), mirrored so its pane sits on
 /// the right, as Desktop draws them at 16 px, while the layout tray is off.
 static REVIEW_RIGHT: Icon = Icon {

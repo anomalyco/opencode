@@ -283,6 +283,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .on_any_press(|s: &mut App, _, at, tx| {
             crate::tabs::navigation::cancel(s);
             let changed = crate::panels::on_window_press(s, [at.window_x, at.window_y])
+                | crate::shell::focus_mode::on_window_press(s, [at.window_x, at.window_y], tx)
                 | crate::key_sequence::disarm_leader(s, tx)
                 | crate::background::cancel_row_handoff(s, tx);
             *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
@@ -304,6 +305,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 #[cfg(not(target_arch = "wasm32"))]
                 crate::dictation::window_left(s, false, tx);
                 changed |= crate::key_sequence::disarm_on_blur(s, tx) | crate::panels::disarm_close_guard(s);
+                changed |= crate::shell::focus_mode::on_window_blur(s, tx);
                 crate::tabs::navigation::cancel(s);
                 crate::terminal::split::clear_held_keys(s);
                 *crate::shell::navigation::state(s).deferred_focus.borrow_mut() = crate::shell::navigation::DeferredFocus::Idle;
