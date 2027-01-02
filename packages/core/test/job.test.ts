@@ -291,6 +291,28 @@ describe("Job", () => {
     }),
   )
 
+  it.live("keeps a shell in the foreground if it settles before its timeout can background it", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const sessionID = SessionSchema.ID.make("ses_foreground_shell")
+      const id = "shell_foreground"
+      yield* jobs.start({
+        id,
+        type: "shell",
+        recovery: { kind: "shell", sessionID, shellID: id, command: "echo done" },
+        run: Effect.succeed("done"),
+      })
+      yield* jobs.wait({ id })
+
+      expect(yield* jobs.background(id, { ifRunning: true })).toBeUndefined()
+      expect(yield* jobs.block({ id, sessionID })).toMatchObject({
+        type: "finished",
+        info: { status: "completed", output: "done" },
+      })
+      expect(yield* jobs.pendingBackground).toEqual([])
+    }),
+  )
+
   it.live("retains background ownership and terminal output until notification acknowledgment", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
@@ -328,6 +350,7 @@ describe("Job", () => {
         output: "done",
       })
       if (!completed) return yield* Effect.die("background marker missing")
+      expect((yield* jobs.background(job.id, { ifRunning: true }))?.notificationID).toBe(completed.notificationID)
 
       yield* jobs.completeBackground(completed.notificationID)
       expect((yield* jobs.pendingBackground).find((item) => item.id === job.id)).toBeUndefined()
