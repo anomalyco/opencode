@@ -110,8 +110,10 @@ impl ServerRuntimeHost for App {
         f: &mut dyn for<'a, 'b> FnMut(&'a mut Checkout, &'b OpenTabCheck<'b>),
     ) {
         let tabs = Tracked::untracked(&self.tabs);
+        let pins = self.kernel.slots.try_untracked(&crate::tabs::pins::PINS);
         f(&mut self.checkout, &|srv, id| {
             tabs.iter().any(|t| t.server == *srv && t.id == id)
+                || pins.is_some_and(|p| p.doc.is_pinned_on(srv, id))
         });
     }
 
@@ -274,6 +276,7 @@ impl ServerRuntimeHost for App {
     fn shared_stamp_cells(&self) -> SharedStampCells {
         SharedStampCells {
             tabs: snap::cell(&self.tabs),
+            pins: slot_cell(self, &crate::tabs::pins::PINS),
             route: snap::cell(&self.route),
             settings: snap::cell(&self.settings),
             new_worktree: slot_cell(self, &crate::new_worktree::NEW_WORKTREE),
@@ -316,11 +319,19 @@ impl ServerRuntimeHost for App {
     }
 
     fn server_session_tab_ids_untracked(&self, key: &ServerKey) -> Vec<String> {
-        Tracked::untracked(&self.tabs)
+        let mut ids: Vec<String> = Tracked::untracked(&self.tabs)
             .iter()
             .filter(|t| !t.is_draft() && t.server == *key)
             .map(|t| t.id.clone())
-            .collect()
+            .collect();
+        if let Some(pins) = self.kernel.slots.try_untracked(&crate::tabs::pins::PINS) {
+            for r in pins.doc.refs() {
+                if r.server == *key && !ids.iter().any(|id| id == &r.session_id) {
+                    ids.push(r.session_id.clone());
+                }
+            }
+        }
+        ids
     }
 
     fn server_draft_tabs_untracked(&self, key: &ServerKey) -> Vec<(String, String)> {
@@ -367,10 +378,19 @@ impl ServerRuntimeHost for App {
         Tracked::untracked(&self.tabs)
             .iter()
             .any(|t| t.server == *server && t.id == id)
+            || self
+                .kernel
+                .slots
+                .try_untracked(&crate::tabs::pins::PINS)
+                .is_some_and(|p| p.doc.is_pinned_on(server, id))
     }
 
     fn tabs_cell(&self) -> CellVer {
         snap::cell(&self.tabs)
+    }
+
+    fn pins_cell(&self) -> CellVer {
+        slot_cell(self, &crate::tabs::pins::PINS)
     }
 
     fn link_of(&self, server: &str) -> Link {
@@ -656,8 +676,8 @@ impl App {
 
 // ── Concrete `App` forwarding entrypoints ─────────────────────────────────────
 
-pub fn add(_s: &mut App, server: machine::Saved) {
-    super::add_saved(server);
+pub fn add(s: &mut App, server: machine::Saved) {
+    super::add_saved(server, Some(Box::new(s.deliverer())));
 }
 pub fn remove_offering(s: &mut App, url: &str) {
     super::remove_offering_host(s, url);

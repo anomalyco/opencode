@@ -19,6 +19,7 @@ import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Devices } from "@opencode/core/device"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -51,7 +52,7 @@ import { AppProcess } from "@opencode/util/process"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { tempGlobalLayer } from "./fixture/global"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { promptLocationNode } from "./fixture/prompt-location"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { location } from "./fixture/location"
@@ -249,6 +250,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
       Flag.node,
       Formatter.node,
       Location.node,
+      Devices.node,
       Machines.node,
       PluginHooks.node,
       ShellSelect.node,
@@ -295,7 +297,7 @@ const fixture = (directory: string): Fixture => ({ directory, assertions: [], pr
 
 const connected = (machines: Machines.Interface, name: string) =>
   Effect.gen(function* () {
-    const id = yield* machines.add(name)
+    const id = yield* enrollWorker(name)
     const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
     yield* worker.restore
     return { id, worker }

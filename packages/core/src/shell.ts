@@ -1009,7 +1009,7 @@ const layer = () =>
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
+          env: { ...(baseEnv ? CrossSpawnSpawner.stripOtelEnv(baseEnv) : undefined), ...NON_INTERACTIVE_ENV },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
@@ -1291,17 +1291,22 @@ const countNewlines = Effect.fnUntraced(function* (store: ShellCapture.OutputSto
   return count
 })
 
-// Spans carry only the command text, truncated; never env, stdin or output. Shells outlive the turn that started
-// them, so the session comes from the shell's own metadata rather than the caller's span annotations.
+// Spans omit command text unless OTEL_LOG_TOOL_DETAILS is set (truncated); never env, stdin or output. Shells outlive
+// the turn that started them, so the session comes from the shell's own metadata, not the caller's span annotations.
 function annotate(info: Info) {
   const sessionID = info.metadata.sessionID
-  const command =
-    info.command.length <= SPAN_COMMAND_LIMIT
-      ? info.command.toWellFormed()
-      : `${info.command.slice(0, SPAN_COMMAND_LIMIT).toWellFormed()}…`
+  const details = ["1", "true"].includes(process.env.OTEL_LOG_TOOL_DETAILS?.toLowerCase() ?? "")
+  const command = details
+    ? {
+        "opencode.shell.command":
+          info.command.length <= SPAN_COMMAND_LIMIT
+            ? info.command.toWellFormed()
+            : `${info.command.slice(0, SPAN_COMMAND_LIMIT).toWellFormed()}…`,
+      }
+    : {}
   return Effect.annotateCurrentSpan({
     "opencode.shell.id": info.id,
-    "opencode.shell.command": command,
+    ...command,
     ...(typeof sessionID === "string" ? { "session.id": sessionID } : {}),
     ...(info.metadata.background === true ? { "opencode.shell.background": true } : {}),
     ...(info.status === "running" ? {} : { "opencode.shell.status": info.status }),

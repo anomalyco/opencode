@@ -441,3 +441,42 @@ it.live("confines watch requests like read and reports a disabled watcher", () =
     expect(yield* watch("DELETE", "a.ts")).toBe(204)
   }),
 )
+
+// Mode bits do not deny access on Windows or to root.
+const itWithPermissions = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+itWithPermissions(
+  "reports a directory the server cannot access as forbidden",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const current = path.join(tmp.path, "project")
+      const denied = path.join(current, "denied")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(denied, { recursive: true })
+        await fs.writeFile(path.join(denied, "file.txt"), "content")
+      })
+      const server = yield* startServer(path.join(tmp.path, "config"))
+      yield* Effect.acquireRelease(
+        Effect.promise(() => fs.chmod(denied, 0o000)),
+        () => Effect.promise(() => fs.chmod(denied, 0o755)),
+      )
+      const get = (route: string, query: Record<string, string> = {}) =>
+        Effect.promise(async () => {
+          const url = new URL(route, server.base)
+          url.search = new URLSearchParams({ "location[directory]": current, ...query }).toString()
+          const response = await fetch(url, { headers: server.headers })
+          return { status: response.status, body: await response.json() }
+        })
+
+      expect(yield* get("/api/fs/list", { path: "denied" })).toEqual({
+        status: 403,
+        body: { _tag: "ForbiddenError", message: "Access denied: denied" },
+      })
+      expect(yield* get("/api/fs/read/denied/file.txt")).toEqual({
+        status: 403,
+        body: { _tag: "ForbiddenError", message: "Access denied: denied/file.txt" },
+      })
+      expect((yield* get("/api/fs/list", { path: "missing" })).status).toBe(404)
+    }),
+  15_000,
+)

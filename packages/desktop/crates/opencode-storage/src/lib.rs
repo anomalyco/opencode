@@ -74,6 +74,17 @@ pub enum WriteTrouble {
 
 static TROUBLE: Mutex<Option<WriteTrouble>> = Mutex::new(None);
 static TROUBLE_GEN: AtomicU64 = AtomicU64::new(0);
+#[cfg(target_arch = "wasm32")]
+type TroubleWaker = Arc<dyn Fn() + Send + Sync>;
+#[cfg(target_arch = "wasm32")]
+static TROUBLE_WAKER: Mutex<Option<TroubleWaker>> = Mutex::new(None);
+
+/// Registers the waker fired when [`write_trouble`] transitions so an idle browser tab updates
+/// its save-status toast as soon as a retry settles.
+#[cfg(target_arch = "wasm32")]
+pub fn on_write_trouble(wake: impl Fn() + Send + Sync + 'static) {
+    *TROUBLE_WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(wake));
+}
 
 /// Monotonic generation bumped whenever [`write_trouble`] transitions.
 pub fn write_trouble_generation() -> u64 {
@@ -134,11 +145,25 @@ pub(crate) fn note_write(error: Option<(String, bool)>) {
             WriteTrouble::Failed(why)
         }
     });
-    let mut guard = TROUBLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    if *guard != next {
-        *guard = next;
-        TROUBLE_GEN.fetch_add(1, Ordering::Release);
+    let changed = {
+        let mut guard = TROUBLE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *guard != next {
+            *guard = next;
+            TROUBLE_GEN.fetch_add(1, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    if changed {
+        let wake = TROUBLE_WAKER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        if let Some(wake) = wake {
+            wake();
+        }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = changed;
 }
 
 // The same names on both targets: what differs is behind the backend.

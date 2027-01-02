@@ -80,7 +80,7 @@ impl PluginHostFeature {
                             contribs.settings_pages.iter().any(|c| {
                                 c.spec.id == page_id
                                     && match &c.spec.page {
-                                        Some(host) => host.as_str() == page.id(),
+                                        Some(host) => crate::settings::pages::Page::parse(host.as_str()) == *page,
                                         None => matches!(
                                             page,
                                             crate::settings::pages::Page::Plugin(k) if k == c.key
@@ -91,7 +91,7 @@ impl PluginHostFeature {
                 } else if surface.starts_with("setting:") {
                     active_page.is_some_and(|page| matches!(page, crate::settings::pages::Page::Extensions))
                 } else if surface.starts_with("server:") {
-                    active_page.is_some_and(|page| matches!(page, crate::settings::pages::Page::Servers))
+                    active_page.is_some_and(|page| matches!(page, crate::settings::pages::Page::Link))
                 } else if surface.starts_with("cover:") {
                     !settings_open && on_home
                 } else {

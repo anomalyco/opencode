@@ -5,7 +5,7 @@ namespace ai
 
 /// Optional inclusive token-budget bounds from `capabilities.reasoning.budget`.
 @derive(Copy, Eq, Show)
-pub struct ReasoningBudgetBounds {
+priv struct ReasoningBudgetBounds {
     pub min: Option<u64> = .None,
     pub max: Option<u64> = .None,
 }
@@ -13,7 +13,7 @@ pub struct ReasoningBudgetBounds {
 /// Model reasoning capabilities used by `lower_reasoning`
 /// (mirrors upstream `Capabilities["reasoning"]`).
 @derive(Eq, Show)
-pub struct ReasoningCapabilities {
+priv struct ReasoningCapabilities {
     /// `.Some(false)` marks a non-reasoning model; `.None` and `.Some(true)` allow lowering.
     pub supported: Option<bool> = .None,
     pub toggle: bool = false,
@@ -23,7 +23,7 @@ pub struct ReasoningCapabilities {
 
 /// Result of lowering a portable reasoning level for a target protocol and model.
 @derive(Eq, Show)
-pub struct LoweredReasoning {
+priv struct LoweredReasoning {
     /// Exact upstream `NativeOptions` JSON object produced by `lowerReasoning`.
     pub native_json: str,
     /// Typed `RequestReasoning` equivalent when representable in `Request.reasoning`.
@@ -393,7 +393,7 @@ priv fn airs_to_native(
 /// `"high"`, `"xhigh"`, `"max"`, or an unknown string passed through unclamped) into the target
 /// protocol's native options using `capabilities`, `protocol_id`, and `model_id`.
 /// Returns `.None` when nothing should be emitted.
-pub fn lower_reasoning(
+priv fn lower_reasoning(
     requested: str,
     capabilities: Option<ReasoningCapabilities>,
     protocol_id: str,
@@ -405,7 +405,7 @@ pub fn lower_reasoning(
 
 /// Merges `lowered_include` onto `model_include`, preserving `model_include` order and skipping
 /// entries already present (mirrors upstream `resolveRequestOptions` in `route/client.ts`).
-pub fn merge_reasoning_include(model_include: Vec<str>, lowered_include: Vec<str>) -> Vec<str> {
+priv fn merge_reasoning_include(model_include: Vec<str>, lowered_include: Vec<str>) -> Vec<str> {
     let out: Vec<str> = []
     for i in 0u64..model_include.len() {
         out.push(model_include[i].clone())

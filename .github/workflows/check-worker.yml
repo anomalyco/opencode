@@ -1,17 +1,19 @@
 name: check-worker
 
-# Checks packages/worker (pure-Blood opencode-worker) on Linux and macOS.
+# Checks packages/worker (pure-Blood opencode-link) on Linux, macOS, and Windows x64.
 on:
   push:
     branches: [dev]
     paths:
       - packages/worker/**
       - packages/core/test/fixture/**
+      - link.ps1
       - .github/workflows/check-worker.yml
   pull_request:
     paths:
       - packages/worker/**
       - packages/core/test/fixture/**
+      - link.ps1
       - .github/workflows/check-worker.yml
   workflow_call:
   workflow_dispatch:
@@ -84,6 +86,150 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .build
-          blood --no-color build worker_app.main --release -o .build/opencode-worker
-          ls -lh .build/opencode-worker
-          .build/opencode-worker version --json
+          blood --no-color build worker_app.main --release -o .build/opencode-link
+          ls -lh .build/opencode-link
+          .build/opencode-link version --json
+
+  check-windows:
+    name: Check (windows-x86_64)
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      BLOOD_DEV_JIT: "0"
+    steps:
+      - name: Configure Git LF line endings
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git config --global core.autocrlf false
+          if ($LASTEXITCODE -ne 0) { throw 'git config core.autocrlf failed' }
+          git config --global core.eol lf
+          if ($LASTEXITCODE -ne 0) { throw 'git config core.eol failed' }
+
+      - name: Checkout repository
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Syntax-check PowerShell scripts (PS 7 and PS 5.1)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $scripts = @('link.ps1', 'packages/worker/scripts/install-toolchain.ps1')
+          foreach ($s in $scripts) {
+            $full = [System.IO.Path]::GetFullPath($s)
+            $tokens = $null
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$tokens, [ref]$errs)
+            if ($errs.Count -gt 0) {
+              $errs | ForEach-Object { Write-Error $_.ToString() }
+              throw "pwsh parse failed for $s"
+            }
+            $raw = [System.IO.File]::ReadAllText($full)
+            [void][scriptblock]::Create($raw)
+          }
+          & powershell.exe -NoLogo -NoProfile -NonInteractive -Command {
+            $ErrorActionPreference = 'Stop'
+            foreach ($s in @('link.ps1', 'packages/worker/scripts/install-toolchain.ps1')) {
+              $full = [System.IO.Path]::GetFullPath($s)
+              $tokens = $null
+              $errs = $null
+              [void][System.Management.Automation.Language.Parser]::ParseFile($full, [ref]$tokens, [ref]$errs)
+              if ($errs.Count -gt 0) {
+                $errs | ForEach-Object { Write-Host $_.ToString() }
+                exit 1
+              }
+              [void][scriptblock]::Create([System.IO.File]::ReadAllText($full))
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell 5.1 parse check failed' }
+
+      - name: Configure Windows toolchain and cache paths
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cacheDir = Join-Path $env:RUNNER_TEMP 'blood-worker-cache'
+          $pkgCache = Join-Path (Join-Path $cacheDir 'v1') 'pkgs'
+          $dbDir = Join-Path $cacheDir 'store'
+          New-Item -ItemType Directory -Force -Path $pkgCache | Out-Null
+          "BLOOD_CACHE_DIR=$cacheDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BLOOD_PKG_CACHE=$pkgCache" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "BLOOD_DB_DIR=$dbDir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          $llvmBin = 'C:\Program Files\LLVM\bin'
+          $clang = Join-Path $llvmBin 'clang.exe'
+          if (Test-Path -LiteralPath $clang) {
+            $llvmBin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            "BLOOD_CC=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          } elseif ($null -eq (Get-Command clang.exe -ErrorAction SilentlyContinue)) {
+            throw 'clang.exe not found on runner'
+          }
+
+      - name: Install pinned Blood toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bloodDir = & ./packages/worker/scripts/install-toolchain.ps1
+          if ([string]::IsNullOrWhiteSpace($bloodDir)) { throw 'install-toolchain.ps1 returned empty path' }
+          $bloodDir.Trim() | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Check
+        working-directory: packages/worker
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood --db $env:BLOOD_DB_DIR --no-color check --all-errors
+          if ($LASTEXITCODE -ne 0) { throw "blood check failed ($LASTEXITCODE)" }
+
+      - name: Lint
+        working-directory: packages/worker
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood --db $env:BLOOD_DB_DIR --no-color lint
+          if ($LASTEXITCODE -ne 0) { throw "blood lint failed ($LASTEXITCODE)" }
+
+      - name: Test
+        working-directory: packages/worker
+        run: |
+          $ErrorActionPreference = 'Stop'
+          blood --db $env:BLOOD_DB_DIR --no-color test --engine native
+          if ($LASTEXITCODE -ne 0) { throw "blood test failed ($LASTEXITCODE)" }
+
+      - name: Build and smoke test
+        working-directory: packages/worker
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path .build | Out-Null
+          $exe = [System.IO.Path]::GetFullPath('.build/opencode-link.exe')
+          blood --db $env:BLOOD_DB_DIR --no-color build worker_app.main --release -o $exe
+          if ($LASTEXITCODE -ne 0) { throw "blood build failed ($LASTEXITCODE)" }
+          Get-Item -LiteralPath $exe | Format-List Name, Length
+
+          $verJson = & $exe version --json
+          if ($LASTEXITCODE -ne 0) { throw "version --json failed ($LASTEXITCODE)" }
+          Write-Host $verJson
+          $ver = $verJson | ConvertFrom-Json
+          if ([string]::IsNullOrWhiteSpace($ver.version)) { throw 'missing version in version --json' }
+
+          # Smoke-test per-user Windows service install/reinstall/status/uninstall with a space in the state path.
+          $stateDir = Join-Path $env:RUNNER_TEMP 'opencode link smoke'
+          try {
+            & $exe --state $stateDir install
+            if ($LASTEXITCODE -ne 0) { throw "install failed ($LASTEXITCODE)" }
+            $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+            $entry = Get-ItemProperty -LiteralPath $runKey -Name 'OpenCodeLink' -ErrorAction Stop
+            Write-Host "Run entry: $($entry.OpenCodeLink)"
+            $installedBin = Join-Path (Join-Path $stateDir 'bin') 'opencode-link.exe'
+            if (-not (Test-Path -LiteralPath $installedBin)) { throw "missing $installedBin" }
+            $status = (& $exe --state $stateDir status) -join "`n"
+            Write-Host $status
+            if ($status -notmatch 'status: running') { throw "expected running status, got: $status" }
+
+            # Re-install while running to verify locked .exe replacement.
+            & $exe --state $stateDir install
+            if ($LASTEXITCODE -ne 0) { throw "reinstall failed ($LASTEXITCODE)" }
+          } finally {
+            & $exe --state $stateDir uninstall
+            if (Test-Path -LiteralPath $stateDir) {
+              Remove-Item -LiteralPath $stateDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          $after = Get-ItemProperty -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'OpenCodeLink' -ErrorAction SilentlyContinue
+          if ($null -ne $after) { throw 'OpenCodeLink Run entry still present after uninstall' }

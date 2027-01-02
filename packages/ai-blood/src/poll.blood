@@ -6,11 +6,14 @@ namespace ai
 /// `path` holds a relative endpoint path (such as `"/images/edits"` or `"/videos/generations"`),
 /// or the trimmed `polling_url` verbatim when supplied to a poll builder.
 @derive(Eq, Show)
-pub struct MediaHttpRequest {
+priv struct MediaHttpRequest {
     pub method: str,
     pub path: str,
     pub content_type: str = "",
     pub body: str = "",
+    /// Non-secret protocol headers required for this request (for example,
+    /// `("X-DashScope-Async", "enable")` on Alibaba video submit only).
+    pub headers: Vec<(str, str)> = [],
 }
 
 /// Pure Sans-I/O polling schedule for async image and video jobs.
@@ -33,7 +36,7 @@ pub struct PollPolicy {
 
 /// Next step returned by `next_video_poll_action` and `next_image_poll_action`.
 @derive(Copy, Eq, Show)
-pub enum PollAction {
+priv enum PollAction {
     Wait { delay_ms: u64, next_attempt: u64 },
     Done,
     Failed,

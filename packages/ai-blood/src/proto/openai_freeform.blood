@@ -4,20 +4,20 @@
 namespace ai
 
 /// Leading header line prefix carrying auxiliary JSON options before a freeform tool's raw body.
-pub const OPENAI_FREEFORM_PREFIX: str = "// @options:"
+priv const OPENAI_FREEFORM_PREFIX: str = "// @options:"
 /// Closing JSON fragment appended to streamed freeform tool-input deltas.
-pub const OPENAI_FREEFORM_STREAM_END: str = "\"}"
+priv const OPENAI_FREEFORM_STREAM_END: str = "\"}"
 
 /// Freeform tool format declaration (mirrors upstream `Tool.Freeform`).
 @derive(Eq, Show)
-pub enum FreeformFormat {
+priv enum FreeformFormat {
     Text { field: Option<str> = .None }
     Regex { pattern: str, field: Option<str> = .None }
     Lark { grammar: str, field: Option<str> = .None }
 }
 
 /// Returns the wire format tag (`"text"`, `"regex"`, or `"lark"`).
-pub fn FreeformFormat.wire_type(f: FreeformFormat) -> str {
+priv fn FreeformFormat.wire_type(f: FreeformFormat) -> str {
     match f {
         .Text { .. } => "text",
         .Regex { .. } => "regex",
@@ -27,7 +27,7 @@ pub fn FreeformFormat.wire_type(f: FreeformFormat) -> str {
 
 /// One auxiliary (non-body) parameter serialized on the `// @options:` line.
 @derive(Eq, Show)
-pub struct FreeformOptionField {
+priv struct FreeformOptionField {
     pub name: str,
     pub schema_json: str,
     pub required: bool,
@@ -35,7 +35,7 @@ pub struct FreeformOptionField {
 
 /// Auxiliary parameter metadata and optional Lark grammar for a resolved freeform tool.
 @derive(Eq, Show)
-pub struct FreeformOptions {
+priv struct FreeformOptions {
     pub fields: Vec<FreeformOptionField>,
     pub description: str,
     pub grammar: Option<str> = .None,
@@ -43,7 +43,7 @@ pub struct FreeformOptions {
 
 /// Resolved OpenAI custom tool descriptor (mirrors upstream `OpenAIFreeform.Custom`).
 @derive(Eq, Show)
-pub struct FreeformCustom {
+priv struct FreeformCustom {
     pub field: str,
     pub format: FreeformFormat,
     pub options: Option<FreeformOptions> = .None,
@@ -51,14 +51,14 @@ pub struct FreeformCustom {
 
 /// Grammar payload to send for a custom tool (`syntax` is `"lark"` or `"regex"`).
 @derive(Eq, Show)
-pub struct FreeformGrammar {
+priv struct FreeformGrammar {
     pub syntax: str,
     pub definition: str,
 }
 
 /// Parsed JSON arguments and optional preserved `// @options:` header line for a raw custom call.
 @derive(Eq, Show)
-pub struct FreeformParsed {
+priv struct FreeformParsed {
     pub input_json: str,
     pub header: Option<str> = .None,
 }
@@ -104,10 +104,10 @@ priv fn aioff_list_contains_str(v: Option<std.json.Value>, needle: str) -> bool 
 
 /// Identifies the required string parameter that a freeform tool's raw text fills (mirrors upstream
 /// `ToolDefinition.freeformField`).
-pub fn freeform_field(schema_json: str, format: Option<FreeformFormat>) -> Option<str> {
+priv fn freeform_field(schema_json: str, format: Option<FreeformFormat>) -> Option<str> {
     let .Some(schema) = ais_decode_json_opt(schema_json) else { return .None }
     if !schema.is_object() { return .None }
-    let .Some(.Object { keys, values }) = ai.internal.json_get(schema, "properties") else { return .None }
+    let .Some(.Object { keys, values }) = json_get(schema, "properties") else { return .None }
     let want = aioff_format_field(format)
     if want.is_none() && keys.len() != 1u64 { return .None }
     let found_idx: Option<u64> = .None
@@ -126,8 +126,8 @@ pub fn freeform_field(schema_json: str, format: Option<FreeformFormat>) -> Optio
     let name = keys.get(idx)
     let prop = values.get(idx)
     if !prop.is_object() { return .None }
-    if ai.internal.json_str(prop, "type") != .Some("string") { return .None }
-    if aioff_list_contains_str(ai.internal.json_get(schema, "required"), name) {
+    if json_str(prop, "type") != .Some("string") { return .None }
+    if aioff_list_contains_str(json_get(schema, "required"), name) {
         .Some(name.clone())
     } else {
         .None
@@ -135,8 +135,8 @@ pub fn freeform_field(schema_json: str, format: Option<FreeformFormat>) -> Optio
 }
 
 priv fn aioff_minimum(schema: std.json.Value) -> Option<f64> {
-    let m1 = ai.internal.json_f64(schema, "minimum")
-    let m2: Option<f64> = match ai.internal.json_f64(schema, "exclusiveMinimum") {
+    let m1 = json_f64(schema, "minimum")
+    let m2: Option<f64> = match json_f64(schema, "exclusiveMinimum") {
         .Some(v) => .Some(v + 1.0),
         .None => .None,
     }
@@ -149,7 +149,7 @@ priv fn aioff_minimum(schema: std.json.Value) -> Option<f64> {
 }
 
 priv fn aioff_value_rule(schema: std.json.Value) -> Option<str> {
-    if ai.internal.json_get(schema, "enum") is .Some(.List { items }) {
+    if json_get(schema, "enum") is .Some(.List { items }) {
         if items.len() == 0u64 { return .None }
         let b = std.bytes.Bytes.new()
         b.push_byte('(')
@@ -161,7 +161,7 @@ priv fn aioff_value_rule(schema: std.json.Value) -> Option<str> {
         b.push_byte(')')
         return .Some(b.to_str() ?? "")
     }
-    let typ = ai.internal.json_str(schema, "type") ?? ""
+    let typ = json_str(schema, "type") ?? ""
     if typ == "boolean" { return .Some("(\"true\" | \"false\")") }
     if typ == "number" { return .Some("/-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/") }
     if typ == "string" { return .Some("/\"(?:[^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*\"/") }
@@ -311,12 +311,12 @@ priv fn aioff_line_grammar(fields: Vec<FreeformOptionField>, rules: Vec<str>, fo
 }
 
 priv fn aioff_sample_json(schema: std.json.Value) -> str {
-    if ai.internal.json_get(schema, "enum") is .Some(.List { items }) {
+    if json_get(schema, "enum") is .Some(.List { items }) {
         if items.len() > 0u64 {
             return std.json.encode<std.json.Value>(items.get(0u64))
         }
     }
-    let typ = ai.internal.json_str(schema, "type") ?? ""
+    let typ = json_str(schema, "type") ?? ""
     if typ == "boolean" { return "true" }
     if typ == "string" { return "\"...\"" }
     match aioff_minimum(schema) {
@@ -335,7 +335,7 @@ priv fn aioff_describe(field: str, fields: Vec<FreeformOptionField>, schemas: Ve
     let first_bool: Option<u64> = .None
     for i in 0u64..fields.len() {
         if fields[i].required { req_idxs.push(i) }
-        if first_bool.is_none() && ai.internal.json_str(schemas[i], "type") == .Some("boolean") {
+        if first_bool.is_none() && json_str(schemas[i], "type") == .Some("boolean") {
             first_bool = .Some(i)
         }
     }
@@ -349,18 +349,18 @@ priv fn aioff_describe(field: str, fields: Vec<FreeformOptionField>, schemas: Ve
         b.push_str("\n- `")
         b.push_str(fields[i].name)
         b.push_str("` (")
-        if ai.internal.json_get(schemas[i], "enum") is .Some(.List { items }) {
+        if json_get(schemas[i], "enum") is .Some(.List { items }) {
             b.push_str("one of ")
             for j in 0u64..items.len() {
                 if j > 0u64 { b.push_str(", ") }
                 b.push_str(std.json.encode<std.json.Value>(items.get(j)))
             }
         } else {
-            b.push_str(ai.internal.json_str(schemas[i], "type") ?? "undefined")
+            b.push_str(json_str(schemas[i], "type") ?? "undefined")
         }
         if fields[i].required { b.push_str(", required") }
         b.push_byte(')')
-        if ai.internal.json_str(schemas[i], "description") is .Some(desc) {
+        if json_str(schemas[i], "description") is .Some(desc) {
             b.push_str(": ")
             b.push_str(desc)
         }
@@ -390,7 +390,7 @@ priv fn aioff_describe(field: str, fields: Vec<FreeformOptionField>, schemas: Ve
 /// `OpenAIFreeform.resolve`). Returns `.None` when `format` is unset, `has_native` is `true`,
 /// the model's `supported_formats` does not include `format.wire_type()`, no required string body
 /// field matches, or an auxiliary parameter cannot be given a value rule / Lark grammar.
-pub fn freeform_resolve(
+priv fn freeform_resolve(
     tool: ToolDef,
     format: Option<FreeformFormat>,
     has_native: bool,
@@ -402,10 +402,10 @@ pub fn freeform_resolve(
     if !aioff_contains_str(supported_formats, fmt.wire_type()) { return .None }
     let lark = aioff_contains_str(supported_formats, "lark")
     let .Some(schema) = ais_decode_json_opt(tool.parameters_json) else { return .None }
-    let req_list = ai.internal.json_get(schema, "required")
+    let req_list = json_get(schema, "required")
     let fields: Vec<FreeformOptionField> = []
     let schemas: Vec<std.json.Value> = []
-    if ai.internal.json_get(schema, "properties") is .Some(.Object { keys, values }) {
+    if json_get(schema, "properties") is .Some(.Object { keys, values }) {
         for i in 0u64..keys.len() {
             let k = keys.get(i)
             if k != field {
@@ -440,7 +440,7 @@ pub fn freeform_resolve(
 }
 
 /// Returns the grammar to send for `custom`, or `.None` for unconstrained text.
-pub fn freeform_grammar(custom: FreeformCustom) -> Option<FreeformGrammar> {
+priv fn freeform_grammar(custom: FreeformCustom) -> Option<FreeformGrammar> {
     if custom.options is .Some(opts) {
         return match opts.grammar {
             .Some(g) => .Some(FreeformGrammar { syntax: "lark", definition: g.clone() }),
@@ -456,7 +456,7 @@ pub fn freeform_grammar(custom: FreeformCustom) -> Option<FreeformGrammar> {
 
 /// Returns the custom tool's description, appending the `// @options:` usage note when the tool
 /// has auxiliary parameters.
-pub fn freeform_description(tool_description: str, custom: FreeformCustom) -> str {
+priv fn freeform_description(tool_description: str, custom: FreeformCustom) -> str {
     match custom.options {
         .Some(opts) => "${tool_description}\n\n${opts.description}",
         .None => tool_description.clone(),
@@ -466,7 +466,7 @@ pub fn freeform_description(tool_description: str, custom: FreeformCustom) -> st
 priv fn aioff_pick_json(fields: Vec<FreeformOptionField>, obj: std.json.Value) -> str {
     let b = std.bytes.Bytes.new()
     for i in 0u64..fields.len() {
-        if ai.internal.json_get(obj, fields[i].name) is .Some(v) {
+        if json_get(obj, fields[i].name) is .Some(v) {
             ais_push_kv(mut b, fields[i].name, std.json.encode<std.json.Value>(v))
         }
     }
@@ -483,11 +483,11 @@ priv fn aioff_decode_line(header: str) -> Option<std.json.Value> {
 /// Encodes a past tool call's JSON `input_json` back to raw freeform text (mirrors upstream
 /// `OpenAIFreeform.toRaw`). Replays a saved `header` verbatim when its picked option values still
 /// match, preserving prompt caches.
-pub fn freeform_to_raw(custom: FreeformCustom, input_json: str, header: Option<str>) -> str {
+priv fn freeform_to_raw(custom: FreeformCustom, input_json: str, header: Option<str>) -> str {
     let .Some(input) = ais_decode_json_opt(input_json) else { return "{}" }
     if input.is_null() { return "{}" }
     if !input.is_object() { return std.json.encode<std.json.Value>(input) }
-    let .Some(value) = ai.internal.json_str(input, custom.field) else {
+    let .Some(value) = json_str(input, custom.field) else {
         return std.json.encode<std.json.Value>(input)
     }
     let .Some(opts) = custom.options else { return value }
@@ -513,7 +513,7 @@ priv fn aioff_field_name(custom: Option<FreeformCustom>) -> str {
 /// Parses a raw custom tool call payload into JSON arguments and an optional preserved header line
 /// (mirrors upstream `OpenAIFreeform.parse`). A `// @options:` line that is not a JSON object is
 /// returned verbatim as `input_json` so downstream JSON decoding reports malformed arguments.
-pub fn freeform_parse(custom: Option<FreeformCustom>, raw: str) -> FreeformParsed {
+priv fn freeform_parse(custom: Option<FreeformCustom>, raw: str) -> FreeformParsed {
     let end = std.text.find_byte_in(raw, 0u64, raw.len(), '\n')
     let has_opts = match custom {
         .Some(c) => c.options.is_some(),
@@ -543,13 +543,13 @@ pub fn freeform_parse(custom: Option<FreeformCustom>, raw: str) -> FreeformParse
 }
 
 /// Escapes a streamed raw freeform chunk as the interior of a JSON string literal.
-pub fn freeform_stream_delta(raw: str) -> str {
+priv fn freeform_stream_delta(raw: str) -> str {
     let quoted = ais_json_str(raw)
     if quoted.len() > 2u64 { quoted[1u64..(quoted.len() - 1u64)].clone() } else { "" }
 }
 
 /// Returns the opening streamed JSON-argument fragment `{"<field>":"<escaped raw>`.
-pub fn freeform_stream_start(custom: Option<FreeformCustom>, raw: str) -> str {
+priv fn freeform_stream_start(custom: Option<FreeformCustom>, raw: str) -> str {
     let fname = aioff_field_name(custom)
     let key = ais_json_str(fname)
     let delta = freeform_stream_delta(raw)
@@ -557,7 +557,7 @@ pub fn freeform_stream_start(custom: Option<FreeformCustom>, raw: str) -> str {
 }
 
 /// Provider metadata JSON marking whether a call arrived as a custom tool call.
-pub fn freeform_metadata_json(item_id: str, custom: bool) -> str {
+priv fn freeform_metadata_json(item_id: str, custom: bool) -> str {
     let b = std.bytes.Bytes.new()
     ais_push_kv_str(mut b, "itemId", item_id)
     if custom { ais_push_kv(mut b, "custom", "true") }
@@ -566,11 +566,11 @@ pub fn freeform_metadata_json(item_id: str, custom: bool) -> str {
 
 /// Whether a replayed call keeps its OpenAI item ID (`fc_` vs `ctc_`): only when its outgoing type
 /// matches `native[key].custom === true` (mirrors upstream `OpenAIFreeform.keepsItemID`).
-pub fn freeform_keeps_item_id(native_json: Option<str>, key: str, custom: bool) -> bool {
+priv fn freeform_keeps_item_id(native_json: Option<str>, key: str, custom: bool) -> bool {
     let arrived_custom = match native_json {
         .Some(raw) => match ais_decode_json_opt(raw) {
-            .Some(root) => match ai.internal.json_get(root, key) {
-                .Some(entry) => ai.internal.json_bool(entry, "custom") == .Some(true),
+            .Some(root) => match json_get(root, key) {
+                .Some(entry) => json_bool(entry, "custom") == .Some(true),
                 .None => false,
             },
             .None => false,

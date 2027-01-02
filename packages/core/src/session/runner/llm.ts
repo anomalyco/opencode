@@ -167,25 +167,9 @@ const layer = Layer.effect(
                   Effect.gen(function* () {
                     yield* plugins.awaitActivation
                     const selected = yield* context.select(sessionID)
-                    const model = yield* context.resolveModel(selected.session, {
-                      kind: "compaction",
-                      agent: selected.agent.id,
-                    })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
-                    const result = yield* compaction.compact({
-                      reason: "manual",
-                      inputID,
-                      context: {
-                        session: selected.session,
-                        agent: selected.agent,
-                        tools: selected.tools,
-                        model,
-                        initial: history.initial,
-                        messages: history.messages,
-                        messageSeqs: history.messageSeqs,
-                      },
-                    })
+                    const { loaded } = yield* context.preview(selected, "compaction")
+                    const result = yield* compaction.compact({ reason: "manual", inputID, context: loaded })
                     if (result.status === "completed") mediaLimits.clearSession(sessionID)
                     return result
                   }).pipe(
@@ -460,18 +444,8 @@ const layer = Layer.effect(
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
             if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native")
-              yield* compaction.precompute(
-                // Reuse the warm runner history cache (evicted on drain exit) instead of reloading from SQLite,
-                // and refresh attachmentPaths so newly decoded FileAttachment instances stay mapped.
-                SessionHistory.entriesForRunner(db, sessionID, undefined, loaded.model).pipe(
-                  Effect.flatMap(({ entries }) => {
-                    const messages = entries.map((entry) => entry.message)
-                    return context
-                      .attachmentPaths(messages)
-                      .pipe(Effect.map((attachmentPaths) => ({ ...loaded, messages, attachmentPaths })))
-                  }),
-                ),
-              )
+              // Reuse the warm runner history cache (evicted on drain exit) and keep attachmentPaths paired with it.
+              yield* compaction.precompute(context.refresh(loaded))
             return outcome.needsContinuation
           }),
           Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {

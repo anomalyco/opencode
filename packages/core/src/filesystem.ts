@@ -26,6 +26,14 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("FileSyst
   path: RelativePath,
 }) {}
 
+export class AccessDeniedError extends Schema.TaggedError<AccessDeniedError>()("FileSystem.AccessDeniedError", {
+  path: RelativePath,
+}) {
+  override get message() {
+    return `Access denied: ${this.path}`
+  }
+}
+
 export class DirectoryNotFoundError extends Schema.TaggedError<DirectoryNotFoundError>()(
   "FileSystem.DirectoryNotFoundError",
   {
@@ -97,9 +105,9 @@ export interface File {
 }
 
 export interface Interface {
-  readonly read: (input: ReadInput) => Effect.Effect<File, NotFoundError | UnavailableError>
+  readonly read: (input: ReadInput) => Effect.Effect<File, NotFoundError | AccessDeniedError | UnavailableError>
   /** Fails with `NotFoundError` when the path is missing or is not a directory. */
-  readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | UnavailableError>
+  readonly list: (input?: ListInput) => Effect.Effect<Entry[], NotFoundError | AccessDeniedError | UnavailableError>
   readonly find: (input: FindInput) => Effect.Effect<Entry[], UnavailableError>
   /** Writes a file at an absolute path or one relative to the location; not confined to it. */
   readonly write: (input: WriteInput) => Effect.Effect<Write, UnavailableError>
@@ -109,15 +117,16 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Fi
 
 const UNAVAILABLE_MESSAGE = "Filesystem is not available in this environment (no execution plane)"
 
-const mapMissing = <A>(
+const mapFileErrors = <A>(
   effect: Effect.Effect<A, Environment.NotFound | Environment.WrongKind | Environment.Failed>,
   target: RelativePath,
-): Effect.Effect<A, NotFoundError> =>
+): Effect.Effect<A, NotFoundError | AccessDeniedError> =>
   effect.pipe(
     Effect.catchTags({
       "Environment.NotFound": () => Effect.fail(new NotFoundError({ path: target })),
       "Environment.WrongKind": () => Effect.fail(new NotFoundError({ path: target })),
-      "Environment.Failed": Effect.die,
+      "Environment.Failed": (error) =>
+        Environment.isAccessDenied(error) ? Effect.fail(new AccessDeniedError({ path: target })) : Effect.die(error),
     }),
   )
 
@@ -163,7 +172,8 @@ const baseLayer = Layer.effect(
     const search = yield* FileSystemSearch.Service
     const envPath = environment.path
     // A location with no execution plane cannot serve files; every other environment reports real
-    // I/O failures through Environment.Failed, which stays a defect instead of a retryable 503.
+    // I/O failures through Environment.Failed, which stays a defect (unless access was denied) instead
+    // of a retryable 503.
     const unavailable = !environment.available
 
     // Directories outside the server host do not live on the host filesystem,
@@ -184,11 +194,11 @@ const baseLayer = Layer.effect(
         if (!FSUtil.contains(location.directory, absolute, envPath))
           return yield* new NotFoundError({ path: input.path })
         const realpath = environment.local ? environment.files.realpath : undefined
-        const target = realpath ? yield* mapMissing(realpath(absolute), input.path) : absolute
+        const target = realpath ? yield* mapFileErrors(realpath(absolute), input.path) : absolute
         if (realpath && !FSUtil.contains(root, target, envPath)) return yield* new NotFoundError({ path: input.path })
         // Zero-byte ranged read checks existence, file kind, size, and mtime without transferring file bytes
         // until the caller actually consumes stream().
-        const probe = yield* mapMissing(environment.files.read(target, { offset: 0, length: 0 }), input.path)
+        const probe = yield* mapFileErrors(environment.files.read(target, { offset: 0, length: 0 }), input.path)
         return {
           mime: FSUtil.mimeType(target),
           size: probe.info.size,
@@ -203,7 +213,7 @@ const baseLayer = Layer.effect(
         if (unavailable) return yield* new UnavailableError({ message: UNAVAILABLE_MESSAGE })
         // Navigation can leave the cwd without activating another Location.
         const directory = envPath.resolve(location.directory, input.path ?? ".")
-        const items = yield* mapMissing(environment.files.list(directory), RelativePath.make(input.path ?? "."))
+        const items = yield* mapFileErrors(environment.files.list(directory), RelativePath.make(input.path ?? "."))
         // Environment.files.list keeps each entry's own type; a zero-byte read follows a symlink in one
         // round trip (without opening the file locally). Dangling, looping, or unreadable targets are
         // omitted so one bad link does not fail the whole directory listing.

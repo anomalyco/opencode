@@ -511,6 +511,10 @@ fn action_of(messages: &[SessionMessageInfo]) -> (Cow<'static, str>, ActivitySta
             ToolKind::Subagent => ("Starting agent".into(), ActivityState::Agents { agent_count: 1 }),
             ToolKind::Question => ("Waiting for your answer".into(), ActivityState::NeedsYou),
             ToolKind::Skill => ("Loading skill".into(), ActivityState::Reading),
+            ToolKind::GenerateText => ("Generating text".into(), ActivityState::Running),
+            ToolKind::GenerateImage => ("Generating image".into(), ActivityState::Running),
+            ToolKind::GenerateVideo => ("Generating video".into(), ActivityState::Running),
+            ToolKind::Classify => ("Classifying".into(), ActivityState::Running),
             ToolKind::Lsp | ToolKind::Context => {
                 (format!("Running {}", cut(&tool.name, 24)).into(), ActivityState::Reading)
             }

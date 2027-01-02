@@ -26,6 +26,12 @@
 ///   `GET/DELETE <base>/contents/generations/tasks/<id>` (Volcengine Ark / BytePlus ModelArk).
 ///   Maps `auto` ratio to `"adaptive"`, derives duration from `frames / framespersecond`
 ///   when set, and sets `video/quicktime` for `output_format == "mov"`.
+/// - `Alibaba`: `POST <base>/api/v1/services/aigc/video-generation/video-synthesis` (with
+///   `X-DashScope-Async: enable` on submit only), `GET <base>/api/v1/tasks/<id>`,
+///   `POST <base>/api/v1/tasks/<id>/cancel` (DashScope / Token Plan). Selects per-family
+///   `input` and `parameters` sizing shapes (legacy `wan`/`wanx` `< 2.7` vs `wan2.7+`,
+///   `happyhorse-*`, and modern `input.media`), prefers `usage.output_video_duration`, and
+///   sets `video/quicktime` for `output_format == "mov"`.
 namespace ai
 
 /// Wire protocol family for an async video generation job.
@@ -37,10 +43,11 @@ pub enum VideoProtocol {
     OpenRouter,
     GoogleInteractions,
     Seedance,
+    Alibaba,
 }
 
 /// Parses a canonical video protocol name (ASCII case-insensitive, trimmed).
-pub fn video_protocol_from_name(name: str) -> Option<VideoProtocol> {
+priv fn video_protocol_from_name(name: str) -> Option<VideoProtocol> {
     let low: str = std.text.ascii_lower_str(name.trim())
     match low {
         "xai" => .Some(.Xai),
@@ -49,6 +56,7 @@ pub fn video_protocol_from_name(name: str) -> Option<VideoProtocol> {
         "openrouter" => .Some(.OpenRouter),
         "google-interactions" | "google_interactions" => .Some(.GoogleInteractions),
         "seedance" => .Some(.Seedance),
+        "alibaba" | "alibaba-video" | "alibaba_video" => .Some(.Alibaba),
         _ => .None,
     }
 }
@@ -64,7 +72,7 @@ pub enum VideoJobStatus {
 }
 
 /// Returns the canonical lowercase wire label for a `VideoJobStatus`.
-pub fn video_status_str(s: VideoJobStatus) -> str {
+priv fn video_status_str(s: VideoJobStatus) -> str {
     match s {
         .Queued => "queued",
         .InProgress => "in_progress",
@@ -88,7 +96,7 @@ pub struct VideoAsset {
 }
 
 /// Normalized video generation request passed to `build_video_submit_request`.
-pub struct VideoRequest {
+priv struct VideoRequest {
     pub model: str,
     pub prompt: str,
     pub duration_sec: Option<u64> = .None,
@@ -103,7 +111,7 @@ pub struct VideoRequest {
 }
 
 /// Creates a `VideoRequest` with only `model` and `prompt` populated.
-pub fn VideoRequest.new(model: str, prompt: str) -> VideoRequest {
+priv fn video_request_new(model: str, prompt: str) -> VideoRequest {
     VideoRequest { model: model.clone(), prompt: prompt.clone() }
 }
 
@@ -182,7 +190,7 @@ priv fn aiv_parse_f64_opt(s: str) -> Option<f64> {
 }
 
 priv fn aiv_opt_str_or_num(v: std.json.Value, key: str) -> Option<str> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.Str { value }) => if value.len() > 0u64 { .Some(value.clone()) } else { .None },
         .Some(.Number { value }) => if value.text.len() > 0u64 { .Some(value.text.clone()) } else { .None },
         .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
@@ -190,7 +198,7 @@ priv fn aiv_opt_str_or_num(v: std.json.Value, key: str) -> Option<str> {
 }
 
 priv fn aiv_opt_f64_or_str(v: std.json.Value, key: str) -> Option<f64> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.Number { value }) => aiv_parse_f64_opt(value.text),
         .Some(.Str { value }) => aiv_parse_f64_opt(value.trim()),
         .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
@@ -198,7 +206,7 @@ priv fn aiv_opt_f64_or_str(v: std.json.Value, key: str) -> Option<f64> {
 }
 
 priv fn aiv_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.Number { value }) => ais_parse_i64_opt(value.text),
         .Some(.Str { value }) => ais_parse_i64_opt(value.trim()),
         .None | .Some(.Null) | .Some(.Bool) | .Some(.List) | .Some(.Object) => .None,
@@ -206,7 +214,7 @@ priv fn aiv_opt_i64(v: std.json.Value, key: str) -> Option<i64> {
 }
 
 priv fn aiv_opt_obj(v: std.json.Value, key: str) -> Option<std.json.Value> {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .Some(.Object { keys, values }) => .Some(.Object { keys, values }),
         .None | .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.List) => .None,
     }
@@ -220,7 +228,7 @@ priv fn aiv_encode_usage(root: std.json.Value) -> (str, Option<f64>) {
 }
 
 priv fn aiv_pct_to_fraction(v: std.json.Value) -> Option<f64> {
-    let .Some(p) = ai.internal.json_f64(v, "progress") else { return .None }
+    let .Some(p) = json_f64(v, "progress") else { return .None }
     if std.f64.is_finite(p) && p >= 0.0 && p <= 100.0 {
         .Some(p / 100.0)
     } else {
@@ -229,7 +237,7 @@ priv fn aiv_pct_to_fraction(v: std.json.Value) -> Option<f64> {
 }
 
 priv fn aiv_extract_error_pair(v: std.json.Value) -> AivErrPair {
-    match ai.internal.json_get(v, "error") {
+    match json_get(v, "error") {
         .Some(.Str { value }) => AivErrPair { code: "", message: value.trim() },
         .Some(.Object { keys, values }) => {
             let obj: std.json.Value = .Object { keys, values }
@@ -453,6 +461,15 @@ priv fn aiv_map_provider_status(proto: VideoProtocol, raw_low: str) -> Option<Vi
             "failed" | "expired" => .Some(.Failed),
             _ => .None,
         },
+        .Alibaba => match raw_low {
+            "pending" => .Some(.Queued),
+            "running" => .Some(.InProgress),
+            "succeeded" => .Some(.Completed),
+            "canceled" => .Some(.Cancelled),
+            // DashScope returns UNKNOWN once a task's 24-hour query window expires or is missing.
+            "failed" | "unknown" => .Some(.Failed),
+            _ => .None,
+        },
     }
 }
 
@@ -504,7 +521,7 @@ priv fn aiv_validate_base64(b64: str) -> str fails { Error } {
 }
 
 priv fn aiv_google_errors_blocked(root: std.json.Value) -> bool {
-    match ai.internal.json_get(root, "errors") {
+    match json_get(root, "errors") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -523,7 +540,7 @@ priv fn aiv_minimax_base_resp_error(root: std.json.Value) -> Option<(i64, str)> 
     let .Some(br) = aiv_opt_obj(root, "base_resp") else { return .None }
     let .Some(code) = aiv_opt_i64(br, "status_code") else { return .None }
     if code == 0i64 { return .None }
-    let msg: str = ai.internal.json_str(br, "status_msg") ?? "unknown error"
+    let msg: str = json_str(br, "status_msg") ?? "unknown error"
     .Some((code, msg))
 }
 
@@ -557,7 +574,7 @@ priv fn aiv_push_openrouter_url(mut assets: Vec<VideoAsset>, item: std.json.Valu
 
 priv fn aiv_collect_google_item(item: std.json.Value, mut assets: Vec<VideoAsset>) fails { Error } {
     if !ais_is_object(item) { return }
-    if ai.internal.json_str(item, "type") != .Some("video") { return }
+    if json_str(item, "type") != .Some("video") { return }
     let mt: str = match ais_opt_nonempty_str(item, "mime_type") {
         .Some(v) => v,
         .None => ais_opt_nonempty_str(item, "mimeType") ?? AIV_DEFAULT_VIDEO_MIME,
@@ -586,8 +603,8 @@ priv fn aiv_collect_google_item(item: std.json.Value, mut assets: Vec<VideoAsset
 
 priv fn aiv_collect_google_step(step: std.json.Value, mut assets: Vec<VideoAsset>) fails { Error } {
     if !ais_is_object(step) { return }
-    if ai.internal.json_str(step, "type") != .Some("model_output") { return }
-    match ai.internal.json_get(step, "content") {
+    if json_str(step, "type") != .Some("model_output") { return }
+    match json_get(step, "content") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -601,7 +618,7 @@ priv fn aiv_collect_google_step(step: std.json.Value, mut assets: Vec<VideoAsset
 priv fn aiv_collect_google_errors(root: std.json.Value) -> AivErrPair {
     let codes: std.bytes.Bytes = std.bytes.Bytes.new()
     let msgs: std.bytes.Bytes = std.bytes.Bytes.new()
-    match ai.internal.json_get(root, "errors") {
+    match json_get(root, "errors") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -843,8 +860,254 @@ priv fn aiv_build_seedance_submit(req: VideoRequest, extra: AivExtra) -> MediaHt
     }
 }
 
-/// Builds the outbound HTTP submit request (method, relative path, JSON body) for `proto`.
-pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> MediaHttpRequest {
+@derive(Copy, Eq)
+priv enum AivAlibabaInput {
+    Media,
+    AudioUrl,
+    LegacyI2v,
+    LegacyR2v,
+}
+
+@derive(Copy, Eq)
+priv enum AivAlibabaSizing {
+    ResolutionRatio,
+    Resolution,
+    Size,
+}
+
+priv fn aiv_is_ascii_digit(b: u8) -> bool {
+    b >= '0' && b <= '9'
+}
+
+/// Matches upstream `/^wanx?(\d+)(?:\.(\d+))?(?=[.-]|$)/` for `major < 2 || (major == 2 && minor < 7)`.
+priv fn aiv_is_legacy_wan(id: str) -> bool {
+    let len = id.len()
+    if !id.starts_with("wan") { return false }
+    let pos = if len > 3u64 && id.byte(3u64) == 'x' { 4u64 } else { 3u64 }
+    let maj_start = pos
+    let major = 0u64
+    while pos < len && aiv_is_ascii_digit(id.byte(pos)) {
+        if major < 1000u64 {
+            major = major * 10u64 + (id.byte(pos) - '0').to_u64()
+        }
+        pos = pos + 1u64
+    }
+    if pos == maj_start { return false }
+    let minor = 0u64
+    if pos + 1u64 < len && id.byte(pos) == '.' && aiv_is_ascii_digit(id.byte(pos + 1u64)) {
+        pos = pos + 1u64
+        while pos < len && aiv_is_ascii_digit(id.byte(pos)) {
+            if minor < 1000u64 {
+                minor = minor * 10u64 + (id.byte(pos) - '0').to_u64()
+            }
+            pos = pos + 1u64
+        }
+    }
+    if pos < len {
+        let sep = id.byte(pos)
+        if sep != '.' && sep != '-' { return false }
+    }
+    major < 2u64 || (major == 2u64 && minor < 7u64)
+}
+
+priv fn aiv_alibaba_wire_shape(id: str) -> (AivAlibabaInput, AivAlibabaSizing) {
+    if aiv_is_legacy_wan(id) {
+        if id.contains("-i2v") { return (.LegacyI2v, .Resolution) }
+        if id.contains("-r2v") { return (.LegacyR2v, .Size) }
+        return (.AudioUrl, .Size)
+    }
+    if id.starts_with("wan2.7-i2v") { return (.Media, .Resolution) }
+    if id.starts_with("wan2.7-r2v") { return (.Media, .ResolutionRatio) }
+    if id.starts_with("wan2.7-t2v") { return (.AudioUrl, .ResolutionRatio) }
+    if id.contains("video-edit") || id.contains("videoedit") {
+        let sizing: AivAlibabaSizing = if id.starts_with("happyhorse-") { .Resolution } else { .ResolutionRatio }
+        return (.Media, sizing)
+    }
+    if id.starts_with("happyhorse-") && id.contains("-i2v") {
+        return (.Media, .Resolution)
+    }
+    (.Media, .ResolutionRatio)
+}
+
+priv fn aiv_alibaba_legacy_size(tier: str, ratio: str) -> str {
+    match tier {
+        "480P" => match ratio {
+            "16:9" => "832*480",
+            "9:16" => "480*832",
+            "1:1" => "624*624",
+            _ => "",
+        },
+        "720P" => match ratio {
+            "16:9" => "1280*720",
+            "9:16" => "720*1280",
+            "1:1" => "960*960",
+            "4:3" => "1088*832",
+            "3:4" => "832*1088",
+            _ => "",
+        },
+        "1080P" => match ratio {
+            "16:9" => "1920*1080",
+            "9:16" => "1080*1920",
+            "1:1" => "1440*1440",
+            "4:3" => "1632*1248",
+            "3:4" => "1248*1632",
+            _ => "",
+        },
+        _ => "",
+    }
+}
+
+/// Normalizes `^\d+[*xX]\d+$` to `width*height`; returns `""` otherwise.
+priv fn aiv_alibaba_norm_dims(raw: str) -> str {
+    let len = raw.len()
+    let pos = 0u64
+    while pos < len && aiv_is_ascii_digit(raw.byte(pos)) {
+        pos = pos + 1u64
+    }
+    if pos == 0u64 || pos + 1u64 >= len { return "" }
+    let sep = raw.byte(pos)
+    if sep != '*' && sep != 'x' && sep != 'X' { return "" }
+    let sep_idx = pos
+    pos = pos + 1u64
+    while pos < len && aiv_is_ascii_digit(raw.byte(pos)) {
+        pos = pos + 1u64
+    }
+    if pos != len { return "" }
+    let w = raw[0u64..sep_idx].clone()
+    let h = raw[(sep_idx + 1u64)..len].clone()
+    "${w}*${h}"
+}
+
+/// Returns the parsed nested JSON object for `key` in `extra` when present and an object,
+/// or `.None` when absent or not a JSON object (so non-object overrides replace verbatim).
+priv fn aiv_extra_object(extra: AivExtra, key: str) -> Option<AivExtra> {
+    let n = extra.keys.len()
+    for i in 0u64..n {
+        if extra.keys[i] == key {
+            let raw = extra.vals[i].trim()
+            if raw.starts_with("{") {
+                return .Some(aiv_parse_extra(raw))
+            }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn aiv_build_alibaba_submit(req: VideoRequest, extra: AivExtra) -> MediaHttpRequest fails { Error } {
+    let (in_shape, sizing) = aiv_alibaba_wire_shape(req.model)
+    let img = req.image_url.trim()
+    let aspect = req.aspect_ratio.trim()
+    let ratio = if std.text.ascii_lower_str(aspect) == "auto" { "" } else { aspect }
+    let res = req.resolution.trim()
+    let sz_in = req.size.trim()
+
+    let inp_extra_opt = aiv_extra_object(extra, "input")
+    let merge_inp = inp_extra_opt.is_some()
+    let inp_extra = match move inp_extra_opt {
+        .Some(e) => e,
+        .None => AivExtra { keys: [], vals: [] },
+    }
+    let inp = std.bytes.Bytes.with_capacity(req.prompt.len() + img.len() + 64u64)
+    if req.prompt.len() > 0u64 {
+        aiv_kv_str(mut inp, inp_extra, "prompt", req.prompt)
+    }
+    if img.len() > 0u64 {
+        match in_shape {
+            .LegacyI2v => aiv_kv_str(mut inp, inp_extra, "img_url", img),
+            .Media => {
+                let item = std.bytes.Bytes.with_capacity(img.len() + 40u64)
+                ais_push_kv_str(mut item, "type", "first_frame")
+                ais_push_kv_str(mut item, "url", img)
+                let item_json = ais_wrap_object(mut item)
+                aiv_kv_raw(mut inp, inp_extra, "media", "[${item_json}]")
+            }
+            .AudioUrl | .LegacyR2v => {
+                fail ais_unsupported("${req.model} does not support a start frame")
+            }
+        }
+    }
+
+    let params_extra_opt = aiv_extra_object(extra, "parameters")
+    let merge_params = params_extra_opt.is_some()
+    let params_extra = match move params_extra_opt {
+        .Some(e) => e,
+        .None => AivExtra { keys: [], vals: [] },
+    }
+    let params = std.bytes.Bytes.with_capacity(128u64)
+    match sizing {
+        .Resolution => {
+            if res.len() > 0u64 {
+                aiv_kv_str(mut params, params_extra, "resolution", std.text.ascii_upper_str(res))
+            }
+        }
+        .ResolutionRatio => {
+            if res.len() > 0u64 {
+                aiv_kv_str(mut params, params_extra, "resolution", std.text.ascii_upper_str(res))
+            }
+            if ratio.len() > 0u64 {
+                aiv_kv_str(mut params, params_extra, "ratio", ratio)
+            }
+        }
+        .Size => {
+            let size_val = if sz_in.len() > 0u64 {
+                let norm = aiv_alibaba_norm_dims(sz_in)
+                if norm.len() > 0u64 { norm } else { sz_in.clone() }
+            } else if res.len() > 0u64 || ratio.len() > 0u64 {
+                let norm = aiv_alibaba_norm_dims(res)
+                if norm.len() > 0u64 {
+                    norm
+                } else {
+                    let tier = if res.len() > 0u64 { std.text.ascii_upper_str(res) } else { "1080P" }
+                    let target_ratio = if ratio.len() > 0u64 { ratio } else { "16:9" }
+                    let mapped = aiv_alibaba_legacy_size(tier, target_ratio)
+                    if mapped.len() == 0u64 {
+                        fail ais_unsupported("Alibaba Video has no legacy size for ${tier} at ${target_ratio}")
+                    }
+                    mapped
+                }
+            } else {
+                ""
+            }
+            if size_val.len() > 0u64 {
+                aiv_kv_str(mut params, params_extra, "size", size_val)
+            }
+        }
+    }
+    aiv_kv_opt_u64(mut params, params_extra, "duration", req.duration_sec)
+    aiv_kv_opt_bool(mut params, params_extra, "audio", req.generate_audio)
+    aiv_kv_opt_i64(mut params, params_extra, "seed", req.seed)
+
+    let b = std.bytes.Bytes.with_capacity(req.prompt.len() + 256u64)
+    aiv_kv_str(mut b, extra, "model", req.model)
+    if merge_inp || !aiv_extra_has(extra, "input") {
+        ais_push_kv(mut b, "input", aiv_finish_object(mut inp, inp_extra, ""))
+    }
+    if merge_params || (params.len() > 0u64 && !aiv_extra_has(extra, "parameters")) {
+        ais_push_kv(mut b, "parameters", aiv_finish_object(mut params, params_extra, ""))
+    }
+    let n = extra.keys.len()
+    for i in 0u64..n {
+        let k = extra.keys[i]
+        if (merge_inp && k == "input") || (merge_params && k == "parameters") {
+            continue
+        }
+        ais_push_kv(mut b, k, extra.vals[i])
+    }
+    MediaHttpRequest {
+        method: "POST",
+        path: "/api/v1/services/aigc/video-generation/video-synthesis",
+        content_type: "application/json",
+        body: ais_wrap_object(mut b),
+        headers: [("X-DashScope-Async", "enable")],
+    }
+}
+
+/// Builds the outbound HTTP submit request (method, relative path, JSON body, and any required
+/// non-secret protocol headers) for `proto`. Fails with `.Unsupported` when `proto` cannot
+/// represent a requested input (such as a start frame on an Alibaba text-to-video or legacy
+/// reference-to-video model, or an unmapped legacy Alibaba resolution/aspect-ratio pair).
+priv fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> MediaHttpRequest fails { Error } {
     let extra: AivExtra = aiv_parse_extra(req.extra_json)
     match proto {
         .Xai => aiv_build_xai_submit(req, extra),
@@ -853,13 +1116,14 @@ pub fn build_video_submit_request(proto: VideoProtocol, req: VideoRequest) -> Me
         .OpenRouter => aiv_build_openrouter_submit(req, extra),
         .GoogleInteractions => aiv_build_google_submit(req, extra),
         .Seedance => aiv_build_seedance_submit(req, extra),
+        .Alibaba => aiv_build_alibaba_submit(req, extra)?,
     }
 }
 
 /// Builds the outbound HTTP poll request for `job_id`, preferring `polling_url` when non-empty.
 /// Fails with `.InvalidRequest` when `polling_url` is blank and the trimmed `job_id` is empty,
 /// `"."`, or `".."`.
-pub fn build_video_poll_request(
+priv fn build_video_poll_request(
     proto: VideoProtocol,
     job_id: str,
     polling_url: str,
@@ -879,6 +1143,7 @@ pub fn build_video_poll_request(
         .Minimax => "/v2/query/video_generation/${enc_id}",
         .GoogleInteractions => "/interactions/${enc_id}",
         .Seedance => "/contents/generations/tasks/${enc_id}",
+        .Alibaba => "/api/v1/tasks/${enc_id}",
     }
     MediaHttpRequest {
         method: "GET",
@@ -893,7 +1158,7 @@ pub fn build_video_poll_request(
 /// the `/v2/...` path against the versionless host (stripping any trailing `/v1`). Fails with
 /// `.InvalidRequest` when the trimmed `job_id` is empty, `"."`, or `".."`, and `.Unsupported` for
 /// protocols without a cancel endpoint (`Meta`, `OpenRouter`).
-pub fn build_video_cancel_request(
+priv fn build_video_cancel_request(
     proto: VideoProtocol,
     job_id: str,
 ) -> MediaHttpRequest fails { Error } {
@@ -903,6 +1168,7 @@ pub fn build_video_cancel_request(
         .Minimax => ("DELETE", "/v2/video_generation/${enc_id}"),
         .GoogleInteractions => ("POST", "/interactions/${enc_id}/cancel"),
         .Seedance => ("DELETE", "/contents/generations/tasks/${enc_id}"),
+        .Alibaba => ("POST", "/api/v1/tasks/${enc_id}/cancel"),
         .Meta => fail ais_unsupported("Meta Video does not support job cancellation"),
         .OpenRouter => fail ais_unsupported("OpenRouter Video does not support job cancellation"),
     }
@@ -915,7 +1181,7 @@ pub fn build_video_cancel_request(
 }
 
 /// Computes the next pure Sans-I/O polling step for an async video job.
-pub fn next_video_poll_action(
+priv fn next_video_poll_action(
     status: VideoJobStatus,
     attempt: u64,
     policy: PollPolicy,
@@ -942,7 +1208,7 @@ priv fn aiv_decode_xai(root: std.json.Value, trimmed: str, is_poll: bool) -> Vid
         fail ais_invalid_out("xAI Video response missing request_id and status")
     }
     let (raw_status, base_status): (str, VideoJobStatus) = aiv_resolve_status(.Xai, "xAI Video", status_opt, is_poll, "pending")?
-    let phase_raw: str = ai.internal.json_str(root, "phase") ?? ""
+    let phase_raw: str = json_str(root, "phase") ?? ""
     let phase_low: str = std.text.ascii_lower_str(phase_raw.trim())
     let job_status: VideoJobStatus = if std.text.ascii_lower_str(raw_status.trim()) == "expired"
         && (phase_low == "cancelled" || phase_low == "canceled")
@@ -970,10 +1236,10 @@ priv fn aiv_decode_xai(root: std.json.Value, trimmed: str, is_poll: bool) -> Vid
                 url,
                 media_type: AIV_DEFAULT_VIDEO_MIME,
                 duration_sec: aiv_opt_f64_or_str(vid, "duration"),
-                width: ai.internal.json_u64(vid, "width"),
-                height: ai.internal.json_u64(vid, "height"),
+                width: json_u64(vid, "width"),
+                height: json_u64(vid, "height"),
             })
-        } else if ai.internal.json_bool(vid, "respect_moderation") == .Some(false) {
+        } else if json_bool(vid, "respect_moderation") == .Some(false) {
             moderated = true
         }
     }
@@ -1022,7 +1288,7 @@ priv fn aiv_decode_meta(root: std.json.Value, trimmed: str, is_poll: bool) -> Vi
     let dur: Option<f64> = aiv_or_opt_f64(aiv_opt_f64_or_str(root, "seconds"), aiv_opt_f64_or_str(root, "duration"))
     let expires_at: str = match aiv_opt_str_or_num(root, "expires_at") {
         .Some(s) => s,
-        .None => match ai.internal.json_u64(root, "completed_at") {
+        .None => match json_u64(root, "completed_at") {
             .Some(ts) => aiv_fmt_u64(std.u64.saturating_add(ts, AIV_META_RETENTION_SECS)),
             .None => "",
         },
@@ -1150,8 +1416,8 @@ priv fn aiv_decode_minimax(root: std.json.Value, trimmed: str, is_poll: bool) ->
                 url,
                 media_type: AIV_DEFAULT_VIDEO_MIME,
                 duration_sec: aiv_opt_f64_or_str(src, "duration"),
-                width: ai.internal.json_u64(src, "video_width"),
-                height: ai.internal.json_u64(src, "video_height"),
+                width: json_u64(src, "video_width"),
+                height: json_u64(src, "video_height"),
                 file_id: file_id.clone(),
             })
         }
@@ -1176,7 +1442,7 @@ priv fn aiv_decode_minimax(root: std.json.Value, trimmed: str, is_poll: bool) ->
 }
 
 priv fn aiv_collect_openrouter_urls(root: std.json.Value, key: str, expires_at: str, mut assets: Vec<VideoAsset>) {
-    match ai.internal.json_get(root, key) {
+    match json_get(root, key) {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -1200,7 +1466,7 @@ priv fn aiv_decode_openrouter(root: std.json.Value, trimmed: str, is_poll: bool)
         fail ais_invalid_out("OpenRouter Video response missing id and status")
     }
     let (raw_status, job_status): (str, VideoJobStatus) = aiv_resolve_status(.OpenRouter, "OpenRouter Video", status_opt, is_poll, "pending")?
-    let poll_raw: str = ai.internal.json_str(root, "polling_url") ?? ""
+    let poll_raw: str = json_str(root, "polling_url") ?? ""
     let polling_url: str = poll_raw.trim()
     let expires_at: str = aiv_opt_str_or_num(root, "expires_at") ?? ""
     let err_pair: AivErrPair = aiv_extract_error_pair(root)
@@ -1246,7 +1512,7 @@ priv fn aiv_decode_google(root: std.json.Value, trimmed: str, is_poll: bool) -> 
     let err_msg: str = err_pair.message
     let (usage_json, cost_usd): (str, Option<f64>) = aiv_encode_usage(root)
     let assets: Vec<VideoAsset> = []
-    match ai.internal.json_get(root, "steps") {
+    match json_get(root, "steps") {
         .Some(.List { items }) => {
             let n: u64 = items.len()
             for i: u64 in 0u64..n {
@@ -1259,7 +1525,7 @@ priv fn aiv_decode_google(root: std.json.Value, trimmed: str, is_poll: bool) -> 
         }
     }
     if assets.len() == 0u64 {
-        match ai.internal.json_get(root, "outputs") {
+        match json_get(root, "outputs") {
             .Some(.List { items }) => {
                 let n: u64 = items.len()
                 for i: u64 in 0u64..n {
@@ -1315,14 +1581,14 @@ priv fn aiv_decode_seedance(root: std.json.Value, trimmed: str, is_poll: bool) -
         },
         .None => aiv_opt_f64_or_str(root, "duration"),
     }
-    let media_type: str = if ai.internal.json_str(root, "output_format") == .Some("mov") {
+    let media_type: str = if json_str(root, "output_format") == .Some("mov") {
         "video/quicktime"
     } else {
         AIV_DEFAULT_VIDEO_MIME
     }
     let expires_at: str = match aiv_opt_str_or_num(root, "expires_at") {
         .Some(s) => s,
-        .None => match ai.internal.json_u64(root, "updated_at") {
+        .None => match json_u64(root, "updated_at") {
             .Some(ts) => aiv_fmt_u64(std.u64.saturating_add(ts, AIV_SEEDANCE_RETENTION_SECS)),
             .None => "",
         },
@@ -1361,8 +1627,69 @@ priv fn aiv_decode_seedance(root: std.json.Value, trimmed: str, is_poll: bool) -
     }
 }
 
+priv fn aiv_positive_f64(v: Option<f64>) -> Option<f64> {
+    match v {
+        .Some(x) => if x > 0.0 { .Some(x) } else { .None },
+        .None => .None,
+    }
+}
+
+priv fn aiv_decode_alibaba(root: std.json.Value, trimmed: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+    let .Some(output) = aiv_opt_obj(root, "output") else {
+        fail ais_invalid_out("Alibaba Video returned no task output")
+    }
+    let id = ais_opt_nonempty_str(output, "task_id") ?? ""
+    let status_opt = ais_opt_nonempty_str(output, "task_status")
+    if !is_poll && id.len() == 0u64 {
+        fail ais_invalid_out("Alibaba Video response missing output.task_id")
+    }
+    let (raw_status, job_status) = aiv_resolve_status(.Alibaba, "Alibaba Video", status_opt, is_poll, "PENDING")?
+    let err_code = aiv_or_opt_str(ais_opt_nonempty_str(output, "code"), ais_opt_nonempty_str(root, "code")) ?? ""
+    let err_msg = aiv_or_opt_str(ais_opt_nonempty_str(output, "message"), ais_opt_nonempty_str(root, "message")) ?? ""
+    let (usage_json, cost_usd) = aiv_encode_usage(root)
+    // Prefer `output_video_duration` so reference/edit tasks do not double-count `input_video_duration`.
+    let dur_opt: Option<f64> = match aiv_opt_obj(root, "usage") {
+        .Some(u) => aiv_positive_f64(
+            aiv_or_opt_f64(
+                aiv_opt_f64_or_str(u, "output_video_duration"),
+                aiv_or_opt_f64(aiv_opt_f64_or_str(u, "video_duration"), aiv_opt_f64_or_str(u, "duration")),
+            ),
+        ),
+        .None => .None,
+    }
+    let media_type = if json_str(output, "output_format") == .Some("mov") {
+        "video/quicktime"
+    } else {
+        AIV_DEFAULT_VIDEO_MIME
+    }
+    let assets: Vec<VideoAsset> = []
+    let url = ais_opt_nonempty_str(output, "video_url") ?? ""
+    if url.len() > 0u64 {
+        assets.push(VideoAsset {
+            url,
+            media_type,
+            duration_sec: dur_opt,
+        })
+    }
+    if job_status == .Completed && !aiv_has_valid_asset(assets) {
+        fail ais_invalid_out("Alibaba Video completed without a video URL")
+    }
+    VideoJobSnapshot {
+        protocol: .Alibaba,
+        id,
+        status: job_status,
+        raw_status,
+        assets,
+        error_message: err_msg,
+        error_code: err_code,
+        usage_json,
+        cost_usd,
+        raw_json: trimmed.clone(),
+    }
+}
+
 /// Returns `true` when an HTTP 2xx response carries a raw binary video download rather than JSON.
-pub fn is_video_binary_response(status: u16, content_type: str, body: str) -> bool {
+priv fn is_video_binary_response(status: u16, content_type: str, body: str) -> bool {
     if status < 200u16 || status >= 300u16 { return false }
     let base: str = ais_base_media_type(content_type)
     if base.starts_with("video/") || base == "application/octet-stream" || base.starts_with("binary/") {
@@ -1382,7 +1709,7 @@ pub fn is_video_binary_response(status: u16, content_type: str, body: str) -> bo
 /// whitespace is trimmed before parsing so padded 202 JSON payloads decode cleanly.
 /// When `is_poll` is `true`, missing `status` fails with `InvalidOutput` (except MiniMax
 /// file-retrieve objects carrying `file`); unknown per-provider statuses always fail.
-pub fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
+priv fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, is_poll: bool) -> VideoJobSnapshot fails { Error } {
     if status < 200u16 || status >= 300u16 {
         fail classify_http_error(status, body, .None, .None)
     }
@@ -1394,6 +1721,7 @@ pub fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, 
         .OpenRouter => "OpenRouter Video",
         .GoogleInteractions => "Google Interactions Video",
         .Seedance => "Seedance Video",
+        .Alibaba => "Alibaba Video",
     }
     if trimmed.len() == 0u64 {
         fail ais_invalid_out("${label} returned an empty response body")
@@ -1406,13 +1734,14 @@ pub fn decode_video_response_kind(proto: VideoProtocol, status: u16, body: str, 
         .OpenRouter => aiv_decode_openrouter(root, trimmed, is_poll)?,
         .GoogleInteractions => aiv_decode_google(root, trimmed, is_poll)?,
         .Seedance => aiv_decode_seedance(root, trimmed, is_poll)?,
+        .Alibaba => aiv_decode_alibaba(root, trimmed, is_poll)?,
     }
 }
 
 /// Decodes a JSON video response with `is_poll = false` (allowing missing `status` only for
 /// submission acknowledgments, defaulting to `Queued`). Use `decode_video_response_kind(..., true)`
 /// when decoding poll responses so missing `status` is rejected with `InvalidOutput`.
-pub fn decode_video_response(proto: VideoProtocol, status: u16, body: str) -> VideoJobSnapshot fails { Error } {
+priv fn decode_video_response(proto: VideoProtocol, status: u16, body: str) -> VideoJobSnapshot fails { Error } {
     decode_video_response_kind(proto, status, body, false)?
 }
 
@@ -1421,7 +1750,7 @@ pub fn decode_video_response(proto: VideoProtocol, status: u16, body: str) -> Vi
 // ---------------------------------------------------------------------------
 
 /// Infers the `VideoProtocol` from an absolute endpoint URL or relative API path.
-pub fn infer_video_protocol_from_url(url: str) -> Option<VideoProtocol> {
+priv fn infer_video_protocol_from_url(url: str) -> Option<VideoProtocol> {
     let (host, path): (str, str) = ais_split_url_host_path(url)
     if host.len() > 0u64 {
         if ais_host_matches(host, "x.ai") { return .Some(.Xai) }
@@ -1439,6 +1768,16 @@ pub fn infer_video_protocol_from_url(url: str) -> Option<VideoProtocol> {
         {
             return .Some(.Seedance)
         }
+        if (ais_host_matches(host, "aliyuncs.com")
+            || ais_host_matches(host, "qwencloudapi.com")
+            || ais_host_matches(host, "qianwenaiapi.com"))
+            && (path.contains("/video-generation/") || path.contains("/api/v1/tasks"))
+        {
+            return .Some(.Alibaba)
+        }
+    }
+    if path.contains("/video-generation/video-synthesis") || path.contains("/api/v1/tasks") {
+        return .Some(.Alibaba)
     }
     if path.contains("/video_generation") || path.contains("/files/retrieve") {
         return .Some(.Minimax)
@@ -1467,7 +1806,7 @@ pub fn infer_video_protocol_from_url(url: str) -> Option<VideoProtocol> {
 
 /// Classifies a recorded HTTP exchange as `"submit"`, `"poll"`, `"file_retrieve"`,
 /// `"download"`, `"upload"`, `"cancel"`, or `"other"`.
-pub fn infer_video_interaction_kind(method: str, url: str, content_type: str) -> str {
+priv fn infer_video_interaction_kind(method: str, url: str, content_type: str) -> str {
     let m: str = std.text.ascii_lower_str(method.trim())
     let ct: str = ais_base_media_type(content_type)
     let (host, path): (str, str) = ais_split_url_host_path(url)
@@ -1507,6 +1846,7 @@ pub fn infer_video_interaction_kind(method: str, url: str, content_type: str) ->
             || aiv_has_id_after(path, "/videos/")
             || aiv_has_id_after(path, "/interactions/")
             || aiv_has_id_after(path, "/contents/generations/tasks/")
+            || aiv_has_id_after(path, "/api/v1/tasks/")
             || aiv_has_id_after(path, "/video_generation/")
         {
             return "poll"
@@ -1525,6 +1865,7 @@ pub fn infer_video_interaction_kind(method: str, url: str, content_type: str) ->
             || path.ends_with("/video_generation")
             || path.ends_with("/interactions")
             || path.ends_with("/contents/generations/tasks")
+            || path.ends_with("/video-generation/video-synthesis")
         {
             return "submit"
         }

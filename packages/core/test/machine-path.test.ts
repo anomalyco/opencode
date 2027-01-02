@@ -20,6 +20,7 @@ import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
 import { Machine } from "@opencode/core/machine/index"
 import { EnvironmentPath } from "@opencode/core/environment/path"
+import { Devices } from "@opencode/core/device"
 import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
@@ -50,7 +51,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Deferred, Effect, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import type { ChildProcess } from "effect/process"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { location } from "./fixture/location"
 import { disabledPersistentPtyLayer } from "./fixture/persistent-pty"
 import { tempGlobalLayer } from "./fixture/global"
@@ -133,6 +134,7 @@ const graph = (fixture: Fixture, realPermissions = false) =>
       Flag.node,
       Formatter.node,
       Location.node,
+      Devices.node,
       Machines.node,
       PluginHooks.node,
       ShellSelect.node,
@@ -181,17 +183,12 @@ const fixture = (directory: string): Fixture => ({ directory, assertions: [], pr
 const connected = (
   machines: Machines.Interface,
   name: string,
-  system?: Parameters<typeof makeWorker>[2],
-  options?: Parameters<typeof makeWorker>[3],
+  system?: Parameters<typeof makeWorker>[1],
+  options?: Parameters<typeof makeWorker>[2],
 ) =>
   Effect.gen(function* () {
-    const id = yield* machines.add(name)
-    const worker = yield* makeWorker(
-      { connect: (connection) => machines.connect(id, connection) },
-      undefined,
-      system,
-      options,
-    )
+    const id = yield* enrollWorker(name)
+    const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, system, options)
     yield* worker.restore
     return { id, worker }
   })
@@ -946,7 +943,7 @@ on.effect("counts a machine ready only while its worker is connected", () =>
     Effect.gen(function* () {
       const machines = yield* Machines.Service
       const environments = yield* Environments.Service
-      const id = yield* machines.add("gpu")
+      const id = yield* enrollWorker("gpu")
       expect((yield* environments.availability(id))._tag).toBe("Unavailable")
       const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
       yield* worker.restore
@@ -1123,7 +1120,8 @@ on.effect("refuses unknown and removed machines with the list's message", () =>
       expect(result.error?.message).toContain('No machine named "gpu".')
       const machines = yield* Machines.Service
       const { id } = yield* connected(machines, "gpu")
-      yield* machines.remove(id)
+      const devices = yield* Devices.Service
+      yield* devices.remove(id)
       const removed = yield* executeTool(yield* Tool.Service, call("read", { path: "gpu:/work/a.txt" }))
       expect(removed.status).toBe("error")
       expect(removed.error?.message).toContain('No machine named "gpu".')
@@ -1136,8 +1134,7 @@ on.effect("fails an offline machine with the driver's message and writes nothing
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      yield* machines.add("gpu")
+      yield* enrollWorker("gpu")
       // Neither located nor asked for: its path rules wait on its worker's next hello.
       const access = yield* FileAccess.Service
       expect((yield* access.resolve({ path: "gpu:/work/new.txt" }).pipe(Effect.flip)).cause).toBeInstanceOf(
@@ -1161,8 +1158,7 @@ on.effect("fails a home path on an offline machine with the driver's message and
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      yield* machines.add("gpu")
+      yield* enrollWorker("gpu")
       // Locating makes no call to the machine, so this is its home being unknown, not a file call failing.
       const access = yield* FileAccess.Service
       expect((yield* access.locate("gpu:~/new.txt").pipe(Effect.flip)).cause).toBeInstanceOf(Machine.NotSent)
@@ -1328,8 +1324,7 @@ on.effect("fails a shell on an offline machine with the driver's message", () =>
   withTempDir((tmp) => {
     const tools = fixture(tmp.path)
     return Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      yield* machines.add("gpu")
+      yield* enrollWorker("gpu")
       const result = yield* executeTool(
         yield* Tool.Service,
         call("shell", { command: "nvidia-smi", workdir: "gpu:/work" }),

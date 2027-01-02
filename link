@@ -1,0 +1,438 @@
+#!/bin/sh
+set -eu
+
+# OpenCode Link one-step installer (https://opencode.ai/link/install)
+#
+# Usage:
+#   curl -fsSL https://opencode.ai/link/install | sh
+#   curl -fsSL https://opencode.ai/link/install | sh -s -- <code>
+#   curl -fsSL https://opencode.ai/link/install | sh -s -- join [flags] <code>
+#
+# Environment variables:
+#   OPENCODE_LINK_VERSION / VERSION     Install a specific version (e.g. 0.2.0)
+#   CHANNEL                             Release channel: latest (default) or dev
+#   OPENCODE_LINK_INSTALL_DIR           Install directory (default: $HOME/.local/bin)
+#   NO_COLOR                            Disable ANSI colors when set
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+    MUTED='\033[0;2m'
+    RED='\033[0;31m'
+    ORANGE='\033[38;5;214m'
+    NC='\033[0m'
+else
+    MUTED=''
+    RED=''
+    ORANGE=''
+    NC=''
+fi
+
+info() {
+    printf '%b%s%b\n' "$MUTED" "$1" "$NC" >&2
+}
+
+err() {
+    printf '%bError: %s%b\n' "$RED" "$1" "$NC" >&2
+}
+
+if ! command -v curl >/dev/null 2>&1; then
+    err "'curl' is required to install opencode-link."
+    exit 1
+fi
+
+raw_os=$(uname -s)
+case "$raw_os" in
+    Darwin*) os="darwin" ;;
+    Linux*)  os="linux" ;;
+    *)
+        err "Unsupported operating system: $raw_os"
+        exit 1
+        ;;
+esac
+
+raw_arch=$(uname -m)
+case "$os" in
+    darwin)
+        case "$raw_arch" in
+            x86_64|amd64)
+                rosetta=$(sysctl -n sysctl.proc_translated 2>/dev/null || echo 0)
+                if [ "$rosetta" = "1" ]; then
+                    arch="arm64"
+                else
+                    arch="x86_64"
+                fi
+                ;;
+            arm64|aarch64)
+                arch="arm64"
+                ;;
+            *)
+                err "Unsupported macOS architecture: $raw_arch"
+                exit 1
+                ;;
+        esac
+        ;;
+    linux)
+        case "$raw_arch" in
+            x86_64|amd64)
+                arch="x86_64"
+                ;;
+            aarch64|arm64)
+                arch="aarch64"
+                ;;
+            *)
+                err "Unsupported Linux architecture: $raw_arch"
+                exit 1
+                ;;
+        esac
+        is_musl=false
+        for ld in /lib/ld-musl-*.so.1 /usr/lib/ld-musl-*.so.1; do
+            if [ -e "$ld" ]; then
+                is_musl=true
+                break
+            fi
+        done
+        if [ "$is_musl" = "false" ] && command -v ldd >/dev/null 2>&1; then
+            if ldd --version 2>&1 | grep -qi musl; then
+                is_musl=true
+            fi
+        fi
+        if [ "$is_musl" = "true" ]; then
+            if ! command -v ldd >/dev/null 2>&1 || ! ldd --version 2>&1 | grep -qiE 'glibc|gnu libc'; then
+                err "Unsupported Linux libc: musl (e.g. Alpine) is not supported; opencode-link requires glibc."
+                exit 1
+            fi
+        fi
+        ;;
+esac
+
+fetch() {
+    curl -fsSLg --proto '=https' --proto-redir '=https' --connect-timeout 10 "$@"
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print tolower($1)}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print tolower($NF)}'
+    else
+        return 1
+    fi
+}
+
+valid_sha256() {
+    case "$1" in
+        ''|*[!0123456789abcdef]*) return 1 ;;
+    esac
+    [ "${#1}" -eq 64 ]
+}
+
+valid_size() {
+    case "$1" in
+        ''|0|0*|*[!0123456789]*) return 1 ;;
+    esac
+    return 0
+}
+
+# Extracts "<sha256> <size>" for <artifact> from opencode.ai/update/api/<channel>/link/opencode JSON.
+parse_update_artifact() {
+    _flat=$(printf '%s' "$1" | tr -d '\r\n')
+    _entry=$(printf '%s\n' "$_flat" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*{\\([^}]*\\)}.*/\\1/p" | head -n 1)
+    [ -n "$_entry" ] || return 1
+    _sha=$(printf '%s,\n' "$_entry" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)"[[:space:]]*,.*/\1/p' | tr 'A-F' 'a-f')
+    _size=$(printf '%s,\n' "$_entry" | sed -n 's/.*"size"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*,.*/\1/p')
+    valid_sha256 "$_sha" && valid_size "$_size" || return 1
+    printf '%s %s\n' "$_sha" "$_size"
+}
+
+# Extracts "<sha256> <size>" for <artifact> from GitHub Releases API JSON (releases/tags/v<version>).
+# Collects only brace-depth-2 fields so nested objects (such as "uploader") do not truncate an asset.
+parse_github_release_artifact() {
+    _entry=$(printf '%s' "$1" | tr -d '\r\n' | awk -v target="$2" '
+        {
+            n = length($0); depth = 0; in_str = 0; esc = 0; buf = ""
+            for (i = 1; i <= n; i++) {
+                c = substr($0, i, 1)
+                if (in_str) {
+                    if (depth == 2) buf = buf c
+                    if (esc) esc = 0
+                    else if (c == "\\") esc = 1
+                    else if (c == "\"") in_str = 0
+                    continue
+                }
+                if (c == "\"") {
+                    in_str = 1
+                    if (depth == 2) buf = buf c
+                } else if (c == "{") {
+                    depth++
+                    if (depth == 2) buf = ""
+                } else if (c == "}") {
+                    if (depth == 2 && index(buf, "\"name\"") > 0 && buf ~ ("\"name\"[[:space:]]*:[[:space:]]*\"" target "\"")) {
+                        print buf
+                        exit
+                    }
+                    depth--
+                } else if (depth == 2) {
+                    buf = buf c
+                }
+            }
+        }
+    ')
+    [ -n "$_entry" ] || return 1
+    _sha=$(printf '%s,\n' "$_entry" | sed -n 's/.*"digest"[[:space:]]*:[[:space:]]*"sha256:\([0-9a-fA-F]\{64\}\)"[[:space:]]*,.*/\1/p' | tr 'A-F' 'a-f')
+    _size=$(printf '%s,\n' "$_entry" | sed -n 's/.*"size"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*,.*/\1/p')
+    valid_sha256 "$_sha" && valid_size "$_size" || return 1
+    printf '%s %s\n' "$_sha" "$_size"
+}
+
+INSTALL_DIR="${OPENCODE_LINK_INSTALL_DIR:-$HOME/.local/bin}"
+BIN_PATH="$INSTALL_DIR/opencode-link"
+ARTIFACT="opencode-link-${os}-${arch}"
+
+channel="${CHANNEL:-latest}"
+case "$channel" in
+    latest|dev|beta|canary)
+        ;;
+    *)
+        err "Invalid CHANNEL: $channel"
+        exit 1
+        ;;
+esac
+
+metadata=""
+meta_version=""
+requested_version="${OPENCODE_LINK_VERSION:-${VERSION:-}}"
+if [ -n "$requested_version" ]; then
+    specific_version="${requested_version#v}"
+else
+    # Never send CLI arguments or pairing codes over HTTP.
+    metadata=$(fetch "https://opencode.ai/update/api/${channel}/link/opencode" || true)
+    meta_version=$(printf '%s' "$metadata" | tr -d '\r\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    meta_version="${meta_version#v}"
+    specific_version="$meta_version"
+    if [ -z "$specific_version" ]; then
+        err "Failed to resolve opencode-link version from opencode.ai (channel: $channel)."
+        exit 1
+    fi
+fi
+
+# Match the release version grammar in .github/workflows/_build-worker.yml before building URLs.
+NL='
+'
+case "$specific_version" in
+    *"$NL"*)
+        err "Invalid opencode-link version: $specific_version"
+        exit 1
+        ;;
+esac
+if ! printf '%s\n' "$specific_version" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+    err "Invalid opencode-link version: $specific_version"
+    exit 1
+fi
+
+need_download=true
+if [ -x "$BIN_PATH" ]; then
+    installed_raw=$("$BIN_PATH" --version 2>/dev/null || true)
+    installed_ver=$(printf '%s\n' "$installed_raw" | head -n 1 | awk '{print $NF}')
+    installed_ver="${installed_ver#v}"
+    if [ -n "$installed_ver" ] && [ "$installed_ver" = "$specific_version" ]; then
+        need_download=false
+        info "opencode-link ${specific_version} is already installed at ${BIN_PATH}."
+    fi
+fi
+
+if [ "$need_download" = "true" ]; then
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+        err "A SHA-256 tool (sha256sum, shasum, or openssl) is required to verify opencode-link."
+        exit 1
+    fi
+
+    if [ -z "$metadata" ]; then
+        metadata=$(fetch "https://opencode.ai/update/api/${channel}/link/opencode" || true)
+        meta_version=$(printf '%s' "$metadata" | tr -d '\r\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+        meta_version="${meta_version#v}"
+    fi
+
+    expected=""
+    if [ -n "$metadata" ] && [ "$meta_version" = "$specific_version" ]; then
+        expected=$(parse_update_artifact "$metadata" "$ARTIFACT" || true)
+    elif [ -n "$requested_version" ]; then
+        # opencode.ai/update/api only exposes the active release per channel; fall back to the
+        # immutable GitHub release metadata for older tagged versions.
+        gh_meta=$(fetch -H "Accept: application/vnd.github+json" "https://api.github.com/repos/anomalyco/opencode/releases/tags/v${specific_version}" || true)
+        if [ -n "$gh_meta" ]; then
+            expected=$(parse_github_release_artifact "$gh_meta" "$ARTIFACT" || true)
+        fi
+    fi
+
+    if [ -z "$expected" ]; then
+        err "Could not find published SHA-256 and size metadata for ${ARTIFACT} ${specific_version} (refusing unverified install)."
+        exit 1
+    fi
+    expected_sha=${expected%% *}
+    expected_size=${expected#* }
+
+    mkdir -p "$INSTALL_DIR"
+    download_url="https://opencode.ai/files/bin/${specific_version}/${ARTIFACT}"
+    tmp_file=$(mktemp "${INSTALL_DIR}/.opencode-link.tmp.XXXXXX")
+    trap 'rm -f "$tmp_file"' EXIT
+    trap 'rm -f "$tmp_file"; exit 1' INT TERM
+
+    printf '%bInstalling%b opencode-link %b%s (%s-%s)...%b\n' "$MUTED" "$NC" "$ORANGE" "$specific_version" "$os" "$arch" "$NC" >&2
+    if ! fetch "$download_url" > "$tmp_file"; then
+        err "Failed to download ${download_url}"
+        exit 1
+    fi
+
+    actual_size=$(wc -c < "$tmp_file" | tr -d '[:space:]')
+    if [ "$actual_size" != "$expected_size" ]; then
+        err "Size mismatch for ${ARTIFACT} ${specific_version}: expected ${expected_size} bytes, got ${actual_size} bytes."
+        exit 1
+    fi
+
+    actual_sha=$(sha256_file "$tmp_file" || true)
+    if ! valid_sha256 "$actual_sha" || [ "$actual_sha" != "$expected_sha" ]; then
+        err "SHA-256 mismatch for ${ARTIFACT} ${specific_version}: expected ${expected_sha}, got ${actual_sha:-<error>}."
+        exit 1
+    fi
+
+    chmod 0755 "$tmp_file"
+    mv "$tmp_file" "$BIN_PATH"
+    trap - EXIT INT TERM
+fi
+
+if [ "$#" -eq 1 ]; then
+    case "$1" in
+        join|remove-server|run|serve|start|stop|status|install|uninstall|version|help|-h|--help|-V|--version)
+            ;;
+        *)
+            exec "$BIN_PATH" join --install -- "$1"
+            ;;
+    esac
+fi
+
+if [ "$#" -gt 0 ]; then
+    is_join=false
+    prepend_join=false
+    has_install_flag=false
+    has_join_flag=false
+    has_meta_flag=false
+    skip_next=false
+    after_dd=false
+    found_subcmd=false
+    for arg in "$@"; do
+        if [ "$skip_next" = "true" ]; then
+            skip_next=false
+            continue
+        fi
+        if [ "$after_dd" = "true" ]; then
+            if [ "$found_subcmd" = "false" ]; then
+                found_subcmd=true
+                is_join=true
+                prepend_join=true
+            fi
+            break
+        fi
+        case "$arg" in
+            --)
+                after_dd=true
+                ;;
+            -h|--help|-V|--version)
+                has_meta_flag=true
+                ;;
+            --install|--no-install)
+                has_install_flag=true
+                ;;
+            --server|--relay)
+                has_join_flag=true
+                skip_next=true
+                ;;
+            --state|--name|--stun|--pub)
+                skip_next=true
+                ;;
+            --json|--reload|--no-reload|--no-udp)
+                ;;
+            -*)
+                # Unpadded 22-char base64url pairing tokens can start with '-' or '--'.
+                if [ "$found_subcmd" = "false" ] && [ "${#arg}" -eq 22 ]; then
+                    case "$arg" in
+                        *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-]*)
+                            ;;
+                        *)
+                            found_subcmd=true
+                            is_join=true
+                            prepend_join=true
+                            ;;
+                    esac
+                fi
+                ;;
+            *)
+                if [ "$found_subcmd" = "false" ]; then
+                    found_subcmd=true
+                    case "$arg" in
+                        join)
+                            is_join=true
+                            ;;
+                        remove-server|run|serve|start|stop|status|install|uninstall|version|help)
+                            ;;
+                        *)
+                            is_join=true
+                            prepend_join=true
+                            ;;
+                    esac
+                fi
+                ;;
+        esac
+    done
+    if [ "$has_meta_flag" = "true" ]; then
+        is_join=false
+        prepend_join=false
+    elif [ "$found_subcmd" = "false" ] && [ "$has_join_flag" = "true" ]; then
+        is_join=true
+        prepend_join=true
+    fi
+    if [ "$prepend_join" = "true" ]; then
+        if [ "$has_install_flag" = "false" ]; then
+            set -- join --install "$@"
+        else
+            set -- join "$@"
+        fi
+    elif [ "$is_join" = "true" ] && [ "$has_install_flag" = "false" ]; then
+        set -- --install "$@"
+    fi
+    exec "$BIN_PATH" "$@"
+fi
+
+info "Installed opencode-link ${specific_version} to ${BIN_PATH}"
+
+service_installed=false
+service_bin=""
+case "$os" in
+    linux)
+        if [ -f "${HOME}/.config/systemd/user/opencode-link.service" ]; then
+            service_installed=true
+            service_bin="${XDG_STATE_HOME:-$HOME/.local/state}/opencode-link/bin/opencode-link"
+        fi
+        ;;
+    darwin)
+        if [ -f "${HOME}/Library/LaunchAgents/ai.opencode.link.plist" ]; then
+            service_installed=true
+            service_bin="${XDG_STATE_HOME:-$HOME/Library/Application Support}/opencode-link/bin/opencode-link"
+        fi
+        ;;
+esac
+if [ "$service_installed" = "true" ]; then
+    if [ "$need_download" = "true" ] || [ ! -f "$service_bin" ] || ! cmp -s "$BIN_PATH" "$service_bin"; then
+        info "Updating installed opencode-link service..."
+        "$BIN_PATH" install
+    fi
+fi
+
+case ":${PATH:-}:" in
+    *":${INSTALL_DIR}:"*)
+        ;;
+    *)
+        printf '%bAdd %s to your PATH, or run:%b\n' "$MUTED" "$INSTALL_DIR" "$NC" >&2
+        printf '  %s join <code>\n' "$BIN_PATH" >&2
+        ;;
+esac

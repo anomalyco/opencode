@@ -1,412 +1,263 @@
-/// `opencode-link-v1` Noise XX authenticated handshake (worker initiator & home responder).
+/// Pure sans-IO `opencode-link/1` stream framing and bulk-stream JSON codecs.
+///
+/// Runs directly over a mutually authenticated, encrypted `blood-p2p` connection:
+/// - Control stream (opened by worker): `[u32 BE len][UTF-8 JSON]` (`1..=LINK_MAX_MESSAGE`),
+///   starting directly with `hello` (`protocol: 5`).
+/// - Bulk streams (one native stream per operation, opened by home):
+///   `[u32 BE len][JSON BulkOpen]` -> `[u32 BE len][JSON BulkOpenAck]` -> raw bytes + half-close
+///   (and `[u32 BE len][JSON BulkWriteOutcome]` + half-close for `bulk-write`).
 namespace worker_proto
 
-pub const LINK_PROLOGUE: str = "opencode-link-v1"
-pub const LINK_HOME_LABEL: str = "opencode-link-v1/home:"
-pub const LINK_MACHINE_LABEL: str = "opencode-link-v1/machine:"
-pub const LINK_MSG1_LEN: u64 = 32u64
-pub const LINK_MSG2_LEN: u64 = 192u64
-pub const LINK_MSG3_LEN: u64 = 193u64
-pub const LINK_MSG2_PAYLOAD_LEN: u64 = 96u64
-pub const LINK_MSG3_PAYLOAD_LEN: u64 = 129u64
+pub const LINK_HEADER_LEN: u64 = 4u64
+pub const LINK_MAX_MESSAGE: u64 = 16u64 * 1024u64 * 1024u64
+pub const LINK_MAX_BULK_HEADER: u64 = 64u64 * 1024u64
+pub const P2P_MAX_FRAME: u64 = 65497u64
+pub const P2P_RELAY_BULK_CHUNK: u64 = 16384u64
 
 @derive(std.Eq, std.Show, Copy)
-pub enum HandshakeError {
-    NoiseInit,
-    NoiseWrite,
-    NoiseRead,
-    BadLength,
-    HomeKeyMismatch,
-    InvalidHomeKey,
-    InvalidHomeSignature,
-    InvalidWorkerSignature,
-    WorkerKeyMismatch,
-    BadSecretFlag,
-    InvalidWelcomeUtf8,
-    InvalidMachineName,
+pub enum LinkFrameError {
+    BadFrame,
+    TooLong,
 }
 
-pub fn is_valid_machine_name(name: str) -> bool {
-    let n = name.len()
-    if n < 1u64 || n > 63u64 { return false }
-    if name == "local" { return false }
-    let first = name.byte(0)
-    let first_ok = (first >= 97u8 && first <= 122u8) || (first >= 48u8 && first <= 57u8)
-    if !first_ok { return false }
-    for i: u64 in 0u64..n {
-        let b = name.byte(i)
-        let ok = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 45u8 || b == 95u8
-        if !ok { return false }
+pub enum FramePop {
+    NeedMore,
+    Frame { body: Vec<u8> },
+    BadFrame,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum ResetCode {
+    Cancel,
+    ProtocolError,
+    FlowControl,
+    Unsupported,
+    IoError,
+    Denied,
+    Superseded,
+}
+
+pub fn ResetCode.to_u8(c: ResetCode) -> u8 {
+    match c {
+        .Cancel => 0u8,
+        .ProtocolError => 1u8,
+        .FlowControl => 2u8,
+        .Unsupported => 3u8,
+        .IoError => 4u8,
+        .Denied => 5u8,
+        .Superseded => 6u8,
     }
-    true
 }
 
-priv fn build_signed_msg(label: str, key: [u8; 32], h: [u8; 32]) -> Vec<u8> {
-    let out = std.bytes.Bytes.with_capacity(label.len() + 64u64)
-    out.push_str(label)
-    out.push_bytes(key)
-    out.push_bytes(h)
+pub fn ResetCode.to_u16(c: ResetCode) -> u16 {
+    c.to_u8().to_u16()
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub struct BulkRange {
+    pub offset: u64,
+    pub length: u64,
+}
+
+@derive(std.Eq, std.Show, Copy)
+pub enum BulkWriteMode {
+    Write,
+    Append,
+}
+
+@derive(std.Eq, std.Show)
+pub enum BulkOpen {
+    BulkRead {
+        path: str,
+        range: Option<BulkRange>,
+    },
+    BulkWrite {
+        path: str,
+        mode: BulkWriteMode,
+    },
+}
+
+@derive(std.Eq, std.Show)
+pub enum BulkOpenAck {
+    Ok {
+        info: Option<FileInfo>,
+    },
+    Err {
+        code: u8,
+        message: str,
+        fs_error: Option<FsError>,
+    },
+}
+
+pub fn json_push_escaped(mut out: std.bytes.Bytes, s: str) {
+    out.push_byte(34u8)
+    let n = s.len()
+    for i: u64 in 0u64..n {
+        let c = s.byte(i)
+        if c == 34u8 { out.push_str("\\\"") }
+        else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            let hex = "0123456789abcdef"
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15u8).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
+    }
+    out.push_byte(34u8)
+}
+
+/// Encodes `payload` with a 4-byte big-endian uint32 length prefix (`1..=max_len`).
+pub fn encode_length_prefixed(payload: [u8], max_len: u64) -> Vec<u8> fails { LinkFrameError } {
+    if payload.len == 0u64 { fail LinkFrameError.BadFrame }
+    if payload.len > max_len { fail LinkFrameError.TooLong }
+    let out = std.bytes.Bytes.with_capacity(LINK_HEADER_LEN + payload.len)
+    out.push_u32_be(payload.len.to_u32())
+    out.push_bytes(payload)
     std.bytes.Bytes.into_vec(move out)
 }
 
-pub struct DialState {
-    pub hs: NoiseHandshake,
-    pub h1: [u8; 32],
-    pub local_static_pub: [u8; 32],
-    pub home_pub: [u8; 32],
-    pub worker_seed: [u8; 32],
-    pub secret: Option<[u8; 32]>,
-    pub rekey_interval: u64,
-    pub max_piece: u64,
-}
-
-pub fn DialState.wipe(mut d: DialState) {
-    d.hs.wipe()
-    for i: u64 in 0u64..32u64 { d.worker_seed[i] = 0u8 }
-    d.secret = .None
-}
-
-/// Start the worker side of `opencode-link-v1`, returning `(DialState, message_1)`.
-pub fn link_dial_start(
-    home_pub: [u8; 32],
-    worker_seed: [u8; 32],
-    secret: Option<[u8; 32]>,
-    static_priv: [u8; 32],
-    ephemeral_priv: [u8; 32],
-    rekey_interval: u64,
-    max_piece: u64,
-) -> (DialState, Vec<u8>) fails { HandshakeError } {
-    let static_kp = NoiseKeyPair.from_private(static_priv)
-    let ephem_kp = NoiseKeyPair.from_private(ephemeral_priv)
-    let pro = std.bytes.of_str(LINK_PROLOGUE)
-    let hs = NoiseHandshake.new(true, pro.view_of(), static_kp, ephem_kp)
-    let empty: [u8; 0] = []
-    let msg1 = try {
-        hs.write_message(empty)?
-    } catch {
-        _ => { fail HandshakeError.NoiseWrite }
+/// Slices `data` into chunks of at most `max_frame` bytes (clamped to `>= 1`).
+pub fn slice_into_frames(data: [u8], max_frame: u64) -> Vec<Vec<u8>> {
+    let cap = if max_frame == 0u64 { 1u64 } else { max_frame }
+    let out = Vec.new<Vec<u8>>()
+    let off: u64 = 0u64
+    while off < data.len {
+        let rem = data.len - off
+        let take = if rem < cap { rem } else { cap }
+        let b = std.bytes.Bytes.with_capacity(take)
+        b.push_bytes(data[off..(off + take)])
+        out.push(std.bytes.Bytes.into_vec(move b))
+        off += take
     }
-    if msg1.len() != LINK_MSG1_LEN { fail HandshakeError.BadLength }
-    let h1 = hs.h
-    let st = DialState {
-        hs,
-        h1,
-        local_static_pub: static_kp.public_key,
-        home_pub,
-        worker_seed,
-        secret,
-        rekey_interval,
-        max_piece,
-    }
-    (st, msg1)
+    out
 }
 
-pub struct AwaitingWelcome {
-    pub transport: NoiseTransport,
-    pub rekey_interval: u64,
-    pub max_piece: u64,
+/// Pops one complete 4-byte-BE length-prefixed frame from `pending`, leaving any trailing bytes in `pending`.
+pub fn try_pop_frame(mut pending: std.bytes.Bytes, max_len: u64) -> FramePop {
+    if pending.len() < LINK_HEADER_LEN { return .NeedMore }
+    let full = pending.view_of()
+    let msg_len = (full[0].to_u64() << 24)
+        | (full[1].to_u64() << 16)
+        | (full[2].to_u64() << 8)
+        | full[3].to_u64()
+    if msg_len == 0u64 || msg_len > max_len {
+        return .BadFrame
+    }
+    let total = LINK_HEADER_LEN + msg_len
+    if full.len < total { return .NeedMore }
+    let body_b = std.bytes.Bytes.with_capacity(msg_len)
+    body_b.push_bytes(full[LINK_HEADER_LEN..total])
+    let rem_len = full.len - total
+    let rest = std.bytes.Bytes.with_capacity(rem_len)
+    if rem_len > 0u64 { rest.push_bytes(full[total..full.len]) }
+    pending = rest
+    .Frame { body: std.bytes.Bytes.into_vec(move body_b) }
 }
 
-/// Process message 2 from home, verify pinned home Ed25519 key + transcript signature,
-/// and return `(AwaitingWelcome, message_3)`.
-pub fn link_dial_read_msg2(move d: DialState, msg2: [u8]) -> (AwaitingWelcome, Vec<u8>) fails { HandshakeError } {
-    if msg2.len != LINK_MSG2_LEN {
-        d.wipe()
-        fail HandshakeError.BadLength
-    }
-    let payload = try {
-        d.hs.read_message(msg2)?
-    } catch {
-        _ => {
-            d.wipe()
-            fail HandshakeError.NoiseRead
+pub fn encode_bulk_open(open: BulkOpen) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    match open {
+        .BulkRead { path, range } => {
+            out.push_str("{\"kind\":\"bulk-read\",\"path\":")
+            json_push_escaped(mut out, path)
+            if range is .Some(r) {
+                out.push_str(",\"range\":{\"offset\":")
+                out.push_u64(r.offset)
+                out.push_str(",\"length\":")
+                out.push_u64(r.length)
+                out.push_byte(125u8)
+            }
+            out.push_byte(125u8)
+        }
+        .BulkWrite { path, mode } => {
+            out.push_str("{\"kind\":\"bulk-write\",\"path\":")
+            json_push_escaped(mut out, path)
+            out.push_str(",\"mode\":")
+            let mstr = match mode { .Write => "write", .Append => "append" }
+            json_push_escaped(mut out, mstr)
+            out.push_byte(125u8)
         }
     }
-    if payload.len() != LINK_MSG2_PAYLOAD_LEN {
-        d.wipe()
-        fail HandshakeError.BadLength
-    }
-    let .Some(remote_static) = d.hs.rs else {
-        d.wipe()
-        fail HandshakeError.NoiseRead
-    }
-    let h2 = d.hs.h
-    let peer_home: [u8; 32] = [0u8; 32]
-    for i: u64 in 0u64..32u64 { peer_home[i] = payload[i] }
-    if !std.crypto.ct_eq(peer_home, d.home_pub) {
-        d.wipe()
-        fail HandshakeError.HomeKeyMismatch
-    }
-    let sig: [u8; 64] = [0u8; 64]
-    for i: u64 in 0u64..64u64 { sig[i] = payload[32u64 + i] }
-    let signed_home = build_signed_msg(LINK_HOME_LABEL, remote_static, d.h1)
-    let check = std.crypto.ed25519_verify_bytes(d.home_pub, signed_home.view_of(), sig)
-    if check is .Invalid {
-        d.wipe()
-        fail HandshakeError.InvalidHomeSignature
-    }
-
-    let worker_pub = std.crypto.ed25519_public(d.worker_seed)
-    let signed_worker = build_signed_msg(LINK_MACHINE_LABEL, d.local_static_pub, h2)
-    let worker_sig = std.crypto.ed25519_sign_bytes(d.worker_seed, signed_worker.view_of())
-
-    let msg3_payload: [u8; 129] = [0u8; 129]
-    for i: u64 in 0u64..32u64 { msg3_payload[i] = worker_pub[i] }
-    for i: u64 in 0u64..64u64 { msg3_payload[32u64 + i] = worker_sig[i] }
-    if d.secret is .Some(sec) {
-        msg3_payload[96] = 1u8
-        for i: u64 in 0u64..32u64 { msg3_payload[97u64 + i] = sec[i] }
-    }
-
-    let msg3 = try {
-        d.hs.write_message(msg3_payload)?
-    } catch {
-        _ => {
-            d.wipe()
-            fail HandshakeError.NoiseWrite
-        }
-    }
-    if msg3.len() != LINK_MSG3_LEN {
-        d.wipe()
-        fail HandshakeError.BadLength
-    }
-    let transport = try {
-        d.hs.split()?
-    } catch {
-        _ => {
-            d.wipe()
-            fail HandshakeError.NoiseWrite
-        }
-    }
-    let rekey = d.rekey_interval
-    let mp = d.max_piece
-    d.wipe()
-    (AwaitingWelcome { transport, rekey_interval: rekey, max_piece: mp }, msg3)
+    std.bytes.Bytes.into_vec(move out)
 }
 
-/// Decrypt the home's welcome transport message (UTF-8 machine name) and enter framed mode.
-pub fn link_read_welcome(move aw: AwaitingWelcome, welcome: [u8]) -> FramedSession fails { HandshakeError } {
-    if welcome.len < NOISE_TAGLEN || welcome.len > NOISE_MAX_MESSAGE {
-        aw.transport.wipe()
-        fail HandshakeError.BadLength
-    }
-    let plain = try {
-        aw.transport.decrypt(welcome)?
-    } catch {
-        _ => {
-            aw.transport.wipe()
-            fail HandshakeError.NoiseRead
+pub fn decode_bulk_open(bytes: [u8]) -> BulkOpen fails { LinkFrameError } {
+    let txt = try { std.bytes.to_str(bytes)? } catch { std.Malformed { .. } => { fail LinkFrameError.BadFrame } }
+    let doc = try { std.json.decode<std.json.Value>(txt)? } catch { _ => { fail LinkFrameError.BadFrame } }
+    let .Some(kv) = doc.get_view("kind") else { fail LinkFrameError.BadFrame }
+    let .Some(kind) = kv.as_str() else { fail LinkFrameError.BadFrame }
+    let .Some(pv) = doc.get_view("path") else { fail LinkFrameError.BadFrame }
+    let .Some(path) = pv.as_str() else { fail LinkFrameError.BadFrame }
+    if kind == "bulk-read" {
+        let range: Option<BulkRange> = if doc.get_view("range") is .Some(rv) {
+            let .Some(ov) = rv.get_view("offset") else { fail LinkFrameError.BadFrame }
+            let .Some(lv) = rv.get_view("length") else { fail LinkFrameError.BadFrame }
+            let .Some(offset) = ov.as_u64() else { fail LinkFrameError.BadFrame }
+            let .Some(length) = lv.as_u64() else { fail LinkFrameError.BadFrame }
+            .Some(BulkRange { offset, length })
+        } else {
+            .None
         }
+        return BulkOpen.BulkRead { path: path.clone(), range }
     }
-    // Welcome is transport message #1 from the home and counts toward its rekey interval.
-    let received: u64 = 1u64
-    if aw.rekey_interval > 0u64 && (received % aw.rekey_interval) == 0u64 {
-        try { aw.transport.rekey_recv()? } catch { _ => { aw.transport.wipe(); fail HandshakeError.NoiseRead } }
-    }
-    let machine = try {
-        std.text.from_utf8(plain)?
-    } catch {
-        _ => {
-            aw.transport.wipe()
-            fail HandshakeError.InvalidWelcomeUtf8
+    if kind == "bulk-write" {
+        let .Some(mv) = doc.get_view("mode") else { fail LinkFrameError.BadFrame }
+        let .Some(ms) = mv.as_str() else { fail LinkFrameError.BadFrame }
+        let mode = if ms == "write" {
+            BulkWriteMode.Write
+        } else if ms == "append" {
+            BulkWriteMode.Append
+        } else {
+            fail LinkFrameError.BadFrame
         }
+        return BulkOpen.BulkWrite { path: path.clone(), mode }
     }
-    if !is_valid_machine_name(machine) {
-        aw.transport.wipe()
-        fail HandshakeError.InvalidMachineName
-    }
-    FramedSession.new(move machine, move aw.transport, received, aw.rekey_interval, aw.max_piece)
-}
-pub struct ServeState {
-    pub hs: NoiseHandshake,
-    pub h2: [u8; 32],
-    pub rekey_interval: u64,
-    pub max_piece: u64,
+    fail LinkFrameError.BadFrame
 }
 
-pub fn ServeState.wipe(mut st: ServeState) {
-    st.hs.wipe()
+pub fn encode_bulk_open_ack(ack: BulkOpenAck) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    match ack {
+        .Ok { info } => {
+            out.push_str("{\"ok\":true")
+            if info is .Some(fi) {
+                out.push_str(",\"info\":")
+                push_file_info_json(mut out, fi)
+            }
+            out.push_byte(125u8)
+        }
+        .Err { code, message, fs_error } => {
+            out.push_str("{\"ok\":false,\"code\":")
+            out.push_u64(code.to_u64())
+            out.push_str(",\"message\":")
+            json_push_escaped(mut out, message)
+            if fs_error is .Some(fe) {
+                out.push_str(",\"fsError\":")
+                push_fs_error_json(mut out, fe)
+            }
+            out.push_byte(125u8)
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
 }
 
-pub struct ServeVerified {
-    pub worker_pub: [u8; 32],
-    pub secret: Option<[u8; 32]>,
-    pub transport: NoiseTransport,
-    pub rekey_interval: u64,
-    pub max_piece: u64,
-}
-
-pub fn ServeVerified.wipe(mut sv: ServeVerified) {
-    sv.transport.wipe()
-    sv.secret = .None
-}
-
-/// Home responder step 1: read worker's `message_1` (32 B ephemeral), sign `(HOME || static_pub || h1)`
-/// with `home_seed`, and return `(ServeState, message_2)` (192 B).
-pub fn link_serve_accept_msg1(
-    home_seed: [u8; 32],
-    msg1: [u8],
-    static_priv: [u8; 32],
-    ephem_priv: [u8; 32],
-    rekey_interval: u64,
-    max_piece: u64,
-) -> (ServeState, Vec<u8>) fails { HandshakeError } {
-    if msg1.len != LINK_MSG1_LEN {
-        fail HandshakeError.BadLength
-    }
-    let static_kp = NoiseKeyPair.from_private(static_priv)
-    let ephem_kp = NoiseKeyPair.from_private(ephem_priv)
-    let pro = std.bytes.of_str(LINK_PROLOGUE)
-    let hs = NoiseHandshake.new(false, pro.view_of(), static_kp, ephem_kp)
-    let p1 = try {
-        hs.read_message(msg1)?
-    } catch {
-        _ => {
-            hs.wipe()
-            fail HandshakeError.NoiseRead
-        }
-    }
-    if p1.len() != 0u64 {
-        hs.wipe()
-        fail HandshakeError.BadLength
-    }
-    let h1 = hs.h
-    let home_pub = std.crypto.ed25519_public(home_seed)
-    let signed_home = build_signed_msg(LINK_HOME_LABEL, static_kp.public_key, h1)
-    let home_sig = std.crypto.ed25519_sign_bytes(home_seed, signed_home.view_of())
-
-    let msg2_payload: [u8; 96] = [0u8; 96]
-    for i: u64 in 0u64..32u64 { msg2_payload[i] = home_pub[i] }
-    for i: u64 in 0u64..64u64 { msg2_payload[32u64 + i] = home_sig[i] }
-
-    let msg2 = try {
-        hs.write_message(msg2_payload)?
-    } catch {
-        _ => {
-            hs.wipe()
-            fail HandshakeError.NoiseWrite
-        }
-    }
-    if msg2.len() != LINK_MSG2_LEN {
-        hs.wipe()
-        fail HandshakeError.BadLength
-    }
-    let h2 = hs.h
-    let st = ServeState {
-        hs,
-        h2,
-        rekey_interval,
-        max_piece,
-    }
-    (st, msg2)
-}
-
-/// Home responder step 2: decrypt worker's `message_3` (193 B), verify the worker's Ed25519 identity
-/// and transcript signature, optionally enforce `expected_worker`, validate the join-secret flag,
-/// and split into `NoiseTransport`.
-pub fn link_serve_read_msg3(
-    move st: ServeState,
-    msg3: [u8],
-    expected_worker: Option<[u8; 32]>,
-) -> ServeVerified fails { HandshakeError } {
-    if msg3.len != LINK_MSG3_LEN {
-        st.wipe()
-        fail HandshakeError.BadLength
-    }
-    let payload = try {
-        st.hs.read_message(msg3)?
-    } catch {
-        _ => {
-            st.wipe()
-            fail HandshakeError.NoiseRead
-        }
-    }
-    if payload.len() != LINK_MSG3_PAYLOAD_LEN {
-        st.wipe()
-        fail HandshakeError.BadLength
-    }
-    let .Some(remote_static) = st.hs.rs else {
-        st.wipe()
-        fail HandshakeError.NoiseRead
-    }
-    let worker_pub: [u8; 32] = [0u8; 32]
-    for i: u64 in 0u64..32u64 { worker_pub[i] = payload[i] }
-    if expected_worker is .Some(exp) {
-        if !std.crypto.ct_eq(worker_pub, exp) {
-            st.wipe()
-            fail HandshakeError.WorkerKeyMismatch
-        }
-    }
-    let sig: [u8; 64] = [0u8; 64]
-    for i: u64 in 0u64..64u64 { sig[i] = payload[32u64 + i] }
-    let signed_worker = build_signed_msg(LINK_MACHINE_LABEL, remote_static, st.h2)
-    let check = std.crypto.ed25519_verify_bytes(worker_pub, signed_worker.view_of(), sig)
-    if check is .Invalid {
-        st.wipe()
-        fail HandshakeError.InvalidWorkerSignature
-    }
-
-    let flag = payload[96]
-    let secret_bytes: [u8; 32] = [0u8; 32]
-    for i: u64 in 0u64..32u64 { secret_bytes[i] = payload[97u64 + i] }
-    let secret: Option<[u8; 32]> = if flag == 0u8 {
-        let zeros: [u8; 32] = [0u8; 32]
-        if !std.crypto.ct_eq(secret_bytes, zeros) {
-            st.wipe()
-            fail HandshakeError.BadSecretFlag
-        }
-        .None
-    } else if flag == 1u8 {
-        .Some(secret_bytes)
+pub fn encode_bulk_write_outcome(ok: bool, err: Option<FsError>) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    if ok {
+        out.push_str("{\"ok\":true}")
     } else {
-        st.wipe()
-        fail HandshakeError.BadSecretFlag
-    }
-
-    let transport = try {
-        st.hs.split()?
-    } catch {
-        _ => {
-            st.wipe()
-            fail HandshakeError.NoiseWrite
+        out.push_str("{\"ok\":false,\"error\":")
+        if err is .Some(fe) {
+            push_fs_error_json(mut out, fe)
+        } else {
+            out.push_str("{\"kind\":\"failed\",\"message\":\"write failed\"}")
         }
+        out.push_byte(125u8)
     }
-    let rekey = st.rekey_interval
-    let mp = st.max_piece
-    st.wipe()
-    ServeVerified {
-        worker_pub,
-        secret,
-        transport,
-        rekey_interval: rekey,
-        max_piece: mp,
-    }
-}
-
-/// Home responder step 3: encrypt the welcome machine name as transport message #1 and enter framed mode.
-pub fn link_serve_send_welcome(
-    move sv: ServeVerified,
-    machine_name: str,
-) -> (FramedSession, Vec<u8>) fails { HandshakeError } {
-    if !is_valid_machine_name(machine_name) {
-        sv.wipe()
-        fail HandshakeError.InvalidMachineName
-    }
-    let plain = std.bytes.of_str(machine_name)
-    let welcome = try {
-        sv.transport.encrypt(plain.view_of())?
-    } catch {
-        _ => {
-            sv.wipe()
-            fail HandshakeError.NoiseWrite
-        }
-    }
-    // Welcome is transport message #1 sent by home and counts toward its send rekey interval.
-    let sent: u64 = 1u64
-    if sv.rekey_interval > 0u64 && (sent % sv.rekey_interval) == 0u64 {
-        try { sv.transport.rekey_send()? } catch { _ => { sv.wipe(); fail HandshakeError.NoiseWrite } }
-    }
-    let sess = FramedSession.new(machine_name.clone(), move sv.transport, 0u64, sv.rekey_interval, sv.max_piece)
-    sess.sent = sent
-    (sess, welcome)
+    std.bytes.Bytes.into_vec(move out)
 }

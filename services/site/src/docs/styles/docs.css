@@ -11,6 +11,7 @@
 @import "../../component/language-picker.css";
 @import "../../component/site/github-link.css";
 @import "../../component/site/tap-targets.css";
+@import "../../component/site/underline-tabs.css";
 @import "../../component/site/docs-lockup.css";
 @import "../../component/site/nav-menus.css";
 @import "../../component/site/on-this-page.css";
@@ -299,14 +300,15 @@
   }
 }
 
-/* Beside the article the nav scrolls under the logo and lockup, and fades out at an edge while items
+/* Beside the article the nav scrolls under the logo row, its scroll area starting 14.5px below it
+   (midway to the first item's ink; the items keep their place), and fades out at an edge while items
    pass under it (client.ts sets data-fade-top and data-fade-bottom). Phones keep hard cuts. */
 @media (min-width: 60.0625rem) {
   [data-site] [data-component="sidebar"] > [data-component="section-nav"] {
     --fade: 2.5rem;
-    /* The nav is cap-trimmed, so it gives back the line above the first item for focus rings. */
-    margin-top: -4px;
-    padding-top: 4px;
+    --docs-sidebar-cut: calc(var(--top) + var(--logo-height) + 14.5px);
+    margin-top: calc(var(--docs-sidebar-cut) - var(--content-top));
+    padding-top: calc(var(--content-top) - var(--docs-sidebar-cut));
 
     &[data-fade-top] {
       mask-image: linear-gradient(to bottom, transparent, black var(--fade));
@@ -501,7 +503,7 @@
      with Copy as Markdown at its end) keep the full column, and text inside a block fills that block. Narrower columns are under the cap. */
   --text-measure: calc(42 * var(--fs-read));
 
-  :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, dl, summary):not(
+  :is(p, h1, h2, h3, h4, h5, h6, ul, ol, blockquote, dl):not(
     [data-component="steps"],
     [data-component="edit-link"],
     :is(
@@ -518,6 +520,10 @@
       *
   ) {
     max-width: var(--text-measure);
+  }
+
+  details:not([data-component]) > div > [data-component="code-frame"]:last-child {
+    margin-bottom: 0;
   }
 
   p {
@@ -559,7 +565,8 @@
     margin: 0 0 1.5rem;
     overflow-x: auto;
 
-    > table {
+    /* Doubled to outrank the table's own margin (Tables 5 in docs-variants.css). */
+    &.docs-table-scroll > table:last-child {
       margin-bottom: 0;
     }
 
@@ -580,6 +587,64 @@
     cursor: pointer;
   }
 
+  /* The page's language (LangTabs.tsx), drawn as the header's section links: labels on the text edge
+     and a 2px ink underline, here on a hairline. */
+  [data-component="lang-tabs"] {
+    margin: 0 0 1.5rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+
+    [role="tablist"] {
+      display: flex;
+      gap: 0.5rem;
+      margin-block-end: -1px;
+      margin-inline: -0.5rem;
+      overflow-x: auto;
+      scrollbar-width: none;
+    }
+
+    [role="tab"] {
+      position: relative;
+      flex-shrink: 0;
+      height: 2.75rem;
+      padding-inline: 0.5rem;
+      font: 400 var(--mono-size) / 1 var(--font-mono);
+      color: var(--text-weak);
+      cursor: pointer;
+      transition: color 150ms ease;
+
+      @media (hover: hover) and (pointer: fine) {
+        &:hover {
+          color: var(--text-strong);
+        }
+      }
+
+      &[aria-selected="true"] {
+        color: var(--text-strong);
+        -webkit-text-stroke: var(--title-stroke);
+
+        &::after {
+          content: "";
+          position: absolute;
+          inset-inline: 0.5rem;
+          bottom: 0;
+          border-bottom: 2px solid var(--text-strong);
+        }
+      }
+
+      &:focus-visible {
+        outline: 2px solid var(--link);
+        outline-offset: -2px;
+      }
+    }
+
+    /* Pinned under the header, so every section can switch. Phones already pin three bars. */
+    @media (min-width: 60.0625rem) {
+      position: sticky;
+      top: calc(var(--banner-offset, 0px) + var(--docs-header-height));
+      z-index: 1;
+    }
+  }
   /* Code tabs: the tab row scrolls sideways under the pinned Copy, and each panel scrolls its code. */
   [data-component="code-tabs"] {
     [data-slot="tabs"] {
@@ -749,6 +814,12 @@
   [data-site][data-layout="docs"] [data-component="docs-article"] :is(h2, h3, h4, h5, h6)[id] {
     scroll-margin-top: calc(var(--docs-header-height) + 1.5rem);
   }
+
+  [data-site][data-layout="docs"]
+    [data-component="docs-article"]:has([data-component="lang-tabs"])
+    :is(h2, h3, h4, h5, h6)[id] {
+    scroll-margin-top: calc(var(--docs-header-height) + 4.25rem);
+  }
 }
 
 /* A page without a translation in its language: the English page in that language's chrome. */
@@ -763,12 +834,19 @@
 /* The V1 notice (DocsLayout.tsx) sits inline above the article title so it stays clear of the
    fixed docs section links in the header row. */
 [data-site][data-page="docs"] [data-component="docs-version-notice"][data-variant] {
+  /* It scrolls with the page, under the fixed header band (no stacking of its own above it). */
   position: relative;
   top: auto;
+  z-index: auto;
   margin-bottom: 1.5rem;
 
   &::before {
     content: none;
+  }
+
+  /* The sentence keeps no prose margin, so it shares the bar's centre line with the V1 badge. */
+  p {
+    margin: 0;
   }
 
   @media (max-width: 60rem) {

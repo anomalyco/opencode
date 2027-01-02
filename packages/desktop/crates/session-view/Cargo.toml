@@ -24,6 +24,7 @@ rune-theme-opencode.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 rustc-hash = "2"
+unicode-normalization = "0.1"
 unicode-segmentation = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

@@ -49,7 +49,7 @@ fn slice_max_pt(files: &[Attachment]) -> f32 { if shown_in_slice(files) == 1 { S
 /// Thumbnail target logical size across an assistant message's tool parts (320 pt only when the
 /// whole message holds 1 shown image, since sibling tool calls merge into one bento gallery).
 fn assistant_max_pt(parts: &[Part]) -> f32 {
-    let count: usize = parts.iter().filter_map(|p| match p { Part::Tool(t) => Some(shown_in_slice(t.files())), _ => None }).sum();
+    let count: usize = parts.iter().filter_map(|p| match p { Part::Tool(t) => Some(shown_in_slice(&super::shown_tool_files(&t.name, &t.payload, t.files()))), _ => None }).sum();
     if count == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT }
 }
 
@@ -65,7 +65,7 @@ pub(super) fn each_attachment_slice_rev(messages: &[Message], mut visit: impl Fn
                 let max_pt = assistant_max_pt(&a.parts);
                 for p in a.parts.iter().rev() {
                     if let Part::Tool(t) = p {
-                        visit(t.files(), max_pt);
+                        visit(&super::shown_tool_files(&t.name, &t.payload, t.files()), max_pt);
                     }
                 }
             }

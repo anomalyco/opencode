@@ -213,7 +213,7 @@ export const dict = {
     "I log di monitoraggio degli abusi vengono generati per l'utilizzo di tutte le funzionalità API e conservati per un massimo di 30 giorni.",
   "go.faq.a5.learnMore": "Scopri di più",
   "go.faq.a5.deepseekRetention":
-    "L'accordo ZDR viene rinnovato mensilmente. L'accordo attuale è valido fino al 31 dicembre 2026.",
+    "L'accordo ZDR viene rinnovato mensilmente. L'accordo attuale è valido fino al 31 gennaio 2027.",
   "go.faq.q6": "Posso ricaricare il credito?",
   "go.faq.a6": "Se vuoi continuare oltre i limiti, puoi ricaricare il credito nel tuo account.",
   "go.faq.q7": "Posso disdire l'abbonamento?",
@@ -361,6 +361,7 @@ export const dict = {
   "docs.version.label": "Versione dei docs",
   "docs.version.latest": "(più recente)",
   "docs.version.latestDocs": "Docs più recenti",
+  "docs.version.latestName": "Più recente",
   "docs.version.v1Docs": "Docs V1",
   "docs.version.switch": "{{version}}, cambia versione dei docs",
   "docs.version.notice": "Stai consultando una versione precedente della documentazione.",

@@ -272,6 +272,12 @@ pub fn stash_background_boot_previews(host: &mut dyn RestoreHost) {
     }
 }
 
+fn show_trouble_toast(host: &mut dyn RestoreHost, title: &str, desc: &str) {
+    if let Some(id) = host.restore().storage_trouble_toast.take() { host.toast_dismiss_id(id); }
+    let id = host.toast_fail_id(title, desc);
+    host.restore().storage_trouble_toast.set((id != 0).then_some(id));
+}
+
 /// Says where the window's state is when it isn't simply the saved state ([`StorageNotice`]),
 /// from the first poll on: a held file's stand-in shows with its notice. True when it did.
 pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
@@ -279,17 +285,20 @@ pub fn tell_storage_notice(host: &mut dyn RestoreHost) -> bool {
         Some(StorageNotice::Memory(why)) => {
             host.toast_fail(t!("rune.storage.memoryOnly.title"), &t!("rune.storage.memoryOnly.description", why = toast::plain(&why)));
         }
-        Some(StorageNotice::Waiting) => host.toast_fail(t!("rune.storage.waiting.title"), t!("rune.storage.waiting.description")),
+        Some(StorageNotice::Waiting) => show_trouble_toast(host, t!("rune.storage.waiting.title"), t!("rune.storage.waiting.description")),
         Some(StorageNotice::InUse) => host.toast_fail(t!("rune.storage.inUse.title"), t!("rune.storage.inUse.description")),
         Some(StorageNotice::Damaged(kept)) => {
             host.toast_fail(t!("rune.storage.damaged.title"), &t!("rune.storage.damaged.description", path = toast::plain(&kept)));
         }
-        Some(StorageNotice::Checkpoint) => host.toast_fail(t!("rune.storage.memoryOnly.title"), t!("rune.storage.checkpoint.description")),
-        Some(StorageNotice::FirstRun) => host.toast_fail(t!("rune.storage.memoryOnly.title"), t!("rune.storage.firstRun.description")),
-        Some(StorageNotice::Saving) => host.toast_succeed(t!("rune.storage.saving.title"), ""),
-        Some(StorageNotice::NotSaving { full: true, .. }) => host.toast_fail(t!("rune.storage.diskFull.title"), t!("rune.storage.diskFull.description")),
+        Some(StorageNotice::Checkpoint) => show_trouble_toast(host, t!("rune.storage.memoryOnly.title"), t!("rune.storage.checkpoint.description")),
+        Some(StorageNotice::FirstRun) => show_trouble_toast(host, t!("rune.storage.memoryOnly.title"), t!("rune.storage.firstRun.description")),
+        Some(StorageNotice::Saving) => {
+            if let Some(id) = host.restore().storage_trouble_toast.take() { host.toast_dismiss_id(id); }
+            host.toast_succeed(t!("rune.storage.saving.title"), "");
+        }
+        Some(StorageNotice::NotSaving { full: true, .. }) => show_trouble_toast(host, t!("rune.storage.diskFull.title"), t!("rune.storage.diskFull.description")),
         Some(StorageNotice::NotSaving { full: false, why }) => {
-            host.toast_fail(t!("rune.storage.notSaving.title"), &t!("rune.storage.writeFailed.description", why = toast::plain(&why)));
+            show_trouble_toast(host, t!("rune.storage.notSaving.title"), &t!("rune.storage.writeFailed.description", why = toast::plain(&why)));
         }
         Some(StorageNotice::SeedDroppedDrafts { count, official_dir }) => {
             let title = if count == 1 {

@@ -315,6 +315,8 @@ pub struct Restore {
     pub(crate) edits: HashMap<String, rune::TextEdit>,
     /// What each draft's stored undo history was last written as (`undo`).
     pub(crate) undo: undo::Kept,
+    /// Stack id of the active persistent storage-trouble toast, dismissed once writes recover.
+    pub(crate) storage_trouble_toast: Cell<Option<u64>>,
 }
 
 impl Restore {

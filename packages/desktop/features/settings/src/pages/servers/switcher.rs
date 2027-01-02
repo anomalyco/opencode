@@ -83,6 +83,7 @@ fn build_switcher_menu(s: &dyn SettingsHost) -> Menu {
     Menu::new(t!("settings.server.switcher.label"))
         .items(items)
         .separator()
+        .item(Item::new("\u{0}add", t!("dialog.server.add.button")).slot_icon(&ic::PLUS))
         .item(Item::new("\u{0}manage", t!("settings.server.switcher.manage")).slot_icon(&ic::SERVER))
         .align(Align::End)
         .gap(6.0)
@@ -94,7 +95,8 @@ fn build_switcher_menu(s: &dyn SettingsHost) -> Menu {
 fn pick_switcher(s: &mut dyn SettingsHost, picked: Option<&str>, tx: &mut Tx) {
     match picked {
         None => {}
-        Some("\u{0}manage") => crate::pages::open_page(s, crate::pages::Page::Servers, tx),
+        Some("\u{0}add") => s.open_server_dialog(None, tx),
+        Some("\u{0}manage") => crate::pages::open_page(s, crate::pages::Page::Link, tx),
         Some(key) => select(s, &ServerKey::new(key), tx),
     }
 }

@@ -1,6 +1,6 @@
 # C41: `pair --remote` when the client and TS channels differ
 
-TypeScript: `opencode pair --remote` turns remote access on and then reads the route from the service config
+TypeScript: `opencode link --remote` turns remote access on and then reads the route from the service config
 of its own build channel, so it always finds the route it just wrote.
 
 Rust: `opencode-native pair --remote` turns remote access on by running the TS `opencode service set remote true`
@@ -9,7 +9,7 @@ config. The Rust client then reads the config of its own channel (runtime `OPENC
 two channels differ, that config has no route, and the command polls until it fails after 3 minutes:
 
 ```
-Timed out waiting for the remote tunnel; run `opencode pair --remote` again to retry.
+Timed out waiting for the remote tunnel; run `opencode link --remote` again to retry.
 ```
 
 With a release `opencode` and the default channel, both read and write `service.json`, and the command works.

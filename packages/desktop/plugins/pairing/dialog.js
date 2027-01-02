@@ -1,4 +1,4 @@
-// Lazily loaded Pair a device dialog (QR code, links, four-word code, countdown, address editor,
+// Lazily loaded Pair a device dialog (QR code, links, pairing code, countdown, address editor,
 // paired/cancelled states, and retry states). Deferred until the user opens the Pair a device dialog.
 
 const ui = require("@opencode/ui");
@@ -114,7 +114,6 @@ function render(v, ctrl) {
     const { I18n, Dialog, System, Qr, rev, addressEditor } = ctrl;
     const uiState = ctrl.ui;
     const machine = ctrl.getMachine();
-    const devicesMode = s.devices === true;
 
     function close() {
         uiState.editing = false;
@@ -236,9 +235,9 @@ function render(v, ctrl) {
     const copyView = ctrl.copyView(url);
     const wordsCopyView = ctrl.wordsCopyView(code);
     if (d.status === "ready") {
-        if (devicesMode) {
+        if (d.p2p === true) {
             // CLI layout: links (tunnel first, LAN, then loopback), QR code (reachable URLs if any,
-            // else loopback), four words prominently below the QR with copy button, and inline note
+            // else loopback), pairing code prominently below the QR with copy button, and inline note
             // when only loopback URLs exist.
             const orderedUrls = Array.isArray(d.urls) ? d.urls : d.address ? [d.address] : [];
             const links = Array.isArray(d.links) && d.links.length > 0 ? d.links : d.url ? [d.url] : [];
@@ -249,6 +248,15 @@ function render(v, ctrl) {
             };
             if (d.hostname) {
                 qrPayload.name = d.hostname;
+            }
+            const relays = Array.isArray(d.relays)
+                ? d.relays.map((r) => (typeof r === "string" ? r.trim() : "")).filter((r) => r.length > 0)
+                : [];
+            if (
+                relays.length > 0 &&
+                !(relays.length === 1 && relays[0].replace(/\/+$/, "") === "wss://p2p.anoma.ly/ws")
+            ) {
+                qrPayload.relays = relays;
             }
             if (links.length > 0) {
                 body.push(
@@ -285,7 +293,7 @@ function render(v, ctrl) {
                     ]),
                 ])
             );
-            // Prominent four-word pairing code below the QR with a dedicated Copy button.
+            // Prominent pairing code below the QR with a dedicated Copy button.
             body.push(
                 ui.row(
                     {

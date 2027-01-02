@@ -84,7 +84,7 @@ test "mistral_chat_encode_request normalizes tool IDs, reserves valid IDs, sets 
 
     // Dispatched through try_encode_request when config.id == "mistral".
     let .Some(preset) = provider_preset("mistral") else { assert false; return }
-    let cfg = preset.to_config("sk-m", "mistral-large-latest")
+    let cfg = provider_preset_to_config(preset, "sk-m", "mistral-large-latest")
     assert try_encode_request(req, cfg)? == body
 
     // Mutual exclusion of options.reasoning_effort and options.prompt_mode.
@@ -161,14 +161,14 @@ test "mistral_chat_encode_request omits unsigned/invalid thinking, wraps leading
     assert rejected_media
 
     let .Some(preset) = provider_preset("mistral") else { assert false; return }
-    let cfg = preset.to_config("sk-m", "mistral-large-latest")
+    let cfg = provider_preset_to_config(preset, "sk-m", "mistral-large-latest")
     let rejected_dispatch = try {
         let _ = try_encode_request(bad_media, cfg)?
         false
     } catch { Error { kind, .. } => kind == .InvalidRequest }
     assert rejected_dispatch
     let rejected_post = try {
-        let _ = cfg.build_post(bad_media)?
+        let _ = provider_config_build_post(cfg, bad_media)?
         false
     } catch { Error { kind, message, .. } => kind == .InvalidRequest && message.contains("video/mp4") }
     assert rejected_post
@@ -211,18 +211,18 @@ test "mistral_chat_encode_request_with encodes image_url, document_url, and inli
 
 test "mistral_chat decodes thinking chunks, tool IDs, object args, reasoning_tokens, and dispatches via CodecState.for_config" {
     let .Some(preset) = provider_preset("mistral") else { assert false; return }
-    let cfg = preset.to_config("sk-m", "magistral-medium-latest")
-    let st = CodecState.for_config(cfg)
+    let cfg = provider_preset_to_config(preset, "sk-m", "magistral-medium-latest")
+    let st = codec_state_for_config(cfg)
     let out: Vec<StreamEvent> = []
-    st.feed("{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"step 1\"}]},{\"type\":\"text\",\"text\":\"ok\"}]}}]}", mut out)?
-    st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":{\"x\":1}}}]}}]}", mut out)?
-    st.feed("{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"null\",\"function\":{\"name\":\"calc\"}}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,\"num_cached_tokens\":25,\"completion_tokens_details\":{\"reasoning_tokens\":15}}}", mut out)?
-    st.feed("[DONE]", mut out)?
-    st.finish(mut out, .RequireReason)?
+    codec_state_feed(mut st, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"step 1\"}]},{\"type\":\"text\",\"text\":\"ok\"}]}}]}", mut out)?
+    codec_state_feed(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":{\"x\":1}}}]}}]}", mut out)?
+    codec_state_feed(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"null\",\"function\":{\"name\":\"calc\"}}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,\"num_cached_tokens\":25,\"completion_tokens_details\":{\"reasoning_tokens\":15}}}", mut out)?
+    codec_state_feed(mut st, "[DONE]", mut out)?
+    codec_state_finish(mut st, mut out, .RequireReason)?
 
-    assert st.finish_reason() == .Some(.ToolCalls)
-    assert st.raw_finish() == "stop"
-    let u = st.usage()
+    assert codec_state_finish_reason(st) == .Some(.ToolCalls)
+    assert codec_state_raw_finish(st) == "stop"
+    let u = codec_state_usage(st)
     assert u.input_tokens == 100u64
     assert u.output_tokens == 40u64
     assert u.cache_read_tokens == 25u64
@@ -258,7 +258,7 @@ test "mistral_chat maps model_length, network_error, late content, and missing t
         false
     } catch { Error { kind, .. } => kind == .InvalidOutput }
     assert late_err
-    assert st_len.finish_reason() == .Some(.Length)
+    assert mistral_chat_finish_reason(st_len) == .Some(.Length)
 
     let st_net = mistral_chat_state_new()
     let out_net: Vec<StreamEvent> = []
@@ -290,8 +290,8 @@ test "mistral_chat maps model_length, network_error, late content, and missing t
     mistral_chat_feed_data(mut st_trunc, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":null}],\"tool_calls\":[{\"index\":0,\"id\":\"AbC123xYz\",\"function\":{\"name\":\"calc\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}", mut out_trunc)?
     mistral_chat_feed_data(mut st_trunc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"model_length\"}],\"usage\":{\"prompt_tokens\":10.0,\"completion_tokens\":5.5}}", mut out_trunc)?
     mistral_chat_finish(mut st_trunc, mut out_trunc, .RequireReason)?
-    assert st_trunc.usage().input_tokens == 10u64
-    assert st_trunc.usage().output_tokens == 5u64
+    assert mistral_chat_usage(st_trunc).input_tokens == 10u64
+    assert mistral_chat_usage(st_trunc).output_tokens == 5u64
     for i: u64 in 0u64..out_trunc.len() {
         assert !(out_trunc[i] is .ToolInputEnd)
         assert !(out_trunc[i] is .ToolCall)

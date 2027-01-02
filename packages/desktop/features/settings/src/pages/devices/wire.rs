@@ -4,26 +4,21 @@
 use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum DeviceKind {
-    Worker,
+pub enum CapabilityBadge {
     Client,
-    Legacy,
+    Worker,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceConnection {
-    BloodP2p { path: Option<String>, rtt: Option<u32> },
-    WebSocket,
+    P2p { path: Option<String>, rtt: Option<u32> },
     Http,
-    P2p,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum DeviceStatus {
     Online {
         version: Option<String>,
-        os: Option<String>,
-        arch: Option<String>,
         connection: Option<DeviceConnection>,
     },
     Offline,
@@ -37,8 +32,9 @@ pub enum DeviceStatus {
 pub struct DeviceInfo {
     pub id: String,
     pub name: Option<String>,
-    pub role: String,
-    pub kind: DeviceKind,
+    pub worker_name: Option<String>,
+    pub capability: CapabilityBadge,
+    pub legacy: bool,
     pub platform: Option<String>,
     pub paired_at: Option<i64>,
     pub last_seen: Option<i64>,
@@ -47,13 +43,20 @@ pub struct DeviceInfo {
     pub status: DeviceStatus,
 }
 
+impl DeviceInfo {
+    pub fn is_worker(&self) -> bool {
+        !self.legacy && self.capability == CapabilityBadge::Worker
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PairIssued {
     pub id: Option<String>,
     pub code: String,
     pub expires_in: u64,
-    pub words: bool,
     pub urls: Vec<String>,
+    pub relays: Vec<String>,
+    pub p2p_pairing: bool,
     pub hostname: Option<String>,
     pub version: Option<String>,
 }
@@ -61,6 +64,8 @@ pub struct PairIssued {
 #[derive(Clone, Debug, Default)]
 pub struct ServerPairInfo {
     pub urls: Vec<String>,
+    pub relays: Vec<String>,
+    pub p2p_pairing: bool,
     pub hostname: Option<String>,
     pub version: Option<String>,
 }
@@ -76,8 +81,14 @@ pub enum DevicesLoadOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PairPollOutcome {
     Pending,
-    Paired { device_name: Option<String> },
-    Ended { reason: String },
+    Paired {
+        device_name: Option<String>,
+        capability: Option<CapabilityBadge>,
+        platform: Option<String>,
+    },
+    Ended {
+        reason: String,
+    },
 }
 
 fn non_empty_str(v: Option<&Value>) -> Option<String> {
@@ -87,10 +98,21 @@ fn non_empty_str(v: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn parse_capability(v: Option<&Value>) -> Option<CapabilityBadge> {
+    let raw = v?.as_str()?.trim();
+    if raw.eq_ignore_ascii_case("worker") {
+        Some(CapabilityBadge::Worker)
+    } else if raw.eq_ignore_ascii_case("client") {
+        Some(CapabilityBadge::Client)
+    } else {
+        None
+    }
+}
+
 fn parse_connection(v: Option<&Value>) -> Option<DeviceConnection> {
     let obj = v?.as_object()?;
     match obj.get("type").and_then(Value::as_str)? {
-        "blood-p2p" => {
+        "p2p" => {
             let route = obj.get("route").and_then(Value::as_object);
             let path = route.and_then(|r| non_empty_str(r.get("path")));
             let rtt = route
@@ -98,11 +120,9 @@ fn parse_connection(v: Option<&Value>) -> Option<DeviceConnection> {
                 .and_then(Value::as_f64)
                 .filter(|n| n.is_finite() && *n >= 0.0)
                 .map(|n| n.round() as u32);
-            Some(DeviceConnection::BloodP2p { path, rtt })
+            Some(DeviceConnection::P2p { path, rtt })
         }
-        "websocket" => Some(DeviceConnection::WebSocket),
         "http" => Some(DeviceConnection::Http),
-        "p2p" => Some(DeviceConnection::P2p),
         _ => None,
     }
 }
@@ -114,8 +134,6 @@ fn parse_status(v: Option<&Value>) -> DeviceStatus {
     match obj.get("type").and_then(Value::as_str) {
         Some("online") => DeviceStatus::Online {
             version: non_empty_str(obj.get("version")),
-            os: non_empty_str(obj.get("os")),
-            arch: non_empty_str(obj.get("arch")),
             connection: parse_connection(obj.get("connection")),
         },
         Some("unpaired") => DeviceStatus::Unpaired,
@@ -158,20 +176,14 @@ pub fn parse_devices_response(value: &Value) -> Vec<DeviceInfo> {
     for item in items {
         let Some(obj) = item.as_object() else { continue };
         let Some(id) = non_empty_str(obj.get("id")) else { continue };
-        let kind = match obj.get("kind").and_then(Value::as_str) {
-            Some("worker") => DeviceKind::Worker,
-            Some("legacy") => DeviceKind::Legacy,
-            _ => DeviceKind::Client,
-        };
-        let role = non_empty_str(obj.get("role")).unwrap_or_else(|| match kind {
-            DeviceKind::Worker => "worker".to_owned(),
-            DeviceKind::Client | DeviceKind::Legacy => "client".to_owned(),
-        });
+        let capability = parse_capability(obj.get("capability")).unwrap_or(CapabilityBadge::Client);
+        let legacy = obj.get("legacy").and_then(Value::as_bool).unwrap_or(false);
         out.push(DeviceInfo {
             id,
             name: non_empty_str(obj.get("name")),
-            role,
-            kind,
+            worker_name: non_empty_str(obj.get("workerName")),
+            capability,
+            legacy,
             platform: non_empty_str(obj.get("platform")),
             paired_at: obj.get("pairedAt").and_then(Value::as_i64),
             last_seen: obj.get("lastSeen").and_then(Value::as_i64),
@@ -188,41 +200,44 @@ pub fn parse_devices_response(value: &Value) -> Vec<DeviceInfo> {
 
 pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIssued> {
     let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object())?;
-    let code = non_empty_str(obj.get("code"))?;
+    let code = non_empty_str(obj.get("code")).filter(|c| opencode_kit::pairing::is_pair_token(c))?;
     let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
-    let id = non_empty_str(obj.get("id"));
-    let words = obj.get("words").and_then(Value::as_bool).unwrap_or(false)
-        || (code.split('-').count() == 4
-            && code
-                .split('-')
-                .all(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_lowercase())));
+    let id = obj
+        .get("experimental")
+        .and_then(Value::as_object)
+        .and_then(|exp| non_empty_str(exp.get("id")));
     Some(PairIssued {
         id,
         code,
         expires_in,
-        words,
         urls: info.urls,
+        relays: info.relays,
+        p2p_pairing: info.p2p_pairing,
         hostname: info.hostname,
         version: info.version,
     })
 }
 
 pub fn parse_server_pair_info(value: &Value) -> ServerPairInfo {
-    let urls = value
-        .get("urls")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let string_list = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let urls = string_list(value.get("urls"));
+    let devices = value.get("experimental").and_then(|v| v.get("devices"));
+    let relays = string_list(devices.and_then(|v| v.get("relays")));
+    let p2p_pairing = devices.and_then(|v| v.get("p2pPairing")).and_then(Value::as_bool).unwrap_or(false);
     let hostname = non_empty_str(value.get("hostname"));
     let version = non_empty_str(value.get("version"));
-    ServerPairInfo { urls, hostname, version }
+    ServerPairInfo { urls, relays, p2p_pairing, hostname, version }
 }
 
 pub fn parse_pair_status(value: &Value) -> PairPollOutcome {
@@ -232,16 +247,16 @@ pub fn parse_pair_status(value: &Value) -> PairPollOutcome {
     };
     match obj.get("status").and_then(Value::as_str) {
         Some("paired") => {
-            let device_name = obj
-                .get("device")
-                .and_then(Value::as_object)
-                .and_then(|d| non_empty_str(d.get("name")).or_else(|| non_empty_str(d.get("id"))));
-            PairPollOutcome::Paired { device_name }
+            let dev = obj.get("device").and_then(Value::as_object);
+            let device_name = dev.and_then(|d| non_empty_str(d.get("name")).or_else(|| non_empty_str(d.get("id"))));
+            let platform = dev.and_then(|d| non_empty_str(d.get("platform")));
+            let capability = dev.and_then(|d| parse_capability(d.get("capability")));
+            PairPollOutcome::Paired { device_name, capability, platform }
         }
         Some("expired") => PairPollOutcome::Ended { reason: "Code expired.".to_owned() },
         Some("guess_limit") => PairPollOutcome::Ended { reason: "Code cancelled after too many invalid attempts.".to_owned() },
         Some("policy") => PairPollOutcome::Ended {
-            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Pairing was disabled by policy.".to_owned()),
+            reason: non_empty_str(obj.get("message")).unwrap_or_else(|| "Linking was disabled by policy.".to_owned()),
         },
         Some("cancelled") => PairPollOutcome::Ended { reason: "Code cancelled.".to_owned() },
         _ => PairPollOutcome::Pending,

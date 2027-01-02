@@ -1,0 +1,769 @@
+/// Offline unit tests for the `http.Client`-backed text API, providers, retries, and `agent_loop`
+/// (`namespace ai`, prefix `aict_`).
+namespace ai
+
+priv struct AictSeqState {
+    replies: Vec<http.StubReply> = [],
+    cursor: u64 = 0u64,
+}
+
+priv fn aict_clone_reply(r: http.StubReply) -> http.StubReply {
+    match r {
+        .Ok { status, headers, body } => .Ok {
+            status,
+            headers: headers.clone(),
+            body: body.clone(),
+        },
+        .Err { kind } => .Err { kind: kind.clone() },
+        .BodyErr { status, headers, prefix, kind } => .BodyErr {
+            status,
+            headers: headers.clone(),
+            prefix: prefix.clone(),
+            kind: kind.clone(),
+        },
+    }
+}
+
+priv shareable service AictSeqCtrl {
+    fn push(reply: http.StubReply);
+    fn next() -> Option<http.StubReply>;
+}
+
+priv layer AictSeqMem: AictSeqCtrl {
+    let state: std.sync.Shared<std.sync.Mutex<AictSeqState>> =
+        std.sync.Shared.new_mutex<AictSeqState>(AictSeqState {})
+
+    fn push(reply: http.StubReply) {
+        std.sync.Shared.with_mutex<AictSeqState, ()>(state, |mut st: AictSeqState| {
+            st.replies.push(aict_clone_reply(reply))
+        })
+    }
+
+    fn next() -> Option<http.StubReply> {
+        let out: Option<http.StubReply> = .None
+        std.sync.Shared.with_mutex<AictSeqState, ()>(state, |mut st: AictSeqState| {
+            if st.cursor < st.replies.len() {
+                let idx = st.cursor
+                st.cursor += 1u64
+                out = .Some(aict_clone_reply(st.replies[idx]))
+            }
+        })
+        out
+    }
+}
+
+priv fn aict_apply_next() needs { http.ClientStubCtrl, AictSeqCtrl } {
+    let .Some(reply) = AictSeqCtrl.next() else { return }
+    http.ClientStubCtrl.clear_routes()
+    http.ClientStubCtrl.set_default_reply(.Some(reply))
+}
+
+/// Thin wrapper over `http.Client.Stub` that pops the next queued `StubReply` before each `open`.
+priv layer AictSeqClient: http.Client needs { http.Client, http.ClientStubCtrl, AictSeqCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        aict_apply_next()
+        http.Client.open(req)?
+    }
+
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        http.Client.read_body(mut handle, max_bytes)?
+    }
+
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } {
+        http.Client.close_body(move handle)?
+    }
+
+    fn execute_all(
+        reqs: [http.ClientRequest],
+        max_in_flight: u64,
+    ) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let _ = max_in_flight
+        let out: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        for req in reqs {
+            aict_apply_next()
+            let res: Result<http.ClientResponse, http.ClientError> = try http.Client.execute(req)
+            out.push(move res)
+        }
+        out
+    }
+    ..
+}
+
+/// Custom test service proving `agent_loop`'s inline callback inherits caller `needs`.
+priv service AictLookup {
+    fn fetch(key: str) -> str;
+}
+
+priv layer AictLookupStub: AictLookup {
+    fn fetch(key: str) -> str {
+        "value:${key}"
+    }
+}
+
+priv fn aict_str_bytes(s: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(s.len())
+    for i in 0u64..s.len() {
+        out.push(s.byte(i))
+    }
+    out
+}
+
+priv fn aict_reply(status: u16, body: str) -> http.StubReply {
+    http.StubReply.Ok { status, body: aict_str_bytes(body) }
+}
+
+priv fn aict_reply_hdr(status: u16, name: str, value: str, body: str) -> http.StubReply fails { http.InvalidHeader } {
+    let h = http.ClientHeaders.new()
+    h.set(name, value)?
+    http.StubReply.Ok { status, headers: move h, body: aict_str_bytes(body) }
+}
+
+priv fn aict_anthropic_text_sse(text: str) -> str {
+    let s = "event: message_start\n"
+    s.push("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10,\"output_tokens\":0}}}\n\n")
+    s.push("event: content_block_start\n")
+    s.push("data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n")
+    s.push("event: content_block_delta\n")
+    s.push("data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"${text}\"}}\n\n")
+    s.push("event: content_block_stop\n")
+    s.push("data: {\"type\":\"content_block_stop\",\"index\":0}\n\n")
+    s.push("event: message_delta\n")
+    s.push("data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":3}}\n\n")
+    s.push("event: message_stop\n")
+    s.push("data: {\"type\":\"message_stop\"}\n\n")
+    s
+}
+
+priv fn aict_openai_chat_text_sse(text: str) -> str {
+    let s = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"${text}\"},\"finish_reason\":null}]}\n\n"
+    s.push("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":4,\"completion_tokens\":2,\"total_tokens\":6}}\n\n")
+    s.push("data: [DONE]\n\n")
+    s
+}
+
+priv fn aict_openai_chat_tool_sse(call_id: str, name: str, args: str) -> str {
+    let s = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"tool_calls\":[{\"index\":0,\"id\":\"${call_id}\",\"type\":\"function\",\"function\":{\"name\":\"${name}\",\"arguments\":\"${args}\"}}]},\"finish_reason\":null}]}\n\n"
+    s.push("data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":3,\"total_tokens\":8}}\n\n")
+    s.push("data: [DONE]\n\n")
+    s
+}
+
+priv fn aict_push_aws_str_hdr(mut hb: std.bytes.Bytes, name: str, value: str) {
+    hb.push_byte(name.len().to_u8())
+    hb.push_str(name)
+    hb.push_byte(7u8)
+    let vlen = value.len()
+    hb.push_byte(((vlen >> 8u64) & 0xFFu64).to_u8())
+    hb.push_byte((vlen & 0xFFu64).to_u8())
+    hb.push_str(value)
+}
+
+priv fn aict_aws_event_frame(event_type: str, payload: str) -> Vec<u8> {
+    let hb = std.bytes.Bytes.new()
+    aict_push_aws_str_hdr(mut hb, ":message-type", "event")
+    aict_push_aws_str_hdr(mut hb, ":event-type", event_type)
+    aict_push_aws_str_hdr(mut hb, ":content-type", "application/json")
+    let total_len = 12u64 + hb.len() + payload.len() + 4u64
+    let out = std.bytes.Bytes.with_capacity(total_len)
+    out.push_u32_be(total_len.to_u32())
+    out.push_u32_be(hb.len().to_u32())
+    let pcrc = std.hash.crc32(out.view_range(0u64, 8u64))
+    out.push_u32_be(pcrc)
+    out.push_bytes(hb.view_of())
+    out.push_str(payload)
+    let mcrc = std.hash.crc32(out.view_of())
+    out.push_u32_be(mcrc)
+    let v: Vec<u8> = Vec.with_capacity(out.len())
+    for i in 0u64..out.len() {
+        v.push(out.byte(i))
+    }
+    v
+}
+
+test "text and generate over http.Client.Stub with identity encoding" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/messages", 200u16, aict_anthropic_text_sse("hello world"))
+        let model = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let reply = text(model, "hi", system: "Be brief.", max_tokens: .Some(64u64))?
+        assert reply == "hello world"
+
+        let res = generate(model, [Message.user("hi")])?
+        assert res.text() == "hello world"
+        assert res.finish_reason == .Stop
+        assert res.usage.input_tokens == 10u64
+        assert res.usage.output_tokens == 3u64
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 2u64
+        assert reqs[0].headers.get("Accept-Encoding") == .Some("identity")
+        assert reqs[0].headers.get("x-api-key") == .Some("sk-test")
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "stream reads chunked SSE and closes body cleanly" {
+    let stub = http.ClientStubConfig.empty().with_chunk_size(7u64)
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/messages", 200u16, aict_anthropic_text_sse("chunked"))
+        let model = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let got = ""
+        {
+            let st = stream(model, [Message.user("hi")])?
+            defer TextStream.close(move st)
+            loop {
+                let .Some(ev) = st.next()? else { break }
+                if ev is .TextDelta { text: delta, .. } {
+                    got.push(delta)
+                }
+            }
+        }
+        assert got == "chunked"
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "stream decodes chunked Bedrock Converse AWS event-stream with SigV4" {
+    let wire: Vec<u8> = []
+    wire.append_move(aict_aws_event_frame("messageStart", "{\"role\":\"assistant\"}"))
+    wire.append_move(aict_aws_event_frame("contentBlockDelta", "{\"contentBlockIndex\":0,\"delta\":{\"text\":\"from bedrock\"}}"))
+    wire.append_move(aict_aws_event_frame("contentBlockStop", "{\"contentBlockIndex\":0}"))
+    wire.append_move(aict_aws_event_frame("messageStop", "{\"stopReason\":\"end_turn\"}"))
+    wire.append_move(aict_aws_event_frame("metadata", "{\"usage\":{\"inputTokens\":7,\"outputTokens\":2,\"totalTokens\":9}}"))
+
+    let stub = http.ClientStubConfig.empty().with_chunk_size(11u64)
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_bytes(
+            http.Method.Post,
+            http.StubMatch.Exact { path: "/model/test-model/converse-stream" },
+            200u16,
+            move wire,
+        )
+        let model = amazon_bedrock(
+            aws_region: "us-east-1",
+            auth: .Aws {
+                access_key_id: std.Redacted.new("AKIAIOSFODNN7EXAMPLE"),
+                secret_access_key: std.Redacted.new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            },
+        ).model("test-model")
+        let res = generate(model, [Message.user("hi")])?
+        assert res.text() == "from bedrock"
+        assert res.finish_reason == .Stop
+        assert res.usage.input_tokens == 7u64
+        assert res.usage.output_tokens == 2u64
+
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        let auth_hdr = reqs[0].headers.get("Authorization") ?? ""
+        assert auth_hdr.starts_with("AWS4-HMAC-SHA256 ")
+        assert reqs[0].headers.get("x-amz-date") == .Some("19700101T000000Z")
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "unified dispatch supports Cohere v2, Google Interactions, and Mistral Chat" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        let coh_sse = "event: message-start\ndata: {\"id\":\"1\",\"type\":\"message-start\",\"delta\":{\"message\":{\"role\":\"assistant\"}}}\n\n"
+        coh_sse.push("event: content-start\ndata: {\"type\":\"content-start\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"type\":\"text\",\"text\":\"\"}}}}\n\n")
+        coh_sse.push("event: content-delta\ndata: {\"type\":\"content-delta\",\"index\":0,\"delta\":{\"message\":{\"content\":{\"text\":\"cohere ok\"}}}}\n\n")
+        coh_sse.push("event: content-end\ndata: {\"type\":\"content-end\",\"index\":0}\n\n")
+        coh_sse.push("event: message-end\ndata: {\"type\":\"message-end\",\"delta\":{\"finish_reason\":\"COMPLETE\",\"usage\":{\"tokens\":{\"input_tokens\":2,\"output_tokens\":2}}}}\n\n")
+        http.ClientStubCtrl.on_post("/v2/chat", 200u16, coh_sse)
+
+        let gi_sse = "event: content.start\ndata: {\"event_type\":\"content.start\",\"index\":0,\"content\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        gi_sse.push("event: content.delta\ndata: {\"event_type\":\"content.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"gi ok\"}}\n\n")
+        gi_sse.push("event: content.stop\ndata: {\"event_type\":\"content.stop\",\"index\":0}\n\n")
+        gi_sse.push("event: interaction.completed\ndata: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"i1\",\"status\":\"completed\"}}\n\n")
+        http.ClientStubCtrl.on_post("/v1beta/interactions", 200u16, gi_sse)
+
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, aict_openai_chat_text_sse("mistral ok"))
+
+        let key = std.Redacted.new("k")
+        assert text(cohere(auth: .ApiKey(aipr_clone_redacted(key))).model("test-model"), "hi")? == "cohere ok"
+        assert text(google(auth: .ApiKey(aipr_clone_redacted(key)), protocol: .Some(.GoogleInteractions)).model("test-model"), "hi")? == "gi ok"
+        assert text(mistral(auth: .ApiKey(key)).model("test-model"), "hi")? == "mistral ok"
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "agent_loop callback inherits caller custom service and sums usage" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed, AictLookupStub } {
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_tool_sse("call_1", "lookup", "{\\\"key\\\":\\\"alpha\\\"}")))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("done")))
+
+        let model = openai(auth: .ApiKey(std.Redacted.new("sk-test")), protocol: .Some(.OpenAiChat)).model("test-model")
+        let tools: Vec<Tool> = [
+            Tool {
+                name: "lookup",
+                description: "Look up a key",
+                parameters_json: r#"{"type":"object","properties":{"key":{"type":"string"}}}"#,
+            },
+        ]
+        let seen = ""
+        let res = agent_loop(
+            model,
+            [Message.user("look up alpha")],
+            LoopOptions { tools, max_steps: 4u64 },
+        ) { call =>
+            let val = AictLookup.fetch(call.name)
+            seen = val.clone()
+            .Ok(val)
+        }?
+        assert seen == "value:lookup"
+        assert res.text() == "done"
+        assert res.usage.input_tokens == 9u64
+        assert res.usage.output_tokens == 5u64
+        assert http.ClientStubCtrl.request_count() == 2u64
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "caller-driven step loop with pending_calls and append_step" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_tool_sse("call_1", "ping", "{}")))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("pong")))
+
+        let model = openai_compatible("https://example.test/v1", auth: .Keyless).model("test-model")
+        let msgs: Vec<Message> = [Message.user("ping")]
+        let step1 = generate(model, msgs)?
+        let calls = step1.pending_calls()
+        assert calls.len() == 1u64
+        assert calls[0].call.name == "ping"
+        msgs = append_step(move msgs, step1, [.Ok("ok")])?
+        assert msgs.len() == 3u64
+        let step2 = generate(model, msgs)?
+        assert step2.pending_calls().len() == 0u64
+        assert step2.text() == "pong"
+    }
+}
+
+test "retry handles 429, 529, x-should-retry, QuotaExceeded, pre-first-event SSE error, and max_retries 0" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let model = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+
+        // 429 RateLimit with retry-after-ms, then 529 overloaded, then 200 OK.
+        AictSeqCtrl.push(aict_reply_hdr(429u16, "retry-after-ms", "10", "{\"error\":{\"type\":\"rate_limit_error\",\"message\":\"slow down\"}}")?)
+        AictSeqCtrl.push(aict_reply(529u16, "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}"))
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("recovered")))
+        assert text(model, "hi")? == "recovered"
+        assert http.ClientStubCtrl.request_count() == 3u64
+
+        // 429 QuotaExceeded must NOT retry.
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aict_reply(429u16, "{\"error\":{\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\",\"message\":\"quota exceeded\"}}"))
+        let quota_res: Result<str, Error> = try text(model, "hi")
+        match quota_res {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.kind == .QuotaExceeded
+                assert !e.is_retryable()
+            },
+        }
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // x-should-retry: false suppresses retry on 503.
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aict_reply_hdr(503u16, "x-should-retry", "false", "{\"error\":{\"message\":\"no retry\"}}")?)
+        let no_retry: Result<str, Error> = try text(model, "hi")
+        assert no_retry is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1u64
+
+        // x-should-retry: true enables retry on 400.
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aict_reply_hdr(400u16, "x-should-retry", "true", "{\"error\":{\"message\":\"try again\"}}")?)
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("ok")))
+        assert text(model, "hi")? == "ok"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // Pre-first-event SSE error retries and succeeds.
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aict_reply(200u16, "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n"))
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("after sse err")))
+        assert text(model, "hi")? == "after sse err"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // max_retries: 0 disables retries.
+        http.ClientStubCtrl.clear_requests()
+        AictSeqCtrl.push(aict_reply(529u16, "{\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}"))
+        let disabled: Result<str, Error> = try text(model, "hi", retry: RetryOptions { max_retries: 0u64 })
+        assert disabled is .Err(_)
+        assert http.ClientStubCtrl.request_count() == 1u64
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "compact and can_compact target /responses/compact" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        let oai = openai(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let ant = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        assert can_compact(oai)
+        assert !can_compact(ant)
+
+        let body = "{\"id\":\"cmp_1\",\"object\":\"response.compaction\",\"output\":[{\"id\":\"it_1\",\"type\":\"compaction\",\"encrypted_content\":\"enc\"}],\"usage\":{\"input_tokens\":12,\"output_tokens\":4,\"total_tokens\":16}}"
+        http.ClientStubCtrl.on_post("/v1/responses/compact", 200u16, body)
+        let res = compact(oai, "[]")?
+        assert res.id == "cmp_1"
+        assert res.output.len() == 1u64
+        assert res.usage.total_tokens == 16u64
+    }
+}
+
+test "from_env, with_env, std.Redacted, Error Show, and all 38 providers" {
+    assert Provider.ids().len() == 38u64
+
+    let secret = std.Redacted.new("super-secret-token")
+    let auth = Auth.ApiKey(secret)
+    let shown_auth = "${auth}"
+    assert shown_auth.contains("<REDACTED>")
+    assert !shown_auth.contains("super-secret-token")
+
+    let err = Error { kind: .RateLimit, status: 429u16, message: "slow down", retryable: true }
+    let shown_err = "${err}"
+    assert shown_err.contains("429")
+    assert shown_err.contains("slow down")
+    assert err.is_retryable()
+    assert !err.is_context_overflow()
+
+    // Smoke-check all 38 named constructors exist and return distinct canonical IDs.
+    let all: Vec<Provider> = [
+        alibaba(), amazon_bedrock(), anthropic(), anthropic_compatible("https://example.test/v1"),
+        assemblyai(), azure(), baseten(), byteplus(), cartesia(), cerebras(),
+        cloudflare_ai_gateway(), cloudflare_workers_ai(), cohere(), deepgram(), deepinfra(),
+        deepseek(), digitalocean(), elevenlabs(), fireworks(), google(), google_vertex(),
+        groq(), meta(), minimax(), mistral(), moonshot(), openai(),
+        openai_compatible("https://example.test/v1"), opencode(), openrouter(), togetherai(),
+        typesafe_ai(), venice(), vercel_ai_gateway(), volcengine(), xai(), zai(), zai_coding_plan(),
+    ]
+    assert all.len() == 38u64
+    let ap = anthropic(auth: .ApiKey(std.Redacted.new("super-secret-token")))
+    let shown_p = "${ap}"
+    assert shown_p == "Provider(anthropic)"
+
+    let env = std.sys.EnvMap.from([("GEMINI_API_KEY", "gem-secret")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let g1 = google().with_env()?
+        assert g1.id() == "google"
+        let g2 = Provider.from_env("google")?
+        assert g2.id() == "google"
+        let missing: Result<Provider, Error> = try Provider.from_env("openai")
+        match missing {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.kind == .Authentication,
+        }
+    }
+
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        let dg = deepgram(auth: .ApiKey(std.Redacted.new("k"))).model("test-model")
+        let res: Result<str, Error> = try text(dg, "hi")
+        match res {
+            .Ok(_) => assert false,
+            .Err(e) => assert e.kind == .Unsupported,
+        }
+    }
+}
+
+test "Auth.Unset and empty credentials fail with Authentication before HTTP while Keyless omits auth" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), std.sys.Clock.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/chat/completions", 200u16, aict_openai_chat_text_sse("ok"))
+
+        // Unset default fails before touching http.Client across text, compatible, media, and codec.
+        let unset_oai: Result<str, Error> = try text(openai().model("gpt-6-luna"), "hi")
+        match unset_oai {
+            .Ok(_) => assert false,
+            .Err(e) => {
+                assert e.kind == .Authentication
+                assert e.message.contains("openai")
+                assert e.message.contains(".with_env()")
+            },
+        }
+        let unset_compat: Result<str, Error> =
+            try text(openai_compatible("https://example.test/v1").model("m"), "hi")
+        assert unset_compat is .Err(Error { kind: .Authentication, .. })
+        let unset_ant_compat: Result<str, Error> =
+            try text(anthropic_compatible("https://example.test/v1").model("m"), "hi")
+        assert unset_ant_compat is .Err(Error { kind: .Authentication, .. })
+        let unset_bedrock: Result<str, Error> = try text(amazon_bedrock().model("m"), "hi")
+        assert unset_bedrock is .Err(Error { kind: .Authentication, .. })
+        let unset_embed: Result<EmbeddingResponse, Error> =
+            try embed(openai().embedding("m")?, ["hi"])
+        assert unset_embed is .Err(Error { kind: .Authentication, .. })
+        let unset_compact: Result<CompactResponse, Error> =
+            try compact(openai().model("gpt-6-luna"), "[]")
+        assert unset_compact is .Err(Error { kind: .Authentication, .. })
+        let unset_codec: Result<http.ClientRequest, Error> =
+            try ai.codec.encode_request(openai().model("gpt-6-luna"), [Message.user("hi")])
+        assert unset_codec is .Err(Error { kind: .Authentication, .. })
+
+        // Explicit empty credentials fail with Authentication and never fall back to env.
+        let empty_key: Result<str, Error> =
+            try text(openai(auth: .ApiKey(std.Redacted.new(""))).model("gpt-6-luna"), "hi")
+        assert empty_key is .Err(Error { kind: .Authentication, .. })
+        let empty_bearer: Result<str, Error> =
+            try text(openai(auth: .Bearer(std.Redacted.new(""))).model("gpt-6-luna"), "hi")
+        assert empty_bearer is .Err(Error { kind: .Authentication, .. })
+        let empty_media_key: Result<EmbeddingResponse, Error> =
+            try embed(openai(auth: .ApiKey(std.Redacted.new(""))).embedding("m")?, ["hi"])
+        assert empty_media_key is .Err(Error { kind: .Authentication, .. })
+        let empty_aws: Result<str, Error> = try text(
+            amazon_bedrock(auth: .Aws {
+                access_key_id: std.Redacted.new("AKIA"),
+                secret_access_key: std.Redacted.new(""),
+            }).model("m"),
+            "hi",
+        )
+        assert empty_aws is .Err(Error { kind: .Authentication, .. })
+        assert http.ClientStubCtrl.request_count() == 0u64
+
+        // with_env leaves explicit Keyless and explicit empty ApiKey untouched.
+        let env = std.sys.EnvMap.from([("OPENAI_API_KEY", "env-secret")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let kept_empty = openai(auth: .ApiKey(std.Redacted.new(""))).with_env()?
+            let r_empty: Result<str, Error> = try text(kept_empty.model("gpt-6-luna"), "hi")
+            assert r_empty is .Err(Error { kind: .Authentication, .. })
+            assert http.ClientStubCtrl.request_count() == 0u64
+
+            let kept_keyless = openai(auth: .Keyless, protocol: .Some(.OpenAiChat)).with_env()?
+            assert text(kept_keyless.model("gpt-6-luna"), "hi")? == "ok"
+        }
+
+        // Explicit Keyless sends no Authorization header.
+        let reqs = http.ClientStubCtrl.requests()
+        assert reqs.len() == 1u64
+        assert reqs[0u64].headers.get("Authorization") is .None
+    }
+}
+
+test "default timeouts match 300s headers and 900s idle" {
+    let to = TextOptions {}
+    let lo = LoopOptions {}
+    let co = CompactOptions {}
+    let io = ImageOptions {}
+    assert to.timeout.headers_ms == 300_000u64 && to.timeout.idle_ms == 900_000u64 && to.timeout.total_ms == 0u64
+    assert lo.timeout.headers_ms == 300_000u64 && lo.timeout.idle_ms == 900_000u64 && lo.timeout.total_ms == 0u64
+    assert co.timeout.headers_ms == 300_000u64 && co.timeout.idle_ms == 900_000u64 && co.timeout.total_ms == 0u64
+    assert io.timeout.headers_ms == 300_000u64 && io.timeout.idle_ms == 900_000u64 && io.timeout.total_ms == 0u64
+}
+
+test "stream finishes at protocol terminal event without reading to EOF" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        // OpenAI Chat: usage chunk between finish_reason and [DONE] is preserved, and the
+        // subsequent read_body (which would fail with Idle timeout) is never issued.
+        let oac_sse = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"done\"},\"finish_reason\":\"stop\"}]}\n\n"
+        oac_sse.push("data: {\"id\":\"c1\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":2,\"total_tokens\":9}}\n\n")
+        oac_sse.push("data: [DONE]\n\n")
+        AictSeqCtrl.push(http.StubReply.BodyErr {
+            status: 200u16,
+            prefix: aict_str_bytes(oac_sse),
+            kind: .Timeout { phase: .Idle },
+        })
+        let oac = openai(auth: .ApiKey(std.Redacted.new("k")), protocol: .Some(.OpenAiChat)).model("m")
+        let res = generate(oac, [Message.user("hi")], retry: RetryOptions { max_retries: 0u64 })?
+        assert res.text() == "done"
+        assert res.usage.input_tokens == 7u64 && res.usage.output_tokens == 2u64
+
+        // OpenAI Chat without [DONE] still reads past finish_reason and hits the body error.
+        let no_done = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"
+        AictSeqCtrl.push(http.StubReply.BodyErr {
+            status: 200u16,
+            prefix: aict_str_bytes(no_done),
+            kind: .Timeout { phase: .Idle },
+        })
+        let r_no_done: Result<str, Error> = try text(oac, "hi", retry: RetryOptions { max_retries: 0u64 })
+        assert r_no_done is .Err(Error { kind: .Timeout, .. })
+
+        // OpenAI Responses stops at response.completed without waiting for EOF.
+        let oar_sse = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":[]}}\n\n"
+        AictSeqCtrl.push(http.StubReply.BodyErr {
+            status: 200u16,
+            prefix: aict_str_bytes(oar_sse),
+            kind: .Timeout { phase: .Idle },
+        })
+        let oar = openai(auth: .ApiKey(std.Redacted.new("k"))).model("m")
+        assert text(oar, "hi", retry: RetryOptions { max_retries: 0u64 })? == "ok"
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}
+
+test "stream drains queued events before returning same-chunk error and does not retry" {
+    let stub = http.ClientStubConfig.empty()
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let sse = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
+        sse.push("event: error\ndata: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"boom\"}}\n\n")
+        AictSeqCtrl.push(aict_reply(200u16, sse))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("should not retry")))
+
+        let model = openai(auth: .ApiKey(std.Redacted.new("k")), protocol: .Some(.OpenAiChat)).model("m")
+        let st = stream(model, [Message.user("hi")])?
+        defer TextStream.close(move st)
+
+        let saw_text = ""
+        let saw_err = false
+        loop {
+            let step: Result<Option<StreamEvent>, Error> = try st.next()
+            match move step {
+                .Ok(.Some(.TextDelta { text: t, .. })) => saw_text.push(t),
+                .Ok(.Some(_)) => (),
+                .Ok(.None) => break,
+                .Err(_) => {
+                    saw_err = true
+                    break
+                },
+            }
+        }
+        assert saw_text == "partial"
+        assert saw_err
+        assert http.ClientStubCtrl.request_count() == 1u64
+    }
+}
+
+test "with_env fills Vertex project/location, Bedrock region, and preserves explicit values" {
+    let env = std.sys.EnvMap.from([
+        ("AWS_BEARER_TOKEN_BEDROCK", "br-tok"),
+        ("AWS_REGION", "eu-west-1"),
+        ("AWS_DEFAULT_REGION", "ap-northeast-1"),
+        ("GOOGLE_ACCESS_TOKEN", "vx-tok"),
+        ("GOOGLE_VERTEX_PROJECT", "proj-env"),
+        ("GOOGLE_CLOUD_PROJECT", "proj-fallback"),
+        ("GOOGLE_VERTEX_LOCATION", "europe-west4"),
+    ])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let br_env = Provider.from_env("amazon-bedrock")?
+        let br_req = ai.codec.encode_request(br_env.model("m"), [Message.user("hi")])?
+        assert br_req.url.contains("bedrock-runtime.eu-west-1.amazonaws.com")
+
+        // Explicit us-east-1 is preserved even when AWS_REGION is set.
+        let br_exp = amazon_bedrock(aws_region: "us-east-1").with_env()?
+        let br_exp_req = ai.codec.encode_request(br_exp.model("m"), [Message.user("hi")])?
+        assert br_exp_req.url.contains("bedrock-runtime.us-east-1.amazonaws.com")
+
+        // Explicit auth still fills missing region from env.
+        let br_auth = amazon_bedrock(auth: .Bearer(std.Redacted.new("custom"))).with_env()?
+        let br_auth_req = ai.codec.encode_request(br_auth.model("m"), [Message.user("hi")])?
+        assert br_auth_req.url.contains("bedrock-runtime.eu-west-1.amazonaws.com")
+        assert br_auth_req.headers.get("Authorization") == .Some("Bearer custom")
+
+        // Vertex from_env populates project and location.
+        let vx_env = Provider.from_env("google-vertex")?
+        let vx_req = ai.codec.encode_request(vx_env.model("m"), [Message.user("hi")])?
+        assert vx_req.url.contains("europe-west4-aiplatform.googleapis.com")
+        assert vx_req.url.contains("/projects/proj-env/locations/europe-west4/")
+
+        // Explicit Vertex project/location win over env.
+        let vx_exp = google_vertex(project: "proj-exp", location: "global").with_env()?
+        let vx_exp_req = ai.codec.encode_request(vx_exp.model("m"), [Message.user("hi")])?
+        assert vx_exp_req.url.contains("/projects/proj-exp/locations/global/")
+    }
+
+    // Explicit Vertex project or OAuth-only protocol ignores ambient GOOGLE_VERTEX_API_KEY.
+    let env_vx = std.sys.EnvMap.from([
+        ("GOOGLE_VERTEX_API_KEY", "express-key"),
+        ("GOOGLE_ACCESS_TOKEN", "oauth-tok"),
+        ("GOOGLE_VERTEX_PROJECT", "proj-env"),
+    ])?
+    provide { std.sys.Env.Fixed(move env_vx) } {
+        let vx = google_vertex(project: "proj-1").with_env()?
+        let req = ai.codec.encode_request(vx.model("m"), [Message.user("hi")])?
+        assert req.headers.get("Authorization") == .Some("Bearer oauth-tok")
+        assert req.url.contains("/projects/proj-1/locations/global/")
+
+        let vx_ant = google_vertex(protocol: .Anthropic).with_env()?
+        let ant_req = ai.codec.encode_request(vx_ant.model("m"), [Message.user("hi")])?
+        assert ant_req.headers.get("Authorization") == .Some("Bearer oauth-tok")
+        assert ant_req.url.contains("/projects/proj-env/locations/global/publishers/anthropic/")
+    }
+
+    // Unset Bedrock region without with_env defaults to us-east-1.
+    let br_def = amazon_bedrock(auth: .Bearer(std.Redacted.new("t"))).model("m")
+    let br_def_req = ai.codec.encode_request(br_def, [Message.user("hi")])?
+    assert br_def_req.url.contains("bedrock-runtime.us-east-1.amazonaws.com")
+}
+
+test "cloudflare_ai_gateway accepts gateway_api_key alone and ai.codec.encode_request requires now_unix_s for SigV4" {
+    let gw = cloudflare_ai_gateway(
+        account_id: "acct",
+        gateway_api_key: .Some(std.Redacted.new("gw-key")),
+        protocol: .Some(.OpenAiChat),
+    )
+    let empty_env = std.sys.EnvMap.empty()
+    provide { std.sys.Env.Fixed(move empty_env) } {
+        let gw_env = cloudflare_ai_gateway(
+            account_id: "acct",
+            gateway_api_key: .Some(std.Redacted.new("gw-key")),
+            protocol: .Some(.OpenAiChat),
+        ).with_env()?
+        let req = ai.codec.encode_request(gw_env.model("m"), [Message.user("hi")])?
+        assert req.headers.get("Authorization") == .Some("Bearer gw-key")
+    }
+    let gw_req = ai.codec.encode_request(gw.model("m"), [Message.user("hi")])?
+    assert gw_req.headers.get("Authorization") == .Some("Bearer gw-key")
+
+    let gw_empty = cloudflare_ai_gateway(
+        account_id: "acct",
+        gateway_api_key: .Some(std.Redacted.new("")),
+        protocol: .Some(.OpenAiChat),
+    )
+    let gw_empty_res: Result<http.ClientRequest, Error> =
+        try ai.codec.encode_request(gw_empty.model("m"), [Message.user("hi")])
+    assert gw_empty_res is .Err(Error { kind: .Authentication, .. })
+
+    // Bedrock SigV4 requires explicit now_unix_s in ai.codec.encode_request.
+    let br_aws = amazon_bedrock(auth: .Aws {
+        access_key_id: std.Redacted.new("AKIAIOSFODNN7EXAMPLE"),
+        secret_access_key: std.Redacted.new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"),
+    }).model("m")
+    let missing_ts: Result<http.ClientRequest, Error> =
+        try ai.codec.encode_request(br_aws, [Message.user("hi")])
+    assert missing_ts is .Err(Error { kind: .InvalidRequest, .. })
+    let signed = ai.codec.encode_request(br_aws, [Message.user("hi")], TextOptions {}, .Some(1_700_000_000i64))?
+    assert signed.headers.get("x-amz-date") == .Some("20231114T221320Z")
+}
+
+test "stream retries StepStart-only errors and generate retries mid-stream errors" {
+    // Use small chunks so message_start / response.created arrive before the error chunk.
+    let stub = http.ClientStubConfig.empty().with_chunk_size(64u64)
+    provide { http.Client.Stub(move stub), AictSeqMem, AictSeqClient, std.sys.Clock.Fixed } {
+        let ant = anthropic(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let ant_fail = "event: message_start\n"
+        ant_fail.push("data: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":5,\"output_tokens\":0}}}\n\n")
+        ant_fail.push("event: error\n")
+        ant_fail.push("data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+
+        // stream() retries Anthropic message_start (StepStart only) -> overloaded_error.
+        AictSeqCtrl.push(aict_reply(200u16, ant_fail))
+        AictSeqCtrl.push(aict_reply(200u16, aict_anthropic_text_sse("recovered")))
+        let st_ant = stream(ant, [Message.user("hi")])?
+        assert st_ant.collect()?.text() == "recovered"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // stream() retries OpenAI Responses response.created (StepStart only) -> response.failed.
+        http.ClientStubCtrl.clear_requests()
+        let oar = openai(auth: .ApiKey(std.Redacted.new("sk-test"))).model("test-model")
+        let oar_fail = "data: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\",\"status\":\"in_progress\"}}\n\n"
+        oar_fail.push("data: {\"type\":\"response.failed\",\"response\":{\"id\":\"r1\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"boom\"}}}\n\n")
+        let oar_ok = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r2\",\"output\":[]}}\n\n"
+        AictSeqCtrl.push(aict_reply(200u16, oar_fail))
+        AictSeqCtrl.push(aict_reply(200u16, oar_ok))
+        let st_oar = stream(oar, [Message.user("hi")])?
+        assert st_oar.collect()?.text() == "ok"
+        assert http.ClientStubCtrl.request_count() == 2u64
+
+        // text() (via generate()) retries even after TextDelta + retryable error.
+        http.ClientStubCtrl.clear_requests()
+        let oac = openai(auth: .ApiKey(std.Redacted.new("sk-test")), protocol: .Some(.OpenAiChat)).model("test-model")
+        let mid_fail = "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n"
+        mid_fail.push("event: error\ndata: {\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n")
+        AictSeqCtrl.push(aict_reply(200u16, mid_fail))
+        AictSeqCtrl.push(aict_reply(200u16, aict_openai_chat_text_sse("full")))
+        assert text(oac, "hi")? == "full"
+        assert http.ClientStubCtrl.request_count() == 2u64
+        assert http.ClientStubCtrl.open_body_count() == 0u64
+    }
+}

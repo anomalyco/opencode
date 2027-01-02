@@ -199,7 +199,7 @@ const describeTool = <R>(visible: VisibleTool<R>): ToolDescription => {
 }
 
 /** Tools indexed once per runtime, with discovery materialized on demand. */
-type Prepared<R = never> = {
+export type Prepared<R = never> = {
   readonly root: ToolNode<R>
   readonly catalog: ReadonlyArray<ToolDescription>
   readonly searchIndex: ReadonlyArray<SearchEntry>
@@ -756,23 +756,37 @@ export const retainRuns = (metadata: Json, activeRunIds: ReadonlySet<string>): v
   }
 }
 
+/** A runtime's tools: the ones it lists, prepared once, and its resolver for unlisted ones. */
+export type Table<R = never> = {
+  readonly prepared: Prepared<R>
+  readonly unlisted?: ((path: string) => Unlisted<R> | undefined) | undefined
+}
+
+/** A run's default tool table and any per-cell overrides; `base` may be replaced in place on an idle session. */
+export type Binding<R = never> = {
+  base: Table<R>
+  readonly cells: Map<string, Table<R>>
+}
+
 /**
- * The `tools` and `search` globals of one run, over tools prepared once for the runtime. The run's budget and its
- * admitted calls live in `run.metadata`, so a resumed run goes on counting where it was saved. Arguments arrive as
- * host values and are converted to JSON here; results leave as JSON.
+ * The `tools` and `search` globals of one run. `binding.cells` holds only running session cells whose table differs
+ * from `binding.base`; when empty, every lookup goes straight to `binding.base`. Otherwise each cell resolves and
+ * searches its own table by `runId`. The run's budget and its admitted calls live in `run.metadata`, so a resumed run
+ * goes on counting where it was saved. Arguments arrive as host values and are converted to JSON here; results leave as
+ * JSON.
  */
 export const globals = <R>(
-  prepared: Prepared<R>,
+  binding: Binding<R>,
   hooks: Hooks<R>,
   run: Run,
   maxToolCalls: number | undefined,
-  unlisted?: (path: string) => Unlisted<R> | undefined,
 ): { readonly tools: Host.Namespace<R>; readonly search: Host.Fn<R> } => {
   const state = (run.metadata ??= { maxToolCalls: maxToolCalls ?? null, calls: [] }) as unknown as State
   const runState = run
   // The input of each durable call started in this runtime, for `tool.after` once it ends.
   const invocations = new Map<string, ToolInvocation>()
-  const root = prepared.root
+  const tableFor = (runId: string | undefined) =>
+    binding.cells.size === 0 || runId === undefined ? binding.base : (binding.cells.get(runId) ?? binding.base)
 
   // Counts a call against `maxToolCalls` per logical runId so concurrent session cells keep separate budgets.
   const admit = (name: string, key: string, idempotent: boolean): void => {
@@ -962,14 +976,23 @@ export const globals = <R>(
       cancel: (data) => diagnosed(failure((durable.cancel as (data: Json) => Effect.Effect<void, unknown, R>)(data))),
     })
 
-  // Each canonical path's host function, made once per run when it is first called.
-  const functions = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+  // Each canonical path's host function, made once per table when first called; weakly keyed so swapped tables drop.
+  const functionsByTable = new WeakMap<Table<R>, Map<string, Host.Fn<R> | Host.DurableFn<R>>>()
+  const functionsFor = (table: Table<R>) => {
+    const known = functionsByTable.get(table)
+    if (known !== undefined) return known
+    const made = new Map<string, Host.Fn<R> | Host.DurableFn<R>>()
+    functionsByTable.set(table, made)
+    return made
+  }
   const toolFunction = (
+    table: Table<R>,
     name: string,
     tool: Tool<R>,
     offered?: Effect.Effect<boolean, never, R>,
     unknown?: () => HostFailure,
   ): Host.Fn<R> | Host.DurableFn<R> => {
+    const functions = functionsFor(table)
     const known = functions.get(name)
     if (known !== undefined) return known
     const execute = tool.execute
@@ -995,9 +1018,11 @@ export const globals = <R>(
   }
 
   // `search("notes")` is shorthand for `search({ query: "notes" })`.
-  let searchTool: Tool | undefined
+  const searchTools = new WeakMap<Table<R>, Tool>()
   const searchCall = (args: ReadonlyArray<unknown>, call: Host.Call) => {
-    const tool = (searchTool ??= makeSearchTool(prepared.searchIndex))
+    const table = binding.cells.size === 0 ? binding.base : tableFor(runOfKey(call.key))
+    const tool = searchTools.get(table) ?? makeSearchTool(table.prepared.searchIndex)
+    searchTools.set(table, tool)
     return executeTool(
       "search",
       tool,
@@ -1013,16 +1038,19 @@ export const globals = <R>(
 
   return {
     tools: Host.namespace<R>({
-      keys: (path) => namespaceKeys(root, path),
-      resolve: (path) => {
+      keys: (path, runId) => namespaceKeys(tableFor(runId).prepared.root, path),
+      resolve: (path, runId) => {
+        const table = tableFor(runId)
+        const prepared = table.prepared
+        const root = prepared.root
         const segments = canonicalSegments(path)
         const canonical = segments.join(".")
         const node = lookup(root, segments)
-        if (node?.tool !== undefined) return toolFunction(canonical, node.tool)
+        if (node?.tool !== undefined) return toolFunction(table, canonical, node.tool)
         if (segments.length === 1 && segments[0] === "search" && node === undefined) return searchAlias as Host.Fn<R>
-        const extra = unlisted?.(canonical)
+        const extra = table.unlisted?.(canonical)
         if (extra !== undefined) {
-          return toolFunction(canonical, extra.tool, extra.offered, () => missError(root, segments, prepared))
+          return toolFunction(table, canonical, extra.tool, extra.offered, () => missError(root, segments, prepared))
         }
         // Tools are async, so a call to a missing one rejects its promise rather than throwing at the call.
         return Host.fn(() => Effect.fail(missError(root, segments, prepared)), { type: "async" })

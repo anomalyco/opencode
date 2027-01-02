@@ -31,6 +31,7 @@ pub fn wipe_string(s: &mut String) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Link,
+    Direct,
     Password,
 }
 
@@ -49,6 +50,10 @@ pub struct Original {
     pub username: Option<String>,
     pub password: Option<SecretString>,
     pub unauthorized: bool,
+    pub worker_enabled: Option<bool>,
+    pub relays: Option<Vec<String>>,
+    pub p2p_device_id: Option<String>,
+    pub worker_server_pub: Option<String>,
 }
 
 impl fmt::Debug for Original {
@@ -59,6 +64,10 @@ impl fmt::Debug for Original {
             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password)
             .field("unauthorized", &self.unauthorized)
+            .field("worker_enabled", &self.worker_enabled)
+            .field("relays", &self.relays)
+            .field("p2p_device_id", &self.p2p_device_id)
+            .field("worker_server_pub", &self.worker_server_pub)
             .finish()
     }
 }
@@ -75,6 +84,7 @@ pub struct Draft {
     pub link: String,
     pub url: String,
     pub name: String,
+    pub allow_worker: bool,
 }
 
 impl fmt::Debug for Draft {
@@ -83,6 +93,7 @@ impl fmt::Debug for Draft {
             .field("link", &if self.link.is_empty() { "" } else { "[REDACTED]" })
             .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
             .field("name", &self.name)
+            .field("allow_worker", &self.allow_worker)
             .finish()
     }
 }
@@ -99,12 +110,15 @@ pub enum Error {
     ConnectionFailed,
 }
 
-/// Where a server lives.
+/// Where a server lives (HTTP/HTTPS or `p2p://<64-hex>`).
 #[derive(PartialEq, Eq)]
 pub struct Http {
     pub url: String,
     pub username: Option<String>,
     pub password: Option<SecretString>,
+    pub relays: Option<Vec<String>>,
+    pub p2p_device_id: Option<String>,
+    pub server_name: Option<String>,
 }
 
 impl fmt::Debug for Http {
@@ -113,6 +127,9 @@ impl fmt::Debug for Http {
             .field("url", &opencode_kit::servers::redact_url_userinfo(&self.url))
             .field("username", &self.username.as_ref().map(|_| "[REDACTED]"))
             .field("password", &self.password)
+            .field("relays", &self.relays)
+            .field("p2p_device_id", &self.p2p_device_id)
+            .field("server_name", &self.server_name)
             .finish()
     }
 }
@@ -122,6 +139,7 @@ impl fmt::Debug for Http {
 pub struct Saved {
     pub http: Http,
     pub name: Option<String>,
+    pub worker_enabled: Option<bool>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -174,10 +192,16 @@ pub enum Event {
 }
 
 #[derive(PartialEq, Eq)]
+pub enum PairRoute {
+    Automatic(Option<String>),
+    Direct(String),
+}
+
+#[derive(PartialEq, Eq)]
 pub enum Effect {
     /// Redeem the link, then check the server: the edited address first, since the token works on
     /// every address of its server.
-    ConnectLink { attempt: u64, link: String, preferred: Option<String> },
+    ConnectLink { attempt: u64, link: String, route: PairRoute },
     ConnectHttp { attempt: u64, http: Http },
     TimerStart { attempt: u64 },
     TimerStop,
@@ -209,6 +233,7 @@ impl State {
                     link: String::new(),
                     url: o.url.clone(),
                     name: o.name.clone().unwrap_or_default(),
+                    allow_worker: o.worker_enabled.unwrap_or(false),
                 },
             ),
         };
@@ -281,23 +306,20 @@ impl State {
         }
     }
 
-    /// Where the form points: a pasted pairing link wins, in either field; else the address and
-    /// password. Reads `password` by borrow (from `SecretInput::expose_secret`) and allocates a
+    /// Direct HTTP uses only the explicit address. Reads `password` by borrow (from `SecretInput::expose_secret`) and allocates a
     /// non-`Clone`, capacity-zeroizing `SecretString` only when starting an HTTP check.
     pub fn submit(&mut self, password: &str) -> Vec<Effect> {
         if self.status == Status::Closed || matches!(self.status, Status::Submitting { .. }) {
             return Vec::new();
         }
         let value = if self.method == Method::Link { self.draft.link.clone() } else { self.draft.url.clone() };
-        if pairing::pairing_link(&value).is_some() {
+        let direct = self.method == Method::Direct;
+        if !direct && pairing::pairing_link(&value).is_some() {
             let preferred = match &self.target {
                 Target::Edit(o) => Some(o.url.clone()),
                 Target::Add => None,
             };
-            let attempt = next_attempt();
-            self.attempt = attempt;
-            self.status = Status::Submitting { attempt };
-            return vec![Effect::ConnectLink { attempt, link: value, preferred }, Effect::TimerStart { attempt }];
+            return self.connect_link(value, PairRoute::Automatic(preferred));
         }
         if pairing::legacy_pairing_link(&value) {
             self.status = Status::Editing { error: Some(Error::LinkLegacy) };
@@ -315,17 +337,26 @@ impl State {
             self.status = Status::Editing { error: None };
             return Vec::new();
         }
-        let Some(url) = pairing::server_address(&value) else {
+        let is_p2p = !direct && opencode_kit::client::parse_p2p_url(value.trim()).is_some();
+        let Some(url) = (if is_p2p { pairing::normalize(&value) } else { pairing::server_address(&value) }) else {
             self.status = Status::Editing { error: Some(Error::AddressInvalid) };
             return Vec::new();
         };
-        let password = (!password.is_empty()).then_some(password);
+        if direct && !self.draft.link.trim().is_empty() {
+            let Some(link) = pairing::pairing_link(&self.draft.link).filter(|l| pairing::is_pair_token(&l.code)) else {
+                self.status = Status::Editing { error: Some(Error::LinkInvalid) };
+                return Vec::new();
+            };
+            return self.connect_link(link.code, PairRoute::Direct(url));
+        }
+        let password = (!direct && !is_p2p && !password.is_empty()).then_some(password);
         let name = Some(self.draft.name.trim().to_owned()).filter(|n| !n.is_empty());
         // Nothing changed: close, unless the server rejects these credentials, so saving checks them.
         if let Target::Edit(o) = &self.target
             && !o.unauthorized
             && url == o.url
             && name == o.name
+            && self.draft.allow_worker == o.worker_enabled.unwrap_or(false)
             && match (password, o.password.as_ref()) {
                 (None, None) => true,
                 (Some(pw), Some(orig)) => orig.ct_eq_str(pw),
@@ -335,25 +366,55 @@ impl State {
             self.close();
             return vec![Effect::Close { saved: false }];
         }
-        let username = match &self.target {
-            Target::Edit(o) if password.is_some() && url == o.url => o.username.clone(),
-            _ => None,
+        let (username, relays, p2p_device_id) = match &self.target {
+            Target::Edit(o) if url == o.url => (
+                password.is_some().then(|| o.username.clone()).flatten(),
+                o.relays.clone(),
+                o.p2p_device_id.clone(),
+            ),
+            _ => (None, None, None),
         };
         let attempt = next_attempt();
         self.attempt = attempt;
         self.status = Status::Submitting { attempt };
         vec![
-            Effect::ConnectHttp { attempt, http: Http { url, username, password: password.map(SecretString::new) } },
+            Effect::ConnectHttp {
+                attempt,
+                http: Http {
+                    url,
+                    username,
+                    password: password.map(SecretString::new),
+                    relays,
+                    p2p_device_id,
+                    server_name: None,
+                },
+            },
             Effect::TimerStart { attempt },
         ]
+    }
+
+    fn connect_link(&mut self, link: String, route: PairRoute) -> Vec<Effect> {
+        let attempt = next_attempt();
+        self.attempt = attempt;
+        self.status = Status::Submitting { attempt };
+        vec![Effect::ConnectLink { attempt, link, route }, Effect::TimerStart { attempt }]
     }
 
     fn saved(&mut self, http: Http) -> Vec<Effect> {
         let value = if self.method == Method::Link { &self.draft.link } else { &self.draft.url };
         let name = Some(self.draft.name.trim().to_owned())
             .filter(|n| !n.is_empty())
+            .or_else(|| (self.target == Target::Add).then(|| http.server_name.clone()).flatten().filter(|n| !n.trim().is_empty()))
             .or_else(|| pairing::pairing_link(value).and_then(|link| link.name));
-        let server = Saved { http, name };
+        let worker_enabled = match &self.target {
+            Target::Edit(o) => o.worker_enabled,
+            Target::Add => Some(self.draft.allow_worker && match self.method {
+                Method::Link => true,
+                Method::Direct => !self.draft.link.trim().is_empty(),
+                Method::Password => false,
+            }),
+        };
+        let server = Saved { http, name, worker_enabled };
         let save = match &self.target {
             Target::Edit(o) if o.url != server.http.url => Save::Replace { original: o.url.clone(), server },
             _ => Save::Add(server),

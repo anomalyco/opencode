@@ -12,7 +12,7 @@ pub(super) use cache::flatten as shared_execute_parts;
 
 use std::rc::Rc;
 
-pub use opencode_kit::model::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, FLATTEN_THRESHOLD, split_tool_namespace};
+pub use opencode_kit::model::{CODEMODE_SEARCH_TOOL, FLATTEN_THRESHOLD, split_tool_namespace};
 use opencode_kit::model::{Attachment, CollapsedCallStatus, CollapsedCallSummary, ToolPayload, ToolStatus};
 use opencode_ui::virtual_key::format_u64;
 
@@ -67,7 +67,11 @@ pub fn flatten_execute_parts(
     execute_block: bool,
 ) -> Option<Vec<SyntheticTool>> {
     let vis = visible_collapsed(status, payload, execute_block)?;
-    let images: Vec<Attachment> = files.iter().filter(|f| f.mime.starts_with("image/")).cloned().collect();
+    let images: Vec<Attachment> = crate::images::shown_tool_files("execute", payload, files)
+        .iter()
+        .filter(|f| f.mime.starts_with("image/"))
+        .cloned()
+        .collect();
     let mut parts: Vec<SyntheticTool> = Vec::with_capacity(vis.len + 1);
     // Keep the script report ahead of its calls, including when an inner call failed.
     let parent = Call::from_payload(parent_id, "execute", status, payload);
@@ -100,7 +104,10 @@ pub fn flatten_execute_parts(
         });
     }
     if !images.is_empty()
-        && let Some(target) = parts.iter_mut().rev().find(|p| p.status == ToolStatus::Completed)
+        && let Some(target) = parts
+            .iter_mut()
+            .rev()
+            .find(|p| p.status == ToolStatus::Completed && p.name != "read")
     {
         target.files = images;
     }

@@ -650,10 +650,10 @@ describe("Shell worker-owned remote output files", () => {
   const fsCalls = (received: ReadonlyArray<Machine.ToWorker>, call: Machine.FileCall["call"]) =>
     received.filter((m): m is Machine.FileCall => m.type === "fs" && m.call === call)
 
-  const connectWorker = (name = "gpu", system?: Parameters<typeof makeWorker>[2]) =>
+  const connectWorker = (name = "gpu", system?: Parameters<typeof makeWorker>[1]) =>
     Effect.gen(function* () {
       const machine = Machine.make(Environment.ID.make(name))
-      const worker = yield* makeWorker(machine, undefined, system)
+      const worker = yield* makeWorker(machine, system)
       yield* worker.restore
       return { machine, worker }
     })
@@ -1019,7 +1019,7 @@ describe("Shell worker-owned remote output files", () => {
 
         const res = yield* shell.result(info)
         expect(res.capture?.output).toContain(
-          `[output file ${info.file} stopped early: worker went offline before its output could be read: worker sent a first message this server can't read; update opencode-worker on that machine]`,
+          `[output file ${info.file} stopped early: worker went offline before its output could be read: worker sent a first message this server can't read; update opencode-link on that machine]`,
         )
       }).pipe(Effect.provide(shellLayer()))
     }),

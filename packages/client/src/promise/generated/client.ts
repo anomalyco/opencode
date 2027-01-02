@@ -320,13 +320,12 @@ import type {
   ExperimentalDeviceListOutput,
   ExperimentalDeviceRemoveInput,
   ExperimentalDeviceRemoveOutput,
-  ExperimentalDeviceAddInput,
-  ExperimentalDeviceAddOutput,
-  ExperimentalDeviceSelfWorkerRegisterInput,
-  ExperimentalDeviceSelfWorkerRegisterOutput,
-  ExperimentalDeviceSelfWorkerRemoveOutput,
-  ExperimentalDeviceUpdateInput,
-  ExperimentalDeviceUpdateOutput,
+  ExperimentalDeviceSelfKeyInput,
+  ExperimentalDeviceSelfKeyOutput,
+  ExperimentalPairCreateInput,
+  ExperimentalPairCreateOutput,
+  ExperimentalPairJoinInput,
+  ExperimentalPairJoinOutput,
   ExperimentalPairCancelInput,
   ExperimentalPairCancelOutput,
   ExperimentalPairStatusInput,
@@ -1196,7 +1195,7 @@ export function make(options: ClientOptions) {
               query: { location: input["location"] },
               body: { path: input["path"] },
               successStatus: 204,
-              declaredStatuses: [400, 401, 404, 503],
+              declaredStatuses: [400, 401, 403, 404, 503],
               empty: true,
             },
             requestOptions,
@@ -1708,57 +1707,20 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
-        add: (input: ExperimentalDeviceAddInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalDeviceAddOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/device/add`,
-              body: { name: input["name"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 409, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
         self: {
-          worker: {
-            register: (input: ExperimentalDeviceSelfWorkerRegisterInput, requestOptions?: RequestOptions) =>
-              request<{ readonly data: ExperimentalDeviceSelfWorkerRegisterOutput }>(
-                {
-                  method: "POST",
-                  path: `/api/experimental/device/self/worker`,
-                  body: { key: input["key"], name: input["name"], platform: input["platform"] },
-                  successStatus: 200,
-                  declaredStatuses: [400, 401, 403, 409, 503],
-                  empty: false,
-                },
-                requestOptions,
-              ).then((value) => value.data),
-            remove: (requestOptions?: RequestOptions) =>
-              request<ExperimentalDeviceSelfWorkerRemoveOutput>(
-                {
-                  method: "DELETE",
-                  path: `/api/experimental/device/self/worker`,
-                  successStatus: 204,
-                  declaredStatuses: [400, 401, 403],
-                  empty: true,
-                },
-                requestOptions,
-              ),
-          },
+          key: (input: ExperimentalDeviceSelfKeyInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalDeviceSelfKeyOutput }>(
+              {
+                method: "PUT",
+                path: `/api/experimental/device/self/key`,
+                body: { key: input["key"], name: input["name"], platform: input["platform"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 403, 404, 409, 503],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
         },
-        update: (input: ExperimentalDeviceUpdateInput, requestOptions?: RequestOptions) =>
-          request<{ readonly data: ExperimentalDeviceUpdateOutput }>(
-            {
-              method: "POST",
-              path: `/api/experimental/device/${encodeURIComponent(input.id)}/update`,
-              body: { version: input["version"], mode: input["mode"] },
-              successStatus: 200,
-              declaredStatuses: [400, 401, 403, 404, 409, 503],
-              empty: false,
-            },
-            requestOptions,
-          ).then((value) => value.data),
         file: {
           ticket: (input: ExperimentalDeviceFileTicketInput, requestOptions?: RequestOptions) =>
             request<{ readonly data: ExperimentalDeviceFileTicketOutput }>(
@@ -1800,6 +1762,36 @@ export function make(options: ClientOptions) {
         },
       },
       pair: {
+        create: (input?: ExperimentalPairCreateInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPairCreateOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/pair`,
+              body: { name: input?.["name"], workerOnly: input?.["workerOnly"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
+        join: (input: ExperimentalPairJoinInput, requestOptions?: RequestOptions) =>
+          request<{ readonly data: ExperimentalPairJoinOutput }>(
+            {
+              method: "POST",
+              path: `/api/experimental/pair/join`,
+              body: {
+                code: input["code"],
+                key: input["key"],
+                sig: input["sig"],
+                name: input["name"],
+                platform: input["platform"],
+              },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 403, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ).then((value) => value.data),
         cancel: (input: ExperimentalPairCancelInput, requestOptions?: RequestOptions) =>
           request<ExperimentalPairCancelOutput>(
             {
@@ -3005,7 +2997,7 @@ export function make(options: ClientOptions) {
             path: `/api/fs/read/${encodePath(input.path)}`,
             query: { location: input["location"] },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404, 503],
+            declaredStatuses: [400, 401, 403, 404, 503],
             empty: false,
             binary: true,
           },
@@ -3018,7 +3010,7 @@ export function make(options: ClientOptions) {
             path: `/api/fs/list`,
             query: { location: input?.["location"], path: input?.["path"] },
             successStatus: 200,
-            declaredStatuses: [400, 401, 404, 503],
+            declaredStatuses: [400, 401, 403, 404, 503],
             empty: false,
           },
           requestOptions,

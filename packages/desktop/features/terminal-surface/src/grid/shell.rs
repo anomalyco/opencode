@@ -8,7 +8,7 @@ use opencode_ui::style::{UI, UI_SMALL};
 use rune::{Direction, El, ImePurpose, TextStyle, col, el, spacer, text};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
-use super::metrics::{cell_metrics_at, cell_tracking, terminal_font_style};
+use super::metrics::{cell_metrics_at, cell_tracking, scale_cell_height, terminal_font_style};
 use super::paint::{render_marks, render_preedit};
 use super::{PAD_X, PAD_Y, SCREEN_KEY, SCROLLBAR_W};
 use crate::{TerminalSurfaceHost, TerminalTab};
@@ -81,11 +81,12 @@ pub(super) fn compute_pane_layout(
     pane_size: (f32, f32),
     env_scale: f32,
 ) -> PaneLayout {
-    let (font_choice, style) = terminal_font_style(host.knobs());
+    let (font_choice, style) = terminal_font_style(host.knobs(), host.terminal_font_size());
     // ghostty-web's whole-device-pixel cell, the glyphs spaced one cell apart. `env_scale` is the
     // view's, at the app's zoom.
     let scale = env_scale;
     let (cell_w, cell_h) = cell_metrics_at(font_choice, style, scale);
+    let cell_h = scale_cell_height(cell_h, host.terminal_line_height(), scale);
     let style = style
         .tracking(cell_tracking(font_choice, style, scale))
         .lh(cell_h);
@@ -237,14 +238,15 @@ pub(super) fn pane_shell(
         .h_full()
         .fill(p.bg_base)
         .instant_changes()
+        .child(body)
         .children(bell.then(|| {
             el().key("terminal-bell")
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h(1.0)
                 .fill(p.accent)
+                .inert()
         }))
-        .child(body)
 }
 
 /// Desktop's centred panel notice: a 13 px strong line over a 12 px weak one, with an optional action.
@@ -369,8 +371,15 @@ pub(super) fn marks_a11y_el(
 }
 
 #[inline(never)]
-pub(super) fn finish_viewport(outer: El, marks: El, canvas_layer: El, scrollbar: El) -> El {
+pub(super) fn finish_viewport(
+    outer: El,
+    edge: El,
+    marks: El,
+    canvas_layer: El,
+    scrollbar: El,
+) -> El {
     outer
+        .child(edge)
         .child(marks)
         .child(canvas_layer)
         .child(spacer())

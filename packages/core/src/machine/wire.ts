@@ -1,4 +1,4 @@
-import { UpdateMode, UpdateState, Version } from "@opencode/schema/machine"
+import { Version } from "@opencode/schema/machine"
 import { base64ToBytes, bytesToBase64 } from "@opencode/util/base64"
 import { Effect, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { FileType } from "../environment/files.js"
@@ -39,14 +39,12 @@ export type Signal = typeof Signal.Type
 
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-/** Lowest wire protocol version this home speaks (wire-v3 framed JSON). */
-export const PROTOCOL_MIN = 3
-/** Highest wire protocol version this home speaks (wire-v4 mux-v1). */
-export const PROTOCOL_MAX = 4
-/** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
+/** Wire protocol version this home speaks (length-prefixed JSON control stream + native bulk streams). */
+export const PROTOCOL = 5
+/** The worker version this home recommends to a worker it refuses. */
 export const WORKER_VERSION = "0.2.0"
 
-export { UpdateMode, UpdateState, Version }
+export { Version }
 
 /** A file's metadata, as `stat` answers it and `read` reports the file it returned. */
 export const FileInfo = Schema.Struct({ type: FileType, size: NonNegativeInt, mtimeMs: Schema.Finite })
@@ -71,9 +69,6 @@ const exitOutput = {
 /** A file call and its reply carry the same `req`. */
 const fs = { type: Schema.Literal("fs"), req: NonNegativeInt }
 
-/** A peer link between two workers, named by the home. */
-export const PeerLink = Schema.String.pipe(Schema.brand("Machine.PeerLink"))
-export type PeerLink = typeof PeerLink.Type
 
 /** A process the worker still holds, as its hello lists it. */
 const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
@@ -85,7 +80,7 @@ const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 export const Hello = Schema.Struct({
   type: Schema.Literal("hello"),
   /** The version of the messages after the handshake: a home that does not know a worker's version ends the connection. */
-  protocol: Schema.Literals([3, 4]),
+  protocol: Schema.Literal(5),
   /** Node's name for the worker's OS: `win32` gives the machine Windows path rules. */
   os: Schema.String,
   arch: Schema.String,
@@ -105,19 +100,12 @@ export const Hello = Schema.Struct({
       Schema.Struct({ ...listed, state: Schema.Literal("exited"), code: Schema.Null, signal: Schema.String }),
     ]),
   ),
-  /** The peer links that are up: they outlive the worker's connection to the home. */
-  links: Schema.optionalKey(Schema.Array(PeerLink)),
-  /** The worker's own version, so the home can tell it which one to run. */
+  /** The worker's own version, when it reports one. */
   version: Schema.optionalKey(Schema.String),
   /** Optional protocol features this worker supports, such as `"output-file"`. */
   capabilities: Schema.optionalKey(Schema.Array(Schema.String)),
 })
 export type Hello = typeof Hello.Type
-
-/** The home's grant for one file or one forward on a peer link. */
-const Token = Schema.String
-const Port = Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 65_535 }))
-const peer = { req: NonNegativeInt }
 
 export const FromWorker = Schema.Union([
   Hello,
@@ -157,25 +145,6 @@ export const FromWorker = Schema.Union([
     ok: Schema.Literal(false),
     error: FsError,
   }),
-  /** The one answer to each peer request, with its `req`. */
-  Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(true) }),
-  Schema.Struct({ type: Schema.Literal("peer"), ...peer, ok: Schema.Literal(false), message: Schema.String }),
-  /** A link that was up ended, on either side. */
-  Schema.Struct({ type: Schema.Literal("peer-closed"), link: PeerLink }),
-  /**
-   * The answer to `update`, with its `req`, then the later progress of the same update with that `req` again:
-   * `ok: false` with a `reason` when it will not happen.
-   */
-  Schema.Struct({
-    type: Schema.Literal("update"),
-    req: Schema.optionalKey(NonNegativeInt),
-    ok: Schema.Boolean,
-    state: Schema.optionalKey(UpdateState),
-    runningProcesses: Schema.optionalKey(NonNegativeInt),
-    activeForwards: Schema.optionalKey(NonNegativeInt),
-    reason: Schema.optionalKey(Schema.String),
-    message: Schema.optionalKey(Schema.String),
-  }),
 ])
 export type FromWorker = typeof FromWorker.Type
 
@@ -193,28 +162,6 @@ export const FileCall = Schema.Union([
 ])
 export type FileCall = typeof FileCall.Type
 
-/**
- * Peer requests: the home links two workers over P2P, then grants single file transfers and port forwards on that link.
- * `key` is the other worker's key, which is also its P2P endpoint id. Nothing on a link runs without a grant.
- */
-export const PeerCall = Schema.Union([
-  /** Accepts one connection from `key` naming `link`. Answered once it is up, or after 30 seconds without one. */
-  Schema.Struct({ type: Schema.Literal("peer-accept"), ...peer, link: PeerLink, key: Schema.String }),
-  /** Dials `key` and names `link`. Answered once the other worker accepted. */
-  Schema.Struct({ type: Schema.Literal("peer-connect"), ...peer, link: PeerLink, key: Schema.String }),
-  /** Takes one file presenting `token` on `link` and writes it to `path` atomically. Answered once it is written. */
-  Schema.Struct({ type: Schema.Literal("peer-receive"), ...peer, link: PeerLink, token: Token, path: Schema.String }),
-  /** Sends the file at `path` on `link` with `token`. Answered once the other worker wrote it. */
-  Schema.Struct({ type: Schema.Literal("peer-send"), ...peer, link: PeerLink, token: Token, path: Schema.String }),
-  /** Connects each stream presenting `token` on `link` to its own `127.0.0.1:port`. */
-  Schema.Struct({ type: Schema.Literal("peer-allow"), ...peer, link: PeerLink, token: Token, port: Port }),
-  /** Listens on `127.0.0.1:port` and carries each connection over `link` with `token`. */
-  Schema.Struct({ type: Schema.Literal("peer-forward"), ...peer, link: PeerLink, token: Token, port: Port }),
-  /** Ends the grant or listener of `token`: a pending receive fails. */
-  Schema.Struct({ type: Schema.Literal("peer-revoke"), ...peer, token: Token }),
-  Schema.Struct({ type: Schema.Literal("peer-close"), ...peer, link: PeerLink }),
-])
-export type PeerCall = typeof PeerCall.Type
 
 export const ToWorker = Schema.Union([
   /** Starts the process and attaches to its output from byte 0, or writes merged output directly to `outputFile`. */
@@ -236,14 +183,6 @@ export const ToWorker = Schema.Union([
   /** Sent once the home has the process's exit: the worker may forget the process and its output. */
   Schema.Struct({ type: Schema.Literal("release"), id: ProcessID }),
   FileCall,
-  PeerCall,
-  /** Updates to `version` from the machine's own update source, never one the home names. */
-  Schema.Struct({
-    type: Schema.Literal("update"),
-    req: Schema.optionalKey(NonNegativeInt),
-    version: Version,
-    mode: Schema.optionalKey(UpdateMode),
-  }),
   /**
    * The home will not serve this hello, sent just before it closes the connection: it speaks protocols `minProtocol`
    * to `maxProtocol`, and `recommendedVersion` is a worker version it would serve.

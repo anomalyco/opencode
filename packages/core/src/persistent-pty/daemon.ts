@@ -4,6 +4,7 @@ import net from "node:net"
 import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 
 const ProtocolVersion = 9
 const MaxFrameBytes = 8 * 1024 * 1024
@@ -242,9 +243,14 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
 
   const discover = Effect.fn("PersistentPty.daemon.discover")(function* (directory = path.join(root, id)) {
     const value = yield* Effect.tryPromise({
-      try: () => readFile(path.join(directory, "service.json"), "utf8"),
+      try: () =>
+        readFile(path.join(directory, "service.json"), "utf8").catch((cause) => {
+          if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") return undefined
+          throw cause
+        }),
       catch: (cause) => failure("connect", cause),
     })
+    if (value === undefined) return undefined
     const decoded = yield* Schema.decodeUnknownEffect(Schema.fromJsonString(Registration))(value).pipe(
       Effect.mapError((cause) => failure("protocol", cause)),
     )
@@ -276,6 +282,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
             detached: true,
             windowsHide: true,
             stdio: "ignore",
+            env: CrossSpawnSpawner.stripOtelEnv(process.env),
           })
           child.once("spawn", () => {
             child.unref()
@@ -290,7 +297,6 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
       let last: DaemonError | undefined
       while (Date.now() < deadline && child.exitCode === null && child.signalCode === null) {
         const found = yield* discover().pipe(
-          Effect.map((value) => ({ value })),
           Effect.catch((error) => {
             // The binary we just started speaks another protocol: waiting longer cannot help.
             if (error.kind === "protocol" && error.pid !== undefined && error.pid === child.pid) {
@@ -302,8 +308,8 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
           }),
         )
         if (found) {
-          yield* claim(found.value)
-          return found.value
+          yield* claim(found)
+          return found
         }
         yield* Effect.sleep(50)
       }
@@ -346,13 +352,13 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     return yield* startup.withPermit(
       Effect.gen(function* () {
         if (registration) return registration
-        const found = yield* discover().pipe(
-          Effect.catch((error) => {
-            // Starting the same incompatible binary again would only fail again.
-            if (shouldStart && error.kind === "connect") return incompatible ? Effect.fail(incompatible) : start()
-            return Effect.fail(error)
-          }),
-        )
+        // Starting the same incompatible binary again would only fail again.
+        const launch = () => (incompatible ? Effect.fail(incompatible) : start())
+        const found =
+          (yield* discover().pipe(
+            Effect.catch((error) => (shouldStart && error.kind === "connect" ? launch() : Effect.fail(error))),
+          )) ?? (shouldStart ? yield* launch() : undefined)
+        if (!found) return undefined
         if (!owner) yield* claim(found)
         registration = found
         return found
@@ -364,6 +370,8 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
   const withRegistration = <A>(shouldStart: boolean, run: (current: Registration) => Effect.Effect<A, DaemonError>) =>
     Effect.gen(function* () {
       const current = yield* connect(shouldStart)
+      if (!current)
+        return yield* Effect.fail(new DaemonError({ kind: "connect", message: "opencode-pty is not running" }))
       return yield* run(current).pipe(
         Effect.catch((error) => {
           if (error.kind === "registration" && registration === current) registration = undefined
@@ -409,7 +417,7 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
     const deadline = Date.now() + 5_000
     while (Date.now() < deadline) {
       const running = yield* discover().pipe(
-        Effect.as(true),
+        Effect.map((found) => found !== undefined),
         Effect.orElseSucceed(() => false),
       )
       if (!running) return response
@@ -463,6 +471,8 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
         return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart handoff expired" }))
       id = path.basename(inherited.directory)
       found = yield* discover(inherited.directory)
+      if (!found)
+        return yield* Effect.fail(new DaemonError({ kind: "connect", message: "PTY restart daemon is not running" }))
       if (found.instance_id !== inherited.instanceID)
         return yield* Effect.fail(new DaemonError({ kind: "registration", message: "PTY restart daemon changed" }))
       yield* claim(found, inherited.ticket)

@@ -132,6 +132,43 @@ office_out=$("$root/usr/bin/$slug" --office-check 2>&1) || {
   exit 1
 }
 echo "package-linux: $office_out" >&2
+p2p_rpm_files=""
+p2p_src=""
+shopt -s nullglob
+p2p_bun_globs=("$repo_root/../../node_modules/.bun/@anomaly+p2p-linux-$arch@"*/"node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so")
+shopt -u nullglob
+for cand in \
+  "${OPENCODE_P2P_LIB:-}" \
+  "$repo_root/../../node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
+  "$repo_root/../../packages/core/node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
+  "$repo_root/../../node_modules/.bun/node_modules/@anomaly/p2p-linux-$arch/libblood_p2p.so" \
+  "${p2p_bun_globs[@]}"; do
+  if [[ -n $cand && -f $cand ]]; then
+    p2p_src="$cand"
+    break
+  fi
+done
+if [[ -n $p2p_src ]]; then
+  install -Dm755 "$p2p_src" "$root/usr/lib/$slug/libblood_p2p.so"
+  p2p_rpm_files="/usr/lib/$slug/libblood_p2p.so"
+elif [[ "${OPENCODE_REQUIRE_P2P_LIB:-0}" == "1" || "${CI:-}" == "true" ]]; then
+  echo "package-linux: libblood_p2p.so not found for linux-$arch" >&2
+  exit 1
+else
+  echo "package-linux: libblood_p2p.so not found for linux-$arch; skipping" >&2
+fi
+# Place opencode-link under /usr/lib/$slug (matching libblood_p2p.so) so stable and dev
+# .deb/.rpm packages stay co-installable without colliding on /usr/bin/opencode-link.
+link_rpm_files=""
+if [[ -n "${OPENCODE_LINK_BIN:-}" && -f "$OPENCODE_LINK_BIN" ]]; then
+  install -Dm755 "$OPENCODE_LINK_BIN" "$root/usr/lib/$slug/opencode-link"
+  link_rpm_files="/usr/lib/$slug/opencode-link"
+elif [[ "${OPENCODE_REQUIRE_LINK_BIN:-0}" == "1" ]]; then
+  echo "package-linux: opencode-link not found for linux-$arch (OPENCODE_LINK_BIN='${OPENCODE_LINK_BIN:-}')" >&2
+  exit 1
+else
+  echo "package-linux: opencode-link not set for linux-$arch; skipping" >&2
+fi
 cli_rpm_files=""
 if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   bash "$repo_root/scripts/guardrails/run-js.sh" "$repo_root/scripts/fetch-cli.mjs" \
@@ -390,6 +427,12 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
   if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli.version" ]]; then
     printf 'usr/share/%s/opencode-cli.version -31000\n' "$slug"
   fi
+  if [[ -e "$work/AppDir/usr/lib/$slug/libblood_p2p.so" ]]; then
+    printf 'usr/lib/%s/libblood_p2p.so -10000\n' "$slug"
+  fi
+  if [[ -e "$work/AppDir/usr/lib/$slug/opencode-link" ]]; then
+    printf 'usr/lib/%s/opencode-link -15000\n' "$slug"
+  fi
   if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli" ]]; then
     printf 'usr/share/%s/opencode-cli -32000\n' "$slug"
   fi
@@ -423,14 +466,21 @@ fi
 # share/$slug/i18n, share/applications/..., share/icons/hicolor/...) for unpacked installs and ocpatch-v1 binary
 # deltas. Uses strict POSIX ustar + zstd -19 (8 MiB window) matching crates/tar-zst.
 if command -v zstd >/dev/null 2>&1; then
+  tar_dirs=(bin share)
+  if [[ -d "$root/usr/lib" ]]; then
+    tar_dirs=(bin lib share)
+  fi
   LC_ALL=C tar --format=ustar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@${SOURCE_DATE_EPOCH:-0}" \
-    -C "$root/usr" -cf - bin share | zstd -f -T0 -"$zstd_level" -q -o "$stem.tar.zst"
+    -C "$root/usr" -cf - "${tar_dirs[@]}" | zstd -f -T0 -"$zstd_level" -q -o "$stem.tar.zst"
   tar_listing=$(zstd -dc "$stem.tar.zst" | tar --numeric-owner -tvf -)
   grep -Eq "^-rwxr-xr-x 0/0 .* bin/$slug\$" <<< "$tar_listing"
   grep -Eq "^-rw-r--r-- 0/0 .* $desktop\$" <<< "$tar_listing"
   for size in 16 22 24 32 48 64 128 256 512; do
     grep -Eq "^-rw-r--r-- 0/0 .* $icon_dir/${size}x${size}/apps/$slug\.png\$" <<< "$tar_listing"
   done
+  if [[ -n $link_rpm_files ]]; then
+    grep -Eq "^-rwxr-xr-x 0/0 .* lib/$slug/opencode-link\$" <<< "$tar_listing"
+  fi
   if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ] && [ -f "$root/usr/share/$slug/opencode-cli" ]; then
     grep -Eq "^-rwxr-xr-x 0/0 .* share/$slug/opencode-cli\$" <<< "$tar_listing"
   fi
@@ -479,6 +529,8 @@ $compat_rpm_files
 /usr/$doc/LICENSE
 /usr/$doc/THIRD_PARTY_NOTICES.md
 /usr/$apparmor_src
+$p2p_rpm_files
+$link_rpm_files
 $cli_rpm_files
 $i18n_rpm_files
 
@@ -551,6 +603,9 @@ if [[ -n $compat_relaunch_link ]]; then
   rpm -qp --list "$stem.rpm" | grep -Fx "/$compat_relaunch_link"
   rpm_verbose=$(rpm -qplv "$stem.rpm")
   grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug" <<< "$rpm_verbose"
+fi
+if [[ -n $link_rpm_files ]]; then
+  rpm -qp --list "$stem.rpm" | grep -Fx "$link_rpm_files"
 fi
 if (( i18n_staged )); then
   rpm_listing=$(rpm -qp --list "$stem.rpm")
@@ -660,6 +715,9 @@ if [[ -n $compat_relaunch_link ]]; then
   [[ -L "$work/installed/$compat_relaunch_link" ]]
   [[ $(readlink "$work/installed/$compat_relaunch_link") == "../../usr/bin/$slug" ]]
   [[ $("$work/installed/$compat_relaunch_link" --version) == "$expected" ]]
+fi
+if [[ -n $link_rpm_files ]]; then
+  [[ -x "$work/installed/usr/lib/$slug/opencode-link" ]]
 fi
 if (( i18n_staged )); then
   [[ -f "$work/installed/usr/share/$slug/i18n/$i18n_sample_txt" ]]

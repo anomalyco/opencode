@@ -34,6 +34,8 @@ pub(super) struct RenderMeta {
 pub(super) struct ParsedInput {
     pub(super) prompt_preview: Option<Box<str>>,
     pub(super) duration: Option<f64>,
+    pub(super) aspect: Option<Box<str>>,
+    pub(super) model: Option<Box<str>>,
 }
 
 #[derive(Clone, Default)]
@@ -48,12 +50,12 @@ impl MediaMeta {
     fn retained_bytes(&self) -> usize {
         let mut bytes = std::mem::size_of::<Self>();
         bytes = bytes.saturating_add(self.job_id.as_ref().map_or(0, |s| s.len()));
-        bytes = bytes.saturating_add(
-            self.input
-                .as_ref()
-                .and_then(|i| i.prompt_preview.as_deref())
-                .map_or(0, str::len),
-        );
+        if let Some(i) = &self.input {
+            bytes = bytes
+                .saturating_add(i.prompt_preview.as_deref().map_or(0, str::len))
+                .saturating_add(i.aspect.as_deref().map_or(0, str::len))
+                .saturating_add(i.model.as_deref().map_or(0, str::len));
+        }
         bytes = bytes.saturating_add(
             self.saved_paths
                 .len()
@@ -686,6 +688,16 @@ fn parse_input(payload: &ToolPayload) -> ParsedInput {
         duration: input["duration"]
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.0),
+        aspect: input["aspect"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Box::from),
+        model: input["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(Box::from),
     }
 }
 

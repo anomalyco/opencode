@@ -287,7 +287,7 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
 
         let (prompt, other, next) = match state.method {
             Method::Link => (t!("server.connect.password.prompt"), t!("server.connect.password.use"), Method::Password),
-            Method::Password => (t!("server.connect.link.prompt"), t!("server.connect.link.use"), Method::Link),
+            Method::Direct | Method::Password => (t!("server.connect.link.prompt"), t!("server.connect.link.use"), Method::Link),
         };
         let switch = crate::widgets::button(other, ButtonVariant::GhostMuted)
             .disabled(v.disabled)

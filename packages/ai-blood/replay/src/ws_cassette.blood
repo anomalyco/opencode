@@ -51,7 +51,7 @@ priv fn airws_req_str(v: std.json.Value, key: str) -> str fails { std.Malformed 
 }
 
 priv fn airws_opt_u64(v: std.json.Value, key: str) -> u64 fails { std.Malformed } {
-    match ai.internal.json_get(v, key) {
+    match json_get(v, key) {
         .None | .Some(.Null) => 0u64,
         .Some(.Number { value }) => {
             let parsed: u64 = try {
@@ -118,7 +118,7 @@ priv fn airws_parse_event(ev: std.json.Value) -> WsEvent fails { std.Malformed }
 }
 
 priv fn airws_extract_url(it: std.json.Value) -> str fails { std.Malformed } {
-    match ai.internal.json_get(it, "connection") {
+    match json_get(it, "connection") {
         .None | .Some(.Null) => "",
         .Some(conn) => {
             if !airws_is_object(conn) {
@@ -132,7 +132,7 @@ priv fn airws_extract_url(it: std.json.Value) -> str fails { std.Malformed } {
 priv fn airws_parse_interaction(it: std.json.Value) -> WsInteraction fails { std.Malformed } {
     let url: str = airws_extract_url(it)?
     let events: Vec<WsEvent> = []
-    match ai.internal.json_get(it, "events") {
+    match json_get(it, "events") {
         .Some(.List { items }) => {
             for i: u64 in 0u64..items.len() {
                 events.push(airws_parse_event(items.get(i).clone())?)

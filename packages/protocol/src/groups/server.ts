@@ -16,6 +16,10 @@ export const ServerInfo = Schema.Struct({
   capabilities: Schema.optional(
     Schema.Struct({
       persistentPty: Schema.optional(Schema.Boolean),
+    }),
+  ),
+  experimental: Schema.optional(
+    Schema.Struct({
       devices: Schema.optional(
         Schema.Struct({
           management: Schema.optional(Schema.Boolean),
@@ -25,16 +29,18 @@ export const ServerInfo = Schema.Struct({
       ),
     }),
   ),
-  // Active P2P relay WebSocket URLs advertised by the server so clients can refresh relay lists.
-  relays: Schema.optional(Schema.Array(Schema.String)),
 }).annotate({ identifier: "ServerInfo" })
 export type ServerInfo = typeof ServerInfo.Type
 
 export const PairingCode = Schema.Struct({
   code: Schema.String,
   expires_in: Schema.Int,
-  id: Schema.optional(Schema.String),
-  words: Schema.optional(Schema.Boolean),
+  experimental: Schema.optional(
+    Schema.Struct({
+      id: Schema.optional(Schema.String),
+      p2pPublished: Schema.optional(Schema.Boolean),
+    }),
+  ),
 }).annotate({ identifier: "PairingCode" })
 export type PairingCode = typeof PairingCode.Type
 

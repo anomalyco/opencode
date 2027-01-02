@@ -501,40 +501,40 @@ test "cohere encodes request messages, thinking, tool_plan, tools, and named too
     }
     let body: str = cohere_encode_request(req)?
     let root: std.json.Value = std.json.decode<std.json.Value>(body)?
-    assert ai.internal.json_str(root, "model") == .Some("test-cohere")
-    assert ai.internal.json_bool(root, "stream") == .Some(true)
-    assert ai.internal.json_u64(root, "max_tokens") == .Some(1024u64)
-    assert ai.internal.json_f64(root, "temperature") == .Some(0.25)
-    assert ai.internal.json_str(root, "tool_choice") == .Some("REQUIRED")
-    assert ai.internal.json_get(root, "stream_options").is_none()
+    assert json_str(root, "model") == .Some("test-cohere")
+    assert json_bool(root, "stream") == .Some(true)
+    assert json_u64(root, "max_tokens") == .Some(1024u64)
+    assert json_f64(root, "temperature") == .Some(0.25)
+    assert json_str(root, "tool_choice") == .Some("REQUIRED")
+    assert json_get(root, "stream_options").is_none()
 
     let tools_v: std.json.Value = root.get("tools")?
     assert ais_opt_at(tools_v, 0u64).is_some()
     assert ais_opt_at(tools_v, 1u64).is_none()
     let t0_fn: std.json.Value = tools_v.at(0u64)?.get("function")?
-    assert ai.internal.json_str(t0_fn, "name") == .Some("weather")
-    assert ai.internal.json_get(t0_fn, "strict").is_none()
+    assert json_str(t0_fn, "name") == .Some("weather")
+    assert json_get(t0_fn, "strict").is_none()
 
     let msgs: std.json.Value = root.get("messages")?
-    assert ai.internal.json_str(msgs.at(0u64)?, "role") == .Some("system")
-    assert ai.internal.json_str(msgs.at(0u64)?, "content") == .Some("Be concise.")
-    assert ai.internal.json_str(msgs.at(1u64)?, "role") == .Some("user")
+    assert json_str(msgs.at(0u64)?, "role") == .Some("system")
+    assert json_str(msgs.at(0u64)?, "content") == .Some("Be concise.")
+    assert json_str(msgs.at(1u64)?, "role") == .Some("user")
     let u_c0: std.json.Value = msgs.at(1u64)?.get("content")?.at(0u64)?
-    assert ai.internal.json_str(u_c0, "type") == .Some("text")
-    assert ai.internal.json_str(u_c0, "text") == .Some("Check Paris")
+    assert json_str(u_c0, "type") == .Some("text")
+    assert json_str(u_c0, "text") == .Some("Check Paris")
 
     let asst: std.json.Value = msgs.at(2u64)?
-    assert ai.internal.json_str(asst, "tool_plan") == .Some("Call weather.")
+    assert json_str(asst, "tool_plan") == .Some("Call weather.")
     let a_c0: std.json.Value = asst.get("content")?.at(0u64)?
-    assert ai.internal.json_str(a_c0, "type") == .Some("thinking")
-    assert ai.internal.json_str(a_c0, "thinking") == .Some("Think first.")
+    assert json_str(a_c0, "type") == .Some("thinking")
+    assert json_str(a_c0, "thinking") == .Some("Think first.")
     let a_tc1: std.json.Value = asst.get("tool_calls")?.at(1u64)?
-    assert ai.internal.json_str(a_tc1.get("function")?, "arguments") == .Some("{}")
+    assert json_str(a_tc1.get("function")?, "arguments") == .Some("{}")
 
     let tmsg: std.json.Value = msgs.at(3u64)?
-    assert ai.internal.json_str(tmsg, "role") == .Some("tool")
-    assert ai.internal.json_str(tmsg, "tool_call_id") == .Some("c1")
-    assert ai.internal.json_str(tmsg, "content") == .Some("{\"temp\":20}")
+    assert json_str(tmsg, "role") == .Some("tool")
+    assert json_str(tmsg, "tool_call_id") == .Some("c1")
+    assert json_str(tmsg, "content") == .Some("{\"temp\":20}")
 
     let req_auto = Request {
         model: "test-cohere",
@@ -543,7 +543,7 @@ test "cohere encodes request messages, thinking, tool_plan, tools, and named too
         tool_choice: .Some(.Auto),
     }
     let root_auto: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(req_auto)?)?
-    assert ai.internal.json_get(root_auto, "tool_choice").is_none()
+    assert json_get(root_auto, "tool_choice").is_none()
 
     let req_none = Request {
         model: "test-cohere",
@@ -552,7 +552,7 @@ test "cohere encodes request messages, thinking, tool_plan, tools, and named too
         tool_choice: .Some(.Disabled),
     }
     let root_none: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(req_none)?)?
-    assert ai.internal.json_str(root_none, "tool_choice") == .Some("NONE")
+    assert json_str(root_none, "tool_choice") == .Some("NONE")
 }
 
 test "cohere streams native text and inclusive usage distinct from billed_units" {
@@ -1068,8 +1068,8 @@ test "cohere validates temperature_raw and parameters_json and rejects unsupport
         temperature_raw: .Some("0.5, \"injected\": true"),
     }
     let bad_root: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(bad_req)?)?
-    assert ai.internal.json_get(bad_root, "temperature").is_none()
-    assert ai.internal.json_get(bad_root, "injected").is_none()
+    assert json_get(bad_root, "temperature").is_none()
+    assert json_get(bad_root, "injected").is_none()
     let tools_v: std.json.Value = bad_root.get("tools")?
     assert std.json.encode<std.json.Value>(tools_v.at(0u64)?.get("function")?.get("parameters")?) == "{}"
     assert std.json.encode<std.json.Value>(tools_v.at(1u64)?.get("function")?.get("parameters")?) == "{}"
@@ -1082,14 +1082,14 @@ test "cohere validates temperature_raw and parameters_json and rejects unsupport
             messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
             temperature_raw: .Some(raw_temp.clone()),
         })?)?
-        assert ai.internal.json_get(r, "temperature").is_none()
+        assert json_get(r, "temperature").is_none()
     }
     let ok_temp: std.json.Value = std.json.decode<std.json.Value>(cohere_encode_request(Request {
         model: "test-cohere",
         messages: [Message { role: .User, parts: [.Text { text: "Hi" }] }],
         temperature_raw: .Some(" 0.5 "),
     })?)?
-    assert ai.internal.json_f64(ok_temp, "temperature") == .Some(0.5)
+    assert json_f64(ok_temp, "temperature") == .Some(0.5)
 
     // System messages only support text parts.
     assert aicoh_encode_check(Request {
@@ -1178,14 +1178,14 @@ test "cohere encodes sampling parameters, stop_sequences, and ToolChoice.Require
     assert body.contains("\"frequency_penalty\":0.25")
     assert body.contains("\"presence_penalty\":0.5")
     let root: std.json.Value = std.json.decode<std.json.Value>(body)?
-    assert ai.internal.json_str(root, "tool_choice") == .Some("REQUIRED")
+    assert json_str(root, "tool_choice") == .Some("REQUIRED")
     let tools_v: std.json.Value = root.get("tools")?
     assert ais_opt_at(tools_v, 1u64).is_some()
-    assert ai.internal.json_f64(root, "p") == .Some(0.75)
-    assert ai.internal.json_u64(root, "k") == .Some(40u64)
-    assert ai.internal.json_u64(root, "seed") == .Some(42u64)
-    assert ai.internal.json_f64(root, "frequency_penalty") == .Some(0.25)
-    assert ai.internal.json_f64(root, "presence_penalty") == .Some(0.5)
+    assert json_f64(root, "p") == .Some(0.75)
+    assert json_u64(root, "k") == .Some(40u64)
+    assert json_u64(root, "seed") == .Some(42u64)
+    assert json_f64(root, "frequency_penalty") == .Some(0.25)
+    assert json_f64(root, "presence_penalty") == .Some(0.5)
     let stops_v: std.json.Value = root.get("stop_sequences")?
     assert ais_opt_str_value(stops_v.at(0u64)?) == .Some("END")
     assert ais_opt_str_value(stops_v.at(1u64)?) == .Some("STOP")
@@ -1198,13 +1198,13 @@ test "cohere encodes sampling parameters, stop_sequences, and ToolChoice.Require
         frequency_penalty_raw: .Some("0.5, \"injected\": true"),
         presence_penalty_raw: .Some("not-a-number"),
     })?)?
-    assert ai.internal.json_get(bad_root, "p").is_none()
-    assert ai.internal.json_get(bad_root, "k").is_none()
-    assert ai.internal.json_get(bad_root, "seed").is_none()
-    assert ai.internal.json_get(bad_root, "stop_sequences").is_none()
-    assert ai.internal.json_get(bad_root, "frequency_penalty").is_none()
-    assert ai.internal.json_get(bad_root, "presence_penalty").is_none()
-    assert ai.internal.json_get(bad_root, "injected").is_none()
+    assert json_get(bad_root, "p").is_none()
+    assert json_get(bad_root, "k").is_none()
+    assert json_get(bad_root, "seed").is_none()
+    assert json_get(bad_root, "stop_sequences").is_none()
+    assert json_get(bad_root, "frequency_penalty").is_none()
+    assert json_get(bad_root, "presence_penalty").is_none()
+    assert json_get(bad_root, "injected").is_none()
 }
 
 test "cohere treats whitespace-only tool names as unsupplied and rejects blank-named calls" {
@@ -1294,12 +1294,12 @@ test "cohere wraps Role.System messages as system-update user turns and handles 
     })?
     let sys_root = std.json.decode<std.json.Value>(sys_body)?
     let msgs = sys_root.get("messages")?
-    assert ai.internal.json_str(msgs.at(0u64)?, "role") == .Some("system")
-    assert ai.internal.json_str(msgs.at(0u64)?, "content") == .Some("Top system.")
-    assert ai.internal.json_str(msgs.at(1u64)?, "role") == .Some("system")
-    assert ai.internal.json_str(msgs.at(1u64)?, "content") == .Some("Lead <tag> & 0")
-    assert ai.internal.json_str(msgs.at(3u64)?, "role") == .Some("user")
-    assert ai.internal.json_str(msgs.at(3u64)?, "content") == .Some("<system-update>\nRule &lt;1&gt; &amp; 2\n</system-update>")
+    assert json_str(msgs.at(0u64)?, "role") == .Some("system")
+    assert json_str(msgs.at(0u64)?, "content") == .Some("Top system.")
+    assert json_str(msgs.at(1u64)?, "role") == .Some("system")
+    assert json_str(msgs.at(1u64)?, "content") == .Some("Lead <tag> & 0")
+    assert json_str(msgs.at(3u64)?, "role") == .Some("user")
+    assert json_str(msgs.at(3u64)?, "content") == .Some("<system-update>\nRule &lt;1&gt; &amp; 2\n</system-update>")
     assert ais_opt_at(msgs, 4u64).is_none()
 
     let lead_body = cohere_encode_request(Request {
@@ -1311,9 +1311,9 @@ test "cohere wraps Role.System messages as system-update user turns and handles 
     })?
     let lead_root = std.json.decode<std.json.Value>(lead_body)?
     let lead_msgs = lead_root.get("messages")?
-    assert ai.internal.json_str(lead_msgs.at(0u64)?, "role") == .Some("system")
-    assert ai.internal.json_str(lead_msgs.at(0u64)?, "content") == .Some("Only <tag> & 1")
-    assert ai.internal.json_str(lead_msgs.at(1u64)?, "role") == .Some("user")
+    assert json_str(lead_msgs.at(0u64)?, "role") == .Some("system")
+    assert json_str(lead_msgs.at(0u64)?, "content") == .Some("Only <tag> & 1")
+    assert json_str(lead_msgs.at(1u64)?, "role") == .Some("user")
     assert ais_opt_at(lead_msgs, 2u64).is_none()
 
     assert aicoh_encode_check(Request {

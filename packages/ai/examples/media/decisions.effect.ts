@@ -1,10 +1,11 @@
-import { AI } from "@opencode/ai/effect"
 // #region decisions
 import { NodeFileSystem } from "@effect/platform-node"
-import { Effect } from "effect"
 import { fileURLToPath } from "node:url"
-import { ai } from "@opencode/ai/effect"
+// #region docs
+import { Effect } from "effect"
+import { AI, ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
+// #endregion docs
 
 const program = Effect.gen(function* () {
   const photo = yield* ai.media.file(fileURLToPath(new URL("../assets/photo.jpg", import.meta.url)))
@@ -34,6 +35,25 @@ const program = Effect.gen(function* () {
 // #endregion
 
 export { program }
+
+export async function docsExample() {
+  // #region docs
+  const program = ai.decide({
+    model: openai().decision("gpt-6-luna"),
+    input: [{ type: "text", text: "I was charged twice." }],
+    questions: [
+      {
+        name: "refund",
+        type: "predicate",
+        instructions: "Is the customer asking for a refund?",
+      },
+    ],
+  })
+
+  const { answers } = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))
+  console.log(answers[0])
+  // #endregion
+}
 
 if (import.meta.main) {
   const response = await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch)))

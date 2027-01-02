@@ -315,7 +315,8 @@ pub(crate) fn hidden_mark_with(
 /// Status mark for pin `r` given `tab = tabs.get(r)` (`None` iff no non-draft tab is open for
 /// `r`). Reuses `marks` when provided; for closed active-server pins, queries marks directly
 /// instead of scanning `s.tabs` via `App::tab_status` (avoiding 3 linear `tab_at` scans and
-/// cross-server fallback on colliding session IDs).
+/// cross-server fallback on colliding session IDs). Closed inactive-server pins read their cached
+/// per-server snapshot, kept fresh by the server snapshotter alongside open tabs.
 pub(crate) fn status_of_tab(
     s: &App,
     r: &PinRef,
@@ -335,7 +336,7 @@ pub(crate) fn status_of_tab(
         };
         return s.status_from_marks(&r.session_id, resolved);
     }
-    None
+    s.checkout.snap(&r.server, &r.session_id)
 }
 
 /// Pin or Unpin row (`PinMenuItems`, `pinned-area.tsx`; navigation omits the group submenu,

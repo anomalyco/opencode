@@ -104,10 +104,8 @@ if [ -z "$DIR_REST" ] || (LC_ALL=C; case "$DIR_REST" in *[!A-Za-z0-9._/-]*) exit
   exit 1
 fi
 
-EXPECTED_REF="${BLOOD_REF_OVERRIDE:-$BLOOD_REF}"
-EXPECTED_PIN="$(printf 'blood=%s\npkgs=pkg/html,pkg/http,pkg/schedule,pkg/tls,pkg/verify' "$EXPECTED_REF")"
-if [ ! -f "$ROOT/pkg/.pin" ] || [ "$(cat "$ROOT/pkg/.pin")" != "$EXPECTED_PIN" ]; then
-  echo "remote-gate.sh: ./pkg/.pin missing or out of date; run ./scripts/bootstrap.sh first." >&2
+if [ ! -f "$ROOT/package.lock" ]; then
+  echo "remote-gate.sh: ./package.lock missing; run 'blood pkg lock' first." >&2
   exit 1
 fi
 

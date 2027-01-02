@@ -87,7 +87,12 @@ pub(super) fn row_layout(r: &QueueRow, counts: &str, panel_w: f32, editing: bool
 }
 
 pub(super) fn counts_label(r: &QueueRow) -> String {
-    format_counts(r.preview.as_ref(), r.quotes, r.file_comments, r.files)
+    let counts = format_counts(r.preview.as_ref(), r.quotes, r.file_comments, r.files);
+    match &r.source {
+        Some(source) if counts.is_empty() => source.clone(),
+        Some(source) => format!("{source} · {counts}"),
+        None => counts,
+    }
 }
 
 pub(super) fn row_a11y_label(r: &QueueRow, counts: &str) -> String {
@@ -290,6 +295,7 @@ pub(super) fn words_body(
             });
             let glyph = match icon_name.as_deref() {
                 Some("select-element") => &ic::SELECT_ELEMENT,
+                Some("cube") => &ic::CUBE,
                 _ => &ic::GLOBE,
             };
             let label_el = tip(

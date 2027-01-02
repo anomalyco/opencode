@@ -1,8 +1,7 @@
-/// Wire v3 / v4 JSON message types (`packages/core/src/machine/wire.ts`).
+/// Wire v5 JSON message types (`packages/core/src/machine/wire.ts`).
 namespace worker_proto
 
-pub const WIRE_PROTOCOL_V3: u32 = 3u32
-pub const WIRE_PROTOCOL_V4: u32 = 4u32
+pub const WIRE_PROTOCOL: u32 = 5u32
 
 @derive(std.Eq, std.Show, Copy)
 pub enum WireError {
@@ -170,7 +169,6 @@ pub struct Hello {
     pub shell: Option<str>,
     pub instance: str,
     pub processes: Vec<HelloProcess>,
-    pub links: Vec<str>,
     pub version: Option<str>,
     pub capabilities: Vec<str>,
 }
@@ -229,15 +227,6 @@ pub enum ToWorker {
         req: u64,
         call: FileCall,
     },
-    PeerAccept { req: u64, link: str, key: str },
-    PeerConnect { req: u64, link: str, key: str },
-    PeerClose { req: u64, link: str },
-    PeerReceive { req: u64, link: str, token: str, path: str },
-    PeerSend { req: u64, link: str, token: str, path: str },
-    PeerAllow { req: u64, link: str, token: str, port: u16 },
-    PeerForward { req: u64, link: str, token: str, port: u16 },
-    PeerRevoke { req: u64, token: str },
-    Update { req: u64, version: str, force: bool },
     HelloRefused { reason: str, recommended_version: Option<str> },
 }
 
@@ -251,8 +240,6 @@ pub enum FromWorker {
     Stdin { id: str, req: u64, ok: bool, message: Option<str> },
     FsOk { req: u64, result: FsResult },
     FsErr { req: u64, error: FsError },
-    Peer { req: u64, ok: bool, message: Option<str> },
-    PeerClosed { link: str },
 }
 
 priv fn w_str(v: std.json.Value, key: str) -> str fails { WireError } {
@@ -363,18 +350,6 @@ pub fn decode_to_worker(json_text: str) -> ToWorker fails { WireError } {
         }
         fail WireError.BadField
     }
-    if ty == "peer-accept" { return ToWorker.PeerAccept { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, key: w_str(doc, "key")? } }
-    if ty == "peer-connect" { return ToWorker.PeerConnect { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, key: w_str(doc, "key")? } }
-    if ty == "peer-close" { return ToWorker.PeerClose { req: w_u64(doc, "req")?, link: w_str(doc, "link")? } }
-    if ty == "peer-receive" { return ToWorker.PeerReceive { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, path: w_str(doc, "path")? } }
-    if ty == "peer-send" { return ToWorker.PeerSend { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, path: w_str(doc, "path")? } }
-    if ty == "peer-allow" { return ToWorker.PeerAllow { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, port: w_u64(doc, "port")?.to_u16() } }
-    if ty == "peer-forward" { return ToWorker.PeerForward { req: w_u64(doc, "req")?, link: w_str(doc, "link")?, token: w_str(doc, "token")?, port: w_u64(doc, "port")?.to_u16() } }
-    if ty == "peer-revoke" { return ToWorker.PeerRevoke { req: w_u64(doc, "req")?, token: w_str(doc, "token")? } }
-    if ty == "update" {
-        let mode_force = if doc.get_view("mode") is .Some(mv) { mv.as_str() == .Some("force") } else { false }
-        return ToWorker.Update { req: w_u64(doc, "req")?, version: w_str(doc, "version")?, force: mode_force }
-    }
     if ty == "hello-refused" {
         let rec: Option<str> = if doc.get_view("recommendedVersion") is .Some(rv) {
             if rv.as_str() is .Some(s) { .Some(s.clone()) } else { .None }
@@ -425,14 +400,6 @@ pub fn encode_from_worker(msg: FromWorker) -> Vec<u8> {
                 out.push_byte(125u8)
             }
             out.push_byte(93u8) // ]
-            if !hello.links.is_empty() {
-                out.push_str(",\"links\":[")
-                for i: u64 in 0u64..hello.links.len() {
-                    if i > 0u64 { out.push_byte(44u8) }
-                    json_push_escaped(mut out, hello.links[i])
-                }
-                out.push_byte(93u8)
-            }
             if hello.version is .Some(ver) {
                 out.push_str(",\"version\":")
                 json_push_escaped(mut out, ver)
@@ -544,22 +511,6 @@ pub fn encode_from_worker(msg: FromWorker) -> Vec<u8> {
             out.push_u64(req)
             out.push_str(",\"ok\":false,\"error\":")
             push_fs_error_json(mut out, error)
-            out.push_byte(125u8)
-        }
-        .Peer { req, ok, message } => {
-            out.push_str("{\"type\":\"peer\",\"req\":")
-            out.push_u64(req)
-            out.push_str(",\"ok\":")
-            out.push_str(if ok { "true" } else { "false" })
-            if message is .Some(m) {
-                out.push_str(",\"message\":")
-                json_push_escaped(mut out, m)
-            }
-            out.push_byte(125u8)
-        }
-        .PeerClosed { link } => {
-            out.push_str("{\"type\":\"peer-closed\",\"link\":")
-            json_push_escaped(mut out, link)
             out.push_byte(125u8)
         }
     }

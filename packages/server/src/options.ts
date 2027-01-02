@@ -67,6 +67,8 @@ const HttpListenerOptions = Schema.Struct({
 export const ServerOptions = Schema.Struct({
   ...AppOptions.fields,
   ...HttpListenerOptions.fields,
+  // Whether to attach the blood-p2p listener (default true; false for ephemeral standalone/ACP servers).
+  p2p: Schema.optional(Schema.Boolean),
   // Swaps the service graph for the simulation backend (`OPENCODE_SIMULATE`).
   simulation: Schema.optional(Schema.Boolean),
 })

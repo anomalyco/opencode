@@ -21,7 +21,14 @@ fn format_err(e: &WireError) -> String {
 pub async fn load_devices(srv: &Server, server: ServerKey, seq: u64) -> SettingsReply {
     let outcome = match srv.get("/api/experimental/device").await {
         Ok(v) => DevicesLoadOutcome::Loaded(parse_devices_response(&v)),
-        Err(e) if e.status() == Some(404) || e.status() == Some(403) => DevicesLoadOutcome::Disabled,
+        Err(e) if e.status() == Some(404) => DevicesLoadOutcome::Disabled,
+        Err(e) if e.status() == Some(403) => {
+            if e.message().is_some_and(|m| m.contains("experimental.devices") || m.contains("Devices are disabled")) {
+                DevicesLoadOutcome::Disabled
+            } else {
+                DevicesLoadOutcome::PolicyDenied(format_err(&e))
+            }
+        }
         Err(e) => DevicesLoadOutcome::Failed(format_err(&e)),
     };
     SettingsReply::DevicesLoaded { server, seq, outcome }
@@ -34,7 +41,7 @@ pub async fn pair_device(srv: &Server, server: ServerKey, seq: u64) -> SettingsR
         .map(|v| parse_server_pair_info(&v))
         .unwrap_or_else(|_| ServerPairInfo::default());
     let result = match srv.write("POST", "/api/pair", None).await {
-        Ok(v) => parse_pair_response(&v, info).ok_or_else(|| "Unexpected pairing response from server".to_owned()),
+        Ok(v) => parse_pair_response(&v, info).ok_or_else(|| "Unexpected response from server".to_owned()),
         Err(e) => Err(format_err(&e)),
     };
     SettingsReply::DevicePairIssued { server, seq, result }

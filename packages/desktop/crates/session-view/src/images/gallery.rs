@@ -188,7 +188,7 @@ fn prewarm_sync_fixtures(s: &dyn GalleryOps, store: &MediaStore, current: &Curre
                 };
                 for part in parts.iter().rev() {
                     if let Part::Tool(tool) = part {
-                        record_slice_targets(store, &fixtures, tool.files(), current.col_w, &mut targets);
+                        record_slice_targets(store, &fixtures, &super::shown_tool_files(&tool.name, &tool.payload, tool.files()), current.col_w, &mut targets);
                     }
                 }
             }

@@ -111,7 +111,7 @@ pub(super) fn has_non_empty_dir(raw: &str) -> bool {
 /// WebSocket (mirrors `sync::mcp_active` plus `!server_signed_out` so `Phase::Unlisted`
 /// signed-out halves that preserve `allow_send` do not trigger fetching the chunk).
 pub(super) fn active_server_eligible(s: &App) -> bool {
-    if crate::launch::waiting(s) || s.fixture_run.stage.is_some() {
+    if crate::launch::waiting(s) || crate::launch::offline(s) || s.fixture_run.stage.is_some() {
         return false;
     }
     let Source::Live { server, allow_send, .. } = Tracked::untracked(&s.source) else {

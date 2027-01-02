@@ -167,7 +167,7 @@ pub(super) fn reply_strip_in(
                 for tool_id in tools {
                     if let Some(files) = find_tool_files(slice, tool_id) {
                         let shown = if ctx.transcript_media {
-                            crate::media::turn::shown_tool_images(files, &named)
+                            crate::media::turn::shown_tool_images(&files, &named)
                         } else {
                             files.iter().collect()
                         };
@@ -212,10 +212,11 @@ pub(super) fn reply_strip_in(
                         } else {
                             Vec::new()
                         };
+                        let files = crate::images::shown_tool_files(tool.name, tool.payload, tool.files);
                         let shown = if ctx.transcript_media {
-                            crate::media::turn::shown_tool_images(tool.files, &named)
+                            crate::media::turn::shown_tool_images(&files, &named)
                         } else {
-                            tool.files.iter().collect()
+                            files.iter().collect()
                         };
                         let mut idx = 0usize;
                         push_attachments(
