@@ -68,4 +68,17 @@ describe("locale detection", () => {
     expect(detectFromLanguages(["xx", "ko-KR"])).toBe("ko")
     expect(detectFromLanguages(["xx"])).toBe("en")
   })
+
+  test("never picks a language the client refused with q=0", () => {
+    expect(detectFromAcceptLanguage("de;q=0")).toBe("en")
+    expect(detectFromAcceptLanguage("fr;q=0, de;q=0")).toBe("en")
+    expect(detectFromAcceptLanguage("de;q=0, fr;q=0.5")).toBe("fr")
+  })
+
+  test("matches the primary subtag, not a shared prefix", () => {
+    expect(detectFromAcceptLanguage("frr")).toBe("en")
+    expect(detectFromAcceptLanguage("kok")).toBe("en")
+    expect(detectFromAcceptLanguage("arn")).toBe("en")
+    expect(detectFromLanguages(["frr", "fr-FR"])).toBe("fr")
+  })
 })

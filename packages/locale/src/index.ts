@@ -108,27 +108,30 @@ function match(input: string): Locale | null {
   const value = input.trim().toLowerCase()
   if (!value) return null
 
-  if (value.startsWith("zh")) {
+  // Match the primary subtag only, so a tag like `frr` (Northern Frisian) is not read as French.
+  const primary = value.split(/[-_]/)[0]
+
+  if (primary === "zh") {
     if (value.includes("hant") || value.includes("-tw") || value.includes("-hk") || value.includes("-mo")) return "zht"
     return "zh"
   }
 
-  if (value.startsWith("ko")) return "ko"
-  if (value.startsWith("de")) return "de"
-  if (value.startsWith("es")) return "es"
-  if (value.startsWith("fr")) return "fr"
-  if (value.startsWith("it")) return "it"
-  if (value.startsWith("da")) return "da"
-  if (value.startsWith("ja")) return "ja"
-  if (value.startsWith("pl")) return "pl"
-  if (value.startsWith("ru")) return "ru"
-  if (value.startsWith("uk")) return "uk"
-  if (value.startsWith("ar")) return "ar"
-  if (value.startsWith("tr")) return "tr"
-  if (value.startsWith("th")) return "th"
-  if (value.startsWith("pt")) return "br"
-  if (value.startsWith("no") || value.startsWith("nb") || value.startsWith("nn")) return "no"
-  if (value.startsWith("en")) return "en"
+  if (primary === "ko") return "ko"
+  if (primary === "de") return "de"
+  if (primary === "es") return "es"
+  if (primary === "fr") return "fr"
+  if (primary === "it") return "it"
+  if (primary === "da") return "da"
+  if (primary === "ja") return "ja"
+  if (primary === "pl") return "pl"
+  if (primary === "ru") return "ru"
+  if (primary === "uk") return "uk"
+  if (primary === "ar") return "ar"
+  if (primary === "tr") return "tr"
+  if (primary === "th") return "th"
+  if (primary === "pt") return "br"
+  if (primary === "no" || primary === "nb" || primary === "nn") return "no"
+  if (primary === "en") return "en"
   return null
 }
 
@@ -154,15 +157,17 @@ export function detectFromAcceptLanguage(header: string | null) {
         .slice(1)
         .find((x) => x.startsWith("q="))
         ?.slice(2)
+      const parsed = q ? Number.parseFloat(q) : 1
       return {
         lang,
-        q: q ? Number.parseFloat(q) : 1,
+        q: Number.isFinite(parsed) ? parsed : 1,
       }
     })
     .sort((a, b) => b.q - a.q)
 
   for (const item of items) {
-    if (!item.lang || item.lang === "*") continue
+    // A quality of 0 means the client does not accept that language at all.
+    if (!item.lang || item.lang === "*" || item.q <= 0) continue
     const locale = match(item.lang)
     if (locale) return locale
   }
