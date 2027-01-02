@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { Event } from "../src/event.js"
 import { EventLog } from "../src/event-log.js"
+import { SessionEvent } from "../src/session-event.js"
 
 describe("public event schemas", () => {
   test("definition is pure", () => {
@@ -34,6 +35,18 @@ describe("public event schemas", () => {
     })
 
     expect(Event.durableMap([definition]).get("test.durable.1")).toBe(definition)
+  })
+
+  test("inbox delivery accepts historical data and round-trips boot ticks without loss", () => {
+    const decode = Schema.decodeUnknownSync(SessionEvent.InboxDelivered.data)
+    const encode = Schema.encodeSync(SessionEvent.InboxDelivered.data)
+    const historical = { sessionID: "ses_test", inboxID: "msg_test" }
+    expect(encode(decode(historical))).toEqual(historical)
+
+    const current = { ...historical, bootTimeNs: "9007199254740993" }
+    const data: SessionEvent.InboxDelivered["data"] = decode(current)
+    expect(encode(data)).toEqual(current)
+    expect(() => decode({ ...historical, bootTimeNs: -1 })).toThrow()
   })
 
   test("synced marker encodes the captured watermark", () => {

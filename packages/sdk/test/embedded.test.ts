@@ -421,6 +421,7 @@ it.live(
 
         const event = yield* Deferred.await(prompted).pipe(Effect.timeout("4 seconds"))
         expect(event.durable).toEqual(expect.objectContaining({ aggregateID: id, seq: expect.any(Number) }))
+        expect(event.data.bootTimeNs).toMatch(/^\d+$/u)
       }),
     ),
   10_000,

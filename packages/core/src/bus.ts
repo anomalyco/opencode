@@ -17,11 +17,14 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { SessionID } from "@opencode/schema/session-id"
 import { AbsolutePath } from "@opencode/schema/schema"
+import { bootTimeNs } from "#boot-time"
 
 export type Subscriber<D extends Event.Definition = Event.Definition> = (event: Event.Payload<D>) => Effect.Effect<void>
 export type Unsubscribe = Effect.Effect<void>
 
 const isSession = Schema.is(SessionID)
+const isInboxDelivered = (event: Event.Payload): event is SessionEvent.InboxDelivered =>
+  event.type === SessionEvent.InboxDelivered.type
 
 const cursor = (db: Database.Interface["db"], aggregateID: string) =>
   db
@@ -362,8 +365,8 @@ export function configured(options?: Options) {
                         // Replay validates the supplied sequence against the owner's actual cursor.
                         const row = input ? yield* cursor(db, aggregateID) : undefined
                         const latest = input ? (row?.seq ?? -1) : yield* latestSequence(db, aggregateID)
-                        const encode = (item: PendingEvent<E>) =>
-                          Schema.encodeUnknownSync(item.definition.data)(item.event.data) as Record<string, unknown>
+                        const encode = (definition: Event.DurableDefinition, data: unknown) =>
+                          Schema.encodeUnknownSync(definition.data)(data) as Record<string, unknown>
                         if (input?.strictOwner && row?.ownerID && row.ownerID !== input.ownerID) {
                           yield* Effect.die(
                             new InvalidDurableEventError({
@@ -385,7 +388,10 @@ export function configured(options?: Options) {
                             stored.type === versionedType(first.definition.type, first.definition.durable.version) &&
                             stored.created === (first.event.created ?? 0) &&
                             // Rows written before a payload rename compare in their upgraded shape.
-                            isDeepStrictEqual(SessionLegacy.event(first.definition.type, stored.data), encode(first))
+                            isDeepStrictEqual(
+                              SessionLegacy.event(first.definition.type, stored.data),
+                              encode(first.definition, first.event.data),
+                            )
                           ) {
                             if (input.ownerID && row?.ownerID == null) {
                               yield* db
@@ -456,6 +462,17 @@ export function configured(options?: Options) {
                             yield* projector(event)
                           }
                           if (item.commit) yield* item.commit(seq)
+                          // Local delivery ticks come only from the clock at commit, never from callers.
+                          // Replay keeps the original timestamp, if any.
+                          const delivery = !input && isInboxDelivered(event) ? event.data : undefined
+                          if (delivery) {
+                            const tick = bootTimeNs()
+                            event.data = {
+                              sessionID: delivery.sessionID,
+                              inboxID: delivery.inboxID,
+                              ...(tick === undefined ? {} : { bootTimeNs: tick }),
+                            } satisfies SessionEvent.InboxDelivered["data"]
+                          }
                           if (persist)
                             rows.push({
                               id: event.id,
@@ -463,7 +480,7 @@ export function configured(options?: Options) {
                               seq,
                               created: event.created ?? 0,
                               type: versionedType(item.definition.type, item.definition.durable.version),
-                              data: encode(item),
+                              data: encode(item.definition, event.data),
                             })
                         }
                         yield* db

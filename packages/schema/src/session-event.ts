@@ -213,7 +213,15 @@ const InboxRef = {
 export const InboxDelivered = Event.durable({
   type: "session.inbox.delivered",
   ...options,
-  schema: InboxRef,
+  schema: {
+    ...InboxRef,
+    bootTimeNs: Schema.String.check(Schema.isPattern(/^\d+$/u))
+      .annotate({
+        description:
+          "Monotonic host boot time at delivery, in decimal nanoseconds, including time suspended. Only compare ticks from the same host boot and clock. May be omitted on older events or when the clock is unavailable.",
+      })
+      .pipe(optional),
+  },
 })
 export type InboxDelivered = typeof InboxDelivered.Type
 

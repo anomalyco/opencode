@@ -10,6 +10,7 @@ import { Agent } from "@opencode/core/agent"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
+import { bootTimeNs } from "#boot-time"
 import { Event } from "@opencode/schema/event"
 import { EventSequenceTable, EventTable } from "@opencode/core/event/sql"
 import { Model } from "@opencode/core/model"
@@ -558,6 +559,77 @@ describe("SessionProjector", () => {
       expect(
         yield* db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, id)).get().pipe(Effect.orDie),
       ).toMatchObject({ session_id: sessionID, type: "user", seq: event.durable?.seq })
+    }),
+  )
+
+  it.effect("publishes boot timestamps in committed inbox delivery order", () =>
+    Effect.gen(function* () {
+      yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const ids = [SessionMessage.ID.make("msg_first"), SessionMessage.ID.make("msg_second")]
+      const live = yield* bus
+        .subscribe(SessionEvent.InboxDelivered)
+        .pipe(Stream.take(ids.length), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
+      for (const id of ids) {
+        yield* inbox.admit({ id, sessionID, item: { type: "user", payload: { text: "deliver" }, delivery: "steer" } })
+        yield* inbox.promote(sessionID, "steer")
+      }
+
+      const events = yield* Fiber.join(live)
+      expect(events.map((event) => event.data.inboxID)).toEqual(ids)
+      const [first, second] = events.map((event) => event.data.bootTimeNs)
+      expect(first).toMatch(/^\d+$/u)
+      expect(second).toMatch(/^\d+$/u)
+      if (first === undefined || second === undefined) throw new Error("Inbox delivery is missing a boot timestamp")
+      expect(BigInt(second)).toBeGreaterThanOrEqual(BigInt(first))
+      expect(
+        (yield* Stream.runCollect(bus.log({ aggregateID: sessionID }))).filter(
+          (event) => event.type === SessionEvent.InboxDelivered.type,
+        ),
+      ).toEqual(events)
+    }),
+  )
+
+  durableIt.effect("uses only the local boot clock for new deliveries and preserves replayed ticks", () =>
+    Effect.gen(function* () {
+      yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const inboxID = SessionMessage.ID.make("msg_local_delivery")
+      const replayID = SessionMessage.ID.make("msg_replayed_delivery")
+      const item = { type: "user", payload: { text: "deliver" }, delivery: "steer" } as const
+      yield* inbox.admit({ sessionID, id: inboxID, item })
+      yield* inbox.admit({ sessionID, id: replayID, item })
+
+      const live = yield* bus
+        .subscribe(SessionEvent.InboxDelivered)
+        .pipe(Stream.take(2), Stream.runCollect, Effect.forkScoped({ startImmediately: true }))
+      const expected =
+        bootTimeNs() === undefined
+          ? { sessionID, inboxID }
+          : { sessionID, inboxID, bootTimeNs: expect.stringMatching(/^[1-9]\d*$/u) }
+      const local = yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID, bootTimeNs: "0" })
+      expect(local.data).toStrictEqual(expected)
+
+      const replay = { sessionID, inboxID: replayID, bootTimeNs: "123456789" }
+      yield* bus.replay(
+        {
+          id: Event.ID.create(),
+          aggregateID: sessionID,
+          seq: local.durable.seq + 1,
+          type: Bus.versionedType(SessionEvent.InboxDelivered.type, 1),
+          data: replay,
+        },
+        { publish: true },
+      )
+
+      expect((yield* Fiber.join(live)).map((event) => event.data)).toStrictEqual([local.data, replay])
+      expect(
+        (yield* Stream.runCollect(bus.log({ aggregateID: sessionID })))
+          .filter((event): event is SessionEvent.InboxDelivered => event.type === SessionEvent.InboxDelivered.type)
+          .map((event) => event.data),
+      ).toStrictEqual([local.data, replay])
     }),
   )
 

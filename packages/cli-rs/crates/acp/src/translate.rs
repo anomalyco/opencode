@@ -7,9 +7,8 @@ use std::sync::Arc;
 use indexmap::{Equivalent, IndexMap};
 use opencode_api::de::Raw;
 use opencode_api::generated::{
-    FormInfo, PermissionAskedData, SessionCreatedData, SessionID, SessionInboxCancelled, SessionInboxDelivered,
-    SessionInboxEnqueuedData, SessionInboxItem, SessionMessageAssistantFinish, SessionStructuredError, TokenUsageInfo,
-    V2Event,
+    FormInfo, PermissionAskedData, SessionCreatedData, SessionID, SessionInboxEnqueuedData, SessionInboxItem,
+    SessionMessageAssistantFinish, SessionStructuredError, TokenUsageInfo, V2Event,
 };
 use opencode_util::json_object;
 use serde::de::Error as _;
@@ -249,24 +248,21 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
     if session_id != ctx.session_id && child.is_none() {
         return Folded::default();
     }
-    match event {
+    let settled_inbox = match event {
         V2Event::SessionInboxEnqueued(enqueued) => {
             shell_noticed(state, &enqueued.data);
             return Folded::default();
         }
-        V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
-        | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
-            let inbox = data.inbox_id.as_str();
-            state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
-            if session_id == ctx.session_id
-                && matches!(event, V2Event::SessionInboxDelivered(_))
-                && ctx.start.as_ref().is_none_or(|start| inbox == start.id)
-            {
-                state.started = true;
-            }
-            return Folded::default();
+        V2Event::SessionInboxDelivered(delivered) => Some((delivered.data.inbox_id.as_str(), true)),
+        V2Event::SessionInboxCancelled(cancelled) => Some((cancelled.data.inbox_id.as_str(), false)),
+        _ => None,
+    };
+    if let Some((inbox, delivered)) = settled_inbox {
+        state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
+        if session_id == ctx.session_id && delivered && ctx.start.as_ref().is_none_or(|start| inbox == start.id) {
+            state.started = true;
         }
-        _ => {}
+        return Folded::default();
     }
     if child.is_none() && !state.started {
         return Folded::default();

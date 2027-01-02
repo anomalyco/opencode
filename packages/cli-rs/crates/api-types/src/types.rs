@@ -3959,6 +3959,8 @@ pub struct SessionInboxDeliveredData {
     pub session_id: SessionID,
     #[serde(rename = "inboxID")]
     pub inbox_id: SessionMessageID,
+    #[serde(rename = "bootTimeNs", default, skip_serializing_if = "Option::is_none")]
+    pub boot_time_ns: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -4090,6 +4092,14 @@ pub struct SessionInboxEnqueued {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionInboxCancelledData {
+    #[serde(rename = "sessionID")]
+    pub session_id: SessionID,
+    #[serde(rename = "inboxID")]
+    pub inbox_id: SessionMessageID,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct SessionInboxCancelled {
     pub id: EventID,
     #[serde(serialize_with = "crate::ser::number")]
@@ -4100,7 +4110,7 @@ pub struct SessionInboxCancelled {
     pub durable: SessionCreatedDurable,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<LocationRef>,
-    pub data: SessionInboxDeliveredData,
+    pub data: SessionInboxCancelledData,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
