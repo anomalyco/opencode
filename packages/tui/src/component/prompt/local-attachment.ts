@@ -28,15 +28,21 @@ export function readLocalAttachment(file: string, maxBytes = MAX_LOCAL_ATTACHMEN
   )
 }
 
-export async function resolvePastedAttachments(text: string, platform: string, video = false) {
+export function resolvePastedAttachments(text: string, platform: string, video = false) {
   const pastedContent = text.trim()
   const filepath = normalizePastedFilepath(pastedContent, platform)
+  const filepaths = parsePastedFilepaths(pastedContent, platform)
   if (/^(https?):\/\//.test(filepath)) return undefined
+  if (![filepath, ...filepaths].some((file) => Object.hasOwn(mimeTypes, path.extname(file).toLowerCase()))) {
+    return undefined
+  }
+  return readPastedAttachments(filepath, filepaths, video)
+}
 
+async function readPastedAttachments(filepath: string, filepaths: string[], video: boolean) {
   const attachment = await readPastedAttachment(filepath, MAX_LOCAL_ATTACHMENT_BYTES, video)
   const attachments = attachment ? [{ filepath, attachment }] : []
   if (!attachment) {
-    const filepaths = parsePastedFilepaths(pastedContent, platform)
     if (filepaths.length <= 1) return undefined
     let remaining = MAX_LOCAL_ATTACHMENT_BYTES
     for (const candidate of filepaths) {

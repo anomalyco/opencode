@@ -153,6 +153,14 @@ describe("prompt local attachments", () => {
     }
   })
 
+  test("returns synchronously when no attachment is possible, async when it might be", async () => {
+    expect(resolvePastedAttachments("just some plain text", process.platform)).toBeUndefined()
+
+    const pending = resolvePastedAttachments("/nonexistent/pasted.png", process.platform)
+    expect(pending).toBeInstanceOf(Promise)
+    await expect(pending).resolves.toBeUndefined()
+  })
+
   test("resolves SVG files as text with the original content", async () => {
     await using tmp = await tmpdir()
     const file = path.join(tmp.path, "image.svg")
