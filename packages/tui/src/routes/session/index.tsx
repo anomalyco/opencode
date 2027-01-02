@@ -319,6 +319,7 @@ export function Session(props: {
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
+  const followOutput = () => config.session?.follow !== "stay"
   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
   const groupExploration = createMemo(() => config.session?.grouping !== "none")
@@ -609,7 +610,7 @@ export function Session(props: {
     setHiddenRows(rowsBefore(weights(), current, TRANSCRIPT_BACKFILL_CHUNK))
     afterLayout(() => {
       scroll.scrollBy(scrollBy)
-      scroll.stickyScroll = !navigationMessage()
+      scroll.stickyScroll = followOutput() && !navigationMessage()
       revealingOlderRows = false
     })
     return true
@@ -697,7 +698,7 @@ export function Session(props: {
   // Content that shrinks under a reader at the top, like a collapsed group, scrolls nothing, so no scroll event
   // clears "Jump to latest".
   function contentResized() {
-    if (awayFromBottom()) updateAwayFromBottom()
+    if (awayFromBottom() || !followOutput()) updateAwayFromBottom()
   }
   function updateAwayFromBottom() {
     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
@@ -710,7 +711,7 @@ export function Session(props: {
       setAwayFromBottom(away)
       if (!away) {
         if (!renderer.getSelection()) setHiddenRows(undefined)
-        scroll.stickyScroll = true
+        scroll.stickyScroll = followOutput()
       }
       saveScrollAnchor()
     })
@@ -750,8 +751,13 @@ export function Session(props: {
     const anchor = sessionTabs.scrollAnchor(sessionID)
     const index = anchor ? rows.findIndex((row) => containsAnchor(row, anchor.target)) : -1
     if (!anchor || index === -1) {
-      scroll.scrollTo(scroll.scrollHeight)
-      setAwayFromBottom(false)
+      const toLatest = () => {
+        if (!scroll || scroll.isDestroyed) return
+        scroll.scrollTo(scroll.scrollHeight)
+        setAwayFromBottom(false)
+      }
+      toLatest()
+      afterLayout(toLatest)
       return
     }
     setHiddenRows(rowsBefore(weights(), index, TRANSCRIPT_BACKFILL_CHUNK))
@@ -768,7 +774,7 @@ export function Session(props: {
         const boundary = anchors.get(anchor.target)
         if (!boundary) {
           sessionTabs.setScrollAnchor(sessionID, undefined)
-          scroll.stickyScroll = true
+          scroll.stickyScroll = followOutput()
           scroll.scrollTo(scroll.scrollHeight)
           setAwayFromBottom(false)
           return
@@ -1242,7 +1248,7 @@ export function Session(props: {
     setVisibleRowsEnd(undefined)
     setTimeout(() => {
       if (!scroll || scroll.isDestroyed) return
-      scroll.stickyScroll = true
+      scroll.stickyScroll = followOutput()
       scroll.scrollTo(scroll.scrollHeight)
     }, 50)
   }
@@ -2106,7 +2112,7 @@ export function Session(props: {
                     foregroundColor: theme.border.base,
                   },
                 }}
-                stickyScroll={!navigationMessage() && !navigationSlack()}
+                stickyScroll={followOutput() && !navigationMessage() && !navigationSlack()}
                 stickyStart="bottom"
                 // Rows never grow or shrink, so a change to one row lays out only that row.
                 contentOptions={{ layoutMode: "list" }}

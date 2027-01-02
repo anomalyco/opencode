@@ -172,6 +172,10 @@ export const Info = Schema.Struct({
       submit_scroll: Schema.optional(Schema.Literals(["bottom", "keep"])).annotate({
         description: "Jump to the latest message when sending a prompt, or keep the current transcript position",
       }),
+      follow: Schema.optional(Schema.Literals(["auto", "stay"])).annotate({
+        description:
+          "Follow new output as it arrives, or keep your reading position (stay never resumes following on its own)",
+      }),
       thinking: Schema.optional(Schema.Literals(["show", "hide"])).annotate({
         description: "Show or hide model reasoning by default",
       }),
@@ -288,10 +292,11 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps" | "follow"> & {
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
     tps: boolean
+    follow: "auto" | "stay"
   }
   tabs: {
     mode: "auto" | "on" | "off"
@@ -342,6 +347,7 @@ export function resolve(
       new_location: input.session?.new_location ?? "launch",
       permissions: input.session?.permissions ?? "prompt",
       tps: input.session?.tps ?? true,
+      follow: input.session?.follow ?? "auto",
     },
     tabs: {
       ...input.tabs,

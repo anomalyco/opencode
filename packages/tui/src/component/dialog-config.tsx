@@ -89,6 +89,16 @@ export const settings: Setting[] = [
     keywords: ["submit", "scroll position", "jump to latest", "follow"],
   },
   {
+    title: "Follow output",
+    category: "Session",
+    path: ["session", "follow"],
+    description: "Whether new output scrolls the transcript as it arrives, or keeps your reading position",
+    default: "auto",
+    values: ["auto", "stay"],
+    labels: ["follow", "stay"],
+    keywords: ["autoscroll", "auto scroll", "follow", "scroll", "stay", "reading position"],
+  },
+  {
     title: "Thinking",
     category: "Session",
     path: ["session", "thinking"],
