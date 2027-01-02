@@ -294,10 +294,9 @@ it.effect("disconnects a machine whose key is replaced", () =>
       Effect.gen(function* () {
         const machines = yield* Machines.Service
         const devices = yield* Devices.Service
-        const gpuClient = yield* devices.createTokenClient({ name: "gpu" })
         const gpuKey = randomBytes(32)
-        const gpuLinked = yield* devices.linkWorker({ deviceId: gpuClient.device.id, key: gpuKey, name: "gpu" })
-        const gpuId = machineID(gpuLinked.workerId)
+        const gpu = yield* devices.enrollP2pDevice({ role: "worker", key: gpuKey, fixedWorkerName: "gpu" })
+        const gpuId = machineID(gpu.assignedName)
         const gpuWorker = yield* makeWorker({ connect: (connection) => machines.connect(gpuId, connection) })
         yield* gpuWorker.restore
         expect((yield* machines.list()).find((machine) => machine.id === gpuId)?.status).toMatchObject({
@@ -305,7 +304,8 @@ it.effect("disconnects a machine whose key is replaced", () =>
         })
 
         const replacement = randomBytes(32)
-        yield* devices.linkWorker({ deviceId: gpuClient.device.id, key: replacement })
+        yield* devices.remove(gpuId)
+        yield* devices.enrollP2pDevice({ role: "worker", key: replacement, fixedWorkerName: gpuId })
 
         expect((yield* machines.list()).find((machine) => machine.id === gpuId)?.status).toEqual({ type: "offline" })
         expect(yield* machines.identify(gpuKey).pipe(Effect.flip)).toBeInstanceOf(Machines.UnknownKey)
@@ -334,8 +334,9 @@ it.effect("sees a key another process paired directly in SQLite and refuses pair
           .insert(DeviceTable)
           .values({
             id: Devices.generateDeviceId(),
+            capability: "worker",
             worker_name: machineID("box"),
-            worker_key: Buffer.from(key).toString("base64url"),
+            key: Buffer.from(key).toString("base64url"),
             time_created: 0,
           })
           .run()

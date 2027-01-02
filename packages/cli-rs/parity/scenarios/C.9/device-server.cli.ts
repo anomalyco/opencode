@@ -30,7 +30,7 @@ export default defineCli({
       },
       {
         path: "/api/experimental/device",
-        json: { data: [{ id: "gpu", capabilities: ["worker"], current: false, status: { type: "offline" } }] },
+        json: { data: [{ id: "gpu", capability: "worker", current: false, status: { type: "offline" } }] },
       },
       { method: "DELETE", path: "/api/experimental/device/:id", status: 204 },
     ],

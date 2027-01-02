@@ -49,7 +49,7 @@
   "devices.thisDevice": "This device",
   "devices.role.worker": "Worker",
   "devices.role.client": "Client",
-  "devices.role.legacy": "Older device",
+  "devices.role.legacy": "Older client",
   "devices.status.online": "Online",
   "devices.status.offline": "Offline",
   "devices.status.unpaired": "Unpaired",

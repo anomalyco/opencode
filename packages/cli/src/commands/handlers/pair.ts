@@ -12,13 +12,25 @@ import { ServiceConfig } from "../../services/service-config"
 import { isLoopback } from "../../services/service-urls"
 import { ensureDeviceClient, reportDeviceError } from "./device/common"
 
+const DEFAULT_RELAY_URL = "wss://p2p.anoma.ly/ws"
+
+function customRelays(relays?: ReadonlyArray<string>) {
+  if (!relays) return undefined
+  const cleaned = relays.map((url) => url.trim()).filter(Boolean)
+  if (cleaned.length === 0) return undefined
+  if (cleaned.length === 1 && cleaned[0]?.replace(/\/+$/, "") === DEFAULT_RELAY_URL) return undefined
+  return cleaned
+}
+
 export function formatPairOutput(input: {
   readonly urls: ReadonlyArray<string>
   readonly code: string
   readonly expiresIn: number
   readonly devices?: boolean
+  readonly relays?: ReadonlyArray<string>
 }) {
   const devices = input.devices === true
+  const relays = customRelays(input.relays)
   const links = input.urls.map((url) => new URL(`/auth/connect/${input.code}`, url).href)
   // Prefer reachable non-loopback URLs in the QR code so scanning devices do not dial themselves.
   // With device pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
@@ -34,9 +46,12 @@ export function formatPairOutput(input: {
         ? [
             "",
             // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
-            renderUnicodeCompact(JSON.stringify({ code: input.code, urls: qrUrls }), {
-              border: 2,
-            })
+            renderUnicodeCompact(
+              JSON.stringify(relays ? { code: input.code, urls: qrUrls, relays } : { code: input.code, urls: qrUrls }),
+              {
+                border: 2,
+              },
+            )
               .split("\n")
               .map((line) => "  " + line)
               .join(EOL),
@@ -86,6 +101,7 @@ export default Runtime.handler(
           code: pairing.code,
           expiresIn: pairing.expires_in,
           devices: info.experimental?.devices?.p2pPairing === true,
+          relays: info.experimental?.devices?.relays,
         }),
       )
       return
@@ -115,6 +131,7 @@ export default Runtime.handler(
         code: pairing.code,
         expiresIn: pairing.expires_in,
         devices: target.devices,
+        relays: target.relays,
       }),
     )
 
@@ -189,6 +206,7 @@ const pairingTarget = Effect.fnUntraced(function* (
   return {
     urls: Option.isSome(input.url) ? [input.url.value] : info.urls,
     devices: info.experimental?.devices?.p2pPairing === true,
+    relays: info.experimental?.devices?.relays,
   }
 })
 
@@ -200,7 +218,11 @@ const remoteTarget = Effect.fnUntraced(function* (client: ReturnType<typeof Open
     const info = yield* Effect.tryPromise(() => client.server.info())
     const url = info.urls.find((candidate) => hostname !== undefined && new URL(candidate).hostname === hostname)
     if (url === undefined) return yield* Effect.fail(new Error("Remote tunnel is not ready"))
-    return { urls: [url], devices: info.experimental?.devices?.p2pPairing === true }
+    return {
+      urls: [url],
+      devices: info.experimental?.devices?.p2pPairing === true,
+      relays: info.experimental?.devices?.relays,
+    }
   })
   return yield* tunnelURL.pipe(
     Effect.retry({ schedule: Schedule.spaced("1 second") }),

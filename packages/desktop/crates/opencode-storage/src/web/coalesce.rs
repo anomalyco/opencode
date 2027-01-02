@@ -262,6 +262,32 @@ pub(super) fn close_idb_buffers(web: &Rc<RefCell<Web>>) {
     let _ = caches_event(web, WriteBehindEvent::CloseRequested);
 }
 
+fn inflight_attempt<K, V>(state: &wb::WriteBehindState<K, V>) -> Option<Attempt> {
+    match state {
+        wb::WriteBehindState::Flushing(f) => Some(f.attempt),
+        _ => None,
+    }
+}
+
+/// Re-queues any IndexedDB write-behind batch still in flight on a dropped connection so a
+/// sibling transaction that never fires `onabort` after tab suspension cannot stay stuck in
+/// `Flushing`. Late settlements for the old `Attempt` are ignored by `WriteBehind`.
+pub(super) fn fail_inflight_idb_buffers(web: &Rc<RefCell<Web>>) {
+    let (docs, previews, caches) = {
+        let w = web.borrow();
+        (inflight_attempt(&w.docs), inflight_attempt(&w.previews), inflight_attempt(&w.caches))
+    };
+    if let Some(attempt) = docs {
+        let _ = docs_event(web, WriteBehindEvent::WriteFailed { attempt, error: "IndexedDB connection lost".into() });
+    }
+    if let Some(attempt) = previews {
+        let _ = previews_event(web, WriteBehindEvent::WriteFailed { attempt, error: "IndexedDB connection lost".into() });
+    }
+    if let Some(attempt) = caches {
+        let _ = caches_event(web, WriteBehindEvent::WriteFailed { attempt, error: "IndexedDB connection lost".into() });
+    }
+}
+
 pub(super) fn settle_closed_docs(web: &Rc<RefCell<Web>>, attempt: Attempt) {
     let _ = docs_event(web, WriteBehindEvent::WriteSucceeded { attempt });
 }

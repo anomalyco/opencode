@@ -2103,33 +2103,6 @@ pub fn experimental_device_self_key(input: &ExperimentalDeviceSelfKeyInput) -> C
     call
 }
 
-/// `POST /api/experimental/device/self/worker` (`device.self.worker.register`)
-pub fn experimental_device_self_worker_register(
-    input: &ExperimentalDeviceSelfWorkerRegisterInput,
-) -> Call<ExperimentalDeviceSelfWorkerRegisterOutput> {
-    let mut call = Call::new(
-        "POST",
-        "/api/experimental/device/self/worker".to_owned(),
-        Reply::Data,
-        200,
-        &[400, 401, 403, 409, 503],
-    );
-    call.object();
-    call.field("key", &input.key);
-    if let Some(value) = &input.name {
-        call.field("name", value);
-    }
-    if let Some(value) = &input.platform {
-        call.field("platform", value);
-    }
-    call
-}
-
-/// `DELETE /api/experimental/device/self/worker` (`device.self.worker.remove`)
-pub fn experimental_device_self_worker_remove() -> Call<()> {
-    Call::new("DELETE", "/api/experimental/device/self/worker".to_owned(), Reply::Empty, 204, &[400, 401, 403])
-}
-
 /// `POST /api/experimental/pair` (`pair.create`)
 pub fn experimental_pair_create(input: &ExperimentalPairCreateInput) -> Call<ExperimentalPairCreateOutput> {
     let mut call = Call::new("POST", "/api/experimental/pair".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
@@ -2139,6 +2112,23 @@ pub fn experimental_pair_create(input: &ExperimentalPairCreateInput) -> Call<Exp
     }
     if let Some(value) = &input.worker_only {
         call.field("workerOnly", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/pair/join` (`pair.join`)
+pub fn experimental_pair_join(input: &ExperimentalPairJoinInput) -> Call<ExperimentalPairJoinOutput> {
+    let mut call =
+        Call::new("POST", "/api/experimental/pair/join".to_owned(), Reply::Data, 200, &[400, 401, 403, 409, 503]);
+    call.object();
+    call.field("code", &input.code);
+    call.field("key", &input.key);
+    call.field("sig", &input.sig);
+    if let Some(value) = &input.name {
+        call.field("name", value);
+    }
+    if let Some(value) = &input.platform {
+        call.field("platform", value);
     }
     call
 }
@@ -3750,19 +3740,20 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "experimental.device.self.worker.register" => Some((|| {
-            Ok(experimental_device_self_worker_register(&ExperimentalDeviceSelfWorkerRegisterInput {
-                key: field(input, "key")?,
-                name: field(input, "name")?,
-                platform: field(input, "platform")?,
-            })
-            .cast())
-        })()),
-        "experimental.device.self.worker.remove" => Some((|| Ok(experimental_device_self_worker_remove().cast()))()),
         "experimental.pair.create" => Some((|| {
             Ok(experimental_pair_create(&ExperimentalPairCreateInput {
                 name: field(input, "name")?,
                 worker_only: field(input, "workerOnly")?,
+            })
+            .cast())
+        })()),
+        "experimental.pair.join" => Some((|| {
+            Ok(experimental_pair_join(&ExperimentalPairJoinInput {
+                code: field(input, "code")?,
+                key: field(input, "key")?,
+                sig: field(input, "sig")?,
+                name: field(input, "name")?,
+                platform: field(input, "platform")?,
             })
             .cast())
         })()),

@@ -130,6 +130,7 @@ test("session instructions methods use the public HTTP contract", async () => {
 test("device.self.key encodes omitted optional fields cleanly", async () => {
   const key = "a".repeat(64)
   const serverPub = "b".repeat(64)
+  const serverPeerId = "c".repeat(64)
   const requests: Array<{ method: string; url: string; body?: unknown }> = []
   const httpClient = HttpClient.make((request) => {
     const body =
@@ -142,6 +143,7 @@ test("device.self.key encodes omitted optional fields cleanly", async () => {
           data: {
             id: "dev_123",
             serverPub,
+            serverPeerId,
             relays: ["wss://p2p.anoma.ly/ws"],
           },
         }),
@@ -157,7 +159,7 @@ test("device.self.key encodes omitted optional fields cleanly", async () => {
     return { defaults, named, platformed, explicit }
   }).pipe(Effect.provideService(HttpClient.HttpClient, httpClient), Effect.runPromise)
 
-  const expected = { id: "dev_123", serverPub, relays: ["wss://p2p.anoma.ly/ws"] }
+  const expected = { id: "dev_123", serverPub, serverPeerId, relays: ["wss://p2p.anoma.ly/ws"] }
   expect(results).toEqual({ defaults: expected, named: expected, platformed: expected, explicit: expected })
   expect(requests).toEqual([
     { method: "PUT", url: "http://localhost:3000/api/experimental/device/self/key", body: { key } },

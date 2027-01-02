@@ -53,23 +53,15 @@ function formatRelativeTime(I18n, timestampMs, nowMs) {
     return I18n.T("devices.daysAgo", { count: diffDays });
 }
 
-function hasCapability(device, cap) {
-    return Array.isArray(device && device.capabilities) && device.capabilities.includes(cap);
+function isWorker(device) {
+    return Boolean(device && device.legacy !== true && device.capability === "worker");
 }
 
 function roleBadge(I18n, device) {
     if (device.legacy === true) {
         return ui.badge({ text: I18n.T("devices.role.legacy"), variant: "subtle" });
     }
-    const hasClient = hasCapability(device, "client");
-    const hasWorker = hasCapability(device, "worker");
-    if (hasClient && hasWorker) {
-        return ui.badge({
-            text: `${I18n.T("devices.role.client")} + ${I18n.T("devices.role.worker")}`,
-            variant: "accent",
-        });
-    }
-    if (hasWorker) {
+    if (isWorker(device)) {
         return ui.badge({ text: I18n.T("devices.role.worker"), variant: "accent" });
     }
     return ui.badge({ text: I18n.T("devices.role.client"), variant: "neutral" });
@@ -77,7 +69,7 @@ function roleBadge(I18n, device) {
 
 function statusBadge(I18n, device) {
     const st = device && device.status && typeof device.status === "object" ? device.status.type : null;
-    if (!hasCapability(device, "worker")) {
+    if (!isWorker(device)) {
         return null;
     }
     if (st === "online") {

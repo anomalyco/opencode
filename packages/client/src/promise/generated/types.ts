@@ -492,11 +492,11 @@ export type DeviceTransport = { type: "p2p"; route?: { path: "direct" | "relayed
 
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 
-export type DeviceSelfKeyResult = { id: string; serverPub: string; relays: Array<string> }
+export type DeviceSelfKeyResult = { id: string; serverPub: string; serverPeerId: string; relays: Array<string> }
 
-export type DeviceSelfWorkerResult = { id: string; workerId: string; serverPub: string; relays: Array<string> }
+export type DevicePairResult = { id: string; code: string; expires: number; serverPub?: string | undefined }
 
-export type DevicePairResult = { id: string; code: string; expires: number }
+export type DevicePairJoinResult = { id: string; name: string; serverPub: string }
 
 export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
 
@@ -1339,7 +1339,7 @@ export type ArtifactInfo = {
 export type DeviceSummary = {
   id: string
   name?: string | null | undefined
-  capabilities: Array<DeviceCapability>
+  capability: DeviceCapability
   platform?: string | null | undefined
 }
 
@@ -2803,7 +2803,8 @@ export type DevicePairStatus = { id: string; status: DevicePairState; device?: D
 export type DeviceInfo = {
   id: string
   name?: string | null | undefined
-  capabilities: Array<DeviceCapability>
+  workerName?: string | undefined
+  capability: DeviceCapability
   legacy?: boolean | undefined
   platform?: string | null | undefined
   pairedAt?: number | null | undefined
@@ -5684,22 +5685,22 @@ export type ExperimentalDeviceSelfKeyInput = {
 
 export type ExperimentalDeviceSelfKeyOutput = { data: DeviceSelfKeyResult }["data"]
 
-export type ExperimentalDeviceSelfWorkerRegisterInput = {
-  readonly key: string
-  readonly name?: string | undefined
-  readonly platform?: string | undefined
-}
-
-export type ExperimentalDeviceSelfWorkerRegisterOutput = { data: DeviceSelfWorkerResult }["data"]
-
-export type ExperimentalDeviceSelfWorkerRemoveOutput = void
-
 export type ExperimentalPairCreateInput = {
   readonly name?: string | undefined
   readonly workerOnly?: boolean | undefined
 }
 
 export type ExperimentalPairCreateOutput = { data: DevicePairResult }["data"]
+
+export type ExperimentalPairJoinInput = {
+  readonly code: string
+  readonly key: string
+  readonly sig: string
+  readonly name?: string | undefined
+  readonly platform?: string | undefined
+}
+
+export type ExperimentalPairJoinOutput = { data: DevicePairJoinResult }["data"]
 
 export type ExperimentalPairCancelInput = { readonly id: string }
 

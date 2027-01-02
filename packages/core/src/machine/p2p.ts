@@ -8,6 +8,7 @@ import { Machines } from "./machines.js"
 import loadBinding, {
   CloseReason,
   MAX_FRAME_BYTES,
+  SigAlg,
   TOKEN_PAIR_PROTOCOL,
   type Binding,
   type BunBinding,
@@ -23,7 +24,7 @@ import loadBinding, {
   type TokenPairTable,
 } from "./p2p-binding.js"
 
-export { CloseReason, MAX_FRAME_BYTES, type CloseReasonCode, type EnrollReq, type EnrollResp }
+export { CloseReason, MAX_FRAME_BYTES, SigAlg, type CloseReasonCode, type EnrollReq, type EnrollResp }
 
 export const PROTOCOL_PAIR = TOKEN_PAIR_PROTOCOL
 export const PROTOCOL_LINK = "opencode-link/1"
@@ -303,7 +304,7 @@ export function carrier(
 
 export interface EnrollCallbackInput {
   readonly pairId: TokenPairId
-  readonly remoteKey: Uint8Array
+  readonly remotePeerId: Uint8Array
   readonly req: EnrollReq
 }
 
@@ -338,9 +339,9 @@ export interface ListenOptions {
   readonly isPolicyAllowed?: () => boolean | Promise<boolean>
   /** Whether the HTTP server is booted and ready to accept `opencode-http/1` streams (default `true`). */
   readonly isServerReady?: () => boolean
-  /** Looks up an authorized worker or client by raw 32-byte Ed25519 public key. */
-  readonly lookupDevice?: (peerKey: Uint8Array) => AuthenticatedDevice | undefined | Promise<AuthenticatedDevice | undefined>
-  /** Host-side `TokenPairTable` handling `opencode-pair-token/1` sessions. */
+  /** Looks up an authorized worker or client by 32-byte hashed blood-p2p v2 `peer_id`. */
+  readonly lookupDevice?: (peerId: Uint8Array) => AuthenticatedDevice | undefined | Promise<AuthenticatedDevice | undefined>
+  /** Host-side `TokenPairTable` handling `opencode-pair-token/2` sessions. */
   readonly pairTable?: TokenPairTable
   /** Enrollment callback invoked once `TokenPairTable.claim` verifies the joiner's `TokenReq`. */
   readonly onEnroll?: (input: EnrollCallbackInput) => Promise<EnrollCallbackResult>
@@ -363,6 +364,7 @@ export interface EndpointHandle {
   readonly endpoint: PeerEndpoint
   readonly binding: Binding
   readonly publicKey: Uint8Array
+  readonly peerId: Uint8Array
   /** Aborts every live `PeerConn` (`CloseReason.Revoked`) and destroys every live `Duplex` for `deviceId`. */
   readonly revokeDevice: (deviceId: string) => Effect.Effect<void>
   /** Aborts every live connection (`CloseReason.PolicyDenied`), destroys all streams, and closes the endpoint. */
@@ -419,7 +421,7 @@ async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): P
 
 /**
  * Binds the server's `blood-p2p` endpoint with the host's Ed25519 identity and dispatches
- * `opencode-pair-token/1`, `opencode-link/1`, and `opencode-http/1` connections until the scope closes or
+ * `opencode-pair-token/2`, `opencode-link/1`, and `opencode-http/1` connections until the scope closes or
  * `shutdown()` / `onPolicyDeny()` is called.
  *
  * Returns `undefined` cleanly when the native binding is permanently unavailable on this platform/runtime.
@@ -575,7 +577,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         await conn.abort(CloseReason.Aborted).catch(() => {})
         return
       }
-      const remoteKey = conn.remotePeerKey
+      const remotePeerId = conn.remotePeerId
 
       const reqFrame = await withTimeout(stream.read(), PAIR_STREAM_DEADLINE_MS, "pair req")
       if (!reqFrame) {
@@ -586,7 +588,11 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       const claimed = await options.pairTable.claim(reqFrame)
       claimedId = claimed.id
 
-      if (!bytesEqual(claimed.req.ed25519Pub, remoteKey)) {
+      if (
+        claimed.req.deviceSigAlg !== SigAlg.Ed25519 ||
+        claimed.req.devicePub.byteLength !== 32 ||
+        !bytesEqual(claimed.devicePeerId, remotePeerId)
+      ) {
         options.pairTable.cancel(claimed.id)
         claimedId = undefined
         await conn.abort(CloseReason.IdentityMismatch).catch(() => {})
@@ -606,7 +612,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         return
       }
 
-      const result = await options.onEnroll({ pairId: claimed.id, remoteKey, req: claimed.req })
+      const result = await options.onEnroll({ pairId: claimed.id, remotePeerId, req: claimed.req })
       if (!result.ok) {
         options.pairTable.cancel(claimed.id)
         claimedId = undefined
@@ -689,7 +695,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
   }
 
   const handleLinkConnection = async (conn: PeerConn) => {
-    const device = options.lookupDevice ? await options.lookupDevice(conn.remotePeerKey) : undefined
+    const device = options.lookupDevice ? await options.lookupDevice(conn.remotePeerId) : undefined
     if (!device) {
       await conn.abort(CloseReason.Revoked).catch(() => {})
       return
@@ -724,7 +730,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       const admitted = yield* linkHandshakes
         .withPermitsIfAvailable(1)(
           Link.serve(linkCarrier, {
-            peerKey: conn.remotePeerKey,
+            peerKey: new Uint8Array(Buffer.from(device.key, "base64url")),
             openStream: () => conn.openStream(),
             maxFrameBytes: () => Math.min(Math.max(1, conn.maxFrameBytes ?? MAX_FRAME_BYTES), MAX_FRAME_BYTES),
             helloRefused: () => {
@@ -761,7 +767,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       await conn.abort(CloseReason.Transient).catch(() => {})
       return
     }
-    const device = options.lookupDevice ? await options.lookupDevice(conn.remotePeerKey) : undefined
+    const device = options.lookupDevice ? await options.lookupDevice(conn.remotePeerId) : undefined
     if (!device) {
       await conn.abort(CloseReason.Revoked).catch(() => {})
       return
@@ -807,7 +813,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
   }
 
   const onAuthorize = async (
-    peerKey: Uint8Array,
+    peerId: Uint8Array,
     protocol: string | undefined,
   ): Promise<CloseReasonCode | null> => {
     if (endpointClosed) return CloseReason.Shutdown
@@ -818,14 +824,14 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       case PROTOCOL_PAIR:
         return options.pairTable && options.onEnroll ? null : CloseReason.Transient
       case PROTOCOL_LINK: {
-        const device = options.lookupDevice ? await options.lookupDevice(peerKey) : undefined
+        const device = options.lookupDevice ? await options.lookupDevice(peerId) : undefined
         if (!device) return CloseReason.Revoked
         if (device.role !== "worker") return CloseReason.WrongRole
         return null
       }
       case PROTOCOL_HTTP: {
         if (!isServerReady() || !options.emitConnection) return CloseReason.Transient
-        const device = options.lookupDevice ? await options.lookupDevice(peerKey) : undefined
+        const device = options.lookupDevice ? await options.lookupDevice(peerId) : undefined
         if (!device) return CloseReason.Revoked
         if (device.role !== "client") return CloseReason.WrongRole
         return null
@@ -907,6 +913,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
     endpoint,
     binding,
     publicKey: endpoint.publicKey,
+    peerId: endpoint.peerId,
     revokeDevice: Effect.fn("P2p.revokeDevice")(function* (deviceId: string) {
       const conns = deviceConns.get(deviceId)
       deviceConns.delete(deviceId)

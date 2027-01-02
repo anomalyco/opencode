@@ -58,6 +58,17 @@ export function modelToolChrome(tool: string) {
   return MODEL_TOOLS[tool]
 }
 
+function filesSummary(files: unknown) {
+  if (!Array.isArray(files)) return
+  const names = files.flatMap((item) => {
+    if (typeof item !== "string" || !item.trim()) return []
+    const clean = item.trim().split(/[?#]/, 1)[0]!
+    return [clean.split(/[/\\]/).filter(Boolean).at(-1) ?? item.trim()]
+  })
+  if (names.length === 0) return
+  return names.length === 1 ? names[0] : `${names[0]}, +${names.length - 1}`
+}
+
 function firstNonEmptyLine(value: string) {
   return value
     .split(/\r?\n/)
@@ -77,14 +88,16 @@ export function modelToolSummary(
   const isVideo = tool === "generate_video" || tool === "generate.video"
   const isMedia = isVideo || tool === "generate_image" || tool === "generate.image"
   const rawSubject = isClassify
-    ? typeof input.input === "string"
-      ? firstNonEmptyLine(input.input)
-      : Array.isArray(input.input)
-        ? input.input
-            .map((part) => (typeof part === "string" ? part : isRecord(part) && typeof part.text === "string" ? part.text : ""))
-            .map(firstNonEmptyLine)
-            .find(Boolean)
-        : undefined
+    ? (typeof input.input === "string"
+        ? firstNonEmptyLine(input.input)
+        : Array.isArray(input.input)
+          ? input.input
+              .map((part) =>
+                typeof part === "string" ? part : isRecord(part) && typeof part.text === "string" ? part.text : "",
+              )
+              .map(firstNonEmptyLine)
+              .find(Boolean)
+          : undefined) ?? filesSummary(input.files)
     : typeof input.prompt === "string"
       ? firstNonEmptyLine(input.prompt)
       : undefined

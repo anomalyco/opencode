@@ -178,13 +178,12 @@ const defaultMaxTokens = (
   // limits), and claude-agent leaves unconfigured models to its own default instead of pinning them to the 32k fallback.
   if (model.ref.providerID === Provider.ID.openai) return undefined
   if (model.ref.providerID === Provider.ID.claudeAgent && model.limit.output <= 0) return undefined
-  const scale = Token.scale(model)
   const estimated =
-    Token.estimate(input.prompt, scale) +
-    (input.system ? Token.estimate(input.system, scale) : 0) +
+    Token.estimate(input.prompt) +
+    (input.system ? Token.estimate(input.system) : 0) +
     (input.output === undefined
       ? 0
-      : Token.estimate(OUTPUT_TOOL + OUTPUT_TOOL_DESCRIPTION + JSON.stringify(input.output), scale))
+      : Token.estimate(OUTPUT_TOOL + OUTPUT_TOOL_DESCRIPTION + JSON.stringify(input.output)))
   return SessionModelRequest.outputLimit(model.limit, { measured: 0, estimated }, SessionModelRequest.WINDOW_HEADROOM)
 }
 

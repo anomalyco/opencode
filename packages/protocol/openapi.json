@@ -16312,7 +16312,7 @@
             }
           }
         },
-        "description": "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, and active relay URLs. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "description": "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, server v2 peer ID, and active relay URLs. Behind the devices flag. Experimental: may change without compatibility guarantees.",
         "summary": "Register caller's P2P client key",
         "requestBody": {
           "content": {
@@ -16324,138 +16324,6 @@
           },
           "required": true
         }
-      }
-    },
-    "/api/experimental/device/self/worker": {
-      "post": {
-        "tags": ["experimental"],
-        "operationId": "experimental.device.self.worker.register",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/Device.SelfWorkerResult"
-                    }
-                  },
-                  "required": ["data"],
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "ConflictError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConflictErrorEncoded"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "ServiceUnavailableError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Link or rotate a 32-byte Ed25519 worker public key (64-character lowercase hex) on the calling paired client device so it can also connect as a worker over opencode-link/1. Behind the devices flag. Experimental: may change without compatibility guarantees.",
-        "summary": "Register caller's worker key",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Device.RegisterSelfWorkerPayload"
-              }
-            }
-          },
-          "required": true
-        }
-      },
-      "delete": {
-        "tags": ["experimental"],
-        "operationId": "experimental.device.self.worker.remove",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "204": {
-            "description": "<No Content>"
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client. Behind the devices flag. Experimental: may change without compatibility guarantees.",
-        "summary": "Unlink caller's worker key"
       }
     },
     "/api/experimental/pair": {
@@ -16545,6 +16413,158 @@
           },
           "required": true
         }
+      }
+    },
+    "/api/experimental/pair/join": {
+      "post": {
+        "tags": ["experimental"],
+        "operationId": "experimental.pair.join",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Device.PairJoinResult"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Redeem a single-use 22-character pairing token directly over HTTP to enroll a worker without P2P or relays, returning the device ID, assigned worker name, and server Ed25519 public key. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Pair a worker directly",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Device.PairJoinPayload"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/api/experimental/device/direct": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.device.direct",
+        "parameters": [
+          {
+            "name": "bulk",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Single-use bulk stream token signaled on an authenticated direct worker control WebSocket."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Upgrade to a direct worker WebSocket without P2P or relays. Control connections complete a mutual Ed25519 challenge-response before carrying opencode-link/1 frames; bulk connections attach with a single-use ?bulk= token. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Connect a worker directly over WebSocket",
+        "x-websocket": true
       }
     },
     "/api/experimental/pair/{id}": {
@@ -23576,11 +23596,18 @@
               }
             ]
           },
-          "capabilities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Device.Capability"
-            }
+          "workerName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "capability": {
+            "$ref": "#/components/schemas/Device.Capability"
           },
           "legacy": {
             "anyOf": [
@@ -23654,7 +23681,45 @@
             ]
           }
         },
-        "required": ["id", "capabilities", "current", "status"],
+        "required": ["id", "capability", "current", "status"],
+        "additionalProperties": false
+      },
+      "Device.PairJoinPayload": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "sig": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "required": ["code", "key", "sig"],
+        "additionalProperties": false
+      },
+      "Device.PairJoinResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "serverPub": {
+            "type": "string"
+          }
+        },
+        "required": ["id", "name", "serverPub"],
         "additionalProperties": false
       },
       "Device.PairPayload": {
@@ -23683,6 +23748,16 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991,
             "description": "When the pairing code expires, in milliseconds since the Unix epoch."
+          },
+          "serverPub": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": ["id", "code", "expires"],
@@ -23731,22 +23806,6 @@
         "required": ["key"],
         "additionalProperties": false
       },
-      "Device.RegisterSelfWorkerPayload": {
-        "type": "object",
-        "properties": {
-          "key": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "platform": {
-            "type": "string"
-          }
-        },
-        "required": ["key"],
-        "additionalProperties": false
-      },
       "Device.SelfKeyResult": {
         "type": "object",
         "properties": {
@@ -23756,26 +23815,7 @@
           "serverPub": {
             "type": "string"
           },
-          "relays": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "required": ["id", "serverPub", "relays"],
-        "additionalProperties": false
-      },
-      "Device.SelfWorkerResult": {
-        "type": "object",
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "workerId": {
-            "type": "string"
-          },
-          "serverPub": {
+          "serverPeerId": {
             "type": "string"
           },
           "relays": {
@@ -23785,7 +23825,7 @@
             }
           }
         },
-        "required": ["id", "workerId", "serverPub", "relays"],
+        "required": ["id", "serverPub", "serverPeerId", "relays"],
         "additionalProperties": false
       },
       "Device.Status": {
@@ -23853,11 +23893,8 @@
               }
             ]
           },
-          "capabilities": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Device.Capability"
-            }
+          "capability": {
+            "$ref": "#/components/schemas/Device.Capability"
           },
           "platform": {
             "anyOf": [
@@ -23873,7 +23910,7 @@
             ]
           }
         },
-        "required": ["id", "capabilities"],
+        "required": ["id", "capability"],
         "additionalProperties": false
       },
       "Device.Transport": {

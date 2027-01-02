@@ -91,6 +91,35 @@ describe("formatPairOutput", () => {
     )
   })
 
+  test("QR payload omits default or empty relays and includes custom relays", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
+    const urls = ["http://127.0.0.1:4096"]
+    const qr = (payload: unknown) =>
+      renderUnicodeCompact(JSON.stringify(payload), { border: 2 })
+        .split("\n")
+        .map((line) => "  " + line)
+        .join(EOL)
+
+    const withoutRelays = formatPairOutput({ urls, code, expiresIn: 300, devices: true })
+    expect(formatPairOutput({ urls, code, expiresIn: 300, devices: true, relays: [] })).toBe(withoutRelays)
+    expect(formatPairOutput({ urls, code, expiresIn: 300, devices: true, relays: ["wss://p2p.anoma.ly/ws"] })).toBe(
+      withoutRelays,
+    )
+    expect(formatPairOutput({ urls, code, expiresIn: 300, devices: true, relays: [" wss://p2p.anoma.ly/ws/ "] })).toBe(
+      withoutRelays,
+    )
+
+    const custom = ["wss://relay.example.com/ws"]
+    const customOut = formatPairOutput({ urls, code, expiresIn: 300, devices: true, relays: custom })
+    expect(customOut).toContain(qr({ code, urls, relays: custom }))
+    expect(customOut).not.toBe(withoutRelays)
+
+    const multi = ["wss://p2p.anoma.ly/ws", "ws://10.0.0.2:8080/ws"]
+    expect(formatPairOutput({ urls, code, expiresIn: 300, devices: true, relays: multi })).toContain(
+      qr({ code, urls, relays: multi }),
+    )
+  })
+
   test("remoteWarning mentions paired devices and server password", () => {
     expect(remoteWarning).toContain("paired devices and your server password")
     expect(remoteWarning).not.toContain("requires your server password.")

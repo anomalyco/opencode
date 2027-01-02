@@ -24,7 +24,7 @@ export type InvitationState = "pending" | "claimed" | "paired" | CloseReason
 export type DeviceSummary = {
   readonly id: string
   readonly name?: string
-  readonly capabilities: ReadonlyArray<Device.Capability>
+  readonly capability: Device.Capability
 }
 
 export type PairingStatus =
@@ -78,6 +78,13 @@ export type ConsumeHttpResult =
       readonly ok: false
     }
 
+export interface ReservedInvitation {
+  readonly id: string
+  readonly claimId: string
+  readonly workerOnly: boolean
+  readonly workerName?: string
+}
+
 /**
  * Encodes 16 entropy bytes (128 bits, defaults to OS CSPRNG) into a canonical
  * 22-character unpadded base64url pairing token (`[A-Za-z0-9_-]{21}[AQgw]`).
@@ -124,7 +131,12 @@ export interface Interface {
    */
   readonly reserveP2p: (id: string) => Effect.Effect<string | undefined>
   /**
-   * Marks an active invitation redeemed by P2P (`opencode-pair-token/1`) so HTTP `/auth/connect`
+   * Atomically reserves a pending invitation by its raw 22-character pairing token for direct worker
+   * enrollment (accepts both general and `workerOnly` invitations). Settle with `consumeP2p` or `cancel`.
+   */
+  readonly reserveByCode: (rawCode: string) => Effect.Effect<ReservedInvitation | undefined>
+  /**
+   * Marks an active invitation redeemed by P2P (`opencode-pair-token/2`) so HTTP `/auth/connect`
    * cannot redeem it afterwards. When `claimId` is given, succeeds only if still held by that reservation.
    */
   readonly consumeP2p: (id: string, device: DeviceSummary, claimId?: string) => Effect.Effect<boolean>
@@ -349,6 +361,29 @@ export const layer = Layer.sync(Service, () => {
       inv.state = "claimed"
       inv.claimId = claimId
       return claimId
+    }),
+    reserveByCode: Effect.fn("ServerPairing.reserveByCode")(function* (rawCode) {
+      const now = yield* Clock.currentTimeMillis
+      yield* prune(now)
+
+      const code = normalizeCodeForRedirect(rawCode)
+      if (!PAIR_TOKEN_REGEX.test(code)) return undefined
+
+      const codeHash = hashPairToken(code)
+      for (const inv of invitations.values()) {
+        if (inv.state === "pending" && inv.codeHash === codeHash) {
+          const claimId = `claim_${randomBytes(8).toString("base64url")}`
+          inv.state = "claimed"
+          inv.claimId = claimId
+          return {
+            id: inv.id,
+            claimId,
+            workerOnly: inv.workerOnly,
+            ...(inv.workerName !== undefined ? { workerName: inv.workerName } : {}),
+          }
+        }
+      }
+      return undefined
     }),
     consumeP2p: Effect.fn("ServerPairing.consumeP2p")(function* (id, device, claimId) {
       const now = yield* Clock.currentTimeMillis

@@ -1,5 +1,5 @@
 Workspace {
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     members: [
         "pkg/worker_proto",
         "pkg/worker_engine",

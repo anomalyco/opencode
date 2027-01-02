@@ -819,9 +819,10 @@ machine.step = function (s, e) {
             s.dialog = {
                 status: "ready",
                 id: typeof e.id === "string" && e.id.length > 0 ? e.id : null,
-                p2p: Boolean(e.id),
+                p2p: e.p2p === true,
                 address: primary,
                 urls: orderedUrls,
+                relays: Array.isArray(e.relays) ? e.relays : [],
                 links,
                 hostname: typeof e.hostname === "string" && e.hostname.length > 0 ? e.hostname : null,
                 code: e.code,

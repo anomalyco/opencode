@@ -20,6 +20,7 @@ use crate::output::{Exit, print};
 use crate::prompt;
 
 const NOT_ENABLED: &str = "Remote access was not enabled. To pair locally, run `opencode link`.";
+const DEFAULT_RELAY_URL: &str = "wss://p2p.anoma.ly/ws";
 
 pub const REMOTE_WARNING: &str = "This will expose your OpenCode server to the internet.\nTraffic is end-to-end encrypted, and access is limited to paired devices and your server password.\nTo pair locally instead, run `opencode link` without the --remote flag.";
 
@@ -69,21 +70,34 @@ fn p2p_pairing(info: &ServerInfo) -> bool {
     info.experimental.as_ref().and_then(|exp| exp.devices.as_ref()).and_then(|d| d.p2p_pairing) == Some(true)
 }
 
-async fn server_target(client: &Client, url: Option<&str>) -> error::Result<(Vec<String>, bool)> {
+fn server_relays(info: &ServerInfo) -> Vec<String> {
+    info.experimental.as_ref().and_then(|exp| exp.devices.as_ref()).and_then(|d| d.relays.clone()).unwrap_or_default()
+}
+
+fn custom_relays(relays: &[String]) -> Option<Vec<&str>> {
+    let cleaned: Vec<&str> = relays.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).collect();
+    if cleaned.is_empty() || (cleaned.len() == 1 && cleaned[0].trim_end_matches('/') == DEFAULT_RELAY_URL) {
+        return None;
+    }
+    Some(cleaned)
+}
+
+async fn server_target(client: &Client, url: Option<&str>) -> error::Result<(Vec<String>, bool, Vec<String>)> {
     let info = client.server_info().await?;
     let devices = p2p_pairing(&info);
+    let relays = server_relays(&info);
     let urls = match url {
         Some(url) => vec![url.to_owned()],
         None => info.urls,
     };
-    Ok((urls, devices))
+    Ok((urls, devices, relays))
 }
 
 async fn pair_server(context: &Context, args: &PairArgs) -> error::Result<()> {
     let connected = connect(context).await?;
-    let (urls, devices) = server_target(&connected.client, args.url.as_deref()).await?;
+    let (urls, devices, relays) = server_target(&connected.client, args.url.as_deref()).await?;
     let pairing = connected.client.server_pair().await?;
-    print(&links(&urls, &pairing.code, pairing.expires_in, devices))
+    print(&links(&urls, &pairing.code, pairing.expires_in, devices, &relays))
 }
 
 async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
@@ -94,15 +108,15 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     if args.remote {
         local.assert_remote_allowed(Some(&client)).await?;
     }
-    let (urls, devices) = match args.remote {
+    let (urls, devices, relays) = match args.remote {
         true => {
-            let (url, devices) = remote_target(local, &client).await?;
-            (vec![url], devices)
+            let (url, devices, relays) = remote_target(local, &client).await?;
+            (vec![url], devices, relays)
         }
         false => server_target(&client, args.url.as_deref()).await?,
     };
     let pairing = client.server_pair().await?;
-    print(&links(&urls, &pairing.code, pairing.expires_in, devices))?;
+    print(&links(&urls, &pairing.code, pairing.expires_in, devices, &relays))?;
     if devices || args.remote || args.url.is_some() {
         return Ok(());
     }
@@ -113,7 +127,7 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
 }
 
 /// The links, QR code, and (for device pairing invitations) the pairing code below the QR, as TS prints them to stdout.
-fn links(urls: &[String], code: &str, expires_in: i64, devices: bool) -> String {
+fn links(urls: &[String], code: &str, expires_in: i64, devices: bool, relays: &[String]) -> String {
     let links: Vec<String> = urls
         .iter()
         .map(|url| {
@@ -143,7 +157,11 @@ fn links(urls: &[String], code: &str, expires_in: i64, devices: bool) -> String 
     }
     lines.extend(links.iter().map(|link| format!("  {link}")));
     if !qr_urls.is_empty() {
-        let payload = serde_json::json!({ "code": code, "urls": qr_urls }).to_string();
+        let payload = match custom_relays(relays) {
+            Some(relays) => serde_json::json!({ "code": code, "urls": qr_urls, "relays": relays }),
+            None => serde_json::json!({ "code": code, "urls": qr_urls }),
+        }
+        .to_string();
         lines.push(String::new());
         lines.push(
             qr::render_unicode_compact(&payload, 2)
@@ -220,16 +238,17 @@ fn consent(local: &Local, config: &Info, yes: bool) -> error::Result<bool> {
 
 /// Tunnel attachment runs in the background. Poll `/api/info` until it is ready; get the route from this channel's
 /// service config.
-async fn remote_target(local: &Local, client: &Client) -> error::Result<(String, bool)> {
-    let attempt = async || -> Option<(String, bool)> {
+async fn remote_target(local: &Local, client: &Client) -> error::Result<(String, bool, Vec<String>)> {
+    let attempt = async || -> Option<(String, bool, Vec<String>)> {
         let route = local.config().read().ok()?.remote?.route;
         let hostname = delegate::tunnel_hostname(&local.paths, &route).ok()??;
         let info = client.server_info().await.ok()?;
         let devices = p2p_pairing(&info);
+        let relays = server_relays(&info);
         let url = info.urls.into_iter().find(|candidate| {
             opencode_api::js::parse_url(candidate).is_ok_and(|url| url.host_str() == Some(hostname.as_str()))
         })?;
-        Some((url, devices))
+        Some((url, devices, relays))
     };
     let poll = async {
         loop {
@@ -254,26 +273,26 @@ mod tests {
 
     #[test]
     fn links_follow_the_server_urls() {
-        let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600, false);
+        let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600, false, &[]);
         assert_eq!(
             text,
             "\n  Open a link to connect. Links work once and expire in 10 minutes.\n\n  http://127.0.0.1:4096/auth/connect/abc\n  http://[::1]:4096/auth/connect/abc\n\n"
         );
         // Legacy 22-char base64url codes (no invitation id) stay in legacy mode.
-        let legacy_token = links(&["http://127.0.0.1:4096".into()], "ABEiM0RVZneImaq7zN3u_w", 300, false);
+        let legacy_token = links(&["http://127.0.0.1:4096".into()], "ABEiM0RVZneImaq7zN3u_w", 300, false, &[]);
         assert!(!legacy_token.contains("████"));
         assert!(!legacy_token.ends_with("\n\n  ABEiM0RVZneImaq7zN3u_w\n\n"));
-        assert!(links(&[], "abc", 90, false).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
-        let remote = links(&["https://x.example/base".into()], "abc", 600, false);
+        assert!(links(&[], "abc", 90, false, &[]).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
+        let remote = links(&["https://x.example/base".into()], "abc", 600, false, &[]);
         assert!(remote.contains("  https://x.example/auth/connect/abc\n\n  ████"));
-        assert!(!links(&["http://localhost.:4096".into()], "abc", 600, false).contains("████"));
-        assert!(links(&["https://127.example.com".into()], "abc", 600, false).contains("████"));
+        assert!(!links(&["http://localhost.:4096".into()], "abc", 600, false, &[]).contains("████"));
+        assert!(links(&["https://127.example.com".into()], "abc", 600, false, &[]).contains("████"));
     }
 
     #[test]
     fn device_links_always_include_qr_and_code() {
         let code = "ABEiM0RVZneImaq7zN3u_w";
-        let loopback = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096".into()], code, 300, true);
+        let loopback = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096".into()], code, 300, true, &[]);
         let expected_loopback_qr = qr::render_unicode_compact(
             &serde_json::json!({ "code": code, "urls": ["http://127.0.0.1:4096", "http://[::1]:4096"] }).to_string(),
             2,
@@ -286,7 +305,7 @@ mod tests {
         assert!(loopback.contains(&expected_loopback_qr));
         assert!(loopback.ends_with(&format!("\n\n  {code}\n\n")));
 
-        let mixed = links(&["http://127.0.0.1:4096".into(), "http://192.168.1.20:4096".into()], code, 300, true);
+        let mixed = links(&["http://127.0.0.1:4096".into(), "http://192.168.1.20:4096".into()], code, 300, true, &[]);
         let expected_remote_qr = qr::render_unicode_compact(
             &serde_json::json!({ "code": code, "urls": ["http://192.168.1.20:4096"] }).to_string(),
             2,
@@ -300,8 +319,30 @@ mod tests {
         assert!(mixed.contains(&expected_remote_qr));
         assert!(mixed.ends_with(&format!("\n\n  {code}\n\n")));
 
-        let flagged = links(&["http://127.0.0.1:4096".into()], "CUSTOM", 300, true);
+        let flagged = links(&["http://127.0.0.1:4096".into()], "CUSTOM", 300, true, &[]);
         assert!(flagged.contains("████") && flagged.ends_with("\n\n  CUSTOM\n\n"));
+    }
+
+    #[test]
+    fn qr_omits_default_relay_and_includes_custom_relays() {
+        let code = "ABEiM0RVZneImaq7zN3u_w";
+        let urls = vec!["http://127.0.0.1:4096".to_owned()];
+        let base = links(&urls, code, 300, true, &[]);
+        assert_eq!(links(&urls, code, 300, true, &["wss://p2p.anoma.ly/ws".into()]), base);
+        assert_eq!(links(&urls, code, 300, true, &[" wss://p2p.anoma.ly/ws/ ".into()]), base);
+
+        let custom = vec!["wss://relay.example.com/ws".to_owned()];
+        let expected_qr = qr::render_unicode_compact(
+            &serde_json::json!({ "code": code, "urls": urls, "relays": custom }).to_string(),
+            2,
+        )
+        .split('\n')
+        .map(|line| format!("  {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+        let out = links(&urls, code, 300, true, &custom);
+        assert_ne!(out, base);
+        assert!(out.contains(&expected_qr));
     }
 
     /// device.test.ts "service URL classification".
@@ -326,7 +367,8 @@ mod tests {
         let url = "https://Bücher.example";
         assert!(matches!(opencode_api::js::parse_url(url), Err(opencode_api::js::UrlError::NonAsciiHost(_))));
         assert!(
-            links(&[url.into()], "abc", 600, false).contains("  https://Bücher.example/auth/connect/abc\n\n  ████")
+            links(&[url.into()], "abc", 600, false, &[])
+                .contains("  https://Bücher.example/auth/connect/abc\n\n  ████")
         );
         assert_eq!(ssh_hint(url), None);
     }

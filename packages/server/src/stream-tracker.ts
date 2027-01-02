@@ -13,13 +13,12 @@ export function workerPrincipalId(machineId: string): string {
   return `worker:${machineId}`
 }
 
-/** Whether a tracked principal is gated by the `devices` flag (excludes server password and legacy sessions). */
+/**
+ * Whether a tracked principal is gated by the `devices` flag (excludes server password and legacy HTTP sessions,
+ * which are tracked by their 64-char hex `tokenHash`; `old_*` IDs are only tracked for upgraded P2P clients).
+ */
 export function isDevicePrincipal(principalId: string): boolean {
-  return (
-    principalId !== PASSWORD_PRINCIPAL_ID &&
-    !principalId.startsWith("old_") &&
-    !LEGACY_TOKEN_HASH_REGEX.test(principalId)
-  )
+  return principalId !== PASSWORD_PRINCIPAL_ID && !LEGACY_TOKEN_HASH_REGEX.test(principalId)
 }
 
 export interface TrackedHandle {

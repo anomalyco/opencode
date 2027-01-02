@@ -108,10 +108,31 @@ fn classify_question_names(input: &Value) -> Option<String> {
     Some(format!("{head}, +{}", names.len() - (MAX_INLINE_QUESTIONS - 1)))
 }
 
+fn classify_files_summary(input: &Value) -> Option<String> {
+    let names: Vec<&str> = input
+        .get("files")
+        .and_then(Value::as_array)?
+        .iter()
+        .filter_map(|item| {
+            let raw = item.as_str()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let clean = raw.split(['?', '#']).next().unwrap_or(raw);
+            Some(clean.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(raw))
+        })
+        .collect();
+    let first = *names.first()?;
+    Some(if names.len() == 1 { first.to_owned() } else { format!("{first}, +{}", names.len() - 1) })
+}
+
 /// One-line subtitle for a failed `classify` call's error card.
 pub(super) fn classify_subtitle(c: &Call<'_>) -> Option<String> {
     let inp = c.payload.input();
-    classify_input_text(inp.get("input")?).and_then(|s| first_line_preview(&s))
+    inp.get("input")
+        .and_then(classify_input_text)
+        .and_then(|s| first_line_preview(&s))
+        .or_else(|| classify_files_summary(&inp))
 }
 
 #[inline(never)]
@@ -224,7 +245,10 @@ pub fn classify_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     } else {
         opencode_i18n::t!("rune.classifyTool.title")
     };
-    let subtitle = raw_input.as_deref().and_then(first_line_preview);
+    let subtitle = raw_input
+        .as_deref()
+        .and_then(first_line_preview)
+        .or_else(|| classify_files_summary(&inp));
     let matches = classify_question_names(&inp);
     let trailing = trailing_meta(p, model_override_label(input_model, &|m| s.model_name(m)));
     let t = Trigger {
@@ -239,6 +263,12 @@ pub fn classify_tool<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
         let mut sections = Vec::new();
         if let Some(txt) = raw_input.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             sections.push(section(p, "input", opencode_i18n::t!("rune.generateTool.input"), txt.to_owned(), false));
+        }
+        if let Some(files) = inp.get("files").and_then(Value::as_array) {
+            let lines: Vec<&str> = files.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).collect();
+            if !lines.is_empty() {
+                sections.push(section(p, "files", opencode_i18n::t!("rune.generateTool.files"), lines.join("\n"), true));
+            }
         }
         if let Some(qs) = inp.get("questions").and_then(Value::as_array) {
             let lines: Vec<String> = qs
