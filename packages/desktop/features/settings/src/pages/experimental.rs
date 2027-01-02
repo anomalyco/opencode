@@ -11,7 +11,11 @@ use rune::{El, col};
 use super::{header, page_with};
 use crate::host::SettingsHost;
 use crate::jobs::{SettingsJob, SettingsRequest};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::preferences::RowDescription;
 use crate::preferences::{self, PreferenceKey, PreferencePage, PreferenceRow};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::{Choice as _, DictationFeedback};
 use crate::{Settings, list};
 
 const SEC_CHAT: opencode_i18n::Key = key!("rune.settings.tab.chat");
@@ -110,6 +114,17 @@ pub const PREFERENCES: &[PreferenceRow] = &[
     exp_switch(SEC_CHAT, "settings-transcript-media", "transcript-media-switch", key!("settings.experimental.row.transcriptMedia.title"), key!("settings.experimental.row.transcriptMedia.description"), Settings::transcript_media, |x, on| x.transcript_media = Some(on), "media images video audio gallery screenshots timeline transcript"),
     exp_switch(SEC_CHAT, "settings-sources", "sources-switch", key!("rune.settings.experimental.row.sources.title"), key!("rune.settings.experimental.row.sources.description"), Settings::sources, |x, on| x.sources = Some(on), "sources web search citations pages links"),
     exp_switch(SEC_CHAT, "settings-catalog-mentions", "catalog-mentions-switch", key!("rune.settings.experimental.row.catalogMentions.title"), key!("rune.settings.experimental.row.catalogMentions.description"), Settings::catalog_mentions, |x, on| x.catalog_mentions = Some(on), "composer @ mention project model provider folder autocomplete"),
+    #[cfg(not(target_arch = "wasm32"))]
+    PreferenceRow::choice::<DictationFeedback>(
+        PreferencePage::Experimental,
+        PreferenceKey::new("settings-dictation-feedback", "dictation-feedback-select"),
+        key!("rune.settings.experimental.row.dictationFeedback.title"),
+        RowDescription::Static(key!("rune.settings.experimental.row.dictationFeedback.description")),
+        |s| s.dictation_feedback().name(),
+        |x, id| x.dictation_feedback = Some(DictationFeedback::parse(Some(id))),
+    )
+    .section(SEC_CHAT)
+    .keywords("dictation voice hex microphone waveform meter dot scope compact levels"),
     // Navigation and window
     exp_switch(SEC_NAV, "settings-unified-search", "unified-search-switch", key!("rune.settings.experimental.row.unifiedSearch.title"), key!("rune.settings.experimental.row.unifiedSearch.description"), Settings::unified_search, |x, on| x.unified_search = Some(on), "unified search palette sessions projects commands archived tabs filter"),
     exp_switch(SEC_NAV, "settings-find-previews", "find-previews-switch", key!("rune.settings.experimental.row.findPreviews.title"), key!("rune.settings.experimental.row.findPreviews.description"), Settings::find_previews, |x, on| x.find_previews = Some(on), "find search preview matches results wheel marker rail jump"),

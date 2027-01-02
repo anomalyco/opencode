@@ -85,14 +85,84 @@ pub const NOT_RUNNING: &str = "Hex isn't running";
 pub const BUSY: &str = "Hex is already recording";
 pub const OUTDATED: &str = "This Hex can't record and needs an update";
 
-/// Hex's endpoint file: `SEER_HEX` names one (tests, or a Hex elsewhere), else Hex's own in
-/// `HEX_APPLICATION_SUPPORT_DIR` or `support` (the app passes Hex's Application Support folder).
-pub fn discovery(support: &Path) -> PathBuf {
-    if let Some(p) = std::env::var_os("SEER_HEX") {
-        return p.into();
+/// One microphone level sample from `GET /dictations/{id}/levels`, in dBFS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Level {
+    pub rms_db: f32,
+    pub peak_db: f32,
+}
+
+/// Lock-free latest-sample slot for microphone levels: `rms_db` (low 32 bits) and `peak_db`
+/// (high 32 bits) are packed in one atomic word so readers never observe a torn pair or build up
+/// a queue of 30 ms samples.
+#[derive(Default)]
+pub struct LevelSlot {
+    bits: std::sync::atomic::AtomicU64,
+    seq: std::sync::atomic::AtomicU64,
+}
+
+impl LevelSlot {
+    /// Overwrites the latest sample and bumps the sequence counter. Ignores non-finite values.
+    pub fn store(&self, level: Level) {
+        use std::sync::atomic::Ordering;
+        if !level.rms_db.is_finite() || !level.peak_db.is_finite() {
+            return;
+        }
+        let rms = level.rms_db.clamp(-120.0, 0.0).to_bits() as u64;
+        let peak = level.peak_db.clamp(-120.0, 0.0).to_bits() as u64;
+        self.bits.store(rms | (peak << 32), Ordering::Relaxed);
+        self.seq.fetch_add(1, Ordering::Release);
     }
-    let support = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").map_or_else(|| support.to_owned(), PathBuf::from);
-    support.join("local-api.json")
+
+    /// Reads the latest sample and its monotonic sequence number, or `None` before the first.
+    pub fn load(&self) -> Option<(u64, Level)> {
+        use std::sync::atomic::Ordering;
+        let seq = self.seq.load(Ordering::Acquire);
+        if seq == 0 {
+            return None;
+        }
+        let bits = self.bits.load(Ordering::Relaxed);
+        let rms_db = f32::from_bits(bits as u32);
+        let peak_db = f32::from_bits((bits >> 32) as u32);
+        Some((seq, Level { rms_db, peak_db }))
+    }
+
+    /// Clears the slot before a new recording starts.
+    pub fn reset(&self) {
+        self.seq.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Candidate Hex endpoint files in priority order: `SEER_HEX` alone when set, else
+/// `HEX_APPLICATION_SUPPORT_DIR/local-api.json` alone when set, else `support/local-api.json`
+/// followed by BloodHex's `~/.blood-hex/local-api.json` fallback.
+pub fn discovery_candidates(support: &Path) -> Vec<PathBuf> {
+    if let Some(p) = std::env::var_os("SEER_HEX") {
+        return vec![p.into()];
+    }
+    if let Some(dir) = std::env::var_os("HEX_APPLICATION_SUPPORT_DIR") {
+        return vec![PathBuf::from(dir).join("local-api.json")];
+    }
+    let mut out = vec![support.join("local-api.json")];
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(home) = std::env::home_dir() {
+        let blood = home.join(".blood-hex").join("local-api.json");
+        if blood != out[0] {
+            out.push(blood);
+        }
+    }
+    out
+}
+
+/// Hex's endpoint file: the first existing path from [`discovery_candidates`], or the primary
+/// candidate when none exists yet.
+pub fn discovery(support: &Path) -> PathBuf {
+    let mut candidates = discovery_candidates(support).into_iter();
+    let first = candidates.next().unwrap_or_else(|| support.join("local-api.json"));
+    if first.exists() {
+        return first;
+    }
+    candidates.find(|p| p.exists()).unwrap_or(first)
 }
 
 impl Hex {
@@ -219,33 +289,62 @@ impl Hex {
     /// `tentative`, which may), until the capture ends. Hex sends them while its model streams
     /// (on a GPU); `finish` has the transcript either way. Read them on their own thread.
     pub fn partials(&self, c: &Capture) -> Result<impl Iterator<Item = (String, String)> + Send + 'static, String> {
+        self.open_sse(c, "partials", parse_partial)
+    }
+
+    /// Live microphone RMS/peak levels (dBFS) for a capture until it ends. Older Hex builds
+    /// without `/levels` refuse with 404. Read them on their own thread.
+    pub fn levels(&self, c: &Capture) -> Result<impl Iterator<Item = Level> + Send + 'static, String> {
+        self.open_sse(c, "levels", parse_level)
+    }
+
+    fn open_sse<T: Send + 'static>(
+        &self,
+        c: &Capture,
+        kind: &str,
+        parse: fn(&Value) -> Option<T>,
+    ) -> Result<impl Iterator<Item = T> + Send + 'static, String> {
         let req = self
             .agent
-            .get(format!("{}/dictations/{}/partials", self.base, c.id))
+            .get(format!("{}/dictations/{}/{kind}", self.base, c.id))
             .header("Authorization", &format!("Bearer {}", self.token))
             .header("x-hex-dictation-token", &c.owner);
         #[cfg(not(target_arch = "wasm32"))]
         let req = req.config().timeout_connect(Some(Duration::from_secs(5))).build();
         let resp = req.call().map_err(|_| NOT_RUNNING.to_owned())?;
         if resp.status().as_u16() >= 400 {
-            return Err(format!("partials refused: {}", resp.status().as_u16()));
+            return Err(format!("{kind} refused: {}", resp.status().as_u16()));
         }
-        Ok(PartialsReader {
+        Ok(SseReader {
             reader: BufReader::new(resp.into_body().into_reader()),
             line: String::new(),
+            parse,
             done: false,
         })
     }
 }
 
-struct PartialsReader<R> {
+fn parse_partial(v: &Value) -> Option<(String, String)> {
+    let stable = v["stable"].as_str()?;
+    let tentative = v["tentative"].as_str().unwrap_or("");
+    Some((stable.to_owned(), tentative.to_owned()))
+}
+
+fn parse_level(v: &Value) -> Option<Level> {
+    let rms_db = v["rmsDb"].as_f64()? as f32;
+    let peak_db = v["peakDb"].as_f64().map_or(rms_db, |p| p as f32);
+    (rms_db.is_finite() && peak_db.is_finite()).then_some(Level { rms_db, peak_db })
+}
+
+struct SseReader<R, T> {
     reader: BufReader<R>,
     line: String,
+    parse: fn(&Value) -> Option<T>,
     done: bool,
 }
 
-impl<R: Read> Iterator for PartialsReader<R> {
-    type Item = (String, String);
+impl<R: Read, T> Iterator for SseReader<R, T> {
+    type Item = T;
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.done {
@@ -266,11 +365,9 @@ impl<R: Read> Iterator for PartialsReader<R> {
             let Ok(v) = serde_json::from_str::<Value>(data.trim()) else {
                 continue;
             };
-            let Some(stable) = v["stable"].as_str() else {
-                continue;
-            };
-            let tentative = v["tentative"].as_str().unwrap_or("");
-            return Some((stable.to_owned(), tentative.to_owned()));
+            if let Some(item) = (self.parse)(&v) {
+                return Some(item);
+            }
         }
     }
 }

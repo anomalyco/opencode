@@ -594,6 +594,9 @@ pub trait ComposerHost: TimelineHost {
         Vec::new()
     }
     fn composer_before_editor(&self, _p: &Pal) -> Option<El> { None }
+    /// Optional replacement for the prompt input area alone, keeping attachment chips and the
+    /// bottom toolbar intact (for example, an empty-draft dictation stage).
+    fn composer_editor_face(&self, _p: &Pal) -> Option<El> { None }
     /// The height the composer holds while previews of other sizes replace its draft (Desktop's
     /// history list keeps the height it opened over, `editor.tsx:249`).
     fn composer_held_height(&self) -> Option<f32> { None }

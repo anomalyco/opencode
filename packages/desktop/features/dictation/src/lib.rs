@@ -24,7 +24,10 @@
 #![forbid(unsafe_code)]
 
 mod delivery;
+mod dot_scope;
 mod machine;
+mod meter;
+mod takeover;
 mod view;
 mod watch;
 
@@ -39,7 +42,9 @@ use rune::machine::{Attempt, Seq};
 use rune::{Chord, ChordKey, ChordMod, Key, KeyEvent, PhysicalKeyCode, TextEdit, Tx, WakeKey, Waker};
 
 use machine::{Effect, Event, Notice, Phase, Rec, step};
-pub use view::{overlay, preview, toolbar};
+pub use meter::{EXPANDED_W, FeedbackStyle};
+pub use takeover::{CANCEL_CLUSTER_W, can_takeover, takeover};
+pub use view::{has_mic, overlay, preview, toolbar};
 use watch::{Backend, WatchGuard};
 
 /// Who Hex says is recording.
@@ -190,6 +195,10 @@ pub trait DictationHost: opencode_kernel::AppEnv {
     fn hex_support_dir(&self) -> Option<PathBuf>;
     /// Window waker used by the Hex presence watcher and dictation thread.
     fn dictation_waker(&self) -> Option<Waker>;
+    /// Experimental voice-reactive feedback style (`Off` disables `/levels` and meter animation).
+    fn dictation_feedback(&self) -> FeedbackStyle { FeedbackStyle::Off }
+    /// Whether the full-composer dictation takeover is currently mounted.
+    fn dictation_takeover(&self) -> bool { false }
     /// Submits the composer prompt after dictation finishes when Send or Return ended recording.
     fn submit_prompt(&mut self, kind: SubmitKind, launch_from: Option<&str>, tx: &mut Tx);
 }
@@ -234,11 +243,12 @@ pub struct Dictation {
     pub(crate) prepare: f64,
     /// The fake never sends its words (the storybook's "never finishes", `SEER_FAKE_STALL`).
     stall: bool,
+    /// Isolated voice-reactive meter state (interior-mutable; never bumps `Tracked<Dictation>`).
+    pub(crate) meter: meter::Meter,
 }
 
 impl Default for Dictation {
     fn default() -> Self {
-        let stall = fake_stall();
         Dictation {
             backend: OnceCell::new(),
             presence: None,
@@ -249,7 +259,8 @@ impl Default for Dictation {
             wake: Cell::new(WakeState::Idle),
             seq: Seq::default(),
             prepare: 0.0,
-            stall,
+            stall: fake_stall(),
+            meter: meter::Meter::default(),
         }
     }
 }
@@ -257,19 +268,7 @@ impl Default for Dictation {
 impl Dictation {
     fn with(backend: Backend) -> Dictation {
         let presence = matches!(backend, Backend::Fake).then_some(Presence::Running);
-        let stall = fake_stall();
-        Dictation {
-            backend: OnceCell::from(backend),
-            presence,
-            watching: OnceCell::new(),
-            phase: Phase::Idle,
-            heard: Arc::default(),
-            waker: Arc::default(),
-            wake: Cell::new(WakeState::Idle),
-            seq: Seq::default(),
-            prepare: 0.0,
-            stall,
-        }
+        Dictation { backend: OnceCell::from(backend), presence, ..Self::default() }
     }
 
     /// The storybook's Hex, whatever the app runs on.
@@ -315,7 +314,7 @@ impl Dictation {
     /// True when dictation has an active recording, a visible error banner, an armed timer wake to
     /// clear, or a Hex presence update waiting to be applied.
     pub fn needs_poll(&self) -> bool {
-        if self.active() || self.error().is_some() || matches!(self.wake.get(), WakeState::Armed(_)) {
+        if self.active() || self.error().is_some() || matches!(self.wake.get(), WakeState::Armed(_)) || self.meter.has_wake() {
             return true;
         }
         self.watching.get().is_some()
@@ -412,10 +411,12 @@ pub fn toggle(host: &mut dyn DictationHost, tx: &mut Tx) {
         if !host.focus_dictation_prompt(tx) { return; }
         reprobe(host);
     }
+    if host.dictation_feedback() != FeedbackStyle::Off && !host.reduced_motion() { tx.animated(); }
     tx.follow_edge();
     let now = tx.clock();
     press(host, tx, None);
     sync_wake(host.dictation(), now, tx);
+    meter::poll(host, now, tx);
 }
 
 /// Clears a failed dictation error back to idle; true when an error was present.
@@ -484,18 +485,20 @@ fn run(host: &mut dyn DictationHost, event: Event) -> bool {
             {
                 drop(host.dictation().waker.set(wake));
             }
+            let want_levels = host.dictation_feedback() != FeedbackStyle::Off;
             let d = host.dictation_mut();
-            if let Some(Backend::Hex { file, support, .. }) = d.backend.get() {
+            if let Some(Backend::Hex { support, .. }) = d.backend.get() {
                 let (cmd, rx) = mpsc::channel();
                 let (file, support, heard, waker) = (
-                    file.clone(),
+                    hex_client::discovery(support),
                     support.clone(),
                     d.heard.clone(),
                     d.waker.clone(),
                 );
+                let levels = want_levels.then(|| Arc::clone(&d.meter.slot));
                 let wakes = waker.get().is_some();
                 std::thread::spawn(move || {
-                    hex_client::dictate(&file, &support, SOURCE, &rx, &mut |h| {
+                    hex_client::dictate_with_levels(&file, &support, SOURCE, &rx, levels.as_ref(), &mut |h| {
                         heard.lock().unwrap_or_else(|e| e.into_inner()).push((attempt, h));
                         if let Some(wake) = waker.get() {
                             wake();
@@ -579,9 +582,13 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if ev.key == Key::Escape && host.dictation().active() {
         // A covering question gets its own Escape, even if Dictate is bound to it.
         if owner_covered(host, tx) { return false; }
+        let was_takeover = host.dictation_takeover();
         tx.follow_edge();
         cancel(host);
-        sync_wake(host.dictation(), tx.clock(), tx);
+        let now = tx.clock();
+        sync_wake(host.dictation(), now, tx);
+        meter::poll(host, now, tx);
+        if was_takeover { host.focus_dictation_prompt(tx); }
         return true;
     }
     if let Some(hold_key) = host.dictate_bind_key(ev, tx) {
@@ -592,10 +599,12 @@ pub fn key(host: &mut dyn DictationHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             return false;
         }
         if !tx.key_repeat() {
+            if host.dictation_feedback() != FeedbackStyle::Off && !host.reduced_motion() { tx.animated(); }
             tx.follow_edge();
             let now = tx.clock();
             let took = press(host, tx, Some(hold_key));
             sync_wake(host.dictation(), now, tx);
+            meter::poll(host, now, tx);
             return took;
         }
         return true;
@@ -701,6 +710,7 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
             tx.follow_edge();
         }
         sync_wake(host.dictation(), now, tx);
+        meter::poll(host, now, tx);
         return presence_changed || dismissed;
     }
     let mut changed = cancel_stale(host);
@@ -712,6 +722,7 @@ pub fn poll(host: &mut dyn DictationHost, now: f64, tx: &mut Tx) -> bool {
     }
     let delivered = delivery::deliver(host, tx);
     sync_wake(host.dictation(), now, tx);
+    meter::poll(host, now, tx);
     if changed && !delivered {
         tx.animated();
         tx.follow_edge();

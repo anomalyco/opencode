@@ -97,6 +97,19 @@ impl Problem {
 /// `source`, until `Cmd::Stop` gets the words or `Cmd::Cancel` (or the sender going away)
 /// throws them away.
 pub fn dictate(file: &Path, support: &Path, source: &str, cmds: &Receiver<Cmd>, heard: &mut dyn FnMut(Heard)) {
+    dictate_with_levels(file, support, source, cmds, None, heard);
+}
+
+/// Like [`dictate`], optionally subscribing to `GET /dictations/{id}/levels` and writing the
+/// newest sample into `levels`. Passing `None` opens no levels socket or reader thread.
+pub fn dictate_with_levels(
+    file: &Path,
+    support: &Path,
+    source: &str,
+    cmds: &Receiver<Cmd>,
+    levels: Option<&std::sync::Arc<crate::LevelSlot>>,
+    heard: &mut dyn FnMut(Heard),
+) {
     let warming = match crate::install::presence(file, support) {
         Presence::Missing => return heard(Heard::Failed(Problem::of(NOT_RUNNING))),
         Presence::Stopped => match start_hex(file, support, cmds) {
@@ -107,7 +120,7 @@ pub fn dictate(file: &Path, support: &Path, source: &str, cmds: &Receiver<Cmd>, 
         Presence::Running => false,
     };
     match Hex::connect_at(file, source) {
-        Ok(hex) => run(&hex, cmds, warming, heard),
+        Ok(hex) => run(&hex, cmds, warming, levels, heard),
         Err(why) => heard(Heard::Failed(Problem::of(why))),
     }
 }
@@ -115,16 +128,28 @@ pub fn dictate(file: &Path, support: &Path, source: &str, cmds: &Receiver<Cmd>, 
 /// Hex's own capture: every Hex off Windows has one; check `/capabilities` so a Hex whose
 /// capture isn't ready yet offers to open Hex instead of asking for an update.
 #[cfg(not(windows))]
-fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, heard: &mut dyn FnMut(Heard)) {
+fn run(
+    hex: &Hex,
+    cmds: &Receiver<Cmd>,
+    warming: bool,
+    levels: Option<&std::sync::Arc<crate::LevelSlot>>,
+    heard: &mut dyn FnMut(Heard),
+) {
     let records = hex.capabilities().is_some_and(|c| c.capture);
-    captured::run(hex, cmds, warming, records, heard);
+    captured::run(hex, cmds, warming, records, levels, heard);
 }
 
 /// Hex's own capture when this Windows Hex says it has one, else a stream the app records for.
 #[cfg(windows)]
-fn run(hex: &Hex, cmds: &Receiver<Cmd>, warming: bool, heard: &mut dyn FnMut(Heard)) {
+fn run(
+    hex: &Hex,
+    cmds: &Receiver<Cmd>,
+    warming: bool,
+    levels: Option<&std::sync::Arc<crate::LevelSlot>>,
+    heard: &mut dyn FnMut(Heard),
+) {
     match hex.capabilities() {
-        Some(c) if c.capture => captured::run(hex, cmds, warming, true, heard),
+        Some(c) if c.capture => captured::run(hex, cmds, warming, true, levels, heard),
         _ => streamed::run(hex, cmds, warming, heard),
     }
 }

@@ -60,8 +60,59 @@ pub(crate) fn needs_poll(s: &App) -> bool {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn toolbar(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
+pub const EXPANDED_W: f32 = 28.0;
+
+#[cfg(target_arch = "wasm32")]
+pub fn has_mic(_: &App) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn toolbar(_: &App, _: &crate::palette::Pal, _: bool) -> Option<rune::El> {
     None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub const CANCEL_CLUSTER_W: f32 = 0.0;
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn takeover_active(_: &App) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn takeover_editor(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
+    None
+}
+
+/// Whether `Full composer` dictation replaces the empty prompt input area right now (keeping
+/// attachments, quotes, and the entire bottom toolbar intact). Falls back to inline `Dot scope`
+/// whenever the draft already has text, IME preedit, shell mode, a covering question/permission
+/// dock, or touch-docked actions.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn takeover_active(s: &App) -> bool {
+    use session_view::composer::ComposerHost as _;
+    let Some(d) = s.kernel.slots.try_untracked(&DICTATION) else { return false };
+    if !can_takeover(d) {
+        return false;
+    }
+    if rune::Tracked::untracked(&s.settings).dictation_feedback() != crate::settings::DictationFeedback::FullComposer {
+        return false;
+    }
+    if !s.has_composer() || s.dock_shown() || s.composer_docked_actions() {
+        return false;
+    }
+    if s.kernel.slots.untracked(&crate::add_menu::ADD_MENU).shell() {
+        return false;
+    }
+    let edit = rune::Tracked::untracked(&s.composer);
+    edit.text.is_empty() && edit.preedit().is_none()
+}
+
+/// Empty-draft dictation stage for `ComposerHost::composer_editor_face`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn takeover_editor(s: &App, p: &crate::palette::Pal) -> Option<rune::El> {
+    takeover_active(s).then(|| takeover(s, p)).flatten()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -269,6 +320,20 @@ impl DictationHost for App {
 
     fn dictation_waker(&self) -> Option<Waker> {
         self.launch.inbox_wake.clone()
+    }
+
+    fn dictation_feedback(&self) -> FeedbackStyle {
+        match self.settings.dictation_feedback() {
+            crate::settings::DictationFeedback::Off => FeedbackStyle::Off,
+            crate::settings::DictationFeedback::FullComposer => FeedbackStyle::FullComposer,
+            crate::settings::DictationFeedback::DotScope => FeedbackStyle::DotScope,
+            crate::settings::DictationFeedback::Wave => FeedbackStyle::Wave,
+            crate::settings::DictationFeedback::Compact => FeedbackStyle::Compact,
+        }
+    }
+
+    fn dictation_takeover(&self) -> bool {
+        takeover_active(self)
     }
 
     fn submit_prompt(&mut self, kind: SubmitKind, launch_from: Option<&str>, tx: &mut Tx) {

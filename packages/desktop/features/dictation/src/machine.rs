@@ -181,6 +181,7 @@ pub(crate) fn step(d: &mut Dictation, event: Event) -> (bool, Option<Effect>) {
             (false, None)
         }
         (Phase::Idle | Phase::Failed { .. }, Event::Start { now, hold, target }) => {
+            d.meter.reset_for_start();
             let attempt = d.seq.next();
             let fake = matches!(d.backend.get(), Some(Backend::Fake));
             let rec = Rec {

@@ -41,9 +41,10 @@ impl Drop for WatchGuard {
 pub(crate) enum Backend {
     /// In-process: ready after `Dictation::prepare`, words `FAKE_TRANSCRIBE` after the stop.
     Fake,
-    /// The real Hex: its endpoint file, its data folder (where Windows' Hex is installed), and
-    /// whether `SEER_HEX` or `HEX_APPLICATION_SUPPORT_DIR` forces eager watching.
-    Hex { file: PathBuf, support: PathBuf, force_watch: bool },
+    /// The real Hex: its data folder (where Windows' Hex is installed) and whether `SEER_HEX` or
+    /// `HEX_APPLICATION_SUPPORT_DIR` forces eager watching. Endpoint files are resolved via
+    /// `hex_client::discovery` so BloodHex's `~/.blood-hex/local-api.json` fallback is picked up.
+    Hex { support: PathBuf, force_watch: bool },
 }
 
 impl Backend {
@@ -68,7 +69,7 @@ impl Backend {
     pub(crate) fn join(&self, wake: &Waker) -> WatchGuard {
         match self {
             Backend::Fake => WatchGuard::inert(),
-            Backend::Hex { file, support, force_watch } => {
+            Backend::Hex { support, force_watch } => {
                 let (guard, replaced) = WATCH.with(|cell| {
                     let hub = &mut *cell.borrow_mut();
                     let id = hub.next_id();
@@ -76,13 +77,8 @@ impl Backend {
                         WatchState::Unprobed => {
                             // Insert before spawning so the thread's first look cannot miss this window.
                             let wakes = Arc::new(Mutex::new(vec![(id, wake.clone())]));
-                            hub.state = if should_watch(file, *force_watch) {
-                                WatchState::Running(Watch::spawn(
-                                    file.clone(),
-                                    support.clone(),
-                                    wakes.clone(),
-                                    None,
-                                ))
+                            hub.state = if should_watch(support, *force_watch) {
+                                WatchState::Running(Watch::spawn(support.clone(), wakes.clone(), None))
                             } else {
                                 WatchState::Deferred(wakes.clone())
                             };
@@ -109,24 +105,19 @@ impl Backend {
     pub(crate) fn reprobe(&self) -> Option<Presence> {
         match self {
             Backend::Fake => Some(Presence::Running),
-            Backend::Hex { file, support, force_watch } => {
+            Backend::Hex { support, force_watch } => {
                 let (presence, notify) = WATCH.with(|cell| {
                     let hub = &mut *cell.borrow_mut();
                     match &hub.state {
                         WatchState::Unprobed => (None, None),
                         WatchState::Running(watch) => (watch.presence(), None),
                         WatchState::Deferred(wakes) => {
-                            if !should_watch(file, *force_watch) {
+                            if !should_watch(support, *force_watch) {
                                 return (Some(Presence::Missing), None);
                             }
                             let wakes = wakes.clone();
-                            let initial = hex_client::presence(file, support);
-                            hub.state = WatchState::Running(Watch::spawn(
-                                file.clone(),
-                                support.clone(),
-                                wakes.clone(),
-                                Some(initial),
-                            ));
+                            let initial = hex_client::presence(&hex_client::discovery(support), support);
+                            hub.state = WatchState::Running(Watch::spawn(support.clone(), wakes.clone(), Some(initial)));
                             let notify = (initial != Presence::Missing).then_some(wakes);
                             (Some(initial), notify)
                         }
@@ -141,9 +132,11 @@ impl Backend {
     }
 }
 
-fn should_watch(file: &Path, force_watch: bool) -> bool {
+fn should_watch(support: &Path, force_watch: bool) -> bool {
     force_watch
-        || file.parent().is_some_and(|dir| !dir.as_os_str().is_empty() && dir.is_dir())
+        || hex_client::discovery_candidates(support)
+            .iter()
+            .any(|file| file.parent().is_some_and(|dir| !dir.as_os_str().is_empty() && dir.is_dir()))
         || hex_client::installed()
 }
 
@@ -187,7 +180,7 @@ pub(crate) fn detect(host: &dyn DictationHost) -> Backend {
     }
     let support = host.hex_support_dir().unwrap_or_default();
     let force_watch = seer_hex || std::env::var_os("HEX_APPLICATION_SUPPORT_DIR").is_some();
-    Backend::Hex { file: hex_client::discovery(&support), support, force_watch }
+    Backend::Hex { support, force_watch }
 }
 
 struct WatchHub {
@@ -232,7 +225,7 @@ struct Watch {
 }
 
 impl Watch {
-    fn spawn(file: PathBuf, support: PathBuf, wakes: WakeList, initial: Option<Presence>) -> Watch {
+    fn spawn(support: PathBuf, wakes: WakeList, initial: Option<Presence>) -> Watch {
         use notify::Watcher as _;
         let seen = Arc::new(AtomicU8::new(initial.map_or(0, encode_presence)));
         let woken = wakes.clone();
@@ -243,21 +236,34 @@ impl Watch {
                 changed.send(()).ok();
             })
             .ok();
-            let dir = file.parent().map(PathBuf::from).unwrap_or_default();
-            let mut watching: Option<PathBuf> = None;
+            let dirs: Vec<PathBuf> = hex_client::discovery_candidates(&support)
+                .into_iter()
+                .filter_map(|f| f.parent().map(PathBuf::from))
+                .collect();
+            let mut watching: Vec<PathBuf> = Vec::new();
             loop {
-                // Hex's folder once it exists, else the nearest folder above it, for its making.
-                let target = dir.ancestors().find(|d| d.is_dir()).map(PathBuf::from);
-                if target != watching
-                    && let (Some(w), Some(to)) = (watcher.as_mut(), &target)
+                // Each candidate folder once it exists, else its nearest existing ancestor.
+                let mut targets: Vec<PathBuf> = Vec::with_capacity(dirs.len());
+                for dir in &dirs {
+                    if let Some(found) = dir.ancestors().find(|d| !d.as_os_str().is_empty() && d.is_dir()) {
+                        let owned = found.to_owned();
+                        if !targets.contains(&owned) {
+                            targets.push(owned);
+                        }
+                    }
+                }
+                if targets != watching
+                    && let Some(w) = watcher.as_mut()
                 {
-                    if let Some(old) = &watching {
+                    for old in watching.iter().filter(|old| !targets.contains(old)) {
                         drop(w.unwatch(old));
                     }
-                    drop(w.watch(to, notify::RecursiveMode::NonRecursive));
-                    watching = target;
+                    for to in targets.iter().filter(|to| !watching.contains(to)) {
+                        drop(w.watch(to, notify::RecursiveMode::NonRecursive));
+                    }
+                    watching = targets;
                 }
-                let now = encode_presence(hex_client::presence(&file, &support));
+                let now = encode_presence(hex_client::presence(&hex_client::discovery(&support), &support));
                 if slot.swap(now, Ordering::AcqRel) != now {
                     wake_all(&woken);
                 }

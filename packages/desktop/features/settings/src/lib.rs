@@ -36,7 +36,7 @@ pub use host::{
 };
 pub use jobs::{SettingsJob, SettingsReply, SettingsRequest, apply_reply, execute_request};
 pub use preferences::{PreferenceKey, PreferenceRow};
-pub use prefs::{BackgroundActivity, Choice, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
+pub use prefs::{BackgroundActivity, Choice, DictationFeedback, FileLinks, FollowUp, SOUNDS, Sounds, StartIn, TimelineWidth, TitlebarPosition, Worktree};
 pub use types::{
     CODE_FONTS, DockPlacement, Font, HardwareGpu, NotifyKind, NotifyKinds, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TabLayout,
     TerminalMarkShell, TextRenderer, UI_FONTS, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, css_family, custom_name, font_index, matches_font_name, step_zoom,
@@ -133,6 +133,7 @@ pub struct Settings {
     /// Experimental › Full panel (`fullPanel`, on by default in dev builds): the side panel fills
     /// the session row with a floating composer and reply status (`apps/desktop/src/shell/focus_mode`).
     pub full_panel: Option<bool>,
+    pub dictation_feedback: Option<DictationFeedback>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -240,6 +241,7 @@ impl Default for Settings {
             home_folder: None,
             catalog_mentions: None,
             full_panel: None,
+            dictation_feedback: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -296,6 +298,7 @@ impl Settings {
             if let Some(on) = self.home_folder { m.insert("homeFolder".into(), json!(on)); }
             if let Some(on) = self.catalog_mentions { m.insert("catalogMentions".into(), json!(on)); }
             if let Some(on) = self.full_panel { m.insert("fullPanel".into(), json!(on)); }
+            if let Some(style) = self.dictation_feedback { m.insert("dictationFeedback".into(), json!(style.name())); }
         }
         v
     }
@@ -396,6 +399,7 @@ impl Settings {
             home_folder: v["homeFolder"].as_bool(),
             catalog_mentions: v["catalogMentions"].as_bool(),
             full_panel: v["fullPanel"].as_bool(),
+            dictation_feedback: v["dictationFeedback"].as_str().and_then(|s| DictationFeedback::ALL.iter().copied().find(|c| c.name() == s)),
             terminal_font_size: types::parse_terminal_font_size(v["terminal"]["fontSize"].as_f64()),
             terminal_line_height: types::parse_terminal_line_height(v["terminal"]["lineHeight"].as_f64()),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),

@@ -12,6 +12,7 @@ pub(super) fn deliver(host: &mut dyn DictationHost, tx: &mut Tx) -> bool {
     }
     let Phase::Ready { target, words, delivery } = std::mem::replace(&mut host.dictation_mut().phase, Phase::Idle)
         else { unreachable!() };
+    let full_composer = host.dictation_feedback() == crate::FeedbackStyle::FullComposer;
     let text = words.trim();
     let dictation_only = if text.is_empty() {
         false
@@ -20,10 +21,20 @@ pub(super) fn deliver(host: &mut dyn DictationHost, tx: &mut Tx) -> bool {
             host.dictation_mut().phase = Phase::Ready { target, words, delivery };
             return false;
         };
-        insert(editor, text)
+        let was_empty = insert(editor, text);
+        if was_empty && matches!(*target, DictationTarget::Prompt { .. }) && full_composer {
+            editor.focused = true;
+        }
+        was_empty
     };
     tx.animated();
     tx.follow_edge();
+    if matches!(*target, DictationTarget::Prompt { .. })
+        && full_composer
+        && !matches!(delivery, Delivery::Final { send: Some(_), .. })
+    {
+        tx.focus("prompt", false);
+    }
     match delivery {
         Delivery::Final { send: Some(kind), preview_drawn } if matches!(*target, DictationTarget::Prompt { .. }) => {
             // Only the origin comes from the preview. The final transcript owns the sent text.
