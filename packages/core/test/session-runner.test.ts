@@ -4569,6 +4569,32 @@ describe("SessionRunnerLLM", () => {
     expect(storedFiles).toBe(6)
   })
 
+  scenario("recovers when a provider rejects images as unsupported and omits them on later turns", function* (s) {
+    const image = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    const countImages = (request: TextRequest) =>
+      request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
+    s.currentModel = testModel("cf-text-only-renderer", { context: 200_000, output: 8_000 })
+    yield* s.llm.push(
+      Stream.fail(
+        new AIError({
+          reason: new AIError.MediaLimit({ message: "400 multimodal input is not supported by this chat renderer" }),
+        }),
+      ),
+      TestLLM.text("Answer 1 recovered", "a1"),
+      TestLLM.text("Answer 2 text only", "a2"),
+    )
+    for (const idx of [1, 2]) {
+      yield* s.session.prompt({
+        sessionID,
+        text: `Turn ${idx}`,
+        files: [{ uri: `data:image/png;base64,${image}` }],
+        resume: false,
+      })
+      yield* s.resume
+    }
+    expect(s.requests.map(countImages)).toEqual([1, 0, 0])
+  })
+
   scenario("does not retry media-limit when the request contains no matching media", function* (s) {
     s.currentModel = testModel("cf-text-only", { context: 200_000, output: 8_000 })
     yield* s.llm.push(

@@ -58,6 +58,13 @@ const MAX_COUNT_PATTERNS: ReadonlyArray<RegExp> = [
 
 const SCOPED_CAP_PATTERN = /\bper (?:turn|message)\b/i
 
+// A model that rejects media outright allows none of the mentioned kind(s).
+const UNSUPPORTED_MEDIA_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bnot a multimodal model\b/i,
+  /\bdoes not support image(?:\(s\)|s)?(?:\s+input\b|[.,;!?]|$)/i,
+  /\b(?:multimodal|image)\s+input\s+is\s+not\s+supported\b/i,
+]
+
 /** Extracts which media kind(s) and optional numeric cap a provider media-limit error reported. */
 export const parseMediaCountLimit = (
   message: string,
@@ -65,7 +72,8 @@ export const parseMediaCountLimit = (
   const matched = KIND_PATTERNS.filter(([, pattern]) => pattern.test(message)).map(([kind]) => kind)
   const kinds = matched.length > 0 ? matched : KINDS
   const raw = MAX_COUNT_PATTERNS.map((pattern) => pattern.exec(message)?.[1]).find((value) => value !== undefined)
-  return { kinds, max: raw === undefined ? undefined : raw.toLowerCase() === "one" ? 1 : Number.parseInt(raw, 10) }
+  if (raw !== undefined) return { kinds, max: raw.toLowerCase() === "one" ? 1 : Number.parseInt(raw, 10) }
+  return { kinds, max: UNSUPPORTED_MEDIA_PATTERNS.some((pattern) => pattern.test(message)) ? 0 : undefined }
 }
 
 // Leaves ~25% headroom below a learned count cap so following turns keep the provider's prompt cache warm.
