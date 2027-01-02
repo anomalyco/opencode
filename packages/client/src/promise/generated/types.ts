@@ -3201,6 +3201,7 @@ export type ConfigEntry =
           sidebar_multi_select?: boolean
           side_threads?: boolean
           remote_gui_plugins?: boolean
+          subagent_heartbeat?: boolean
           full_codemode?: boolean | { [x: string]: boolean }
           video_generate?:
             | boolean
