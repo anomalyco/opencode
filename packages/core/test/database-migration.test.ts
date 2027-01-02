@@ -22,6 +22,7 @@ import executionClaimsMigration from "@opencode/core/database/migration/20260811
 import sessionInboxMigration from "@opencode/core/database/migration/20260812181746_session_inbox"
 import sessionViewedStateMigration from "@opencode/core/database/migration/20260819222447_session_viewed_state"
 import azureCliCredentialMigration from "@opencode/core/database/migration/20261007190000_azure_cli_external_credential"
+import blobMigration from "@opencode/core/database/migration/20261025123711_blob"
 import dropSessionPendingMigration from "@opencode/core/database/migration/20261025154125_drop_session_pending"
 import scheduleMigration from "@opencode/core/database/migration/20261026223005_schedule"
 import scheduleChecksMigration from "@opencode/core/database/migration/20261029165540_schedule_checks"
@@ -1236,6 +1237,29 @@ describe("DatabaseMigration", () => {
         yield* db.run(sql`UPDATE __drizzle_migrations SET name = 'ignored'`)
         yield* DatabaseMigration.applyOnly(db, [])
         expect(yield* db.all(sql`SELECT id FROM migration ORDER BY id`)).toEqual([{ id: "existing" }, { id: "legacy" }])
+      }),
+    )
+  })
+
+  test("renames a legacy blob table before creating the new blob schema", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        yield* db.run(sql`CREATE TABLE session_v2 (id TEXT PRIMARY KEY)`)
+        yield* db.run(sql`CREATE TABLE blob (id TEXT PRIMARY KEY, data BLOB NOT NULL)`)
+        yield* db.run(sql`INSERT INTO blob (id, data) VALUES ('legacy-id', X'0102')`)
+
+        yield* DatabaseMigration.applyOnly(db, [blobMigration])
+
+        const blobCols = (yield* db.all<{ name: string }>(sql`PRAGMA table_info('blob')`)).map((row) => row.name)
+        expect(blobCols).toContain("hash")
+        expect(yield* db.get(sql`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'blob_ref'`)).toEqual({
+          name: "blob_ref",
+        })
+        const legacyRows = yield* db.all<{ id: string; data: Uint8Array }>(sql`SELECT id, data FROM blob_v1_legacy`)
+        expect(legacyRows).toHaveLength(1)
+        expect(legacyRows[0].id).toBe("legacy-id")
+        expect(Array.from(legacyRows[0].data)).toEqual([1, 2])
       }),
     )
   })
