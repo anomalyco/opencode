@@ -195,7 +195,7 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).
     let glass = opencode_ui::glass::is_active();
-    let strip = el().key("attachments-scroll").w_full().scroll_x();
+    let strip = el().key("attachments-scroll").w_full().scroll_x().scroll_x_wheel(true);
     let strip = if glass {
         reset_fades();
         strip.scroll_fade(rune::ScrollFade::feather(24.0))
