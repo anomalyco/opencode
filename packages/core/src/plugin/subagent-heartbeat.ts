@@ -26,18 +26,18 @@ export const MAX_ENTRIES = 10
 const MAX_PARENTS_CACHE = 512
 
 type SubagentRecovery = Extract<Job.Recovery, { kind: "subagent" }>
-type Phase = "running" | "tool" | "permission" | "question" | "retrying" | "compacting" | "held"
-type StatusKey = "ok" | "permission" | "question" | "quiet"
-type Wait =
-  | { readonly kind: "permission"; readonly id: Permission.ID; readonly owner: SessionSchema.ID; readonly location?: string; readonly since: number }
-  | { readonly kind: "question"; readonly id: Form.ID; readonly owner: SessionSchema.ID; readonly since: number }
-type ActiveWait = { readonly kind: "permission" | "question"; readonly since: number }
+type WaitKind = "permission" | "question"
+type Phase = "running" | "tool" | WaitKind | "retrying" | "compacting" | "held"
+type StatusKey = "ok" | WaitKind | "quiet"
+type LiveWait = { readonly kind: WaitKind; readonly owner: SessionSchema.ID; readonly since: number }
+type ActiveWait = { readonly kind: WaitKind; readonly since: number }
 type Reported = { readonly generation: number; readonly status: StatusKey }
 type LocationRef = { readonly directory: string; readonly workspaceID?: string }
 type LocationHandle = {
   readonly key: string
   readonly enabled: boolean
-  readonly hasPermission: (id: Permission.ID) => Effect.Effect<boolean>
+  readonly permissions: LocationRegistration["permissions"]
+  readonly forms: LocationRegistration["forms"]
 }
 
 type ChildState = {
@@ -71,13 +71,12 @@ type Entry = {
 export interface LocationRegistration {
   readonly location: LocationRef
   readonly enabled: boolean
-  readonly hasPermission: (id: Permission.ID) => Effect.Effect<boolean>
-  readonly pendingPermissions?: Effect.Effect<ReadonlyArray<Pick<Permission.Request, "id" | "sessionID">>>
-  readonly pendingForms?: Effect.Effect<ReadonlyArray<Pick<Form.Info, "id" | "sessionID">>>
+  readonly permissions: () => Effect.Effect<ReadonlyArray<Pick<Permission.Request, "id" | "sessionID">>>
+  readonly forms: () => Effect.Effect<ReadonlyArray<Pick<Form.Info, "id" | "sessionID">>>
 }
 
 export interface TrackerInterface {
-  /** Registers, updates, or (with `undefined`) removes one loaded Location's flag and interaction handle. */
+  /** Registers, updates, or (with `undefined`) removes one loaded Location's flag and interaction readers. */
   readonly setLocation: (token: symbol, registration: LocationRegistration | undefined) => Effect.Effect<void>
   /** Returns a compact `<system-update>` block when a parent step is due for a passive heartbeat. */
   readonly notice: (parentID: SessionSchema.ID) => Effect.Effect<string | undefined>
@@ -88,7 +87,10 @@ export class Tracker extends Context.Service<Tracker, TrackerInterface>()("@open
 
 const isSessionID = Schema.is(SessionSchema.ID)
 const locationKey = (ref: LocationRef) => `${ref.workspaceID ?? ""}\0${ref.directory}`
-const waitKey = (kind: "p" | "f", owner: SessionSchema.ID, id: string) => `${kind}:${owner}\0${id}`
+const waitKey = (kind: WaitKind, owner: SessionSchema.ID, id: string) => `${kind}:${owner}\0${id}`
+const isWaitProgress = (value: string | undefined) =>
+  value !== undefined && (value.startsWith("permission\0") || value.startsWith("question\0"))
+
 const BOUNDARY = new Set([
   "session.tool.success",
   "session.tool.failed",
@@ -153,8 +155,8 @@ const makeTracker = Effect.gen(function* () {
 
   const locations = new Map<symbol, LocationHandle>()
   const children = new Map<SessionSchema.ID, ChildState>()
-  // Stored globally by request so a child that gains a held job later still sees prior descendant waits.
-  const waits = new Map<string, Wait>()
+  // Pending requests are read live from Permission.Service and Form.Service; only first-seen times live here for dwell.
+  const firstSeen = new Map<string, number>()
   const emitted = new Map<SessionSchema.ID, { at: number; states: Map<SessionSchema.ID, Reported> }>()
   const parents = new Map<SessionSchema.ID, SessionSchema.ID | null>()
 
@@ -208,11 +210,33 @@ const makeTracker = Effect.gen(function* () {
     return false
   })
 
-  const waitOf = Effect.fnUntraced(function* (id: SessionSchema.ID): Effect.fn.Return<ActiveWait | undefined> {
-    if (waits.size === 0) return undefined
+  const readWaits = Effect.fnUntraced(function* (now: number, ignoreKey?: string) {
+    const live = new Map<string, LiveWait>()
+    const record = (kind: WaitKind, owner: SessionSchema.ID, id: string) => {
+      const key = waitKey(kind, owner, id)
+      if (key === ignoreKey || live.has(key)) return
+      const since = firstSeen.get(key) ?? now
+      firstSeen.set(key, since)
+      live.set(key, { kind, owner, since })
+    }
+    for (const handle of [...locations.values()]) {
+      for (const req of yield* handle.permissions()) record("permission", req.sessionID, req.id)
+      for (const form of yield* handle.forms()) {
+        if (isSessionID(form.sessionID)) record("question", form.sessionID, form.id)
+      }
+    }
+    for (const key of firstSeen.keys()) if (!live.has(key)) firstSeen.delete(key)
+    return [...live.values()]
+  })
+
+  const waitOf = Effect.fnUntraced(function* (
+    id: SessionSchema.ID,
+    live: readonly LiveWait[],
+  ): Effect.fn.Return<ActiveWait | undefined> {
+    if (live.length === 0) return undefined
     let permissionSince: number | undefined
     let questionSince: number | undefined
-    for (const wait of waits.values()) {
+    for (const wait of live) {
       if (!(yield* descends(wait.owner, id))) continue
       if (wait.kind === "permission") {
         permissionSince = permissionSince === undefined ? wait.since : Math.min(permissionSince, wait.since)
@@ -225,36 +249,6 @@ const makeTracker = Effect.gen(function* () {
     return undefined
   })
 
-  // Permission.assert drops interrupted asks without publishing permission.replied, while backgrounded
-  // Code Mode scripts keep theirs alive across tool/step/execution boundaries; check the live service.
-  const reconcilePermissions = Effect.fnUntraced(function* (filter?: {
-    readonly owner?: SessionSchema.ID
-    readonly location?: string
-  }) {
-    if (waits.size === 0 || locations.size === 0) return false
-    let removed = false
-    for (const [key, wait] of [...waits]) {
-      if (wait.kind !== "permission") continue
-      if (filter?.owner !== undefined && wait.owner !== filter.owner) continue
-      if (filter?.location !== undefined && wait.location !== filter.location) continue
-      const handles = [...locations.values()].filter((h) => wait.location === undefined || h.key === wait.location)
-      // Keep the wait while its Location has no registered handle (e.g. during a plugin reload gap).
-      if (handles.length === 0) continue
-      let alive = false
-      for (const handle of handles) {
-        if (yield* handle.hasPermission(wait.id)) {
-          alive = true
-          break
-        }
-      }
-      if (!alive) {
-        waits.delete(key)
-        removed = true
-      }
-    }
-    return removed
-  })
-
   const removeChild = (id: SessionSchema.ID, parentID: SessionSchema.ID) => {
     children.delete(id)
     const prev = emitted.get(parentID)
@@ -265,7 +259,11 @@ const makeTracker = Effect.gen(function* () {
     if (children.size === 0) parents.clear()
   }
 
-  const syncProgress = Effect.fnUntraced(function* (id: SessionSchema.ID, state: ChildState) {
+  const syncProgress = Effect.fnUntraced(function* (
+    id: SessionSchema.ID,
+    state: ChildState,
+    live?: readonly LiveWait[],
+  ) {
     const on = locationEnabled(state.locationKey)
     if (on === undefined) return
     if (!on) {
@@ -277,14 +275,15 @@ const makeTracker = Effect.gen(function* () {
       yield* jobs.progress(id, undefined)
       return
     }
-    const derived = phaseOf(state, yield* waitOf(id))
+    const waits = live ?? (yield* readWaits(yield* Clock.currentTimeMillis))
+    const derived = phaseOf(state, yield* waitOf(id, waits))
     if (derived.phase === "running" && state.steps === 0 && state.lastProgress === undefined) return
     const label = phaseLabel(derived.phase, derived.tool)
     const message = state.steps > 0 ? `step ${state.steps} · ${label}` : label
     const key = `${derived.phase}\0${message}`
     if (state.lastProgress === key) return
     const current = yield* jobs.currentGeneration(id)
-    // Recheck enablement after waitOf's async lookup so a concurrent disable cannot be overwritten.
+    // Recheck enablement after async lookups so a concurrent disable cannot be overwritten.
     if (locationEnabled(state.locationKey) !== true || !current?.running || current.generation !== state.generation)
       return
     state.lastProgress = key
@@ -292,9 +291,13 @@ const makeTracker = Effect.gen(function* () {
     yield* jobs.progress(id, { phase: derived.phase, message })
   })
 
-  const syncAll = Effect.suspend(() =>
-    Effect.forEach([...children], ([id, state]) => syncProgress(id, state), { discard: true }),
-  )
+  const refreshWaits = Effect.fnUntraced(function* () {
+    if (firstSeen.size === 0) return
+    const live = yield* readWaits(yield* Clock.currentTimeMillis)
+    for (const [id, state] of [...children]) {
+      if (isWaitProgress(state.lastProgress)) yield* syncProgress(id, state, live)
+    }
+  })
 
   const track = Effect.fnUntraced(function* (id: SessionSchema.ID, parentID: SessionSchema.ID, now: number) {
     const current = yield* jobs.currentGeneration(id)
@@ -318,21 +321,10 @@ const makeTracker = Effect.gen(function* () {
     yield* syncProgress(id, state)
   })
 
-  const targetsOf = Effect.fnUntraced(function* (id: SessionSchema.ID) {
-    const child = children.get(id)
-    const ancestors = yield* ancestorsOf(id)
-    return child ? [[id, child] as const, ...ancestors] : ancestors
-  })
-
   const handle = Effect.fnUntraced(function* (event: Bus.SubscribePayload<typeof WATCHED>) {
     if (event.type === "experimental.job.updated") {
       const info = event.data.info
-      if (info.kind === "codemode" && info.status !== "running") {
-        if (yield* reconcilePermissions({ owner: info.sessionID })) {
-          for (const [targetID, state] of yield* targetsOf(info.sessionID)) yield* syncProgress(targetID, state)
-        }
-        return
-      }
+      if (info.kind === "codemode" && info.status !== "running") return yield* refreshWaits()
       if (info.kind !== "subagent") return
       if (info.status === "running") {
         yield* track(info.childSessionID, info.sessionID, yield* Clock.currentTimeMillis)
@@ -363,18 +355,9 @@ const makeTracker = Effect.gen(function* () {
       if (existing) removeChild(id, existing.parentID)
       emitted.delete(id)
       parents.delete(id)
-      let dropped = false
-      for (const [key, wait] of waits) {
-        if (wait.owner === id) {
-          waits.delete(key)
-          dropped = true
-        }
-      }
-      if (dropped) yield* syncAll
-      return
+      return yield* refreshWaits()
     }
 
-    // Track permission and form waits even with no active subagent job so later held jobs inherit them.
     if (
       event.type === "permission.asked" ||
       event.type === "permission.replied" ||
@@ -385,66 +368,63 @@ const makeTracker = Effect.gen(function* () {
       const rawID = event.type === "form.created" ? event.data.form.sessionID : event.data.sessionID
       if (!isSessionID(rawID)) return
       const now = yield* Clock.currentTimeMillis
-      if (event.type === "permission.asked") {
+      const kind: WaitKind = event.type.startsWith("permission.") ? "permission" : "question"
+      const reqID =
+        event.type === "permission.replied"
+          ? event.data.requestID
+          : event.type === "form.created"
+            ? event.data.form.id
+            : event.data.id
+      const key = waitKey(kind, rawID, reqID)
+      const opening = event.type === "permission.asked" || event.type === "form.created"
+      if (opening) {
         const loc = event.location ? locationKey(event.location) : undefined
-        // Skip unregistered Locations (e.g. plugin removed); a reloading Location re-seeds in setLocation.
-        if (loc === undefined ? locations.size > 0 : locationEnabled(loc) !== undefined) {
-          waits.set(waitKey("p", rawID, event.data.id), {
-            kind: "permission",
-            id: event.data.id,
-            owner: rawID,
-            location: loc,
-            since: now,
-          })
-        }
+        if ((loc === undefined ? locations.size > 0 : locationEnabled(loc) !== undefined) && !firstSeen.has(key))
+          firstSeen.set(key, now)
       }
-      if (event.type === "permission.replied") waits.delete(waitKey("p", rawID, event.data.requestID))
-      if (event.type === "form.created") {
-        waits.set(waitKey("f", rawID, event.data.form.id), {
-          kind: "question",
-          id: event.data.form.id,
-          owner: rawID,
-          since: now,
-        })
-      }
-      if (event.type === "form.replied" || event.type === "form.cancelled") {
-        waits.delete(waitKey("f", rawID, event.data.id))
-      }
+      if (!opening) firstSeen.delete(key)
       if (children.size === 0) return
-      for (const [targetID, state] of yield* targetsOf(rawID)) {
+      // Form.reply/cancel publish before updating Form's cache, so exclude the just-settled key on this refresh.
+      const live = yield* readWaits(now, opening ? undefined : key)
+      const child = children.get(rawID)
+      const ancestors = yield* ancestorsOf(rawID)
+      const targets = child ? [[rawID, child] as const, ...ancestors] : ancestors
+      if (targets.length === 0 && !opening) {
+        // A deleted descendant's parent link is already gone when InteractionSettlement settles its waits.
+        for (const [id, state] of [...children]) {
+          if (state.lastProgress?.startsWith(`${kind}\0`)) yield* syncProgress(id, state, live)
+        }
+        return
+      }
+      for (const [targetID, state] of targets) {
         state.lastActivityAt = now
-        yield* syncProgress(targetID, state)
+        yield* syncProgress(targetID, state, live)
       }
       return
     }
 
     const id = event.data.sessionID
     const isBoundary = BOUNDARY.has(event.type)
-
     const child = children.size > 0 ? children.get(id) : undefined
     const ancestors = children.size > 0 ? yield* ancestorsOf(id) : []
     if (!child && ancestors.length === 0) {
-      if (isBoundary) yield* reconcilePermissions({ owner: id })
+      if (isBoundary && firstSeen.size > 0) yield* readWaits(yield* Clock.currentTimeMillis)
       return
     }
 
     const now = yield* Clock.currentTimeMillis
-    const targets = child ? [[id, child] as const, ...ancestors] : ancestors
-    for (const [, state] of targets) state.lastActivityAt = now
+    if (child) child.lastActivityAt = now
+    for (const [, state] of ancestors) state.lastActivityAt = now
 
     if (isBoundary) {
-      const changed = yield* reconcilePermissions({ owner: id })
-      if (event.type === "session.tool.success" || event.type === "session.tool.failed") {
-        child?.tools.delete(event.data.id)
-        if (changed) {
-          for (const [targetID, state] of targets) yield* syncProgress(targetID, state)
-          return
-        }
-        if (child) yield* syncProgress(id, child)
-        return
-      }
-      if (changed) for (const [ancID, anc] of ancestors) yield* syncProgress(ancID, anc)
+      // Permission.assert drops interrupted asks without publishing permission.replied; refresh when waits were seen.
+      const live = firstSeen.size > 0 ? yield* readWaits(now) : undefined
+      if (live) for (const [ancID, anc] of ancestors) yield* syncProgress(ancID, anc, live)
       if (!child) return
+      if (event.type === "session.tool.success" || event.type === "session.tool.failed") {
+        child.tools.delete(event.data.id)
+        return yield* syncProgress(id, child, live)
+      }
       child.tools.clear()
       if (event.type === "session.execution.started") {
         child.held = false
@@ -471,7 +451,7 @@ const makeTracker = Effect.gen(function* () {
         if (current.generation !== child.generation) return
         child.held = true
       }
-      return yield* syncProgress(id, child)
+      return yield* syncProgress(id, child, live)
     }
 
     if (!child) return
@@ -514,15 +494,10 @@ const makeTracker = Effect.gen(function* () {
     Effect.forkScoped({ startImmediately: true }),
   )
 
-  // Job cancellation publishes its terminal event before closing the job scope, so recheck dropped asks after settle.
-  yield* Effect.acquireRelease(
-    jobs.onSettled(() =>
-      reconcilePermissions().pipe(Effect.flatMap((changed) => (changed ? syncAll : Effect.void))),
-    ),
-    (unsubscribe) => unsubscribe,
-  )
+  // Job cancellation publishes its terminal event before closing the job scope, so refresh waits after settle.
+  yield* Effect.acquireRelease(jobs.onSettled(refreshWaits), (unsubscribe) => unsubscribe)
 
-  // Seed any subagent jobs already running before the subscription attached.
+  // Seed subagent jobs already running before the subscription attached.
   const boot = yield* Clock.currentTimeMillis
   for (const recovery of yield* jobs.runningBackground) {
     if (recovery.kind === "subagent") yield* track(recovery.childSessionID, recovery.parentSessionID, boot)
@@ -530,40 +505,22 @@ const makeTracker = Effect.gen(function* () {
 
   const setLocation: TrackerInterface["setLocation"] = Effect.fnUntraced(function* (token, registration) {
     if (registration === undefined) {
-      const prev = locations.get(token)
       locations.delete(token)
-      // Drop permission waits no remaining handle can reconcile; a reloading Location re-seeds on mount.
-      if (prev && locationEnabled(prev.key) === undefined) {
-        for (const [key, wait] of waits) {
-          if (wait.kind === "permission" && (wait.location === prev.key || (wait.location === undefined && locations.size === 0)))
-            waits.delete(key)
-        }
-      }
+      if (locations.size === 0) firstSeen.clear()
       return
     }
     const key = locationKey(registration.location)
     const isNew = !locations.has(token)
-    locations.set(token, { key, enabled: registration.enabled, hasPermission: registration.hasPermission })
-    let waitsChanged = false
-    if (isNew) {
-      const now = yield* Clock.currentTimeMillis
-      for (const req of registration.pendingPermissions ? yield* registration.pendingPermissions : []) {
-        const id = waitKey("p", req.sessionID, req.id)
-        if (waits.has(id)) continue
-        waits.set(id, { kind: "permission", id: req.id, owner: req.sessionID, location: key, since: now })
-        waitsChanged = true
-      }
-      for (const form of registration.pendingForms ? yield* registration.pendingForms : []) {
-        if (!isSessionID(form.sessionID)) continue
-        const id = waitKey("f", form.sessionID, form.id)
-        if (waits.has(id)) continue
-        waits.set(id, { kind: "question", id: form.id, owner: form.sessionID, since: now })
-        waitsChanged = true
-      }
-      if (yield* reconcilePermissions({ location: key })) waitsChanged = true
-    }
+    locations.set(token, {
+      key,
+      enabled: registration.enabled,
+      permissions: registration.permissions,
+      forms: registration.forms,
+    })
+    if (!isNew && children.size === 0) return
+    const live = yield* readWaits(yield* Clock.currentTimeMillis)
     for (const [id, state] of [...children]) {
-      if (state.locationKey === key || waitsChanged) yield* syncProgress(id, state)
+      if (state.locationKey === key || isNew) yield* syncProgress(id, state, live)
     }
   })
 
@@ -575,8 +532,11 @@ const makeTracker = Effect.gen(function* () {
       emitted.delete(parentID)
       return undefined
     }
-    if (yield* reconcilePermissions()) yield* syncAll
     const now = yield* Clock.currentTimeMillis
+    const live = yield* readWaits(now)
+    for (const [id, state] of [...children]) {
+      if (isWaitProgress(state.lastProgress)) yield* syncProgress(id, state, live)
+    }
     const entries: Entry[] = []
     for (const recovery of running) {
       const id = recovery.childSessionID
@@ -584,7 +544,7 @@ const makeTracker = Effect.gen(function* () {
       if (!info || info.status !== "running" || !current?.running) continue
       const tracked = children.get(id)
       const state = tracked?.generation === current.generation ? tracked : undefined
-      const wait = yield* waitOf(id)
+      const wait = yield* waitOf(id, live)
       const derived = phaseOf(state, wait, state ? state.held : yield* jobs.isHeld(id))
       const waiting = derived.phase === "permission" || derived.phase === "question"
       const silentMs = Math.max(0, now - (state?.lastActivityAt ?? now))
@@ -653,15 +613,13 @@ export const Plugin = define({
     const permissions = yield* Permission.Service
     const forms = yield* Form.Service
     const token = Symbol("subagent-heartbeat")
-    const hasPermission = (id: Permission.ID) => permissions.get(id).pipe(Effect.map((item) => item !== undefined))
     const sync = flags.enabled("subagent_heartbeat").pipe(
       Effect.flatMap((enabled) =>
         tracker.setLocation(token, {
           location,
           enabled,
-          hasPermission,
-          pendingPermissions: permissions.list(),
-          pendingForms: forms.list(),
+          permissions: () => permissions.list(),
+          forms: () => forms.list(),
         }),
       ),
     )
