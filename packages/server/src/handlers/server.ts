@@ -100,7 +100,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             yield* pairing.setPairedDevice(consumed.id, {
               id: created.device.id,
               ...(created.device.name !== null ? { name: created.device.name } : {}),
-              role: created.device.role,
+              capabilities: ["client"],
             })
             return { token: created.token }
           }

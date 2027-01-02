@@ -12669,15 +12669,6 @@ pub struct ExperimentalArtifactsViewInput {
 }
 
 literal_enum! {
-/// `Device.Kind`
-DeviceKind {
-    Worker => "worker",
-    Client => "client",
-    Legacy => "legacy",
-}
-}
-
-literal_enum! {
 /// `Device.Capability`
 DeviceCapability {
     Client => "client",
@@ -12726,20 +12717,6 @@ pub struct DeviceTransportHttp {
     pub r#type: tag::Http,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DeviceTransportBloodP2pRoute {
-    pub path: DeviceTransportP2pRoutePath,
-    #[serde(serialize_with = "crate::ser::number")]
-    pub rtt: f64,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct DeviceTransportBloodP2p {
-    pub r#type: tag::BloodP2p,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub route: Option<DeviceTransportBloodP2pRoute>,
-}
-
 /// `Device.Transport`, tagged by `type`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
@@ -12747,7 +12724,6 @@ pub enum DeviceTransport {
     P2p(DeviceTransportP2p),
     Websocket(DeviceTransportWebsocket),
     Http(DeviceTransportHttp),
-    BloodP2p(DeviceTransportBloodP2p),
     /// A member this client does not know, kept as it arrived.
     Unknown(serde_json::Value),
 }
@@ -12764,7 +12740,6 @@ impl DeviceTransport {
             Some("p2p") => raw.variant().map(Self::P2p),
             Some("websocket") => raw.variant().map(Self::Websocket),
             Some("http") => raw.variant().map(Self::Http),
-            Some("blood-p2p") => raw.variant().map(Self::BloodP2p),
             _ => raw.unknown().map(Self::Unknown),
         }
     }
@@ -12777,7 +12752,6 @@ impl DeviceTransport {
             Self::P2p(value) => value.r#type.as_str(),
             Self::Websocket(value) => value.r#type.as_str(),
             Self::Http(value) => value.r#type.as_str(),
-            Self::BloodP2p(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
         }
     }
@@ -12786,10 +12760,6 @@ impl DeviceTransport {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DeviceStatusOnline {
     pub r#type: tag::Online,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub os: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub arch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -12899,17 +12869,9 @@ pub struct DeviceInfo {
     pub id: String,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub name: Option<Option<String>>,
-    pub role: String,
-    pub kind: DeviceKind,
+    pub capabilities: Vec<DeviceCapability>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capabilities: Option<Vec<DeviceCapability>>,
-    #[serde(
-        rename = "workerId",
-        default,
-        deserialize_with = "crate::de::double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub worker_id: Option<Option<String>>,
+    pub legacy: Option<bool>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub platform: Option<Option<String>>,
     #[serde(
@@ -13047,13 +13009,12 @@ DevicePairState {
 }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DeviceSummary {
     pub id: String,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub name: Option<Option<String>>,
-    pub role: String,
-    pub kind: DeviceKind,
+    pub capabilities: Vec<DeviceCapability>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub platform: Option<Option<String>>,
 }
@@ -16179,8 +16140,8 @@ pub mod tag {
     tags! {
         Active = "active", AgentSwitched = "agent-switched", AgentUpdated = "agent.updated", Answered = "answered",
         ArtifactUpdated = "artifact.updated", Assistant = "assistant", At = "at", Audio = "audio", Before = "before",
-        Blob = "blob", BloodP2p = "blood-p2p", Boolean = "boolean", Builtin = "builtin", Busy = "busy",
-        Cancelled = "cancelled", Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
+        Blob = "blob", Boolean = "boolean", Builtin = "builtin", Busy = "busy", Cancelled = "cancelled",
+        Choice = "choice", Code = "code", Codemode = "codemode", Command = "command",
         CommandUpdated = "command.updated", Compaction = "compaction", Complete = "complete", Completed = "completed",
         ConfigUpdated = "config.updated", Connected = "connected", Credential = "credential",
         CredentialSwitched = "credential.switched", CredentialUpdated = "credential.updated", Cron = "cron",

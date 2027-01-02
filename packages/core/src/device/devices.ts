@@ -17,7 +17,6 @@ const CLIENT_ID_PREFIX = "dev_"
 const LEGACY_ID_PREFIX = "old_"
 export const LAST_SEEN_THROTTLE_MS = 60_000
 
-export type DeviceKind = "worker" | "client" | "legacy"
 export type DeviceCapability = "client" | "worker"
 
 export interface ClientDevice {
@@ -53,9 +52,8 @@ export interface WorkerSummary {
 export interface DeviceListItem {
   readonly id: string
   readonly name: string | null
-  readonly role: string
-  readonly kind: DeviceKind
   readonly capabilities: ReadonlyArray<DeviceCapability>
+  readonly legacy?: true
   readonly workerId?: string | null
   readonly platform: string | null
   readonly pairedAt: number
@@ -65,7 +63,7 @@ export interface DeviceListItem {
 
 export interface RevocationEvent {
   readonly id: string
-  readonly kind: DeviceKind
+  readonly kind: "worker" | "client" | "legacy"
   readonly key?: string | null
   readonly tokenHash?: string | null
   readonly workerId?: string | null
@@ -266,9 +264,6 @@ export function encodePublicKey(key: Uint8Array): string {
   return Buffer.from(key).toString("base64url")
 }
 
-export function isClientRole(role: string): boolean {
-  return role === "client" || role === "desktop"
-}
 
 /**
  * Decodes a 32-byte Ed25519 public key from either 64-char hex or canonical base64url (43 chars, optional single `=`).
@@ -320,7 +315,7 @@ function rowToClient(row: typeof DeviceClientTable.$inferSelect): ClientDevice {
   return {
     id: row.id,
     name: row.name,
-    role: row.role,
+    role: row.role === "desktop" ? "client" : row.role,
     platform: row.platform,
     key: row.key,
     tokenHash: row.token_hash,
@@ -530,11 +525,10 @@ const layer = Layer.effect(
         if (input.key.byteLength !== KEY_BYTES) {
           return yield* new InvalidKey({ length: input.key.byteLength })
         }
-        if (!isClientRole(input.role) && input.role !== "worker") {
+        if (input.role !== "client" && input.role !== "worker") {
           return yield* new InvalidRole({ role: input.role })
         }
         const keyBase64Url = encodePublicKey(input.key)
-        const defaultClientName = (role: string) => (role === "desktop" ? "Desktop" : "Client")
 
         return yield* lock.withPermits(1)(
           Effect.gen(function* () {
@@ -544,7 +538,7 @@ const layer = Layer.effect(
               if (existingClient.role === input.role) {
                 return {
                   id: existingClient.id,
-                  assignedName: existingClient.name ?? defaultClientName(existingClient.role),
+                  assignedName: existingClient.name ?? "Client",
                   role: existingClient.role,
                   alreadyEnrolled: true,
                   device: existingClient,
@@ -605,7 +599,7 @@ const layer = Layer.effect(
               } satisfies EnrollP2pDeviceResult
             }
 
-            // New P2P client device (`"client"` or `"desktop"`).
+            // New P2P client device.
             const now = yield* Clock.currentTimeMillis
             const id = generateClientId()
             const name = normalizeOptionalString(input.name)
@@ -613,7 +607,7 @@ const layer = Layer.effect(
             const device: ClientDevice = {
               id,
               name,
-              role: input.role,
+              role: "client",
               platform,
               key: keyBase64Url,
               tokenHash: null,
@@ -657,7 +651,7 @@ const layer = Layer.effect(
                 if (cached.role === input.role) {
                   return {
                     id: cached.id,
-                    assignedName: cached.name ?? defaultClientName(cached.role),
+                    assignedName: cached.name ?? "Client",
                     role: cached.role,
                     alreadyEnrolled: true,
                     device: cached,
@@ -672,7 +666,7 @@ const layer = Layer.effect(
             lastSeenPersisted.set(device.id, now)
             return {
               id: device.id,
-              assignedName: device.name ?? defaultClientName(device.role),
+              assignedName: device.name ?? "Client",
               role: device.role,
               alreadyEnrolled: false,
               device,
@@ -974,8 +968,6 @@ const layer = Layer.effect(
           items.push({
             id: w.id,
             name: w.name ?? w.id,
-            role: "worker",
-            kind: "worker",
             capabilities: ["worker"],
             platform: w.platform ?? null,
             pairedAt,
@@ -994,8 +986,6 @@ const layer = Layer.effect(
           items.push({
             id: c.id,
             name: c.name,
-            role: c.role,
-            kind: "client",
             capabilities,
             ...(hasWorker ? { workerId: c.workerId } : {}),
             platform: c.platform ?? linkedWorker?.platform ?? null,
@@ -1012,9 +1002,8 @@ const layer = Layer.effect(
           items.push({
             id: l.id,
             name: null,
-            role: "client",
-            kind: "legacy",
             capabilities: ["client"],
+            legacy: true,
             platform: l.userAgent,
             pairedAt: l.firstSeen,
             lastSeen: l.lastSeen,

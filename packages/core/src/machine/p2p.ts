@@ -733,7 +733,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       await conn.abort(CloseReason.Revoked).catch(() => {})
       return
     }
-    if (device.role !== "client" && device.role !== "desktop") {
+    if (device.role !== "client") {
       await conn.abort(CloseReason.WrongRole).catch(() => {})
       return
     }
@@ -794,7 +794,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         if (!isServerReady() || !options.emitConnection) return CloseReason.Transient
         const device = options.lookupDevice ? await options.lookupDevice(peerKey) : undefined
         if (!device) return CloseReason.Revoked
-        if (device.role !== "client" && device.role !== "desktop") return CloseReason.WrongRole
+        if (device.role !== "client") return CloseReason.WrongRole
         return null
       }
       default:

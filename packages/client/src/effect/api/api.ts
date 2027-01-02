@@ -2824,10 +2824,8 @@ export type ExperimentalArtifactsDeleteOperation<E = never> = (
 export type ExperimentalDeviceListOutput = ReadonlyArray<{
   readonly id: string
   readonly name?: string | null | undefined
-  readonly role: string
-  readonly kind: "worker" | "client" | "legacy"
-  readonly capabilities?: ReadonlyArray<"client" | "worker"> | undefined
-  readonly workerId?: string | null | undefined
+  readonly capabilities: ReadonlyArray<"client" | "worker">
+  readonly legacy?: boolean | undefined
   readonly platform?: string | null | undefined
   readonly pairedAt?: number | null | undefined
   readonly lastSeen?: number | null | undefined
@@ -2837,17 +2835,11 @@ export type ExperimentalDeviceListOutput = ReadonlyArray<{
     | { readonly type: "offline" }
     | {
         readonly type: "online"
-        readonly os?: string
-        readonly arch?: string
         readonly version?: string
         readonly connection?:
           | { readonly type: "p2p"; readonly route?: { readonly path: "direct" | "relayed"; readonly rtt?: number } }
           | { readonly type: "websocket" }
           | { readonly type: "http" }
-          | {
-              readonly type: "blood-p2p"
-              readonly route?: { readonly path: "direct" | "relayed"; readonly rtt: number }
-            }
       }
     | {
         readonly type: "incompatible"
@@ -2926,8 +2918,7 @@ export type ExperimentalPairStatusOutput = {
     | {
         readonly id: string
         readonly name?: string | null | undefined
-        readonly role: string
-        readonly kind: "worker" | "client" | "legacy"
+        readonly capabilities: ReadonlyArray<"client" | "worker">
         readonly platform?: string | null | undefined
       }
     | undefined

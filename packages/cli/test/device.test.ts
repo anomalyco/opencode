@@ -94,22 +94,18 @@ describe("device client", () => {
           data: [
             {
               id: "gpu",
-              role: "worker",
+              capabilities: ["worker"],
+              platform: "linux/x64",
               runningProcesses: 2,
               status: {
                 type: "online",
-                os: "linux",
-                arch: "x64",
                 version: "0.3.0",
-                connection: { type: "blood-p2p", route: { path: "direct", rtt: 12.4 } },
+                connection: { type: "p2p", route: { path: "direct", rtt: 12.4 } },
               },
             },
             {
               id: "dev_abc",
-              role: "desktop",
-              kind: "client",
               capabilities: ["client", "worker"],
-              workerId: "dax-studio",
               platform: "darwin/arm64",
               lastSeenAt: 1_700_000_000_000,
             },
@@ -132,12 +128,10 @@ describe("device client", () => {
 
     const list = await client.list()
     expect(list).toHaveLength(2)
-    expect(list[0]).toMatchObject({ id: "gpu", role: "worker", runningProcesses: 2 })
+    expect(list[0]).toMatchObject({ id: "gpu", capabilities: ["worker"], platform: "linux/x64", runningProcesses: 2 })
     expect(list[1]).toMatchObject({
       id: "dev_abc",
-      role: "desktop",
       capabilities: ["client", "worker"],
-      workerId: "dax-studio",
       current: true,
       platform: "darwin/arm64",
     })
@@ -172,25 +166,24 @@ describe("device output formatting", () => {
       [
         {
           id: "gpu",
-          role: "worker",
+          capabilities: ["worker"],
+          platform: "linux/x64",
           runningProcesses: 2,
           status: {
             type: "online",
-            os: "linux",
-            arch: "x64",
             version: "0.3.0",
-            connection: { type: "blood-p2p", route: { path: "direct", rtt: 12.4 } },
+            connection: { type: "p2p", route: { path: "direct", rtt: 12.4 } },
           },
         },
         {
           id: "laptop",
-          role: "worker",
+          capabilities: ["worker"],
           lastSeenAt: now - 2 * 3_600_000,
           status: { type: "offline" },
         },
         {
           id: "dev_9a8b7c",
-          role: "client",
+          capabilities: ["client"],
           current: true,
           platform: "darwin/arm64",
           lastSeenAt: now - 5 * 60_000,
@@ -198,18 +191,18 @@ describe("device output formatting", () => {
         {
           id: "dev_phone",
           name: "iPhone",
-          role: "client",
+          capabilities: ["client"],
           lastSeenAt: now - 20_000,
         },
         {
           id: "old_abcdef",
-          role: "client",
+          capabilities: ["client"],
           legacy: true,
           lastSeenAt: now - 3 * 86_400_000,
         },
         {
           id: "pro",
-          role: "worker",
+          capabilities: ["worker"],
           status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } },
         },
       ],
@@ -218,7 +211,7 @@ describe("device output formatting", () => {
 
     expect(formatted).toBe(
       [
-        "gpu         gpu     worker        online              linux/x64  v0.3.0  blood-p2p direct 12ms  2 running processes",
+        "gpu         gpu     worker        online              linux/x64  v0.3.0  p2p direct 12ms  2 running processes",
         "laptop      laptop  worker        offline             last seen 2h ago",
         "dev_9a8b7c  Client  client        last seen 5m ago    darwin/arm64  (current)",
         "dev_phone   iPhone  client        last seen just now",
@@ -303,7 +296,7 @@ describe("device remove", () => {
     const ui = fakePrompt({ interactive: true, answer: true })
     const stdout: Array<string> = []
     const devices: ReadonlyArray<DeviceInfo> = [
-      { id: "gpu", role: "worker", runningProcesses: 3, current: true },
+      { id: "gpu", capabilities: ["worker"], runningProcesses: 3, current: true },
     ]
     const res = await Effect.runPromise(
       runDeviceRemove(
@@ -334,7 +327,7 @@ describe("device remove", () => {
     const declined = await Effect.runPromise(
       runDeviceRemove(
         {
-          list: async () => [{ id: "dev_1", role: "client" }],
+          list: async () => [{ id: "dev_1", capabilities: ["client"] }],
           remove: async ({ id }) => {
             removed.push(id)
           },
@@ -352,7 +345,7 @@ describe("device remove", () => {
     const cancelled = await Effect.runPromise(
       runDeviceRemove(
         {
-          list: async () => [{ id: "dev_1", role: "client" }],
+          list: async () => [{ id: "dev_1", capabilities: ["client"] }],
           remove: async ({ id }) => {
             removed.push(id)
           },
@@ -374,7 +367,7 @@ describe("device remove", () => {
     const res = await Effect.runPromise(
       runDeviceRemove(
         {
-          list: async () => [{ id: "gpu", role: "worker", runningProcesses: 1 }],
+          list: async () => [{ id: "gpu", capabilities: ["worker"], runningProcesses: 1 }],
           remove: async ({ id }) => {
             removed.push(id)
           },
@@ -392,14 +385,11 @@ describe("device remove", () => {
   })
 
   test("removalWarnings returns empty for normal non-current device and warns for linked desktop workers", () => {
-    expect(removalWarnings({ id: "dev_1", role: "client" })).toEqual([])
-    expect(removalWarnings({ id: "gpu", role: "worker", runningProcesses: 0 })).toEqual([])
+    expect(removalWarnings({ id: "dev_1", capabilities: ["client"] })).toEqual([])
+    expect(removalWarnings({ id: "gpu", capabilities: ["worker"], runningProcesses: 0 })).toEqual([])
     const linkedWarnings = removalWarnings({
       id: "dev_desk1",
-      role: "desktop",
-      kind: "client",
       capabilities: ["client", "worker"],
-      workerId: "dax-studio",
       runningProcesses: 2,
     })
     expect(linkedWarnings).toHaveLength(1)
@@ -431,14 +421,12 @@ describe("device update", () => {
       {
         lists: [
           [
-            { id: "dev_phone", role: "client", capabilities: ["client"], status: { type: "online" } },
+            { id: "dev_phone", capabilities: ["client"], status: { type: "online" } },
             {
               id: "dev_desk1",
-              role: "desktop",
-              kind: "client",
               capabilities: ["client", "worker"],
-              workerId: "dax-studio",
-              status: { type: "online", os: "darwin", arch: "arm64", version: "0.2.0" },
+              platform: "darwin/arm64",
+              status: { type: "online", version: "0.2.0" },
             },
           ],
         ],
@@ -463,13 +451,13 @@ describe("device update", () => {
           [
             online("gpu", "0.1.0"),
             online("cpu", "0.1.0"),
-            { id: "dev_client", role: "client" },
-            { id: "old_client", role: "client", legacy: true },
-            { id: "laptop", role: "worker", status: { type: "offline" } },
-            { id: "fresh", role: "worker", status: { type: "unpaired" } },
+            { id: "dev_client", capabilities: ["client"] },
+            { id: "old_client", capabilities: ["client"], legacy: true },
+            { id: "laptop", capabilities: ["worker"], status: { type: "offline" } },
+            { id: "fresh", capabilities: ["worker"], status: { type: "unpaired" } },
             {
               id: "pro",
-              role: "worker",
+              capabilities: ["worker"],
               status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } },
             },
           ],
@@ -498,7 +486,7 @@ describe("device update", () => {
       {
         lists: [
           [online("gpu", "0.2.0")],
-          [{ id: "gpu", role: "worker", status: { type: "offline" } }],
+          [{ id: "gpu", capabilities: ["worker"], status: { type: "offline" } }],
           [online("gpu", "0.3.0")],
         ],
         update: () => ({ version: "0.3.0", state: "downloading" }),
@@ -511,7 +499,7 @@ describe("device update", () => {
 })
 
 function online(id: string, version: string): DeviceInfo {
-  return { id, role: "worker", status: { type: "online", os: "linux", arch: "x64", version } }
+  return { id, capabilities: ["worker"], platform: "linux/x64", status: { type: "online", version } }
 }
 
 function fakePrompt(input: { readonly interactive: boolean; readonly answer?: boolean | symbol }) {

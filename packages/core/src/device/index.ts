@@ -3,7 +3,6 @@ export type {
   ClientDevice,
   CreateTokenClientInput,
   DeviceCapability,
-  DeviceKind,
   DeviceListItem,
   EnrollError,
   EnrollP2pDeviceInput,

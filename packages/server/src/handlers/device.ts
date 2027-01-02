@@ -35,6 +35,7 @@ import {
 } from "@opencode/protocol/groups/device"
 import { Event as ConfigEvent, type Entry } from "@opencode/schema/config"
 import type { Device } from "@opencode/schema/device"
+import type { Machine } from "@opencode/schema/machine"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -55,6 +56,19 @@ import { DeviceStreamTracker } from "../stream-tracker"
 import { serveFile } from "./fs"
 
 const RESUME = Schedule.max([Schedule.spaced("500 millis"), Schedule.during("15 seconds")])
+
+function toDeviceStatus(status: Machine.Status): Device.Status {
+  if (status.type !== "online") return status
+  const connection: Device.Transport | undefined =
+    status.connection?.type === "blood-p2p"
+      ? { type: "p2p", ...(status.connection.route !== undefined ? { route: status.connection.route } : {}) }
+      : status.connection
+  return {
+    type: "online",
+    ...(status.version !== undefined ? { version: status.version } : {}),
+    ...(connection !== undefined ? { connection } : {}),
+  }
+}
 const READ_IN_FLIGHT = globalThis.navigator?.userAgent === "Cloudflare-Workers" ? 4 * 1024 * 1024 : undefined
 
 function extractDeviceRelays(entries: ReadonlyArray<Entry>): ReadonlyArray<string> | false | undefined {
@@ -583,7 +597,7 @@ export namespace DeviceP2p {
                         {
                           id: res.id,
                           name: res.assignedName,
-                          role: res.role,
+                          capabilities: res.role === "worker" ? ["worker"] : ["client"],
                         },
                         claimId,
                       ),
@@ -643,7 +657,7 @@ export namespace DeviceP2p {
             const pairedMachines = yield* machines.list().pipe(Effect.orElseSucceed(() => []))
             if (pairedMachines.length > 0) return true
             const pairedDevices = yield* devices.list().pipe(Effect.orElseSucceed(() => []))
-            return pairedDevices.some((device) => device.kind !== "legacy")
+            return pairedDevices.some((device) => !device.legacy)
           })
 
           // Check the `devices` flag before calling `testing.load()` so compiled builds do not extract
@@ -968,46 +982,48 @@ export const makeDevice = Effect.gen(function* () {
       const unified = yield* devices.list(workerSummaries, { currentDeviceId })
 
       const data: Device.Info[] = unified.map((item) => {
+        const isWorkerOnly = !item.legacy && !item.capabilities.includes("client") && item.capabilities.includes("worker")
+        const workerTargetId = isWorkerOnly ? item.id : (item.workerId ?? undefined)
+        const worker = workerTargetId !== undefined ? workerById.get(workerTargetId) : undefined
+
         let status: Device.Status
-        if (item.kind === "worker") {
-          const worker = workerById.get(item.id)
-          status = worker ? worker.status : { type: "offline" }
-        } else if (item.kind === "client") {
-          const client = devices.getClient(item.id)
-          const linkedWorker = item.workerId ? workerById.get(item.workerId) : undefined
-          const p2pActive = p2p.activeConnections(item.id) > 0
-          const trackedActive = streamTracker.activeCount(item.id) > 0
-          if (linkedWorker?.status.type === "online") {
-            status = linkedWorker.status
-          } else if (p2pActive) {
-            status = { type: "online", connection: { type: "p2p" } }
-          } else if (trackedActive || item.current === true) {
-            status = { type: "online", connection: { type: client?.key ? "p2p" : "http" } }
-          } else if (linkedWorker?.status.type === "incompatible") {
-            status = linkedWorker.status
-          } else {
-            status = { type: "offline" }
-          }
-        } else {
+        if (item.legacy) {
           const legacy = devices.getLegacyToken(item.id)
           const trackedActive =
             streamTracker.activeCount(item.id) > 0 ||
             (legacy !== undefined && streamTracker.activeCount(legacy.tokenHash) > 0)
-          status = trackedActive || item.current === true ? { type: "online", connection: { type: "http" } } : { type: "offline" }
+          status =
+            trackedActive || item.current === true ? { type: "online", connection: { type: "http" } } : { type: "offline" }
+        } else if (isWorkerOnly) {
+          status = worker ? toDeviceStatus(worker.status) : { type: "offline" }
+        } else {
+          const client = devices.getClient(item.id)
+          const p2pActive = p2p.activeConnections(item.id) > 0
+          const trackedActive = streamTracker.activeCount(item.id) > 0
+          if (worker?.status.type === "online") {
+            status = toDeviceStatus(worker.status)
+          } else if (p2pActive) {
+            status = { type: "online", connection: { type: "p2p" } }
+          } else if (trackedActive || item.current === true) {
+            status = { type: "online", connection: { type: client?.key ? "p2p" : "http" } }
+          } else if (worker?.status.type === "incompatible") {
+            status = worker.status
+          } else {
+            status = { type: "offline" }
+          }
         }
 
-        const workerTargetId = item.kind === "worker" ? item.id : (item.workerId ?? undefined)
+        const platform =
+          item.platform ?? (worker?.status.type === "online" ? `${worker.status.os}/${worker.status.arch}` : null)
         const runningProcesses =
           workerTargetId !== undefined ? machines.runningProcesses(Environment.ID.make(workerTargetId)) : undefined
 
         return {
           id: item.id,
           name: item.name,
-          role: item.role,
-          kind: item.kind,
           capabilities: [...item.capabilities],
-          ...(item.workerId !== undefined && item.workerId !== null ? { workerId: item.workerId } : {}),
-          platform: item.platform,
+          ...(item.legacy ? { legacy: true } : {}),
+          platform,
           pairedAt: item.pairedAt > 0 ? item.pairedAt : null,
           lastSeen: item.lastSeen > 0 ? item.lastSeen : null,
           current: item.current === true,
@@ -1224,8 +1240,7 @@ export const makeDevice = Effect.gen(function* () {
           ? {
               id: st.device.id,
               name: st.device.name ?? null,
-              role: st.device.role,
-              kind: st.device.role === "worker" ? "worker" : "client",
+              capabilities: [...st.device.capabilities],
               platform: devices.getClient(st.device.id)?.platform ?? null,
             }
           : undefined

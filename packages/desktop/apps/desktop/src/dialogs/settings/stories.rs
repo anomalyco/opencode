@@ -57,7 +57,7 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
     use crate::settings::pages::devices::{
         machine::{LoadPhase, PairCodeData, PairPhase, RemovePhase},
         qr::{build_qr_icon, qr_payload},
-        wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus},
+        wire::{DeviceConnection, DeviceInfo, DeviceStatus},
     };
     on(s, Page::Link);
     let active = crate::servers::runtime::active(s).clone();
@@ -68,9 +68,8 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
     let hailmary = DeviceInfo {
         id: "hailmary".into(),
         name: Some("hailmary".into()),
-        role: "worker".into(),
-        kind: DeviceKind::Worker,
         capabilities: vec!["worker".into()],
+        legacy: false,
         platform: Some("darwin/arm64".into()),
         paired_at: None,
         last_seen: None,
@@ -78,18 +77,15 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
         running_processes: Some(2),
         status: DeviceStatus::Online {
             version: Some("0.0.0-dev-1650".into()),
-            os: Some("darwin".into()),
-            arch: Some("arm64".into()),
-            connection: Some(DeviceConnection::BloodP2p { path: Some("direct".into()), rtt: Some(12) }),
+            connection: Some(DeviceConnection::P2p { path: Some("direct".into()), rtt: Some(12) }),
         },
     };
     let devices = vec![
         DeviceInfo {
             id: "apollo".into(),
             name: Some("apollo".into()),
-            role: "desktop".into(),
-            kind: DeviceKind::Client,
             capabilities: vec!["client".into(), "worker".into()],
+            legacy: false,
             platform: Some("linux/x64".into()),
             paired_at: None,
             last_seen: None,
@@ -97,18 +93,15 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
             running_processes: None,
             status: DeviceStatus::Online {
                 version: Some("0.0.0-dev-1650".into()),
-                os: Some("linux".into()),
-                arch: Some("x64".into()),
-                connection: Some(DeviceConnection::BloodP2p { path: Some("direct".into()), rtt: Some(6) }),
+                connection: Some(DeviceConnection::P2p { path: Some("direct".into()), rtt: Some(6) }),
             },
         },
         hailmary.clone(),
         DeviceInfo {
             id: "serenity".into(),
             name: Some("serenity".into()),
-            role: "desktop".into(),
-            kind: DeviceKind::Client,
             capabilities: vec!["client".into(), "worker".into()],
+            legacy: false,
             platform: Some("darwin/arm64".into()),
             paired_at: None,
             last_seen: Some(now_ms.saturating_sub(3 * 60 * 60 * 1000)),
@@ -119,9 +112,8 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
         DeviceInfo {
             id: "dev_9k2mPq1x".into(),
             name: Some("iPhone 16".into()),
-            role: "client".into(),
-            kind: DeviceKind::Client,
             capabilities: vec!["client".into()],
+            legacy: false,
             platform: Some("iOS 19".into()),
             paired_at: None,
             last_seen: None,
@@ -129,17 +121,14 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
             running_processes: None,
             status: DeviceStatus::Online {
                 version: None,
-                os: None,
-                arch: None,
                 connection: Some(DeviceConnection::Http),
             },
         },
         DeviceInfo {
             id: "old_dzVNGC74aRXVhjTy".into(),
             name: None,
-            role: "client".into(),
-            kind: DeviceKind::Legacy,
             capabilities: vec!["client".into()],
+            legacy: true,
             platform: Some("ureq/3.5.0".into()),
             paired_at: None,
             last_seen: None,
@@ -147,8 +136,6 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
             running_processes: None,
             status: DeviceStatus::Online {
                 version: None,
-                os: None,
-                arch: None,
                 connection: Some(DeviceConnection::Http),
             },
         },

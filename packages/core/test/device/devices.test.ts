@@ -150,10 +150,12 @@ it.effect("enforces key uniqueness across clients and workers and supports idemp
         .pipe(Effect.exit)
       expect(Exit.isFailure(badKeyExit)).toBe(true)
 
-      const badRoleExit = yield* devices
-        .enrollP2pDevice({ key: randomBytes(32), role: "admin" })
-        .pipe(Effect.exit)
-      expect(Exit.isFailure(badRoleExit)).toBe(true)
+      for (const badRole of ["admin", "desktop"]) {
+        const badRoleExit = yield* devices
+          .enrollP2pDevice({ key: randomBytes(32), role: badRole })
+          .pipe(Effect.exit)
+        expect(Exit.isFailure(badRoleExit)).toBe(true)
+      }
 
       // Enroll a P2P client.
       const clientKey = new Uint8Array(randomBytes(32))
@@ -309,11 +311,13 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
         [{ id: "gpu", name: "gpu", platform: "linux", pairedAt: 100, lastSeen: 200 }],
         { currentDeviceId: clientId },
       )
-      expect(beforeRevoke.map((d) => ({ id: d.id, kind: d.kind, current: d.current }))).toEqual([
-        { id: "gpu", kind: "worker", current: false },
-        { id: clientId, kind: "client", current: true },
-        { id: activeLegacyId, kind: "legacy", current: false },
-        { id: legacyId, kind: "legacy", current: false },
+      expect(
+        beforeRevoke.map((d) => ({ id: d.id, capabilities: d.capabilities, legacy: d.legacy, current: d.current })),
+      ).toEqual([
+        { id: "gpu", capabilities: ["worker"], legacy: undefined, current: false },
+        { id: clientId, capabilities: ["client"], legacy: undefined, current: true },
+        { id: activeLegacyId, capabilities: ["client"], legacy: true, current: false },
+        { id: legacyId, capabilities: ["client"], legacy: true, current: false },
       ])
 
       // Revoke legacy token 1 via `remove`.
@@ -373,11 +377,11 @@ it.effect("enforces key conflicts on linkWorker and supports idempotent linking 
 
       const desktop = yield* devices.enrollP2pDevice({
         key: clientKey,
-        role: "desktop",
+        role: "client",
         name: "Mac Studio",
         platform: "darwin/arm64",
       })
-      expect(desktop.role).toBe("desktop")
+      expect(desktop.role).toBe("client")
       const otherClient = yield* devices.enrollP2pDevice({ key: otherClientKey, role: "client", name: "Phone" })
       yield* enrollWorker({
         key: standaloneWorkerKey,
@@ -436,7 +440,7 @@ it.effect("persists linked worker state across restart and folds into unified li
       const machines = yield* Machines.Service
       const desktop = yield* devices.enrollP2pDevice({
         key: clientKey,
-        role: "desktop",
+        role: "client",
         name: "Mac Studio",
         platform: "darwin/arm64",
       })
@@ -465,7 +469,6 @@ it.effect("persists linked worker state across restart and folds into unified li
       expect(list.find((d) => d.id === "gpu-box")?.capabilities).toEqual(["worker"])
       expect(list.find((d) => d.id === desktopId)).toMatchObject({
         id: desktopId,
-        role: "desktop",
         capabilities: ["client", "worker"],
         workerId: "mac-studio",
       })
@@ -487,7 +490,7 @@ it.effect("rotates, unlinks, and atomically removes a dual-key device with real 
       const workerKey1 = new Uint8Array(randomBytes(32))
       const workerKey2 = new Uint8Array(randomBytes(32))
 
-      const desktop = yield* devices.enrollP2pDevice({ key: clientKey, role: "desktop", name: "Mac Studio" })
+      const desktop = yield* devices.enrollP2pDevice({ key: clientKey, role: "client", name: "Mac Studio" })
       yield* devices.linkWorker({
         deviceId: desktop.id,
         key: workerKey1,

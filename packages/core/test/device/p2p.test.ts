@@ -618,10 +618,10 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         expect(yield* auth(unknownKey, P2p.PROTOCOL_LINK)).toBe(CloseReason.Revoked)
         expect(yield* auth(unknownKey, P2p.PROTOCOL_PAIR)).toBeNull()
 
-        // Once server is ready, opencode-http/1 admits client + desktop and rejects worker with WrongRole.
+        // Once server is ready, opencode-http/1 admits client and rejects non-client roles with WrongRole.
         serverReady = true
         expect(yield* auth(clientKey, P2p.PROTOCOL_HTTP)).toBeNull()
-        expect(yield* auth(desktopKey, P2p.PROTOCOL_HTTP)).toBeNull()
+        expect(yield* auth(desktopKey, P2p.PROTOCOL_HTTP)).toBe(CloseReason.WrongRole)
         expect(yield* auth(desktopKey, P2p.PROTOCOL_LINK)).toBe(CloseReason.WrongRole)
         expect(yield* auth(workerKey, P2p.PROTOCOL_HTTP)).toBe(CloseReason.WrongRole)
         expect(yield* auth(unknownKey, P2p.PROTOCOL_HTTP)).toBe(CloseReason.Revoked)

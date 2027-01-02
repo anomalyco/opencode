@@ -327,7 +327,8 @@ function create(deps) {
         if (typeof device.name === "string" && device.name.trim().length > 0) {
             return device.name.trim();
         }
-        if (device.kind === "worker" && typeof device.id === "string" && device.id.length > 0) {
+        const caps = Array.isArray(device.capabilities) ? device.capabilities : [];
+        if (caps.includes("worker") && !caps.includes("client") && typeof device.id === "string" && device.id.length > 0) {
             return device.id;
         }
         return I18n.T("devices.unnamed");
@@ -340,15 +341,16 @@ function create(deps) {
         const id = device.id;
         const name = deviceDisplayName(device);
         const running = typeof device.runningProcesses === "number" ? device.runningProcesses : 0;
+        const isWorker = Array.isArray(device.capabilities) && device.capabilities.includes("worker");
         let body = I18n.T("devices.removeConfirm.body");
         if (device.current === true) {
             body = I18n.T("devices.removeConfirm.currentBody");
-        } else if ((device.role === "worker" || device.kind === "worker") && running > 0) {
+        } else if (isWorker && running > 0) {
             body =
                 running === 1
                     ? I18n.T("devices.removeConfirm.workerProcessesBodyOne")
                     : I18n.T("devices.removeConfirm.workerProcessesBody", { count: running });
-        } else if (device.kind === "legacy") {
+        } else if (device.legacy === true) {
             body = I18n.T("devices.removeConfirm.legacyBody");
         }
 

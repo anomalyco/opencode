@@ -23636,32 +23636,16 @@
               }
             ]
           },
-          "role": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/Device.Kind"
-          },
           "capabilities": {
-            "anyOf": [
-              {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/Device.Capability"
-                }
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device.Capability"
+            }
           },
-          "workerId": {
+          "legacy": {
             "anyOf": [
               {
-                "type": "string"
-              },
-              {
-                "type": "null"
+                "type": "boolean"
               },
               {
                 "type": "null"
@@ -23730,12 +23714,8 @@
             ]
           }
         },
-        "required": ["id", "role", "kind", "current", "status"],
+        "required": ["id", "capabilities", "current", "status"],
         "additionalProperties": false
-      },
-      "Device.Kind": {
-        "type": "string",
-        "enum": ["worker", "client", "legacy"]
       },
       "Device.PairPayload": {
         "type": "object",
@@ -23867,12 +23847,6 @@
                 "type": "string",
                 "enum": ["online"]
               },
-              "os": {
-                "type": "string"
-              },
-              "arch": {
-                "type": "string"
-              },
               "version": {
                 "type": "string"
               },
@@ -23918,11 +23892,11 @@
               }
             ]
           },
-          "role": {
-            "type": "string"
-          },
-          "kind": {
-            "$ref": "#/components/schemas/Device.Kind"
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Device.Capability"
+            }
           },
           "platform": {
             "anyOf": [
@@ -23938,7 +23912,7 @@
             ]
           }
         },
-        "required": ["id", "role", "kind"],
+        "required": ["id", "capabilities"],
         "additionalProperties": false
       },
       "Device.Transport": {
@@ -23993,39 +23967,6 @@
               "type": {
                 "type": "string",
                 "enum": ["http"]
-              }
-            },
-            "required": ["type"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": ["blood-p2p"]
-              },
-              "route": {
-                "type": "object",
-                "properties": {
-                  "path": {
-                    "type": "string",
-                    "enum": ["direct", "relayed"]
-                  },
-                  "rtt": {
-                    "anyOf": [
-                      {
-                        "type": "number"
-                      },
-                      {
-                        "type": "string",
-                        "enum": ["Infinity", "-Infinity", "NaN"]
-                      }
-                    ]
-                  }
-                },
-                "required": ["path", "rtt"],
-                "additionalProperties": false
               }
             },
             "required": ["type"],

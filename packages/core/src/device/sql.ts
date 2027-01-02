@@ -5,7 +5,7 @@ export const DeviceClientTable = sqliteTable(
   {
     id: text().primaryKey(),
     name: text(),
-    /** Open string role (`"client"` | `"desktop"` | `"worker"`). */
+    /** Stored client role (`"client"` for new rows; legacy `"desktop"` rows are read as `"client"`). */
     role: text().notNull(),
     platform: text(),
     /** Base64url-encoded 32-byte Ed25519 public key for P2P devices. Null for token-only clients. */
