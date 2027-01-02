@@ -22512,6 +22512,9 @@
               "codemode_agents": {
                 "type": "boolean"
               },
+              "subagent_action": {
+                "type": "boolean"
+              },
               "devices": {
                 "type": "boolean"
               },

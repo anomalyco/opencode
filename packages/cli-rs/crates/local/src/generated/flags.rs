@@ -12,6 +12,7 @@ pub const FLAGS: &[&str] = &[
     "full_codemode",
     "codemode_repl",
     "codemode_agents",
+    "subagent_action",
     "devices",
     "home_memory",
     "project_overlay",
