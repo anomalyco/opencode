@@ -211,6 +211,7 @@ export const layer = (options?: Options) =>
               command: recovery.command,
               state,
               text,
+              ...(ShellPersistent.isMarked(recovery) ? ShellPersistent.marked : {}),
             }),
           }
         }

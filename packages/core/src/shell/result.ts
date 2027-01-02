@@ -2,6 +2,7 @@ export * as ShellResult from "./result.js"
 
 import os from "os"
 import type { Shell } from "@opencode/schema/shell"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
 import { BackgroundResult } from "../session/background-result.js"
 
 export type Result = {
@@ -82,7 +83,7 @@ function backgroundMetadata(output: Output) {
   return { outputLength: (output.output || noOutput(output.exit)).length }
 }
 
-export function notification(input: {
+export function notification(input: ShellPersistent.Marker & {
   shellID: string
   jobID?: string
   command: string
@@ -99,6 +100,7 @@ export function notification(input: {
       source: "shell",
       shellID: input.shellID,
       ...(input.jobID !== undefined ? { jobID: input.jobID } : {}),
+      ...(ShellPersistent.isMarked(input) ? ShellPersistent.marked : {}),
       state: input.state,
       ...(input.output ? metadata(input.output) : {}),
       ...(input.jobID !== undefined && input.output ? backgroundMetadata(input.output) : {}),
