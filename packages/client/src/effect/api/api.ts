@@ -2827,7 +2827,8 @@ export type ExperimentalArtifactsDeleteOperation<E = never> = (
 export type ExperimentalDeviceListOutput = ReadonlyArray<{
   readonly id: string
   readonly name?: string | null | undefined
-  readonly capabilities: ReadonlyArray<"client" | "worker">
+  readonly workerName?: string | undefined
+  readonly capability: "client" | "worker"
   readonly legacy?: boolean | undefined
   readonly platform?: string | null | undefined
   readonly pairedAt?: number | null | undefined
@@ -2872,27 +2873,6 @@ export type ExperimentalDeviceSelfKeyOperation<E = never> = (
   input: ExperimentalDeviceSelfKeyInput,
 ) => Effect.Effect<ExperimentalDeviceSelfKeyOutput, E>
 
-export type ExperimentalDeviceSelfWorkerRegisterInput = {
-  readonly key: string
-  readonly name?: string | undefined
-  readonly platform?: string | undefined
-}
-export type ExperimentalDeviceSelfWorkerRegisterOutput = {
-  readonly id: string
-  readonly workerId: string
-  readonly serverPub: string
-  readonly relays: ReadonlyArray<string>
-}
-export type ExperimentalDeviceSelfWorkerRegisterOperation<E = never> = (
-  input: ExperimentalDeviceSelfWorkerRegisterInput,
-) => Effect.Effect<ExperimentalDeviceSelfWorkerRegisterOutput, E>
-
-export type ExperimentalDeviceSelfWorkerRemoveOutput = void
-export type ExperimentalDeviceSelfWorkerRemoveOperation<E = never> = () => Effect.Effect<
-  ExperimentalDeviceSelfWorkerRemoveOutput,
-  E
->
-
 export type ExperimentalPairCreateInput = {
   readonly name?: string | undefined
   readonly workerOnly?: boolean | undefined
@@ -2916,7 +2896,7 @@ export type ExperimentalPairStatusOutput = {
     | {
         readonly id: string
         readonly name?: string | null | undefined
-        readonly capabilities: ReadonlyArray<"client" | "worker">
+        readonly capability: "client" | "worker"
         readonly platform?: string | null | undefined
       }
     | undefined
@@ -3144,13 +3124,7 @@ export interface ExperimentalApi<E = never> {
   readonly device: {
     readonly list: ExperimentalDeviceListOperation<E>
     readonly remove: ExperimentalDeviceRemoveOperation<E>
-    readonly self: {
-      readonly key: ExperimentalDeviceSelfKeyOperation<E>
-      readonly worker: {
-        readonly register: ExperimentalDeviceSelfWorkerRegisterOperation<E>
-        readonly remove: ExperimentalDeviceSelfWorkerRemoveOperation<E>
-      }
-    }
+    readonly self: { readonly key: ExperimentalDeviceSelfKeyOperation<E> }
     readonly file: {
       readonly ticket: ExperimentalDeviceFileTicketOperation<E>
       readonly read: ExperimentalDeviceFileReadOperation<E>

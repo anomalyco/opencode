@@ -54,7 +54,7 @@ fn display_name(d: &DeviceInfo) -> String {
         return name.to_owned();
     }
     if d.is_worker() {
-        return d.id.clone();
+        return d.worker_name.clone().unwrap_or_else(|| d.id.clone());
     }
     if d.legacy {
         return t!("rune.settings.devices.role.legacy").to_owned();
@@ -162,22 +162,17 @@ fn badge_label(badge: CapabilityBadge) -> &'static str {
     }
 }
 
-pub(super) fn roles_label(badges: &[CapabilityBadge]) -> String {
-    badges.iter().map(|b| badge_label(*b)).collect::<Vec<_>>().join(" + ")
-}
-
 fn device_glyph(d: &DeviceInfo) -> &'static Icon {
     if d.legacy {
         return &ic::GLOBE;
     }
-    let has_client = d.has_capability("client");
-    if d.is_worker() && !has_client {
+    if d.is_worker() {
         return &ic::TERMINAL;
     }
     let os = d.platform.as_deref().and_then(|p| p.split(['/', ' ']).next()).map(str::to_ascii_lowercase);
     match os.as_deref() {
         Some("ios" | "android") => &PHONE,
-        Some("linux" | "darwin" | "macos" | "windows" | "win32") if has_client => &ic::MONITOR,
+        Some("linux" | "darwin" | "macos" | "windows" | "win32") => &ic::MONITOR,
         _ => &ic::GLOBE,
     }
 }
@@ -223,19 +218,25 @@ fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: 
     let confirming = matches!(remove, RemovePhase::Confirming { server: key, device } if key == server && device.id == d.id);
     let removing = matches!(remove, RemovePhase::Removing { server: key, device_id } if key == server && *device_id == d.id);
     let offline = matches!(d.status, DeviceStatus::Offline | DeviceStatus::Unpaired);
-    let badges = d.badges();
-    let roles = if d.legacy {
-        if d.name.is_some() { t!("rune.settings.devices.role.legacy").to_owned() } else { String::new() }
+    let role = if d.legacy {
+        if d.name.is_some() { t!("rune.settings.devices.role.legacy") } else { "" }
     } else {
-        roles_label(&badges)
+        badge_label(d.capability)
     };
+    let name = display_name(d);
 
     let title = row().gap(8.0).center_y().min_w(0.0)
-        .child(text(display_name(d)).font(NAME).color(if offline { p.muted } else { p.text }).truncate().shrink().min_w(0.0))
-        .children((!roles.is_empty()).then(|| text(roles).font(META).color(p.faint).truncate().shrink().min_w(0.0)))
+        .child(text(name.clone()).font(NAME).color(if offline { p.muted } else { p.text }).truncate().shrink().min_w(0.0))
+        .children((!role.is_empty()).then(|| text(role).font(META).color(p.faint).truncate().shrink().min_w(0.0)))
         .children(d.current.then(|| this_device(p)));
 
     let (status, mut details) = device_meta(d, now_ms);
+    if d.is_worker()
+        && let Some(worker_name) = d.worker_name.as_deref()
+        && worker_name != name
+    {
+        details.push(worker_name.to_owned());
+    }
     let shows_id = (d.legacy || d.name.is_none()) && !d.id.is_empty() && !(d.is_worker() && d.name.is_none());
     let full = shows_id.then(|| [status.as_str()].into_iter().chain(details.iter().map(String::as_str)).chain([d.id.as_str()]).collect::<Vec<_>>().join(" · "));
     if shows_id {

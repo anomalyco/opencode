@@ -128,27 +128,6 @@ export const DeviceEndpoints = [
       "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, and active relay URLs.",
     ),
   ),
-  HttpApiEndpoint.post("device.self.worker.register", "/api/experimental/device/self/worker", {
-    payload: Device.RegisterSelfWorkerPayload,
-    success: Schema.Struct({ data: Device.SelfWorkerResult }),
-    error: [InvalidRequestError, ForbiddenError, ConflictError, ServiceUnavailableError],
-  }).annotateMerge(
-    deviceAnnotations(
-      "self.worker.register",
-      "Register caller's worker key",
-      "Link or rotate a 32-byte Ed25519 worker public key (64-character lowercase hex) on the calling paired client device so it can also connect as a worker over opencode-link/1.",
-    ),
-  ),
-  HttpApiEndpoint.delete("device.self.worker.remove", "/api/experimental/device/self/worker", {
-    success: HttpApiSchema.NoContent,
-    error: [ForbiddenError],
-  }).annotateMerge(
-    deviceAnnotations(
-      "self.worker.remove",
-      "Unlink caller's worker key",
-      "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client.",
-    ),
-  ),
   HttpApiEndpoint.post("pair.create", "/api/experimental/pair", {
     payload: Device.PairPayload,
     success: Schema.Struct({ data: Device.PairResult }),

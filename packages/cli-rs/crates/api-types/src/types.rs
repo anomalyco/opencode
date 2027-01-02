@@ -12863,7 +12863,9 @@ pub struct DeviceInfo {
     pub id: String,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub name: Option<Option<String>>,
-    pub capabilities: Vec<DeviceCapability>,
+    #[serde(rename = "workerName", default, skip_serializing_if = "Option::is_none")]
+    pub worker_name: Option<String>,
+    pub capability: DeviceCapability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub legacy: Option<bool>,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
@@ -12916,27 +12918,6 @@ pub struct DeviceSelfKeyResult {
 /// Output of `Client::experimental_device_self_key`.
 pub type ExperimentalDeviceSelfKeyOutput = DeviceSelfKeyResult;
 
-/// Input of `Client::experimental_device_self_worker_register`.
-#[derive(Debug, Clone, PartialEq, Default)]
-pub struct ExperimentalDeviceSelfWorkerRegisterInput {
-    pub key: String,
-    pub name: Option<String>,
-    pub platform: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct DeviceSelfWorkerResult {
-    pub id: String,
-    #[serde(rename = "workerId")]
-    pub worker_id: String,
-    #[serde(rename = "serverPub")]
-    pub server_pub: String,
-    pub relays: Vec<String>,
-}
-
-/// Output of `Client::experimental_device_self_worker_register`.
-pub type ExperimentalDeviceSelfWorkerRegisterOutput = DeviceSelfWorkerResult;
-
 /// Input of `Client::experimental_pair_create`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalPairCreateInput {
@@ -12977,12 +12958,12 @@ DevicePairState {
 }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DeviceSummary {
     pub id: String,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub name: Option<Option<String>>,
-    pub capabilities: Vec<DeviceCapability>,
+    pub capability: DeviceCapability,
     #[serde(default, deserialize_with = "crate::de::double_option", skip_serializing_if = "Option::is_none")]
     pub platform: Option<Option<String>>,
 }

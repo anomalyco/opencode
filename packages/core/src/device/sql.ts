@@ -6,15 +6,15 @@ export const DeviceTable = sqliteTable(
   {
     id: text().primaryKey(),
     name: text(),
-    /** Worker machine name (`Environment.ID`, e.g. `apollo`, `gpu`) for `gpu:/path` and `tools.machine`. */
+    /** Single capability owned by this row: `"client"` (including legacy tokens) or `"worker"`. */
+    capability: text().$type<"client" | "worker">().notNull(),
+    /** Worker machine name (`Environment.ID`, e.g. `apollo`, `gpu`) for `gpu:/path` and `tools.machine`. Set only on `worker` rows. */
     worker_name: text().$type<Environment.ID>(),
     /** Platform string (e.g. `linux/x64`, `ios`) or legacy token `user_agent`. */
     platform: text(),
-    /** Base64url-encoded 32-byte Ed25519 public key for P2P clients. Null when not a P2P client. */
-    client_key: text(),
-    /** Base64url-encoded 32-byte Ed25519 public key for workers (`opencode-link/1`). Null when unpaired or not a worker. */
-    worker_key: text(),
-    /** Lowercase hex SHA-256 hash of an `ocdev_*` bearer token or legacy session token. */
+    /** Base64url-encoded 32-byte Ed25519 public key for a P2P client or worker (`opencode-link/1`). Null when unpaired or HTTP-only. */
+    key: text(),
+    /** Lowercase hex SHA-256 hash of an `ocdev_*` bearer token or legacy session token. Set only on `client` rows. */
     token_hash: text(),
     /** True for older legacy password-derived session tokens (`old_*`). */
     legacy: integer({ mode: "boolean" }).notNull().default(false),
@@ -25,8 +25,7 @@ export const DeviceTable = sqliteTable(
   },
   (table) => [
     uniqueIndex("device_worker_name_idx").on(table.worker_name),
-    uniqueIndex("device_client_key_idx").on(table.client_key),
-    uniqueIndex("device_worker_key_idx").on(table.worker_key),
+    uniqueIndex("device_key_idx").on(table.key),
     uniqueIndex("device_token_hash_idx").on(table.token_hash),
   ],
 )

@@ -57,7 +57,7 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
     use crate::settings::pages::devices::{
         machine::{LoadPhase, PairCodeData, PairPhase, RemovePhase},
         qr::{build_qr_icon, qr_payload},
-        wire::{DeviceConnection, DeviceInfo, DeviceStatus},
+        wire::{CapabilityBadge, DeviceConnection, DeviceInfo, DeviceStatus},
     };
     on(s, Page::Link);
     let active = crate::servers::runtime::active(s).clone();
@@ -66,9 +66,10 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
     let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
     let server = sp.server.key.clone();
     let hailmary = DeviceInfo {
-        id: "hailmary".into(),
+        id: "dev_hm4x9a2b".into(),
         name: Some("hailmary".into()),
-        capabilities: vec!["worker".into()],
+        worker_name: Some("hailmary".into()),
+        capability: CapabilityBadge::Worker,
         legacy: false,
         platform: Some("darwin/arm64".into()),
         paired_at: None,
@@ -82,9 +83,10 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
     };
     let devices = vec![
         DeviceInfo {
-            id: "apollo".into(),
+            id: "dev_ap1w8c3d".into(),
             name: Some("apollo".into()),
-            capabilities: vec!["client".into(), "worker".into()],
+            worker_name: Some("apollo".into()),
+            capability: CapabilityBadge::Worker,
             legacy: false,
             platform: Some("linux/x64".into()),
             paired_at: None,
@@ -98,9 +100,10 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
         },
         hailmary.clone(),
         DeviceInfo {
-            id: "serenity".into(),
+            id: "dev_sr7c5e1f".into(),
             name: Some("serenity".into()),
-            capabilities: vec!["client".into(), "worker".into()],
+            worker_name: None,
+            capability: CapabilityBadge::Client,
             legacy: false,
             platform: Some("darwin/arm64".into()),
             paired_at: None,
@@ -112,7 +115,8 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
         DeviceInfo {
             id: "dev_9k2mPq1x".into(),
             name: Some("iPhone 16".into()),
-            capabilities: vec!["client".into()],
+            worker_name: None,
+            capability: CapabilityBadge::Client,
             legacy: false,
             platform: Some("iOS 19".into()),
             paired_at: None,
@@ -127,7 +131,8 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
         DeviceInfo {
             id: "old_dzVNGC74aRXVhjTy".into(),
             name: None,
-            capabilities: vec!["client".into()],
+            worker_name: None,
+            capability: CapabilityBadge::Client,
             legacy: true,
             platform: Some("ureq/3.5.0".into()),
             paired_at: None,

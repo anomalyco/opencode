@@ -165,8 +165,6 @@
 "experimental.device.list":{},
 "experimental.device.remove":{"id":"s0"},
 "experimental.device.self.key":{"key":"s0","name":"s0","platform":"s0"},
-"experimental.device.self.worker.register":{"key":"s0","name":"s0","platform":"s0"},
-"experimental.device.self.worker.remove":{},
 "experimental.pair.create":{"name":"s0","workerOnly":true},
 "experimental.pair.cancel":{"id":"s0"},
 "experimental.pair.status":{"id":"s0"},

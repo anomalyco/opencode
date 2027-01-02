@@ -58,22 +58,18 @@ export function createDeviceClient(endpoint: Endpoint, fetcher?: typeof fetch): 
   }
 }
 
-export function deviceRoleLabel(device: Pick<DeviceInfo, "capabilities" | "legacy">) {
+export function deviceRoleLabel(device: Pick<DeviceInfo, "capability" | "legacy">) {
   if (device.legacy === true) return "older client"
-  const hasClient = device.capabilities.includes("client")
-  const hasWorker = device.capabilities.includes("worker")
-  if (hasClient && hasWorker) return "client + worker"
-  if (hasWorker) return "worker"
-  return "client"
+  return device.capability === "worker" ? "worker" : "client"
 }
 
-export function isWorkerDevice(device: Pick<DeviceInfo, "capabilities">): boolean {
-  return device.capabilities.includes("worker")
+export function isWorkerDevice(device: Pick<DeviceInfo, "capability">): boolean {
+  return device.capability === "worker"
 }
 
-export function deviceDisplayName(device: Pick<DeviceInfo, "id" | "name" | "capabilities" | "legacy">) {
+export function deviceDisplayName(device: Pick<DeviceInfo, "id" | "name" | "workerName" | "capability" | "legacy">) {
   if (device.name != null && device.name.trim().length > 0) return device.name
-  if (deviceRoleLabel(device) === "worker") return device.id
+  if (deviceRoleLabel(device) === "worker") return device.workerName ?? device.id
   return "Client"
 }
 

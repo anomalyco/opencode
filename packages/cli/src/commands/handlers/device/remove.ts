@@ -52,7 +52,7 @@ export function removalWarnings(device: DeviceInfo | undefined): Array<string> {
   const running = device.runningProcesses ?? 0
   if (isWorkerDevice(device) && running > 0) {
     warnings.push(
-      `Worker ${JSON.stringify(device.id)} has ${plural(running, "running process", "running processes")} that will be stopped immediately.`,
+      `Worker ${JSON.stringify(device.workerName ?? device.id)} has ${plural(running, "running process", "running processes")} that will be stopped immediately.`,
     )
   }
   return warnings
@@ -69,7 +69,7 @@ export const runDeviceRemove = Effect.fn("cli.device.remove.run")(function* (
       try: (signal) => client.list({ signal }),
       catch: (cause) => cause,
     })
-    const target = devices.find((device) => device.id === input.id)
+    const target = devices.find((device) => device.id === input.id || device.workerName === input.id)
     const warnings = removalWarnings(target)
     if (!prompt.interactive()) {
       for (const warning of warnings) output.stderr(warning)
