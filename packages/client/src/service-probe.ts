@@ -2,7 +2,7 @@ import { homedir } from "node:os"
 import { join } from "node:path"
 import type { DiscoverOptions, Endpoint, Info } from "./service.js"
 import { defaultEnsureTiming } from "./service-timing.js"
-import { matchesVersion } from "./service-version.js"
+import { matchesVersion, older } from "./service-version.js"
 
 // Shared by the Effect and Promise clients. Keep this module free of Effect so the
 // Promise client never loads the Effect runtime.
@@ -20,7 +20,12 @@ export type LocalService = {
  * it starts, replace it because its version does not meet the requirement, or fail.
  */
 export function decide(service: LocalService, options: DiscoverOptions) {
-  if (!matchesVersion(service.version, options))
+  // A newer service may have moved the database past what this client knows, so reuse it instead of
+  // replacing it with an older binary.
+  const accepted =
+    matchesVersion(service.version, options) ||
+    (typeof options.version === "string" && service.version !== undefined && older(options.version, service.version))
+  if (!accepted)
     return { _tag: "replace", pty: service.state === "ready" ? "handoff" : "clear" } as const
   if (!service.compatible)
     return fail(
