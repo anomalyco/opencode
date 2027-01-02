@@ -72,6 +72,10 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     }
     /// Invoked after updating the global `experimental.remote_gui_plugins` flag on `server`.
     fn on_remote_gui_plugins_changed(&mut self, _server: &ServerKey, _enabled: Option<bool>, _tx: &mut Tx) {}
+    /// Whether any listed server (or the active server) enables the `devices` UI flag.
+    fn devices_enabled(&self) -> bool {
+        false
+    }
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None

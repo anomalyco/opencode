@@ -66,9 +66,12 @@ pub fn groups(s: &dyn SettingsHost) -> Vec<Vec<Page>> {
 }
 
 /// Like [`groups`], reusing a pre-fetched `plugin_pages` slice.
-pub(crate) fn groups_with(_s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
+pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]) -> Vec<Vec<Page>> {
     let app = vec![Page::General, Page::Appearance, Page::Chat, Page::Notifications, Page::Shortcuts];
-    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers, Page::Devices];
+    let mut workspace = vec![Page::Providers, Page::Models, Page::Extensions, Page::Projects, Page::Servers];
+    if s.devices_enabled() {
+        workspace.push(Page::Devices);
+    }
     let mut tools = vec![Page::Terminal];
     let mut last = Vec::new();
     for p in plugin_pages {
@@ -85,24 +88,24 @@ pub(crate) fn groups_with(_s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta]
 }
 
 /// Whether a built-in Settings page is included in [`groups_with`].
-fn is_builtin_page_visible(_s: &dyn SettingsHost, page: &Page) -> bool {
-    matches!(
-        page,
+fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
+    match page {
+        Page::Devices => s.devices_enabled(),
         Page::General
-            | Page::Appearance
-            | Page::Chat
-            | Page::Notifications
-            | Page::Shortcuts
-            | Page::Providers
-            | Page::Models
-            | Page::Extensions
-            | Page::Projects
-            | Page::Servers
-            | Page::Devices
-            | Page::Terminal
-            | Page::Experimental
-            | Page::About
-    )
+        | Page::Appearance
+        | Page::Chat
+        | Page::Notifications
+        | Page::Shortcuts
+        | Page::Providers
+        | Page::Models
+        | Page::Extensions
+        | Page::Projects
+        | Page::Servers
+        | Page::Terminal
+        | Page::Experimental
+        | Page::About => true,
+        _ => false,
+    }
 }
 
 fn page_in_groups(s: &dyn SettingsHost, page: &Page, plugin_pages: &[PluginPageMeta]) -> bool {
@@ -388,6 +391,7 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
         s.is_settings_window(),
         &pages.page,
         s.settings().model_roles(),
+        s.devices_enabled(),
         frame.multiple_servers(s),
     )
         .hash(&mut h);

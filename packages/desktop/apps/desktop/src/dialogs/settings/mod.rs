@@ -238,6 +238,10 @@ impl SettingsHost for App {
         tx.instant();
     }
 
+    fn devices_enabled(&self) -> bool {
+        crate::session::meta::flags::any_server_flag(self, "devices")
+    }
+
     fn narrow_sm(&self) -> bool {
         self.layout.narrow.sm()
     }
