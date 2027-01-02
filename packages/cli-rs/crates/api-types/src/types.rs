@@ -12912,6 +12912,8 @@ pub struct DeviceSelfKeyResult {
     pub id: String,
     #[serde(rename = "serverPub")]
     pub server_pub: String,
+    #[serde(rename = "serverPeerId")]
+    pub server_peer_id: String,
     pub relays: Vec<String>,
 }
 
@@ -12930,6 +12932,8 @@ pub struct DevicePairResult {
     pub id: String,
     pub code: String,
     pub expires: i64,
+    #[serde(rename = "serverPub", default, skip_serializing_if = "Option::is_none")]
+    pub server_pub: Option<String>,
 }
 
 /// Output of `Client::experimental_pair_create`.

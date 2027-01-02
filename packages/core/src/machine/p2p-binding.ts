@@ -8,8 +8,13 @@ import { createRequire } from "node:module"
 export const DEFAULT_RELAY_URL = "wss://p2p.anoma.ly/ws"
 export const DEFAULT_STUN_ADDR = "p2p.anoma.ly:3478"
 export const MAX_FRAME_BYTES = 65_497
-export const TOKEN_PAIR_PROTOCOL = "opencode-pair-token/1"
+export const TOKEN_PAIR_PROTOCOL = "opencode-pair-token/2"
 export const PAIR_ALPN = TOKEN_PAIR_PROTOCOL
+
+/** Canonical signature algorithm IDs matching `p2p_core.identity`. */
+export const SigAlg = {
+  Ed25519: 0x01,
+} as const
 
 /** Close reason codes matching `p2p_conn.CloseReason` / `bp_conn_abort`. */
 export const CloseReason = {
@@ -85,7 +90,7 @@ export interface ConnStats {
 export interface PeerConn {
   readonly remoteId: string
   readonly remoteKey: Uint8Array
-  readonly remotePeerKey: Uint8Array
+  readonly remotePeerId: Uint8Array
   readonly protocol: string | undefined
   readonly isInitiator: boolean
   readonly rawDataChannel?: boolean
@@ -106,7 +111,9 @@ export interface PeerConn {
 }
 
 export interface P2pIdentity {
+  readonly sigAlg: number
   readonly publicKey: Uint8Array
+  readonly peerId: Uint8Array
   readonly id: string
   sign(data: Uint8Array): Promise<Uint8Array>
 }
@@ -120,7 +127,7 @@ export interface PairPublishOptions {
 }
 
 export interface PairPublished {
-  readonly lookupPubHex: string
+  readonly lookupIdHex: string
   readonly seq: number
   readonly status: PairStatus
   readonly ttlSecs: number
@@ -138,11 +145,20 @@ export interface SignalClient {
 
 export interface PeerEndpoint {
   readonly id: string
+  readonly sigAlg: number
   readonly publicKey: Uint8Array
+  readonly peerId: Uint8Array
   readonly udpPort: number
   readonly udpPortV6: number
   readonly signal: SignalClient
-  connect(peerKey: Uint8Array | string, options?: { readonly protocol?: string; readonly timeoutMs?: number }): Promise<PeerConn>
+  connect(
+    peerId: Uint8Array | string,
+    options?: {
+      readonly protocol?: string
+      readonly expectedPeerId?: Uint8Array | string | false
+      readonly timeoutMs?: number
+    },
+  ): Promise<PeerConn>
   accept(): Promise<PeerConn | null>
   updateRelays(urls: readonly string[]): Promise<void>
   close(options?: CloseOptions): Promise<void>
@@ -164,7 +180,7 @@ export interface BindOptions {
   readonly rxHighWaterBytes?: number
   readonly acceptPool?: true | "opencode" | Record<string, unknown>
   readonly onAuthorize?: (
-    peerKey: Uint8Array,
+    peerId: Uint8Array,
     protocol: string | undefined,
   ) => CloseReasonCode | null | undefined | Promise<CloseReasonCode | null | undefined>
   readonly keepaliveMs?: number
@@ -183,25 +199,35 @@ export interface TokenLookupKey {
   readonly lookupIdentity: P2pIdentity
   readonly lookupPub: Uint8Array
   readonly lookupPubHex: string
-  readonly lookupHash: Uint8Array
+  readonly lookupId: Uint8Array
+  readonly lookupIdHex: string
   readonly psk: Uint8Array
   wipe(): void
 }
 
 export interface EnrollReq {
-  readonly ed25519Pub: Uint8Array
+  readonly deviceSigAlg: number
+  readonly devicePub: Uint8Array
   readonly role: string
   readonly name: string
   readonly platform: string
 }
 
 export interface EnrollResp {
+  readonly serverSigAlg: number
   readonly serverPub: Uint8Array
   readonly deviceId: string
   readonly assignedName: string
   readonly relayUrls: readonly string[]
   readonly serverName?: string
   readonly ext?: Uint8Array
+}
+
+export interface TokenClaimResult {
+  readonly id: TokenPairId
+  readonly req: EnrollReq
+  readonly devicePeerId: Uint8Array
+  readonly devicePeerIdHex: string
 }
 
 export interface TokenTableInsertOptions {
@@ -225,7 +251,7 @@ export interface TokenPairTable {
     token: string | Uint8Array | TokenLookupKey,
     options?: TokenTableInsertOptions,
   ): Promise<{ readonly id: TokenPairId; readonly keys: TokenLookupKey }>
-  claim(reqBytes: Uint8Array, nowMs?: number): Promise<{ readonly id: TokenPairId; readonly req: EnrollReq }>
+  claim(reqBytes: Uint8Array, nowMs?: number): Promise<TokenClaimResult>
   respond(
     id: TokenPairId,
     serverKey: P2pIdentity | Uint8Array,

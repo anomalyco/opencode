@@ -136,7 +136,7 @@ export interface Interface {
    */
   readonly reserveByCode: (rawCode: string) => Effect.Effect<ReservedInvitation | undefined>
   /**
-   * Marks an active invitation redeemed by P2P (`opencode-pair-token/1`) so HTTP `/auth/connect`
+   * Marks an active invitation redeemed by P2P (`opencode-pair-token/2`) so HTTP `/auth/connect`
    * cannot redeem it afterwards. When `claimId` is given, succeeds only if still held by that reservation.
    */
   readonly consumeP2p: (id: string, device: DeviceSummary, claimId?: string) => Effect.Effect<boolean>

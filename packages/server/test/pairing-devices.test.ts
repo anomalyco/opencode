@@ -371,10 +371,17 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
         const settled: Array<string> = []
         const makeKey = () => ({
           lookupSeed: new Uint8Array(32),
-          lookupIdentity: { publicKey: new Uint8Array(32), id: "00", sign: async () => new Uint8Array(64) },
+          lookupIdentity: {
+            sigAlg: 1,
+            publicKey: new Uint8Array(32),
+            peerId: new Uint8Array(32),
+            id: "00",
+            sign: async () => new Uint8Array(64),
+          },
           lookupPub: new Uint8Array(32),
           lookupPubHex: "00",
-          lookupHash: new Uint8Array(32),
+          lookupId: new Uint8Array(32),
+          lookupIdHex: "00",
           psk: new Uint8Array(32),
           wipe: () => {},
         })

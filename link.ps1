@@ -371,7 +371,7 @@ function Install-OpenCodeLink {
     }
 
     $forward = @($CliArgs)
-    $knownSingle = @('join', 'pubkey', 'add-server', 'remove-server', 'run', 'serve', 'start', 'stop', 'status', 'install', 'uninstall', 'version', 'help', '-h', '--help', '-V', '--version')
+    $knownSingle = @('join', 'remove-server', 'run', 'serve', 'start', 'stop', 'status', 'install', 'uninstall', 'version', 'help', '-h', '--help', '-V', '--version')
     if ($forward.Count -eq 1 -and ($forward[0] -cnotin $knownSingle)) {
         $global:LASTEXITCODE = 0
         & $binPath 'join' '--install' '--' $forward[0]
@@ -389,7 +389,7 @@ function Install-OpenCodeLink {
         $hasMetaFlag = $false
         $skipNext = $false
         $foundSubcmd = $false
-        $otherSubcmds = @('pubkey', 'add-server', 'remove-server', 'run', 'serve', 'start', 'stop', 'status', 'install', 'uninstall', 'stdio', 'version', 'help')
+        $otherSubcmds = @('remove-server', 'run', 'serve', 'start', 'stop', 'status', 'install', 'uninstall', 'stdio', 'version', 'help')
         $valueFlags = @('--state', '--name', '--relay', '--stun', '--pub', '--device-id')
 
         foreach ($arg in $forward) {

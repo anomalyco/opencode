@@ -12,7 +12,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { describeRefusal, NotSent } from "@opencode/core/machine/driver"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machines } from "@opencode/core/machine/machines"
-import { CloseReason, type CloseReasonCode, P2p } from "@opencode/core/machine/p2p"
+import { CloseReason, type CloseReasonCode, P2p, SigAlg } from "@opencode/core/machine/p2p"
 import { DEFAULT_RELAY_URL, type TokenPairTable } from "@opencode/core/machine/p2p-binding"
 import { PushList } from "@opencode/core/push/list"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -445,31 +445,7 @@ export namespace DeviceP2p {
                   ),
                 )
               },
-              lookupDevice: async (peerKey) => {
-                const client = await Effect.runPromise(devices.lookupByKey(peerKey))
-                if (client) {
-                  return {
-                    id: client.id,
-                    role: client.role,
-                    key: client.key ?? Devices.encodePublicKey(peerKey),
-                    name: client.name,
-                    platform: client.platform,
-                  }
-                }
-                const workerId = await Effect.runPromise(
-                  machines.identify(peerKey).pipe(Effect.orElseSucceed(() => undefined)),
-                )
-                if (workerId) {
-                  return {
-                    id: workerId,
-                    role: "worker",
-                    key: Devices.encodePublicKey(peerKey),
-                    name: workerId,
-                    platform: null,
-                  }
-                }
-                return undefined
-              },
+              lookupDevice: (peerId) => Effect.runPromise(devices.lookupByPeerId(peerId)),
               onEnroll: async ({ pairId, req }) => {
                 const entry = await runPromise(pairing.findByPairId(pairId))
                 if (!entry) return { ok: false, reason: CloseReason.Aborted }
@@ -504,7 +480,7 @@ export namespace DeviceP2p {
                 const enrolled = await runPromise(
                   devices
                     .enrollP2pDevice({
-                      key: req.ed25519Pub,
+                      key: req.devicePub,
                       role: req.role,
                       name: req.name,
                       platform: req.platform,
@@ -556,6 +532,7 @@ export namespace DeviceP2p {
                 return {
                   ok: true,
                   resp: {
+                    serverSigAlg: SigAlg.Ed25519,
                     serverPub: currentHandle.publicKey,
                     deviceId: res.id,
                     assignedName: res.assignedName,
@@ -1069,6 +1046,10 @@ export const makeDevice = Effect.gen(function* () {
         }
       }
 
+      const serverPub = yield* identity.publicKey().pipe(
+        Effect.map((bytes) => Buffer.from(bytes).toString("hex")),
+        Effect.orElseSucceed(() => undefined),
+      )
       const workerOnly = payload.workerOnly ?? payload.name !== undefined
       if (workerOnly) {
         const issued = yield* pairing.issueToken({
@@ -1086,14 +1067,28 @@ export const makeDevice = Effect.gen(function* () {
             })
           }
         }
-        return { data: { id: issued.id, code: issued.code, expires: issued.expires } }
+        return {
+          data: {
+            id: issued.id,
+            code: issued.code,
+            expires: issued.expires,
+            ...(serverPub !== undefined ? { serverPub } : {}),
+          },
+        }
       }
 
       const issued = yield* issuePairing(pairing, p2p, {
         ...(payload.name !== undefined ? { workerName: payload.name } : {}),
         ...(payload.workerOnly !== undefined ? { workerOnly: payload.workerOnly } : {}),
       })
-      return { data: { id: issued.id, code: issued.code, expires: issued.expires } }
+      return {
+        data: {
+          id: issued.id,
+          code: issued.code,
+          expires: issued.expires,
+          ...(serverPub !== undefined ? { serverPub } : {}),
+        },
+      }
     }),
 
     registerSelfKey: Effect.fn("DeviceHandler.registerSelfKey")(function* (
@@ -1188,22 +1183,23 @@ export const makeDevice = Effect.gen(function* () {
         id = enrolled.id
       }
 
-      const serverPub = Buffer.from(
-        yield* identity.publicKey().pipe(
-          Effect.mapError(
-            (err) =>
-              new ServiceUnavailableError({
-                message: err.message,
-                service: "identity",
-              }),
-          ),
+      const serverPubBytes = yield* identity.publicKey().pipe(
+        Effect.mapError(
+          (err) =>
+            new ServiceUnavailableError({
+              message: err.message,
+              service: "identity",
+            }),
         ),
-      ).toString("hex")
+      )
+      const serverPub = Buffer.from(serverPubBytes).toString("hex")
+      const serverPeerId = Buffer.from(Identity.peerId(serverPubBytes)).toString("hex")
 
       return {
         data: {
           id,
           serverPub,
+          serverPeerId,
           relays: [...p2p.relays()],
         },
       }
@@ -1229,15 +1225,15 @@ export const makeDevice = Effect.gen(function* () {
       if (st.state === "paired" && st.device) {
         const paired = st.device
         const client = yield* devices.getClient(paired.id)
-        const platform =
-          client !== undefined
-            ? client.platform
-            : ((yield* devices.list()).find((item) => item.id === paired.id || item.workerName === paired.id)?.platform ?? null)
+        const listed =
+          client === undefined
+            ? (yield* devices.list()).find((item) => item.id === paired.id || item.workerName === paired.id)
+            : undefined
         deviceSummary = {
-          id: paired.id,
+          id: client?.id ?? listed?.id ?? paired.id,
           name: paired.name ?? null,
           capability: paired.capability,
-          platform,
+          platform: client?.platform ?? listed?.platform ?? null,
         }
       }
       return {

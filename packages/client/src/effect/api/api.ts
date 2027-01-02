@@ -2867,6 +2867,7 @@ export type ExperimentalDeviceSelfKeyInput = {
 export type ExperimentalDeviceSelfKeyOutput = {
   readonly id: string
   readonly serverPub: string
+  readonly serverPeerId: string
   readonly relays: ReadonlyArray<string>
 }
 export type ExperimentalDeviceSelfKeyOperation<E = never> = (
@@ -2877,7 +2878,12 @@ export type ExperimentalPairCreateInput = {
   readonly name?: string | undefined
   readonly workerOnly?: boolean | undefined
 }
-export type ExperimentalPairCreateOutput = { readonly id: string; readonly code: string; readonly expires: number }
+export type ExperimentalPairCreateOutput = {
+  readonly id: string
+  readonly code: string
+  readonly expires: number
+  readonly serverPub?: string | undefined
+}
 export type ExperimentalPairCreateOperation<E = never> = (
   input?: ExperimentalPairCreateInput,
 ) => Effect.Effect<ExperimentalPairCreateOutput, E>

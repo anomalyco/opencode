@@ -13,6 +13,7 @@ import { CloseReason, type CloseReasonCode, P2p } from "@opencode/core/machine/p
 import {
   DEFAULT_RELAY_URL,
   MAX_FRAME_BYTES,
+  SigAlg,
   type Binding,
   type BindOptions,
   type EnrollReq,
@@ -444,17 +445,27 @@ describe("Devices Phase 1 real Effect server integration", () => {
           body: JSON.stringify({ name: "gpu-box", workerOnly: true }),
         })
         expect(directOnlyRes.status).toBe(200)
-        const directOnly = (yield* Effect.promise(() => directOnlyRes.json())) as { data: { id: string } }
+        const directOnly = (yield* Effect.promise(() => directOnlyRes.json())) as {
+          data: { id: string; serverPub?: string }
+        }
+        expect(directOnly.data.serverPub).toMatch(/^[0-9a-f]{64}$/)
         yield* srv.pairing.cancel(directOnly.data.id, "cancelled")
 
         let failPublish = false
         let nextSlot = 1
         const makeKey = (): TokenLookupKey => ({
           lookupSeed: new Uint8Array(32).fill(1),
-          lookupIdentity: { publicKey: new Uint8Array(32).fill(2), id: "02".repeat(32), sign: async () => new Uint8Array(64) },
+          lookupIdentity: {
+            sigAlg: SigAlg.Ed25519,
+            publicKey: new Uint8Array(32).fill(2),
+            peerId: new Uint8Array(32).fill(3),
+            id: "03".repeat(32),
+            sign: async () => new Uint8Array(64),
+          },
           lookupPub: new Uint8Array(32).fill(2),
           lookupPubHex: "02".repeat(32),
-          lookupHash: new Uint8Array(32).fill(3),
+          lookupId: new Uint8Array(32).fill(3),
+          lookupIdHex: "03".repeat(32),
           psk: new Uint8Array(32).fill(4),
           wipe: () => {},
         })
@@ -463,7 +474,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
             bind: async () =>
               ({
                 id: "ep_pair",
+                sigAlg: SigAlg.Ed25519,
                 publicKey: new Uint8Array(32),
+                peerId: Identity.peerId(new Uint8Array(32)),
                 udpPort: 0,
                 udpPortV6: 0,
                 signal: {
@@ -472,7 +485,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
                   urls: ["wss://relay.example/ws"],
                   pairPublish: async (opts) => {
                     if (failPublish) throw new Error("relay down")
-                    return { lookupPubHex: "02".repeat(32), seq: opts.seq, status: opts.status, ttlSecs: opts.ttlSecs ?? 300 }
+                    return { lookupIdHex: "03".repeat(32), seq: opts.seq, status: opts.status, ttlSecs: opts.ttlSecs ?? 300 }
                   },
                 },
                 connect: async () => {
@@ -1091,13 +1104,16 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const makeLookupKey = (): TokenLookupKey => ({
         lookupSeed: new Uint8Array(32).fill(5),
         lookupIdentity: {
+          sigAlg: SigAlg.Ed25519,
           publicKey: new Uint8Array(32).fill(6),
-          id: "06".repeat(32),
+          peerId: new Uint8Array(32).fill(8),
+          id: "08".repeat(32),
           sign: async () => new Uint8Array(64),
         },
         lookupPub: new Uint8Array(32).fill(6),
         lookupPubHex: "06".repeat(32),
-        lookupHash: new Uint8Array(32).fill(8),
+        lookupId: new Uint8Array(32).fill(8),
+        lookupIdHex: "08".repeat(32),
         psk: new Uint8Array(32).fill(9),
         wipe: () => {},
       })
@@ -1123,7 +1139,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
             bindCount += 1
             const endpoint: PeerEndpoint = {
               id: `server-${bindCount}`,
+              sigAlg: SigAlg.Ed25519,
               publicKey: new Uint8Array(32).fill(7),
+              peerId: Identity.peerId(new Uint8Array(32).fill(7)),
               udpPort: 40000,
               udpPortV6: 40001,
               signal: {
@@ -1131,7 +1149,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
                 id: `server-${bindCount}`,
                 urls: [],
                 async pairPublish(p) {
-                  return { lookupPubHex: "00".repeat(32), seq: p.seq, status: p.status, ttlSecs: p.ttlSecs ?? 300 }
+                  return { lookupIdHex: "00".repeat(32), seq: p.seq, status: p.status, ttlSecs: p.ttlSecs ?? 300 }
                 },
               },
               async connect() {
@@ -1162,7 +1180,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
           },
         },
         pair: {
-          TOKEN_PAIR_PROTOCOL: "opencode-pair-token/1",
+          TOKEN_PAIR_PROTOCOL: "opencode-pair-token/2",
           PAIR_TOKEN_BYTES: 16,
           PAIR_TOKEN_LENGTH: 22,
           TOKEN_PAIR_DEFAULT_TTL_MS: 300_000,
@@ -1186,7 +1204,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
               return { id: lastInsertedId, keys: makeLookupKey() }
             }
             async claim() {
-              return { id: lastInsertedId, req: nextClaimReq! }
+              const req = nextClaimReq!
+              const devicePeerId = Identity.peerId(req.devicePub)
+              return { id: lastInsertedId, req, devicePeerId, devicePeerIdHex: Buffer.from(devicePeerId).toString("hex") }
             }
             async respond() {
               const hook = onRespond
@@ -1215,10 +1235,11 @@ describe("Devices Phase 1 real Effect server integration", () => {
           for (const fn of listeners) fn(reason, false)
           done.resolve(reason)
         }
+        const remotePeerId = Identity.peerId(remoteKey)
         const conn: PeerConn = {
-          remoteId: Buffer.from(remoteKey).toString("hex"),
-          remoteKey,
-          remotePeerKey: remoteKey,
+          remoteId: Buffer.from(remotePeerId).toString("hex"),
+          remoteKey: remotePeerId,
+          remotePeerId,
           protocol,
           isInitiator: false,
           mode: "direct-lan",
@@ -1274,7 +1295,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       const inv1 = yield* issueViaHttp()
       expect(bindCount).toBe(1)
       const key1 = new Uint8Array(randomBytes(32))
-      nextClaimReq = { ed25519Pub: key1, role: "client", name: "FailSend", platform: "ios" }
+      nextClaimReq = { deviceSigAlg: SigAlg.Ed25519, devicePub: key1, role: "client", name: "FailSend", platform: "ios" }
       const [s1Server, s1Client] = MemoryPeerStream.pair(1)
       s1Server.write = async () => {
         throw new Error("write failed")
@@ -1289,7 +1310,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       // H6b: Cancellation before commit causes commit to fail, rolls back the device, and never writes TokenResp.
       const inv2 = yield* issueViaHttp()
       const key2 = new Uint8Array(randomBytes(32))
-      nextClaimReq = { ed25519Pub: key2, role: "client", name: "CancelMid", platform: "ios" }
+      nextClaimReq = { deviceSigAlg: SigAlg.Ed25519, devicePub: key2, role: "client", name: "CancelMid", platform: "ios" }
       const [s2Server, s2Client] = MemoryPeerStream.pair(2)
       let s2Writes = 0
       const origWrite2 = s2Server.write.bind(s2Server)
@@ -1311,7 +1332,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       // H6c: Concurrent HTTP redemption while P2P holds the reservation is rejected (401); P2P commits once.
       const inv3 = yield* issueViaHttp()
       const key3 = new Uint8Array(randomBytes(32))
-      nextClaimReq = { ed25519Pub: key3, role: "client", name: "Winner", platform: "ios" }
+      nextClaimReq = { deviceSigAlg: SigAlg.Ed25519, devicePub: key3, role: "client", name: "Winner", platform: "ios" }
       const [s3Server, s3Client] = MemoryPeerStream.pair(3)
       const origWrite3 = s3Server.write.bind(s3Server)
       let httpRaceStatus = 0
@@ -1444,7 +1465,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
             bindCount += 1
             return {
               id: "ep_test",
+              sigAlg: SigAlg.Ed25519,
               publicKey: new Uint8Array(32),
+              peerId: Identity.peerId(new Uint8Array(32)),
               udpPort: 0,
               udpPortV6: 0,
               signal: {
@@ -1452,7 +1475,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
                 id: "sig_test",
                 urls: ["wss://relay.example/ws"],
                 pairPublish: async (opts) => ({
-                  lookupPubHex: "00".repeat(32),
+                  lookupIdHex: "00".repeat(32),
                   seq: opts.seq,
                   status: opts.status,
                   ttlSecs: opts.ttlSecs ?? 300,
@@ -1509,10 +1532,13 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(bindCount).toBe(1)
       expect(srv.deviceP2p.isBound()).toBe(true)
       const tokenBody = (yield* Effect.promise(() => tokenRes.json())) as {
-        data: { id: string; serverPub: string; relays: string[] }
+        data: { id: string; serverPub: string; serverPeerId: string; relays: string[] }
       }
       expect(tokenBody.data.id).toBe(tokenClient.device.id)
       expect(tokenBody.data.serverPub).toMatch(/^[0-9a-f]{64}$/)
+      expect(tokenBody.data.serverPeerId).toBe(
+        Buffer.from(Identity.peerId(Buffer.from(tokenBody.data.serverPub, "hex"))).toString("hex"),
+      )
       expect(tokenBody.data.relays).toEqual(["wss://relay.example/ws"])
       const stored = (yield* srv.devices.getClient(tokenClient.device.id))!
       expect(stored.name).toBe("My iPhone")
@@ -1791,7 +1817,9 @@ describe("Devices Phase 1 real Effect server integration", () => {
             lastOpts = opts
             return {
               id: `ep_${binds}`,
+              sigAlg: SigAlg.Ed25519,
               publicKey: new Uint8Array(32),
+              peerId: Identity.peerId(new Uint8Array(32)),
               udpPort: 0,
               udpPortV6: 0,
               signal: {
@@ -1799,7 +1827,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
                 id: `sig_${binds}`,
                 urls: [...(currentRelays ?? [])],
                 pairPublish: async (p) => ({
-                  lookupPubHex: "00".repeat(32),
+                  lookupIdHex: "00".repeat(32),
                   seq: p.seq,
                   status: p.status,
                   ttlSecs: p.ttlSecs ?? 300,
@@ -1865,13 +1893,15 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(srv.deviceP2p.isBound()).toBe(true)
       expect(srv.deviceP2p.isAvailable()).toBe(true)
 
-      // 11c. pairStatus returns platform for worker-only rows.
+      // 11c. pairStatus returns dev_* id and platform for worker-only rows.
       yield* srv.devices.enrollP2pDevice({
         key: new Uint8Array(randomBytes(32)),
         role: "worker",
         fixedWorkerName: "linux-gpu",
         platform: "linux/x64",
       })
+      const workerRow = (yield* srv.devices.list()).find((item) => item.workerName === "linux-gpu")!
+      expect(workerRow.id).toMatch(/^dev_/)
       const workerInv = yield* srv.pairing.issueToken({ workerOnly: true, workerName: "linux-gpu" })
       const claimId = (yield* srv.pairing.reserveP2p(workerInv.id))!
       expect(
@@ -1888,7 +1918,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         data: {
           id: workerInv.id,
           status: "paired",
-          device: { id: "linux-gpu", name: "linux-gpu", capability: "worker", platform: "linux/x64" },
+          device: { id: workerRow.id, name: "linux-gpu", capability: "worker", platform: "linux/x64" },
         },
       })
 
