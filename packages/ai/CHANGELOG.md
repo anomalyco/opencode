@@ -112,6 +112,7 @@ Covers changes since `2.5.1` (including changes first released in `2.6.0`–`2.6
 
 ### Fixed
 
+- **HTTP tracing:** preserve explicit `traceparent` headers supplied by callers or middleware, including on requests that use a custom `fetch`. Requests without an explicit parent still propagate the active trace automatically.
 - **Bedrock Converse:** explicit cache capabilities are advertised only for supported Claude models, and `cache: false` disables cache points. Application inference profile ARNs can still opt in by declaring a `tools` cache target.
 - **HTTP SSE connection reuse:** drain trailing raw response body bytes in the background (up to 1 s / 64 KiB) after a terminal SSE frame instead of cancelling immediately, so HTTP/1.1 keep-alive connections return to the pool when the final `0\r\n\r\n` chunk arrives late (WebSocket streams and pre-terminal aborts are unchanged).
 - **Anthropic Messages:** fold mid-conversation `Message.tools` updates into top-level `tools` when preceding user, tool, or assistant messages lower to empty content instead of failing with `InvalidRequest`.

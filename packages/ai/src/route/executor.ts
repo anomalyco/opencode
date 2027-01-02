@@ -239,8 +239,18 @@ const withBodyTimeouts = (
   )
 }
 
-/** The executor over `http`. */
-export const make = (http: HttpClient.HttpClient): Interface => {
+// Check the final request: middleware can supply an explicit traceparent.
+// Effect would otherwise overwrite it and add B3 from its own trace.
+const preserveTraceparent = (client: HttpClient.HttpClient) =>
+  HttpClient.transform(client, (effect, request) =>
+    Object.hasOwn(request.headers, "traceparent")
+      ? effect.pipe(Effect.provideService(HttpClient.TracerPropagationEnabled, false))
+      : effect,
+  )
+
+/** The executor over `client`. */
+export const make = (client: HttpClient.HttpClient): Interface => {
+  const http = preserveTraceparent(client)
   const executeOnce = (
     request: HttpClientRequest.HttpClientRequest,
     middleware: HttpMiddleware | undefined,
@@ -404,7 +414,7 @@ export const withFetch = (
 ): HttpMiddleware | undefined => {
   if (fetch === undefined) return middleware
   const send = (request: HttpClientRequest.HttpClientRequest) =>
-    HttpClient.execute(request).pipe(
+    HttpClient.HttpClient.use((client) => preserveTraceparent(client).execute(request)).pipe(
       Effect.provide(FetchHttpClient.layer),
       Effect.provideService(FetchHttpClient.Fetch, fetch),
     )
