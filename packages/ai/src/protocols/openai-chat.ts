@@ -248,12 +248,22 @@ export const OpenAIChatToolCallDelta = Schema.Struct({
 })
 type OpenAIChatToolCallDelta = Schema.Schema.Type<typeof OpenAIChatToolCallDelta>
 
+const OpenAIChatReasoningObject = Schema.StructWithRest(
+  Schema.Struct({
+    content: optionalNull(Schema.String),
+    encrypted_content: optionalNull(Schema.String),
+    summary: optionalNull(Schema.String),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+)
+
 export const OpenAIChatDelta = Schema.StructWithRest(
   Schema.Struct({
     content: optionalNull(Schema.String),
     refusal: optionalNull(Schema.String),
     reasoning_content: optionalNull(Schema.String),
-    reasoning: optionalNull(Schema.String),
+    // Some OpenAI-compatible providers stream reasoning as the object { content, encrypted_content, summary }.
+    reasoning: optionalNull(Schema.Union([Schema.String, OpenAIChatReasoningObject])),
     reasoning_text: optionalNull(Schema.String),
     reasoning_details: optionalNull(Schema.Unknown),
     // GitHub Copilot's opaque reasoning state, which must be replayed for multi-turn reasoning.
@@ -1129,6 +1139,10 @@ const reasoningDelta = (
     return { field: "reasoning_content", text: delta.reasoning_content }
   if (typeof delta.reasoning === "string" && delta.reasoning.length > 0)
     return { field: "reasoning", text: delta.reasoning }
+  if (delta.reasoning && typeof delta.reasoning === "object") {
+    const text = delta.reasoning.content ?? delta.reasoning.summary
+    if (text) return { field: "reasoning", text }
+  }
   if (typeof delta.reasoning_text === "string" && delta.reasoning_text.length > 0)
     return { field: "reasoning_text", text: delta.reasoning_text }
   return undefined
