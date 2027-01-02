@@ -27,4 +27,38 @@ describe("acp completed diffs", () => {
     )
     expect(result).toBe(update)
   })
+
+  test("rebuilds a patch's old text with the file's own context lines", async () => {
+    await using tmp = await tmpdir()
+    const oldText = "    if a:\n        flag = 1\n        value = 2\n"
+    const newText = "    if a:\n        flag = 3\n        extra = 4\n        value = 2\n"
+    await Bun.write(`${tmp.path}/a.py`, newText)
+    const update = { sessionUpdate: "tool_call_update", toolCallId: "call_1", status: "completed" } as SessionUpdate
+    const result = await Effect.runPromise(
+      ACPPermission.withCompletedDiffs(
+        update,
+        {
+          toolName: "patch",
+          input: {
+            patchText:
+              "*** Begin Patch\n*** Update File: a.py\n@@\n-        flag = 1\n+        flag = 3\n+        extra = 4\n     value = 2\n*** End Patch",
+          },
+          metadata: {
+            files: [
+              {
+                file: "a.py",
+                status: "modified",
+                additions: 2,
+                deletions: 1,
+                // Core trims the common indentation from the patch tool's diffs.
+                patch: "@@ -1,3 +1,4 @@\n if a:\n-    flag = 1\n+    flag = 3\n+    extra = 4\n     value = 2\n",
+              },
+            ],
+          },
+        },
+        tmp.path,
+      ),
+    )
+    expect(result).toMatchObject({ content: [{ type: "diff", path: `${tmp.path}/a.py`, oldText, newText }] })
+  })
 })

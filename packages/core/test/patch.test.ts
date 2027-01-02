@@ -3,6 +3,11 @@ import { Patch } from "@opencode/util/patch"
 import { Result } from "effect"
 
 const parse = (input: string) => Result.getOrThrow(Patch.parse(input))
+const update = (body: string, original: string) => {
+  const [hunk] = parse(`*** Begin Patch\n*** Update File: file.txt\n@@\n${body}\n*** End Patch`)
+  if (hunk?.type !== "update") throw new Error("expected update")
+  return Patch.derive(hunk.path, hunk.chunks, original).content
+}
 
 describe("Patch", () => {
   test("parses add, update, and delete hunks", () => {
@@ -292,6 +297,26 @@ describe("Patch", () => {
     expect(result.content).toBe("cafe\u0301\ntea\n")
   })
 
+  test("keeps the file's text on context lines matched loosely", () => {
+    const nested = "if enabled:\n        flag = 1\n        value = 2\n"
+    expect(update("     value = 2", nested)).toBe(nested)
+    expect(update("-        flag = 1\n+        flag = 3\n+        extra = 4\n     value = 2", nested)).toBe(
+      "if enabled:\n        flag = 3\n        extra = 4\n        value = 2\n",
+    )
+    expect(update("-        value = 2\n+    value = 2", nested)).toBe("if enabled:\n        flag = 1\n    value = 2\n")
+    expect(update(" one\n\n-a\n+b", "one  \n \na\n")).toBe("one  \n \nb\n")
+    expect(update(" say 'hi'\n-a\n+b", "say ‘hi’\na\n")).toBe("say ‘hi’\nb\n")
+    // The hunk's blank line is not in the file, so there is no file text to keep for it.
+    expect(update(" a\n\n+b", "a  \nc\n")).toBe("a  \n\nb\nc\n")
+    expect(update(" a\n\n-", "a  \n\nc\n")).toBe("a  \nc\n")
+  })
+
+  test("keeps the call that the patch marks as context when two calls match", () => {
+    const original = "if enabled:\n    audit()\n    save()\nsave()\n"
+    expect(update("-save()\n save()", original)).toBe("if enabled:\n    audit()\nsave()\n")
+    expect(update(" save()\n-save()", original)).toBe("if enabled:\n    audit()\n    save()\n")
+  })
+
   test("matches Unicode minus signs and spaces", () => {
     expect(
       Patch.derive("minus.txt", [{ oldLines: ["value - 1"], newLines: ["value - 2"] }], "value − 1\n").content,
@@ -367,7 +392,7 @@ describe("Patch", () => {
         type: "update",
         path: "file.txt",
         movePath: undefined,
-        chunks: [{ oldLines: ["import foo"], newLines: ["import foo", "bar"] }],
+        chunks: [{ oldLines: ["import foo"], newLines: ["import foo", "bar"], contextLines: [[0, 0]] }],
       },
     ])
   })
@@ -386,6 +411,7 @@ describe("Patch", () => {
           {
             oldLines: ["old a", "*** Update File: b.txt"],
             newLines: ["new a", "*** Update File: b.txt"],
+            contextLines: [[1, 1]],
             changeContext: undefined,
           },
           { oldLines: ["old b"], newLines: ["new b"], changeContext: undefined },
@@ -408,6 +434,11 @@ describe("Patch", () => {
           {
             oldLines: ["before", "*** Move to: moved.txt", "*** End of File"],
             newLines: ["before", "*** Move to: moved.txt", "*** End of File"],
+            contextLines: [
+              [0, 0],
+              [1, 1],
+              [2, 2],
+            ],
             changeContext: undefined,
           },
         ],
@@ -438,6 +469,11 @@ describe("Patch", () => {
           {
             oldLines: ["context before", "", "context after"],
             newLines: ["context before", "", "context after"],
+            contextLines: [
+              [0, 0],
+              [1, 1],
+              [2, 2],
+            ],
             changeContext: undefined,
           },
         ],
