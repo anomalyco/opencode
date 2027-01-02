@@ -75,7 +75,7 @@ export interface Loaded {
   readonly tools: Tool.Snapshot
   readonly added?: ReadonlyArray<ToolDefinition>
   /** Where pasted attachments are stored, for the request to name; see {@link Interface.attachmentPaths}. */
-  readonly attachmentPaths?: AttachmentPaths
+  readonly attachmentPaths: AttachmentPaths | undefined
 }
 
 /**

@@ -184,6 +184,7 @@ const layer = Layer.effect(
                         initial: history.initial,
                         messages: history.messages,
                         messageSeqs: history.messageSeqs,
+                        attachmentPaths: yield* context.attachmentPaths(history.messages),
                       },
                     })
                     if (result.status === "completed") mediaLimits.clearSession(sessionID)
