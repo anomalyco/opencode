@@ -1848,10 +1848,11 @@ export function Session(props: {
     bindings: globalCommands.map((command) => command.id),
   }))
 
+  // Keep backgrounding reachable while the composer panel covers the prompt.
   Keymap.createLayer(() => ({
     mode: "composer",
     enabled: () => renderer.currentFocusedEditor === null,
-    bindings: baseAndUnfocusedCommands.map((command) => command.id),
+    bindings: [...baseAndUnfocusedCommands.map((command) => command.id), "session.background"],
   }))
 
   // Esc interrupts a running thread, so it only goes back once the thread is idle and Find is closed.
