@@ -4,7 +4,7 @@ import type { TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
-import { createSignal } from "solid-js"
+import { createComputed, createSignal } from "solid-js"
 import { ConfigProvider, useConfig, type Info, type Interface } from "../src/config"
 import { Keymap } from "../src/context/keymap"
 import { createTuiResolvedConfig } from "./fixture/tui-runtime"
@@ -331,6 +331,77 @@ test("unmatched leader sequences do not type into the focused input", async () =
     expect(input.plainText).toBe("probe-z")
     expect(calls).toEqual(["leader"])
   } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("shares formatted shortcuts across mounted consumers", async () => {
+  const count = 5
+  const [bind, setBind] = createSignal("x")
+  let read = () => [] as (string | undefined)[]
+  let trigger = () => {}
+  let builds = 0
+  let updates = 0
+  let restore = () => {}
+
+  function Consumer() {
+    const shortcut = Keymap.useShortcut("demo.command")
+    return <text>{shortcut() ?? ""}</text>
+  }
+
+  function Harness() {
+    const keymap = useKeymap()
+    const shortcuts = Keymap.useShortcuts()
+    const original = keymap.getCommandBindings.bind(keymap)
+    keymap.getCommandBindings = (options) => {
+      builds += 1
+      return original(options)
+    }
+    restore = () => {
+      keymap.getCommandBindings = original
+    }
+    Keymap.createLayer(() => ({
+      commands: [{ id: "demo.command", bind: bind(), run() {} }],
+    }))
+    const watched = Keymap.useShortcut("demo.command")
+    createComputed(() => {
+      watched()
+      updates += 1
+    })
+    const items = Array.from({ length: count }, () => Keymap.useShortcut("demo.command"))
+    read = () => [shortcuts.get("demo.command"), watched(), ...items.map((item) => item())]
+    trigger = () => {
+      keymap.setData("probe", Math.random())
+    }
+    return (
+      <box>
+        <Consumer />
+        <Consumer />
+        <Consumer />
+      </box>
+    )
+  }
+
+  const app = await testRender(() => (
+    <ConfigProvider config={createTuiResolvedConfig()}>
+      <Keymap.Provider>
+        <Harness />
+      </Keymap.Provider>
+    </ConfigProvider>
+  ))
+  try {
+    expect(read()).toEqual(Array.from({ length: count + 2 }, () => "x"))
+    const baseline = updates
+    builds = 0
+    trigger()
+    expect(read()).toEqual(Array.from({ length: count + 2 }, () => "x"))
+    expect(builds).toBe(1)
+    expect(updates).toBe(baseline)
+    setBind("y")
+    expect(read()).toEqual(Array.from({ length: count + 2 }, () => "y"))
+    expect(updates).toBe(baseline + 1)
+  } finally {
+    restore()
     app.renderer.destroy()
   }
 })
