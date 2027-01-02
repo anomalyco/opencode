@@ -127,15 +127,21 @@ export const Plugin = {
                                 }),
                             ),
                           ))?.text
+                    // Only a new file may need a BOM (see FileMutation.newFileBom).
+                    const added = Bom.split(hunk.contents)
+                    const content = Bom.join(
+                      added.text,
+                      added.bom || (existing === undefined && FileMutation.newFileBom(target.absolute, added.text)),
+                    )
                     prepared.push({
                       ...hunk,
                       target,
-                      content: hunk.contents,
+                      content,
                       existed: existing !== undefined,
                       before: existing ?? "",
-                      after: Bom.split(hunk.contents).text,
+                      after: added.text,
                     })
-                    updates.set(file, { target, content: hunk.contents })
+                    updates.set(file, { target, content })
                     return
                   }
                   if (hunk.type === "delete") {
