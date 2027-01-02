@@ -1,5 +1,5 @@
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
-import type { OpenCodeClient } from "@opencode/client"
+import { isFileNotFoundError, type OpenCodeClient } from "@opencode/client"
 import { measureEditText, type WidthMethod } from "@opentui/core"
 import path from "path"
 import { parseSlashHead } from "./parse"
@@ -11,7 +11,13 @@ export async function directoryAutocomplete(
   home: string,
 ) {
   const search = directoryAutocompleteSearch(query, location.directory, home)
-  const result = await file.list({ location, path: search.directory })
+  const result = await file.list({ location, path: search.directory }).catch((error) => {
+    if (!isFileNotFoundError(error) || search.prefix || search.directory !== location.directory) throw error
+    // A resumed session may still point at a renamed folder. Offer its siblings via ../.
+    search.directory = path.dirname(location.directory)
+    search.prefix = "../"
+    return file.list({ location, path: search.directory })
+  })
   const exact = directoryAutocompleteExactValue(query, search)
   return [
     ...(exact ? [{ value: exact, absolute: search.directory }] : []),
