@@ -5,6 +5,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use super::reel::StreamReel;
+use super::switcher::SwitcherStyle;
 use super::tone::{PageTone, ToneProbe};
 
 /// Explicit overlay state while Focus Mode is active.
@@ -46,33 +47,70 @@ impl ReturnLayout {
     }
 }
 
-/// Explicit state machine for the hover 3-option layout tray under the right-panel toggle.
+/// Explicit state machine for the layout switcher tray under the right-panel toggle. The active
+/// concept is folded into the open and suppressed states so the tray always knows which style it
+/// belongs to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ToggleTray {
     #[default]
     Closed,
-    Open,
+    /// Pointer is over the closed toggle during the hover dwell window (before unfolding).
+    Hovering(SwitcherStyle),
+    Open(SwitcherStyle),
     /// User clicked the toggle or picked an option while the pointer is still inside; wait for leave.
-    Suppressed,
+    Suppressed(SwitcherStyle),
 }
 
 impl ToggleTray {
-    pub const fn is_open(self) -> bool {
-        matches!(self, Self::Open)
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Open(_))
     }
 
-    fn enter(self) -> Self {
+    pub fn is_open_for(self, style: SwitcherStyle) -> bool {
+        matches!(self, Self::Open(cur) if cur == style)
+    }
+
+    pub fn style(self) -> Option<SwitcherStyle> {
         match self {
-            Self::Closed => Self::Open,
+            Self::Closed => None,
+            Self::Hovering(style) | Self::Open(style) | Self::Suppressed(style) => Some(style),
+        }
+    }
+
+    fn hover(self, style: SwitcherStyle) -> Self {
+        match self {
+            Self::Closed => Self::Hovering(style),
             other => other,
         }
+    }
+
+    fn enter(self, style: SwitcherStyle) -> Self {
+        match self {
+            Self::Suppressed(cur) if cur == style => self,
+            _ => Self::Open(style),
+        }
+    }
+
+    fn leave(self) -> Self {
+        Self::Closed
     }
 
     fn dismiss(self) -> Self {
         match self {
-            Self::Open => Self::Suppressed,
+            Self::Open(style) => Self::Suppressed(style),
             other => other,
         }
+    }
+
+    fn suppress(self, style: SwitcherStyle) -> Self {
+        match self {
+            Self::Hovering(cur) | Self::Open(cur) if cur == style => Self::Suppressed(style),
+            other => other,
+        }
+    }
+
+    fn close(self) -> Self {
+        Self::Closed
     }
 }
 
@@ -88,7 +126,7 @@ pub enum TriggerOrigin {
     OnTray,
 }
 
-/// Explicit safe-triangle aim phase stored untracked on [`FocusState::tray_aim`] so pointer moves
+/// Explicit safe-triangle aim phase stored untracked on `FocusState::tray_aim` so pointer moves
 /// across the triangle never bump `FOCUS_MODE`'s `Tracked` version or rebuild the view.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum AimPhase {
@@ -106,11 +144,11 @@ pub enum AimPhase {
 /// `El::on_layout_tx`).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TrayAim {
-    pub tray_rect: Option<[f32; 4]>,
-    pub trigger_rect: Option<[f32; 4]>,
-    pub last_pt: Option<[f32; 2]>,
-    pub origin: TriggerOrigin,
-    pub phase: AimPhase,
+    tray_rect: Option<[f32; 4]>,
+    trigger_rect: Option<[f32; 4]>,
+    last_pt: Option<[f32; 2]>,
+    origin: TriggerOrigin,
+    phase: AimPhase,
 }
 
 /// Events accepted by [`TrayAim::step`].
@@ -241,7 +279,7 @@ fn inside_triangle(pt: [f32; 2], a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> bool 
 
 /// Returns `true` when `pt` lies inside the tray `rect`, its 6 pt vertical bridge above it, or the
 /// safe triangle from `apex` to the tray's top edge (all in zoomed view points; LTR/RTL safe).
-pub(super) fn in_safe_corridor(pt: [f32; 2], apex: [f32; 2], rect: [f32; 4]) -> bool {
+fn in_safe_corridor(pt: [f32; 2], apex: [f32; 2], rect: [f32; 4]) -> bool {
     if rect[2] <= 0.0 || rect[3] <= 0.0 {
         return false;
     }
@@ -325,6 +363,8 @@ pub struct FocusState {
     pub tray: ToggleTray,
     pub before_full: Cell<ReturnLayout>,
     pub tray_aim: Cell<TrayAim>,
+    /// Laid-out rect of the open inline pill (window points) for outside-press dismissal.
+    pub(super) switcher_rect: Cell<Option<[f32; 4]>>,
     pub page_tone: PageTone,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub tone_probe: RefCell<ToneProbe>,
@@ -363,9 +403,12 @@ pub enum Event {
     Enter { restore_sidebar: bool, phase: OverlayPhase },
     Exit,
     SideClosed,
-    TrayEnter,
+    TrayHover(SwitcherStyle),
+    TrayEnter(SwitcherStyle),
     TrayLeave,
     TrayDismiss,
+    TraySuppress(SwitcherStyle),
+    TrayClose,
     ComposerPressed,
     PromptSent,
     #[cfg(not(target_arch = "wasm32"))]
@@ -433,6 +476,9 @@ fn set_tray(state: &mut FocusState, next: ToggleTray) -> Effects {
         return Effects::default();
     }
     let closing = state.tray.is_open() && !next.is_open();
+    if !next.is_open() || state.tray.style() != next.style() {
+        state.switcher_rect.set(None);
+    }
     state.tray = next;
     state.version = state.version.wrapping_add(1);
     Effects { changed: true, handled: true, clear_tray_aim: closing, ..Effects::default() }
@@ -459,9 +505,12 @@ pub fn step(state: &mut FocusState, ev: Event) -> Effects {
         }
         Event::Enter { restore_sidebar, phase } => enter(state, restore_sidebar, phase),
         Event::Exit | Event::SideClosed => exit(state),
-        Event::TrayEnter => set_tray(state, state.tray.enter()),
-        Event::TrayLeave => set_tray(state, ToggleTray::Closed),
+        Event::TrayHover(style) => set_tray(state, state.tray.hover(style)),
+        Event::TrayEnter(style) => set_tray(state, state.tray.enter(style)),
+        Event::TrayLeave => set_tray(state, state.tray.leave()),
         Event::TrayDismiss => set_tray(state, state.tray.dismiss()),
+        Event::TraySuppress(style) => set_tray(state, state.tray.suppress(style)),
+        Event::TrayClose => set_tray(state, state.tray.close()),
         other => step_active(state, other),
     }
 }
@@ -518,9 +567,12 @@ fn step_active(state: &mut FocusState, ev: Event) -> Effects {
         | Event::Enter { .. }
         | Event::Exit
         | Event::SideClosed
-        | Event::TrayEnter
+        | Event::TrayHover(_)
+        | Event::TrayEnter(_)
         | Event::TrayLeave
-        | Event::TrayDismiss => {}
+        | Event::TrayDismiss
+        | Event::TraySuppress(_)
+        | Event::TrayClose => {}
     }
     if fx.changed {
         state.version = state.version.wrapping_add(1);

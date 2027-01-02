@@ -164,7 +164,8 @@ fn prepare_tab_bar(
     let keys = pane_keys(pane);
     let controls = pane == SessionPane::Bottom || reserve_toggle;
     let lead_inset = if pane == SessionPane::Side && !compact { host.panel_chrome().lead_inset } else { 0.0 };
-    let room = pane_w - 24.0 - lead_inset - if controls { 36.0 } else { 0.0 } - 36.0;
+    let slot_w = if pane == SessionPane::Bottom { 28.0 } else { host.side_toggle_slot_width() };
+    let room = pane_w - 24.0 - lead_inset - if controls { slot_w + 8.0 } else { 0.0 } - 36.0;
     let new_natural = new_tab_natural();
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
@@ -295,19 +296,19 @@ fn bottom_hide_button_face(p: &Pal) -> El {
 }
 
 #[inline(never)]
-fn side_toggle_slot_face(in_strip: bool, tray: bool) -> El {
+fn side_toggle_slot_face(in_strip: bool, tray: bool, width: f32, passive: bool, expanded: bool) -> El {
     // Reserves space at the end of the top tab bar for the persistent floating `side-toggle` button (`size-7`).
     // While open, this slot owns the button's Tab stop right after `+` (`opencode#65213`, `UP-131`)
     // while `side-toggle` paints unclipped above it and draws its `focus_ring_for` keyboard ring.
-    let slot = el().key("side-toggle-slot").size(28.0, 28.0);
-    if !in_strip {
+    let slot = el().key("side-toggle-slot").size(width, 28.0);
+    if !in_strip || passive {
         return slot;
     }
     let label = if tray { opencode_i18n::t!("rune.panel.toggle") } else { opencode_i18n::t!("command.review.toggle") };
     let slot = slot
         .role("button")
         .label_static(label)
-        .expanded(true)
+        .expanded(expanded)
         .radius(6.0)
         .no_focus_ring()
         .no_window_drag();
@@ -503,8 +504,9 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         Some(ops.wire_trailing(bottom_hide_button_face(p), true))
     } else if reserve_toggle {
         let tray = host.layout_tray();
-        let slot = side_toggle_slot_face(prep.toggle_in_strip, tray);
-        Some(if prep.toggle_in_strip { ops.wire_trailing(slot, false) } else { slot })
+        let passive = host.side_toggle_slot_passive();
+        let slot = side_toggle_slot_face(prep.toggle_in_strip, tray, host.side_toggle_slot_width(), passive, host.side_toggle_slot_expanded());
+        Some(if prep.toggle_in_strip && !passive { ops.wire_trailing(slot, false) } else { slot })
     } else {
         None
     };

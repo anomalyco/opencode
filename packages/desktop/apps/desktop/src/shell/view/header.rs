@@ -477,7 +477,7 @@ fn header_in_with_toggle(
             if scope.is_empty() {
                 crate::panels::view::header_slot_width(s, reserve_side, animate_side_slot, slot)
             } else {
-                slot.w(if reserve_side { 36.0 } else { 0.0 })
+                slot.w(if reserve_side { crate::shell::focus_mode::header_slot_width(s) } else { 0.0 })
             }
         }));
     let mut bar = row()

@@ -42,7 +42,7 @@ use crate::{App, Route, Source};
 
 /// Cross-feature knob groups appended after `knobs::BASE_GROUPS` in canonical panel order.
 #[cfg(feature = "knobs")]
-pub(super) const EXTRA_KNOB_GROUPS: &[Group] = &[crate::view::tab_preview::TAB_PREVIEW_KNOBS];
+pub(super) const EXTRA_KNOB_GROUPS: &[Group] = &[crate::view::tab_preview::TAB_PREVIEW_KNOBS, crate::shell::focus_mode::LAYOUT_SWITCHER_KNOBS];
 
 /// Cross-feature knob names excluded from `rune.dev` persistence.
 #[cfg(feature = "knobs")]

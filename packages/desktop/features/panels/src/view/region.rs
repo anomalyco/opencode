@@ -116,7 +116,7 @@ pub fn header_slot_width<H: PanelsHost + 'static>(
         node,
         &side.live_size.header_slot_w,
         &side.live_size.header_motion,
-        if reserve { 36.0 } else { 0.0 },
+        if reserve { host.side_toggle_slot_width() + 8.0 } else { 0.0 },
         animate,
         false,
     )

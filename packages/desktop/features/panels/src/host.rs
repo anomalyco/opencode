@@ -100,6 +100,18 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn layout_tray(&self) -> bool {
         false
     }
+    /// Width reserved at the strip's trailing end for the floating layout switcher (`28.0` or `58.0`).
+    fn side_toggle_slot_width(&self) -> f32 {
+        28.0
+    }
+    /// Whether `side-toggle-slot` is a passive spacer because the host paints its own buttons over it.
+    fn side_toggle_slot_passive(&self) -> bool {
+        false
+    }
+    /// Whether `side-toggle-slot` reports an expanded popup for assistive tech.
+    fn side_toggle_slot_expanded(&self) -> bool {
+        true
+    }
     /// Handles pressing the panel toggle when the host owns 3-state layout toggling. Returns `true`
     /// when handled; otherwise the toggle falls back to opening/closing the side region.
     fn toggle_panel_layout(&mut self, _from_toggle: bool, _tx: &mut Tx) -> bool {

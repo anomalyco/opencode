@@ -184,6 +184,18 @@ impl PanelsHost for App {
         crate::shell::focus_mode::toggle_last_layout(self, from_toggle, tx)
     }
 
+    fn side_toggle_slot_width(&self) -> f32 {
+        if crate::shell::focus_mode::per_pane_switcher(self) { 58.0 } else { 28.0 }
+    }
+
+    fn side_toggle_slot_passive(&self) -> bool {
+        crate::shell::focus_mode::per_pane_switcher(self)
+    }
+
+    fn side_toggle_slot_expanded(&self) -> bool {
+        crate::shell::focus_mode::side_toggle_slot_expanded(self)
+    }
+
     fn panel_header_window_drag(&self) -> bool {
         crate::view::chrome().sidebar_header()
     }
