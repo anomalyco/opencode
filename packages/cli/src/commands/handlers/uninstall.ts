@@ -121,7 +121,9 @@ const shellConfigs = Effect.fnUntraced(function* (home: string) {
   const fs = yield* FileSystem.FileSystem
   const bin = path.dirname(process.execPath)
   // V1 and V2 curl installs share a PATH entry; retain it while another binary uses it.
-  if ((yield* fs.readDirectory(bin)).some((name) => name !== path.basename(process.execPath))) return []
+  // The installer's opencode2 alias only runs this binary.
+  const own = [path.basename(process.execPath), "opencode2", "opencode2.cmd"]
+  if ((yield* fs.readDirectory(bin)).some((name) => !own.includes(name))) return []
   const xdg = process.env.XDG_CONFIG_HOME || path.join(home, ".config")
   const zsh = process.env.ZDOTDIR || home
   const candidates: Record<string, string[]> = {
@@ -153,8 +155,9 @@ const shellConfigs = Effect.fnUntraced(function* (home: string) {
 
 function cleanShellConfig(content: string) {
   const lines = content.split("\n")
+  // A line that also lists other directories is the user's own.
   const entry = (line: string) =>
-    /^(?:export PATH=|fish_add_path\s)/.test(line.trim()) && line.includes(".opencode/bin")
+    /^(?:export PATH="?[^:]*\.opencode\/bin:\$PATH"?|fish_add_path\s+\S*\.opencode\/bin)$/.test(line.trim())
   return lines
     .filter((line, index) => !entry(line) && !(line.trim() === "# opencode" && entry(lines[index + 1] ?? "")))
     .join("\n")
