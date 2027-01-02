@@ -3,6 +3,7 @@
 //! runs on any host, except that [`Flavor::resolve`] on Windows reads the working directory's drive.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -373,6 +374,17 @@ pub fn strip_verbatim(path: &str) -> Cow<'_, str> {
         Some(rest) if Flavor::of(rest) == Flavor::Windows && !rest.starts_with('\\') => Cow::Borrowed(rest),
         _ => Cow::Borrowed(path),
     }
+}
+
+/// The user's home directory from `var`: `USERPROFILE`, then `HOME` on Windows, the reverse on POSIX. Empty values
+/// count as unset. Git Bash and MSYS set `HOME` on Windows, sometimes to another directory; libuv reads `USERPROFILE`
+/// first there.
+pub fn home_dir(flavor: Flavor, var: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    let order = match flavor {
+        Flavor::Posix => ["HOME", "USERPROFILE"],
+        Flavor::Windows => ["USERPROFILE", "HOME"],
+    };
+    order.iter().find_map(|name| var(name).filter(|value| !value.is_empty())).map(PathBuf::from)
 }
 
 #[cfg(test)]

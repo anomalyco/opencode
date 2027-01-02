@@ -17,6 +17,7 @@ use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
 use opencode_plugin_abi::{HostRequest, Request};
+use opencode_util::path::Flavor;
 use opentui::keymap::Disposer;
 use opentui::prelude::*;
 
@@ -148,7 +149,17 @@ impl Config {
         server: &Server,
         bundled: Option<PathBuf>,
     ) -> Option<Self> {
-        let home = var("HOME").map(PathBuf::from);
+        Self::find_for(Flavor::NATIVE, var, directory, server, bundled)
+    }
+
+    fn find_for(
+        flavor: Flavor,
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+        directory: PathBuf,
+        server: &Server,
+        bundled: Option<PathBuf>,
+    ) -> Option<Self> {
+        let home = home_dir(flavor, &var);
         let path = var("PATH").unwrap_or_default();
         let opencode =
             |binary: &Path| outside(binary, &directory, home.as_deref()).then(|| Self::opencode(binary)).flatten();
@@ -245,8 +256,18 @@ fn semver(text: &str) -> Option<(u64, u64, u64)> {
 /// `name` on the `PATH`.
 pub fn find(name: &str) -> Option<PathBuf> {
     let directory = std::env::current_dir().ok()?;
-    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let home = home_dir(Flavor::NATIVE, &|name| std::env::var_os(name));
     find_in(name, &std::env::var_os("PATH")?, &directory, home.as_deref())
+}
+
+/// The user's home directory from `var`, with MSYS/WSL drive spellings converted on Windows when falling back to
+/// `HOME` so [`outside`] matches a native working directory.
+fn home_dir(flavor: Flavor, var: &impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    let home = opencode_util::path::home_dir(flavor, var)?;
+    Some(match home.to_str() {
+        Some(text) => PathBuf::from(opencode_util::path::windows_path(flavor, text).as_ref()),
+        None => home,
+    })
 }
 
 /// `name` in the entries of `path`, as the client in `directory` finds it: only in an absolute entry, as a relative or
@@ -268,7 +289,7 @@ fn found_in(name: &str, path: &std::ffi::OsStr, directory: &Path, home: Option<&
 
 /// Whether `path` is outside the project in `directory`; a home directory is no project.
 fn outside(path: &Path, directory: &Path, home: Option<&Path>) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let real = |path: &Path| opencode_util::path::realpath(path).unwrap_or_else(|| path.to_path_buf());
     let project = real(directory);
     Some(&project) == home.map(real).as_ref() || !real(path).starts_with(&project)
 }
@@ -3347,6 +3368,74 @@ mod tests {
         assert_eq!(find(&[Path::new("bin"), Path::new("")], None), None);
         assert_eq!(find(&[&project.join("bin")], None), None);
         assert_eq!(find(&[&project.join("bin")], Some(&project)), Some(project.join("bin").join(&file)));
+    }
+
+    #[test]
+    fn home_dir_follows_platform_and_normalizes_msys_paths() {
+        let lookup = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                vars.iter().find(|(key, _)| *key == name).map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        assert_eq!(
+            home_dir(Flavor::Windows, &lookup(&[("USERPROFILE", r"C:\Users\u")])),
+            Some(PathBuf::from(r"C:\Users\u"))
+        );
+        assert_eq!(
+            home_dir(Flavor::Windows, &lookup(&[("HOME", "/c/Users/git-bash"), ("USERPROFILE", r"C:\Users\u")])),
+            Some(PathBuf::from(r"C:\Users\u"))
+        );
+        assert_eq!(home_dir(Flavor::Windows, &lookup(&[("HOME", "/c/Users/u")])), Some(PathBuf::from("C:/Users/u")));
+        assert_eq!(
+            home_dir(Flavor::Windows, &lookup(&[("USERPROFILE", ""), ("HOME", "/c/Users/u")])),
+            Some(PathBuf::from("C:/Users/u"))
+        );
+        assert_eq!(home_dir(Flavor::Windows, &lookup(&[("USERPROFILE", ""), ("HOME", "")])), None);
+        assert_eq!(home_dir(Flavor::Windows, &lookup(&[])), None);
+        assert_eq!(
+            home_dir(Flavor::Posix, &lookup(&[("HOME", "/c/Users/u"), ("USERPROFILE", r"C:\Users\u")])),
+            Some(PathBuf::from("/c/Users/u"))
+        );
+    }
+
+    #[test]
+    fn windows_home_directory_allows_bun_under_user_profile() {
+        let root = opencode_util::temp::tempdir().unwrap();
+        let file = format!("bun{}", std::env::consts::EXE_SUFFIX);
+        let home = root.path().join("home");
+        let shims = home.join("scoop").join("shims");
+        let bun = shims.join(&file);
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::write(&bun, "").unwrap();
+        let project = home.join("project");
+        let project_bin = project.join("bin");
+        let project_bun = project_bin.join(&file);
+        std::fs::create_dir_all(&project_bin).unwrap();
+        std::fs::write(&project_bun, "").unwrap();
+        let find = |directory: &Path, entry: &Path, userprofile: Option<&Path>, home_var: Option<&str>| {
+            let path = std::env::join_paths([entry]).unwrap();
+            let var = |name: &str| match name {
+                "PATH" => Some(path.clone()),
+                "USERPROFILE" => userprofile.map(|value| value.as_os_str().to_owned()),
+                "HOME" => home_var.map(Into::into),
+                _ => None,
+            };
+            Config::find_for(Flavor::Windows, var, directory.to_path_buf(), &Server::Remote, None)
+                .map(|config| config.bun)
+        };
+        assert_eq!(find(&home, &shims, Some(&home), None), Some(bun.clone()));
+        assert_eq!(find(&home, &shims, Some(&home), Some("/c/Users/git-bash")), Some(bun.clone()));
+        assert_eq!(find(&home, &shims, None, None), None);
+        assert_eq!(find(&project, &project_bin, Some(&home), None), None);
+        assert_eq!(find(&project, &shims, Some(&home), None), Some(bun.clone()));
+        assert!(outside(&bun, &home, Some(&home)));
+        assert!(!outside(&project_bun, &project, Some(&home)));
+        #[cfg(unix)]
+        {
+            let link = root.path().join("home-link");
+            std::os::unix::fs::symlink(&home, &link).unwrap();
+            assert!(outside(&bun, &link, Some(&home)));
+        }
     }
 
     #[test]
