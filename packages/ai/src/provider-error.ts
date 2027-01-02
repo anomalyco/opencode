@@ -67,7 +67,13 @@ const payloadPatterns = [
   /^input is too long\.?$/im,
 ]
 
-const MEDIA_LIMIT_CODES = new Set(["too_many_images", "too_many_videos", "too_many_pdfs", "too_many_audios"])
+const MEDIA_LIMIT_CODES = new Set([
+  "too_many_images",
+  "too_many_videos",
+  "too_many_pdfs",
+  "too_many_audios",
+  "media_count_exceeded",
+])
 
 const mediaLimitPatterns = [
   /\btoo many (?:images?|pdfs?|videos?|audios?|media files?)\b(?!\s*(?:pages?|tokens?|pixels?|px|bytes?))/i,
@@ -79,6 +85,7 @@ const mediaLimitPatterns = [
   /\bat most \d+ (?:new )?(?:image|pdf|video|audio)(?:s|\(s\))?\b(?!\s*(?:pixels?|px|mb|mib|kb|kib|gb|gib|bytes?|pages?|tokens?))/i,
   /\b(?:images?|pdfs?|videos?|audios?) exceed(?:s|ed)? the api limit\b/i,
   /\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b/i,
+  /\bmore (?:images?|pdfs?|videos?|audios?|media files?) than the (?:max(?:imum)?|limit)\b/i,
 ]
 
 const exclusions = [

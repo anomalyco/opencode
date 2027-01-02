@@ -135,6 +135,10 @@ static MEDIA_LIMIT_PATTERNS: LazyLock<Vec<(Regex, MediaFollowExclusion)>> = Lazy
             r"(?i)\ba request may include (?:one|\d+) (?:images?|pdfs?|videos?|audios?)\b",
             MediaFollowExclusion::None,
         ),
+        (
+            r"(?i)\bmore (?:images?|pdfs?|videos?|audios?|media files?) than the (?:max(?:imum)?|limit)\b",
+            MediaFollowExclusion::None,
+        ),
     ];
     specs
         .iter()
@@ -185,6 +189,7 @@ const MEDIA_LIMIT_CODES: &[&str] = &[
     "too_many_videos",
     "too_many_pdfs",
     "too_many_audios",
+    "media_count_exceeded",
 ];
 const QUOTA_CODES: &[&str] = &[
     "insufficient_quota",
@@ -982,7 +987,7 @@ mod tests {
         assert!(OVERFLOW_NO_BODY.is_some());
         assert!(OVERFLOW_EXCLUSIONS.is_some());
         assert!(PAYLOAD_TOO_LARGE_PATTERNS.is_some());
-        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 9);
+        assert_eq!(MEDIA_LIMIT_PATTERNS.len(), 10);
         assert!(MEDIA_NON_COUNT_FOLLOW.is_some());
         assert!(MEDIA_NON_COUNT_OR_SIZE_FOLLOW.is_some());
         assert!(GATEWAY_CODE_LABEL.is_some());
@@ -1019,6 +1024,23 @@ mod tests {
         assert!(!is_context_overflow_message(
             "model context limit １２ tokens exceeded"
         ));
+    }
+
+    #[test]
+    fn classifies_abliteration_media_count_limit() {
+        let code_err = classify(
+            Some(400),
+            r#"{"error":{"code":"media_count_exceeded","message":"request rejected","type":"media_error"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(code_err.reason(), AiErrorReason::MediaLimit));
+
+        let message_err = classify(
+            Some(400),
+            r#"{"error":{"message":"This request has more images than the limit of 12. Send fewer images and try again.","type":"media_error"}}"#,
+            BTreeMap::new(),
+        );
+        assert!(matches!(message_err.reason(), AiErrorReason::MediaLimit));
     }
 
     #[test]
