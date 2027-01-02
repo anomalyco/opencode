@@ -486,6 +486,11 @@ When a server returns instructions during initialization, OpenCode adds them to 
 </mcp_instructions>
 ```
 
+OpenCode saves instructions with the server's tool list. If the server goes offline, new sessions and subagents can still receive those instructions, even after you restart OpenCode.
+
+- To stop using the server's tools and instructions, set `"disabled": true` in its [configuration](#setup).
+- OpenCode removes saved listings older than 30 days during cache cleanup.
+
 For servers that use Code Mode, OpenCode adds a line that says where the agent can find the server's tools.
 
 A server's instructions are omitted when the agent's permissions deny every one of its tools. When they deny `execute`, the server's tools are listed directly and its instructions are kept without the Code Mode line.
