@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use rune::{Family, TextStyle};
 use rune_knobs::Knobs;
 
-use crate::{TERM_FONT, TERM_SIZE};
+use crate::TERM_FONT;
 
 const METRIC_CACHE_CAP: usize = 16;
 
@@ -33,11 +33,11 @@ pub fn set_custom_font(name: &str) {
     ));
 }
 
-pub fn terminal_font_style(knobs: &Knobs) -> (u8, TextStyle) {
+pub fn terminal_font_style(knobs: &Knobs, font_size: f32) -> (u8, TextStyle) {
     let custom = CUSTOM.get();
     // A typed family measures apart from the knob's faces.
     let choice = if custom.is_some() { 200 } else { knobs.get(&TERM_FONT).round() as u8 };
-    let size = knobs.get(&TERM_SIZE).clamp(10.0, 22.0);
+    let size = font_size.clamp(10.0, 22.0);
     // ghostty-web's cell: the face's ascent and descent, 18 px at Desktop's 14 px.
     let lh = (size * 1.3).round();
     let family = match choice {
@@ -66,6 +66,16 @@ pub fn cell_metrics(choice: u8, style: TextStyle) -> (f32, f32) {
 pub fn cell_metrics_at(choice: u8, style: TextStyle, scale: f32) -> (f32, f32) {
     let (cw, ch, _) = measure(choice, style, scale);
     (cw, ch)
+}
+
+/// Scales a face's base cell height by `line_height` (`1.0..=2.0`), snapped to whole device pixels.
+pub fn scale_cell_height(base_h: f32, line_height: f32, scale: f32) -> f32 {
+    let factor = line_height.clamp(1.0, 2.0);
+    if (factor - 1.0).abs() <= f32::EPSILON {
+        return base_h;
+    }
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    (base_h * factor * scale).round().max(1.0) / scale
 }
 
 /// The spacing that sets the face's glyphs one cell apart: the cell less the face's advance.

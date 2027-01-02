@@ -211,6 +211,20 @@ impl TerminalSurfaceHost for App {
         theme_from_pal(&crate::palette::pal(dark))
     }
 
+    fn terminal_font_size(&self) -> f32 {
+        if cfg!(feature = "knobs") && self.is_story_stage() {
+            return self.diag.knobs.get(&TERM_SIZE);
+        }
+        f32::from(self.settings.terminal_font_size)
+    }
+
+    fn terminal_line_height(&self) -> f32 {
+        if cfg!(feature = "knobs") && self.is_story_stage() {
+            return self.diag.knobs.get(&TERM_LINE_HEIGHT);
+        }
+        f32::from(self.settings.terminal_line_height) / 100.0
+    }
+
     fn terminal_option_meta(&self) -> bool {
         self.settings.terminal_option_meta
     }

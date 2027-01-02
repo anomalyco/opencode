@@ -513,6 +513,8 @@ mod imp {
             "terminal".into(),
             json!({
                 "placement": st.terminal_placement.name(),
+                "fontSize": st.terminal_font_size,
+                "lineHeight": f64::from(st.terminal_line_height) / 100.0,
                 "optionAsMeta": st.terminal_option_meta,
                 "marksCount": st.terminal_marks.len(),
                 "leaderKeySet": st.terminal_leader_key().is_some(),
