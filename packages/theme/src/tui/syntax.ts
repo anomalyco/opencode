@@ -1,5 +1,5 @@
-import { RGBA, SyntaxStyle, type NativeResourceOwner, type ThemeTokenStyle } from "@opentui/core"
-import { contrast } from "./color.js"
+import { type RGBA, SyntaxStyle, type NativeResourceOwner, type ThemeTokenStyle } from "@opentui/core"
+import { readableOn } from "./color.js"
 import type { ResolvedThemeTokens } from "./index.js"
 
 export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResourceOwner) {
@@ -93,17 +93,6 @@ export function generateSyntax(theme: ResolvedThemeTokens, owner: NativeResource
     rule(["info"], feedback.info.base),
   ]
   return SyntaxStyle.fromTheme(rules, owner)
-}
-
-// The candidate that reads best on the background, if it reaches 4.5:1; otherwise black or white, one of which always
-// does. A transparent page still carries the terminal's background color, which is what shows through, so candidates
-// are compared and drawn opaque.
-function readableOn(background: RGBA, candidates: readonly RGBA[]) {
-  const best = (colors: readonly RGBA[]) =>
-    colors.reduce((best, color) => (contrast(color, background) > contrast(best, background) ? color : best))
-  const chosen = best(candidates.map((color) => RGBA.fromValues(color.r, color.g, color.b, 1)))
-  if (contrast(chosen, background) >= 4.5) return chosen
-  return best([chosen, RGBA.fromInts(0, 0, 0), RGBA.fromInts(255, 255, 255)])
 }
 
 function rule(
