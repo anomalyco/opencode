@@ -10,6 +10,7 @@ import { errorMessage } from "../../util/error"
 import { DialogFork } from "./dialog-fork"
 import { usePromptRestore } from "../../prompt/restore"
 import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
+import { useConfig } from "../../config"
 
 export function DialogMessage(props: { messageID: string; sessionID: string }) {
   const data = useData()
@@ -18,6 +19,7 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
   const client = useClient()
   const renderer = useRenderer()
   const restorePrompt = usePromptRestore()
+  const config = useConfig()
   const message = createMemo(() => data.session.message.get(props.sessionID, props.messageID))
   const pendingFiles = () => {
     const current = data.session.get(props.sessionID)?.revert
@@ -43,6 +45,7 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
       title="Message Actions"
       searchInTitle
       titlePlaceholder="Search actions"
+      focusTarget={config.data.session.message_action === "revert" ? "session.revert" : "message.jump"}
       options={[
         {
           title: "Jump to",
