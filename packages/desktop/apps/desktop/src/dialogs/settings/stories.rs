@@ -235,6 +235,10 @@ fn seed_link_phase(s: &mut App, phase: &str) {
         return;
     }
     seed_devices(s, LinkScene::Page);
+    if phase == "disabled" {
+        let active = crate::servers::runtime::active(s).clone();
+        s.kernel.slots.get_mut(&crate::session::meta::flags::FLAGS).set_fixture(&active, None, "devices", false);
+    }
     let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
     let server = sp.server.key.clone();
     let pair = match phase {

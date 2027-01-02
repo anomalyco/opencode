@@ -76,6 +76,11 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn devices_enabled(&self) -> bool {
         false
     }
+    /// State of the `devices` UI flag for `server`: `None` while loading or not yet fetched,
+    /// `Some(true)` when enabled, `Some(false)` when disabled.
+    fn devices_flag(&self, _server: &ServerKey) -> Option<bool> {
+        None
+    }
     /// The folder the window's server was started in (`GET /api/location`), once it's known.
     fn server_directory(&self) -> Option<&str> {
         None
@@ -376,8 +381,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // ── Servers ───────────────────────────────────────────────────────────────────────────────
 
-    fn servers_inventory_stamp(&self) -> [u64; 6] {
-        [0; 6]
+    fn servers_inventory_stamp(&self) -> [u64; 7] {
+        [0; 7]
     }
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         vec![pages::servers::inventory::fallback_own()]

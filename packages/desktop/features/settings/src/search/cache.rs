@@ -228,7 +228,7 @@ pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> Ca
     let settings_bits = u8::from(cfg.model_roles())
         | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4)
         | (u8::from(crate::pages::extensions::remote_gui_plugins_visible(s)) << 5)
-        | (u8::from(s.devices_enabled()) << 6);
+        | (u8::from(crate::pages::devices::link_enabled(s)) << 6);
 
     let mut vh = DefaultHasher::new();
     for row in crate::preferences::all() {

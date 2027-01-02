@@ -18,7 +18,18 @@ fn format_err(e: &WireError) -> String {
     e.to_string()
 }
 
-pub async fn load_devices(srv: &Server, server: ServerKey, seq: u64) -> SettingsReply {
+pub async fn load_devices(srv: &Server, server: ServerKey, seq: u64, check_flag: bool) -> SettingsReply {
+    // Check the UI flag before calling `/api/experimental/device` when the host has not cached
+    // this server's flags yet, so disabled servers do not produce a 403.
+    if check_flag {
+        let enabled = matches!(
+            srv.flags(None).await,
+            opencode_kit::client::FlagsOutcome::Loaded { flags, .. } if flags.get("devices") == Some(&true)
+        );
+        if !enabled {
+            return SettingsReply::DevicesLoaded { server, seq, outcome: DevicesLoadOutcome::Disabled };
+        }
+    }
     let outcome = match srv.get("/api/experimental/device").await {
         Ok(v) => DevicesLoadOutcome::Loaded(parse_devices_response(&v)),
         Err(e) if e.status() == Some(404) => DevicesLoadOutcome::Disabled,

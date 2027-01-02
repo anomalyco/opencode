@@ -133,7 +133,7 @@ pub enum SettingsRequest {
         active: Option<String>,
         linked: bool,
     },
-    LoadDevices { server: ServerKey, seq: u64 },
+    LoadDevices { server: ServerKey, seq: u64, check_flag: bool },
     PairDevice { server: ServerKey, seq: u64 },
     PollDevicePair { server: ServerKey, id: String },
     CancelDevicePair { server: ServerKey, id: String },
@@ -513,7 +513,7 @@ pub async fn execute_request(srv: &Server, request: SettingsRequest) -> Settings
             };
             SettingsReply::WorktreeDeleted { attempt, target, result }
         }
-        SettingsRequest::LoadDevices { server, seq } => devices::requests::load_devices(srv, server, seq).await,
+        SettingsRequest::LoadDevices { server, seq, check_flag } => devices::requests::load_devices(srv, server, seq, check_flag).await,
         SettingsRequest::PairDevice { server, seq } => devices::requests::pair_device(srv, server, seq).await,
         SettingsRequest::PollDevicePair { server, id } => devices::requests::poll_pair_status(srv, server, id).await,
         SettingsRequest::CancelDevicePair { server: _, id } => devices::requests::cancel_pair(srv, id).await,
