@@ -1,6 +1,6 @@
 export * as SessionRevert from "./revert.js"
 
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, desc, eq, gt, sql } from "drizzle-orm"
 import { Effect } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -19,6 +19,43 @@ interface BoundaryInput {
   readonly messageID: SessionMessage.ID
   readonly files?: boolean
 }
+
+// Taking back the last interrupted prompt before an answer or tool call cannot undo an
+// earlier execute cell. Check the stored tail rather than comparing client-supplied IDs.
+export const unanswered = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+) {
+  const [last, previous, prompt] = yield* db
+    .select({
+      id: SessionMessageTable.id,
+      type: SessionMessageTable.type,
+      outcome: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.outcome')`,
+    })
+    .from(SessionMessageTable)
+    .where(eq(SessionMessageTable.session_id, sessionID))
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(3)
+    .all()
+    .pipe(Effect.orDie)
+  if (last?.type !== "idle" || last.outcome !== "interrupted") return false
+  if (previous?.type === "user") return previous.id === messageID
+  if (previous?.type !== "assistant" || prompt?.type !== "user" || prompt.id !== messageID) return false
+  const row = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(eq(SessionMessageTable.id, previous.id))
+    .get()
+    .pipe(Effect.orDie)
+  if (!row) return false
+  const [stored] = yield* SessionHistory.withParts(db, [row])
+  const step = yield* SessionHistory.decodeMessageRow(stored ?? row).pipe(Effect.orElseSucceed(() => undefined))
+  return (
+    step?.type === "assistant" &&
+    step.content.every((part) => part.type === "reasoning" || (part.type === "text" && !part.text.trim()))
+  )
+})
 
 export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
   session: SessionSchema.Info
