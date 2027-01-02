@@ -65,6 +65,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   const dimensions = useTerminalDimensions()
   const dialog = useDialog()
   const keymap = Keymap.use()
+  const pending = Keymap.usePendingSequence()
   const enabled = useInteractivity()
   const active = () => enabled() && dialog.stack.length === 0 && keymap.mode.current() === FORM_MODE
   const cursorStyle = useCursorStyle()
@@ -245,7 +246,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
   onCleanup(
     keymap.intercept("key", ({ event, consume }) => {
-      if (!active()) return
+      if (!active() || pending().length > 0) return
       if (textual() || !other() || (store.editing && renderer.currentFocusedEditor === textarea)) return
       if (event.ctrl || event.meta || event.option || event.super || event.hyper) return
       if ((!store.editing && event.sequence === " ") || !/^[^\p{C}\p{Zl}\p{Zp}]$/u.test(event.sequence)) return
