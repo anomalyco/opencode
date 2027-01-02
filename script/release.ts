@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 
 import { $ } from "bun"
-import { OpenCode } from "@opencode/client"
-import { Service } from "@opencode/client/service"
-import { parse } from "@opencode/script/highlights"
+import { OpenCode } from "../packages/client/src/promise/index.ts"
+import { Service } from "../packages/client/src/promise/service.ts"
+import { parse } from "../packages/script/src/highlights.ts"
 import { rm } from "fs/promises"
 import path from "path"
 import { parseArgs } from "util"

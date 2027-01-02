@@ -5,15 +5,12 @@
     "": {
       "name": "opencode",
       "dependencies": {
-        "@opencode/plugin": "workspace:*",
-        "@opencode/script": "workspace:*",
         "typescript": "catalog:",
       },
       "devDependencies": {
         "@anomaly/tear": "catalog:",
         "@ast-grep/cli": "0.44.0",
         "@hona/strobe": "catalog:",
-        "@opencode/client": "workspace:*",
         "@oxlint/plugins": "1.93.0",
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
