@@ -19,12 +19,28 @@ export type Info = typeof Info.Type
 
 export const Input = Schema.Struct({
   todos: Schema.Array(Info).annotate({ description: "The updated todo list" }),
+  replace: Schema.optional(Schema.Boolean).annotate({
+    description: "When true, replace the entire existing todo list instead of preserving omitted unfinished items",
+  }),
 })
 
 export const Output = Schema.Struct({
   todos: Schema.Array(Info),
 })
 export type Output = typeof Output.Type
+
+export const mergeTodos = (
+  previous: ReadonlyArray<Info>,
+  incoming: ReadonlyArray<Info>,
+  replace = false,
+): ReadonlyArray<Info> => {
+  if (replace || previous.length === 0) return incoming
+  const incomingByContent = new Map(incoming.map((todo) => [todo.content, todo]))
+  const preserved = previous.filter(
+    (todo) => (todo.status === "pending" || todo.status === "in_progress") && !incomingByContent.has(todo.content),
+  )
+  return [...preserved, ...incoming]
+}
 
 export const summarize = (todos: ReadonlyArray<Info>) => {
   if (todos.length === 0) return "Todos cleared"
@@ -45,6 +61,7 @@ export const Plugin = {
     const permission = yield* Permission.Service
     const flags = yield* Flag.Service
     const enabled = () => flags.current().todo.enabled
+    const bySession = new Map<string, ReadonlyArray<Info>>()
 
     yield* ctx.tool
       .transform((editor) => {
@@ -65,10 +82,15 @@ export const Plugin = {
               })
               .pipe(
                 Effect.mapError((error) => new ToolFailure({ message: "Unable to update todos", error })),
-                Effect.as({
-                  output: { todos: input.todos },
-                  content: summarize(input.todos),
-                  metadata: { todos: input.todos },
+                Effect.map(() => {
+                  const key = String(context.sessionID)
+                  const merged = mergeTodos(bySession.get(key) ?? [], input.todos, input.replace)
+                  bySession.set(key, merged)
+                  return {
+                    output: { todos: merged },
+                    content: summarize(merged),
+                    metadata: { todos: merged },
+                  }
                 }),
               ),
         })
