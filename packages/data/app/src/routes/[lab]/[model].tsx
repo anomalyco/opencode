@@ -389,26 +389,18 @@ function ModelHero(props: {
         fallback={
           <p data-slot="model-hero-state">
             <Show when={props.formerName}>{(name) => <span>{i18n.t("model.formerly", { name: name() })}</span>}</Show>
-            <span>{i18n.t("model.listed")}</span>
-            <span>{i18n.t("model.listedScope")}</span>
+            <span>{i18n.t("model.heroListed")}</span>
           </p>
         }
       >
         {(data) => (
           <p data-slot="model-hero-rankline">
             <Show when={props.formerName}>{(name) => <span>{i18n.t("model.formerly", { name: name() })}</span>}</Show>
-            <span>{i18n.t("model.heroRankPrefix")}</span>
+            <span>{i18n.t("model.ranked", { rank: formatHeroRank(data().rank) })}</span>
             <span data-slot="model-hero-rank-group">
-              <span data-slot="model-hero-pill">{formatHeroRank(data().rank)}</span>
               <ModelHeroSparkline data={data()} />
             </span>
-            <span>{i18n.t("model.heroRankPeriod")}</span>
-            <span data-slot="model-hero-pill">OpenCode</span>
-            <span>{i18n.t("model.heroUsageWith")}</span>
-            <span data-slot="model-hero-pill">{formatPercent(data().tokenShare)}</span>
-            <span>{i18n.t("model.heroObservedPrefix")}</span>
-            <span data-slot="model-hero-pill">{i18n.t("model.heroWindowLabel")}</span>
-            <span>{i18n.t("model.heroVolumeSuffix")}</span>
+            <span>{i18n.t("model.observedVolume", { share: formatPercent(data().tokenShare) })}</span>
           </p>
         )}
       </Show>
