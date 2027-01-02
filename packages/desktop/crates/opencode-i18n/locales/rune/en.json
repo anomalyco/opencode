@@ -418,6 +418,7 @@
   "rune.mcpApp.views.other": "{{count}} app views",
   "rune.classifyTool.running": "Classifying",
   "rune.classifyTool.title": "Classify",
+  "rune.generateTool.files": "Files",
   "rune.generateTool.input": "Input",
   "rune.generateTool.output": "Output",
   "rune.generateTool.prompt": "Prompt",
