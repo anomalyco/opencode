@@ -636,6 +636,84 @@ pub fn shows(files: &[Attachment]) -> bool {
     files.iter().any(|f| f.is_image() || f.unavailable().is_some())
 }
 
+/// Whether a tool call has attachments to display in the timeline, excluding images returned by
+/// `read` (directly or through a Code Mode `execute` call).
+pub(crate) fn shows_tool(
+    name: &str,
+    payload: &opencode_kit::model::ToolPayload,
+    files: &[Attachment],
+) -> bool {
+    if files.is_empty() || name == "read" {
+        return false;
+    }
+    if name != "execute" {
+        return shows(files);
+    }
+    shows(&shown_tool_files(name, payload, files))
+}
+
+/// Tool-result attachments shown in the timeline, omitting images returned by `read`.
+///
+/// Code Mode flattens inner tool file results onto `execute`, and `read` preserves its input path
+/// in each file's `name` (matching `packages/core/src/session/asset.ts`), so `execute` drops
+/// image attachments whose `name` matches a nested `read` call's path while keeping other tools'
+/// images (such as MCP screenshots or renders).
+pub(crate) fn shown_tool_files<'a>(
+    name: &str,
+    payload: &opencode_kit::model::ToolPayload,
+    files: &'a [Attachment],
+) -> std::borrow::Cow<'a, [Attachment]> {
+    use std::borrow::Cow;
+    if files.is_empty() || name == "read" {
+        return Cow::Borrowed(&[]);
+    }
+    if name != "execute"
+        || !files.iter().any(|f| !f.name.is_empty() && (f.is_image() || f.unavailable().is_some()))
+    {
+        return Cow::Borrowed(files);
+    }
+    filter_execute_read_files(payload, files)
+}
+
+/// Matches `canonical` in `packages/core/src/tool/plugin/read.ts` so `alternatePath` fallbacks
+/// (such as macOS screenshots containing U+202F before AM/PM) still match the input path.
+fn same_read_path(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization as _;
+    if a == b {
+        return true;
+    }
+    if a.is_ascii() && b.is_ascii() {
+        return false;
+    }
+    let fold = |c: char| match c {
+        '\u{00a0}' | '\u{202f}' => ' ',
+        '\u{2018}' | '\u{2019}' => '\'',
+        other => other,
+    };
+    a.nfc().map(fold).eq(b.nfc().map(fold))
+}
+
+#[cold]
+#[inline(never)]
+fn filter_execute_read_files<'a>(
+    payload: &opencode_kit::model::ToolPayload,
+    files: &'a [Attachment],
+) -> std::borrow::Cow<'a, [Attachment]> {
+    use std::borrow::Cow;
+    let Some(reads) = payload.summary().execute().map(|e| &*e.group.reads).filter(|r| !r.is_empty()) else {
+        return Cow::Borrowed(files);
+    };
+    let is_read_image = |f: &Attachment| {
+        !f.name.is_empty()
+            && (f.is_image() || f.unavailable().is_some())
+            && reads.iter().any(|r| same_read_path(r, &f.name))
+    };
+    if !files.iter().any(is_read_image) {
+        return Cow::Borrowed(files);
+    }
+    Cow::Owned(files.iter().filter(|f| !is_read_image(f)).cloned().collect())
+}
+
 pub(crate) fn tile_ring(name: &'static str, color: Color) -> El {
     el().key(name).pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).radius(bento::RADIUS).box_shadow(Pal::ring_in(color)).inert().a11y_hidden()
 }

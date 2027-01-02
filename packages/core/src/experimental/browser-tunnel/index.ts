@@ -39,9 +39,15 @@ export class GrantDeniedError extends Data.TaggedError("BrowserTunnelGateway.Gra
   readonly message: string
 }> {}
 
+export class ConnectionOwnedError extends Data.TaggedError("BrowserTunnelGateway.ConnectionOwnedError")<{
+  readonly connectionID: string
+  readonly message: string
+}> {}
+
 export interface IssueInput {
   readonly connectionID: string
   readonly protocol: 1
+  readonly principalId?: string
 }
 
 export interface ConsumeInput {
@@ -53,6 +59,7 @@ export interface ConsumeInput {
 export interface ConsumedTicket {
   readonly connectionID: string
   readonly protocol: 1
+  readonly principalId?: string
   /** Attaches the upgraded binary WebSocket and resolves once the stream mux closes. */
   readonly attach: (socket: BinarySocket) => Effect.Effect<void>
   /** Idempotently releases the in-flight upgrade reservation if the upgrade ends or aborts. */
@@ -63,16 +70,19 @@ export interface GrantInput {
   readonly connectionID: string
   readonly target: EgressPolicy.TunnelTarget
   readonly ports?: readonly number[]
+  readonly principalId?: string
 }
 
 type TicketEntry = {
   readonly digest: Buffer
   readonly connectionID: string
   readonly protocol: 1
+  readonly principalId?: string
   readonly expiresAt: number
 }
 
 type ConnectionEntry = {
+  readonly principalId?: string
   readonly policy: EgressPolicy.AttachmentPolicy
   readonly pendingTickets: Set<string>
   pendingUpgrades: number
@@ -80,10 +90,14 @@ type ConnectionEntry = {
 }
 
 export interface Interface {
-  readonly issueTicket: (input: IssueInput) => Effect.Effect<BrowserTunnelHost.IssuedTicket, CapacityError>
+  readonly issueTicket: (
+    input: IssueInput,
+  ) => Effect.Effect<BrowserTunnelHost.IssuedTicket, CapacityError | ConnectionOwnedError>
   readonly consumeTicket: (input: ConsumeInput) => Effect.Effect<ConsumedTicket | undefined>
   readonly grant: (input: GrantInput) => Effect.Effect<void, ConnectionNotFoundError | GrantDeniedError>
   readonly revokeConnection: (connectionID: string) => Effect.Effect<void>
+  readonly revokePrincipal: (principalId: string) => Effect.Effect<number>
+  readonly revokeMatching: (predicate: (principalId: string | undefined) => boolean) => Effect.Effect<number>
   readonly addReservedLocalPort: (port: number) => Effect.Effect<void>
   readonly removeReservedLocalPort: (port: number) => Effect.Effect<void>
   readonly reservedLocalPorts: () => ReadonlySet<number>
@@ -137,10 +151,17 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
         return yield* new CapacityError({ message: "Too many pending browser tunnel upgrade tickets." })
       }
       const existing = connections.get(input.connectionID)
+      if (existing && existing.principalId !== input.principalId) {
+        return yield* new ConnectionOwnedError({
+          connectionID: input.connectionID,
+          message: "Browser tunnel connection belongs to another principal.",
+        })
+      }
       if (!existing && connections.size >= MAX_CONNECTIONS) {
         return yield* new CapacityError({ message: "Too many active browser tunnel connections." })
       }
       const connection: ConnectionEntry = existing ?? {
+        ...(input.principalId !== undefined ? { principalId: input.principalId } : {}),
         policy: EgressPolicy.makePolicy({
           reservedLocalPorts: () => reservedPorts,
           pinStore,
@@ -157,6 +178,7 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
         digest,
         connectionID: input.connectionID,
         protocol: input.protocol,
+        ...(input.principalId !== undefined ? { principalId: input.principalId } : {}),
         expiresAt: now + ttlMs,
       })
       connection.pendingTickets.add(key)
@@ -186,7 +208,7 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
         return undefined
       }
       const connection = connections.get(entry.connectionID)
-      if (!connection) {
+      if (!connection || connection.principalId !== entry.principalId) {
         removeTicket(key)
         return undefined
       }
@@ -230,6 +252,7 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       return {
         connectionID: entry.connectionID,
         protocol: entry.protocol,
+        ...(entry.principalId !== undefined ? { principalId: entry.principalId } : {}),
         attach,
         release,
       } satisfies ConsumedTicket
@@ -239,7 +262,7 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       const now = yield* Clock.currentTimeMillis
       sweep(now)
       const connection = connections.get(input.connectionID)
-      if (!connection) {
+      if (!connection || connection.principalId !== input.principalId) {
         return yield* new ConnectionNotFoundError({
           connectionID: input.connectionID,
           message: "Browser tunnel connection is not active.",
@@ -251,9 +274,9 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       })
     })
 
-    const revokeConnection = Effect.fn("BrowserTunnelGateway.revokeConnection")(function* (connectionID: string) {
+    const closeConnection = (connectionID: string): boolean => {
       const connection = connections.get(connectionID)
-      if (!connection) return
+      if (!connection) return false
       connections.delete(connectionID)
       for (const key of Array.from(connection.pendingTickets)) {
         tickets.delete(key)
@@ -262,6 +285,29 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       const stream = connection.stream
       connection.stream = undefined
       if (stream) stream.close(BrowserTunnelHost.CLOSE_ATTACHMENT_CLOSED, "connection closed")
+      return true
+    }
+
+    const revokeConnection = Effect.fn("BrowserTunnelGateway.revokeConnection")(function* (connectionID: string) {
+      closeConnection(connectionID)
+    })
+
+    const revokeMatching = Effect.fn("BrowserTunnelGateway.revokeMatching")(function* (
+      predicate: (principalId: string | undefined) => boolean,
+    ) {
+      let revoked = 0
+      for (const [connectionID, connection] of Array.from(connections.entries())) {
+        if (!predicate(connection.principalId)) continue
+        if (closeConnection(connectionID)) revoked += 1
+      }
+      for (const [key, entry] of Array.from(tickets.entries())) {
+        if (predicate(entry.principalId)) removeTicket(key)
+      }
+      return revoked
+    })
+
+    const revokePrincipal = Effect.fn("BrowserTunnelGateway.revokePrincipal")(function* (principalId: string) {
+      return yield* revokeMatching((id) => id === principalId)
     })
 
     return Service.of({
@@ -269,6 +315,8 @@ export const make = (ttl: Duration.Input = DEFAULT_TTL) =>
       consumeTicket,
       grant,
       revokeConnection,
+      revokePrincipal,
+      revokeMatching,
       addReservedLocalPort: (port) =>
         Effect.sync(() => {
           if (Number.isInteger(port) && port >= 1 && port <= 65_535) reservedPorts.add(port)

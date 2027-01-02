@@ -66,12 +66,12 @@ priv fn airo_parse_noncore_index(text: str) -> AiroNoncoreIndexOutcome {
                 return .Error { message: "index line ${lineno}: invalid json at byte ${at}" }
             },
         }
-        let .Some(proto_str) = ai.internal.json_str(val, "protocol") else { continue }
+        let .Some(proto_str) = json_str(val, "protocol") else { continue }
         let .Some(proto) = airo_parse_noncore_proto(proto_str) else { continue }
-        let .Some(rel_path) = ai.internal.json_str(val, "path") else {
+        let .Some(rel_path) = json_str(val, "path") else {
             return .Error { message: "index line ${lineno}: missing or non-string path" }
         }
-        let .Some(interaction) = ai.internal.json_u64(val, "interaction") else {
+        let .Some(interaction) = json_u64(val, "interaction") else {
             return .Error { message: "index line ${lineno}: missing or invalid interaction" }
         }
         rows.push(AiroNoncoreRow { path: rel_path, protocol: proto, interaction })
@@ -135,14 +135,14 @@ priv fn airo_eval_bedrock_row(
     }
     let enc = std.text.ascii_lower_str(body_encoding)
     if enc.len() > 0u64 && enc != "base64" {
-        return airo_make_error_report(status, false, "UnsupportedEncoding", status, false, .None, body_encoding, body_encoding, mut base_buf)
+        return airo_make_error_report(status, .Other, "UnsupportedEncoding", status, false, .None, body_encoding, body_encoding, mut base_buf)
     }
     let raw = try {
         air_decode_base64(resp_body)?
     } catch {
         std.Malformed { at } => {
             let msg = "invalid base64 response body at byte ${at}"
-            return airo_make_error_report(status, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+            return airo_make_error_report(status, .Other, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
         },
     }
     let base_run = airo_run_bedrock_once(raw, 0u64, .Collect, mut acc, mut base_buf, mut tools_buf)
@@ -207,7 +207,7 @@ priv fn airo_encode_embed_line(
 ) {
     let proto = airo_detect_embed_proto(row, url)
     try {
-        let resp = ai.embedding_decode_response(proto, status, body)?
+        let resp = airo_stub_embed(proto, status, body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"model\":")
         std.json.push_str(mut out, resp.model)
@@ -230,7 +230,6 @@ priv fn airo_encode_embed_line(
         }
         out.push_str("]}}\n")
     } catch {
-        std.json.Bad { at, .. } => airo_encode_payload_err(key, status, "InvalidOutput", "invalid json at byte ${at}", mut out),
         ai.Error { kind, message, .. } => airo_encode_payload_err(key, status, airo_error_kind_name(kind), message, mut out),
     }
 }
@@ -253,7 +252,7 @@ priv fn airo_encode_decision_line(
     mut out: std.bytes.Bytes,
 ) {
     try {
-        let resp = ai.decode_decision_auto(req_url, req_body, resp_body)?
+        let resp = airo_decode_decision_via_stub(req_url, status, req_body, resp_body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"usage\":")
         match resp.usage {
@@ -307,7 +306,7 @@ priv fn airo_encode_decision_line(
 
 priv fn airo_encode_compact_line(key: AiroRowKey, status: u16, body: str, mut out: std.bytes.Bytes) {
     try {
-        let resp = ai.decode_compact_response(status, body)?
+        let resp = airo_stub_compact(status, body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"id\":")
         std.json.push_str(mut out, resp.id)
@@ -339,7 +338,7 @@ priv fn airo_encode_compact_line(key: AiroRowKey, status: u16, body: str, mut ou
 
 priv fn airo_encode_extraction_line(key: AiroRowKey, status: u16, body: str, mut out: std.bytes.Bytes) {
     try {
-        let resp = ai.decode_extraction_response(status, body)?
+        let resp = airo_stub_extract(status, body)?
         airo_encode_payload_head(key, status, mut out)
         out.push_str(",\"ok\":true,\"payload\":{\"model\":")
         std.json.push_str(mut out, resp.model)
@@ -416,7 +415,7 @@ priv fn airo_stream_ws_row(
     } catch {
         std.Malformed { at } => {
             let msg = "malformed websocket interaction at byte ${at}"
-            let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+            let rep = airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
             airo_record_row(mut counts, rep)
             let key = AiroRowKey { path: row.path.clone(), label, interaction: row.interaction }
             airo_encode_row_line_key(key, rep, mut line_buf)
@@ -466,7 +465,7 @@ priv fn airo_stream_noncore_http(
     let req = match airo_parse_req(it) {
         .Ok { method, url, req_encoding, req_raw, .. } => (method, url, req_encoding, req_raw),
         .Err { error } => {
-            let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, error, error, mut base_buf)
+            let rep = airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, error, error, mut base_buf)
             airo_record_row(mut counts, rep)
             airo_encode_row_line_key(key, rep, mut line_buf)
             out_buf.write_bytes(line_buf.view_of())?
@@ -483,7 +482,7 @@ priv fn airo_stream_noncore_http(
             .Invalid { error } => error,
             .Ready => "invalid interaction",
         }
-        let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+        let rep = airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
         airo_record_row(mut counts, rep)
         airo_encode_row_line_key(key, rep, mut line_buf)
         out_buf.write_bytes(line_buf.view_of())?
@@ -568,7 +567,7 @@ priv fn airo_stream_noncore_rows(
             .Some(.Ok { items }) => {
                 if rows[i].interaction >= items.len() {
                     let msg = "interaction index ${rows[i].interaction} out of range (len=${items.len()})"
-                    let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
+                    let rep = airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, msg, msg, mut base_buf)
                     airo_record_row(mut counts, rep)
                     let key = AiroRowKey { path: rows[i].path.clone(), label: airo_noncore_label(rows[i].protocol), interaction: rows[i].interaction }
                     airo_encode_row_line_key(key, rep, mut line_buf)
@@ -580,7 +579,7 @@ priv fn airo_stream_noncore_rows(
                 }
             },
             .Some(.Err { message }) => {
-                let rep = airo_make_error_report(0u16, false, "LoadError", 0u16, false, .None, message, message, mut base_buf)
+                let rep = airo_make_error_report(0u16, .Other, "LoadError", 0u16, false, .None, message, message, mut base_buf)
                 airo_record_row(mut counts, rep)
                 let key = AiroRowKey { path: rows[i].path.clone(), label: airo_noncore_label(rows[i].protocol), interaction: rows[i].interaction }
                 airo_encode_row_line_key(key, rep, mut line_buf)

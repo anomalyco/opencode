@@ -18,7 +18,6 @@ export type Principal =
   | { readonly kind: "client_token"; readonly deviceId: string; readonly tokenHash: string }
   | { readonly kind: "legacy_session"; readonly tokenHash: string }
   | { readonly kind: "p2p_client"; readonly deviceId: string; readonly key: string }
-  | { readonly kind: "worker"; readonly machineId: string; readonly key: string }
 
 export const PASSWORD_PRINCIPAL_ID = "password"
 
@@ -31,8 +30,6 @@ export function principalId(principal: Principal): string {
       return principal.deviceId
     case "legacy_session":
       return principal.tokenHash
-    case "worker":
-      return principal.machineId
   }
 }
 
@@ -100,28 +97,15 @@ export function verifySession(token: string, config: Info) {
   return verifySignature(token, (timestamp) => sign(password, timestamp)) !== undefined
 }
 
-// File tickets stand in for credentials on media URLs, which cannot carry a header. Each is signed with its own key
-// over its expiry and the exact machine path, so it reads that one file, can't pass as a session or the reverse, and
-// is revoked with the password like a session. `expires` is in milliseconds, as the API reports times.
-export function issueFileTicket(config: Info, path: string, now = Date.now()) {
-  const password = passwordOf(config)
-  if (password === undefined) return
-  const expires = String(Math.floor(now / 1000) + FILE_TICKET_TTL_SECONDS)
-  return {
-    ticket: `${expires}.${sign(password, `${expires}\n${path}`, FILE_TICKET_KEY)}`,
-    expires: Number(expires) * 1000,
-  }
+export type DecodedFileTicket = {
+  readonly principalId: string
+  readonly expires: number
 }
 
-export function verifyFileTicket(ticket: string, path: string, config: Info, now = Date.now()) {
-  const password = passwordOf(config)
-  if (password === undefined) return false
-  const expires = verifySignature(ticket, (timestamp) => sign(password, `${timestamp}\n${path}`, FILE_TICKET_KEY))
-  return expires !== undefined && expires * 1000 > now
-}
-
-// Principal-bound file tickets extend file tickets with the issuing principal ID (`<expires>.<b64url(principalId)>.<mac>`),
-// signed under a distinct domain key so removing a device or flipping policy invalidates its media URLs immediately.
+// File tickets stand in for credentials on media URLs, which cannot carry a header. Each is signed with its own domain
+// key over its expiry, the issuing principal ID (`<expires>.<b64url(principalId)>.<mac>`), and the exact machine path,
+// so it reads that one file, cannot pass as a session, and is invalidated immediately when the password rotates, the
+// device is removed, or policy flips. `expires` is in milliseconds, as the API reports times.
 export function issuePrincipalFileTicket(config: Info, path: string, id: string, now = Date.now()) {
   const password = passwordOf(config)
   if (password === undefined || id === "") return
@@ -139,7 +123,7 @@ export function decodePrincipalFileTicket(
   path: string,
   config: Info,
   now = Date.now(),
-): { readonly principalId: string; readonly expires: number } | undefined {
+): DecodedFileTicket | undefined {
   const password = passwordOf(config)
   if (password === undefined) return undefined
   const parts = ticket.split(".")
@@ -154,17 +138,6 @@ export function decodePrincipalFileTicket(
   const decoded = Buffer.from(parts[1], "base64url").toString("utf8")
   if (decoded === "" || Buffer.from(decoded, "utf8").toString("base64url") !== parts[1]) return undefined
   return { principalId: decoded, expires }
-}
-
-export function verifyPrincipalFileTicket(
-  ticket: string,
-  path: string,
-  config: Info,
-  isRevoked: (principalId: string) => boolean,
-  now = Date.now(),
-): boolean {
-  const decoded = decodePrincipalFileTicket(ticket, path, config, now)
-  return decoded !== undefined && !isRevoked(decoded.principalId)
 }
 
 /** Redacts `/auth/connect/<anything>` path segments to `/auth/connect/<redacted>` for request logging and tracing. */
@@ -187,7 +160,6 @@ function verifySignature(token: string, mac: (timestamp: string) => string) {
 }
 
 const SESSION_KEY = "opencode-session-v1"
-const FILE_TICKET_KEY = "opencode-machine-file-v1"
 const PRINCIPAL_FILE_TICKET_KEY = "opencode-machine-file-v2"
 
 function sign(password: string, payload: string, label = SESSION_KEY) {

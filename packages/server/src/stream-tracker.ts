@@ -1,52 +1,30 @@
 export * as DeviceStreamTracker from "./stream-tracker"
 
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
-import { Context, Effect, Fiber, Layer, Scope } from "effect"
+import { Context, Effect, Layer, Scope } from "effect"
 import { PASSWORD_PRINCIPAL_ID } from "./auth"
 
 export { PASSWORD_PRINCIPAL_ID }
+
+const LEGACY_TOKEN_HASH_REGEX = /^[0-9a-f]{64}$/
+
+/** Namespaces a worker machine ID so a worker named `password` cannot collide with `PASSWORD_PRINCIPAL_ID`. */
+export function workerPrincipalId(machineId: string): string {
+  return `worker:${machineId}`
+}
+
+/**
+ * Whether a tracked principal is gated by the `devices` flag (excludes server password and legacy HTTP sessions,
+ * which are tracked by their 64-char hex `tokenHash`; `old_*` IDs are only tracked for upgraded P2P clients).
+ */
+export function isDevicePrincipal(principalId: string): boolean {
+  return principalId !== PASSWORD_PRINCIPAL_ID && !LEGACY_TOKEN_HASH_REGEX.test(principalId)
+}
 
 export interface TrackedHandle {
   readonly close: () => void
 }
 
-/** Wraps a Node Duplex / net.Socket / stream handle for immediate destruction on revocation or shutdown. */
-export function fromStream(stream: { readonly destroy: () => unknown }): TrackedHandle {
-  return {
-    close: () => {
-      stream.destroy()
-    },
-  }
-}
-
-/** Wraps an upgraded WebSocket handle (preferring immediate `terminate()` when available). */
-export function fromWebSocket(
-  socket: {
-    readonly terminate?: () => unknown
-    readonly close?: (code?: number, reason?: string) => unknown
-  },
-  code = 1008,
-  reason = "revoked",
-): TrackedHandle {
-  return {
-    close: () => {
-      if (socket.terminate) {
-        socket.terminate()
-        return
-      }
-      socket.close?.(code, reason)
-    },
-  }
-}
-
-/** Wraps a running Effect Fiber (e.g. SSE stream, MCP/PTY loop) so revocation interrupts it immediately. */
-export function fromFiber(fiber: Fiber.Fiber<unknown, unknown>): TrackedHandle {
-  return {
-    close: () => {
-      Effect.runFork(Fiber.interrupt(fiber))
-    },
-  }
-}
 
 export interface Interface {
   /** Registers a live stream/socket/fiber handle for `principalId` and returns an idempotent unregister callback. */
@@ -55,6 +33,8 @@ export interface Interface {
   readonly track: (principalId: string, handle: TrackedHandle) => Effect.Effect<void, never, Scope.Scope>
   /** Closes every tracked handle for `principalId` immediately and removes them from tracking. */
   readonly revoke: (principalId: string) => number
+  /** Closes every tracked handle whose `principalId` matches `predicate` and removes them from tracking. */
+  readonly revokeMatching: (predicate: (principalId: string) => boolean) => number
   /** Closes every non-password-principal handle (for live `experimental.server.pair: deny` policy flips). */
   readonly revokeAllPaired: () => number
   /** Closes every tracked handle across all principals (used on server shutdown). */
@@ -117,15 +97,17 @@ export function make(): Interface {
     return closeSafely(set)
   }
 
-  const revokeAllPaired = (): number => {
+  const revokeMatching = (predicate: (principalId: string) => boolean): number => {
     const handles: Array<TrackedHandle> = []
     for (const [principalId, set] of [...byPrincipal.entries()]) {
-      if (principalId === PASSWORD_PRINCIPAL_ID) continue
+      if (!predicate(principalId)) continue
       byPrincipal.delete(principalId)
       for (const handle of set) handles.push(handle)
     }
     return closeSafely(handles)
   }
+
+  const revokeAllPaired = (): number => revokeMatching((principalId) => principalId !== PASSWORD_PRINCIPAL_ID)
 
   const closeAll = (): number => {
     const handles: Array<TrackedHandle> = []
@@ -147,6 +129,7 @@ export function make(): Interface {
     register,
     track,
     revoke,
+    revokeMatching,
     revokeAllPaired,
     closeAll,
     activeCount,

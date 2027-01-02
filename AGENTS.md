@@ -47,6 +47,8 @@ Valid types are `feat`, `fix`, `docs`, `chore`, `refactor`, and `test`. Scopes a
 
 Examples: `fix(tui): simplify thinking toggle styling`, `docs: update contributing guide`, `chore(sdk): regenerate types`.
 
+When a PR closes an issue (`Closes` / `Fixes`) opened by another human (skip bots and yourself), add a `Co-authored-by: <login> <<id>+<login>@users.noreply.github.com>` trailer to one of its commit messages (fetch with `gh api repos/anomalyco/opencode/issues/<number> --jq 'select(.user.type == "User") | "Co-authored-by: \(.user.login) <\(.user.id)+\(.user.login)@users.noreply.github.com>"'`).
+
 ## Pull Requests
 
 - Before opening or updating a PR, load the `pull-request` skill in `.opencode/skills/pull-request`.

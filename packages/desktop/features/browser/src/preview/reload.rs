@@ -148,7 +148,7 @@ fn preview_spec_is_hidden(spec: &PreviewSpec) -> bool {
     }
 }
 
-fn preview_spec_display_url(spec: &PreviewSpec) -> String {
+pub fn preview_spec_display_url(spec: &PreviewSpec) -> String {
     match spec {
         PreviewSpec::Local { root, document } => {
             let doc = document.replace('\\', "/");

@@ -1,241 +1,299 @@
-//! Binary wire codecs for `blood-p2p` TLV configuration, poll-batch actions, and `opencode-pair/1`
-//! enrollment payloads.
+//! Binary wire codecs for `bp_ep_*` TLV configuration, packed relay/address inputs, `bp_ep_poll`
+//! records, and `opencode-pair-token/2` `EnrollResp` bodies.
 
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use crate::error::{CloseReason, ConnPhase, P2pError, PathMode};
 
-// `bp_conn_new_ex` TLV configuration tags.
+// Per-connection TLV configuration tags (`BP_CFG_*`).
 const BP_CFG_MAX_STREAM_RX_BYTES: u8 = 4;
-const BP_CFG_IDLE_TIMEOUT_MS: u8 = 7;
-const BP_CFG_PROTOCOL: u8 = 17;
 const BP_CFG_MANUAL_RX_CREDIT: u8 = 18;
 
-// `bp_conn_poll_batch` action kinds.
-const BP_ACT_SEND_UDP: u8 = 1;
-const BP_ACT_SEND_RELAY: u8 = 2;
-const BP_ACT_EVENT_CONNECTED: u8 = 3;
-const BP_ACT_EVENT_PATH_CHANGED: u8 = 4;
-const BP_ACT_EVENT_FRAME: u8 = 5;
-const BP_ACT_EVENT_HALF_CLOSED: u8 = 6;
-const BP_ACT_EVENT_CLOSED: u8 = 7;
-const BP_ACT_EVENT_NEED_ICE_RESTART: u8 = 8;
-const BP_ACT_SEND_SIGNAL: u8 = 9;
-const BP_ACT_EVENT_STREAM_OPENED: u8 = 10;
-const BP_ACT_EVENT_STREAM_HALF_CLOSED: u8 = 11;
-const BP_ACT_EVENT_STREAM_RESET: u8 = 12;
+// Endpoint-level TLV configuration tags (`BP_EP_CFG_*`).
+const BP_EP_CFG_MAX_CONNS: u8 = 100;
 
-const BP_POLL_HDR_LEN: usize = 7;
+// `bp_ep_poll` action/event record tags (`[kind: u8][len: u32_le][payload]`).
+const ACT_WS_CONNECT: u8 = 1;
+const ACT_WS_SEND_TEXT: u8 = 2;
+const ACT_WS_SEND_BIN: u8 = 3;
+const ACT_WS_CLOSE: u8 = 4;
+const ACT_UDP_SEND: u8 = 5;
+const ACT_CONNECTED: u8 = 7;
+const ACT_DISCONNECTED: u8 = 8;
+const ACT_STREAM_DATA: u8 = 11;
+const ACT_STREAM_EOF: u8 = 12;
+const ACT_STREAM_RESET: u8 = 13;
+const ACT_PAIR_DONE: u8 = 15;
+const ACT_PAIR_FAILED: u8 = 16;
+const ACT_RELAY_STATUS: u8 = 17;
 
-/// Validates an authenticated protocol / ALPN identifier (`1..=64` printable non-whitespace ASCII).
-pub(crate) fn is_valid_protocol(proto: &str) -> bool {
-    let bytes = proto.as_bytes();
-    !bytes.is_empty() && bytes.len() <= 64 && bytes.iter().all(|&b| (0x21..=0x7e).contains(&b))
+const POLL_HDR_LEN: usize = 5;
+
+// `RELAY_STATUS.state` codes.
+pub(crate) const RELAY_STATE_AUTHED: u8 = 2;
+pub(crate) const RELAY_STATE_FATAL: u8 = 4;
+
+// `RELAY_STATUS.err_code` codes.
+pub(crate) const RELAY_ERR_DISCONNECTED: u8 = 1;
+pub(crate) const RELAY_ERR_TIMEOUT: u8 = 2;
+pub(crate) const RELAY_ERR_INVALID_AUTHED: u8 = 3;
+pub(crate) const RELAY_ERR_AUTH_FAILED: u8 = 4;
+pub(crate) const RELAY_ERR_DUPLICATE_LOGIN: u8 = 5;
+pub(crate) const RELAY_ERR_PROTOCOL: u8 = 6;
+
+// `PAIR_FAILED.err_code` codes.
+pub(crate) const PAIR_ERR_NOT_FOUND: u8 = 1;
+pub(crate) const PAIR_ERR_USED: u8 = 2;
+pub(crate) const PAIR_ERR_CLOSED: u8 = 3;
+pub(crate) const PAIR_ERR_AUTH: u8 = 4;
+pub(crate) const PAIR_ERR_IDENTITY: u8 = 5;
+pub(crate) const PAIR_ERR_TIMEOUT: u8 = 6;
+pub(crate) const PAIR_ERR_CANCELLED: u8 = 7;
+pub(crate) const PAIR_ERR_CONN: u8 = 8;
+pub(crate) const PAIR_ERR_PROTOCOL: u8 = 9;
+pub(crate) const PAIR_ERR_RELAY: u8 = 10;
+
+/// Encodes `bp_ep_new` TLV configuration.
+pub(crate) fn encode_ep_config(max_conns: u32) -> [u8; 7] {
+    let mut out = [0u8; 7];
+    out[0] = BP_EP_CFG_MAX_CONNS;
+    out[1..3].copy_from_slice(&4u16.to_le_bytes());
+    out[3..7].copy_from_slice(&max_conns.to_le_bytes());
+    out
 }
 
-/// Optional connection configuration encoded into `bp_conn_new_ex`'s TLV buffer.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ConnConfig<'a> {
-    pub protocol: Option<&'a str>,
-    pub max_stream_rx_bytes: Option<u64>,
-    pub manual_rx_credit: Option<bool>,
-    pub idle_timeout_ms: Option<u64>,
+/// Encodes per-connection `bp_ep_connect` TLV configuration enabling manual RX flow-control credit.
+pub(crate) fn encode_conn_config(max_stream_rx_bytes: u64, manual_rx_credit: bool) -> [u8; 15] {
+    let mut out = [0u8; 15];
+    out[0] = BP_CFG_MAX_STREAM_RX_BYTES;
+    out[1..3].copy_from_slice(&8u16.to_le_bytes());
+    out[3..11].copy_from_slice(&max_stream_rx_bytes.to_le_bytes());
+    out[11] = BP_CFG_MANUAL_RX_CREDIT;
+    out[12..14].copy_from_slice(&1u16.to_le_bytes());
+    out[14] = u8::from(manual_rx_credit);
+    out
 }
 
-/// Encodes `ConnConfig` into `[tag: u8][len: u16_le][val]*` TLV bytes.
-pub(crate) fn encode_conn_config(cfg: &ConnConfig<'_>) -> Result<Vec<u8>, P2pError> {
-    let mut out = Vec::with_capacity(64);
-    if let Some(v) = cfg.max_stream_rx_bytes {
-        out.push(BP_CFG_MAX_STREAM_RX_BYTES);
-        out.extend_from_slice(&8u16.to_le_bytes());
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    if let Some(v) = cfg.idle_timeout_ms {
-        out.push(BP_CFG_IDLE_TIMEOUT_MS);
-        out.extend_from_slice(&8u16.to_le_bytes());
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    if let Some(proto) = cfg.protocol
-        && !proto.is_empty()
-    {
-        if !is_valid_protocol(proto) {
-            return Err(P2pError::InvalidArgument(format!("invalid p2p protocol: {proto}")));
-        }
-        let raw = proto.as_bytes();
-        out.push(BP_CFG_PROTOCOL);
-        out.extend_from_slice(&(raw.len() as u16).to_le_bytes());
-        out.extend_from_slice(raw);
-    }
-    if let Some(manual) = cfg.manual_rx_credit {
-        out.push(BP_CFG_MANUAL_RX_CREDIT);
-        out.extend_from_slice(&1u16.to_le_bytes());
-        out.push(u8::from(manual));
+/// Encodes relay URLs as packed `[len: u16_le][utf8_url]*` for `bp_ep_set_relays`.
+pub(crate) fn encode_relay_urls(urls: &[String]) -> Result<Vec<u8>, P2pError> {
+    let total: usize = urls.iter().map(|u| 2 + u.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    for url in urls {
+        let len = u16::try_from(url.len())
+            .map_err(|_| P2pError::InvalidArgument(format!("relay URL too long: {url}")))?;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(url.as_bytes());
     }
     Ok(out)
 }
 
-/// One decoded action record emitted by `bp_conn_poll_batch`.
-pub(crate) enum PollAction<'a> {
-    SendUdp { to: SocketAddr, data: &'a [u8] },
-    SendRelay(&'a [u8]),
-    SendSignal { kind: &'a str, value: &'a str },
-    Connected { peer_key: Option<[u8; 32]> },
-    PathChanged,
-    Frame { stream_id: u16, data: &'a [u8] },
-    StreamOpened,
-    StreamHalfClosed { stream_id: u16 },
-    StreamReset { stream_id: u16, code: u16 },
-    HalfClosed,
-    Closed { reason: CloseReason, retryable: bool },
-    NeedIceRestart,
+/// Encodes a `SocketAddr` into a stack buffer as `[4][ip:4][port:u16_be]` or `[6][ip:16][port:u16_be]`.
+pub(crate) fn encode_sockaddr_stack(addr: SocketAddr) -> ([u8; 19], usize) {
+    let mut buf = [0u8; 19];
+    match addr {
+        SocketAddr::V4(v4) => {
+            buf[0] = 4;
+            buf[1..5].copy_from_slice(&v4.ip().octets());
+            buf[5..7].copy_from_slice(&v4.port().to_be_bytes());
+            (buf, 7)
+        }
+        SocketAddr::V6(v6) => {
+            buf[0] = 6;
+            buf[1..17].copy_from_slice(&v6.ip().octets());
+            buf[17..19].copy_from_slice(&v6.port().to_be_bytes());
+            (buf, 19)
+        }
+    }
 }
 
-/// Decodes `[kind: u8][stream_id: u16_le][len: u32_le][payload]*` from `buf` and invokes `visit`.
-pub(crate) fn decode_poll_batch<'a>(
+/// Appends a `SocketAddr` to `out` in `bp_ep_*` `sockaddr` encoding.
+pub(crate) fn push_sockaddr(out: &mut Vec<u8>, addr: SocketAddr) {
+    let (buf, len) = encode_sockaddr_stack(addr);
+    out.extend_from_slice(&buf[..len]);
+}
+
+/// One decoded action/event record emitted by `bp_ep_poll`.
+pub(crate) enum EpAction<'a> {
+    WsConnect { relay_idx: u32, url: &'a str },
+    WsSendText { relay_idx: u32, text: &'a str },
+    WsSendBin { relay_idx: u32, data: &'a [u8] },
+    WsClose { relay_idx: u32, code: u16 },
+    UdpSend { to: SocketAddr, data: &'a [u8] },
+    Connected { conn_id: u64, peer_id: [u8; 32] },
+    Disconnected { conn_id: u64, reason: CloseReason, retryable: bool, timed_out: bool },
+    StreamData { conn_id: u64, stream_id: u16, data: &'a [u8] },
+    StreamEof { conn_id: u64, stream_id: u16 },
+    StreamReset { conn_id: u64, stream_id: u16, code: u16 },
+    PairDone { op_id: u64, host_peer_id: [u8; 32], body: &'a [u8] },
+    PairFailed { op_id: u64, err_code: u8, close_reason: u8 },
+    RelayStatus { state: u8, err_code: u8, url: &'a str },
+}
+
+#[inline]
+fn read_u16_le(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+#[inline]
+fn read_u32_le(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+#[inline]
+fn read_u64_le(b: &[u8], at: usize) -> u64 {
+    u64::from_le_bytes([
+        b[at],
+        b[at + 1],
+        b[at + 2],
+        b[at + 3],
+        b[at + 4],
+        b[at + 5],
+        b[at + 6],
+        b[at + 7],
+    ])
+}
+
+#[inline]
+fn read_32(b: &[u8], at: usize) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&b[at..at + 32]);
+    out
+}
+
+/// Decodes `[kind: u8][len: u32_le][payload]*` from `bp_ep_poll` and invokes `visit`.
+pub(crate) fn decode_ep_poll<'a>(
     buf: &'a [u8],
-    mut visit: impl FnMut(PollAction<'a>),
-) -> Result<usize, P2pError> {
+    mut visit: impl FnMut(EpAction<'a>),
+) -> Result<(), P2pError> {
     let mut pos = 0usize;
-    let mut count = 0usize;
     while pos < buf.len() {
-        if buf.len() - pos < BP_POLL_HDR_LEN {
-            return Err(P2pError::InvalidArgument("truncated poll batch header".into()));
+        if buf.len() - pos < POLL_HDR_LEN {
+            return Err(P2pError::InvalidArgument("truncated bp_ep_poll header".into()));
         }
         let kind = buf[pos];
-        let stream_id = u16::from_le_bytes([buf[pos + 1], buf[pos + 2]]);
-        let len = u32::from_le_bytes([buf[pos + 3], buf[pos + 4], buf[pos + 5], buf[pos + 6]]) as usize;
-        let start = pos + BP_POLL_HDR_LEN;
+        let len = read_u32_le(buf, pos + 1) as usize;
+        let start = pos + POLL_HDR_LEN;
         let end = start
             .checked_add(len)
             .filter(|&e| e <= buf.len())
-            .ok_or_else(|| P2pError::InvalidArgument("truncated poll batch payload".into()))?;
-        let payload = &buf[start..end];
+            .ok_or_else(|| P2pError::InvalidArgument("truncated bp_ep_poll payload".into()))?;
+        let p = &buf[start..end];
         pos = end;
-        count += 1;
 
         match kind {
-            BP_ACT_SEND_UDP => {
-                if let Some((to, data)) = decode_send_udp(payload) {
-                    visit(PollAction::SendUdp { to, data });
+            ACT_WS_CONNECT if p.len() >= 4 => {
+                if let Ok(url) = std::str::from_utf8(&p[4..]) {
+                    visit(EpAction::WsConnect { relay_idx: read_u32_le(p, 0), url });
                 }
             }
-            BP_ACT_SEND_RELAY => visit(PollAction::SendRelay(payload)),
-            BP_ACT_EVENT_FRAME => visit(PollAction::Frame { stream_id, data: payload }),
-            BP_ACT_EVENT_CONNECTED => {
-                if !payload.is_empty() {
-                    let peer_key = if payload.len() >= 34 && payload[1] == 1 {
-                        let mut k = [0u8; 32];
-                        k.copy_from_slice(&payload[2..34]);
-                        Some(k)
-                    } else {
-                        None
-                    };
-                    visit(PollAction::Connected { peer_key });
+            ACT_WS_SEND_TEXT if p.len() >= 4 => {
+                if let Ok(text) = std::str::from_utf8(&p[4..]) {
+                    visit(EpAction::WsSendText { relay_idx: read_u32_le(p, 0), text });
                 }
             }
-            BP_ACT_EVENT_PATH_CHANGED => {
-                if payload.len() >= 9 {
-                    visit(PollAction::PathChanged);
+            ACT_WS_SEND_BIN if p.len() >= 4 => {
+                visit(EpAction::WsSendBin { relay_idx: read_u32_le(p, 0), data: &p[4..] });
+            }
+            ACT_WS_CLOSE if p.len() >= 6 => {
+                visit(EpAction::WsClose { relay_idx: read_u32_le(p, 0), code: read_u16_le(p, 4) });
+            }
+            ACT_UDP_SEND => {
+                if let Some((to, data)) = decode_send_udp(p) {
+                    visit(EpAction::UdpSend { to, data });
                 }
             }
-            BP_ACT_EVENT_STREAM_OPENED => visit(PollAction::StreamOpened),
-            BP_ACT_EVENT_STREAM_HALF_CLOSED => visit(PollAction::StreamHalfClosed { stream_id }),
-            BP_ACT_EVENT_STREAM_RESET => {
-                let code = if payload.len() >= 2 {
-                    u16::from_le_bytes([payload[0], payload[1]])
-                } else {
-                    0
-                };
-                visit(PollAction::StreamReset { stream_id, code });
+            ACT_CONNECTED if p.len() >= 44 => {
+                visit(EpAction::Connected { conn_id: read_u64_le(p, 0), peer_id: read_32(p, 8) });
             }
-            BP_ACT_EVENT_HALF_CLOSED => visit(PollAction::HalfClosed),
-            BP_ACT_EVENT_CLOSED => {
-                let reason = CloseReason::from_code(payload.first().copied().unwrap_or(8));
-                let retryable = payload.get(1).copied().unwrap_or(0) == 1;
-                visit(PollAction::Closed { reason, retryable });
+            ACT_DISCONNECTED if p.len() >= 43 => {
+                visit(EpAction::Disconnected {
+                    conn_id: read_u64_le(p, 0),
+                    reason: CloseReason::from_code(p[40]),
+                    retryable: p[41] != 0,
+                    timed_out: p[42] != 0,
+                });
             }
-            BP_ACT_EVENT_NEED_ICE_RESTART => visit(PollAction::NeedIceRestart),
-            BP_ACT_SEND_SIGNAL if payload.len() >= 2 => {
-                let klen = usize::from(u16::from_le_bytes([payload[0], payload[1]]));
-                if 2 + klen <= payload.len()
-                    && let (Ok(sig_kind), Ok(sig_val)) = (
-                        std::str::from_utf8(&payload[2..2 + klen]),
-                        std::str::from_utf8(&payload[2 + klen..]),
-                    )
-                {
-                    visit(PollAction::SendSignal { kind: sig_kind, value: sig_val });
-                }
+            ACT_STREAM_DATA if p.len() >= 10 => {
+                visit(EpAction::StreamData {
+                    conn_id: read_u64_le(p, 0),
+                    stream_id: read_u16_le(p, 8),
+                    data: &p[10..],
+                });
             }
+            ACT_STREAM_EOF if p.len() >= 10 => {
+                visit(EpAction::StreamEof {
+                    conn_id: read_u64_le(p, 0),
+                    stream_id: read_u16_le(p, 8),
+                });
+            }
+            ACT_STREAM_RESET if p.len() >= 12 => {
+                visit(EpAction::StreamReset {
+                    conn_id: read_u64_le(p, 0),
+                    stream_id: read_u16_le(p, 8),
+                    code: read_u16_le(p, 10),
+                });
+            }
+            ACT_PAIR_DONE if p.len() >= 40 => {
+                visit(EpAction::PairDone {
+                    op_id: read_u64_le(p, 0),
+                    host_peer_id: read_32(p, 8),
+                    body: &p[40..],
+                });
+            }
+            ACT_PAIR_FAILED if p.len() >= 10 => {
+                visit(EpAction::PairFailed {
+                    op_id: read_u64_le(p, 0),
+                    err_code: p[8],
+                    close_reason: p[9],
+                });
+            }
+            ACT_RELAY_STATUS if p.len() >= 6 => {
+                let url = std::str::from_utf8(&p[6..]).unwrap_or("");
+                visit(EpAction::RelayStatus { state: p[4], err_code: p[5], url });
+            }
+            // PATH_CHANGED (9), STREAM_OPENED (10), PAIR_FOUND (14), SRFLX_CHANGED (18), or future.
             _ => {}
         }
     }
-    Ok(count)
+    Ok(())
 }
 
 fn decode_send_udp(payload: &[u8]) -> Option<(SocketAddr, &[u8])> {
-    if payload.len() < 8 {
-        return None;
-    }
-    match payload[0] {
-        4 => {
+    let (to, f) = match *payload.first()? {
+        4 if payload.len() >= 8 => {
             let ip = Ipv4Addr::new(payload[1], payload[2], payload[3], payload[4]);
             let port = u16::from_be_bytes([payload[5], payload[6]]);
-            let f = 7usize;
-            let data_off = match *payload.get(f)? {
-                0 => f + 1,
-                4 => f + 7,
-                6 => f + 19,
-                _ => return None,
-            };
-            (data_off <= payload.len()).then(|| (SocketAddr::V4(SocketAddrV4::new(ip, port)), &payload[data_off..]))
+            (SocketAddr::V4(SocketAddrV4::new(ip, port)), 7usize)
         }
         6 if payload.len() >= 20 => {
             let mut octets = [0u8; 16];
             octets.copy_from_slice(&payload[1..17]);
-            let ip = Ipv6Addr::from(octets);
             let port = u16::from_be_bytes([payload[17], payload[18]]);
-            let f = 19usize;
-            let data_off = match *payload.get(f)? {
-                0 => f + 1,
-                6 => f + 19,
-                4 => f + 7,
-                _ => return None,
-            };
-            (data_off <= payload.len())
-                .then(|| (SocketAddr::V6(SocketAddrV6::new(ip, port, 0, 0)), &payload[data_off..]))
+            (SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(octets), port, 0, 0)), 19usize)
         }
-        _ => None,
-    }
+        _ => return None,
+    };
+    let data_off = match *payload.get(f)? {
+        0 => f + 1,
+        4 => f + 7,
+        6 => f + 19,
+        _ => return None,
+    };
+    (data_off <= payload.len()).then(|| (to, &payload[data_off..]))
 }
 
-/// Encodes `EnrollReq` for `bp_pair_joiner_send_enroll`:
-/// `[ed25519_pub: 32][u16_le role][u16_le name][u16_le platform]`.
-pub(crate) fn encode_enroll_req(
-    ed25519_pub: &[u8; 32],
-    role: &str,
-    name: &str,
-    platform: &str,
-) -> Result<Vec<u8>, P2pError> {
-    let fields = [role.as_bytes(), name.as_bytes(), platform.as_bytes()];
-    let mut total = 32usize;
-    for f in fields {
-        if f.len() > u16::MAX as usize {
-            return Err(P2pError::InvalidArgument("enrollment field exceeds 65535 bytes".into()));
-        }
-        total += 2 + f.len();
-    }
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(ed25519_pub);
-    for f in fields {
-        out.extend_from_slice(&(f.len() as u16).to_le_bytes());
-        out.extend_from_slice(f);
-    }
-    Ok(out)
-}
+// `opencode-pair-token/2` enrollment body bounds (`PAIRING.md` §3).
+const SIG_ALG_ED25519: u8 = 0x01;
+const MAX_NAME_LEN: usize = 128;
+const MAX_DEVICE_ID_LEN: usize = 128;
+const MAX_RELAY_URLS: usize = 16;
+const MAX_RELAY_URL_LEN: usize = 512;
+const MAX_SERVER_NAME_LEN: usize = 128;
+const MAX_EXT_LEN: usize = 1024;
 
-/// Decoded `EnrollResp` returned by `bp_pair_joiner_recv_enroll_resp`.
+/// Decoded `opencode-pair-token/2` `EnrollResp` body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct RawEnrollResp {
+pub struct EnrollResp {
     pub server_pub: [u8; 32],
     pub device_id: String,
     pub assigned_name: String,
@@ -244,66 +302,85 @@ pub(crate) struct RawEnrollResp {
     pub ext: Option<Vec<u8>>,
 }
 
-fn read_u16_str(buf: &[u8], pos: &mut usize) -> Result<String, P2pError> {
-    if *pos + 2 > buf.len() {
-        return Err(P2pError::PairFailed("truncated enrollment response".into()));
+fn read_u16_be_bytes<'a>(
+    buf: &'a [u8],
+    pos: &mut usize,
+    min_len: usize,
+    max_len: usize,
+    label: &str,
+) -> Result<&'a [u8], P2pError> {
+    if buf.len().saturating_sub(*pos) < 2 {
+        return Err(P2pError::PairFailed(format!("truncated enrollment {label} length")));
     }
-    let len = usize::from(u16::from_le_bytes([buf[*pos], buf[*pos + 1]]));
+    let len = usize::from(u16::from_be_bytes([buf[*pos], buf[*pos + 1]]));
     *pos += 2;
-    if *pos + len > buf.len() {
-        return Err(P2pError::PairFailed("truncated enrollment string".into()));
+    if len < min_len || len > max_len {
+        return Err(P2pError::PairFailed(format!("enrollment {label} length out of bounds")));
     }
-    let s = std::str::from_utf8(&buf[*pos..*pos + len])
-        .map_err(|_| P2pError::PairFailed("invalid UTF-8 in enrollment response".into()))?
-        .to_owned();
+    if buf.len().saturating_sub(*pos) < len {
+        return Err(P2pError::PairFailed(format!("truncated enrollment {label}")));
+    }
+    let slice = &buf[*pos..*pos + len];
     *pos += len;
-    Ok(s)
+    Ok(slice)
 }
 
-/// Decodes `[server_pub: 32][u16_le device_id][u16_le assigned_name][u16_le n][u16_le url]*n([u16_le server_name]([u16_le ext])?)?`.
-pub(crate) fn decode_enroll_resp(buf: &[u8]) -> Result<RawEnrollResp, P2pError> {
-    if buf.len() < 32 {
-        return Err(P2pError::PairFailed("enrollment response shorter than 32 bytes".into()));
+fn read_u16_be_str(
+    buf: &[u8],
+    pos: &mut usize,
+    min_len: usize,
+    max_len: usize,
+    label: &str,
+) -> Result<String, P2pError> {
+    let raw = read_u16_be_bytes(buf, pos, min_len, max_len, label)?;
+    std::str::from_utf8(raw)
+        .map(str::to_owned)
+        .map_err(|_| P2pError::PairFailed(format!("invalid UTF-8 in enrollment {label}")))
+}
+
+/// Decodes a canonical unframed `opencode-pair-token/2` `EnrollResp` body (`PAIRING.md` §3):
+/// `server_sig_alg(1) || u16_bytes(server_pub) || u16_str(device_id) || u16_str(assigned_name)
+///  || u16_be(n) || u16_str(url)*n || u16_str(server_name) || u16_bytes(ext)`.
+pub(crate) fn decode_enroll_resp(buf: &[u8]) -> Result<EnrollResp, P2pError> {
+    let Some(&sig_alg) = buf.first() else {
+        return Err(P2pError::PairFailed("empty enrollment response".into()));
+    };
+    if sig_alg != SIG_ALG_ED25519 {
+        return Err(P2pError::PairFailed(format!("unsupported server sig_alg: {sig_alg}")));
     }
+    let mut pos = 1usize;
+    let raw_pub = read_u16_be_bytes(buf, &mut pos, 32, 32, "server_pub")?;
     let mut server_pub = [0u8; 32];
-    server_pub.copy_from_slice(&buf[..32]);
-    let mut pos = 32usize;
-    let device_id = read_u16_str(buf, &mut pos)?;
-    let assigned_name = read_u16_str(buf, &mut pos)?;
-    if pos + 2 > buf.len() {
+    server_pub.copy_from_slice(raw_pub);
+
+    let device_id = read_u16_be_str(buf, &mut pos, 1, MAX_DEVICE_ID_LEN, "device_id")?;
+    let assigned_name = read_u16_be_str(buf, &mut pos, 0, MAX_NAME_LEN, "assigned_name")?;
+
+    if buf.len().saturating_sub(pos) < 2 {
         return Err(P2pError::PairFailed("truncated relay URL count".into()));
     }
-    let url_count = usize::from(u16::from_le_bytes([buf[pos], buf[pos + 1]]));
+    let url_count = usize::from(u16::from_be_bytes([buf[pos], buf[pos + 1]]));
     pos += 2;
-    let mut relay_urls = Vec::with_capacity(url_count.min(32));
+    if url_count > MAX_RELAY_URLS {
+        return Err(P2pError::PairFailed("too many relay URLs in enrollment response".into()));
+    }
+    let mut relay_urls = Vec::with_capacity(url_count);
     for _ in 0..url_count {
-        relay_urls.push(read_u16_str(buf, &mut pos)?);
+        relay_urls.push(read_u16_be_str(buf, &mut pos, 1, MAX_RELAY_URL_LEN, "relay_url")?);
     }
-    let mut server_name = None;
-    let mut ext = None;
-    if pos < buf.len() {
-        let sn = read_u16_str(buf, &mut pos)?;
-        if !sn.is_empty() {
-            server_name = Some(sn);
-        }
+
+    let sn = read_u16_be_str(buf, &mut pos, 0, MAX_SERVER_NAME_LEN, "server_name")?;
+    let server_name = (!sn.is_empty()).then_some(sn);
+    let raw_ext = read_u16_be_bytes(buf, &mut pos, 0, MAX_EXT_LEN, "ext")?;
+    let ext = (!raw_ext.is_empty()).then(|| raw_ext.to_vec());
+
+    if pos != buf.len() {
+        return Err(P2pError::PairFailed("trailing bytes in enrollment response".into()));
     }
-    if pos < buf.len() {
-        if pos + 2 > buf.len() {
-            return Err(P2pError::PairFailed("truncated enrollment ext length".into()));
-        }
-        let elen = usize::from(u16::from_le_bytes([buf[pos], buf[pos + 1]]));
-        pos += 2;
-        if pos + elen > buf.len() {
-            return Err(P2pError::PairFailed("truncated enrollment ext body".into()));
-        }
-        if elen > 0 {
-            ext = Some(buf[pos..pos + elen].to_vec());
-        }
-    }
-    Ok(RawEnrollResp { server_pub, device_id, assigned_name, relay_urls, server_name, ext })
+    Ok(EnrollResp { server_pub, device_id, assigned_name, relay_urls, server_name, ext })
 }
 
-/// Snapshot of a connection's active path and RTT decoded from `bp_conn_describe`.
+/// Snapshot of a connection's active path and RTT decoded from `bp_ep_conn_describe`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PathInfo {
     pub mode: PathMode,
@@ -311,15 +388,13 @@ pub struct PathInfo {
     pub rtt_ms: u64,
 }
 
-/// Decodes the leading header fields of `bp_conn_describe` (`29..=97` bytes).
+/// Decodes the leading header fields of `bp_ep_conn_describe` (`29..=97` bytes).
 pub(crate) fn decode_path_info(buf: &[u8]) -> Option<PathInfo> {
     if buf.len() < 29 {
         return None;
     }
     let mode = PathMode::from_byte(buf[0]);
     let phase = ConnPhase::from_code(i32::from(buf[1]));
-    let rtt_ms = u64::from_le_bytes([
-        buf[2], buf[3], buf[4], buf[5], buf[6], buf[7], buf[8], buf[9],
-    ]);
+    let rtt_ms = read_u64_le(buf, 2);
     Some(PathInfo { mode, phase, rtt_ms })
 }

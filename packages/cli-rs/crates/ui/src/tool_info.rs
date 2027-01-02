@@ -103,7 +103,125 @@ pub fn execute_calls(value: &Value) -> Vec<ExecuteCall> {
 }
 
 pub fn execute_call_summary(call: &ExecuteCall) -> String {
+    let raw_model = call.input.as_ref().and_then(|m| m.get("model")).and_then(Value::as_str);
+    if let Some(summary) = model_tool_summary(
+        ToolKind::of(&call.tool),
+        |k| call.input.as_ref().and_then(|m| m.get(k)),
+        call.status == ExecuteStatus::Running,
+        raw_model,
+    ) {
+        return summary;
+    }
     call_summary(&call.tool, call.input.iter().flatten())
+}
+
+/// Shared one-line summary for `generate_text`, `generate_image`, `generate_video`, and `classify`
+/// (both direct calls and Code Mode `execute` inner calls). `model` is the already-formatted
+/// display label for an explicit `input.model` override, or `None` when inherited.
+pub fn model_tool_summary<'a>(
+    kind: ToolKind,
+    get: impl Fn(&str) -> Option<&'a Value>,
+    running: bool,
+    model: Option<&str>,
+) -> Option<String> {
+    let title = match (kind, running) {
+        (ToolKind::GenerateText, true) => "Generating text",
+        (ToolKind::GenerateText, false) => "Generate text",
+        (ToolKind::GenerateImage, true) => "Generating image",
+        (ToolKind::GenerateImage, false) => "Generate image",
+        (ToolKind::GenerateVideo, true) => "Generating video",
+        (ToolKind::GenerateVideo, false) => "Generate video",
+        (ToolKind::Classify, true) => "Classifying",
+        (ToolKind::Classify, false) => "Classify",
+        _ => return None,
+    };
+    let files_label = (kind == ToolKind::Classify).then(|| get("files").and_then(files_summary)).flatten();
+    let subject = match kind {
+        ToolKind::Classify => get("input")
+            .and_then(|v| match v {
+                Value::String(s) => first_non_empty_line(s),
+                Value::Array(parts) => parts.iter().find_map(|p| {
+                    p.as_str().or_else(|| p.get("text").and_then(Value::as_str)).and_then(first_non_empty_line)
+                }),
+                _ => None,
+            })
+            .or(files_label.as_deref()),
+        _ => get("prompt").and_then(Value::as_str).and_then(first_non_empty_line),
+    };
+    let mut out = title.to_owned();
+    if let Some(sub) = subject {
+        let sub = collapse_whitespace(sub);
+        let sub = truncate_width(&sub, 64);
+        out.push_str(&format!(" \"{sub}\""));
+    }
+    if kind == ToolKind::Classify
+        && let Some(qs) = get("questions").and_then(Value::as_array)
+    {
+        let names: Vec<&str> = qs
+            .iter()
+            .filter_map(|q| q.get("name").and_then(Value::as_str).map(str::trim))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !names.is_empty() {
+            let shown = if names.len() <= 4 {
+                names.join(", ")
+            } else {
+                format!("{}, +{}", names[..3].join(", "), names.len() - 3)
+            };
+            out.push_str(&format!(" ({shown})"));
+        }
+    }
+    let mut tail = Vec::new();
+    if matches!(kind, ToolKind::GenerateImage | ToolKind::GenerateVideo)
+        && let Some(aspect) = get("aspect").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty())
+    {
+        tail.push(aspect.to_owned());
+    }
+    if kind == ToolKind::GenerateVideo
+        && let Some(dur) = get("duration").and_then(finite_number).filter(|d| *d > 0.0)
+    {
+        tail.push(if dur.fract() == 0.0 { format!("{}s", dur as u64) } else { format!("{dur:.1}s") });
+    }
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        tail.push(m.to_owned());
+    }
+    for item in tail {
+        out.push_str(" · ");
+        out.push_str(&item);
+    }
+    Some(out)
+}
+
+/// Icon and pending placeholder for a model tool (`generate_*` / `classify`).
+pub fn model_tool_chrome(kind: ToolKind) -> Option<(&'static str, &'static str)> {
+    match kind {
+        ToolKind::GenerateText => Some(("✦", "Generating text…")),
+        ToolKind::GenerateImage => Some(("✦", "Generating image…")),
+        ToolKind::GenerateVideo => Some(("✦", "Generating video…")),
+        ToolKind::Classify => Some(("◇", "Classifying…")),
+        _ => None,
+    }
+}
+
+fn files_summary(value: &Value) -> Option<String> {
+    let names: Vec<&str> = value
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let raw = item.as_str()?.trim();
+            if raw.is_empty() {
+                return None;
+            }
+            let clean = raw.split(['?', '#']).next().unwrap_or(raw);
+            Some(clean.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(raw))
+        })
+        .collect();
+    let first = *names.first()?;
+    Some(if names.len() == 1 { first.to_owned() } else { format!("{first}, +{}", names.len() - 1) })
+}
+
+fn first_non_empty_line(s: &str) -> Option<&str> {
+    s.lines().map(str::trim).find(|l| !l.is_empty())
 }
 
 /// `fitExecuteCallSummary`: [`execute_call_summary`] in `max_width` cells, keeping the host of each `http(s)` URL
@@ -111,6 +229,9 @@ pub fn execute_call_summary(call: &ExecuteCall) -> String {
 /// last. A summary that fits, or has no URL argument, is unchanged.
 pub fn fit_execute_call_summary(call: &ExecuteCall, max_width: usize) -> String {
     let full = execute_call_summary(call);
+    if model_tool_chrome(ToolKind::of(&call.tool)).is_some() {
+        return full;
+    }
     let Some(mut overflow) = string_width(&full).checked_sub(max_width).filter(|&over| over > 0 && max_width > 0)
     else {
         return full;

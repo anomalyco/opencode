@@ -1,7 +1,9 @@
 //! Expandable nested calls and code-mode execution results.
 
 use opencode_api::generated::{SessionID, SessionMessageAssistantContentItem, SessionMessageInfo};
-use opencode_tui_ui::tool_info::{ExecuteCall, ExecuteStatus, execute_calls, fit_execute_call_summary};
+use opencode_tui_ui::tool_info::{
+    ExecuteCall, ExecuteStatus, ToolKind, execute_calls, fit_execute_call_summary, model_tool_summary,
+};
 
 use super::dispatch::{BlockTool, ICON_WIDTH, Inline, InlineTool, Props, Status, content_width};
 use super::patch;
@@ -135,12 +137,15 @@ impl Execute {
             }
         }
         for (index, call) in calls.into_iter().enumerate() {
+            let raw_model = call.input.as_ref().and_then(|m| m.get("model")).and_then(Value::as_str);
+            let find = |provider: &str, model: &str| cx.tui.local.find_model(cx.models, provider, model);
+            let model = super::subagent::model_label(raw_model, find);
             match rows.get(index) {
-                Some(row) => row.set(call, width),
+                Some(row) => row.set(call, model, width),
                 None => {
                     let expanded = cx.toggles.switch();
                     expanded.key(format!("execute {} {index}", props.part.id));
-                    let row = Call::new(&inner.app, &inner.theme, call, expanded, width);
+                    let row = Call::new(&inner.app, &inner.theme, call, model, expanded, width);
                     inner.calls.add(row.root());
                     rows.push(row);
                 }
@@ -216,6 +221,7 @@ struct CallInner {
     text: Text,
     details: View,
     call: RefCell<ExecuteCall>,
+    model: RefCell<Option<String>>,
     expanded: Switch,
     hover: Cell<bool>,
     /// The summary's width, which a URL argument's summary fits in to keep its host.
@@ -226,7 +232,14 @@ struct CallInner {
 const CALL_PADDING: u16 = 3;
 
 impl Call {
-    fn new(app: &App, theme: &opencode_tui_ui::theme::Live, call: ExecuteCall, expanded: Switch, width: usize) -> Self {
+    fn new(
+        app: &App,
+        theme: &opencode_tui_ui::theme::Live,
+        call: ExecuteCall,
+        model: Option<String>,
+        expanded: Switch,
+        width: usize,
+    ) -> Self {
         let icon = Text::new(app, "").width(ICON_WIDTH).shrink(0.0);
         let text = Text::new(app, "").grow(1.0).wrap(WrapMode::None).truncate(true);
         let details = View::new(app)
@@ -248,6 +261,7 @@ impl Call {
             text,
             details,
             call: RefCell::new(call),
+            model: RefCell::new(model),
             expanded,
             hover: Cell::new(false),
             width: Cell::new(width),
@@ -273,11 +287,12 @@ impl Call {
         &self.0.root
     }
 
-    fn set(&self, call: ExecuteCall, width: usize) {
-        if *self.0.call.borrow() == call && self.0.width.get() == width {
+    fn set(&self, call: ExecuteCall, model: Option<String>, width: usize) {
+        if *self.0.call.borrow() == call && *self.0.model.borrow() == model && self.0.width.get() == width {
             return;
         }
         *self.0.call.borrow_mut() = call;
+        *self.0.model.borrow_mut() = model;
         self.0.width.set(width);
         self.0.paint();
     }
@@ -310,10 +325,16 @@ impl CallInner {
         self.icon.fg(color);
         self.icon.set_text(if call.status == ExecuteStatus::Error { "✗" } else { "›" });
         self.text.fg(color);
+        let summary = model_tool_summary(
+            ToolKind::of(&call.tool),
+            |k| call.input.as_ref().and_then(|m| m.get(k)),
+            call.status == ExecuteStatus::Running,
+            self.model.borrow().as_deref(),
+        );
         self.text.set_text(if expanded {
-            call.tool.clone()
+            summary.unwrap_or_else(|| call.tool.clone())
         } else {
-            fit_execute_call_summary(&call, self.width.get())
+            summary.unwrap_or_else(|| fit_execute_call_summary(&call, self.width.get()))
         });
         self.details.clear();
         self.details.visible(expanded);

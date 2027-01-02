@@ -16,21 +16,26 @@ type Options = {
 
 const startupDirectory = process.cwd()
 
+/** How long the server gets to shut down before it is killed. */
+const STOP_TIMEOUT = Duration.seconds(3)
+
 function command(password: string, options: Options) {
   const [executable, ...args] = options.command ?? [...selfCommand(), "serve"]
   if (!executable) throw new Error("Failed to resolve standalone server command")
+  // CrossSpawnSpawner strips inherited OTEL_* from child processes; keep them for OpenCode's own server.
+  const otel = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.toUpperCase().startsWith("OTEL_")))
   return ChildProcess.make(executable, [...args, "--stdio", "--port", "0"], {
     cwd: startupDirectory,
     // Explicit entry wins over anything inherited, so a user-exported
     // OPENCODE_PASSWORD cannot shadow the child's lease credential.
-    env: { OPENCODE_PASSWORD: password },
+    env: { ...otel, OPENCODE_PASSWORD: password },
     extendEnv: true,
     // The server treats EOF on this pipe as the end of its ownership lease.
     // The OS closes it even when the TUI is killed before Effect finalizers run.
     stdin: "pipe",
     stderr: process.env.OPENCODE_PRINT_LOGS === "1" ? "inherit" : "ignore",
     killSignal: "SIGTERM",
-    forceKillAfter: "3 seconds",
+    forceKillAfter: STOP_TIMEOUT,
   })
 }
 
@@ -63,6 +68,19 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
       }),
     )
     const ready = yield* Effect.tryPromise(() => decodeReady(output))
+    // End the lease and let the server shut down by itself, so it can save an OAuth token it is refreshing. Releasing
+    // the process signals it instead, and on Windows that kills it at once.
+    yield* Effect.addFinalizer(() =>
+      Stream.run(Stream.empty, proc.stdin).pipe(
+        Effect.ignore,
+        Effect.andThen(proc.exitCode),
+        Effect.timeoutOrElse({
+          duration: STOP_TIMEOUT,
+          orElse: () => proc.kill({ killSignal: "SIGKILL" }),
+        }),
+        Effect.ignore,
+      ),
+    )
     return {
       url: ready.url,
       auth: { type: "basic" as const, username: "opencode", password },

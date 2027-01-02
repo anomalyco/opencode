@@ -32,7 +32,7 @@ test "replays minimax anthropic tool loop interactions" {
         assert s0.tool_names.len() == 1
         assert s0.tool_names[0] == "get_weather"
         let args_v: std.json.Value = std.json.decode<std.json.Value>(s0.tool_args[0].clone())?
-        assert ai.internal.json_str(args_v, "city") == .Some("Paris")
+        assert json_str(args_v, "city") == .Some("Paris")
         assert s0.finish == .Some(.ToolCalls)
         assert s0.usage.input_tokens == 303 + 114
         let ev1: Vec<ai.StreamEvent> = replay_protocol(.Anthropic, c.interactions[1].resp_body.clone(), .Fixed(5u64))?
@@ -98,7 +98,7 @@ test "replays openai responses tool loop identically at chunk boundaries" {
         assert s0a.tool_names.len() == 1
         assert s0a.tool_names[0] == "get_weather"
         let args_v: std.json.Value = std.json.decode<std.json.Value>(s0a.tool_args[0].clone())?
-        assert ai.internal.json_str(args_v, "city") == .Some("Paris")
+        assert json_str(args_v, "city") == .Some("Paris")
         assert s0a.finish == .Some(.ToolCalls)
         let ev1a: Vec<ai.StreamEvent> = replay_protocol(.OpenAiResponses, c.interactions[1].resp_body.clone(), .Fixed(7u64))?
         let ev1b: Vec<ai.StreamEvent> = replay_protocol(.OpenAiResponses, c.interactions[1].resp_body.clone(), .Fixed(65536u64))?
@@ -147,7 +147,7 @@ test "replays google gemini tool call with thought signature" {
         assert s.tool_names.len() == 1
         assert s.tool_names[0] == "lookup_weather"
         let args_v: std.json.Value = std.json.decode<std.json.Value>(s.tool_args[0].clone())?
-        assert ai.internal.json_str(args_v, "city") == .Some("Paris")
+        assert json_str(args_v, "city") == .Some("Paris")
         assert s.tool_has_sig[0] == true
         assert s.finish == .Some(.ToolCalls)
         assert s.usage.input_tokens == 39
@@ -201,24 +201,24 @@ test "replays openai chat text, reasoning, tool call, parallel signatures, and t
     airo_encode_row_line("inline/parallel.json", .OpenAiChat, 0u64, rep, mut line_buf)
     let line_str: str = line_buf.to_str()?
     let decoded: std.json.Value = std.json.decode<std.json.Value>(line_str.trim())?
-    assert ai.internal.json_u64(decoded, "text_len") == .Some(0u64)
-    assert ai.internal.json_u64(decoded, "reasoning_len") == .Some(0u64)
-    let tools_ok: bool = match ai.internal.json_get(decoded, "tools") {
+    assert json_u64(decoded, "text_len") == .Some(0u64)
+    assert json_u64(decoded, "reasoning_len") == .Some(0u64)
+    let tools_ok: bool = match json_get(decoded, "tools") {
         .Some(.List { items }) => if items.len() != 2u64 {
             false
         } else {
             let t0: std.json.Value = items.get(0u64)
             let t1: std.json.Value = items.get(1u64)
-            ai.internal.json_str(t0, "id") == .Some("call_a")
-                && ai.internal.json_str(t0, "name") == .Some("get_weather")
-                && ai.internal.json_u64(t0, "args_len") == .Some(16u64)
-                && ai.internal.json_str(t0, "args_sha") == .Some("6e1e312d537bc71b5410b0599f5a508142149e13174c6ee0d1671658845bc67d")
-                && ai.internal.json_bool(t0, "has_sig") == .Some(true)
-                && ai.internal.json_str(t0, "sig_sha") == .Some("bf4e73c52477052894a72fa310389ee6dbe997cb832ebf3338b7c483dbf302a4")
-                && ai.internal.json_str(t1, "id") == .Some("call_b")
-                && ai.internal.json_str(t1, "args_sha") == .Some("40ed420b2bf58d0e736683466f50e24b4c902ccc93df74db423dc6cb6baa326a")
-                && ai.internal.json_bool(t1, "has_sig") == .Some(false)
-                && ai.internal.json_get(t1, "sig_sha").is_none()
+            json_str(t0, "id") == .Some("call_a")
+                && json_str(t0, "name") == .Some("get_weather")
+                && json_u64(t0, "args_len") == .Some(16u64)
+                && json_str(t0, "args_sha") == .Some("6e1e312d537bc71b5410b0599f5a508142149e13174c6ee0d1671658845bc67d")
+                && json_bool(t0, "has_sig") == .Some(true)
+                && json_str(t0, "sig_sha") == .Some("bf4e73c52477052894a72fa310389ee6dbe997cb832ebf3338b7c483dbf302a4")
+                && json_str(t1, "id") == .Some("call_b")
+                && json_str(t1, "args_sha") == .Some("40ed420b2bf58d0e736683466f50e24b4c902ccc93df74db423dc6cb6baa326a")
+                && json_bool(t1, "has_sig") == .Some(false)
+                && json_get(t1, "sig_sha").is_none()
         },
         .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .Some(.Object) | .None => false,
     }

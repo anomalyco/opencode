@@ -7,16 +7,17 @@ import { P2p } from "@opencode/core/machine/p2p"
 import loadBinding, {
   CloseReason,
   MAX_FRAME_BYTES,
-  isPermanentMissingBindingError,
+  SigAlg,
   type Binding,
   type BindOptions,
   type CloseReasonCode,
-  type EnrollReq,
   type EnrollResp,
-  type PairTable,
   type PeerConn,
   type PeerEndpoint,
   type PeerStream,
+  type TokenClaimResult,
+  type TokenLookupKey,
+  type TokenPairTable,
 } from "@opencode/core/machine/p2p-binding"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { KV } from "@opencode/core/kv"
@@ -99,10 +100,11 @@ class MemoryPeerStream implements PeerStream {
 class MockPeerConn implements PeerConn {
   readonly remoteId: string
   readonly remoteKey: Uint8Array
-  readonly remotePeerKey: Uint8Array
+  readonly remotePeerId: Uint8Array
   readonly protocol: string | undefined
   readonly isInitiator = false
   readonly mode = "direct-lan" as const
+  maxFrameBytes?: number
   readonly rttMs = 2
   closed = false
   closeReason: CloseReasonCode | null = null
@@ -115,7 +117,7 @@ class MockPeerConn implements PeerConn {
 
   constructor(remoteKey: Uint8Array, protocol: string | undefined) {
     this.remoteKey = remoteKey
-    this.remotePeerKey = remoteKey
+    this.remotePeerId = remoteKey
     this.remoteId = Buffer.from(remoteKey).toString("hex")
     this.protocol = protocol
   }
@@ -177,6 +179,25 @@ async function readAllFromStream(stream: MemoryPeerStream): Promise<Buffer> {
   return Buffer.concat(chunks)
 }
 
+function makeMockLookupKey(): TokenLookupKey {
+  return {
+    lookupSeed: new Uint8Array(32),
+    lookupIdentity: {
+      sigAlg: SigAlg.Ed25519,
+      publicKey: new Uint8Array(32),
+      peerId: new Uint8Array(32),
+      id: "00".repeat(32),
+      sign: async () => new Uint8Array(64),
+    },
+    lookupPub: new Uint8Array(32),
+    lookupPubHex: "00".repeat(32),
+    lookupId: new Uint8Array(32),
+    lookupIdHex: "00".repeat(32),
+    psk: new Uint8Array(32),
+    wipe() {},
+  }
+}
+
 function makeMockBinding(state: {
   bindOptions?: BindOptions
   signalAuthed: boolean
@@ -186,7 +207,9 @@ function makeMockBinding(state: {
 }): Binding {
   const endpoint: PeerEndpoint = {
     id: "server-id",
+    sigAlg: SigAlg.Ed25519,
     publicKey: new Uint8Array(32).fill(7),
+    peerId: Identity.peerId(new Uint8Array(32).fill(7)),
     udpPort: 40000,
     udpPortV6: 40001,
     signal: {
@@ -198,7 +221,7 @@ function makeMockBinding(state: {
       async pairPublish(opts) {
         state.published.push({ seq: opts.seq, status: opts.status, ttlSecs: opts.ttlSecs })
         return {
-          lookupPubHex: "00".repeat(32),
+          lookupIdHex: "00".repeat(32),
           seq: opts.seq,
           status: opts.status,
           ttlSecs: opts.ttlSecs ?? 300,
@@ -243,44 +266,45 @@ function makeMockBinding(state: {
       },
     },
     pair: {
-      PAIR_ALPN: "opencode-pair/1",
-      encodePairCode: () => "alpha-beta-gamma-delta",
-      parsePairCode: (s) => s.trim().toLowerCase(),
-      hashPairCode: () => new Uint8Array(32),
-      lookupBuckets: () => [1n, 0n, 2n],
-      deriveLookupKey: () => ({
-        bucket: 1n,
-        seed: new Uint8Array(32),
-        publicKey: new Uint8Array(32),
-        keyHash: new Uint8Array(32),
-        wipe() {},
-      }),
-      PairTable: class implements PairTable {
-        insert() {
-          return 1n
-        }
-        claimHello() {
-          return { pairId: 1n, hostHello: new Uint8Array([1]) }
-        }
-        recvConfirm() {
-          return new Uint8Array([2])
-        }
-        recvEnroll(): EnrollReq {
-          return { ed25519Pub: new Uint8Array(32), role: "client", name: "test", platform: "darwin" }
-        }
-        sendEnrollResp() {
-          return new Uint8Array([3])
-        }
-        state() {
-          return "completed" as const
-        }
-        cancel() {
-          return true
+      TOKEN_PAIR_PROTOCOL: "opencode-pair-token/2",
+      PAIR_TOKEN_BYTES: 16,
+      PAIR_TOKEN_LENGTH: 22,
+      TOKEN_PAIR_DEFAULT_TTL_MS: 300_000,
+      TOKEN_PAIR_DEFAULT_MAX_ACTIVE: 8,
+      encodePairToken: () => "ABEiM0RVZneImaq7zN3u_w",
+      generatePairToken: () => "ABEiM0RVZneImaq7zN3u_w",
+      parsePairToken: () => new Uint8Array(16),
+      deriveTokenLookupKey: async () => makeMockLookupKey(),
+      TokenPairTable: class implements TokenPairTable {
+        activeCount() {
+          return 0
         }
         prune() {
           return 0
         }
-        free() {}
+        state() {
+          return "completed" as const
+        }
+        async insert() {
+          return { id: { slot: 0, gen: 1 }, keys: makeMockLookupKey() }
+        }
+        async claim(): Promise<TokenClaimResult> {
+          const devicePub = new Uint8Array(32)
+          const devicePeerId = Identity.peerId(devicePub)
+          return {
+            id: { slot: 0, gen: 1 },
+            req: { deviceSigAlg: SigAlg.Ed25519, devicePub, role: "client", name: "test", platform: "darwin" },
+            devicePeerId,
+            devicePeerIdHex: Buffer.from(devicePeerId).toString("hex"),
+          }
+        }
+        async respond() {
+          return new Uint8Array([3])
+        }
+        cancel() {
+          return true
+        }
+        wipe() {}
       },
     },
   }
@@ -307,25 +331,12 @@ describe("p2p-binding", () => {
     const loaded = await loadBinding()
     if (loaded !== undefined) {
       expect(typeof loaded.bun.bind).toBe("function")
-      expect(typeof loaded.pair.PairTable).toBe("function")
-      expect(loaded.pair.encodePairCode()).toMatch(/^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/)
+      expect(typeof loaded.pair.TokenPairTable).toBe("function")
+      expect(loaded.pair.TOKEN_PAIR_PROTOCOL).toBe("opencode-pair-token/2")
+      expect(loaded.pair.generatePairToken()).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/)
     } else {
       expect(loaded).toBeUndefined()
     }
-  })
-
-  test("identifies permanent missing-binding errors", () => {
-    const modNotFound = Object.assign(new Error("Cannot find module '@anomaly/p2p/bun'"), {
-      code: "MODULE_NOT_FOUND",
-    })
-    const dlopen = Object.assign(new Error("dlopen failed"), { code: "ERR_DLOPEN_FAILED" })
-    const bunFfi = new Error("Module bun:ffi is not available")
-    const transient = new Error("ECONNREFUSED")
-
-    expect(isPermanentMissingBindingError(modNotFound)).toBe(true)
-    expect(isPermanentMissingBindingError(dlopen)).toBe(true)
-    expect(isPermanentMissingBindingError(bunFfi)).toBe(true)
-    expect(isPermanentMissingBindingError(transient)).toBe(false)
   })
 })
 
@@ -441,8 +452,8 @@ describe("peerStreamToDuplex HTTP integration", () => {
   })
 })
 
-describe("P2p.carrier MAX_FRAME_BYTES enforcement", () => {
-  it.effect("sends frames <= MAX_FRAME_BYTES and drops frames exceeding MAX_FRAME_BYTES", () =>
+describe("P2p.carrier MAX_FRAME_BYTES chunking", () => {
+  it.effect("sends frames <= MAX_FRAME_BYTES directly and slices larger writes into <= MAX_FRAME_BYTES chunks", () =>
     Effect.gen(function* () {
       const [serverStream, clientStream] = MemoryPeerStream.pair(5)
       const conn = new MockPeerConn(new Uint8Array(32).fill(1), P2p.PROTOCOL_LINK)
@@ -457,16 +468,21 @@ describe("P2p.carrier MAX_FRAME_BYTES enforcement", () => {
       const received = yield* Effect.promise(() => clientStream.read())
       expect(received?.byteLength).toBe(MAX_FRAME_BYTES)
 
-      // Oversized frame (> 65,497 B) invokes drop cleanly without throwing.
-      const tooBig = new Uint8Array(MAX_FRAME_BYTES + 1)
-      yield* c.send(tooBig)
-      expect(dropped).toBe(true)
+      const large = new Uint8Array(MAX_FRAME_BYTES + 10).fill(0xcd)
+      large[MAX_FRAME_BYTES + 9] = 0xef
+      yield* c.send(large)
+      expect(dropped).toBe(false)
+      const part1 = yield* Effect.promise(() => clientStream.read())
+      const part2 = yield* Effect.promise(() => clientStream.read())
+      expect(part1?.byteLength).toBe(MAX_FRAME_BYTES)
+      expect(part2?.byteLength).toBe(10)
+      expect(part2?.[9]).toBe(0xef)
     }),
   )
 })
 
 describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", () => {
-  it.effect("dispatches opencode-pair/1, opencode-link/1, opencode-http/1, enforces roles & boot readiness, and aborts on revoke/policy/shutdown", () =>
+  it.effect("dispatches opencode-pair-token/1, opencode-link/1, opencode-http/1, enforces roles & boot readiness, and aborts on revoke/policy/shutdown", () =>
     Effect.gen(function* () {
       const dir = yield* tmpdirScoped()
       yield* Effect.gen(function* () {
@@ -494,33 +510,47 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         let spoofEnrollPub = false
 
         const pairSteps: string[] = []
-        const mockPairTable: PairTable = {
-          insert: () => 42n,
-          claimHello: (_remoteId, _hello) => {
-            pairSteps.push("claimHello")
-            return { pairId: 42n, hostHello: new Uint8Array([0x11]) }
-          },
-          recvConfirm: (pairId, _remoteId, _confirm) => {
-            pairSteps.push(`recvConfirm:${pairId}`)
-            return new Uint8Array([0x22])
-          },
-          recvEnroll: (pairId, remoteId, _enroll) => {
-            pairSteps.push(`recvEnroll:${pairId}`)
+        let nextGen = 1
+        let pendingCount = 1
+        let seenServerKeyLen = 0
+        const mockPairTable: TokenPairTable = {
+          activeCount: () => pendingCount,
+          prune: () => 0,
+          state: () => "completed",
+          insert: async () => ({ id: { slot: 0, gen: nextGen }, keys: makeMockLookupKey() }),
+          claim: async (reqBytes) => {
+            if (reqBytes[0] === 0xde) {
+              pairSteps.push("claim:junk")
+              throw new Error("bad_mac")
+            }
+            const id = { slot: 0, gen: nextGen++ }
+            pairSteps.push(`claim:${id.slot}:${id.gen}`)
+            const devicePub = spoofEnrollPub ? new Uint8Array(32).fill(0xff) : joinerKey
+            const devicePeerId = spoofEnrollPub ? new Uint8Array(32).fill(0xee) : joinerKey
             return {
-              ed25519Pub: spoofEnrollPub ? new Uint8Array(32).fill(0xff) : remoteId,
-              role: "client",
-              name: "iPhone",
-              platform: "ios",
+              id,
+              req: {
+                deviceSigAlg: SigAlg.Ed25519,
+                devicePub,
+                role: "client",
+                name: "iPhone",
+                platform: "ios",
+              },
+              devicePeerId,
+              devicePeerIdHex: Buffer.from(devicePeerId).toString("hex"),
             }
           },
-          sendEnrollResp: (pairId, _resp) => {
-            pairSteps.push(`sendEnrollResp:${pairId}`)
+          respond: async (id, serverKey, _resp) => {
+            seenServerKeyLen = serverKey instanceof Uint8Array ? serverKey.byteLength : serverKey.publicKey.byteLength
+            pendingCount = Math.max(0, pendingCount - 1)
+            pairSteps.push(`respond:${id.slot}:${id.gen}`)
             return new Uint8Array([0x33])
           },
-          state: () => "completed",
-          cancel: () => true,
-          prune: () => 0,
-          free: () => {},
+          cancel: (id) => {
+            pairSteps.push(`cancel:${id.slot}:${id.gen}`)
+            return true
+          },
+          wipe: () => {},
         }
 
         const emittedSockets: P2p.PeerHttpSocket[] = []
@@ -533,6 +563,7 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         })
 
         const enrolledResp: EnrollResp = {
+          serverSigAlg: SigAlg.Ed25519,
           serverPub: new Uint8Array(32).fill(7),
           deviceId: "dev_paired1",
           assignedName: "iPhone",
@@ -560,7 +591,6 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           onEnroll: async () => ({
             ok: true,
             resp: enrolledResp,
-            publishUsed: { lookupSeed: new Uint8Array(32).fill(9), seq: 2, ttlSecs: 300 },
           }),
           onLink: (device) =>
             Effect.sync(() => {
@@ -593,15 +623,27 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         expect(yield* auth(unknownKey, P2p.PROTOCOL_LINK)).toBe(CloseReason.Revoked)
         expect(yield* auth(unknownKey, P2p.PROTOCOL_PAIR)).toBeNull()
 
-        // Once server is ready, opencode-http/1 admits client + desktop and rejects worker with WrongRole.
+        // Once server is ready, opencode-http/1 admits client and rejects non-client roles with WrongRole.
         serverReady = true
         expect(yield* auth(clientKey, P2p.PROTOCOL_HTTP)).toBeNull()
-        expect(yield* auth(desktopKey, P2p.PROTOCOL_HTTP)).toBeNull()
+        expect(yield* auth(desktopKey, P2p.PROTOCOL_HTTP)).toBe(CloseReason.WrongRole)
         expect(yield* auth(desktopKey, P2p.PROTOCOL_LINK)).toBe(CloseReason.WrongRole)
         expect(yield* auth(workerKey, P2p.PROTOCOL_HTTP)).toBe(CloseReason.WrongRole)
         expect(yield* auth(unknownKey, P2p.PROTOCOL_HTTP)).toBe(CloseReason.Revoked)
 
-        // 2. opencode-pair/1 handshake completes and publishes `used`.
+        // 2a. Junk TokenReq aborts without burning/cancelling the pending token.
+        const junkConn = new MockPeerConn(unknownKey, P2p.PROTOCOL_PAIR)
+        yield* Effect.promise(async () => {
+          const [pairServerStream, pairJoinerStream] = MemoryPeerStream.pair(9)
+          junkConn.pushInboundStream(pairServerStream)
+          onConnection(junkConn)
+          await pairJoinerStream.write(new Uint8Array([0xde, 0xad]))
+          await new Promise((r) => setTimeout(r, 10))
+        })
+        expect(junkConn.abortedWith).toEqual([{ reason: CloseReason.Aborted, lingerMs: undefined }])
+        expect(mockPairTable.activeCount()).toBe(1)
+
+        // 2b. 1-RTT opencode-pair-token/1 handshake completes and publishes `used`.
         yield* Effect.promise(async () => {
           const pairConn = new MockPeerConn(joinerKey, P2p.PROTOCOL_PAIR)
           const [pairServerStream, pairJoinerStream] = MemoryPeerStream.pair(10)
@@ -609,18 +651,14 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           onConnection(pairConn)
 
           await pairJoinerStream.write(new Uint8Array([0x01]))
-          expect(await pairJoinerStream.read()).toEqual(new Uint8Array([0x11]))
-          await pairJoinerStream.write(new Uint8Array([0x02]))
-          expect(await pairJoinerStream.read()).toEqual(new Uint8Array([0x22]))
-          await pairJoinerStream.write(new Uint8Array([0x03]))
           expect(await pairJoinerStream.read()).toEqual(new Uint8Array([0x33]))
           expect(await pairJoinerStream.read()).toBeNull()
           await new Promise((r) => setTimeout(r, 10))
         })
-        expect(pairSteps).toEqual(["claimHello", "recvConfirm:42", "recvEnroll:42", "sendEnrollResp:42"])
-        expect(mockState.published).toEqual([{ seq: 2, status: "used", ttlSecs: 300 }])
+        expect(seenServerKeyLen).toBe(32)
+        expect(pairSteps).toEqual(["claim:junk", "claim:0:1", "respond:0:1"])
 
-        // 2b. opencode-pair/1 aborts with IdentityMismatch if EnrollReq.ed25519Pub != conn.remotePeerKey.
+        // 2c. opencode-pair-token/1 cancels the claimed slot and aborts with IdentityMismatch if EnrollReq.ed25519Pub != conn.remotePeerKey.
         spoofEnrollPub = true
         const spoofConn = new MockPeerConn(joinerKey, P2p.PROTOCOL_PAIR)
         yield* Effect.promise(async () => {
@@ -628,13 +666,10 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           spoofConn.pushInboundStream(pairServerStream)
           onConnection(spoofConn)
           await pairJoinerStream.write(new Uint8Array([0x01]))
-          await pairJoinerStream.read()
-          await pairJoinerStream.write(new Uint8Array([0x02]))
-          await pairJoinerStream.read()
-          await pairJoinerStream.write(new Uint8Array([0x03]))
           await new Promise((r) => setTimeout(r, 10))
         })
         expect(spoofConn.abortedWith).toEqual([{ reason: CloseReason.IdentityMismatch, lingerMs: undefined }])
+        expect(pairSteps).toEqual(["claim:junk", "claim:0:1", "respond:0:1", "claim:0:2", "cancel:0:2"])
         spoofEnrollPub = false
 
         // 2c. opencode-link/1 dispatches worker connections and rejects client role.
@@ -739,6 +774,244 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         yield* handle!.shutdown()
         expect(conn.abortedWith).toEqual([{ reason: CloseReason.Shutdown, lingerMs: 150 }])
         expect(mockState.closedWith).toEqual([{ reason: CloseReason.Shutdown, lingerMs: 150 }])
+      }).pipe(Effect.provide(tempIdentityLayers(dir.path)))
+    }),
+  )
+
+  it.effect("rolls back pairing on TokenResp write failure, aborts when commit returns false, and enforces isEnabled on subsequent HTTP streams", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      yield* Effect.gen(function* () {
+        const mockState = {
+          bindOptions: undefined as BindOptions | undefined,
+          signalAuthed: true,
+          published: [] as Array<{ seq: number; status: string; ttlSecs?: number }>,
+          updatedRelays: [] as Array<readonly string[]>,
+          closedWith: [] as Array<{ reason?: CloseReasonCode; lingerMs?: number }>,
+        }
+        const binding = makeMockBinding(mockState)
+        const clientKey = new Uint8Array(randomBytes(32))
+        const clientKeyB64 = Buffer.from(clientKey).toString("base64url")
+        const joinerKey = new Uint8Array(randomBytes(32))
+
+        let enabled = true
+        let nextGen = 1
+        let commitResult = true
+        let rollbacks = 0
+        let commits = 0
+        const pairTable: TokenPairTable = {
+          activeCount: () => 1,
+          prune: () => 0,
+          state: () => "completed",
+          insert: async () => ({ id: { slot: 0, gen: nextGen }, keys: makeMockLookupKey() }),
+          claim: async () => ({
+            id: { slot: 0, gen: nextGen++ },
+            req: { deviceSigAlg: SigAlg.Ed25519, devicePub: joinerKey, role: "client", name: "Phone", platform: "ios" },
+            devicePeerId: joinerKey,
+            devicePeerIdHex: Buffer.from(joinerKey).toString("hex"),
+          }),
+          respond: async () => new Uint8Array([0x33]),
+          cancel: () => true,
+          wipe: () => {},
+        }
+
+        const firstSocket = Promise.withResolvers<P2p.PeerHttpSocket>()
+        const emitted: P2p.PeerHttpSocket[] = []
+
+        const handle = yield* P2p.listen({
+          relays: ["wss://p2p.anoma.ly/ws"],
+          isEnabled: () => enabled,
+          lookupDevice: (key) =>
+            Buffer.from(key).toString("base64url") === clientKeyB64
+              ? { id: "dev_1", role: "client", key: clientKeyB64, name: null, platform: null }
+              : undefined,
+          pairTable,
+          onEnroll: async () => ({
+            ok: true,
+            resp: {
+              serverSigAlg: SigAlg.Ed25519,
+              serverPub: new Uint8Array(32).fill(7),
+              deviceId: "dev_new",
+              assignedName: "Phone",
+              relayUrls: [],
+            },
+            commit: async () => {
+              commits += 1
+              return commitResult
+            },
+            rollback: async () => {
+              rollbacks += 1
+            },
+          }),
+          emitConnection: (socket) => {
+            socket.on("error", () => {})
+            emitted.push(socket)
+            firstSocket.resolve(socket)
+          },
+        }).pipe(
+          Effect.provideService(P2p.Testing, {
+            offline: false,
+            load: async () => binding,
+            watch: () => {},
+          }),
+        )
+        expect(handle).toBeDefined()
+        const onConnection = mockState.bindOptions!.onConnection!
+
+        const waitClose = (conn: MockPeerConn) =>
+          conn.closed
+            ? Promise.resolve(conn.closeReason)
+            : new Promise<CloseReasonCode | null>((resolve) => {
+                conn.onClose((reason) => resolve(reason))
+              })
+
+        // 1. commit() runs before TokenResp is written; write failure triggers rollback without publishing `used`.
+        const failConn = new MockPeerConn(joinerKey, P2p.PROTOCOL_PAIR)
+        const [failServerStream, failJoinerStream] = MemoryPeerStream.pair(1)
+        failServerStream.write = async () => {
+          throw new Error("broken stream")
+        }
+        failConn.pushInboundStream(failServerStream)
+        const failClosed = waitClose(failConn)
+        onConnection(failConn)
+        yield* Effect.promise(() => failJoinerStream.write(new Uint8Array([0x01])))
+        expect(yield* Effect.promise(() => failClosed)).toBe(CloseReason.Aborted)
+        expect(commits).toBe(1)
+        expect(rollbacks).toBe(1)
+        expect(mockState.published).toEqual([])
+
+        // 2. commit() returning false aborts without writing TokenResp or publishing `used`.
+        commitResult = false
+        const rejectConn = new MockPeerConn(joinerKey, P2p.PROTOCOL_PAIR)
+        const [rejectServerStream, rejectJoinerStream] = MemoryPeerStream.pair(2)
+        let rejectWrites = 0
+        const origRejectWrite = rejectServerStream.write.bind(rejectServerStream)
+        rejectServerStream.write = async (bytes) => {
+          rejectWrites += 1
+          return origRejectWrite(bytes)
+        }
+        rejectConn.pushInboundStream(rejectServerStream)
+        const rejectClosed = waitClose(rejectConn)
+        onConnection(rejectConn)
+        yield* Effect.promise(() => rejectJoinerStream.write(new Uint8Array([0x01])))
+        expect(yield* Effect.promise(() => rejectClosed)).toBe(CloseReason.Aborted)
+        expect(commits).toBe(2)
+        expect(rejectWrites).toBe(0)
+        expect(mockState.published).toEqual([])
+
+        // 3. Disabling isEnabled() rejects subsequent streams on an already-established opencode-http/1 connection.
+        const httpConn = new MockPeerConn(clientKey, P2p.PROTOCOL_HTTP)
+        const [s1] = MemoryPeerStream.pair(3)
+        httpConn.pushInboundStream(s1)
+        onConnection(httpConn)
+        yield* Effect.promise(() => firstSocket.promise)
+        expect(emitted.length).toBe(1)
+
+        enabled = false
+        const httpClosed = waitClose(httpConn)
+        const [s2] = MemoryPeerStream.pair(4)
+        httpConn.pushInboundStream(s2)
+        expect(yield* Effect.promise(() => httpClosed)).toBe(CloseReason.Transient)
+        expect(emitted.length).toBe(1)
+      }).pipe(Effect.provide(tempIdentityLayers(dir.path)))
+    }),
+  )
+
+  it.effect("updates offline dynamically in updateRelays, honors conn.maxFrameBytes on HTTP, and closes PeerConn on errors", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      yield* Effect.gen(function* () {
+        const mockState: {
+          bindOptions?: BindOptions
+          signalAuthed: boolean
+          published: Array<{ seq: number; status: string; ttlSecs?: number }>
+          updatedRelays: Array<readonly string[]>
+          closedWith: Array<{ reason?: CloseReasonCode; lingerMs?: number }>
+        } = { signalAuthed: true, published: [], updatedRelays: [], closedWith: [] }
+        const binding = makeMockBinding(mockState)
+        const clientKey = new Uint8Array(32).fill(0x21)
+        const workerKey = new Uint8Array(32).fill(0x22)
+        let throwPolicy = false
+        const emittedSocket = Promise.withResolvers<P2p.PeerHttpSocket>()
+
+        const handle = yield* P2p.listen({
+          relays: [],
+          isPolicyAllowed: () => {
+            if (throwPolicy) throw new Error("policy boom")
+            return true
+          },
+          lookupDevice: (key) => {
+            if (Buffer.compare(key, clientKey) === 0) {
+              return { id: "dev_c", role: "client", key: "kc", name: "C", platform: null }
+            }
+            if (Buffer.compare(key, workerKey) === 0) {
+              return { id: "w1", role: "worker", key: "kw", name: "w1", platform: null }
+            }
+            return undefined
+          },
+          emitConnection: (sock) => {
+            sock.on("error", () => {})
+            emittedSocket.resolve(sock)
+          },
+        }).pipe(
+          Effect.provideService(P2p.Testing, {
+            offline: false,
+            load: async () => binding,
+            watch: () => {},
+          }),
+        )
+        expect(handle).toBeDefined()
+
+        // Started with relays: [] -> offline; updateRelays toggles offline dynamically.
+        mockState.signalAuthed = true
+        expect(yield* handle!.pairPublish(new Uint8Array(32), 1, "open", 300)).toBeUndefined()
+        yield* handle!.updateRelays(["wss://relay.example/ws"])
+        expect(yield* handle!.pairPublish(new Uint8Array(32), 2, "open", 300)).toBeDefined()
+        yield* handle!.updateRelays([])
+        expect(yield* handle!.pairPublish(new Uint8Array(32), 3, "open", 300)).toBeUndefined()
+
+        const onConnection = mockState.bindOptions!.onConnection!
+        const waitClose = (conn: MockPeerConn) =>
+          conn.closed
+            ? Promise.resolve(conn.closeReason)
+            : new Promise<CloseReasonCode | null>((resolve) => {
+                conn.onClose((reason) => resolve(reason))
+              })
+
+        // opencode-http/1 honors conn.maxFrameBytes.
+        const httpConn = new MockPeerConn(clientKey, P2p.PROTOCOL_HTTP)
+        httpConn.maxFrameBytes = 100
+        const [srvStream] = MemoryPeerStream.pair(10)
+        const writtenSizes: number[] = []
+        srvStream.write = async (bytes) => {
+          writtenSizes.push(bytes.byteLength)
+        }
+        httpConn.pushInboundStream(srvStream)
+        onConnection(httpConn)
+        const sock = yield* Effect.promise(() => emittedSocket.promise)
+        yield* Effect.promise(
+          () =>
+            new Promise<void>((resolve, reject) => {
+              sock.write(Buffer.alloc(250, 0x41), (err) => (err ? reject(err) : resolve()))
+            }),
+        )
+        expect(writtenSizes).toEqual([100, 100, 50])
+
+        // handleLinkConnection closes PeerConn when acceptStream rejects.
+        const linkConn = new MockPeerConn(workerKey, P2p.PROTOCOL_LINK)
+        linkConn.acceptStream = async () => {
+          throw new Error("accept failed")
+        }
+        const linkClosed = waitClose(linkConn)
+        onConnection(linkConn)
+        expect(yield* Effect.promise(() => linkClosed)).toBe(CloseReason.Aborted)
+
+        // onConnection closes PeerConn when policy check throws.
+        throwPolicy = true
+        const errConn = new MockPeerConn(clientKey, P2p.PROTOCOL_HTTP)
+        const errClosed = waitClose(errConn)
+        onConnection(errConn)
+        expect(yield* Effect.promise(() => errClosed)).toBe(CloseReason.Aborted)
       }).pipe(Effect.provide(tempIdentityLayers(dir.path)))
     }),
   )

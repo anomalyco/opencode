@@ -11,14 +11,28 @@ if (!catalog || !binary) throw new Error("Usage: OPENCODE_MODELS_SNAPSHOT=<catal
 
 const providers: Record<string, { env?: string[] }> = await Bun.file(catalog).json()
 const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "opencode-catalog-smoke-")))
-// Credentials for every provider make the model list cover the whole catalog.
+const config = path.join(root, "opencode.json")
+// Enable every provider in config instead of setting fake credentials, so plugins do not start live
+// model-list refreshes (Copilot's pending `auto` model otherwise races a 401 on the fake token).
+// OpenCode hides paid models without a non-public apiKey; setting it in config avoids a Console connection.
+await Bun.write(
+  config,
+  JSON.stringify({
+    providers: Object.fromEntries(
+      Object.keys(providers).map((id) => [id, id === "opencode" ? { settings: { apiKey: "smoke" } } : {}]),
+    ),
+  }),
+)
+const credentials = new Set(Object.values(providers).flatMap((provider) => provider.env ?? []))
 const env = {
-  ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("OPENCODE_MODELS"))),
   ...Object.fromEntries(
-    Object.values(providers).flatMap((provider) => (provider.env ?? []).map((key) => [key, "smoke"])),
+    Object.entries(process.env).filter(
+      ([key]) => !key.startsWith("OPENCODE_MODELS") && !key.startsWith("OPENCODE_CONFIG") && !credentials.has(key),
+    ),
   ),
   HOME: root,
   USERPROFILE: root,
+  OPENCODE_CONFIG: config,
   OPENCODE_DB: path.join(root, "opencode.db"),
   OPENCODE_DISABLE_MODELS_FETCH: "1",
   XDG_CACHE_HOME: path.join(root, "cache"),

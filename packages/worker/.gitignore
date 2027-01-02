@@ -1,5 +1,6 @@
 .blood/
 .blood-*/
 .build/
-opencode-worker
-opencode-worker-bin
+opencode-link
+opencode-link.exe
+opencode-link-bin

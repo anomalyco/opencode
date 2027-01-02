@@ -7,12 +7,10 @@ mod stream;
 mod worker;
 
 use std::collections::{BTreeMap, VecDeque, btree_map::Entry};
-use std::net::TcpStream;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tungstenite::WebSocket;
-use tungstenite::stream::MaybeTlsStream;
+use crate::client::ClientWebSocket;
 
 use super::http::{AbortHandle, AbortWaitLease};
 use super::stream_wire::{
@@ -313,7 +311,7 @@ impl ClientMux {
 
     /// Spawns the dedicated `browser-stream-mux` I/O worker thread for `ws`.
     pub fn spawn(
-        ws: WebSocket<MaybeTlsStream<TcpStream>>,
+        ws: ClientWebSocket,
         cfg: MuxConfig,
         on_closed: Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>,
     ) -> Result<Arc<Self>, String> {

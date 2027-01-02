@@ -137,7 +137,7 @@ pub fn execute_fs_call(call: worker_proto.FileCall, max_message: u64) -> worker_
             worker_proto.FsResult.Stat { info }
         }
         .List { path } => {
-            let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            let st = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch { e => { fail io_to_fs_error(e, path) } }
             if !(st.kind is .Dir) {
                 fail worker_proto.FsError {
                     kind: worker_proto.FsErrorKind.WrongKind,
@@ -156,7 +156,7 @@ pub fn execute_fs_call(call: worker_proto.FileCall, max_message: u64) -> worker_
             worker_proto.FsResult.List { entries }
         }
         .Read { path, range } => {
-            let st = try { std.sys.Fs.stat(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            let st = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch { e => { fail io_to_fs_error(e, path) } }
             if !(st.kind is .File) {
                 fail worker_proto.FsError {
                     kind: worker_proto.FsErrorKind.WrongKind,
@@ -208,9 +208,25 @@ pub fn execute_fs_call(call: worker_proto.FileCall, max_message: u64) -> worker_
                 }
             }
             let bytes = try { std.sys.Fs.read(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            if bytes.len() > cap {
+                fail worker_proto.FsError {
+                    kind: worker_proto.FsErrorKind.Failed,
+                    message: "file exceeds maximum link message size",
+                    actual: .None,
+                }
+            }
             worker_proto.FsResult.Read { info, bytes }
         }
         .Write { path, bytes } => {
+            if std.path.parent_view_in(std.path.host_flavor(), path) is .Some(parent) {
+                if !parent.is_empty() {
+                    try {
+                        std.sys.Fs.make_dir_all(parent.to_owned())?
+                    } catch {
+                        e => { fail io_to_fs_error(e, path) }
+                    }
+                }
+            }
             let keep_mode = existing_file_mode(path)?
             try {
                 if keep_mode is .Some(_) {
@@ -251,15 +267,25 @@ pub fn execute_fs_call(call: worker_proto.FileCall, max_message: u64) -> worker_
             worker_proto.FsResult.Null
         }
         .Remove { path } => {
-            let exists = try { std.sys.Fs.exists(path)? } catch { e => { fail io_to_fs_error(e, path) } }
-            if !exists {
-                fail worker_proto.FsError {
-                    kind: worker_proto.FsErrorKind.NotFound,
-                    message: "not found: ${path}",
-                    actual: .None,
+            let st = try {
+                std.sys.Fs.lstat(path)?
+            } catch {
+                e => {
+                    if e.kind is .NotFound || e.kind is .NotDir {
+                        fail worker_proto.FsError {
+                            kind: worker_proto.FsErrorKind.NotFound,
+                            message: "not found: ${path}",
+                            actual: .None,
+                        }
+                    }
+                    fail io_to_fs_error(e, path)
                 }
             }
-            try { std.sys.Fs.remove_tree(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            if st.kind is .Symlink && !(std.os.target() is .Windows) {
+                try { std.sys.Fs.remove(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            } else {
+                try { std.sys.Fs.remove_tree(path)? } catch { e => { fail io_to_fs_error(e, path) } }
+            }
             worker_proto.FsResult.Null
         }
         .Mkdir { path } => {

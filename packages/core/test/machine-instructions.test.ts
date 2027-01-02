@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Location } from "@opencode/core/location"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { MachineInstructions } from "@opencode/core/machine/instructions"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -35,10 +35,9 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
         list: () => Effect.succeed(list()),
         caseInsensitive: () => undefined,
         runningProcesses: () => 0,
-        configureRelays: () => {},
         transferPolicy: () => ({
           relayed: () => false,
-          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+          chunkBytes: () => Machines.relayPolicy(false).chunkBytes,
           gateRead: (effect) => effect,
           gateWrite: (effect) => effect,
         }),
@@ -157,14 +156,17 @@ describe("MachineInstructions", () => {
   it.effect("lists the real machines and appends nothing when one connects or its connection is lost", () =>
     Effect.gen(function* () {
       const machines = yield* Machines.Service
-      const pro = yield* machines.add("pro")
-      const id = yield* machines.add("gpu")
+      const devices = yield* Devices.Service
+      const pro = Environment.ID.make("pro")
+      const id = Environment.ID.make("gpu")
+      const refusal = { type: "protocol-error" } as const
+      yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: pro })
+      yield* machines.refuse(pro, refusal)
       const waiting = yield* load.pipe(Effect.flatMap(readInitial))
       expect(waiting.text).toBe(
-        "These machines can't be used until someone acts on that machine or this server: gpu, pro.",
+        "These machines can't be used until someone acts on that machine or this server: pro.",
       )
-      const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
-      yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
+      yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: id })
       // The first usable machine restates the list, so the session learns how to name one in a path.
       const initialized = yield* readUpdate(yield* load, waiting)
       expect(initialized.text).toBe(
@@ -181,19 +183,19 @@ describe("MachineInstructions", () => {
       yield* worker.restore
       expect(yield* machines.list()).toEqual([
         Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
-        Machines.Info.make({ id: pro, status: { type: "unpaired" } }),
+        Machines.Info.make({ id: pro, status: { type: "incompatible", reason: refusal } }),
       ])
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
 
       yield* worker.cut
       expect(yield* machines.list()).toEqual([
         Machines.Info.make({ id, status: { type: "offline" } }),
-        Machines.Info.make({ id: pro, status: { type: "unpaired" } }),
+        Machines.Info.make({ id: pro, status: { type: "incompatible", reason: refusal } }),
       ])
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
     }).pipe(
       Effect.provide(
-        AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, MachineInstructions.node]), [
+        AppNodeBuilder.build(LayerNode.group([Database.node, Devices.node, Machines.node, MachineInstructions.node]), [
           flag("devices"),
           localLocation,
         ]),

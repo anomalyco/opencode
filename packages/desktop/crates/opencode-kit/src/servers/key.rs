@@ -252,11 +252,22 @@ pub fn draft_href(draft_id: &str) -> String {
 }
 
 /// `normalizeServerUrl` (`registry.tsx:12-19`): trimmed, `http://` when it names no scheme, and
-/// no trailing `/`. None for an empty address.
+/// no trailing `/`. Preserves canonical `p2p://<64-lower-hex>` server URLs. None for an empty
+/// address.
 pub fn normalize_server_url(input: &str) -> Option<String> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if let Some(pub_bytes) = crate::client::parse_p2p_url(trimmed) {
+        const LUT: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(6 + 64);
+        out.push_str("p2p://");
+        for b in pub_bytes {
+            out.push(LUT[(b >> 4) as usize] as char);
+            out.push(LUT[(b & 0x0f) as usize] as char);
+        }
+        return Some(out);
     }
     let mut url = match trimmed.split_once("://") {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case("https") => ["https://", rest].concat(),

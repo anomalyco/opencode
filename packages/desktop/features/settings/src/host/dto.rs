@@ -68,6 +68,10 @@ impl HttpServer {
     /// `serverName`: its name, else its address without the scheme.
     pub fn label(&self) -> String {
         self.name.clone().unwrap_or_else(|| {
+            if let Some(hex) = self.url.strip_prefix("p2p://") {
+                let short = hex.get(..8).unwrap_or(hex);
+                return format!("p2p · {short}");
+            }
             self.url
                 .trim_start_matches("http://")
                 .trim_start_matches("https://")

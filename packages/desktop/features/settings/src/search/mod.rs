@@ -218,7 +218,6 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
                 .iter()
                 .find(|p| p.id == *id)
                 .map_or_else(|| id.clone(), |p| p.title.clone()),
-            Page::Servers if multiple => t!("settings.tab.servers").to_owned(),
             other => other.tab_label().to_owned(),
         };
         let keywords = match page {
@@ -232,7 +231,7 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
             Page::General => "preferences language spellcheck updates background tray",
             Page::Chat => "sessions timeline messages composer defaults transcript detail code wrap",
             Page::Terminal => "shell console font leader marks integration",
-            Page::Devices => "devices workers clients paired remote blood-p2p add remove",
+            Page::Link => "link opencode link devices workers clients paired pair pairing phone mobile remote server servers add server join connection remove unlink",
             _ => "",
         };
         let id = format!("{}::{label}", page.id());
@@ -348,11 +347,11 @@ fn build_index(s: &dyn SettingsHost, inputs: &cache::IndexInputs<'_>) -> Vec<Ent
     for server in servers {
         let mut e = entry(
             format!("server:{}", server.key),
-            &Page::Servers,
+            &Page::Link,
             &server.name,
             t!("settings.server.section.connection"),
             None,
-            "",
+            "server servers",
             "",
             false,
         );
@@ -478,7 +477,7 @@ fn plugin_entries(s: &dyn SettingsHost, items: &[PluginSearchItem], resolved: &[
         let (page, where_) = match e.page.as_str() {
             "general" => (Page::General, format!("{} / {}", Page::General.label(), e.owner)),
             "plugins" => (Page::Extensions, Page::Extensions.label().to_owned()),
-            "servers" => (Page::Servers, Page::Servers.label().to_owned()),
+            "servers" => (Page::Link, Page::Link.label().to_owned()),
             id => {
                 let (key, title) = resolved
                     .iter()

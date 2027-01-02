@@ -239,8 +239,7 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SettingsOverlay) {
             }
         }
         SettingsOverlay::DevicePair => {
-            let server = s.kernel.slots.get(&SETTINGS_PAGES).server.key.clone();
-            pages::devices::dispatch(s, pages::devices::machine::Event::CancelPair { server }, tx);
+            pages::devices::dispatch(s, pages::devices::machine::Event::CancelPair, tx);
             if let Some(focus) = s.kernel.overlays.take_dismissed_focus(DEVICE_PAIR_OVERLAY_ID) {
                 tx.return_focus(focus, tx.focus_visible());
             }
@@ -275,7 +274,10 @@ fn key_overlay_impl(s: &mut App, ev: &KeyEvent, tx: &mut Tx, which: SettingsOver
 
 fn on_invalidate_impl(s: &mut App, kind: SettingsInvalidation<'_>) {
     match kind {
-        SettingsInvalidation::ServerReconnected(server) => pages::extensions::on_server_reconnected(s, server),
+        SettingsInvalidation::ServerReconnected(server) => {
+            pages::extensions::on_server_reconnected(s, server);
+            pages::devices::on_reconnected(s, server);
+        }
         SettingsInvalidation::GoUsage(server) => pages::go_usage::invalidate(s, server),
         SettingsInvalidation::SkillUpdated(loc) => {
             pages::extensions::on_skill_updated(s);

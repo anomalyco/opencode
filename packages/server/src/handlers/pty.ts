@@ -4,7 +4,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Pty } from "@opencode/core/pty"
 import { PtyProtocol } from "@opencode/core/pty/protocol"
 import { PtyTicket } from "@opencode/core/pty/ticket"
-import { Effect, Option, Queue } from "effect"
+import { Deferred, Effect, Exit, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -12,12 +12,13 @@ import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
 import {
-  isPrincipalRevoked,
-  principalKey,
   resolvePrincipal,
   singleSearchParam,
+  validateTicketPrincipal,
 } from "../middleware/authorization"
+import { RemoteAccess } from "../remote-access"
 import { DeviceStreamTracker } from "../stream-tracker"
+import { devicesEnabled } from "./device"
 import { ForbiddenError, PtyNotFoundError, ServiceUnavailableError } from "@opencode/protocol/errors"
 import {
   PTY_CONNECT_TICKET_QUERY,
@@ -37,6 +38,8 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
     const auth = yield* ServerAuth.Config
     const devices = Option.getOrUndefined(yield* Effect.serviceOption(Devices.Service))
     const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
+    const enabled = yield* devicesEnabled
+    const policyDenied = yield* RemoteAccess.make
 
     return handlers
       .handle(
@@ -113,7 +116,7 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               ptyID: ctx.params.ptyID,
               directory: location.directory,
               workspaceID: location.workspaceID,
-              ...(principal ? { principalId: principalKey(principal) } : {}),
+              ...(principal ? { principalId: ServerAuth.principalId(principal) } : {}),
             }),
           )
         }),
@@ -136,13 +139,18 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               workspaceID: ref.workspaceID,
             })
             if (!consumed.ok) return HttpServerResponse.empty({ status: 403 })
-            if (consumed.principalId !== undefined && isPrincipalRevoked(consumed.principalId, devices))
-              return HttpServerResponse.empty({ status: 401 })
+            const rejected = yield* validateTicketPrincipal(consumed.principalId, {
+              auth,
+              devices,
+              policyDenied,
+              devicesEnabled: enabled,
+            })
+            if (rejected !== undefined) return HttpServerResponse.empty({ status: rejected })
             trackedPrincipal = consumed.principalId
           } else if (ServerAuth.required(auth)) {
-            const principal = yield* resolvePrincipal(ctx.request, auth, devices)
+            const principal = yield* resolvePrincipal(ctx.request, auth, devices, enabled)
             if (!principal) return HttpServerResponse.empty({ status: 401 })
-            trackedPrincipal = principalKey(principal)
+            trackedPrincipal = ServerAuth.principalId(principal)
           }
 
           return yield* Effect.gen(function* () {
@@ -187,16 +195,25 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               attachment.activate()
             }
 
+            const revoked = yield* Deferred.make<void>()
             if (streamTracker && trackedPrincipal !== undefined) {
               yield* streamTracker.track(trackedPrincipal, {
                 close: () => {
-                  Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                  Deferred.doneUnsafe(revoked, Exit.void)
                 },
               })
+              const rejected = yield* validateTicketPrincipal(trackedPrincipal, {
+                auth,
+                devices,
+                policyDenied,
+                devicesEnabled: enabled,
+              })
+              if (rejected !== undefined) Deferred.doneUnsafe(revoked, Exit.void)
             }
             yield* runPtySocket({
               socket,
               outbox,
+              revoked,
               onMessage: (message) =>
                 Effect.sync(() => {
                   if (!attachment) return

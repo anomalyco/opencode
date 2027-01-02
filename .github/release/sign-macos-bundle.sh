@@ -62,6 +62,8 @@ if [ "${1:-}" = --sign-desktop ]; then
     app_name="OpenCode" bundle_id="ai.opencode.desktop"
     desktop_macho_allowlist=$(printf '%s\n' \
       "Contents/MacOS/$app_name" \
+      'Contents/MacOS/libblood_p2p.dylib' \
+      'Contents/MacOS/opencode-link' \
       'Contents/Resources/opencode-cli' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')
@@ -70,6 +72,8 @@ if [ "${1:-}" = --sign-desktop ]; then
     desktop_macho_allowlist=$(printf '%s\n' \
       "Contents/MacOS/$app_name" \
       'Contents/MacOS/opencode-desktop' \
+      'Contents/MacOS/libblood_p2p.dylib' \
+      'Contents/MacOS/opencode-link' \
       'Contents/Resources/opencode-cli' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Squirrel' \
       'Contents/Frameworks/Squirrel.framework/Versions/A/Resources/ShipIt')

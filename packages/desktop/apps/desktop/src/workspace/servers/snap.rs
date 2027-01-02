@@ -103,6 +103,7 @@ impl CoreServerStamp {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct TabSnapStamp {
     tabs: CellVer,
+    pins: CellVer,
     route: CellVer,
     core: CoreServerStamp,
     synced: bool,
@@ -115,7 +116,7 @@ pub(super) struct TabSnapStamp {
 pub(super) struct Stamps {
     tabs: RefCell<FxHashMap<ServerKey, TabSnapStamp>>,
     snaps_digest: Cell<u64>,
-    pruned_tabs: Cell<Option<CellVer>>,
+    pruned_tabs: Cell<Option<(CellVer, CellVer)>>,
 }
 
 impl Stamps {
@@ -132,6 +133,7 @@ pub(super) fn tab_stamp(host: &dyn ServerRuntimeHost) -> TabSnapStamp {
     let active = host.active_server_cells();
     TabSnapStamp {
         tabs: shared.tabs,
+        pins: shared.pins,
         route: shared.route,
         core: CoreServerStamp::from_parts(active, shared),
         synced: active.synced,
@@ -154,6 +156,7 @@ pub(super) fn is_parked_stale(host: &dyn ServerRuntimeHost, key: &ServerKey, cel
     };
     let tab = TabSnapStamp {
         tabs: shared.tabs,
+        pins: shared.pins,
         route: shared.route,
         core: CoreServerStamp::from_parts(active, shared),
         synced: cells.synced,
@@ -494,7 +497,7 @@ pub(super) fn prune_closed_for_server(host: &mut dyn ServerRuntimeHost, key: &Se
 /// or gone server), gated on `tabs`'s [`CellVer`] so unchanged ticks do O(1) work and leave
 /// `checkout.state` untouched when nothing is pruned.
 pub(super) fn prune_closed_snaps(host: &mut dyn ServerRuntimeHost) -> bool {
-    let tabs_ver = host.tabs_cell();
+    let tabs_ver = (host.tabs_cell(), host.pins_cell());
     if host.checkout().state_untracked().snap_stamps.pruned_tabs.get() == Some(tabs_ver) {
         return false;
     }

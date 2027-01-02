@@ -1,11 +1,27 @@
-/// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS),
-/// background daemon start/stop (`worker.pid`), reload signaling (`SIGHUP` gated by `worker.reload`),
+/// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS,
+/// per-user `HKCU\...\Run` entry on Windows), background daemon start/stop (`worker.pid`),
+/// reload signaling (`SIGHUP` on POSIX; `servers.json` polling on Windows),
 /// executable resolution, and status.
 namespace worker_app
 
 pub const PID_FILE: str = "worker.pid"
-pub const RELOAD_MARKER_FILE: str = "worker.reload"
-pub const LAUNCHD_LABEL: str = "ai.opencode.worker"
+pub const LAUNCHD_LABEL: str = "ai.opencode.link"
+pub const WINDOWS_RUN_KEY: str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+pub const WINDOWS_RUN_VALUE: str = "OpenCodeLink"
+pub const STDERR_IS_LOG_ENV: str = "OPENCODE_LINK_STDERR_IS_LOG"
+
+/// Returns `true` when the caller redirected `stderr` directly to `worker.log` (detached
+/// `start`/Windows service spawn, or the macOS LaunchAgent `StandardErrorPath`), so `WorkerLogger`
+/// writes each line once instead of duplicating it via both `stderr` and `FileLogger`.
+pub fn stderr_is_worker_log() -> bool needs { std.sys.Env } {
+    if std.sys.Env.var(STDERR_IS_LOG_ENV) == .Some("1") {
+        return true
+    }
+    if std.sys.Env.var("XPC_SERVICE_NAME") == .Some(LAUNCHD_LABEL) {
+        return true
+    }
+    false
+}
 
 /// Resolves the running executable path (`std.sys.Process.self_path`, `/proc/self/exe` on Linux,
 /// or `argv[0]` fallback).
@@ -45,24 +61,6 @@ pub fn write_pid_file(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std
     std.sys.Fs.write(path, std.bytes.of_str("${pid}\n"))?
 }
 
-/// Records that the daemon running under `pid` handles `SIGHUP` live reloads, so newer CLI
-/// invocations never send `SIGHUP` to older worker binaries that would terminate on it.
-pub fn write_reload_marker(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(state_dir)?
-    let path = std.path.join(state_dir, RELOAD_MARKER_FILE)
-    std.sys.Fs.write(path, std.bytes.of_str("${pid} sighup\n"))?
-}
-
-/// Returns `true` iff `<state_dir>/worker.reload` explicitly confirms `pid` supports `SIGHUP` reload.
-pub fn daemon_supports_sighup(state_dir: str, pid: u32) -> bool needs { std.sys.Fs } {
-    let path = std.path.join(state_dir, RELOAD_MARKER_FILE)
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => return false
-        std.Malformed { .. } => return false
-    }
-    text.trim() == "${pid} sighup"
-}
-
 pub fn read_pid_file(state_dir: str) -> Option<u32> needs { std.sys.Fs } {
     let path = std.path.join(state_dir, PID_FILE)
     let text = std.sys.Fs.read_text(path) catch {
@@ -83,15 +81,6 @@ pub fn remove_pid_file_if_mine(state_dir: str, my_pid: u32) needs { std.sys.Fs }
         let path = std.path.join(state_dir, PID_FILE)
         let _ = try {
             std.sys.Fs.remove(path)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
-        }
-    }
-    if daemon_supports_sighup(state_dir, my_pid) {
-        let rpath = std.path.join(state_dir, RELOAD_MARKER_FILE)
-        let _ = try {
-            std.sys.Fs.remove(rpath)?
             true
         } catch {
             std.sys.IoError { .. } => false
@@ -126,13 +115,14 @@ pub fn running_under_service_manager() -> bool needs { std.sys.Env } {
     false
 }
 
-/// Sends `SIGHUP` to a running `opencode-worker` daemon for `state_dir` ONLY if its
-/// `worker.reload` marker confirms it supports `SIGHUP` reload.
-/// Returns `true` if `SIGHUP` was delivered; returns `false` if no reload-capable daemon is running.
+/// Sends `SIGHUP` to a running `opencode-link` daemon for `state_dir`.
+/// Returns `true` if `SIGHUP` was delivered; returns `false` if no daemon is running or on Windows
+/// (where `std.sys.Process.kill` maps every non-zero signal to `TerminateProcess`, so reloads rely
+/// on the daemon's 2s `servers_file_stamp` poll instead).
 pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { return false }
     if !is_worker_locked(state_dir) { return false }
     let .Some(pid) = read_pid_file(state_dir) else { return false }
-    if !daemon_supports_sighup(state_dir, pid) { return false }
     try {
         std.sys.Process.kill(pid.to_u64(), std.os.SIGHUP)?
         true
@@ -141,35 +131,12 @@ pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.
     }
 }
 
-/// Spawns `<exe> --state <state_dir> run` detached in the background, logging to `<state_dir>/worker.log`.
-pub fn start_background(
+priv fn spawn_detached_worker(
+    exe: str,
     state_dir: str,
     no_udp: bool,
     stun: str,
 ) -> Result<u32, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
-    let servers_res: Result<Vec<worker_engine.SavedHome>, worker_engine.StateError> = try {
-        .Ok(worker_engine.load_servers(state_dir)?)
-    } catch {
-        e => .Err(e)
-    }
-    match servers_res {
-        .Ok(list) => {
-            if list.is_empty() {
-                return .Err("not paired yet; run `opencode-worker join <link>` or `add-server` first")
-            }
-        }
-        .Err(_) => return .Err("failed to read server configuration in ${state_dir}"),
-    }
-    if is_worker_locked(state_dir) {
-        if read_pid_file(state_dir) is .Some(pid) {
-            return .Err("worker is already running (pid ${pid}) for ${state_dir}")
-        }
-        return .Err("worker is already running for ${state_dir}")
-    }
-    let exe = resolve_current_exe()
-    if exe.is_empty() {
-        return .Err("cannot determine current executable path")
-    }
     let mk_res: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(state_dir)?
         .Ok(())
@@ -179,7 +146,7 @@ pub fn start_background(
     if mk_res is .Err(_) {
         return .Err("cannot create state directory ${state_dir}")
     }
-    let log_path = std.path.join(state_dir, LOG_FILE)
+    let log_path = std.path.join_in(std.path.host_flavor(), state_dir, LOG_FILE)
     let cmd = std.sys.command(exe)
     cmd.args.push("--state")
     cmd.args.push(state_dir.clone())
@@ -191,6 +158,9 @@ pub fn start_background(
         cmd.args.push("--stun")
         cmd.args.push(stun.clone())
     }
+    cmd.env = .Some(worker_engine.merge_child_env([
+        worker_proto.EnvEntry { key: STDERR_IS_LOG_ENV, value: "1" },
+    ]))
     let opts = std.sys.SpawnOptions {
         stdin: .Null,
         stdout: .Null,
@@ -211,7 +181,7 @@ pub fn start_background(
             match move det {
                 .Ok(pid) => {
                     // Wait briefly for the child to acquire worker.lock and record its pid.
-                    for _ in 0u64..20u64 {
+                    for _ in 0u64..40u64 {
                         if is_worker_locked(state_dir) { break }
                         std.sys.Clock.sleep(std.time.millis(25i64))
                     }
@@ -225,6 +195,38 @@ pub fn start_background(
             }
         }
     }
+}
+
+/// Spawns `<exe> --state <state_dir> run` detached in the background, logging to `<state_dir>/worker.log`.
+pub fn start_background(
+    state_dir: str,
+    no_udp: bool,
+    stun: str,
+) -> Result<u32, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let servers_res: Result<Vec<worker_engine.SavedHome>, worker_engine.StateError> = try {
+        .Ok(worker_engine.load_servers(state_dir)?)
+    } catch {
+        e => .Err(e)
+    }
+    match servers_res {
+        .Ok(list) => {
+            if list.is_empty() {
+                return .Err("not paired yet; run `opencode-link join <code>` first")
+            }
+        }
+        .Err(_) => return .Err("failed to read server configuration in ${state_dir}"),
+    }
+    if is_worker_locked(state_dir) {
+        if read_pid_file(state_dir) is .Some(pid) {
+            return .Err("worker is already running (pid ${pid}) for ${state_dir}")
+        }
+        return .Err("worker is already running for ${state_dir}")
+    }
+    let exe = resolve_current_exe()
+    if exe.is_empty() {
+        return .Err("cannot determine current executable path")
+    }
+    spawn_detached_worker(exe, state_dir, no_udp, stun)
 }
 
 /// Signals the running worker in `state_dir` (`SIGTERM`, escalating to `SIGKILL` after 5s)
@@ -311,13 +313,9 @@ priv fn current_uid_str() -> Option<str> needs { std.sys.Process } {
 }
 
 /// Loads/restarts the macOS LaunchAgent using modern `launchctl bootstrap gui/<uid> <plist>`
-/// + `launchctl kickstart -k gui/<uid>/ai.opencode.worker`, cleanly unloading any prior agent
+/// + `launchctl kickstart -k gui/<uid>/ai.opencode.link`, cleanly unloading any prior agent
 /// first, with fallback to `user/<uid>` if `gui/<uid>` is unavailable (e.g. headless SSH).
-priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, std.sys.Stdio } {
-    let .Some(uid) = current_uid_str() else {
-        std.sys.Stdio.eprintln("warning: could not determine uid for launchctl bootstrap")
-        return ()
-    }
+priv fn launchctl_install_and_start(uid: str, plist_path: str) -> Result<(), str> needs { std.sys.Process, std.sys.Stdio } {
     let gui_domain = "gui/${uid}"
     let gui_target = "${gui_domain}/${LAUNCHD_LABEL}"
     // Unload any prior registration cleanly so `bootstrap` does not fail with EEXIST/5.
@@ -328,7 +326,7 @@ priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, st
         if run_cmd_checked("launchctl", ["kickstart", "-k", gui_target]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        return ()
+        return .Ok(())
     }
 
     // Fallback for non-GUI / SSH macOS sessions: try `user/<uid>` domain before legacy `load`.
@@ -339,13 +337,14 @@ priv fn launchctl_install_and_start(plist_path: str) needs { std.sys.Process, st
         if run_cmd_checked("launchctl", ["kickstart", "-k", user_target]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        return ()
+        return .Ok(())
     }
 
     let _ = run_cmd_quiet("launchctl", ["unload", plist_path.clone()])
     if run_cmd_checked("launchctl", ["load", "-w", plist_path.clone()]) is .Err(msg) {
-        std.sys.Stdio.eprintln("warning: launchctl bootstrap failed and fallback load failed: ${msg}")
+        return .Err("launchctl bootstrap failed and fallback load failed: ${msg}")
     }
+    .Ok(())
 }
 
 priv fn launchctl_unload(plist_path: str) needs { std.sys.Process } {
@@ -360,9 +359,232 @@ priv fn launchctl_unload(plist_path: str) needs { std.sys.Process } {
     }
 }
 
-pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+/// Quotes a single argument for a systemd `ExecStart=` line (escaping `\`, `"`, control
+/// whitespace, `%` specifiers, and `$` environment expansion).
+pub fn systemd_quote_arg(s: str) -> str {
+    let safe = !s.is_empty()
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        let is_alnum = (c >= 48u8 && c <= 57u8) || (c >= 65u8 && c <= 90u8) || (c >= 97u8 && c <= 122u8)
+        if !is_alnum && c != 47u8 && c != 46u8 && c != 45u8 && c != 95u8 && c != 58u8 {
+            safe = false
+            break
+        }
+    }
+    if safe { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 92u8 { out.push_str("\\\\") }
+        else if c == 34u8 { out.push_str("\\\"") }
+        else if c == 10u8 { out.push_str("\\n") }
+        else if c == 13u8 { out.push_str("\\r") }
+        else if c == 9u8 { out.push_str("\\t") }
+        else if c == 37u8 { out.push_str("%%") }
+        else if c == 36u8 { out.push_byte(36u8); out.push_byte(36u8) }
+        else { out.push_byte(c) }
+    }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Escapes text for a launchd XML plist `<string>` element.
+pub fn xml_escape(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 38u8 { out.push_str("&amp;") }
+        else if c == 60u8 { out.push_str("&lt;") }
+        else if c == 62u8 { out.push_str("&gt;") }
+        else if c == 34u8 { out.push_str("&quot;") }
+        else if c == 39u8 { out.push_str("&apos;") }
+        else { out.push_byte(c) }
+    }
+    out.to_str() catch { std.Malformed { .. } => s.clone() }
+}
+
+/// Quotes a single argument using Windows `CommandLineToArgvW` / MSVCRT rules.
+pub fn win_quote_arg(s: str) -> str {
+    let needs_quote = s.is_empty()
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 11u8 || c == 13u8 || c == 34u8 {
+            needs_quote = true
+            break
+        }
+    }
+    if !needs_quote { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    let slashes: u64 = 0u64
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 92u8 {
+            slashes += 1u64
+        } else if c == 34u8 {
+            for _ in 0u64..(slashes * 2u64 + 1u64) { out.push_byte(92u8) }
+            out.push_byte(34u8)
+            slashes = 0u64
+        } else {
+            for _ in 0u64..slashes { out.push_byte(92u8) }
+            out.push_byte(c)
+            slashes = 0u64
+        }
+    }
+    for _ in 0u64..(slashes * 2u64) { out.push_byte(92u8) }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Builds the `HKCU\...\Run` command line that starts `opencode-link.exe` hidden at user logon via
+/// `conhost.exe --headless` (no console window flash, no admin privileges, no VBScript).
+pub fn windows_run_command(system_root: str, stable_bin: str, state_dir: str) -> str {
+    let root = if system_root.is_empty() { "C:\\Windows" } else { system_root }
+    let conhost = std.path.join_in(std.path.PathFlavor.Windows, std.path.join_in(std.path.PathFlavor.Windows, root, "System32"), "conhost.exe")
+    "${win_quote_arg(conhost)} --headless ${win_quote_arg(stable_bin)} --state ${win_quote_arg(state_dir)} run"
+}
+
+priv fn same_exe_path(a: str, b: str) -> bool {
+    if !(std.os.target() is .Windows) { return a == b }
+    if a.len() != b.len() { return false }
+    for i: u64 in 0u64..a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let na = if ca == 47u8 { 92u8 } else if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+        let nb = if cb == 47u8 { 92u8 } else if cb >= 65u8 && cb <= 90u8 { cb + 32u8 } else { cb }
+        if na != nb { return false }
+    }
+    true
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Returns `true` when `a` and `b` are both readable regular files with identical bytes.
+pub fn files_equal_bytes(a: str, b: str) -> bool needs { std.sys.Fs } {
+    if a.is_empty() || b.is_empty() { return false }
+    if same_exe_path(a, b) {
+        return try {
+            std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a))?.kind is .File
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    try {
+        let sa = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(a))?
+        let sb = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(b))?
+        if !(sa.kind is .File) || !(sb.kind is .File) || sa.len != sb.len {
+            return false
+        }
+        let ba = std.sys.Fs.read(a)?
+        let bb = std.sys.Fs.read(b)?
+        ba == bb
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Returns `true` when the per-user login service registration already exists on this OS.
+pub fn is_service_installed() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if std.os.target() is .Linux {
+        let unit_path = std.path.join(platform_home(), ".config/systemd/user/opencode-link.service")
+        return try { std.sys.Fs.exists(unit_path)? } catch { std.sys.IoError { .. } => false }
+    }
+    if std.os.target() is .MacOs {
+        let plist_path = std.path.join(platform_home(), "Library/LaunchAgents/${LAUNCHD_LABEL}.plist")
+        return try { std.sys.Fs.exists(plist_path)? } catch { std.sys.IoError { .. } => false }
+    }
+    if std.os.target() is .Windows {
+        return run_cmd_quiet("reg.exe", ["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE])
+    }
+    false
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub struct ServiceState {
+    pub installed: bool,
+    pub running: bool,
+}
+
+/// Whether `join --install` can simply reload the running daemon instead of reinstalling/restarting
+/// it (preserving running jobs for other paired servers).
+pub fn should_reload_instead_of_reinstall(
+    state: ServiceState,
+    exe_path: str,
+    stable_bin: str,
+) -> bool needs { std.sys.Fs } {
+    state.installed && state.running && files_equal_bytes(exe_path, stable_bin)
+}
+
+/// Copies `src` to a sibling staging path `staged` (preserving executable mode bits) without
+/// touching `dst` or stopping a running daemon.
+priv fn stage_service_binary(src: str, staged: str) -> bool needs { std.sys.Fs } {
+    remove_quiet(staged)
+    let copied = try {
+        let _ = std.sys.Fs.copy_file(src, staged)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !copied {
+        remove_quiet(staged)
+    }
+    copied
+}
+
+/// Atomically swaps an already-staged `staged` file into `dst`. On POSIX, uses a single atomic
+/// `rename` (never overwriting a running binary in place, avoiding `ETXTBSY` on Linux and code-sig
+/// `SIGKILL` on macOS). On Windows, falls back to renaming a locked `<dst>` aside to `<dst>.old`.
+priv fn publish_staged_binary(staged: str, dst: str) -> bool needs { std.sys.Fs } {
+    let direct_ok = try {
+        std.sys.Fs.rename(staged, dst)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if direct_ok { return true }
+    if !(std.os.target() is .Windows) {
+        remove_quiet(staged)
+        return false
+    }
+    let backup = "${dst}.old"
+    remove_quiet(backup)
+    let moved_aside = try {
+        std.sys.Fs.rename(dst, backup)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !moved_aside {
+        remove_quiet(staged)
+        return false
+    }
+    let swapped = try {
+        std.sys.Fs.rename(staged, dst)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !swapped {
+        let _ = try { std.sys.Fs.rename(backup, dst)?; true } catch { std.sys.IoError { .. } => false }
+        remove_quiet(staged)
+        return false
+    }
+    remove_quiet(backup)
+    true
+}
+
+pub fn install_service(state_dir: str, exe_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let real_exe = if exe_path.is_empty() { resolve_current_exe() } else { exe_path.clone() }
-    let bin_dir = std.path.join(state_dir, "bin")
+    let flavor = std.path.host_flavor()
+    let bin_dir = std.path.join_in(flavor, state_dir, "bin")
     let mk_bin: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(bin_dir)?
         .Ok(())
@@ -370,27 +592,30 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         e => .Err(e)
     }
     if mk_bin is .Err(_) {
-        std.sys.Stdio.eprintln("error: cannot create ${bin_dir}")
-        return ()
+        return .Err("cannot create ${bin_dir}")
     }
-    let stable_bin = std.path.join(bin_dir, "opencode-worker")
+    let bin_name = "opencode-link${std.os.EXE_SUFFIX}"
+    let stable_bin = std.path.join_in(flavor, bin_dir, bin_name)
     if real_exe.is_empty() {
+        let has_stable = try { std.sys.Fs.exists(stable_bin)? } catch { std.sys.IoError { .. } => false }
+        if !has_stable {
+            return .Err("could not determine current binary path")
+        }
         std.sys.Stdio.eprintln("warning: could not determine current binary path; service will point to ${stable_bin}")
-    } else if real_exe != stable_bin {
-        let cp_res: Result<u64, std.sys.IoError> = try {
-            .Ok(std.sys.Fs.copy_file(real_exe, stable_bin)?)
-        } catch {
-            e => .Err(e)
+    } else if !same_exe_path(real_exe, stable_bin) {
+        let staged = "${stable_bin}.new.${std.sys.Process.pid()}"
+        // Stage before stopping any running daemon so a failed copy leaves the live daemon untouched.
+        if !stage_service_binary(real_exe, staged) {
+            return .Err("failed to copy ${real_exe} to ${stable_bin}")
         }
-        if cp_res is .Err(_) {
-            std.sys.Stdio.eprintln("error: failed to copy ${real_exe} to ${stable_bin}")
-            return ()
+        // On Windows, stop the running worker only after staging succeeds because Windows locks
+        // running `.exe` images against direct overwrite.
+        if std.os.target() is .Windows && is_worker_locked(state_dir) {
+            let _ = stop_background(state_dir)
         }
-    }
-    // Stop any existing `opencode-worker start`/foreground worker holding `worker.lock` so the
-    // installed login service takes ownership cleanly without lock contention.
-    if is_worker_locked(state_dir) {
-        let _ = stop_background(state_dir)
+        if !publish_staged_binary(staged, stable_bin) {
+            return .Err("failed to copy ${real_exe} to ${stable_bin}")
+        }
     }
     if std.os.target() is .Linux {
         let home = platform_home()
@@ -402,11 +627,10 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             e => .Err(e)
         }
         if mk_unit is .Err(_) {
-            std.sys.Stdio.eprintln("error: cannot create ${unit_dir}")
-            return ()
+            return .Err("cannot create ${unit_dir}")
         }
-        let unit_path = std.path.join(unit_dir, "opencode-worker.service")
-        let unit = "[Unit]\nDescription=OpenCode Worker\nAfter=network-online.target\n\n[Service]\nExecStart=${stable_bin} --state ${state_dir} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
+        let unit_path = std.path.join(unit_dir, "opencode-link.service")
+        let unit = "[Unit]\nDescription=OpenCode Link\nAfter=network-online.target\n\n[Service]\nExecStart=${systemd_quote_arg(stable_bin)} --state ${systemd_quote_arg(state_dir)} run\nRestart=on-failure\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n"
         let wr_unit: Result<(), std.sys.IoError> = try {
             std.sys.Fs.write(unit_path, std.bytes.of_str(unit))?
             .Ok(())
@@ -414,17 +638,22 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             e => .Err(e)
         }
         if wr_unit is .Err(_) {
-            std.sys.Stdio.eprintln("error: failed to write ${unit_path}")
-            return ()
+            return .Err("failed to write ${unit_path}")
         }
+        // Verify the systemd user session is usable before stopping any running daemon.
         if run_cmd_checked("systemctl", ["--user", "daemon-reload"]) is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: ${msg}")
+            return .Err("failed to reload systemd user daemon: ${msg}")
         }
-        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-worker.service"]) is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: ${msg}")
+        if run_cmd_checked("systemctl", ["--user", "enable", "opencode-link.service"]) is .Err(msg) {
+            return .Err("failed to enable systemd user service: ${msg}")
         }
-        if run_cmd_checked("systemctl", ["--user", "restart", "opencode-worker.service"]) is .Err(msg) {
-            std.sys.Stdio.eprintln("warning: ${msg}")
+        // Stop any existing `opencode-link start`/foreground worker holding `worker.lock` so the
+        // installed login service takes ownership cleanly without lock contention.
+        if is_worker_locked(state_dir) {
+            let _ = stop_background(state_dir)
+        }
+        if run_cmd_checked("systemctl", ["--user", "restart", "opencode-link.service"]) is .Err(msg) {
+            return .Err("failed to start systemd user service: ${msg}")
         }
         std.sys.Stdio.eprintln("Installed systemd user service: ${unit_path}")
     } else if std.os.target() is .MacOs {
@@ -437,12 +666,11 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             e => .Err(e)
         }
         if mk_ag is .Err(_) {
-            std.sys.Stdio.eprintln("error: cannot create ${agents_dir}")
-            return ()
+            return .Err("cannot create ${agents_dir}")
         }
         let plist_path = std.path.join(agents_dir, "${LAUNCHD_LABEL}.plist")
         let log_path = std.path.join(state_dir, LOG_FILE)
-        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>${LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array><string>${stable_bin}</string><string>--state</string><string>${state_dir}</string><string>run</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${log_path}</string>\n</dict></plist>\n"
+        let plist = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>${LAUNCHD_LABEL}</string>\n<key>ProgramArguments</key><array><string>${xml_escape(stable_bin)}</string><string>--state</string><string>${xml_escape(state_dir)}</string><string>run</string></array>\n<key>EnvironmentVariables</key><dict><key>${STDERR_IS_LOG_ENV}</key><string>1</string></dict>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>StandardErrorPath</key><string>${xml_escape(log_path)}</string>\n</dict></plist>\n"
         let wr_pl: Result<(), std.sys.IoError> = try {
             std.sys.Fs.write(plist_path, std.bytes.of_str(plist))?
             .Ok(())
@@ -450,22 +678,67 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
             e => .Err(e)
         }
         if wr_pl is .Err(_) {
-            std.sys.Stdio.eprintln("error: failed to write ${plist_path}")
-            return ()
+            return .Err("failed to write ${plist_path}")
         }
-        launchctl_install_and_start(plist_path)
+        let .Some(uid) = current_uid_str() else {
+            return .Err("could not determine uid for launchctl bootstrap")
+        }
+        if is_worker_locked(state_dir) {
+            let _ = stop_background(state_dir)
+        }
+        if launchctl_install_and_start(uid, plist_path) is .Err(msg) {
+            return .Err(msg)
+        }
         std.sys.Stdio.eprintln("Installed LaunchAgent: ${plist_path}")
+    } else if std.os.target() is .Windows {
+        let sys_root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+        let run_cmd = windows_run_command(sys_root, stable_bin, state_dir)
+        if run_cmd_checked("reg.exe", ["add", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/t", "REG_SZ", "/d", run_cmd, "/f"]) is .Err(msg) {
+            return .Err("failed to register logon entry: ${msg}")
+        }
+        if is_worker_locked(state_dir) {
+            let _ = stop_background(state_dir)
+        }
+        if spawn_detached_worker(stable_bin, state_dir, false, DEFAULT_STUN_ADDR) is .Err(msg) {
+            return .Err(msg)
+        }
+        std.sys.Stdio.eprintln("Installed Windows user logon entry: ${WINDOWS_RUN_KEY}\\${WINDOWS_RUN_VALUE}")
     } else {
         std.sys.Stdio.eprintln("Service install is not yet automated on this OS; run `${stable_bin} --state ${state_dir} run`.")
     }
+    .Ok(())
 }
 
-pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+/// Installs the login service, or reloads the running daemon in place when the service is already
+/// installed, running, and its binary bytes match `exe_path`. Returns `.Ok(true)` when reloaded.
+pub fn install_or_reload_service(
+    state_dir: str,
+    exe_path: str,
+) -> Result<bool, str> needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    let real_exe = if exe_path.is_empty() { resolve_current_exe() } else { exe_path.clone() }
+    let flavor = std.path.host_flavor()
+    let stable_bin = std.path.join_in(flavor, std.path.join_in(flavor, state_dir, "bin"), "opencode-link${std.os.EXE_SUFFIX}")
+    let svc_state = ServiceState { installed: is_service_installed(), running: is_worker_locked(state_dir) }
+    if should_reload_instead_of_reinstall(svc_state, real_exe, stable_bin) {
+        if signal_reload_daemon(state_dir) {
+            std.sys.Stdio.eprintln("Service already installed and up to date; reloaded running daemon.")
+        } else {
+            std.sys.Stdio.eprintln("Service already installed and up to date; running daemon will reload servers.json.")
+        }
+        return .Ok(true)
+    }
+    match install_service(state_dir, real_exe) {
+        .Ok(()) => .Ok(false),
+        .Err(msg) => .Err(msg),
+    }
+}
+
+pub fn uninstall_service(state_dir: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if std.os.target() is .Linux {
-        if run_cmd_checked("systemctl", ["--user", "disable", "--now", "opencode-worker.service"]) is .Err(msg) {
+        if run_cmd_checked("systemctl", ["--user", "disable", "--now", "opencode-link.service"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
         }
-        let unit_path = std.path.join(platform_home(), ".config/systemd/user/opencode-worker.service")
+        let unit_path = std.path.join(platform_home(), ".config/systemd/user/opencode-link.service")
         let rm_res: Result<(), std.sys.IoError> = try {
             std.sys.Fs.remove(unit_path)?
             .Ok(())
@@ -489,6 +762,18 @@ pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std
             std.sys.Stdio.eprintln("warning: failed to remove ${plist_path}")
         }
         std.sys.Stdio.eprintln("Uninstalled LaunchAgent.")
+    } else if std.os.target() is .Windows {
+        if run_cmd_quiet("reg.exe", ["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE]) {
+            if run_cmd_checked("reg.exe", ["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"]) is .Err(msg) {
+                std.sys.Stdio.eprintln("warning: ${msg}")
+            }
+        }
+        if state_dir is .Some(dir) && is_worker_locked(dir) {
+            if stop_background(dir) is .Err(msg) {
+                std.sys.Stdio.eprintln("warning: ${msg}")
+            }
+        }
+        std.sys.Stdio.eprintln("Uninstalled Windows user logon entry.")
     }
 }
 
@@ -512,7 +797,7 @@ pub fn print_status(state_dir: str) needs { std.sys.Fs, std.sys.Stdio } {
             out.push_str("pid: ${pid}\n")
         }
     }
-    out.push_str("state: ${state_dir}\nlog: ${std.path.join(state_dir, LOG_FILE)}\n")
+    out.push_str("state: ${state_dir}\nlog: ${std.path.join_in(std.path.host_flavor(), state_dir, LOG_FILE)}\n")
     if servers.is_empty() {
         out.push_str("device: unpaired\n")
     } else if servers.len() == 1u64 {

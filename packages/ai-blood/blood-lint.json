@@ -1,6 +1,6 @@
 {
   "allow": [
-    "sleep_in_test"
+    "shared_core_fan_in"
   ],
   "affine": [],
   "lexicon": true

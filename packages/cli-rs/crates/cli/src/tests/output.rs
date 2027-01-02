@@ -47,7 +47,7 @@ fn typescript_view(help: &str) -> String {
 #[test]
 fn help_matches_the_typescript_cli() {
     let paths = every_command();
-    assert_eq!(paths.len(), 54);
+    assert_eq!(paths.len(), 52);
     for path in paths {
         let name = parse::command_path(&path, PROGRAM).join(" ");
         // The writer joins the names below the root with "." (`auth.export.txt`); the root is `opencode.txt`.
@@ -93,6 +93,23 @@ fn login_is_shown_and_helps_like_auth_login() {
         assert!(script.contains("acp") && script.contains("alias for auth login"), "{shell:?}");
     }
     assert!(completions::generate(Shell::Bash, PROGRAM).contains("_opencode_login"));
+}
+
+#[test]
+fn pair_alias_is_hidden_from_help_and_completions() {
+    let root = help::render(&parse::find_path(&[]), PROGRAM, false);
+    assert!(root.contains("\n  link "), "{root}");
+    assert!(!root.contains("\n  pair "), "{root}");
+    assert!(!root.contains("\n  device "), "{root}");
+    let bash = completions::generate(Shell::Bash, PROGRAM);
+    assert!(bash.contains("_opencode_link"));
+    assert!(!bash.contains("_opencode_pair"));
+    assert!(!bash.contains("_opencode_device"));
+    for shell in [Shell::Zsh, Shell::Fish, Shell::Powershell] {
+        let script = completions::generate(shell, PROGRAM);
+        assert!(script.contains("Link a device or manage linked devices"), "{shell:?}");
+        assert!(!script.contains("deprecated alias for link"), "{shell:?}");
+    }
 }
 
 #[test]

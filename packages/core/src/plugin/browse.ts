@@ -6,6 +6,7 @@ import path from "node:path"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Document } from "@opencode/schema/config"
 import type { TimeoutConfig } from "@opencode/schema/mcp"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Global } from "@opencode/util/global"
 import { Effect, Option, Queue, Result, Stream } from "effect"
 import { Config } from "../config.js"
@@ -173,7 +174,7 @@ function probe(file: string, key: string, env: NodeJS.ProcessEnv): Promise<boole
   const shim = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(file)
   const pending = new Promise<"valid" | "invalid" | "timeout">((resolve) => {
     const child = spawn(shim ? `"${file}"` : file, ["--version"], {
-      env: { ...env, OPENCODE_BROWSER_AUTOSTART: "0" },
+      env: { ...CrossSpawnSpawner.stripOtelEnv(env), OPENCODE_BROWSER_AUTOSTART: "0" },
       stdio: ["ignore", "pipe", "ignore"],
       windowsHide: true,
       shell: shim,

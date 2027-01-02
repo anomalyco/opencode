@@ -1,0 +1,37 @@
+/// Internal JSON-value accessors for `namespace ai_replay`.
+namespace ai_replay
+
+priv fn json_get(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    match v.get_view(key) {
+        .Some(fv) => .Some(fv.to_owned()),
+        .None => .None,
+    }
+}
+
+priv fn json_str(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_str(),
+        .None => .None,
+    }
+}
+
+priv fn json_u64(v: std.json.Value, key: str) -> Option<u64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_u64(),
+        .None => .None,
+    }
+}
+
+priv fn json_f64(v: std.json.Value, key: str) -> Option<f64> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_f64(),
+        .None => .None,
+    }
+}
+
+priv fn json_bool(v: std.json.Value, key: str) -> Option<bool> {
+    match v.get_view(key) {
+        .Some(fv) => fv.as_bool(),
+        .None => .None,
+    }
+}

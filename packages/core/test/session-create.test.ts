@@ -1280,7 +1280,7 @@ describe("Session.create", () => {
     { name: "its stored agent", agent: Agent.ID.make("plan"), ran: Agent.ID.make("plan") },
     { name: "the default agent it ran as without a stored one", agent: undefined, ran: Agent.ID.make("build") },
   ])
-    it.effect(`does not record re-selecting ${input.name}`, () =>
+    it.effect(`stores ${input.name} without a notice when re-selected`, () =>
       Effect.gen(function* () {
         const session = yield* Session.Service
         const created = yield* session.create({ location, agent: input.agent })
@@ -1288,7 +1288,8 @@ describe("Session.create", () => {
 
         yield* session.switchAgent({ sessionID: created.id, agent: input.ran })
 
-        expect((yield* session.get(created.id)).agent).toBe(input.agent)
+        // Stored even when it was only the default, so a later default_agent change cannot replace the selection.
+        expect((yield* session.get(created.id)).agent).toBe(input.ran)
         expect(
           (yield* session.messages({ sessionID: created.id, order: "asc" })).map((message) => message.type),
         ).toEqual(["assistant"])

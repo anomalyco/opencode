@@ -210,9 +210,9 @@ test "add_usage and add_loop_usage match exact COMBINE_USAGE semantics" {
     assert mixed.context_tokens == .Some(250u64)
     assert (mixed.cost ?? UsageCost { usd: 0.0, source: .Absent }).source == .Estimate
 
-    let from_u = LoopUsage.from_usage(u1, .Provider)
+    let from_u = loop_usage_from_usage(u1, .Provider)
     assert from_u.cost == .Some(UsageCost { usd: 0.25, source: .Provider })
-    assert LoopUsage.from_usage(u2, .Provider).cost.is_none()
+    assert loop_usage_from_usage(u2, .Provider).cost.is_none()
 }
 
 test "fold_tools and runnable_tools remove first, replace in place, and append new or re-added tools" {
