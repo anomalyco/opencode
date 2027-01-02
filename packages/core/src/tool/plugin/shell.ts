@@ -230,7 +230,7 @@ const backgroundResult = (info: ShellSchema.Info, now: number, timeout?: number)
 })
 
 // Tells the session how a background command ended, once its job settles.
-const notify = Effect.fnUntraced(function* (
+const notifyOutcome = Effect.fnUntraced(function* (
   sessions: Pick<Session.Interface, "synthetic">,
   jobs: Job.Interface,
   input: {
@@ -316,6 +316,9 @@ const notify = Effect.fnUntraced(function* (
   yield* input.release
 })
 
+const notify = (...[sessions, jobs, input]: Parameters<typeof notifyOutcome>) =>
+  jobs.withOwnership(input.id, notifyOutcome(sessions, jobs, input))
+
 // Waits for the command to end and reads what it printed.
 const finished = Effect.fnUntraced(function* (
   shell: Shell.Interface,
@@ -377,7 +380,7 @@ const startJob = Effect.fnUntraced(function* (
       Effect.onInterrupt(() =>
         shell.handoffPrepared(info.id)
           ? Effect.void
-          : shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing)),
+          : jobs.withOwnership(info.id, shell.stop(info.id, "killed").pipe(Effect.ignore, Effect.andThen(releasing))),
       ),
     ),
     // Cancelling the job stops the command, keeping it and its output file. Its retained flag goes with the result.

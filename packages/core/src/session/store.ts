@@ -15,6 +15,7 @@ import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
 import { JobTable } from "../job/sql.js"
+import { ExecutionLease } from "./execution/lease.js"
 import { fromRow } from "./info.js"
 import { SessionSide } from "./side.js"
 import { LiveText } from "./runner/live-text.js"
@@ -115,7 +116,8 @@ export interface Interface {
    * whose script died with the previous process (marked by `agentMarker`, the metadata key whose
    * `childID` names the Session itself). Callers keep the workers they still hold open. Clears their claims and
    * doorbells and deletes the still-running Job rows they own or are, so no Job resume revives
-   * them; settled reports stay for the caller to deliver without waking anyone. Sessions in `keep`
+   * them; settled reports stay for the caller to deliver without waking anyone. Writes target only
+   * Sessions and Jobs whose leases the sweep holds. Sessions in `keep`
    * and their subtrees are left alone. Returns the abandoned Session IDs that had state to clear or
    * own Job rows.
    */
@@ -409,7 +411,8 @@ const layer = Layer.effect(
                         (CASE WHEN json_valid(s.metadata) THEN json_extract(s.metadata, ${markerPath}) END) = s.id
                         AND (CASE WHEN json_valid(s.metadata) THEN json_type(s.metadata, ${structuredPath}) END) IN ('true', 'false')
                       )`
-              // One JSON parameter, so a large `keep` never meets SQLite's bind-variable limit.
+              // JSON parameters keep large sweeps below SQLite's bind-variable limit.
+              const leases = JSON.stringify([...(yield* ExecutionLease.Current).keys()])
               const keep = JSON.stringify([...(input.keep ?? [])])
               // Every Code Mode worker (agent() or agents.start() child) not in `keep` is dead after a
               // restart, idle or not: its script and handle died with the previous process, so nothing
@@ -426,9 +429,13 @@ const layer = Layer.effect(
                   UNION
                   SELECT child.id FROM ${SessionTable} AS child JOIN dead_tree ON child.parent_id = dead_tree.id
                   WHERE NOT EXISTS (SELECT 1 FROM json_each(${keep}) AS k WHERE k.value = child.id)
+                ),
+                owned(id) AS (
+                  SELECT id FROM dead_tree
+                  WHERE 'session:' || id IN (SELECT value FROM json_each(${leases}))
                 )
                 SELECT s.id FROM ${SessionTable} AS s
-                WHERE s.id IN (SELECT id FROM dead_tree)
+                WHERE s.id IN (SELECT id FROM owned)
                   AND (s.time_suspended IS NOT NULL OR s.resume_attempts <> 0 OR s.doorbell = 1
                     OR s.id IN (SELECT session_id FROM ${JobTable})
                     OR s.id IN (SELECT child_session_id FROM ${JobTable}))
@@ -445,6 +452,7 @@ const layer = Layer.effect(
               yield* db.run(sql`
                 DELETE FROM ${JobTable}
                 WHERE status = 'running'
+                  AND 'job:' || notification_id IN (SELECT value FROM json_each(${leases}))
                   AND (session_id IN (SELECT value FROM json_each(${abandoned}))
                     OR child_session_id IN (SELECT value FROM json_each(${abandoned})))
               `)
