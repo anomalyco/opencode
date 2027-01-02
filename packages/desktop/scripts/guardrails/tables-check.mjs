@@ -1,7 +1,7 @@
 // Checks hand-maintained tables and generated bindings for drift:
 //   1. apps/desktop/src/stories/order.rs <-> STORY_LIST story registrations
 //   2. apps/desktop/src/shell/commands/order.rs <-> built-in CommandEntry registrations
-//   3. crates/opencode-i18n/locales/rune/*.json coverage + unknown keys vs rune/en.json
+//   3. crates/opencode-i18n/locales/rune/*.json coverage + unknown keys vs rune/en.json + unused en.json keys
 //   3b. plugins/*/locales/{,fill/}*.json schema, keys, placeholders + context/updater 100% coverage
 //   3c. prebaked dormant plugin records <-> dormant::VERSION + FNV-1a-64 plugin hashes
 //   4. crates/opencode-plugin-spec generated files <-> contract.json (`--check`)
@@ -243,10 +243,30 @@ const desktopRs = gitLsFiles(root, "apps/desktop/src/*.rs");
         }
       }
 
+      // `t!`/`key!`/`plural!` take only literals, so a key (or plural stem) that no quoted
+      // literal in a tracked source names is dead. JS quotes count for `apps/web/boot.js` and
+      // plugins that read shared `rune.*` keys.
+      const sourceExt = /\.(rs|js|mjs|cjs|ts|tsx|toml|json|html)$/;
+      const literal = /(["'`])([A-Za-z0-9_.-]+)\1/g;
+      const stems = new Set(enKeys.map((k) => k.replace(PLURAL_SUFFIX, "")));
+      const used = new Set();
+      for (const f of gitLsFiles(root)) {
+        if (!sourceExt.test(f) || f.includes("/locales/") || !existsSync(join(root, f))) continue;
+        for (const m of readText(f).matchAll(literal)) {
+          if (stems.has(m[2])) used.add(m[2]);
+        }
+      }
+      let unused = 0;
+      for (const stem of stems) {
+        if (used.has(stem)) continue;
+        unused++;
+        errors.push(`${runeDirRel}/en.json: key "${stem}" is not used by any source file (remove it from every rune locale)`);
+      }
+
       coverages.sort((a, b) => a - b);
       const median = coverages.length ? coverages[Math.floor(coverages.length / 2)] : 100;
       summaries.push(
-        `rune i18n: ${files.length} locales vs en.json (${enKeys.length} keys), ` +
+        `rune i18n: ${files.length} locales vs en.json (${enKeys.length} keys, ${unused} unused), ` +
           `coverage ${minCov.pct}%-${maxCov.pct}% (median ${median}%, lowest ${minCov.file} ${minCov.count}/${enKeys.length})`,
       );
     }
