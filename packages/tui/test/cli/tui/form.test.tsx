@@ -948,3 +948,44 @@ test("escape closes an open command palette instead of cancelling an arriving qu
     scene.app.renderer.destroy()
   }
 })
+
+test("numpad enter selects a question form answer", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "target",
+      type: "string",
+      options: [{ value: "staging", label: "Staging" }],
+    },
+  ])
+  try {
+    // Windows Terminal sends numpad Enter as the kitty sequence for codepoint 57414.
+    prompt.app.renderer.stdin.emit("data", Buffer.from("\x1b[57414u"))
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { target: "staging" } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})
+
+test("numpad enter confirms the question form review", async () => {
+  await using tmp = await tmpdir()
+  const prompt = await mountForm(tmp.path, 80, [
+    {
+      key: "targets",
+      type: "multiselect",
+      options: [{ value: "staging", label: "Staging" }],
+      default: ["staging"],
+    },
+  ])
+  try {
+    prompt.app.mockInput.pressArrow("right")
+    await prompt.app.waitForFrame((frame) => frame.includes("enter submit"))
+
+    prompt.app.renderer.stdin.emit("data", Buffer.from("\x1b[57414u"))
+    await prompt.app.waitFor(() => prompt.replies.length === 1)
+    expect(prompt.replies).toEqual([{ answer: { targets: ["staging"] } }])
+  } finally {
+    prompt.app.renderer.destroy()
+  }
+})

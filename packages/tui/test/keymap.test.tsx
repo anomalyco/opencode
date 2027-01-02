@@ -2,7 +2,7 @@
 import type { KeymapCommand } from "@opencode/plugin/tui/context"
 import type { TextareaRenderable } from "@opentui/core"
 import { useKeymap } from "@opentui/keymap/solid"
-import { testRender } from "@opentui/solid"
+import { testRender, useKeyboard } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { createSignal } from "solid-js"
 import { ConfigProvider, useConfig, type Info, type Interface } from "../src/config"
@@ -330,6 +330,105 @@ test("unmatched leader sequences do not type into the focused input", async () =
     app.mockInput.typeText("z")
     expect(input.plainText).toBe("probe-z")
     expect(calls).toEqual(["leader"])
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("numpad enter activates return keymap bindings", async () => {
+  const calls: string[] = []
+  let input!: TextareaRenderable
+
+  function Harness() {
+    Keymap.createLayer(() => ({
+      commands: [{ bind: "return", title: "Confirm", group: "Dialog", run: () => void calls.push("confirm") }],
+    }))
+    return <textarea focused initialValue="hello" ref={(value: TextareaRenderable) => (input = value)} />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    // Windows Terminal sends numpad Enter as the kitty sequence for codepoint 57414.
+    app.renderer.stdin.emit("data", Buffer.from("\x1b[57414u"))
+    expect(calls).toEqual(["confirm"])
+    expect(input.plainText).toBe("hello")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("numpad enter submits the focused input and preserves newline modifiers", async () => {
+  let input!: TextareaRenderable
+  let submitted = 0
+
+  function Harness() {
+    return (
+      <textarea
+        focused
+        initialValue="hello"
+        onSubmit={() => {
+          submitted++
+        }}
+        ref={(value: TextareaRenderable) => (input = value)}
+      />
+    )
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    app.renderer.stdin.emit("data", Buffer.from("\x1b[57414u"))
+    expect(submitted).toBe(1)
+    expect(input.plainText).toBe("hello")
+
+    // Shift keeps its modifier, so numpad Shift+Enter inserts a newline like Shift+Enter.
+    app.renderer.stdin.emit("data", Buffer.from("\x1b[57414;2u"))
+    expect(submitted).toBe(1)
+    expect(input.plainText).toBe("\nhello")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("numpad enter reaches raw keyboard handlers as return", async () => {
+  const seen: string[] = []
+
+  function Harness() {
+    useKeyboard((event) => void seen.push(`${event.shift ? "shift+" : ""}${event.name}`))
+    return <box />
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <Keymap.Provider>
+          <Harness />
+        </Keymap.Provider>
+      </ConfigProvider>
+    ),
+    { width: 80, height: 24, kittyKeyboard: true },
+  )
+  try {
+    app.renderer.stdin.emit("data", Buffer.from("\x1b[57414u"))
+    app.renderer.stdin.emit("data", Buffer.from("\x1b[57414;2u"))
+    expect(seen).toEqual(["return", "shift+return"])
   } finally {
     app.renderer.destroy()
   }

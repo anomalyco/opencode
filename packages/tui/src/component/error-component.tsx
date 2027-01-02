@@ -6,6 +6,7 @@ import { getScrollAcceleration } from "../util/scroll"
 import { useClipboard } from "../context/clipboard"
 import { useExit } from "../context/exit"
 import { useTuiApp } from "../context/runtime"
+import { isEnter } from "../util/key"
 import { describeOS, describeTerminal } from "../util/system"
 
 export function ErrorComponent(props: { error: Error; reset: () => void; mode?: "dark" | "light" }) {
@@ -69,7 +70,7 @@ export function ErrorComponent(props: { error: Error; reset: () => void; mode?: 
 
   useKeyboard((evt) => {
     if (evt.ctrl && evt.name === "c") return exit()
-    if (evt.name === "return") {
+    if (isEnter(evt)) {
       evt.preventDefault()
       evt.stopPropagation()
       return actions[selected()].onUse()
