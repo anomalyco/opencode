@@ -132,6 +132,9 @@ pub(super) fn render_floating(
         .anchored_flip(false)
         .anchored_flip_align(false)
         .anchored_shift(false)
+        // Anchored nodes register a wheel hit box over their full bounds even when empty;
+        // let wheel events in the open space above the composer reach the panel beneath.
+        .wheel_passes_below()
         .w(composer_frame_w + 48.0)
         .h(stage_h)
         .px(24.0)
@@ -233,6 +236,8 @@ fn render_expanded_card(
 
     let mut card = card_surface(p, 12.0)
         .key("focus-expanded-card")
+        // Keep pointer and wheel events over the non-scrolling header from reaching the panel below.
+        .hit()
         .w(width)
         .max_w(width)
         .transition(card_transition(quiet));
