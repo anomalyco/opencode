@@ -192,7 +192,8 @@ export function generate(input: ExtractionRequestInput) {
     const built = yield* tryRequest(() => {
       const normalized = request(input)
       validate(normalized)
-      return normalized
+      // Answers carry character offsets into the input, so replace NULs here instead of letting the route strip them.
+      return { ...normalized, input: normalized.input.replaceAll("\0", " ") }
     })
     return yield* built.model.route.generate(built, executor.execute)
   })

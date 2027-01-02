@@ -172,9 +172,7 @@ export const unsupportedCompaction = (model: Model, mechanism: string | undefine
 }
 
 const resolveRequestOptions = (request: TextRequest): TextRequest => {
-  const folded = applyAsyncTools(request)
-  const messages = normalizeToolHistory(folded.messages)
-  const normalized = messages === folded.messages ? folded : { ...folded, messages }
+  const normalized = applyAsyncTools(request)
   const options = normalized.model.options
   const http = mergeTransport(options, normalized).http
   const capabilities = normalized.model.capabilities
@@ -360,7 +358,9 @@ export const streamPrepared = (
 
 const prepareRequest = (request: TextRequest): TextRequest => {
   const original = resolveRequestOptions(request)
-  const sanitized = restoreClasses({ ...sanitizeSurrogates({ ...original, model: undefined }), model: original.model })
+  const restored = restoreClasses({ ...sanitizeSurrogates({ ...original, model: undefined }), model: original.model })
+  // Normalize after sanitizing so tool output made only of NULs gets the empty-output placeholder.
+  const sanitized = { ...restored, messages: normalizeToolHistory(restored.messages) }
   // Deduplicate per sibling level; a tool and a namespace may share a name.
   const dedupe = (tools: TextRequest["tools"]): TextRequest["tools"] =>
     [...new Map(tools.map((tool) => [`${tool.type}:${tool.name}`, tool])).values()].map((tool) =>

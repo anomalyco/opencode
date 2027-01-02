@@ -13,7 +13,8 @@ describe("Extraction", () => {
   it.effect("sends Clairic fields and decodes typed answers", () =>
     Extraction.generate({
       model,
-      input: "Invoice INV-7 issued March 2, net 30, total $1,080.00. Contacts: Dana, Priya.",
+      // The NUL is sent as a space, so answer spans still index the caller's input.
+      input: "Invoice\0INV-7 issued March 2, net 30, total $1,080.00. Contacts: Dana, Priya.",
       fields: {
         invoice: { type: "text", nullThreshold: 0.8 },
         total: { type: "number", decimals: 2, unit: "USD" },

@@ -3,13 +3,18 @@ import { Media } from "../media.js"
 import { Secret } from "../secret.js"
 import { isRecord } from "./record.js"
 
+function clean(text: string) {
+  const wellFormed = text.isWellFormed() ? text : text.toWellFormed()
+  return wellFormed.includes("\0") ? wellFormed.replaceAll("\0", "") : wellFormed
+}
+
 /**
- * Replace lone UTF-16 surrogates in every string, key and nested value. Unchanged
+ * Replace lone UTF-16 surrogates and strip NULs in every string, key and nested value. Unchanged
  * subtrees are returned by reference so requests with large histories are not copied.
  */
 export const sanitizeSurrogates = <T>(value: T): T => {
   // A generic `T` doesn't narrow on `typeof`, so each branch returns the kind it was given as `T`.
-  if (typeof value === "string") return (value.isWellFormed() ? value : value.toWellFormed()) as T
+  if (typeof value === "string") return clean(value) as T
   if (Array.isArray(value)) {
     if (Object.getPrototypeOf(value) !== Array.prototype) return value.map(sanitizeSurrogates) as T
     let items: unknown[] | undefined
@@ -38,7 +43,7 @@ export const sanitizeSurrogates = <T>(value: T): T => {
   for (const key in value) {
     if (!Object.hasOwn(value, key)) continue
     const entry = value[key]
-    const nextKey = key.isWellFormed() ? key : key.toWellFormed()
+    const nextKey = clean(key)
     const nextEntry = sanitizeSurrogates(entry)
     if (entries !== undefined) {
       entries.push([nextKey, nextEntry])

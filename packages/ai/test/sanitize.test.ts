@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { Schema } from "effect"
+import { Effect, Schema } from "effect"
 import { ai, type TextRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
 import * as OpenAIChat from "../src/protocols/openai-chat.js"
 import { Auth } from "../src/route/auth.js"
+import { compileRequest } from "../src/route/client.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
 import { languageModel } from "./lib/model.js"
 
@@ -51,6 +52,44 @@ describe("sanitizeSurrogates", () => {
       Message.assistant([ToolCallPart.make({ id: "call_1", name: "lookup", input: { "q\uFFFD": "input \uFFFD" } })]),
       Message.tool({ id: "call_1", name: "lookup", result: { output: ["result \uFFFD", "valid"] } }),
     ])
+  })
+
+  test("strips NUL bytes from nested tool output and keys", () => {
+    const result = { "out\0put": ["HEAD\0multi_ack\0", "valid\n", "\uD800\0\uDC00", "🐛\\u0000"] }
+    expect(sanitizeSurrogates(result)).toEqual({ output: ["HEADmulti_ack", "valid\n", "\uFFFD\uFFFD", "🐛\\u0000"] })
+  })
+
+  test("sends the empty-output placeholder for tool results made only of NULs", async () => {
+    const calls = ["text", "content", "undefined", "mixed"].map((id) => ToolCallPart.make({ id, name: id, input: {} }))
+    const compiled = await Effect.runPromise(
+      compileRequest(
+        ai.request({
+          model,
+          messages: [
+            Message.assistant(calls),
+            Message.tool({ id: "text", name: "text", result: "\0\0", resultType: "text" }),
+            Message.tool({
+              id: "content",
+              name: "content",
+              result: [{ type: "text", text: "\0" }],
+              resultType: "content",
+            }),
+            Message.tool({ id: "undefined", name: "undefined", result: undefined, native: { openai: { note: "\0" } } }),
+            Message.tool({ id: "mixed", name: "mixed", result: "a\0b", resultType: "text" }),
+          ],
+        }),
+      ),
+    )
+
+    expect(compiled.body).toMatchObject({
+      messages: [
+        { role: "assistant" },
+        { role: "tool", tool_call_id: "text", content: "(no tool output)" },
+        { role: "tool", tool_call_id: "content", content: "(no tool output)" },
+        { role: "tool", tool_call_id: "undefined", content: "(no tool output)" },
+        { role: "tool", tool_call_id: "mixed", content: "ab" },
+      ],
+    })
   })
 
   test("keeps clean requests equal and shares unchanged nested values", () => {
