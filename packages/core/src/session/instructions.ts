@@ -64,7 +64,7 @@ export const readFile = (
       Effect.result(environment.files.read(target, { offset: 0, length: MAX_BYTES + 1 })).pipe(
         Effect.map((file) => {
           if (Result.isFailure(file))
-            return file.failure._tag === "Environment.Failed" && !isAccessDenied(file.failure.cause)
+            return file.failure._tag === "Environment.Failed" && !Environment.isAccessDenied(file.failure)
               ? Instructions.unavailable
               : undefined
           if (file.success.info.size > MAX_BYTES || file.success.bytes.byteLength > MAX_BYTES) return undefined
@@ -281,15 +281,6 @@ const layer = Layer.effect(
     return Service.of({ discover })
   }),
 )
-
-function isAccessDenied(cause: unknown) {
-  return (
-    cause !== null &&
-    typeof cause === "object" &&
-    "code" in cause &&
-    (cause.code === "EPERM" || cause.code === "EACCES")
-  )
-}
 
 function normalizeKey(filepath: string) {
   const parsed = EnvironmentPath.parse(filepath)

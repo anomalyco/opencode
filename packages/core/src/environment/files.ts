@@ -11,6 +11,10 @@ import { Effect, Option, Stream } from "effect"
 
 export { type DirEntry, Failed, type FileError, type FileInfo, FileType, NotFound, WrongKind }
 
+/** Whether the operating system refused access to the path; Windows reports ACL denials as EPERM. */
+export const isAccessDenied = ({ cause }: Failed) =>
+  cause !== null && typeof cause === "object" && "code" in cause && (cause.code === "EPERM" || cause.code === "EACCES")
+
 export const isValidReadRange = (range: { readonly offset: number; readonly length: number }) =>
   Number.isSafeInteger(range.offset) && range.offset >= 0 && Number.isSafeInteger(range.length) && range.length >= 0
 
