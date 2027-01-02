@@ -195,12 +195,14 @@ pub fn patch_hunks(input: ToolInput) -> Vec<patch::Hunk> {
     PatchInput(input).patch_text().non_empty().and_then(patch::parse).unwrap_or_default()
 }
 
-/// `absolutePath`: absolute paths stay as they are; relative ones resolve against `cwd`.
+/// `absolutePath`: expands a leading `~` like core's `FileAccess.resolvePath`, keeps absolute paths, and resolves
+/// relative ones against `cwd`.
 pub fn absolute_path(path: &str, cwd: &str) -> String {
-    if paths::is_absolute(path) {
-        return path.to_owned();
+    let expanded = paths::expand_home(path, &paths::home());
+    if paths::is_absolute(&expanded) {
+        return expanded;
     }
-    paths::resolve_from(cwd, path)
+    paths::resolve_from(cwd, &expanded)
 }
 
 fn tool_title(tool_name: &str, input: &Input, fallback: Option<&str>) -> String {

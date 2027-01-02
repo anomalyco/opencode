@@ -459,6 +459,56 @@ async fn does_not_read_a_file_outside_the_workspace_for_an_external_directory_as
     assert!(!serde_json::to_string(&permissions).unwrap().contains("secret\\n"));
 }
 
+// https://github.com/anomalyco/opencode/issues/66975
+#[tokio::test]
+async fn expands_tilde_in_permission_request_locations() {
+    let target = "~/opencode-acp-tilde-probe.txt";
+    let home = opencode_acp::paths::home();
+    let expected = opencode_acp::paths::expand_home(target, &home);
+    let event_expected = expected.clone();
+    let event_home = home.clone();
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(move |call| {
+                let session = call.session_id.as_str();
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        tool_started(session, "call_write", "write"),
+                        tool_called(session, "call_write", json!({ "path": target, "content": "hi" })),
+                        permission_asked(
+                            session,
+                            "perm_tilde",
+                            json!({
+                                "action": "external_directory",
+                                "metadata": { "filepath": event_expected, "parentDir": event_home },
+                                "source": { "type": "tool", "messageID": "msg_tilde", "id": "call_write" },
+                            }),
+                        ),
+                    ],
+                )
+            })),
+            permission: Some(Arc::new(|_| reject_request())),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.prompt(&acp.session_id, "hello").await.unwrap();
+
+    let permissions = lock(&acp.permissions).clone();
+    assert_eq!(permissions.len(), 1);
+    assert_matches(
+        &permissions[0]["toolCall"],
+        &json!({
+            "title": target,
+            "locations": [{ "path": expected }],
+            "rawInput": { "path": target, "content": "hi" },
+        }),
+    );
+}
+
 #[tokio::test]
 async fn previews_only_regular_files_whose_real_path_stays_inside_the_workspace() {
     let dir = opencode_util::temp::tempdir().unwrap();

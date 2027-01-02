@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import type { AnyRequest, CreateElicitationResponse, RequestPermissionResponse } from "@agentclientprotocol/sdk"
 import type { OpenCodeEventEncoded } from "@opencode/protocol/groups/event"
+import { Global } from "@opencode/util/global"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
@@ -681,6 +682,36 @@ describe("acp edit previews over the wire", () => {
     expect(acp.permissions[0]?.toolCall).toMatchObject({ title: secret, locations: [{ path: secret }] })
     expect(acp.permissions[0]?.toolCall.content).toBeUndefined()
     expect(JSON.stringify(acp.permissions[0])).not.toContain("secret\\n")
+  })
+
+  // https://github.com/anomalyco/opencode/issues/66975
+  test("expands ~/ in permission request locations", async () => {
+    const target = "~/opencode-acp-tilde-probe.txt"
+    const expected = path.join(Global.Path.home, "opencode-acp-tilde-probe.txt")
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_write", "write"),
+          toolCalled(sessionID, "call_write", { path: target, content: "hi" }),
+          permissionAsked(sessionID, "perm_tilde", {
+            action: "external_directory",
+            metadata: { filepath: expected, parentDir: Global.Path.home },
+            source: { type: "tool", messageID: "msg_tilde", id: "call_write" },
+          }),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+    })
+
+    await acp.prompt(acp.sessionId, "hello")
+
+    expect(acp.permissions).toHaveLength(1)
+    expect(acp.permissions[0]?.toolCall).toMatchObject({
+      title: target,
+      locations: [{ path: expected }],
+      rawInput: { path: target, content: "hi" },
+    })
   })
 
   test("previews only regular files whose real path stays inside the workspace", async () => {

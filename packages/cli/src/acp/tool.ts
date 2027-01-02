@@ -2,6 +2,8 @@ import { isAbsolute, resolve } from "node:path"
 import type { ToolCall, ToolCallContent, ToolCallLocation, ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk"
 import type { Tool } from "@opencode/schema/tool"
 import { readDisplayText } from "@opencode/tui/mini/tool"
+import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { Patch } from "@opencode/util/patch"
 import { Result } from "effect"
 
@@ -202,7 +204,9 @@ export function patchHunks(input: ToolInput) {
 }
 
 export function absolutePath(path: string, cwd: string) {
-  return isAbsolute(path) ? path : resolve(cwd, path)
+  // Match core's FileAccess.resolvePath so ~/ paths point at the home directory instead of cwd/~/.
+  const expanded = FSUtil.expandHome(path, Global.Path.home)
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
 }
 
 export function stringValue(value: unknown) {

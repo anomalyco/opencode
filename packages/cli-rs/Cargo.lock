@@ -1109,6 +1109,7 @@ dependencies = [
  "libc",
  "log",
  "opencode-api",
+ "opencode-local",
  "opencode-service",
  "opencode-util",
  "percent-encoding",

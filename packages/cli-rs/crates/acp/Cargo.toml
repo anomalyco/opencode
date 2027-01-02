@@ -16,6 +16,7 @@ indexmap.workspace = true
 libc.workspace = true
 log = { workspace = true, features = ["kv"] }
 opencode-api.workspace = true
+opencode-local.workspace = true
 opencode-service.workspace = true
 opencode-util.workspace = true
 percent-encoding.workspace = true
