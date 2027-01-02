@@ -420,7 +420,12 @@ wrap_app! {
             // a page gets `NetworkError` before any identity-provider fetch, as on official, where
             // Electron has no FedCM delegate. The built-in AI APIs (`LanguageModel`, `Summarizer`,
             // `Writer`, `Rewriter`, `Proofreader`): a page saw the first two; official has none.
-            const DISABLED_NET_FEATURES: [&str; 34] = [
+            // Automatic HTTPS upgrades (`HttpsUpgrades`, `HttpsFirst*`): Chrome's interceptor
+            // rewrites explicit `http://` hostnames (such as intranet/dev hosts) via an internal
+            // 307 to `https://` and blocks with `ERR_BLOCKED_BY_CLIENT` when HTTPS fails instead
+            // of loading HTTP as official's Electron did (#75042); bare hostnames without a scheme
+            // still default to `https://` in `browser_policy::with_scheme`.
+            const DISABLED_NET_FEATURES: [&str; 40] = [
                 "MediaRouter",
                 "DialMediaRouteProvider",
                 "CastMediaRouteProvider",
@@ -455,6 +460,12 @@ wrap_app! {
                 "AIWriterAPI",
                 "AIRewriterAPI",
                 "AIProofreadingAPI",
+                "HttpsUpgrades",
+                "HttpsFirstBalancedMode",
+                "HttpsFirstBalancedModeAutoEnable",
+                "HttpsFirstModeV2ForEngagedSites",
+                "HttpsFirstModeV2ForTypicallySecureUsers",
+                "HttpsFirstModeIncognito",
             ];
             let existing = CefString::from(&cmd.switch_value(Some(&"disable-features".into()))).to_string();
             cmd.remove_switch(Some(&"disable-features".into()));
