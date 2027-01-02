@@ -45,7 +45,10 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
           if (part.type === "reasoning") return []
 
           const input = typeof part.state.input === "string" ? part.state.input : JSON.stringify(part.state.input)
-          const call = `[Assistant tool call]: ${part.name}(${input})`
+          // Narrative, past tense, with no "name(input)" call shape: the verbatim recent text is persisted into
+          // context, and a call-shaped line invites the model to imitate it as a plain-text tool call that the
+          // harness never dispatches (issue #50814).
+          const call = `[Assistant]: the ${part.name} tool ran with ${input}`
           if (part.state.status === "completed") {
             return [call, `[Tool result]: ${truncateToolOutput(serializeToolContent(part.state.content))}`]
           }

@@ -1,0 +1,8 @@
+Let me check what the belt is supposed to have and what's actually missing from the live system.<tool_call><//tool calls><tool_call>
+<function=execute>
+<parameter=code>
+const r = await tools.openchamber_memory({action:"memory.read", parameters:{memoryId:"85271e98-bdcc-4621-8d02-11b6ad4dceca"}});
+return r;
+</parameter>
+</function>
+</tool_call>
