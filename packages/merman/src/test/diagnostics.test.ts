@@ -63,7 +63,7 @@ describe("parser diagnostics", () => {
   end
   subgraph A
   M[Second]
-  end`).subgraphs.map((subgraph) => subgraph.id),
+  end`).subgraphs?.map((subgraph) => subgraph.id),
     ).toEqual(["A", "A"])
   })
 
