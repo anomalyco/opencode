@@ -1,16 +1,16 @@
 # AI Package Guide
 
-## Sync with `opencode-ai` (`packages/ai-rs`)
+## Sync with `packages/ai-rs` and `packages/ai-blood`
 
-`@opencode/ai` (`packages/ai`) and `opencode-ai` (`packages/ai-rs`) must stay in sync at all times. See `packages/ai-rs/AGENTS.md` for the Rust side, and `packages/ai-blood/AGENTS.md` for the pure Sans-I/O Blood port (which replays the same catalogs and cassettes in `.github/workflows/check-ai-blood.yml`).
+`@opencode/ai` (`packages/ai`), `opencode-ai` (`packages/ai-rs`), and `packages/ai-blood` must stay in sync at all times across all three languages. See `packages/ai-rs/AGENTS.md` for the Rust side and `packages/ai-blood/AGENTS.md` for the Blood side (checked in `.github/workflows/check-ai-blood.yml`).
 
-- **Ship changes together.** Any change to capabilities, wire behavior, defaults, error classification, options, providers, or models ships with the matching change in `packages/ai-rs`: in the same PR, or in a linked follow-up PR opened at the same time when the change is large. Never let them drift.
-- **Idiomatic per language, same capabilities & wire behavior.** Both libraries keep the same capabilities, wire behavior, and cassettes, while Rust uses Rust-idiomatic public API shapes rather than mirroring TypeScript literally. Intentional Rust API divergences are tracked in `packages/ai-rs/AGENTS.md` under **Divergences from `@opencode/ai`**.
+- **Ship changes together in one PR.** Any change to capabilities, wire behavior, defaults, error classification, options, providers, or models ships with the matching changes in `packages/ai-rs` and `packages/ai-blood` in the same PR (except features listed under **Known Scope Gaps** in `packages/ai-blood/INTERFACE.md`; keep that list current). Do not split matching changes into follow-up PRs, and never let the three languages drift.
+- **Idiomatic per language, same capabilities & wire behavior.** All three libraries keep the same capabilities, wire behavior, and cassettes, while Rust and Blood use idiomatic public API shapes rather than mirroring TypeScript literally. Intentional Rust API divergences are tracked in `packages/ai-rs/AGENTS.md` under **Divergences from `@opencode/ai`**.
 - **Bundled catalogs.** `packages/ai/src/providers/catalog/*.json` and `packages/ai-rs/crates/opencode-ai/catalog/*.json` are generated together from models.dev by `bun run --cwd packages/ai catalog` (or `bun run catalog` in `packages/ai`). The Rust copies are generated—never edit or sync them by hand; run that one command.
-- **Shared cassettes.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Both libraries replay them exactly and in place; never copy, edit, or re-record a cassette for one side only. A cassette change means both test suites must pass. Rust never loosens matching to fit; fix the code.
+- **Shared cassettes.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. All three libraries replay them exactly and in place; never copy, edit, or re-record a cassette for one side only. When recordings change, refresh `packages/ai-blood/oracle/index.jsonl` and `packages/ai-blood/oracle/recordings.sha256` with `packages/ai-blood/tools/index_recordings.py`, and make sure all three test suites pass. Never loosen matching to fit; fix the code.
 - **Mirrored examples.** Examples mirror each other (`packages/ai/examples/<topic>/<name>.ts` ↔ `packages/ai-rs/crates/opencode-ai/examples/<topic>_<name>.rs`) with the same `#region` ids and the same cassettes. Rust examples are flat so Cargo auto-discovers them with no `[[example]]` entries, and each carries its own `#[cfg(test)]` cassette test run by `cargo test --examples` in CI. Intentional parity gaps (Rust's extra per-provider examples and TS's Effect-only `tutorial.ts`) are documented in `packages/ai/examples/README.md` and `packages/ai-rs/AGENTS.md`.
 - **Keep changelogs in step.** Any user-facing change adds a line under `## [Unreleased]` in `packages/ai/CHANGELOG.md` in the same PR, and shared changes update `packages/ai-rs/crates/opencode-ai/CHANGELOG.md` to match. Append to existing subsections (`Added`, `Changed`, `Fixed`, `Removed`) without duplicating them; released `## [X.Y.Z]` sections are immutable.
-- **Run both test suites.** Before finishing a change in either library, run `bun test` in `packages/ai` and `cargo test` (plus `cargo test --examples`) in `packages/ai-rs`.
+- **Run all three test suites.** Before finishing a shared change, run `bun test` in `packages/ai`, `cargo test` (plus `cargo test --examples`) in `packages/ai-rs`, and `bash packages/ai-blood/scripts/ci.sh` for `packages/ai-blood`.
 
 ## Principles
 
@@ -38,4 +38,4 @@
 
 - Use `testEffect(...)` from `test/lib/effect.ts` for tests that need Effect layers.
 - Provider tests replay cassettes: recorded HTTP exchanges stored as JSON in `test/fixtures/recordings/`, one file per scenario. Replay is the default and needs no API keys.
-- To record, unset `CI` and run with `RECORD=true` plus the provider's API key. Re-record only the cassette you are changing; recordings contain volatile IDs that create noisy diffs. Verify both `bun test` (in `packages/ai`) and `cargo test` (in `packages/ai-rs`) pass against the updated cassette.
+- To record, unset `CI` and run with `RECORD=true` plus the provider's API key. Re-record only the cassette you are changing; recordings contain volatile IDs that create noisy diffs. Refresh Blood's oracle manifests with `packages/ai-blood/tools/index_recordings.py`, and verify `bun test` (in `packages/ai`), `cargo test` (in `packages/ai-rs`), and `bash packages/ai-blood/scripts/ci.sh` all pass against the updated cassette.
