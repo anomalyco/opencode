@@ -1,15 +1,16 @@
-# L06: frecency lines without a path or with unusual values
+# L06: frecency lines with invalid values
 
-**TypeScript.** `parseFrecency` (`packages/tui/src/prompt/frecency.tsx:12-31`) does not check lines. A JSON line
-without a string `path` (for example `5` or `{}`) is kept under the key `undefined`, sorted by a missing
-`lastOpen`, and written back on the next load; a `null` line throws, so the TUI loads no frecency at all. Entries
-are keyed in a plain object, so a path that reads as an integer (`"1"`) sorts before the others, and the sort
-subtracts `lastOpen` values: a string `"5"` counts as 5, `-0` equals `0`, and a missing one makes the order depend on
-the engine's sort.
+**TypeScript.** `parseFrecency` (`packages/tui/src/prompt/frecency.tsx`) drops every line that is not an object with a
+string `path` and finite numeric `frequency` and `lastOpen`, such as `null`, `5` or `{}`. The rest are keyed by path in
+a `Map`, so paths keep insertion order when `lastOpen` ties, and sorted by subtracting `lastOpen` values, so `-0`
+equals `0`.
 
-**Rust.** `jsonl::parse_frecency` drops lines without a string `path`. Lines with a string `path` are kept exactly as
-written, newest first, as in TypeScript (`jsonl_parsers_match_typescript`), keyed in insertion order and sorted by
-numeric `lastOpen` with `f64::total_cmp`, so a missing or non-numeric `lastOpen` sorts first and `-0` after `0`.
+**Rust.** `jsonl::parse_frecency` checks only for a string `path`, so it also keeps lines whose `frequency` or
+`lastOpen` is missing or not a number. A later invalid line for a path therefore replaces an earlier valid one, where
+TypeScript keeps the valid one. Lines are keyed in insertion order and sorted by numeric `lastOpen` with
+`f64::total_cmp`, so a missing or non-numeric `lastOpen` sorts first and `-0` after `0`. Valid lines parse as in
+TypeScript (`jsonl_parsers_match_typescript`).
 
-**Reason.** Such lines are corruption that no client writes: paths are absolute and `lastOpen` is a timestamp.
-Keeping them adds entries that cannot match a file, and a total order keeps Rust's sort from panicking.
+**Reason.** Such lines are corruption that no client writes: `frequency` is a count and `lastOpen` is a timestamp.
+Checking only the `path` affects nothing but corrupt files, and a total order keeps Rust's sort from panicking on the
+lines it keeps.

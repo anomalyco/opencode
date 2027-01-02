@@ -10,24 +10,26 @@ type FrecencyEntry = { path: string; frequency: number; lastOpen: number }
 export const MAX_FRECENCY_ENTRIES = 1000
 
 export function parseFrecency(text: string) {
-  const latest = text
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      try {
-        return JSON.parse(line) as FrecencyEntry
-      } catch {
-        return undefined
-      }
-    })
-    .filter((line): line is FrecencyEntry => line !== undefined)
-    .reduce<Record<string, FrecencyEntry>>((result, entry) => {
-      result[entry.path] = entry
-      return result
-    }, {})
-  return Object.values(latest)
-    .sort((a, b) => b.lastOpen - a.lastOpen)
-    .slice(0, MAX_FRECENCY_ENTRIES)
+  const latest = new Map(
+    text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          const value = JSON.parse(line) as unknown
+          if (!value || typeof value !== "object") return
+          const entry = value as Record<string, unknown>
+          if (typeof entry.path !== "string") return
+          if (!Number.isFinite(entry.frequency) || !Number.isFinite(entry.lastOpen)) return
+          return entry as FrecencyEntry
+        } catch {
+          return undefined
+        }
+      })
+      .filter((entry): entry is FrecencyEntry => entry !== undefined)
+      .map((entry) => [entry.path, entry]),
+  )
+  return [...latest.values()].sort((a, b) => b.lastOpen - a.lastOpen).slice(0, MAX_FRECENCY_ENTRIES)
 }
 
 function calculateFrecency(entry?: { frequency: number; lastOpen: number }) {
