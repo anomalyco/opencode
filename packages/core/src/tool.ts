@@ -106,7 +106,7 @@ export interface SnapshotOptions {
   readonly services?: Context.Context<CodeModeTool.Services>
   /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
-  /** What runs Code Mode's agent() and llm() with `mode.agents`. */
+  /** What runs Code Mode's agent() and agent.start() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
   readonly tools?: Policy
 }

@@ -25,7 +25,7 @@ export const registry = {
   codemode_repl:
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
-    "Let Code Mode scripts start subagents with agent() and make single model calls with llm(), each optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
+    "Let Code Mode scripts start subagents with agent() and agent.start(), optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
   devices:
     "Pair workers and clients with four-word codes over P2P, manage paired devices under /api/experimental/device, and let tool paths name a worker device, as in gpu:/work/train.py.",
   home_memory:
