@@ -897,6 +897,48 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("uses pasted text sent as a text attachment when the objective is empty", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      yield* serve(reviewer('{"verdict":"done","reason":"Done."}').respond)
+      const pasted = Array.from({ length: 85 }, (_, index) => `Step ${index + 1}: check the result`).join("\n")
+      yield* sessions.command({
+        sessionID: session.id,
+        command: "goal",
+        text: "",
+        files: [
+          {
+            uri: `data:text/plain;base64,${Buffer.from(pasted).toString("base64")}`,
+            name: "Pasted Text",
+          },
+        ],
+      })
+      expect(yield* goal(session.id)).toMatchObject({ objective: pasted })
+      yield* sessions.wait(session.id)
+      // The paste is the objective, so it is not stored again as an attachment.
+      const users = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
+        (message) => message.type === "user",
+      )
+      expect(users.flatMap((message) => (message.type === "user" ? (message.files ?? []) : []))).toEqual([])
+      const kickoffs = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
+        (message) => (message.type === "synthetic" || message.type === "user") && message.metadata?.source === "goal",
+      )
+      expect(kickoffs).toHaveLength(1)
+      expect(kickoffs[0]?.type).toBe("synthetic")
+    }),
+  )
+
+  it.live("still reports usage for an empty objective without pasted text", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const result = yield* sessions.command({ sessionID: session.id, command: "goal", text: "" }).pipe(Effect.exit)
+      expect(result._tag).toBe("Failure")
+      expect(yield* goal(session.id)).toBeUndefined()
+    }),
+  )
+
   it.live("pauses, resumes and clears a goal through its subcommands", () =>
     Effect.gen(function* () {
       const session = yield* project()
