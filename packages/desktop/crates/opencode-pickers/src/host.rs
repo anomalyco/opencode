@@ -49,6 +49,7 @@ mod ops {
         fn picker_uses_drawer(&self, kind: Kind) -> bool;
         fn picker_menu_scroll_key(&self) -> &'static str;
         fn picker_uses_presets(&self) -> bool;
+        fn picker_model_disabled(&self) -> bool;
         fn picker_agent_enabled(&self) -> bool;
         fn has_effort(&self) -> bool;
         fn picker_active(&self) -> Option<String>;
@@ -88,6 +89,7 @@ mod ops {
         fn picker_uses_drawer(&self, kind: Kind) -> bool { <S as PickerHost>::picker_uses_drawer(self, kind) }
         fn picker_menu_scroll_key(&self) -> &'static str { <S as PickerHost>::picker_menu_scroll_key(self) }
         fn picker_uses_presets(&self) -> bool { <S as PickerHost>::picker_uses_presets(self) }
+        fn picker_model_disabled(&self) -> bool { <S as PickerHost>::picker_model_disabled(self) }
         fn picker_agent_enabled(&self) -> bool { <S as PickerHost>::picker_agent_enabled(self) }
         fn has_effort(&self) -> bool { <S as PickerHost>::has_effort(self) }
         fn picker_active(&self) -> Option<String> { <S as PickerHost>::picker_active(self) }
@@ -264,6 +266,8 @@ pub trait PickerHost: Sized + 'static {
     fn picker_open_unpaid(&mut self, _tx: &mut Tx) -> bool { false }
     /// Whether the model preset menu stands in for the model dialog (`opencode#69456`).
     fn picker_model_presets(&self) -> bool { false }
+    /// Whether the model/effort/speed triggers are temporarily disabled (e.g. while reconnecting).
+    fn picker_model_disabled(&self) -> bool { false }
     /// Whether the open model overlay renders the preset popover rather than `DialogSelectModel`:
     /// provider-filtered opens (`opencode#69823`) always use the full searchable dialog.
     fn picker_uses_presets(&self) -> bool {
@@ -512,6 +516,9 @@ pub trait PickerHost: Sized + 'static {
     }
 
     fn open_picker_with(&mut self, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
+        if matches!(kind, Kind::Model | Kind::Effort | Kind::Speed) && self.picker_model_disabled() {
+            return;
+        }
         self.picker_prepare_prefs();
         let opening_model = kind == Kind::Model && self.pickers().open() != Some(Kind::Model);
         let opening_agent = kind == Kind::Agent && self.pickers().open() != Some(Kind::Agent);
@@ -565,6 +572,9 @@ pub trait PickerHost: Sized + 'static {
     /// Opens `DialogSelectModel` filtered to `provider` (`DialogSelectModel provider="..."`,
     /// `opencode#69823`), bypassing the unpaid free-model dialog and preset popover.
     fn open_model_picker_for_provider(&mut self, provider: &str, tx: &mut Tx) {
+        if self.picker_model_disabled() {
+            return;
+        }
         self.picker_prepare_prefs();
         let pk = self.pickers_mut();
         if pk.open().is_some() {
@@ -693,6 +703,9 @@ pub trait PickerHost: Sized + 'static {
     /// ⌘. and ⇧⌘D: the next (or previous) agent or variant, picked directly without opening the
     /// menu or moving keyboard focus (`composer/commands.tsx:152-160`).
     fn cycle_picker(&mut self, kind: Kind, backwards: bool, tx: &mut Tx) {
+        if matches!(kind, Kind::Model | Kind::Effort | Kind::Speed) && self.picker_model_disabled() {
+            return;
+        }
         self.picker_prepare_prefs();
         if kind == Kind::Agent {
             self.picker_agent_opening(tx);

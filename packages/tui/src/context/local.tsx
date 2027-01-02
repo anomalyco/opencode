@@ -389,9 +389,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }
         const provider = providers()?.find((item) => item.id === value.providerID)
         const info = findModel(value)
+        const catalogReady =
+          models() !== undefined && providers() !== undefined && client.connection.status() === "connected"
         return {
           provider: provider?.name ?? value.providerID,
-          model: info?.name ?? `${value.modelID} (unavailable)`,
+          model: info?.name ?? (catalogReady ? `${value.modelID} (unavailable)` : value.modelID),
           reasoning: (info?.variants?.length ?? 0) !== 0,
         }
       }

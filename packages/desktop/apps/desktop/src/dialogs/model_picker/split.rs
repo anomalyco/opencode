@@ -617,36 +617,37 @@ mod lazy {
     }
 
     fn open_picker_with(s: &mut App, kind: Kind, gesture: menu::Gesture, tx: &mut Tx) {
+        if matches!(kind, Kind::Model | Kind::Effort | Kind::Speed) && <App as PickerHost>::picker_model_disabled(s) { return; }
         if let Some(m) = ready_module(s) { (m.open_picker_with)(s, kind, gesture, tx); return; }
         <App as PickerHost>::picker_prepare_prefs(s);
-        if kind == Kind::Model && !s.composer_ext.pickers.has_paid_provider() && <App as PickerHost>::picker_open_unpaid(s, tx) {
-            return;
-        }
+        if kind == Kind::Model && !s.composer_ext.pickers.has_paid_provider() && <App as PickerHost>::picker_open_unpaid(s, tx) { return; }
         enqueue_open(s, PendingRequest::OpenPicker { kind, gesture }, true, tx);
     }
 
     /// Opens the provider-filtered model dialog immediately when ready, or defers until chunk load.
     pub(crate) fn open_model_picker_for_provider(s: &mut App, provider: &str, tx: &mut Tx) {
+        if <App as PickerHost>::picker_model_disabled(s) { return; }
         if let Some(m) = ready_module(s) { (m.open_model_picker_for_provider)(s, provider, tx); return; }
         enqueue_open(s, PendingRequest::OpenModelForProvider { provider: provider.to_owned() }, true, tx);
     }
 
     fn closed_picker_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        let model_disabled = <App as PickerHost>::picker_model_disabled(s);
         let toolbar_focus = [Kind::Agent, Kind::Model, Kind::Effort, Kind::Speed].into_iter().find(|k| tx.focused() == Some(k.key()));
-        if matches!(ev.key, Key::Down | Key::Up) && ev.mods == Default::default() && let Some(kind) = toolbar_focus {
+        if matches!(ev.key, Key::Down | Key::Up) && ev.mods == Default::default() && let Some(kind) = toolbar_focus && !(matches!(kind, Kind::Model | Kind::Effort | Kind::Speed) && model_disabled) {
             let entry = if ev.key == Key::Up { menu::EntryFocus::Last } else { menu::EntryFocus::First };
             open_picker_with(s, kind, menu::Gesture::Keyboard(entry), tx);
             finish_key_open(s, tx);
             return true;
         }
-        if Bind::Model.matches_tx(ev, tx) {
+        if Bind::Model.matches_tx(ev, tx) && !model_disabled {
             open_picker_with(s, Kind::Model, menu::Gesture::Keyboard(menu::EntryFocus::First), tx);
             finish_key_open(s, tx);
             return true;
         }
         let cycle = if Bind::Agent.matches_tx(ev, tx) && s.picker_agent_enabled() { Some((Kind::Agent, false)) }
             else if Bind::AgentBack.matches_tx(ev, tx) && s.picker_agent_enabled() { Some((Kind::Agent, true)) }
-            else if Bind::Variant.matches_tx(ev, tx) && s.has_effort() { Some((Kind::Effort, false)) }
+            else if Bind::Variant.matches_tx(ev, tx) && s.has_effort() && !model_disabled { Some((Kind::Effort, false)) }
             else { None };
         if let Some((kind, backwards)) = cycle {
             <App as PickerHost>::cycle_picker(s, kind, backwards, tx);

@@ -182,10 +182,10 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
                 server.invalidate_inflight_gets();
             }
             let active_server = crate::servers::runtime::active(s).clone();
+            crate::connect::ConnectHost::picker_reads_mut(s).clear_missing_recovery();
             // Match official `case "server.connected"` (`packages/client/src/solid/data.ts:706-745`):
-            // keep brief transient reconnects lean via `ensure_active` (retrying only missing/failed
-            // catalogs including Integrations), while running a full `refresh` after prolonged
-            // outages, offline/auth recovery, server version changes, or empty loaded catalogs.
+            // refresh remote servers and recovered/stale catalogs immediately while preserving
+            // existing cached lists across transient empty replies while plugins activate.
             if reconnect::should_refresh_catalogs(s, &active_server) {
                 crate::connect::picker_reads::refresh(s);
             } else {

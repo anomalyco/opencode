@@ -378,7 +378,7 @@ impl Feature<App> for ComposerInputFeature {
             .describe(opencode_i18n::key!("command.model.choose.description"))
             .slash("model")
             .bind_id(Bind::Model.id())
-            .when(App::has_composer),
+            .when(|s| s.has_composer() && !s.picker_model_disabled()),
         );
         builder.add_command(
             CommandEntry::<App>::from_key(
@@ -389,13 +389,16 @@ impl Feature<App> for ComposerInputFeature {
             )
             .describe(opencode_i18n::key!("command.model.variant.cycle.description"))
             .bind_id(Bind::Variant.id())
-            .when(|s| s.has_composer() && s.has_effort()),
+            .when(|s| s.has_composer() && s.has_effort() && !s.picker_model_disabled()),
         );
         fn run_preset<const N: usize>(s: &mut App, _: &mut Tx) {
-            opencode_pickers::presets::actions::switch_to_slot(s, N);
+            if !s.picker_model_disabled() {
+                opencode_pickers::presets::actions::switch_to_slot(s, N);
+            }
         }
         fn has_preset<const N: usize>(s: &App) -> bool {
             s.has_composer()
+                && !s.picker_model_disabled()
                 && s.picker_model_presets()
                 && opencode_pickers::presets::state::valid_presets(s).len() >= N
         }

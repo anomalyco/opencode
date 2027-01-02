@@ -320,7 +320,8 @@ impl App {
                 }
             }
             let resolved = self.picked_choice().1.unwrap_or_else(|| self.selection().model);
-            let loaded = self.composer_ext.pickers.models_loaded();
+            let loaded = self.composer_ext.pickers.models_loaded()
+                && !self.composer_ext.pickers.catalog_settling();
             if resolved.id.is_empty() || (loaded && !self.composer_ext.pickers.is_model_available(&resolved)) {
                 crate::status_toast::say(
                     self,

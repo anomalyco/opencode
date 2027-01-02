@@ -1872,10 +1872,29 @@ export function createData(config: CreateDataInput) {
   function locationResource<Field extends keyof LocationData>(
     field: Field,
     load: (location: ReturnType<typeof locationQuery>) => Promise<{ location: LocationRef; data: LocationData[Field] }>,
-    options?: { alias?: boolean },
+    options?: { alias?: boolean; confirmEmpty?: boolean },
   ) {
+    const emptyTimers = new Map<string, ReturnType<typeof setTimeout>>()
+    const confirmingEmpty = new Set<string>()
+    onCleanup(() => {
+      emptyTimers.forEach((timer) => clearTimeout(timer))
+      emptyTimers.clear()
+      confirmingEmpty.clear()
+    })
+    const clearEmptyConfirm = (key: string) => {
+      const timer = emptyTimers.get(key)
+      if (timer) {
+        clearTimeout(timer)
+        emptyTimers.delete(key)
+      }
+      confirmingEmpty.delete(key)
+    }
+    const hasNonEmpty = (key: string) => {
+      const prev = store.location[key]?.[field]
+      return Array.isArray(prev) && prev.length > 0
+    }
     const publish = (key: string, value: LocationData[Field]) => setStore("location", key, { [field]: value })
-    return {
+    const resource = {
       list: (ref?: LocationRef) => store.location[locationKey(ref ?? defaultLocation())]?.[field],
       sync: (ref?: LocationRef) => {
         const location = ref ?? defaultLocation()
@@ -1883,12 +1902,42 @@ export function createData(config: CreateDataInput) {
         return sync.run(`location.${field}:${id}`, async () => {
           const response = await load(locationQuery(location))
           const key = locationKey(response.location)
+          const emptyArray = Array.isArray(response.data) && response.data.length === 0
+          if (
+            options?.confirmEmpty &&
+            emptyArray &&
+            (hasNonEmpty(key) || (options.alias && key !== id && hasNonEmpty(id)))
+          ) {
+            if (!confirmingEmpty.has(key)) {
+              confirmingEmpty.add(key)
+              if (options.alias && key !== id) confirmingEmpty.add(id)
+              const existing = emptyTimers.get(key)
+              if (existing) clearTimeout(existing)
+              emptyTimers.set(
+                key,
+                setTimeout(() => {
+                  emptyTimers.delete(key)
+                  sync.invalidate(`location.${field}:${key}`)
+                  if (options.alias && key !== id) sync.invalidate(`location.${field}:${id}`)
+                  refresh(() => resource.sync(location))
+                }, 1_000),
+              )
+              return
+            }
+          }
+          clearEmptyConfirm(key)
+          if (options?.alias && key !== id) clearEmptyConfirm(id)
           publish(key, response.data)
           if (options?.alias && key !== id) publish(id, response.data)
         })
       },
-      invalidate: (ref?: LocationRef) => sync.invalidate(`location.${field}:${locationKey(ref ?? defaultLocation())}`),
+      invalidate: (ref?: LocationRef) => {
+        const key = locationKey(ref ?? defaultLocation())
+        clearEmptyConfirm(key)
+        sync.invalidate(`location.${field}:${key}`)
+      },
     }
+    return resource
   }
 
   const vcs = locationResource("vcs", (location) => api().vcs.get({ location }))
@@ -2812,7 +2861,7 @@ export function createData(config: CreateDataInput) {
       },
       flags: { list: flags.list, sync: flags.sync, invalidate: flags.invalidate },
       usage: { limits: usageLimits.list, sync: usageLimits.sync, invalidate: usageLimits.invalidate },
-      agent: locationResource("agent", (location) => api().agent.list({ location })),
+      agent: locationResource("agent", (location) => api().agent.list({ location }), { confirmEmpty: true }),
       command: locationResource("command", (location) => api().command.list({ location })),
       config: locationResource("config", async (location) => ({
         location: { directory: location.directory },
@@ -2826,8 +2875,11 @@ export function createData(config: CreateDataInput) {
           return { location: response.location, data: response.data.resources }
         }),
       },
-      model: locationResource("model", (location) => api().model.list({ location }), { alias: true }),
-      provider: locationResource("provider", (location) => api().provider.list({ location }), { alias: true }),
+      model: locationResource("model", (location) => api().model.list({ location }), { alias: true, confirmEmpty: true }),
+      provider: locationResource("provider", (location) => api().provider.list({ location }), {
+        alias: true,
+        confirmEmpty: true,
+      }),
       reference: locationResource("reference", (location) => api().reference.list({ location })),
       websearch: {
         list(location?: LocationRef) {

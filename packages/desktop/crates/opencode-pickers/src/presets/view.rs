@@ -132,7 +132,7 @@ struct TriggerLabel<'a> {
 
 // Toolbar folding must measure the same parts as the visible and accessible labels.
 fn trigger_label<'a>(pk: &'a Pickers, sel: &'a ModelRef) -> TriggerLabel<'a> {
-    let item = current_model_inner(pk, sel).filter(|_| pk.is_model_available(sel));
+    let item = current_model_inner(pk, sel).filter(|_| pk.is_model_available(sel) || pk.catalog_settling());
     let mut name = pk.model_name(sel);
     if pk.catalog.models.find_ref(&sel.provider, &sel.id).is_some_and(Model::free)
         && !super::free::has_free_word(&name)
@@ -163,8 +163,15 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
 
 pub(crate) fn trigger_for<S: PickerHost>(s: &S, p: &Pal, sel: &ModelRef, chevron: bool) -> El {
     let label = trigger_label(s.pickers(), sel);
-    let open = s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
+    let disabled = s.picker_model_disabled();
+    let open = !disabled && s.pickers().target.is_none() && s.pickers().open() == Some(Kind::Model);
     let button = trigger_inner(p, label, chevron, open);
+    if disabled {
+        return opencode_ui::widgets::not_allowed(
+            button.disabled(true).opacity(0.45).hover(Color::TRANSPARENT).press(Color::TRANSPARENT),
+            true,
+        );
+    }
     button.on_press(|s: &mut S, tx: &mut Tx| {
         let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
         let gesture = if pointer {

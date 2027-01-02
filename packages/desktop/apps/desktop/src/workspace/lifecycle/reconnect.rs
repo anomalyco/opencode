@@ -274,8 +274,8 @@ pub enum CatchUp {
 }
 
 /// Outage duration past which `Incoming::Reconnected` refreshes all picker catalogs (recovering
-/// from server restarts or config changes while keeping brief transient reconnects lean).
-const CATALOG_REFRESH_OUTAGE_SECS: f64 = 30.0;
+/// from server restarts or config changes while keeping brief local reconnects lean).
+const CATALOG_REFRESH_OUTAGE_SECS: f64 = 5.0;
 
 /// Every server's link (`opencode_kit::servers::link`), many at once, and post-reconnect catch-up.
 #[derive(Default)]
@@ -383,7 +383,20 @@ pub fn step_link(s: &mut App, server: &str, event: opencode_kit::servers::link::
         }
     }
     if had_wake || was_ticking || is_ticking { sync_link_wake(rune::Tracked::untracked(&s.services.server_links), tx); }
-    if !was_online && online_now && crate::servers::runtime::active(s).as_str() == server { s.pump_outbox(); }
+    let is_active = crate::servers::runtime::active(s).as_str() == server;
+    if changed && is_active {
+        crate::connect::picker_reads::sync_settling(s);
+        if <App as crate::pickers::PickerHost>::picker_model_disabled(s)
+            && s.composer_ext.pickers.target.is_none()
+            && matches!(
+                s.composer_ext.pickers.open(),
+                Some(crate::pickers::Kind::Model | crate::pickers::Kind::Effort | crate::pickers::Kind::Speed)
+            )
+        {
+            crate::pickers::PickerHost::close_picker_with(s, crate::pickers::menu::CloseReason::Outside, tx);
+        }
+    }
+    if !was_online && online_now && is_active { s.pump_outbox(); }
     changed
 }
 
@@ -411,25 +424,20 @@ pub fn note_server_version(s: &mut App, server: &opencode_kit::servers::ServerKe
 }
 
 /// Whether `Incoming::Reconnected` should run a full `picker_reads::refresh` instead of the lean
-/// `ensure_active` path: true after a prolonged outage, offline/auth/proxy recovery, server
-/// version change, or when loaded models/providers are empty.
+/// `ensure_active` path: true for remote servers, after a prolonged outage, offline/auth/proxy
+/// recovery, server version change, unavailable active selection, or empty loaded catalogs.
 pub fn should_refresh_catalogs(s: &mut App, server: &opencode_kit::servers::ServerKey) -> bool {
+    use crate::pickers::PickerHost as _;
     let link = link_of(s, server.as_str());
-    let prolonged_or_hard = matches!(
-        link,
-        Link::Offline { .. } | Link::SignedOut | Link::Intercepted { .. } | Link::Incompatible
-    ) || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS)
+    let prolonged_or_hard = matches!(link, Link::Offline { .. } | Link::SignedOut | Link::Intercepted { .. } | Link::Incompatible)
+        || matches!(link, Link::Reopening { since, .. } if *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS)
         || s.services.server_links.stream_down_since.get(server.as_str()).is_some_and(|&since| *s.clock - since >= CATALOG_REFRESH_OUTAGE_SECS);
-    let version_changed = match opencode_servers::health::version(crate::servers::health::get(server).as_ref()) {
-        Some(ver) => {
-            let prev = s.services.server_links.server_versions.insert(server.as_str().to_owned(), ver.to_owned());
-            prev.is_some_and(|old| old != ver)
-        }
-        None => false,
-    };
-    let empty_catalog = s.composer_ext.pickers.catalog.models.is_empty()
-        || s.provider_infos(None).is_some_and(<[_]>::is_empty);
-    prolonged_or_hard || version_changed || empty_catalog
+    let version_changed = opencode_servers::health::version(crate::servers::health::get(server).as_ref()).is_some_and(|ver| {
+        s.services.server_links.server_versions.insert(server.as_str().to_owned(), ver.to_owned()).is_some_and(|old| old != ver)
+    });
+    let empty_catalog = s.composer_ext.pickers.catalog.models.is_empty() || s.provider_infos(None).is_some_and(<[_]>::is_empty);
+    let missing_selected = { let m = s.selection().model; !m.id.is_empty() && !s.composer_ext.pickers.is_model_available(&m) };
+    !crate::servers::runtime::is_local_sidecar(server) || prolonged_or_hard || version_changed || empty_catalog || missing_selected
 }
 
 /// The event stream dropped or failed to open (`Incoming::StreamDown`), with its typed error.

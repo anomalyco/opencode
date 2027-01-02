@@ -61,6 +61,7 @@ pub(super) fn composer_stamp(s: &App, p: &Pal) -> u64 {
             s.draft_project().is_some_and(|proj| opencode_kit::model::project_git(&proj.id)),
         ),
         super::composer::selected_model_badge(s),
+        crate::servers::runtime::active_link_status_kind(s),
         (
             super::composer::composer_chrome_stamp_hash(s),
             super::composer::composer_draft_body_hash(s, p),
@@ -180,10 +181,17 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
                 .w_full()
                 .child(super::draft_location::location(s, p, show_folder))
         });
+        let conn_tray = (!missing)
+            .then(|| super::server_unavailable::connection_tray(s, p, 880.0))
+            .flatten();
         #[cfg(not(target_arch = "wasm32"))]
         {
             let composer = crate::egg::view::composer_part(s, primary);
             let composer = if egg { composer.paint_order(1) } else { composer };
+            let composer = match conn_tray {
+                Some(ct) => col().w_full().items_center().gap(0.0).child(ct).child(composer),
+                None => composer,
+            };
             let tray = crate::egg::view::composer_part(s, location);
             let wrap = col()
                 .key("draft-composer")
@@ -201,7 +209,10 @@ pub(crate) fn draft_page(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
             .w_full()
             .mt(32.0)
             .gap(4.0)
-            .child(primary)
+            .child(match conn_tray {
+                Some(ct) => col().w_full().items_center().gap(0.0).child(ct).child(primary),
+                None => primary,
+            })
             .child(location)
     });
     let draft_pills = match &*s.route {

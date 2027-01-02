@@ -125,6 +125,9 @@ impl PickerHost for App {
             && !self.composer_ext.pickers.catalog.models.is_empty()
             && self.composer_ext.pickers.has_paid_provider()
     }
+    fn picker_model_disabled(&self) -> bool {
+        self.live() && crate::servers::runtime::active_link_status_kind(self).is_some()
+    }
     fn picker_number_hints(&self) -> bool {
         crate::tab_hints::picker_numbers(self)
     }
@@ -507,19 +510,20 @@ impl App {
     /// a synced thread using a newly available model in a long-running desktop session).
     pub(crate) fn refresh_catalog_if_model_ref_unavailable(&mut self, model: &ModelRef) {
         if !self.live()
+            || crate::reconnect::down(self)
             || !self.composer_ext.pickers.models_loaded()
             || model.id.is_empty()
             || self.composer_ext.pickers.is_model_available(model)
         {
             return;
         }
-        crate::connect::picker_reads::recover_missing_model(self, &model.key(), CATALOG_STALE_REFRESH);
+        crate::connect::picker_reads::recover_missing_model(self, &model.key(), PICKER_MISSING_RETRY_COOLDOWN);
     }
 
     /// Triggers a per-model throttled background catalog refresh when session `sid`'s durable
     /// model is absent from the active directory's loaded and projected catalog.
     pub(crate) fn refresh_catalog_if_model_unavailable(&mut self, sid: &str) {
-        if !self.live() || !self.composer_ext.pickers.models_loaded() {
+        if !self.live() || crate::reconnect::down(self) || !self.composer_ext.pickers.models_loaded() {
             return;
         }
         let Some(model) = self

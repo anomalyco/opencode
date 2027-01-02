@@ -170,6 +170,10 @@ pub struct PickerCatalog {
     /// least once (remains `false` for the provisional 16-model startup snapshot so fast sends and
     /// labels never falsely treat uncached models as unavailable before the server answers).
     pub(crate) models_loaded: bool,
+    /// Whether the active directory's provider/model catalogs are currently refreshing or the
+    /// server link is not online, so uncached models keep their display name instead of flashing
+    /// `{{model}} (unavailable)`.
+    pub(crate) catalog_settling: bool,
     /// Per-server bounded LRU of pre-parsed catalog slices keyed by `content_id`.
     pub(crate) cache: cache::ParsedCache,
 }
@@ -696,6 +700,20 @@ impl Pickers {
         self.catalog.models_loaded
     }
 
+    /// Whether the active directory's provider/model catalogs are currently refreshing or the
+    /// server link is not online.
+    #[inline]
+    pub fn catalog_settling(&self) -> bool {
+        self.catalog.catalog_settling
+    }
+
+    /// Updates `catalog_settling` only when the value flips so steady frames skip `Tracked` bumps.
+    pub fn set_catalog_settling(&mut self, settling: bool) {
+        if self.catalog_untracked().catalog_settling != settling {
+            self.catalog.catalog_settling = settling;
+        }
+    }
+
     /// Whether `m` is currently listed in the loaded catalog for a connected provider.
     pub fn is_model_available(&self, m: &ModelRef) -> bool {
         if m.id.is_empty() || m.provider.is_empty() {
@@ -708,7 +726,7 @@ impl Pickers {
 
     /// Display label for `m` (`packages/app/src/composer/composer.tsx:72-78`): `"Select model"`
     /// when empty, its catalog name when available, `"<id> (unavailable)"` once the catalog has
-    /// loaded without it, or a formatted fallback before the catalog loads.
+    /// loaded and settled without it, or a formatted fallback while loading/reconnecting.
     pub fn model_name(&self, m: &ModelRef) -> String {
         if m.id.is_empty() {
             return opencode_i18n::t!("dialog.model.select.title").to_owned();
@@ -716,12 +734,12 @@ impl Pickers {
         let cat = &*self.catalog;
         let connected = cat.provider_order.is_empty()
             || cat.provider_order.iter().any(|p| p == m.provider.as_str());
-        if connected
+        if (connected || cat.catalog_settling)
             && let Some(x) = with_model_key(&m.provider, &m.id, |k| cat.models.find_key(self.standard_key_ref(k)))
         {
             return x.name.to_string();
         }
-        if cat.models_loaded {
+        if cat.models_loaded && !cat.catalog_settling {
             return opencode_i18n::t!("dialog.model.unavailable", model = m.id);
         }
         m.display()

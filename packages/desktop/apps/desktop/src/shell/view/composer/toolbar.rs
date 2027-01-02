@@ -24,6 +24,7 @@ struct ToolbarModelMeta {
     show_agent: bool,
     has_effort: bool,
     badge_stamp: Option<(bool, Option<u64>)>,
+    model_state: (bool, bool, bool, bool),
     measured: OnceCell<ToolbarMeasured>,
 }
 
@@ -82,12 +83,20 @@ impl ToolbarModelMeta {
                 (has_effort, badge_stamp)
             })
         };
+        let pk = &s.composer_ext.pickers;
+        let model_state = (
+            pk.models_loaded(),
+            pk.catalog_settling(),
+            pk.is_model_available(&selected.model),
+            s.picker_model_disabled(),
+        );
         Self {
             selected,
             presets,
             show_agent,
             has_effort,
             badge_stamp,
+            model_state,
             measured: OnceCell::new(),
         }
     }
@@ -192,6 +201,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             meta.show_agent,
             meta.presets,
             meta.badge_stamp,
+            meta.model_state,
         ),
     );
     vec![rune::region_with(key.clone(), inputs, || {
@@ -237,6 +247,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             meta.has_effort,
             meta.presets,
             meta.badge_stamp,
+            meta.model_state,
         ),
     );
     vec![rune::region_with(key.clone(), inputs, || {
@@ -291,12 +302,16 @@ fn items_inner(
         Agent::Gone => None,
     });
     let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
+    let hidden_model = |el: El| {
+        let el = if meta.model_state.3 { row().shrink().min_w(0.0).child(el) } else { el };
+        crate::add_menu::shell_hidden(s, el)
+    };
     let mut out = vec![crate::add_menu::trigger(s, p)];
     out.extend(agent.map(hidden));
     if meta.presets {
-        out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
+        out.push(hidden_model(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
     } else {
-        out.push(hidden(
+        out.push(hidden_model(
             opencode_pickers::view::model_trigger(
                 s,
                 p,
@@ -310,10 +325,10 @@ fn items_inner(
             .min_w(0.0),
         ));
         if effort_shows {
-            out.push(hidden(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
+            out.push(hidden_model(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
         }
         if let Some(sp) = opencode_pickers::view::speed_trigger(s, p, fold.chevrons) {
-            out.push(hidden(sp));
+            out.push(hidden_model(sp));
         }
     }
     let actions = (!s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell())
@@ -427,4 +442,51 @@ fn folds(
 
 fn agent_icon(s: &App, p: &Pal, name: &str) -> El {
     opencode_pickers::view::agent_icon(s, p, name)
+}
+
+pub(in super::super) fn status_bar(s: &App, p: &Pal, info: Option<&SessionInfo>) -> El {
+    use opencode_kit::servers::link::Link;
+    let dir = info.map_or(String::new(), |i| s.tilde(crate::servers::runtime::active(s), &i.directory));
+    let live = s.live();
+    let link = crate::reconnect::link_of(s, crate::servers::runtime::active(s).as_str());
+    let connected = live && !crate::reconnect::down(s) && !crate::launch::offline(s);
+    let reconnecting = live
+        && !connected
+        && matches!(link, Link::Reopening { .. } | Link::Suspect { .. } | Link::Connecting | Link::Slow { .. });
+    let conn_label = if connected {
+        t!("dialog.provider.connected")
+    } else if reconnecting {
+        t!("rune.session.reconnecting")
+    } else {
+        t!("rune.send.disconnected")
+    };
+    let dot_color = if !live {
+        p.icon_faint
+    } else if connected {
+        p.success
+    } else if reconnecting {
+        p.warning
+    } else {
+        p.danger
+    };
+    let detail = (*s.diag.status).clone();
+    let status_text = if !live || connected {
+        detail
+    } else if detail.is_empty() {
+        conn_label.to_owned()
+    } else {
+        format!("{conn_label} · {detail}")
+    };
+    row()
+        .key("status")
+        .role("contentinfo")
+        .h(28.0)
+        .px(16.0)
+        .gap(12.0)
+        .center_y()
+        .child(icon(&ic::FOLDER, 14.0).color(p.icon_faint))
+        .child(text(dir).font(UI_SMALL).color(p.faint).truncate_fade())
+        .child(spacer())
+        .child(el().role("status").label_static(conn_label).size(6.0, 6.0).radius(3.0).fill(dot_color))
+        .child(text(status_text).font(UI_SMALL).color(if !live || connected { p.faint } else { dot_color }).truncate())
 }

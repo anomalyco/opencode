@@ -421,6 +421,13 @@ pub trait ConnectHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + 
     /// Refreshes process-global `/api/config` side effects from `raw` without re-projecting the
     /// host's per-server picker list when `content_id` is already active on this server.
     fn sync_config_options_str(&mut self, _content_id: u64, _raw: &str) {}
+    /// Whether the active server's link is currently online (false while reconnecting/offline).
+    fn link_online(&self) -> bool {
+        self.server_connected()
+    }
+    /// Marks whether the active directory's provider/model catalogs are currently refreshing or
+    /// the server link is not online.
+    fn set_catalog_settling(&mut self, _settling: bool) {}
     /// Finalizes a batch of [`Self::apply_picker_list`] calls (e.g. syncing `Model::group` once
     /// after `Providers` and `Models` swap together).
     fn finish_picker_batch(&mut self) {}

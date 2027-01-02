@@ -12,8 +12,8 @@ use rune_core::machine::Effects;
 
 use crate::wire_error::{WireError, WireKind};
 
-/// A drop shorter than this says nothing (Kit's grace before the header says Reconnecting).
-pub const QUIET: f64 = 2.0;
+/// A drop shorter than this says nothing (short grace before the header says Reconnecting).
+pub const QUIET: f64 = 0.5;
 /// A suspect link whose stream stays up this long is fine after all: the app reopens a stream
 /// that's silent for 45 s (`reconnect::STREAM_IDLE`, official `defaultIdleTimeout = 45_000`),
 /// and the server writes a heartbeat every 15.
@@ -164,7 +164,11 @@ impl Link {
                 *self = Link::Offline { since: now, why };
                 Effects::none()
             }
-            (Link::Offline { .. } | Link::Intercepted { .. } | Link::Reopening { .. } | Link::Suspect { .. } | Link::Slow { .. } | Link::Connecting, Event::NetworkChanged) => {
+            (Link::Reopening { since, .. } | Link::Suspect { since, .. } | Link::Offline { since, .. } | Link::Slow { since }, Event::NetworkChanged) => {
+                *self = Link::Reopening { since: *since, shown: true };
+                Effects::one(Reconnect)
+            }
+            (Link::Intercepted { .. } | Link::Connecting, Event::NetworkChanged) => {
                 *self = Link::Connecting;
                 Effects::one(Reconnect)
             }

@@ -3048,3 +3048,79 @@ test("session.model.selected replaces the stored model without keeping a stale v
     setup.dispose()
   }
 })
+
+test("preserves non-empty model and provider catalogs across transient empty reconnect reads", async () => {
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
+  let phase: "ready" | "activating" | "recovered" | "empty" = "ready"
+  const api = OpenCode.make({
+    baseUrl: "http://opencode.local",
+    fetch: async (input, init) => {
+      const request = input instanceof Request ? input : new Request(input, init)
+      const url = new URL(request.url)
+      const location = { directory: "/project", project: { id: "proj", directory: "/project", canonical: "/project" } }
+      if (url.pathname === "/api/session/active") return Response.json({})
+      if (url.pathname === "/api/location") return Response.json(location)
+      if (url.pathname === "/api/vcs") return Response.json({ location, data: { branch: { current: "main", default: "main" } } })
+      if (url.pathname === "/api/project") return Response.json([location.project])
+      if (url.pathname === "/api/provider") {
+        const data =
+          phase === "activating" || phase === "empty"
+            ? []
+            : [{ id: "anthropic", name: "Anthropic", activation: "enabled", package: "aisdk:@ai-sdk/anthropic" }]
+        return Response.json({ location, data })
+      }
+      if (url.pathname === "/api/model") {
+        const data = phase === "activating" || phase === "empty" ? [] : [modelInfo("Claude Opus 4.6")]
+        return Response.json({ location, data })
+      }
+      throw new Error(`Unexpected request: ${request.url}`)
+    },
+  })
+  const setup = createRoot((dispose) => ({
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+      connection: { status: () => "connected" },
+    }),
+    dispose,
+  }))
+  const emit = (details: OpenCodeEvent) => listeners.forEach((listener) => listener({ name: details.type, details }))
+
+  try {
+    await Promise.all([setup.data.location.provider.sync(), setup.data.location.model.sync()])
+    expect(setup.data.location.provider.list()?.length).toBe(1)
+    expect(setup.data.location.model.list()?.[0]?.name).toBe("Claude Opus 4.6")
+
+    // Reconnect while remote plugins are still activating (endpoints answer [] briefly).
+    phase = "activating"
+    setup.data.location.provider.invalidate()
+    setup.data.location.model.invalidate()
+    await Promise.all([setup.data.location.provider.sync(), setup.data.location.model.sync()])
+    // Cached catalogs stay intact instead of flipping to [].
+    expect(setup.data.location.provider.list()?.length).toBe(1)
+    expect(setup.data.location.model.list()?.[0]?.name).toBe("Claude Opus 4.6")
+
+    // Plugins finish activating and publish *.updated.
+    phase = "recovered"
+    emit({ id: "evt_p", created: 2, type: "provider.updated", location: { directory: "/project" }, data: {} })
+    emit({ id: "evt_m", created: 3, type: "model.updated", location: { directory: "/project" }, data: {} })
+    await wait(() => setup.data.location.model.list()?.[0]?.name === "Claude Opus 4.6")
+    expect(setup.data.location.provider.list()?.length).toBe(1)
+
+    // Legitimately empty catalogs still clear after the 1s confirmation check.
+    phase = "empty"
+    setup.data.location.model.invalidate()
+    await setup.data.location.model.sync()
+    expect(setup.data.location.model.list()?.length).toBe(1)
+    await wait(() => setup.data.location.model.list()?.length === 0, 2_500)
+  } finally {
+    setup.dispose()
+  }
+})
