@@ -22,36 +22,24 @@ use super::fold::{self, Fold};
 pub(super) const TITLE: TextStyle = TextStyle::new(15.0, 560.0).lh(20.0).tracking(-0.13);
 pub(super) const BODY: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04);
 pub(super) const BODY_MED: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
-pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(20.0);
-pub(super) const META_MED: TextStyle = TextStyle::new(12.0, 530.0).lh(20.0);
+pub(super) const SUB: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).tracking(-0.02);
+pub(super) const SUB_TNUM: TextStyle = TextStyle::new(12.0, 440.0).lh(16.0).features("\"tnum\"");
+pub(super) const META: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0);
 pub(super) const CODE: TextStyle = TextStyle::new(12.0, 440.0).lh(20.0).mono();
-pub(super) const SHELL_CODE: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).tracking(-0.04).mono();
-pub(super) const TOKEN_CODE: TextStyle = TextStyle::new(11.5, 440.0).lh(16.0).mono();
+pub(super) const OUT_CODE: TextStyle = TextStyle::new(11.5, 440.0).lh(18.0).mono();
+pub(super) const SHELL_CODE: TextStyle = TextStyle::new(12.0, 440.0).lh(18.0).mono();
 
 pub(super) fn rule(p: &Pal) -> El {
     el().w_full().h(0.5).fill(p.border).a11y_hidden()
 }
 
+pub(super) fn muted_rule(p: &Pal) -> El {
+    el().w_full().h(0.5).fill(p.border_muted).a11y_hidden()
+}
+
 /// Single selectable text helper so `parts.rs` keeps its single allow-listed `.selectable(true)`.
 pub(super) fn selectable_text(body: Rc<str>, style: TextStyle, color: Color, dir: Direction) -> El {
     text(body).font(style).color(color).w_full().wrap_anywhere().selectable(true).dir(dir)
-}
-
-pub(super) fn field(p: &Pal, label: &str, values: El) -> El {
-    col().w_full().gap(1.0)
-        .child(text(label).font(META).color(p.faint))
-        .child(values.w_full().min_w(0.0))
-}
-
-/// Inline `send` token badge (`view.tsx:156`).
-pub(super) fn inline_token(p: &Pal, token: &str) -> El {
-    row()
-        .px(4.0)
-        .py(1.0)
-        .radius(4.0)
-        .fill(p.layer1)
-        .border(0.5, p.border)
-        .child(text(token.to_owned()).font(TOKEN_CODE).color(p.text))
 }
 
 fn wire_open_session<H: AutomationsHost + 'static>(el: El, server: ServerKey, session: String) -> El {
@@ -68,7 +56,7 @@ fn wire_copy_path<H: AutomationsHost + 'static>(el: El, path_copy: String, copy_
 #[inline(never)]
 fn session_link_inner(p: &Pal, key: &str, server: ServerKey, id: &str, title: String, font: TextStyle, wire: fn(El, ServerKey, String) -> El) -> El {
     const BLEED: f32 = 4.0;
-    let name = text(title.clone()).font(font).color(p.text);
+    let name = text(title.clone()).font(font).color(p.muted).group_color(p.text);
     let base = row()
         .key(key.to_owned())
         .role("button")
@@ -87,7 +75,7 @@ fn session_link_inner(p: &Pal, key: &str, server: ServerKey, id: &str, title: St
         .press(p.pressed);
     wire(base, server, id.to_owned())
         .child(name.truncate().dir(Direction::Auto).a11y_hidden())
-        .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 14.0).color(p.icon_muted).group_color(p.icon).a11y_hidden())
+        .child(icon(&ic::OUTLINE_ARROW_UP_RIGHT, 12.5).color(p.icon_muted).group_color(p.icon).a11y_hidden())
 }
 
 /// A session link (`view.tsx:118-127`): medium text with subtle arrow on hover.
@@ -101,11 +89,6 @@ fn copy_path_button_inner(s: &dyn AutomationsHost, p: &Pal, id: &str, shown: Str
     let copy_key = format!("automation-copy-path:{id}");
     let done = s.copied(&copy_key);
     let tip = if done { t!("automations.copied") } else { t!("automations.copy") };
-    let glyph = if done {
-        icon(&ic::CHECK, 14.0).color(p.success)
-    } else {
-        icon(&ic::COPY, 14.0).color(p.icon_muted).group_opacity(0.0, 1.0)
-    };
     let path_copy = full_path.clone();
     let base = row()
         .key("auto-detail-folder")
@@ -114,20 +97,20 @@ fn copy_path_button_inner(s: &dyn AutomationsHost, p: &Pal, id: &str, shown: Str
         .help(tip)
         .help_above()
         .help_open(done)
-        .ml(-6.0)
-        .px(6.0)
-        .py(2.0)
-        .gap(6.0)
+        .mx(-4.0)
+        .px(4.0)
+        .py(1.0)
+        .gap(3.0)
         .center_y()
         .shrink()
         .min_w(0.0)
-        .radius(5.0)
+        .radius(4.0)
         .focus_inset(p)
         .hover_group()
         .hover(p.hover);
     wire(base, path_copy, copy_key)
-        .child(text(shown).font(CODE).color(p.muted).group_color(p.text).dir(Direction::Ltr).truncate_head().shrink().min_w(0.0).a11y_hidden())
-        .child(row().size(16.0, 16.0).center().a11y_hidden().child(glyph))
+        .child(text(shown).font(SUB).color(p.faint).group_color(p.text).dir(Direction::Ltr).truncate_head().shrink().min_w(0.0).a11y_hidden())
+        .children(done.then(|| icon(&ic::CHECK, 12.0).color(p.success).a11y_hidden()))
 }
 
 /// Clickable monospace directory path with hover copy glyph (`CopyPathButton`, `code-block.tsx:100-128`).
@@ -144,15 +127,6 @@ pub(super) enum Body {
     Arguments,
     Command,
     Output,
-}
-
-pub(super) struct Section {
-    pub slot: &'static str,
-    pub glyph: &'static rune::Icon,
-    pub title: &'static str,
-    pub description: Option<El>,
-    pub body: Rc<str>,
-    pub kind: Body,
 }
 
 trait SectionRenderOps {
@@ -202,10 +176,16 @@ fn content_hasher(host_type: TypeId, p: &Pal, metrics: (u64, u64), spec: BodySpe
 
 #[inline(never)]
 fn build_content(p: &Pal, spec: BodySpec<'_>, ops: &dyn SectionRenderOps) -> (El, Option<El>) {
-    let style = match spec.kind { Body::Prompt => BODY, Body::Command => SHELL_CODE, _ => CODE };
+    let style = match spec.kind {
+        Body::Prompt => BODY,
+        Body::Command => SHELL_CODE,
+        Body::Output => OUT_CODE,
+        Body::Script | Body::Arguments => CODE,
+    };
+    let ink = if matches!(spec.kind, Body::Output) { p.muted } else { p.text };
     let language = match spec.kind { Body::Script => Some("javascript"), Body::Arguments => Some("json"), _ => None };
     let dir = if matches!(spec.kind, Body::Prompt) { Direction::Auto } else { Direction::Ltr };
-    let mut words = selectable_text(Rc::clone(spec.body), style, p.text, dir);
+    let mut words = selectable_text(Rc::clone(spec.body), style, ink, dir);
     let mut gutter = None;
     // Keep one selectable text run, with numbers outside the copied text. Bound syntax
     // work on the UI thread; large scripts still have full selection and copy.
@@ -219,67 +199,73 @@ fn build_content(p: &Pal, spec: BodySpec<'_>, ops: &dyn SectionRenderOps) -> (El
     let mut clip = row().w_full().dir(Direction::Ltr).items_start().gap(12.0)
         .children(gutter)
         .child(col().key(clip_key).grow(1.0).shrink().min_w(0.0).child(words));
+    let limits = match spec.kind {
+        Body::Prompt => Some((fold::PROMPT_OVER, fold::PROMPT_SHOW)),
+        Body::Output => Some((fold::OVER, fold::SHOW)),
+        Body::Script | Body::Arguments | Body::Command => None,
+    };
     let mut toggle = None;
-    if matches!(spec.kind, Body::Prompt | Body::Output) && fold::lines(spec.body, style, spec.width) > fold::OVER {
+    if let Some((over, show)) = limits && fold::lines_up_to(spec.body, style, spec.width, over) > over {
         if !spec.open {
-            clip = clip.max_h(fold::SHOW as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
+            clip = clip.max_h(show as f32 * style.line_px()).clip_fade(0.0, 0.0, 0.0, fold::FADE);
         }
         toggle = Some(fold_toggle(p, fold_key(spec.id, spec.slot), spec.open, ops));
     }
-    (clip.mt(12.0), toggle)
+    (clip, toggle)
 }
 
-fn section_header(p: &Pal, glyph: &'static rune::Icon, title: &'static str, copy: El) -> El {
-    row().w_full().center_y().gap(8.0)
-        .child(icon(glyph, 16.0).color(p.icon_muted).a11y_hidden())
-        .child(text(title).font(BODY_MED).color(p.text).grow(1.0).shrink().truncate())
-        .child(copy)
+/// Renders a memoized, foldable body block without a section header or outer padding.
+#[inline]
+pub(super) fn render_body<H: AutomationsHost + 'static>(
+    s: &H,
+    p: &Pal,
+    id: &str,
+    slot: &'static str,
+    body: &Rc<str>,
+    kind: Body,
+) -> El {
+    render_body_inner(s, p, id, slot, body, kind, s, TypeId::of::<H>())
 }
 
-impl Section {
-    pub fn render<H: AutomationsHost + 'static>(self, s: &H, p: &Pal, id: &str) -> El {
-        self.render_inner(s, p, id, s, TypeId::of::<H>())
-    }
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn render_body_inner(
+    s: &dyn AutomationsHost,
+    p: &Pal,
+    id: &str,
+    slot: &'static str,
+    body: &Rc<str>,
+    kind: Body,
+    ops: &dyn SectionRenderOps,
+    host_type: TypeId,
+) -> El {
+    let raw_width = with_stack_key_parts(&[slot, "-text"], |k| rune::memo::layout_with(k, |r| r[2])).unwrap_or(400.0);
+    let width = if raw_width == 0.0 { 0.0 } else { raw_width };
+    let open = matches!(kind, Body::Prompt | Body::Output)
+        && with_stack_key_parts(&[id, "\0", slot], |k| s.automations().folds.get(k) == Fold::Open);
+    let spec = BodySpec { id, slot, body, kind, width, open };
+    let build = || {
+        let (clip, toggle) = build_content(p, spec, ops);
+        col().w_full().min_w(0.0).child(clip).children(toggle)
+    };
+    with_stack_key_parts(&[slot, "-content"], |k| match rune::text::metrics_stamp() {
+        Some(metrics) => rune::memo(k, content_hasher(host_type, p, metrics, spec).finish(), build),
+        None => build().key(k),
+    })
+}
 
-    #[inline(never)]
-    fn render_inner(self, s: &dyn AutomationsHost, p: &Pal, id: &str, ops: &dyn SectionRenderOps, host_type: TypeId) -> El {
-        let Self { slot, glyph, title, description, body, kind } = self;
-        let raw_width = with_stack_key_parts(&[slot, "-text"], |k| rune::memo::layout_with(k, |r| r[2])).unwrap_or(520.0);
-        let width = if raw_width == 0.0 { 0.0 } else { raw_width };
-        let open = matches!(kind, Body::Prompt | Body::Output)
-            && with_stack_key_parts(&[id, "\0", slot], |k| s.automations().folds.get(k) == Fold::Open);
-        let spec = BodySpec { id, slot, body: &body, kind, width, open };
-        let shell = || col().w_full().px(18.0).pt(16.0).pb(22.0);
-        if let Some(desc) = description {
-            let copy_key = format!("automation-copy:{id}:{slot}");
-            let done = s.copied(&copy_key);
-            let build_wrapped = || {
-                let (clip, toggle) = build_content(p, spec, ops);
-                col().w_full().min_w(0.0).child(clip).children(toggle)
-            };
-            // Keep `description` outside `rune::memo` so dynamic `El` children never go stale;
-            // still memoize the body/fold subtree when font metrics are settled.
-            let content = with_stack_key_parts(&[slot, "-content"], |k| match rune::text::metrics_stamp() {
-                Some(metrics) => rune::memo(k, content_hasher(host_type, p, metrics, spec).finish(), build_wrapped),
-                None => build_wrapped().key(k),
-            });
-            let copy = copy_button(p, copy_key, body, done, ops);
-            return shell().key(slot).child(section_header(p, glyph, title, copy)).child(desc).child(content);
-        }
-        let done = with_stack_key_parts(&["automation-copy:", id, ":", slot], |k| s.copied(k));
-        let build_full = || {
-            let copy = copy_button(p, format!("automation-copy:{id}:{slot}"), Rc::clone(&body), done, ops);
-            let (clip, toggle) = build_content(p, spec, ops);
-            shell().child(section_header(p, glyph, title, copy)).child(clip).children(toggle)
-        };
-        let Some(metrics) = rune::text::metrics_stamp() else {
-            return build_full().key(slot);
-        };
-        let mut h = content_hasher(host_type, p, metrics, spec);
-        (std::ptr::from_ref(glyph).addr(), title, done).hash(&mut h);
-        // Reuse Rune's bounded, rest-evicted memo table (no extra TLS cache); `rune::memo` sets `slot` as root key.
-        rune::memo(slot, h.finish(), build_full)
-    }
+/// Renders a compact copy icon button for an inline prompt, command, script, or output block.
+#[inline]
+pub(super) fn copy_icon_button<H: AutomationsHost + 'static>(
+    s: &H,
+    p: &Pal,
+    id: &str,
+    slot: &'static str,
+    body: Rc<str>,
+) -> El {
+    let copy_key = format!("automation-copy:{id}:{slot}");
+    let done = s.copied(&copy_key);
+    copy_button(p, slot, copy_key, body, done, s)
 }
 
 const GUTTER_CACHE_CAP: usize = 8;
@@ -424,7 +410,7 @@ fn fold_toggle(p: &Pal, fold_key: String, open: bool, ops: &dyn SectionRenderOps
 }
 
 #[inline(never)]
-fn copy_button(p: &Pal, copy_key: String, body: Rc<str>, done: bool, ops: &dyn SectionRenderOps) -> El {
+fn copy_button(p: &Pal, slot: &str, copy_key: String, body: Rc<str>, done: bool, ops: &dyn SectionRenderOps) -> El {
     let label = if done { t!("automations.copied") } else { t!("automations.copy") };
     let glyph = if done {
         icon(&ic::CHECK, 14.0).color(p.success)
@@ -432,7 +418,7 @@ fn copy_button(p: &Pal, copy_key: String, body: Rc<str>, done: bool, ops: &dyn S
         icon(&ic::COPY, 14.0).color(p.icon_muted)
     };
     let base = row()
-        .key("copy")
+        .key(format!("{slot}-copy"))
         .role("button")
         .label(label)
         .help(label)

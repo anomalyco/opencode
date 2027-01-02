@@ -84,6 +84,9 @@ pub trait AutomationsHost: AppEnv + AppFeedback + AppOverlays {
         a == b
     }
     fn listed_servers(&self) -> Vec<ListedServer>;
+    fn server_label(&self, server: &ServerKey) -> String {
+        opencode_kit::servers::redact_url_userinfo(server.as_str()).into_owned()
+    }
     fn poll_waker(&self) -> Option<Waker> {
         self.waker()
     }
