@@ -207,7 +207,8 @@ export const Plugin = {
                 }).pipe(Effect.mapError(toolFailure(`Unable to prepare patch at ${hunk.path}`)))
               }
 
-              const patchFiles = prepared.map((change) => patchFile(change))
+              const changes = mergeSections(prepared)
+              const patchFiles = changes.map((change) => patchFile(change))
               const targets = prepared.flatMap((change) => [
                 change.target,
                 ...(change.type === "update" && change.moveTarget ? [change.moveTarget] : []),
@@ -283,7 +284,7 @@ export const Plugin = {
                   }),
                 { discard: true },
               )
-              const files = prepared.map((change) => {
+              const files = changes.map((change) => {
                 if (change.type === "delete") return patchFile(change)
                 const target = change.type === "update" && change.moveTarget ? change.moveTarget : change.target
                 return patchFile(change, formatted.get(FileAccess.key(target)))
@@ -313,6 +314,34 @@ function errorMessage(error: unknown) {
     return error.actual === "directory" ? "path is a directory" : `path is ${error.actual}`
   if (error instanceof Environment.Failed) return errorMessage(error.cause)
   return error instanceof Error ? error.message : String(error)
+}
+
+/**
+ * Joins sections that keep editing the same file, so it is reported once with the net change. Deletions stay separate,
+ * and so does a move of a file the patch already added or moved, because the path it leaves was written too.
+ */
+function mergeSections(prepared: readonly Prepared[]) {
+  const merged: Prepared[] = []
+  // Where each file the patch has written is in `merged`, keyed by its current path.
+  const written = new Map<string, number>()
+  for (const change of prepared) {
+    const source = FileAccess.key(change.target)
+    if (change.type === "delete") {
+      written.delete(source)
+      merged.push(change)
+      continue
+    }
+    const index = written.get(source)
+    const previous = index === undefined ? undefined : merged[index]
+    const moveTarget = change.type === "update" ? change.moveTarget : undefined
+    if (moveTarget) written.delete(source)
+    const joins = !moveTarget || (previous?.type === "update" && !previous.moveTarget)
+    const position = joins ? (index ?? merged.length) : merged.length
+    merged[position] =
+      previous && joins ? { ...previous, after: change.after, ...(moveTarget ? { moveTarget } : {}) } : change
+    written.set(FileAccess.key(moveTarget ?? change.target), position)
+  }
+  return merged
 }
 
 function patchFile(change: Prepared, after = change.after): typeof FileDiff.Info.Type {
