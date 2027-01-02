@@ -474,6 +474,25 @@ For example, allow every read from the `docs` server:
 }
 ```
 
+To allow a single resource, keep the full URI, including its scheme. For example, if you name the [Bitpont server](https://www.bitpont.com/help/ai-agents/connect-bitpont-mcp/) `markets`, these rules block other resource reads from `markets` and allow `bitpont://products/bridge`. Put the exception last because the [last matching rule wins](/permissions).
+
+```jsonc
+{
+  "permissions": [
+    {
+      "action": "opencode_read_mcp_resource",
+      "resource": "markets:*",
+      "effect": "deny",
+    },
+    {
+      "action": "opencode_read_mcp_resource",
+      "resource": "markets:bitpont://products/bridge",
+      "effect": "allow",
+    },
+  ],
+}
+```
+
 ## Server instructions
 
 When a server returns instructions during initialization, OpenCode adds them to the system prompt:
