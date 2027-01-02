@@ -414,6 +414,7 @@ describe("image and decision generation", () => {
   // An OpenCode Console login keeps its server and organization as credential metadata.
   const mediaIntegrations = Layer.mock(Integration.Service, {
     revision: () => 0,
+    get: () => Effect.undefined,
     connection: {
       active: (id) =>
         Effect.succeed(
