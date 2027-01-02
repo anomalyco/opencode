@@ -53,7 +53,8 @@ type State = { readonly key: string; readonly models: readonly Listed[] }
 
 const Count = Schema.optional(Schema.NullOr(Schema.Number))
 const Supports = Schema.optional(Schema.NullOr(Schema.Boolean))
-const Price = Schema.optional(Schema.NullOr(Schema.String))
+// OpenRouter lists prices as decimal strings; some gateways with its format list them as numbers.
+const Price = Schema.optional(Schema.NullOr(Schema.Union([Schema.String, Schema.Number])))
 const decodeRejection = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ message: Schema.String }) })),
 )

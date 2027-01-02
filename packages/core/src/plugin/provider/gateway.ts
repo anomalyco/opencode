@@ -327,16 +327,16 @@ export function perToken(value: number) {
 export function pricing(
   value:
     | {
-        readonly prompt?: string | null
-        readonly completion?: string | null
-        readonly input_cache_read?: string | null
-        readonly input_cache_write?: string | null
+        readonly prompt?: string | number | null
+        readonly completion?: string | number | null
+        readonly input_cache_read?: string | number | null
+        readonly input_cache_write?: string | number | null
       }
     | null
     | undefined,
 ): Model.Info["cost"][number] | undefined {
-  const perMillion = (price: string | null | undefined) => {
-    const parsed = price ? Number(price) : Number.NaN
+  const perMillion = (price: string | number | null | undefined) => {
+    const parsed = price === "" ? Number.NaN : Number(price ?? Number.NaN)
     return Number.isFinite(parsed) && parsed >= 0 ? perToken(parsed) : undefined
   }
   const input = perMillion(value?.prompt)
