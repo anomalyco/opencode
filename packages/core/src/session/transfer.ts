@@ -1,6 +1,7 @@
 export * as SessionTransfer from "./transfer.js"
 
 import { SessionTransfer } from "@opencode/schema/session-transfer"
+import { SessionError } from "@opencode/schema/session-error"
 import { Tool } from "@opencode/schema/tool"
 import { Skill } from "@opencode/schema/skill"
 import { eq, inArray } from "drizzle-orm"
@@ -319,7 +320,14 @@ function sanitizeMessage(message: SessionMessage.Info): SessionMessage.Info {
           ? undefined
           : redact("synthetic-description", message.id, message.description),
     }
-  if (message.type === "system") return { ...message, metadata: meta, text: redact("system", message.id, message.text) }
+  if (message.type === "system")
+    return {
+      ...message,
+      metadata: meta,
+      text: redact("system", message.id, message.text),
+      description:
+        message.description === undefined ? undefined : redact("system-description", message.id, message.description),
+    }
   if (message.type === "skill") return { ...message, metadata: meta, text: redact("skill", message.id, message.text) }
   if (message.type === "shell")
     return {
@@ -353,12 +361,24 @@ function sanitizeMessage(message: SessionMessage.Info): SessionMessage.Info {
           state: sanitizeToolState(message.id, content.state),
         }
       }),
+      snapshot: message.snapshot
+        ? {
+            ...message.snapshot,
+            files: message.snapshot.files?.map((file, index) =>
+              RelativePath.make(redact("snapshot-file", String(index), file)),
+            ),
+          }
+        : undefined,
+      native: metadata("assistant-native", message.id, message.native),
+      error: message.error ? sanitizeError(message.id, message.error) : undefined,
+      retry: message.retry ? { ...message.retry, error: sanitizeError(message.id, message.retry.error) } : undefined,
     }
   if (message.type === "compaction") {
     if (message.status === "failed")
       return {
         ...message,
         metadata: meta,
+        error: sanitizeError(message.id, message.error),
       }
     return {
       ...message,
@@ -367,13 +387,48 @@ function sanitizeMessage(message: SessionMessage.Info): SessionMessage.Info {
       ...(message.status === "completed" ? { native: metadata("compaction-native", message.id, message.native) } : {}),
     }
   }
+  if (message.type === "location-switched")
+    return {
+      ...message,
+      metadata: meta,
+      ...sanitizePlacement("location", message.id, message),
+      previous: message.previous
+        ? { ...message.previous, ...sanitizePlacement("previous-location", message.id, message.previous) }
+        : undefined,
+    }
+  if (message.type === "idle")
+    return { ...message, metadata: meta, error: message.error ? sanitizeError(message.id, message.error) : undefined }
   return { ...message, metadata: meta }
+}
+
+/** Keeps the type, HTTP status and retry delay, which say what failed without quoting the session. */
+function sanitizeError(id: string, error: SessionError.Error): SessionError.Error {
+  return {
+    ...error,
+    message: redact("error-message", id, error.message),
+    response: error.response ? { body: redact("error-response", id, error.response.body) } : undefined,
+  }
+}
+
+function sanitizePlacement(kind: string, id: string, input: { location: Location.Ref; subpath?: RelativePath }) {
+  return {
+    location: {
+      ...input.location,
+      directory: AbsolutePath.make(`/${redact(`${kind}-directory`, id, input.location.directory)}`),
+    },
+    subpath: input.subpath === undefined ? undefined : RelativePath.make(redact(`${kind}-subpath`, id, input.subpath)),
+  }
 }
 
 function sanitizeToolState(id: string, state: SessionMessage.ToolState): SessionMessage.ToolState {
   if (state.status === "streaming") return { ...state, input: redact("tool-input", id, state.input) }
   if (state.status === "running")
-    return { ...state, input: { redacted: `tool-input:${id}` }, metadata: { redacted: `tool-metadata:${id}` } }
+    return {
+      ...state,
+      input: { redacted: `tool-input:${id}` },
+      metadata: { redacted: `tool-metadata:${id}` },
+      data: state.data === undefined ? undefined : { redacted: `tool-data:${id}` },
+    }
   const meta = state.metadata === undefined ? undefined : { redacted: `tool-metadata:${id}` }
   if (state.status === "completed")
     return {
@@ -385,6 +440,7 @@ function sanitizeToolState(id: string, state: SessionMessage.ToolState): Session
   return {
     ...state,
     input: { redacted: `tool-input:${id}` },
+    error: sanitizeError(id, state.error),
     content: state.content ? map(state.content, (item) => sanitizeToolContent(id, item)) : undefined,
     metadata: meta,
   }
