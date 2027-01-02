@@ -96,7 +96,7 @@ const exclusions = [
 
 export const isContextOverflowMessage = (message: string) =>
   !exclusions.some((pattern) => pattern.test(message)) &&
-  (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
+  (patterns.some((pattern) => pattern.test(message)) || /^4(?:00|13)\s*(?:status code\s*)?\(no body\)/i.test(message))
 
 const isPayloadTooLarge = (message: string) => payloadPatterns.some((pattern) => pattern.test(message))
 
