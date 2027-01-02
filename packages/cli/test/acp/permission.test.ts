@@ -714,6 +714,41 @@ describe("acp edit previews over the wire", () => {
     })
   })
 
+  test("keeps core-resolved ~/ paths in permission metadata and resources under cwd", async () => {
+    await using dir = await tmpdir()
+    const target = path.join(dir.path, "~", "notes.txt")
+    await Bun.write(target, "before\n")
+    await using acp = await startWire({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          toolStarted(sessionID, "call_write", "write"),
+          toolCalled(sessionID, "call_write", { path: "./~/notes.txt", content: "after\n" }),
+          permissionAsked(sessionID, "perm_edit", {
+            action: "edit",
+            metadata: { files: [fileDiff("~/notes.txt", "before\n", "after\n")] },
+            source: { type: "tool", messageID: "msg_1", id: "call_write" },
+          }),
+          permissionAsked(sessionID, "perm_resource", {
+            action: "edit",
+            resources: ["~/notes.txt"],
+          }),
+        ),
+      permission: () => ({ outcome: { outcome: "selected", optionId: "reject" } }),
+    })
+    await acp.initialize()
+    const session = await acp.newSession(dir.path)
+
+    await acp.prompt(session.sessionId, "hello")
+
+    expect(acp.permissions[0]?.toolCall.locations).toEqual([{ path: target }])
+    expect(acp.permissions[0]?.toolCall.content).toEqual([
+      { type: "diff", path: target, oldText: "before\n", newText: "after\n" },
+    ])
+    expect(acp.permissions[1]?.toolCall.locations).toEqual([{ path: target }])
+  })
+
   test("previews only regular files whose real path stays inside the workspace", async () => {
     await using dir = await tmpdir()
     await using outside = await tmpdir()

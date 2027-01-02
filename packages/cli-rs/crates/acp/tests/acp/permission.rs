@@ -784,6 +784,86 @@ async fn leaves_a_scripts_changes_alone_some_have_no_diff_and_a_file_can_change_
     assert_eq!(json!(update), before);
 }
 
+#[tokio::test]
+async fn keeps_literal_tilde_directory_in_completed_diff_metadata_relative_to_cwd() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let cwd = dir.path().to_str().unwrap().to_owned();
+    let tilde_dir = dir.path().join("~");
+    std::fs::create_dir(&tilde_dir).unwrap();
+    std::fs::write(tilde_dir.join("notes.txt"), "in workspace\n").unwrap();
+    let target = resolve_from(&cwd, "~/notes.txt");
+    let input: opencode_acp::update::Input =
+        serde_json::from_value(json!({ "path": "./~/notes.txt", "content": "in workspace\n" })).unwrap();
+    let call = opencode_acp::tools::completed_tool_update("call_1".into(), "write", &input, &[], None, &cwd);
+    let mut update = opencode_acp::update::Kind::ToolCallUpdate(call).into();
+    let source = opencode_acp::tools::DiffSource {
+        tool_name: "write".to_owned(),
+        input: Arc::new(input),
+        metadata: Some(
+            serde_json::from_value(json!({ "files": [
+                { "file": "~/notes.txt", "status": "added", "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+in workspace\n" },
+            ] }))
+            .unwrap(),
+        ),
+    };
+    opencode_acp::permission::add_completed_diffs(&mut update, Some(&source), &cwd).await;
+    assert_eq!(
+        json!(update)["content"],
+        json!([{ "type": "diff", "path": target, "oldText": null, "newText": "in workspace\n" }])
+    );
+}
+
+#[tokio::test]
+async fn keeps_core_resolved_tilde_paths_in_permission_metadata_and_resources_under_cwd() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap().to_owned();
+    let tilde_dir = dir.path().join("~");
+    std::fs::create_dir(&tilde_dir).unwrap();
+    std::fs::write(tilde_dir.join("notes.txt"), "before\n").unwrap();
+    let target = resolve_from(&root, "~/notes.txt");
+    let acp = start_wire(WireOptions {
+        on_prompt: Some(events(|call| {
+            let session = call.session_id.as_str();
+            turn(
+                session,
+                &call.id,
+                vec![
+                    tool_started(session, "call_write", "write"),
+                    tool_called(session, "call_write", json!({ "path": "./~/notes.txt", "content": "after\n" })),
+                    permission_asked(
+                        session,
+                        "perm_edit",
+                        json!({
+                            "action": "edit",
+                            "metadata": { "files": [file_diff("~/notes.txt", "before\n", "after\n", "modified")] },
+                            "source": { "type": "tool", "messageID": "msg_1", "id": "call_write" },
+                        }),
+                    ),
+                    permission_asked(
+                        session,
+                        "perm_resource",
+                        json!({ "action": "edit", "resources": ["~/notes.txt"] }),
+                    ),
+                ],
+            )
+        })),
+        permission: Some(Arc::new(|_| reject_request())),
+        ..WireOptions::default()
+    })
+    .await;
+    acp.initialize(json!({})).await;
+    let session = acp.new_session(&root, json!([])).await.unwrap();
+    acp.prompt(session["sessionId"].as_str().unwrap(), "hello").await.unwrap();
+
+    let permissions = lock(&acp.permissions).clone();
+    assert_eq!(permissions[0]["toolCall"]["locations"], json!([{ "path": target }]));
+    assert_eq!(
+        permissions[0]["toolCall"]["content"],
+        json!([{ "type": "diff", "path": target, "oldText": "before\n", "newText": "after\n" }])
+    );
+    assert_eq!(permissions[1]["toolCall"]["locations"], json!([{ "path": target }]));
+}
+
 fn ask(s: &str, id: &str, tool: &str) -> Value {
     let src = (!tool.is_empty()).then(|| json!({ "source": { "type": "tool", "messageID": "mt", "id": tool } }));
     permission_asked(s, id, src.unwrap_or_else(|| json!({})))

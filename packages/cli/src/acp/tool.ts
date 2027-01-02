@@ -53,8 +53,11 @@ export function toLocations(toolName: string, input: ToolInput, cwd: string): To
         cwd,
         ...patchHunks(input).flatMap((hunk) => [hunk.path, hunk.type === "update" ? hunk.movePath : undefined]),
       )
-    case "external_directory":
-      return locationFrom(cwd, input.filepath)
+    case "external_directory": {
+      // Core already resolved metadata.filepath; do not expand a literal leading ~ again.
+      const filepath = stringValue(input.filepath)
+      return filepath ? [{ path: absolutePath(filepath, cwd) }] : []
+    }
     case "grep":
     case "glob":
     case "context":
@@ -175,7 +178,7 @@ function isShell(toolName: string) {
 
 function locationFrom(cwd: string, ...values: unknown[]): ToolCallLocation[] {
   return Array.from(
-    new Set(values.flatMap((value) => (typeof value === "string" && value ? [absolutePath(value, cwd)] : []))),
+    new Set(values.flatMap((value) => (typeof value === "string" && value ? [inputPath(value, cwd)] : []))),
     (path) => ({ path }),
   )
 }
@@ -204,9 +207,14 @@ export function patchHunks(input: ToolInput) {
 }
 
 export function absolutePath(path: string, cwd: string) {
-  // Match core's FileAccess.resolvePath so ~/ paths point at the home directory instead of cwd/~/.
-  const expanded = FSUtil.expandHome(path, Global.Path.home)
-  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded)
+  return isAbsolute(path) ? path : resolve(cwd, path)
+}
+
+// Only model-supplied tool inputs expand ~ (matching core's FileAccess.resolvePath); core-resolved paths such as
+// FileDiff.Info.file and permission resources stay relative to cwd so a literal `~` directory is not redirected.
+export function inputPath(path: string, cwd: string) {
+  const home = Global.Path.home
+  return absolutePath(home ? FSUtil.expandHome(path, home) : path, cwd)
 }
 
 export function stringValue(value: unknown) {

@@ -23,7 +23,9 @@ use crate::connection::Connection;
 use crate::directories;
 use crate::error::Failure;
 use crate::paths::{fs_resolve, resolve_lexical, windows_path};
-use crate::tools::{DiffSource, absolute_path, locations, patch, patch_hunks, pending_tool_call, tool_kind};
+use crate::tools::{
+    DiffSource, absolute_path, input_path, locations, patch, patch_hunks, pending_tool_call, tool_kind,
+};
 use crate::translate::Tool;
 use crate::update::{Diff, Kind, Location, Meta, ToolCall, ToolCallContent, Update};
 
@@ -153,7 +155,7 @@ async fn completed_diff(file: &FileDiff, hunks: &[patch::Hunk], cwd: &str) -> Op
     // Core trims indentation from patch-tool diffs, so rebuild those from its hunks and keep them if the ranges agree.
     let chunks = hunks.iter().find_map(|hunk| match hunk {
         patch::Hunk::Update { path: from, move_path, chunks }
-            if absolute_path(move_path.as_deref().unwrap_or(from), cwd) == path =>
+            if input_path(move_path.as_deref().unwrap_or(from), cwd) == path =>
         {
             Some((from, chunks))
         }
@@ -252,7 +254,7 @@ async fn patch_previews(context: &PreviewContext<'_>, input: ToolInput<'_>) -> V
 }
 
 async fn hunk_preview(context: &PreviewContext<'_>, hunk: patch::Hunk) -> Option<Diff> {
-    let path = absolute_path(hunk.path(), context.cwd);
+    let path = input_path(hunk.path(), context.cwd);
     match hunk {
         patch::Hunk::Add { contents, .. } => Some(Diff { path, old_text: None, new_text: contents }),
         patch::Hunk::Delete { .. } => {
@@ -262,7 +264,7 @@ async fn hunk_preview(context: &PreviewContext<'_>, hunk: patch::Hunk) -> Option
         patch::Hunk::Update { path: from, move_path, chunks } => {
             let old_text = context.preview_text(&path).await?;
             let derived = patch::derive(&from, &chunks, &old_text).ok()?;
-            let target = move_path.map_or(path, |target| absolute_path(&target, context.cwd));
+            let target = move_path.map_or(path, |target| input_path(&target, context.cwd));
             Some(Diff { path: target, old_text: Some(old_text), new_text: derived })
         }
     }
@@ -379,7 +381,7 @@ fn permission_title(
                     patch::Hunk::Update { move_path: Some(move_path), .. } => move_path.clone(),
                     _ => hunk.path().to_owned(),
                 };
-                Some(absolute_path(&target, cwd))
+                Some(input_path(&target, cwd))
             }),
         _ => None,
     }

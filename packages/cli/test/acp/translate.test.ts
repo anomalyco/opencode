@@ -404,21 +404,6 @@ const rows: Row[] = [
     },
   },
   {
-    name: "keeps ~user paths relative to the session cwd",
-    events: live(
-      toolStarted(root, "call_user", "read"),
-      toolCalled(root, "call_user", { path: "~other/notes.txt" }),
-      toolSucceeded(root, "call_user", {}, "ok"),
-    ),
-    expected: {
-      updates: [
-        {},
-        { locations: [{ path: path.resolve("/workspace", "~other/notes.txt") }] },
-        { locations: [{ path: path.resolve("/workspace", "~other/notes.txt") }] },
-      ],
-    },
-  },
-  {
     name: "locates the files of a patch tool",
     events: live(
       toolStarted(root, "call_patch", "patch"),

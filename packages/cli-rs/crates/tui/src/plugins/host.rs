@@ -21,7 +21,7 @@ use opencode_store::State;
 use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_tui_ui::dialog::DialogKeymap;
 use opencode_tui_ui::markdown::CodeBlockRenderers;
-use opencode_util::path::Flavor;
+use opencode_util::path::expand_home;
 
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
@@ -1644,34 +1644,12 @@ fn user_plugins(tui: &Tui, config_dir: &Path) -> Vec<String> {
             Value::Object(entry) => entry.get("package").and_then(Value::as_str).map(str::to_owned),
             _ => None,
         })
-        .map(|spec| expand_home(spec, &home));
+        .map(|spec| expand_home(&spec, &home));
     let cli = tui.config().info.plugins.clone().unwrap_or_default().into_iter().map(|plugin| match plugin {
         opencode_local::cli_config::Plugin::Name(name) => name,
         opencode_local::cli_config::Plugin::Package { package, .. } => package,
     });
     global.chain(cli).collect()
-}
-
-/// `FSUtil.expandHome` for global `opencode.json` plugin targets, matching `ConfigPluginSource.scan` (#75948).
-fn expand_home(input: String, home: &str) -> String {
-    if home.is_empty() {
-        return input;
-    }
-    if input == "~" {
-        return home.to_owned();
-    }
-    let flavor = if Flavor::Posix.is_absolute(home) {
-        Flavor::Posix
-    } else if Flavor::Windows.is_absolute(home) {
-        Flavor::Windows
-    } else {
-        Flavor::NATIVE
-    };
-    let rest = input.strip_prefix("~/").or_else(|| (flavor == Flavor::Windows).then(|| input.strip_prefix("~\\"))?);
-    match rest {
-        Some(rest) => flavor.join(&[home, rest]),
-        None => input,
-    }
 }
 
 fn server_failed(plugins: &[PluginInfo]) -> usize {
@@ -2046,23 +2024,5 @@ mod tests {
         let fresh = unwatched(&mut watches, vec![a.clone()]);
         assert_eq!(fresh.iter().map(|(dir, _)| dir).collect::<Vec<_>>(), [&a]);
         assert!(watches.is_empty());
-    }
-
-    #[test]
-    fn global_plugin_paths_expand_home() {
-        for (input, home, expected) in [
-            ("~/rel/p", "/home/u", "/home/u/rel/p"),
-            ("~", "/home/u", "/home/u"),
-            ("~other/p", "/home/u", "~other/p"),
-            ("~\\rel\\p", "/home/u", "~\\rel\\p"),
-            ("-~/rel/p", "/home/u", "-~/rel/p"),
-            ("~/rel/p", "", "~/rel/p"),
-            ("~\\rel\\p", "C:\\Users\\u", "C:\\Users\\u\\rel\\p"),
-            ("~/rel/p", "C:\\Users\\u", "C:\\Users\\u\\rel\\p"),
-            ("~", "C:\\Users\\u", "C:\\Users\\u"),
-            ("~other\\p", "C:\\Users\\u", "~other\\p"),
-        ] {
-            assert_eq!(expand_home(input.to_owned(), home), expected, "{input:?} in {home:?}");
-        }
     }
 }

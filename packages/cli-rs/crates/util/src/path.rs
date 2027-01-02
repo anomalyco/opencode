@@ -354,6 +354,30 @@ pub fn windows_path(flavor: Flavor, path: &str) -> Cow<'_, str> {
     Cow::Borrowed(path)
 }
 
+/// `FSUtil.expandHome`: expands a leading `~`, `~/`, and, for Windows homes, `~\` to `home`. Anything else, including
+/// `~user` and an empty `home`, is returned unchanged. Uses the path rules of `home` (falling back to the host
+/// platform).
+pub fn expand_home(input: &str, home: &str) -> String {
+    if home.is_empty() {
+        return input.to_owned();
+    }
+    if input == "~" {
+        return home.to_owned();
+    }
+    let flavor = if Flavor::Posix.is_absolute(home) {
+        Flavor::Posix
+    } else if Flavor::Windows.is_absolute(home) {
+        Flavor::Windows
+    } else {
+        Flavor::NATIVE
+    };
+    let rest = input.strip_prefix("~/").or_else(|| (flavor == Flavor::Windows).then(|| input.strip_prefix("~\\"))?);
+    match rest {
+        Some(rest) => flavor.join(&[home, rest]),
+        None => input.to_owned(),
+    }
+}
+
 /// `fs.realpathSync`: `canonicalize` without the verbatim prefix Windows adds ([`strip_verbatim`]).
 pub fn realpath(path: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(path).ok()?;
@@ -516,5 +540,31 @@ mod tests {
         assert_eq!(strip_verbatim("\\\\?\\Volume{1}\\x"), "\\\\?\\Volume{1}\\x");
         assert_eq!(strip_verbatim("C:\\x"), "C:\\x");
         assert_eq!(strip_verbatim("/tmp/x"), "/tmp/x");
+    }
+
+    #[test]
+    fn expands_home_like_fs_util() {
+        for (input, home, expected) in [
+            ("~", "/home/test", "/home/test"),
+            ("~/", "/home/test", "/home/test"),
+            ("~/notes/a.md", "/home/test", "/home/test/notes/a.md"),
+            ("~\\private\\*", "/home/test", "~\\private\\*"),
+            ("-~/rel/p", "/home/test", "-~/rel/p"),
+            ("~/rel/p", "", "~/rel/p"),
+            ("~", "", "~"),
+            ("~", "C:\\Users\\test", "C:\\Users\\test"),
+            ("~/p/**", "C:\\Users\\test", "C:\\Users\\test\\p\\**"),
+            ("~\\private\\*", "C:\\Users\\test", "C:\\Users\\test\\private\\*"),
+            ("~\\", "C:\\Users\\test", "C:\\Users\\test"),
+            ("~\\\\dir\\\\secret.txt", "C:\\Users\\test", "C:\\Users\\test\\dir\\secret.txt"),
+            ("~\\docs", "C:/Users/test", "C:\\Users\\test\\docs"),
+            ("~\\docs", "\\\\server\\share\\test", "\\\\server\\share\\test\\docs"),
+        ] {
+            assert_eq!(expand_home(input, home), expected, "{input:?} in {home:?}");
+        }
+        for input in ["~user", "~user/a", "~user\\a", "~+/a", "a/~/b", "./~", "/abs/path", ""] {
+            assert_eq!(expand_home(input, "C:\\Users\\test"), input);
+            assert_eq!(expand_home(input, "/home/test"), input);
+        }
     }
 }
