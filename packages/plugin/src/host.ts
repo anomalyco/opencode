@@ -2,7 +2,7 @@ export * as Host from "./host.js"
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 import { Option, Schema } from "effect"
 import { containsDirectory } from "@opencode/util/path"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
@@ -47,9 +47,12 @@ const MISSING_CODES = new Set([
   "ERR_UNSUPPORTED_DIR_IMPORT",
 ])
 
+const LOCAL_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx", ".mts", ".mjs", ".cts", ".cjs"] as const
+const BUN_CONDITIONS = new Set(["bun", "node", "import", "default"])
+const NODE_CONDITIONS = new Set(["node", "import", "default"])
+
 export function resolve(input: Target): Entrypoints {
-  // Canonicalize before calling the runtime resolver so Bun.resolveSync does not cache a symlinked directory's
-  // target for the life of the process and return stale entrypoints after a retarget.
+  // Canonicalize before resolving so symlinked local directories always resolve against their live target.
   const directory = realDirectory(input.directory)
   if (directory === undefined) return { server: undefined, tui: undefined, rpc: undefined, gui: undefined }
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
@@ -57,14 +60,23 @@ export function resolve(input: Target): Entrypoints {
   // matching self-referencing `exports` keeps its input path so a symlinked `node_modules/<name>` still resolves.
   const manifest = packageManifest(directory)
   const selfName = typeof manifest?.name === "string" && manifest.exports != null ? manifest.name : undefined
+  const localExports = !input.name && selfName !== undefined
   const name = input.name || selfName
   const target: Target =
     input.name && selfName !== input.name ? input : { directory, ...(name !== undefined ? { name } : {}) }
   const entry = (subpaths: readonly string[]) => {
     for (const subpath of subpaths) {
-      const specifier = target.name
-        ? [target.name, subpath].filter(Boolean).join("/")
-        : path.resolve(target.directory, subpath || "index")
+      if (localExports) {
+        const resolved = resolveLocalExport(directory, manifest?.exports, subpath)
+        if (resolved.file) return resolved.file
+        continue
+      }
+      if (!target.name) {
+        const resolved = resolveLocalFile(target.directory, subpath || "index")
+        if (resolved) return resolved
+        continue
+      }
+      const specifier = [target.name, subpath].filter(Boolean).join("/")
       try {
         return resolveModule(specifier, target.directory)
       } catch (error) {
@@ -76,7 +88,7 @@ export function resolve(input: Target): Entrypoints {
   const server = entry(["server", ""])
   const tui = entry(["tui"])
   const rpc = entry(["rpc"])
-  const { gui, guiError } = resolveGui(target, manifest?.exports, entry)
+  const { gui, guiError } = resolveGui(target, manifest?.exports, localExports, entry)
   return { server, tui, rpc, gui, ...(guiError ? { guiError } : {}) }
 }
 
@@ -102,6 +114,7 @@ const Manifest = Schema.fromJsonString(
 function resolveGui(
   target: Target,
   exports: unknown,
+  localExports: boolean,
   entry: (subpaths: readonly string[]) => string | undefined,
 ): { readonly gui?: GuiEntrypoint; readonly guiError?: string } {
   try {
@@ -111,6 +124,16 @@ function resolveGui(
         exports !== null &&
         "./gui-experimental" in exports &&
         (exports as Record<string, unknown>)["./gui-experimental"] != null
+      if (localExports) {
+        const resolved = resolveLocalExport(target.directory, exports, "gui-experimental")
+        if (resolved.file) {
+          const gui = classifyGui(resolved.file)
+          return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${resolved.file}` }
+        }
+        if (resolved.error && (declared || !resolved.missing)) return { guiError: resolved.error }
+        if (declared) return { guiError: "Unable to resolve ./gui-experimental export" }
+        return {}
+      }
       let file: string
       try {
         file = resolveModule(`${target.name}/gui-experimental`, target.directory)
@@ -140,6 +163,151 @@ function resolveGui(
   } catch (error) {
     return { guiError: error instanceof Error ? error.message : String(error) }
   }
+}
+
+// Local directories bypass Bun.resolveSync because Bun caches package.json exports, self-references, and file lookups
+// for the life of the process. Checking the live filesystem ensures edits, deletions, and files written after an
+// initial probe take effect without restarting the server.
+function resolveLocalFile(directory: string, subpath: string): string | undefined {
+  const base = path.resolve(directory, subpath)
+  if (path.extname(base)) {
+    const info = statSync(base, { throwIfNoEntry: false })
+    return info?.isFile() ? pathToFileURL(base).href : undefined
+  }
+  for (const ext of LOCAL_EXTENSIONS) {
+    const candidate = base + ext
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return pathToFileURL(candidate).href
+  }
+  if (!statSync(base, { throwIfNoEntry: false })?.isDirectory()) return undefined
+  for (const ext of LOCAL_EXTENSIONS) {
+    const candidate = path.join(base, `index${ext}`)
+    if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return pathToFileURL(candidate).href
+  }
+  return undefined
+}
+
+type LocalExportResult = { readonly file?: string; readonly error?: string; readonly missing?: boolean }
+type ExportTarget = { readonly rel: string } | { readonly error: string }
+type ExportMatch =
+  | { readonly found: false; readonly error?: string }
+  | { readonly found: true; readonly target: unknown; readonly star?: string; readonly error?: undefined }
+
+function resolveLocalExport(directory: string, exportsField: unknown, subpath: string): LocalExportResult {
+  const exportKey = subpath ? `./${subpath}` : "."
+  const matched = matchExport(exportsField, exportKey)
+  if (matched.error) return { error: matched.error }
+  if (!matched.found) return {}
+  const conditions = process.versions.bun ? BUN_CONDITIONS : NODE_CONDITIONS
+  const targets = expandExportTarget(matched.target, conditions, exportKey, matched.star) ?? []
+  let lastError: LocalExportResult | undefined
+  for (const item of targets) {
+    if ("error" in item) {
+      lastError = { error: item.error }
+      continue
+    }
+    const invalid = validateExportTarget(directory, item.rel, exportKey)
+    if (invalid) {
+      lastError = { error: invalid }
+      continue
+    }
+    const candidate = path.resolve(directory, item.rel)
+    const info = statSync(candidate, { throwIfNoEntry: false })
+    if (!info) {
+      lastError = { error: `Missing export target "${item.rel}" for "${exportKey}"`, missing: true }
+      continue
+    }
+    if (!info.isFile()) {
+      lastError = { error: `Export target "${item.rel}" for "${exportKey}" is not a file`, missing: true }
+      continue
+    }
+    return { file: pathToFileURL(candidate).href }
+  }
+  return lastError ?? {}
+}
+
+function matchExport(exportsField: unknown, exportKey: string): ExportMatch {
+  if (exportsField === null || exportsField === undefined) return { found: false }
+  if (typeof exportsField === "string" || Array.isArray(exportsField)) {
+    return exportKey === "." ? { found: true, target: exportsField } : { found: false }
+  }
+  if (typeof exportsField !== "object") {
+    return { found: false, error: `Invalid package.json exports for "${exportKey}"` }
+  }
+  const record = exportsField as Record<string, unknown>
+  const keys = Object.keys(record)
+  if (keys.length === 0) return { found: false }
+  const hasSubpath = keys.some((key) => key.startsWith("."))
+  const hasCondition = keys.some((key) => !key.startsWith("."))
+  if (hasSubpath && hasCondition) {
+    return { found: false, error: "Invalid package.json exports: cannot mix subpath and condition keys" }
+  }
+  if (!hasSubpath) {
+    return exportKey === "." ? { found: true, target: record } : { found: false }
+  }
+  if (Object.hasOwn(record, exportKey)) {
+    const value = record[exportKey]
+    return value === null ? { found: false } : { found: true, target: value }
+  }
+  const pattern = matchExportPattern(keys, exportKey)
+  if (!pattern) return { found: false }
+  const value = record[pattern.key]
+  return value === null ? { found: false } : { found: true, target: value, star: pattern.star }
+}
+
+function matchExportPattern(keys: readonly string[], exportKey: string) {
+  let best: { readonly key: string; readonly prefix: number; readonly star: string } | undefined
+  for (const key of keys) {
+    const index = key.indexOf("*")
+    if (index < 0 || key.indexOf("*", index + 1) >= 0) continue
+    const prefix = key.slice(0, index)
+    const suffix = key.slice(index + 1)
+    if (exportKey.length < prefix.length + suffix.length) continue
+    if (!exportKey.startsWith(prefix) || !exportKey.endsWith(suffix)) continue
+    if (!best || prefix.length > best.prefix || (prefix.length === best.prefix && key.length > best.key.length)) {
+      best = { key, prefix: prefix.length, star: exportKey.slice(prefix.length, exportKey.length - suffix.length) }
+    }
+  }
+  return best
+}
+
+function expandExportTarget(
+  target: unknown,
+  conditions: ReadonlySet<string>,
+  exportKey: string,
+  star?: string,
+): readonly ExportTarget[] | undefined {
+  if (target === null) return []
+  if (typeof target === "string") {
+    return [{ rel: star !== undefined ? target.replaceAll("*", star) : target }]
+  }
+  if (Array.isArray(target)) {
+    return target.flatMap((item) => expandExportTarget(item, conditions, exportKey, star) ?? [])
+  }
+  if (typeof target === "object" && target !== null) {
+    for (const [key, value] of Object.entries(target)) {
+      if (!conditions.has(key)) continue
+      const resolved = expandExportTarget(value, conditions, exportKey, star)
+      if (resolved !== undefined) return resolved
+    }
+    return undefined
+  }
+  return [{ error: `Invalid package.json export target for "${exportKey}"` }]
+}
+
+function validateExportTarget(directory: string, rel: string, exportKey: string): string | undefined {
+  if (!rel.startsWith("./")) return `Invalid package.json export target "${rel}" for "${exportKey}"`
+  const segments = rel.slice(2).split("/")
+  if (
+    segments.some(
+      (segment) => segment === "" || segment === "." || segment === ".." || /[\\]|%2e|%2f|%5c/i.test(segment),
+    )
+  ) {
+    return `Invalid package.json export target "${rel}" for "${exportKey}"`
+  }
+  if (!containsDirectory(directory, path.resolve(directory, rel))) {
+    return `Invalid package.json export target "${rel}" for "${exportKey}"`
+  }
+  return undefined
 }
 
 function classifyGui(file: string): GuiEntrypoint | undefined {
