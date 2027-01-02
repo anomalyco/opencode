@@ -40,6 +40,14 @@ export class MediaIngestLimitError extends Schema.TaggedError<MediaIngestLimitEr
   }
 }
 
+export class EmptyMediaError extends Schema.TaggedError<EmptyMediaError>()("ReadTool.EmptyMediaError", {
+  resource: Schema.String,
+}) {
+  override get message() {
+    return `Audio file contains no audio data: ${this.resource}`
+  }
+}
+
 export class PathKindError extends Schema.TaggedError<PathKindError>()("ReadTool.PathKindError", {
   resource: Schema.String,
   expected: Schema.Literals(["a file", "a file or directory"]),
@@ -128,6 +136,8 @@ export const read = Effect.fn("ReadTool.read")(function* (
     if (first.info.size > MAX_MEDIA_INGEST_BYTES)
       return yield* new MediaIngestLimitError({ resource, maximumBytes: MAX_MEDIA_INGEST_BYTES })
     const whole = yield* readFile(files, input, resource)
+    // Providers reject zero-length audio for the whole request, so fail this read instead.
+    if (media === "audio/wav" && !hasWaveData(whole.bytes)) return yield* new EmptyMediaError({ resource })
     return {
       type: "media" as const,
       uri: virtual ? resource : pathToFileURL(input).href,
@@ -150,6 +160,18 @@ export const read = Effect.fn("ReadTool.read")(function* (
 
   return yield* textPage(files, input, resource, first, page)
 })
+
+// Streamed WAVs may declare a zero or placeholder data size, so count the bytes that follow the data chunk header.
+const hasWaveData = (bytes: Uint8Array) => {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const ascii = (offset: number) => String.fromCharCode(...bytes.subarray(offset, offset + 4))
+  let offset = 12
+  while (offset + 8 <= bytes.length) {
+    if (ascii(offset) === "data") return bytes.length > offset + 8
+    offset += 8 + view.getUint32(offset + 4, true) + (view.getUint32(offset + 4, true) % 2)
+  }
+  return false
+}
 
 const readFile = (
   files: Files,
