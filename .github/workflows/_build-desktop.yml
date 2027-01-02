@@ -157,7 +157,8 @@ jobs:
             echo "::error::Integrity mismatch for ${pkg}@${ver}: expected ${expected_sri}, got ${actual_sri}" >&2
             exit 1
           fi
-          tar -xzf "$tgz" -C "$stage_dir" "package/${lib_name}"
+          # Read from stdin inside stage_dir so GNU tar on Windows doesn't treat "C:" as a remote host.
+          (cd "$stage_dir" && tar -xzf - "package/${lib_name}" < pkg.tgz)
           p2p_dst="$stage_dir/${lib_name}"
           mv "$stage_dir/package/${lib_name}" "$p2p_dst"
           rm -rf "$tgz" "$stage_dir/package"
