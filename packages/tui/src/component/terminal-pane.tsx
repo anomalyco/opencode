@@ -1,4 +1,4 @@
-import { EmbeddedTerminalRenderable, type RGBA } from "@opentui/core"
+import { EmbeddedTerminalRenderable, KeyEvent, type RGBA } from "@opentui/core"
 import { decodePersistentPtyMessage, persistentPtyFrame } from "@opencode/client/solid"
 import { rgbToOklch, type ResolvedThemeTokens } from "@opencode/theme/tui"
 import { extend, useRenderer } from "@opentui/solid"
@@ -150,6 +150,11 @@ export function TerminalPane(props: {
       if (keymap.isLeader(event) || leader()) return
       event.preventDefault()
       event.stopPropagation()
+      // Kitty disambiguation still accepts printable text. Keep Shift explicit when the child requests all keys.
+      if (event.shift && /^[A-Z]$/.test(event.sequence)) {
+        const text = terminal.encodeKey(new KeyEvent({ ...event, shift: false }))
+        if (text.length === 1 && text[0] === event.sequence.charCodeAt(0)) return sendInput(text)
+      }
       terminal.handleKeyPress(event)
     },
     { priority: 100 },
