@@ -66,6 +66,16 @@ export interface Options {
 
 const DEFAULT_MAX_ATTEMPTS = 10
 
+// Resuming a full session load at once re-creates the stall that got the previous server
+// replaced: under ~50 sessions a fresh server was pushed to ~59 s CPU and ~2.9 GB within
+// ~82 s of boot, restarting the kill cycle (#76138). Fork starts are bounded and the tail
+// is staggered so a big boot spreads over a few seconds instead of one burst; the first
+// lane's worth starts at once, so a handful of sessions (a normal restart, a test fixture)
+// behaves exactly as before. Every resume still owns its session before Phase 4 because
+// this sweep is awaited before the doorbell drain.
+const RESUME_START_CONCURRENCY = 4
+const RESUME_START_STAGGER = "250 millis"
+
 type Notices = Pick<Session.Interface, "synthetic">
 
 /** The data an execute call saves: the run its snapshot and remote work are keyed by. */
@@ -1533,13 +1543,16 @@ export const layer = (options?: Options) =>
             )
             yield* Effect.forEach(
               direct,
-              Effect.fnUntraced(function* (sessionID) {
+              Effect.fnUntraced(function* (sessionID, index) {
+                if (index >= RESUME_START_CONCURRENCY) {
+                  yield* Effect.sleep(RESUME_START_STAGGER)
+                }
                 // Start at once so the resume owns the Session before Phase 4 looks for doorbells.
                 yield* execution
                   .resume(sessionID, { continued: true })
                   .pipe(Effect.ignore, Effect.forkIn(scope, { startImmediately: true }))
               }),
-              { concurrency: "unbounded", discard: true },
+              { concurrency: RESUME_START_CONCURRENCY, discard: true },
             )
 
             // Start children only now: their settlement reports wake parents, so the parent's
