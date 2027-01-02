@@ -105,8 +105,10 @@ export type MediaPartInput = Omit<MediaPart, "media"> &
   }
 
 const mediaPart = (input: MediaPartInput): MediaPart => {
-  const { mediaType, providerMetadata: _, ...part } = withNative(input)
-  return { ...part, media: Media.make(input.media, mediaType) }
+  // Older plugins put the payload beside mediaType instead of under media.
+  const legacy = input as MediaPartInput & { readonly data?: Media.Input }
+  const { mediaType, media, data, providerMetadata: _, ...part } = withNative(legacy)
+  return { ...part, media: Media.make(media ?? data, mediaType) }
 }
 
 export const MediaPart = withStatics(decodesProviderMetadata(mediaPartSchema), {
