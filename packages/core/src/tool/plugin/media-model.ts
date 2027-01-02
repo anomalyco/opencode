@@ -58,11 +58,16 @@ export const resolveModel = Effect.fnUntraced(function* <E, CE>(
       })
     if (!configured || !options.fallbackNote) return { model }
     const ref = `${configured.providerID}/${configured.model}${configured.variant ? `#${configured.variant}` : ""}`
+    const missingModalities = preferred ? required.filter((item) => !acceptsModality(preferred, item)) : []
     const reason = !preferred
       ? "isn't available"
       : variantMissing
         ? `has no variant "${configured.variant}"`
-        : "doesn't accept input images"
+        : options.images && !acceptsImages(preferred)
+          ? "doesn't accept input images"
+          : missingModalities.length === 1 && missingModalities[0] === "image"
+            ? "doesn't accept input images"
+            : `doesn't accept ${missingModalities.join(", ")} input`
     return { model, note: ` ${ref} ${reason}; used ${model.providerID}/${model.id}.` }
   }
 

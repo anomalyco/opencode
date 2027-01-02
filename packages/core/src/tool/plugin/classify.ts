@@ -3,6 +3,7 @@ export * as ClassifyTool from "./classify.js"
 import path from "node:path"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Document, Entry } from "@opencode/schema/config"
 import {
   ChoiceAnswer,
   ChoiceQuestion,
@@ -10,6 +11,7 @@ import {
   DecisionAnswer,
   DecisionFilePart,
   DecisionJsonPart,
+  type DecisionResult,
   DecisionTextPart,
   ErrorAnswer,
   PredicateAnswer,
@@ -18,12 +20,18 @@ import {
   ScoreQuestion,
 } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
+import type { TokenUsage } from "@opencode/schema/token-usage"
 import { Duration, Effect, Schema, SchemaGetter, Struct } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
+import { Bus } from "../../bus.js"
+import { Config } from "../../config.js"
+import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { FileAccess } from "../../file-access.js"
 import { Mime } from "../../mime.js"
 import { Permission } from "../../permission.js"
+import { SessionEvent } from "../../session/event.js"
 import { SessionSchema } from "../../session/schema.js"
+import { SessionUsage } from "../../session/usage.js"
 import { collectBoundedResponseBody } from "../http-body.js"
 import { toolFailure, withoutDescriptions } from "../runtime.js"
 import { MediaModel } from "./media-model.js"
@@ -118,6 +126,8 @@ export const Plugin = {
   id: "opencode.tool.classify",
   effect: Effect.fn("ClassifyTool.Plugin")(function* (ctx: Context) {
     const access = yield* FileAccess.Service
+    const bus = yield* Bus.Service
+    const config = yield* Config.Service
     const http = yield* HttpClient.HttpClient
     const permission = yield* Permission.Service
     const available = ctx.model.list({ types: ["decision"] }).pipe(Effect.map((response) => response.data))
@@ -131,6 +141,11 @@ export const Plugin = {
       return yield* MediaModel.resolveModel(input, models, {
         kind: "decision",
         modalities,
+        // A configured default is a preference: when it can't serve this call, pick automatically and say so.
+        fallbackNote: true,
+        configured: config
+          .entries()
+          .pipe(Effect.map((entries) => MediaModel.configuredModel(classifyConfig(entries)))),
         providerID: ctx.session.get({ sessionID }).pipe(Effect.map((session) => session.model?.providerID)),
       })
     })
@@ -187,6 +202,10 @@ export const Plugin = {
       })
     })
 
+    // On by default while a decision model is available. `experimental.classify: false` hides it, and
+    // `experimental.classify: { model }` sets the default decision model.
+    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload(), classifyConfig)
+
     // Registered only while a decision model is available, re-evaluated whenever the catalog changes.
     // Subscribing before the first read keeps a change in between from being missed.
     const wanted = available.pipe(
@@ -197,10 +216,10 @@ export const Plugin = {
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled()) return
+        if (!enabled() || classifyConfig(loaded.entries) === false) return
         editor.add({
           name,
-          options: { codemode: true },
+          options: { codemode: { pinned: true, idempotent: true } },
           description,
           input: Input,
           output: Output,
@@ -227,12 +246,24 @@ export const Plugin = {
                 input: [...(input.input ?? []), ...fileParts],
                 questions: input.questions,
               })
+              if (result.cost !== undefined || result.tokens !== undefined) {
+                const tokens = recordedTokens(result.tokens)
+                yield* bus.publish(SessionEvent.UsageRecorded, {
+                  sessionID: context.sessionID,
+                  source: "generate",
+                  cost: result.cost ?? SessionUsage.calculateCost(model.cost, tokens),
+                  tokens,
+                })
+              }
+              const note = resolved.note?.trim()
+              const lines = result.answers.map(line)
               return {
                 output: Object.fromEntries(result.answers.map(({ name, ...answer }) => [name, answer])),
                 // Code Mode scripts get the structured output; a direct call shows the model this text instead.
-                content: result.answers.map(line).join("\n"),
+                content: note ? [...lines, `Note: ${note}`].join("\n") : lines.join("\n"),
                 metadata: {
                   model: ref,
+                  ...(note ? { note } : {}),
                   ...(result.cost === undefined ? {} : { cost: result.cost }),
                   ...(result.tokens ? { tokens: result.tokens } : {}),
                 },
@@ -242,6 +273,22 @@ export const Plugin = {
       })
       .pipe(Effect.orDie)
   }),
+}
+
+// Read per field so a later config that sets other experimental options doesn't hide this one.
+function classifyConfig(entries: readonly Entry[]) {
+  return entries.findLast(
+    (entry): entry is Document => entry.type === "document" && entry.info.experimental?.classify !== undefined,
+  )?.info.experimental?.classify
+}
+
+function recordedTokens(tokens: DecisionResult["tokens"]): TokenUsage.Info {
+  return {
+    input: Math.max(0, tokens?.input ?? 0),
+    output: Math.max(0, tokens?.output ?? 0),
+    reasoning: 0,
+    cache: { read: 0, write: 0 },
+  }
 }
 
 // One line per answer, with other options only when they're close: "area: payments 0.94 (ui 0.31)".
