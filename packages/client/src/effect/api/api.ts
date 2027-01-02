@@ -75,7 +75,7 @@ export type ServerInfoOperation<E = never> = () => Effect.Effect<ServerInfoOutpu
 export type ServerPairOutput = {
   readonly code: string
   readonly expires_in: number
-  readonly experimental?: { readonly id?: string | undefined } | undefined
+  readonly experimental?: { readonly id?: string | undefined; readonly p2pPublished?: boolean | undefined } | undefined
 }
 export type ServerPairOperation<E = never> = () => Effect.Effect<ServerPairOutput, E>
 
@@ -2883,6 +2883,7 @@ export type ExperimentalPairCreateOutput = {
   readonly code: string
   readonly expires: number
   readonly serverPub?: string | undefined
+  readonly p2pPublished?: boolean | undefined
 }
 export type ExperimentalPairCreateOperation<E = never> = (
   input?: ExperimentalPairCreateInput,

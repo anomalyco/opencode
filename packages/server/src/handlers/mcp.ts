@@ -6,7 +6,7 @@ import { PtyTicket } from "@opencode/core/pty/ticket"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { ForbiddenError, McpServerNotFoundError } from "@opencode/protocol/errors"
 import { PTY_CONNECT_TOKEN_HEADER, PTY_CONNECT_TOKEN_HEADER_VALUE } from "@opencode/protocol/groups/pty"
-import { Effect, Option, Queue } from "effect"
+import { Deferred, Effect, Exit, Option, Queue } from "effect"
 import { HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -209,16 +209,25 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
               ),
               Effect.forkScoped,
             )
+            const revoked = yield* Deferred.make<void>()
             if (streamTracker && trackedPrincipal !== undefined) {
               yield* streamTracker.track(trackedPrincipal, {
                 close: () => {
-                  Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                  Deferred.doneUnsafe(revoked, Exit.void)
                 },
               })
+              const rejected = yield* validateTicketPrincipal(trackedPrincipal, {
+                auth,
+                devices,
+                policyDenied,
+                devicesEnabled: enabled,
+              })
+              if (rejected !== undefined) Deferred.doneUnsafe(revoked, Exit.void)
             }
             yield* runPtySocket({
               socket,
               outbox,
+              revoked,
               // Frames should be text, but binary frames are accepted and decoded as UTF-8.
               onMessage: (message) =>
                 Effect.sync(() => transport.deliver(typeof message === "string" ? message : decoder.decode(message))),

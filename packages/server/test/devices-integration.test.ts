@@ -524,14 +524,23 @@ describe("Devices Phase 1 real Effect server integration", () => {
             Effect.provideService(Scope.Scope, srv.serverScope),
           )
 
-        // Failed relay publish returns 503 and cancels the invitation so the name is not left reserved.
+        // Failed relay publish still succeeds with p2pPublished: false so direct --server join works during outages.
         failPublish = true
         const failPubRes = yield* srv.req("/api/experimental/pair", {
           method: "POST",
           headers: { authorization: PASSWORD_AUTH, "content-type": "application/json" },
           body: JSON.stringify({ name: "gpu-box", workerOnly: true }),
         })
-        expect(failPubRes.status).toBe(503)
+        expect(failPubRes.status).toBe(200)
+        const failPubBody = (yield* Effect.promise(() => failPubRes.json())) as {
+          data: { id: string; p2pPublished?: boolean }
+        }
+        expect(failPubBody.data.p2pPublished).toBe(false)
+        const cancelFailPub = yield* srv.req(`/api/experimental/pair/${failPubBody.data.id}`, {
+          method: "DELETE",
+          headers: { authorization: PASSWORD_AUTH },
+        })
+        expect(cancelFailPub.status).toBe(204)
         failPublish = false
 
         // Issue a pre-named worker-only code.

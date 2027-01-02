@@ -623,7 +623,7 @@ const json = <T>(schema: Schema.Codec<T, string>): Codec<T, T> => ({
 })
 
 const decodeHelloProtocol = Schema.decodeUnknownOption(
-  Schema.Struct({ type: Schema.Literal("hello"), protocol: Schema.Number }),
+  Schema.Struct({ type: Schema.Literal("hello"), protocol: Schema.Int }),
 )
 const decodeHello = Schema.decodeUnknownOption(Hello)
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))

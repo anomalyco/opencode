@@ -368,6 +368,9 @@ function bind(hostname: string, port: number) {
     const parentScope = yield* Scope.Scope
     const serverScope = yield* Scope.fork(parentScope)
     const server = createServer()
+    // P2P HTTP clients (such as iOS) may half-close their stream right after sending a request; keep writing the response.
+    // `httpAllowHalfOpen` is supported by Node and Bun's `http.Server` but omitted from `@types/node`.
+    Object.assign(server, { httpAllowHalfOpen: true })
     // Both Bun and Node default to 5 s, causing TCP/TLS churn on relayed links; keep headersTimeout strictly higher.
     server.keepAliveTimeout = 60_000
     server.headersTimeout = 65_000
