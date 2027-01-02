@@ -75,3 +75,95 @@ pub fn cat_lines_stream(lines: usize) -> Vec<u8> {
     }
     out.into_bytes()
 }
+
+/// Generates a full-screen alternate-screen editor frame sized to `cols` × `rows`, with an
+/// explicit slate-blue background, active cursor line, and a Helix-style status bar.
+pub fn editor_stream(cols: u16, rows: u16) -> Vec<u8> {
+    const BG: &str = "\x1b[48;2;15;20;25m";
+    const LINE_BG: &str = "\x1b[48;2;27;36;48m";
+    const BAR_BG: &str = "\x1b[48;2;35;44;56m";
+    const GUTTER: &str = "\x1b[38;2;92;103;115m";
+    const FG: &str = "\x1b[38;2;217;215;206m";
+    const CODE: &[&str] = &[
+        "\x1b[38;2;255;143;64mpub fn \x1b[38;2;255;180;84mgreet\x1b[38;2;217;215;206m(name: &\x1b[38;2;89;194;255mstr\x1b[38;2;217;215;206m) -> \x1b[38;2;89;194;255mString \x1b[38;2;217;215;206m{",
+        "    \x1b[38;2;255;180;84mformat!\x1b[38;2;217;215;206m(\x1b[38;2;170;217;76m\"hello {name}\"\x1b[38;2;217;215;206m)",
+        "}",
+        "",
+        "\x1b[38;2;255;143;64mfn \x1b[38;2;255;180;84mmain\x1b[38;2;217;215;206m() {",
+        "    \x1b[38;2;255;143;64mlet \x1b[38;2;217;215;206mmsg = \x1b[38;2;255;180;84mgreet\x1b[38;2;217;215;206m(\x1b[38;2;170;217;76m\"world\"\x1b[38;2;217;215;206m);",
+        "    \x1b[38;2;255;180;84mprintln!\x1b[38;2;217;215;206m(\x1b[38;2;170;217;76m\"{msg}\"\x1b[38;2;217;215;206m);",
+        "}",
+        "",
+        "\x1b[38;2;255;143;64mpub fn \x1b[38;2;255;180;84mbanner\x1b[38;2;217;215;206m(items: &[&\x1b[38;2;89;194;255mstr\x1b[38;2;217;215;206m]) -> \x1b[38;2;89;194;255mString \x1b[38;2;217;215;206m{",
+        "    items.join(\x1b[38;2;170;217;76m\", \"\x1b[38;2;217;215;206m)",
+        "}",
+    ];
+    let mut out = String::with_capacity(usize::from(rows) * 96);
+    write!(&mut out, "\x1b[?1049h\x1b[?25l{BG}\x1b[2J").ok();
+    let body_rows = usize::from(rows.saturating_sub(2));
+    for i in 0..body_rows {
+        let row = i + 1;
+        let bg = if i == 1 { LINE_BG } else { BG };
+        write!(&mut out, "\x1b[{row};1H{bg}").ok();
+        if let Some(line) = CODE.get(i) {
+            write!(&mut out, "{GUTTER}{row:>3}  {FG}{line}{bg}\x1b[K").ok();
+        } else {
+            write!(&mut out, "{GUTTER}  ~{bg}\x1b[K").ok();
+        }
+    }
+    if rows >= 2 {
+        write_editor_status(&mut out, cols, rows - 1, " NOR ", "\x1b[48;2;89;194;255m", BAR_BG, "1 sel  2:5 ");
+    }
+    if rows >= 1 {
+        write!(&mut out, "\x1b[{rows};1H{BG}{GUTTER}\x1b[K").ok();
+    }
+    out.into_bytes()
+}
+
+/// Switches the `Editor` story variant into insert mode and moves its active cursor line to
+/// exercise live edge-fill updates inside the retained terminal island.
+pub fn editor_tick_stream(cols: u16, rows: u16) -> Vec<u8> {
+    const BG: &str = "\x1b[48;2;15;20;25m";
+    const LINE_BG: &str = "\x1b[48;2;27;36;48m";
+    const BAR_BG: &str = "\x1b[48;2;35;44;56m";
+    const GUTTER: &str = "\x1b[38;2;92;103;115m";
+    let mut out = String::with_capacity(512);
+    if rows >= 4 {
+        write!(
+            &mut out,
+            "\x1b[2;1H{BG}{GUTTER}  2  \x1b[38;2;217;215;206m    \x1b[38;2;255;180;84mformat!\x1b[38;2;217;215;206m(\x1b[38;2;170;217;76m\"hello {{name}}\"\x1b[38;2;217;215;206m){BG}\x1b[K"
+        )
+        .ok();
+    }
+    if rows >= 8 {
+        write!(
+            &mut out,
+            "\x1b[6;1H{LINE_BG}{GUTTER}  6  \x1b[38;2;217;215;206m    \x1b[38;2;255;143;64mlet \x1b[38;2;217;215;206mmsg = \x1b[38;2;255;180;84mgreet\x1b[38;2;217;215;206m(\x1b[38;2;170;217;76m\"world\"\x1b[38;2;217;215;206m);{LINE_BG}\x1b[K"
+        )
+        .ok();
+    }
+    if rows >= 2 {
+        write_editor_status(&mut out, cols, rows - 1, " INS ", "\x1b[48;2;170;217;76m", BAR_BG, "1 sel  6:21 ");
+    }
+    out.into_bytes()
+}
+
+fn write_editor_status(
+    out: &mut String,
+    cols: u16,
+    row: u16,
+    mode: &str,
+    mode_bg: &str,
+    bar_bg: &str,
+    right: &str,
+) {
+    let left = "  src/main.rs";
+    let used = mode.len() + left.len() + right.len();
+    let gap = usize::from(cols).saturating_sub(used);
+    write!(
+        out,
+        "\x1b[{row};1H{mode_bg}\x1b[1;38;2;15;20;25m{mode}\x1b[22m{bar_bg}\x1b[38;2;217;215;206m{left}{:gap$}\x1b[38;2;140;152;166m{right}{bar_bg}\x1b[K",
+        "",
+    )
+    .ok();
+}

@@ -25,6 +25,8 @@ pub(super) struct PaneLayout {
     pub pad_y: f32,
     pub cw_px: u32,
     pub ch_px: u32,
+    pub pane_w: f32,
+    pub pane_h: f32,
     pub body_h: f32,
 }
 
@@ -112,6 +114,8 @@ pub(super) fn compute_pane_layout(
         pad_y,
         cw_px,
         ch_px,
+        pane_w,
+        pane_h,
         body_h,
     }
 }
@@ -238,14 +242,15 @@ pub(super) fn pane_shell(
         .h_full()
         .fill(p.bg_base)
         .instant_changes()
+        .child(body)
         .children(bell.then(|| {
             el().key("terminal-bell")
                 .absolute(0.0, 0.0)
                 .w_full()
                 .h(1.0)
                 .fill(p.accent)
+                .inert()
         }))
-        .child(body)
 }
 
 /// Desktop's centred panel notice: a 13 px strong line over a 12 px weak one, with an optional action.
@@ -370,8 +375,15 @@ pub(super) fn marks_a11y_el(
 }
 
 #[inline(never)]
-pub(super) fn finish_viewport(outer: El, marks: El, canvas_layer: El, scrollbar: El) -> El {
+pub(super) fn finish_viewport(
+    outer: El,
+    edge: El,
+    marks: El,
+    canvas_layer: El,
+    scrollbar: El,
+) -> El {
     outer
+        .child(edge)
         .child(marks)
         .child(canvas_layer)
         .child(spacer())

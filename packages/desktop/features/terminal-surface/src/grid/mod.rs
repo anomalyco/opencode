@@ -5,6 +5,7 @@ mod cell;
 mod edge;
 mod hover_cache;
 mod metrics;
+mod padding;
 mod paint;
 mod pointer;
 pub(crate) mod quote;
@@ -22,6 +23,8 @@ pub use self::metrics::{
     cell_metrics, cell_metrics_at, cell_tracking, scale_cell_height, set_custom_font,
     terminal_font_style,
 };
+pub(crate) use self::padding::hash_edges;
+use self::padding::EdgeIslandCfg;
 use self::paint::{hovered_link_state, render_cursor, render_hovered_links};
 pub(crate) use self::pointer::poll_edge_scroll;
 use self::pointer::{ViewportInput, attach_text_drag, attach_viewport_handlers, render_scrollbar};
@@ -315,6 +318,7 @@ fn prepare_viewport(
     let vis_rows = layout.vis_rows.max(1);
     let row_offset = crate::retained::visible_row_offset(snap, vis_rows);
     tab.retained.vis_rows.set(vis_rows);
+    tab.retained.fit_cols.set(layout.fit_cols);
     tab.retained.row_offset.set(row_offset);
     let ime_pos = (focused && !snap.cursor.password_input)
         .then(|| crate::retained::cursor_ime_cell(snap, vis_rows));
@@ -391,6 +395,7 @@ fn prepare_viewport(
         .pr(PAD_X - SCROLLBAR_W)
         .pt(layout.pad_y)
         .pb(layout.pad_y)
+        .clip_soft(0.0)
         .cursor(Cursor::Text)
         .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
     ViewportPrep {
@@ -422,6 +427,7 @@ trait ViewportOps {
     fn render_scrollbar(&self, p: &Pal, ws_key: &str, tab_id: &str, sb: &ScrollbarSnapshot, body_h: f32) -> El;
     fn attach_scrollbar_island(&self, el: El, region: &RetainedRegion, cfg: ScrollbarIslandCfg) -> El;
     fn attach_marks_island(&self, el: El, region: &RetainedRegion, cfg: MarksIslandCfg) -> El;
+    fn attach_edge_island(&self, el: El, region: &RetainedRegion, cfg: EdgeIslandCfg) -> El;
 }
 
 const _: Option<&dyn ViewportOps> = None;
@@ -465,6 +471,12 @@ impl<H: TerminalSurfaceHost + 'static> ViewportOps for H {
     fn attach_marks_island(&self, el: El, region: &RetainedRegion, cfg: MarksIslandCfg) -> El {
         el.retained(region, move |host: &H, cx: &mut Cx<H>| {
             build_marks_island(host, cx, &cfg)
+        })
+    }
+
+    fn attach_edge_island(&self, el: El, region: &RetainedRegion, cfg: EdgeIslandCfg) -> El {
+        el.retained(region, move |host: &H, _cx: &mut Cx<H>| {
+            padding::build_edge_island_dyn(host, &cfg)
         })
     }
 }
@@ -576,7 +588,36 @@ fn render_viewport_inner(
             marks_cfg,
         )
     };
-    finish_viewport(outer, marks, canvas_layer, scrollbar)
+    let edge_cfg = EdgeIslandCfg {
+        ws_key: ws_key.to_owned(),
+        tab_id: tab.id.clone(),
+        pane_w: layout.pane_w,
+        pane_h: layout.pane_h,
+        pad_x: PAD_X,
+        pad_y: layout.pad_y,
+        cell_w: layout.cell_w,
+        cell_h: layout.cell_h,
+        scale: layout.scale,
+        fit_cols: layout.fit_cols,
+        vis_rows: prep.screen_cfg.vis_rows,
+        shown: flags.1,
+    };
+    let edge = if a11y_active {
+        padding::build_edge_el("terminal-edge-a11y", snap, &edge_cfg, prep.row_offset)
+            .absolute(0.0, 0.0)
+    } else {
+        ops.attach_edge_island(
+            el().key("terminal-edge-region")
+                .absolute(0.0, 0.0)
+                .w(layout.pane_w)
+                .h(layout.pane_h)
+                .a11y_hidden()
+                .inert(),
+            &tab.retained.edge,
+            edge_cfg,
+        )
+    };
+    finish_viewport(outer, edge, marks, canvas_layer, scrollbar)
 }
 
 #[inline(never)]
