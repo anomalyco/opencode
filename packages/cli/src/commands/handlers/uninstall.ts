@@ -71,7 +71,7 @@ export default Runtime.handler(
     }
 
     // Links that keep an older OpenCode replaceable may still run; move them so the cache can go.
-    if (process.platform === "win32") yield* RetainedImage.relocate(global.cache, global.tmp)
+    const relocated = process.platform === "win32" ? yield* RetainedImage.relocate(global.cache, global.tmp) : undefined
     const errors: string[] = []
     progress.start("Removing Cache...")
     yield* fs.remove(global.cache, { recursive: true, force: true }).pipe(
@@ -95,23 +95,32 @@ export default Runtime.handler(
         Effect.catch((error) => Effect.sync(() => errors.push(`Shell config ${file}: ${errorMessage(error)}`))),
       ),
     )
-    if (removal) {
-      progress.start(`Running ${removal.command.join(" ")}...`)
-      yield* removal.run.pipe(
-        Effect.tap(() => Effect.sync(() => progress.stop("Package removed"))),
-        Effect.catch((error) =>
-          Effect.sync(() => {
-            progress.stop("Package manager uninstall failed", 1)
-            errors.push(errorMessage(error))
-            log.warn(`Run manually: ${removal.command.join(" ")}`)
-          }),
-        ),
-      )
-    }
+    const retained = removal
+      ? yield* Effect.gen(function* () {
+          progress.start(`Running ${removal.command.join(" ")}...`)
+          return yield* removal.run.pipe(
+            Effect.tap(() => Effect.sync(() => progress.stop("Package removed"))),
+            Effect.catch((error) =>
+              Effect.sync(() => {
+                progress.stop("Package manager uninstall failed", 1)
+                errors.push(errorMessage(error))
+                log.warn(`Run manually: ${removal.command.join(" ")}`)
+                return undefined
+              }),
+            ),
+          )
+        })
+      : undefined
     if (method === "curl") {
       log.message("To finish removing the binary, run:")
       log.info(`  rm '${process.execPath.replaceAll("'", "'\\''")}'`)
     }
+    if (relocated)
+      log.warn(
+        `Leftover retained binaries remain in ${relocated}; you can remove that directory after running OpenCode processes exit.`,
+      )
+    if (retained)
+      log.warn(`A copy of the running binary remains in ${retained}; you can remove it after OpenCode exits.`)
     if (errors.length) yield* Effect.fail(new Error(errors.join("\n")))
     outro("Done")
   }, handlePromptErrors),

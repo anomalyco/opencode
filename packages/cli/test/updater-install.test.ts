@@ -30,6 +30,10 @@ function fixture(
     root: string,
     home: string,
   ) => Effect.Effect<string, PlatformError.PlatformError, FileSystem.FileSystem>,
+  fsOverride?: (
+    fs: FileSystem.FileSystem,
+    global: { readonly cache: string; readonly tmp: string },
+  ) => Partial<FileSystem.FileSystem>,
 ) {
   return Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem
@@ -111,6 +115,7 @@ function fixture(
               )
             : fs.remove(target, options),
         realPath: (input) => (input === execPath ? fs.realPath(executable) : fs.realPath(input)),
+        ...fsOverride?.(fs, global),
       }),
       Effect.provideService(
         AppProcess.Service,
@@ -621,10 +626,106 @@ windows("windows keeps the uninstall link in the temporary directory, not the re
     yield* test.fs.makeDirectory(test.global.cache, { recursive: true })
     const removal = test.updater.removal("bun")
     if (!removal) return yield* Effect.die("Expected bun removal command")
-    yield* removal.run
+    expect(yield* removal.run).toBeUndefined()
     expect(test.commands).toEqual([["bun", "remove", "--global", "@opencode/cli"]])
     expect(links(test.global.cache)).toEqual([])
     expect(links(test.global.tmp)).toEqual([])
+  }),
+)
+
+const exdev = (method: string, target: string) =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "FileSystem",
+    method,
+    pathOrDescriptor: target,
+    cause: Object.assign(new Error("cross-device link not permitted"), { code: "EXDEV" }),
+  })
+
+windows("windows falls back to the install root when cache and tmp are on another volume during upgrade", () =>
+  Effect.gen(function* () {
+    const layout = { cache: "", tmp: "", fallback: "" }
+    const test = yield* fixture(
+      () => {
+        expect(links(layout.cache)).toEqual([])
+        expect(links(layout.tmp)).toEqual([])
+        expect(upgradeLinks(layout.fallback)).toHaveLength(1)
+        return {}
+      },
+      "@opencode/cli",
+      false,
+      "@opencode/cli",
+      undefined,
+      undefined,
+      (fs, global) => ({
+        link: (from, to) =>
+          path.dirname(to) === global.cache || path.dirname(to) === global.tmp
+            ? Effect.fail(exdev("link", to))
+            : fs.link(from, to),
+      }),
+    )
+    layout.cache = test.global.cache
+    layout.tmp = test.global.tmp
+    layout.fallback = path.join(test.prefix, "lib", ".opencode", "retained-images")
+    yield* test.fs.makeDirectory(layout.fallback, { recursive: true })
+    yield* test.fs.writeFileString(path.join(layout.fallback, "opencode-upgrade-999999999-dead.exe"), "exited")
+    yield* test.fs.writeFileString(path.join(layout.fallback, "opencode-service-4-aa.exe"), "inaccessible")
+    yield* test.updater.upgrade("npm", "2.3.4")
+    expect(links(layout.fallback)).toEqual(["opencode-service-4-aa.exe"])
+    expect(links(test.global.cache)).toEqual([])
+    expect(links(test.global.tmp)).toEqual([])
+  }),
+)
+
+windows("windows reports leftover cross-volume uninstall links only when deletion fails on scope exit", () =>
+  Effect.gen(function* () {
+    const setup = (options: { readonly lock?: boolean; readonly response?: Partial<AppProcess.RunResult> } = {}) =>
+      fixture(
+        () => options.response ?? {},
+        "@opencode/cli",
+        false,
+        "@opencode/cli",
+        undefined,
+        undefined,
+        (fs, global) => ({
+          link: (from, to) => (path.dirname(to) === global.tmp ? Effect.fail(exdev("link", to)) : fs.link(from, to)),
+          ...(options.lock
+            ? {
+                remove: (target, removeOptions) =>
+                  path.basename(path.dirname(target)) === "retained-images"
+                    ? Effect.fail(
+                        PlatformError.systemError({
+                          _tag: "PermissionDenied",
+                          module: "FileSystem",
+                          method: "remove",
+                          pathOrDescriptor: target,
+                        }),
+                      )
+                    : fs.remove(target, removeOptions),
+              }
+            : {}),
+        }),
+      )
+
+    const locked = yield* setup({ lock: true })
+    const lockedRemoval = locked.updater.removal("npm")
+    if (!lockedRemoval) return yield* Effect.die(new Error("Expected npm removal command"))
+    const expected = path.join(locked.prefix, "lib", ".opencode", "retained-images")
+    expect(yield* lockedRemoval.run).toBe(expected)
+    expect(upgradeLinks(expected)).toHaveLength(1)
+
+    const unlocked = yield* setup()
+    const unlockedRemoval = unlocked.updater.removal("npm")
+    if (!unlockedRemoval) return yield* Effect.die(new Error("Expected npm removal command"))
+    expect(yield* unlockedRemoval.run).toBeUndefined()
+    expect(links(path.join(unlocked.prefix, "lib", ".opencode", "retained-images"))).toEqual([])
+
+    const failed = yield* setup({ response: { exitCode: 1, stderr: Buffer.from("uninstall failed") } })
+    const failedRemoval = failed.updater.removal("npm")
+    if (!failedRemoval) return yield* Effect.die(new Error("Expected npm removal command"))
+    const error = yield* failedRemoval.run.pipe(Effect.flip)
+    expect(error.message).toBe("uninstall failed")
+    expect(links(path.join(failed.prefix, "lib", ".opencode", "retained-images"))).toEqual([])
   }),
 )
 
