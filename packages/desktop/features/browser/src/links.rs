@@ -140,21 +140,16 @@ fn route_web_or_app_link_inner(
             );
             return;
         }
-        if destination_origin(trimmed).is_none() {
+        let Some(origin) = destination_origin(trimmed) else {
             return;
-        }
+        };
         let open_in_pane = pane && !external && !middle && links_open_in_pane(app, sid);
         if open_in_pane {
             app.open_web_link_in_pane(sid, trimmed, agent, tx);
-        } else if !agent && app.is_live() {
-            if app.external_url_allowed_for_session(sid, trimmed) {
-                app.open_external_url(tx, trimmed);
-            } else {
-                app.toast_fail(
-                    opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(),
-                    String::new(),
-                );
-            }
+        } else if !agent && app.is_live()
+            && (!app.external_url_allowed_for_session(sid, trimmed) || !app.open_external_url(tx, trimmed))
+        {
+            app.toast_fail(opencode_i18n::t!("rune.browser.menu.pageUnavailable").to_owned(), origin);
         }
         return;
     }

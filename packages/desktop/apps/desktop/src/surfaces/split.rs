@@ -223,7 +223,11 @@ pub(crate) fn try_handle_immediate_link(
     tx: &mut Tx,
 ) -> bool {
     if browser_policy::is_raw_unc_href(href) {
-        crate::status_toast::say(s, t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
+        if let Some(origin) = browser_policy::destination_origin(href) {
+            crate::status_toast::say(s, t!("plugin.browser.failed.unavailable.title").to_owned(), origin);
+        } else {
+            crate::status_toast::say(s, t!("rune.files.link.outside").to_owned(), href.trim().to_owned());
+        }
         return true;
     }
     let is_web = ["http:", "https:", "mailto:"]

@@ -64,7 +64,7 @@ pub trait BrowserLinksHost: AppEnv + AppFeedback {
     fn browser_unsupported(&self) -> bool;
     fn narrow(&self) -> bool;
     fn external_url_allowed_for_session(&self, sid: Option<&str>, url: &str) -> bool;
-    fn open_external_url(&mut self, tx: &mut Tx, url: &str);
+    fn open_external_url(&mut self, tx: &mut Tx, url: &str) -> bool;
     fn is_same_server_artifact_link(&self, sid: Option<&str>, url: &str) -> bool;
     fn try_open_artifact_link_in_pane(&mut self, sid: &str, url: &str, tx: &mut Tx) -> bool;
     fn open_web_link_in_pane(&mut self, sid: Option<&str>, url: &str, agent: bool, tx: &mut Tx);
