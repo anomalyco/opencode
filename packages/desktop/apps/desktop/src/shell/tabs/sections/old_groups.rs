@@ -38,7 +38,7 @@ pub(super) fn convert(doc: &mut Doc) -> Option<Value> {
         }
         match doc.sections.iter_mut().find(|s| s.name.trim().eq_ignore_ascii_case(name.trim())) {
             Some(sec) => sec.members.extend(members),
-            None => doc.sections.push(Section { id: crate::windows::store::new_id(), name: name.to_owned(), collapsed: false, members }),
+            None => doc.sections.push(Section { id: crate::windows::store::new_id(), name: name.to_owned(), collapsed: false, members, ..Section::default() }),
         }
     }
     Some(old)
@@ -141,6 +141,7 @@ pub(super) fn convert_tab_groups(doc: &mut Doc, ns: &str, tabs: &[Tab]) -> Optio
                 name: section_name,
                 collapsed,
                 members,
+                ..Section::default()
             });
         }
         added = true;

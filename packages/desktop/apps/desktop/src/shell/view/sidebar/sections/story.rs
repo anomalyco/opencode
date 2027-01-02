@@ -70,7 +70,7 @@ fn setup(s: &mut App) {
     }
     let lumen = vec![uid(s, 1), uid(s, 2)];
     let st = sec::state_mut(s);
-    st.doc.sections = vec![Section { id: "story-lumen".into(), name: "Lumen".into(), collapsed: false, members: lumen }];
+    st.doc.sections = vec![Section { id: "story-lumen".into(), name: "Lumen".into(), collapsed: false, members: lumen, ..Section::default() }];
     st.selection = select::Selection::Empty;
     st.naming = Default::default();
     st.drag = Default::default();

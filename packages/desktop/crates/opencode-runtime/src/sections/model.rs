@@ -102,6 +102,7 @@ pub struct Section {
     pub name: String,
     pub collapsed: bool,
     pub members: Vec<String>,
+    pub muted: bool,
 }
 
 /// Every section of a window, top to bottom.
@@ -120,7 +121,7 @@ impl Doc {
                         let id = s["id"].as_str()?.to_owned();
                         let members: Vec<String> = s["tabs"].as_array()?.iter().filter_map(|t| t.as_str().map(str::to_owned)).collect();
                         let name = s["name"].as_str().unwrap_or_default().to_owned();
-                        Some(Section { id, name, collapsed: s["collapsed"].as_bool().unwrap_or(false), members })
+                        Some(Section { id, name, collapsed: s["collapsed"].as_bool().unwrap_or(false), members, muted: s["muted"].as_bool().unwrap_or(false) })
                     })
                     .filter(|s| !s.members.is_empty())
                     .collect()
@@ -132,7 +133,7 @@ impl Doc {
     }
 
     pub fn to_json(&self) -> Value {
-        let sections: Vec<Value> = self.sections.iter().map(|s| json!({ "id": s.id, "name": s.name, "collapsed": s.collapsed, "tabs": s.members })).collect();
+        let sections: Vec<Value> = self.sections.iter().map(|s| json!({ "id": s.id, "name": s.name, "collapsed": s.collapsed, "tabs": s.members, "muted": s.muted })).collect();
         json!({ "v": 2, "sections": sections })
     }
 
@@ -520,7 +521,7 @@ pub fn regroup(items: &mut Vec<Item>, g: &Grouping) {
             None => loose.iter().filter(|u| g.group_of(u) == id).cloned().collect(),
         };
         if !members.is_empty() {
-            kept.push(Item::Section(Section { id: id.clone(), name: name.clone(), collapsed: folded.contains(id.as_str()), members }));
+            kept.push(Item::Section(Section { id: id.clone(), name: name.clone(), collapsed: folded.contains(id.as_str()), members, ..Section::default() }));
         }
     }
     *items = kept;
