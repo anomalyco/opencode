@@ -81,9 +81,9 @@ fn resolve_workspace_rel(
     url: &str,
     browser_initiated: bool,
 ) -> Option<(String, bool)> {
-    let (root, document, home, is_windows) = match &grant.kind {
-        PreviewKind::Local { root, document, home, .. } => (root.as_str(), document.as_str(), home.as_deref(), cfg!(windows)),
-        PreviewKind::Remote { root, document, .. } => (root.as_str(), document.as_str(), None, root_is_windows(root)),
+    let (root, document, is_windows) = match &grant.kind {
+        PreviewKind::Local { root, document, .. } => (root.as_str(), document.as_str(), cfg!(windows)),
+        PreviewKind::Remote { root, document, .. } => (root.as_str(), document.as_str(), root_is_windows(root)),
         PreviewKind::Artifact { .. } => return None,
     };
     let Some((rel, _)) = parse_preview_url(url, &grant.grant_host, is_windows) else {
@@ -91,7 +91,7 @@ fn resolve_workspace_rel(
         return None;
     };
     let entry = rel == document && browser_initiated && grant.take_entry();
-    if !preview_allowed(root, document, &rel, entry, home) {
+    if !preview_allowed(root, document, &rel, entry) {
         grant.mark_denied(out_tx);
         return None;
     }
@@ -149,13 +149,13 @@ wrap_scheme_handler_factory! {
                 (!raw.trim().is_empty()).then_some(raw)
             };
             match &self.grant.kind {
-                PreviewKind::Local { root, pin, document, home } => {
+                PreviewKind::Local { root, pin, document } => {
                     // Fast in-memory lexical gate on the IO thread; all disk syscalls run in `open()`
                     // on `PreviewIoPool` off CEF's IO thread.
                     let (rel, entry) = resolve_workspace_rel(&self.grant, &self.out_tx, &url, rec.browser_initiated)?;
                     let spec = LocalOpenSpec {
                         root: root.clone(), pin: pin.clone(), document: document.clone(), rel, entry,
-                        home: home.clone(), head_only: method == "HEAD", range_header: raw_range,
+                        head_only: method == "HEAD", range_header: raw_range,
                     };
                     Some(LocalFileResourceHandler::new(
                         self.grant.clone(), self.registry.clone(), self.out_tx.clone(),
@@ -184,7 +184,6 @@ struct LocalOpenSpec {
     document: String,
     rel: String,
     entry: bool,
-    home: Option<String>,
     head_only: bool,
     range_header: Option<String>,
 }
@@ -410,7 +409,7 @@ wrap_resource_handler! {
                     };
                     if !active { cb.cancel(); return; }
                     let outcome = open_verified_file(
-                        &spec.root, &spec.pin, &spec.document, &spec.rel, spec.entry, spec.home.as_deref(),
+                        &spec.root, &spec.pin, &spec.document, &spec.rel, spec.entry,
                     );
                     let ev = LocalEvent::OpenFinished {
                         outcome, head_only: spec.head_only, range_header: spec.range_header,

@@ -310,12 +310,16 @@ pub(super) fn code_area_inner(
     if let Some(view) = plugin_view {
         return out.child(view);
     }
+    // On native desktop, mount the embedded browser for any rendered HTML file (including
+    // empty-body SPA/canvas shells and files above `RENDER_LIMIT`); `wasm32`, mock-browser
+    // fixtures, and virtual files fall through to the static HTML reader below.
+    if rendered
+        && html::is_html_path(path)
+        && let Some(browser) = s.browser_file_viewer(p, session_id, path)
+    {
+        return out.child(browser);
+    }
     if let Some(page) = ws.shown_html(path) {
-        // A host may lend a real embedded browser for HTML files; otherwise the inert static
-        // preview below renders.
-        if let Some(browser) = s.browser_file_viewer(p, session_id, path) {
-            return out.child(browser);
-        }
         let find_open = doc.is_some_and(CodeDocState::find_open);
         let find = if find_open {
             &ws.html_find

@@ -492,8 +492,10 @@ pub fn shows_rendered(ws: &SessionFiles, path: &str) -> bool {
         return false;
     };
     let svg = super::image::is_svg(path);
+    let live_html = super::html::is_live_preview_path(path);
     if !(is_markdown(path)
         || svg
+        || live_html
         || ws.html.contains_key(path)
         || ws.tables.contains_key(path)
         || ws.evicted_previews.contains_key(path)
@@ -501,7 +503,7 @@ pub fn shows_rendered(ws: &SessionFiles, path: &str) -> bool {
     {
         return false;
     }
-    let default_preview = svg || size <= RENDER_LIMIT;
+    let default_preview = svg || live_html || size <= RENDER_LIMIT;
     ws.md
         .get(path)
         .map_or(default_preview, |m| m.mode.shows_preview(default_preview))

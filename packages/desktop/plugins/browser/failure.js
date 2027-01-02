@@ -98,10 +98,6 @@ failure.load = function (errorText) {
 failure.refusalKey = function (code) {
     if (code === "browser.address.credentials") {
         return "refused.credentials";
-    } else if (code === "browser.address.home") {
-        return "refused.homeWorkspace";
-    } else if (code === "browser.address.broad_workspace") {
-        return "refused.broadWorkspace";
     } else if (code === "browser.address.workspace") {
         return "refused.workspace";
     } else if (code === "browser.preview.restricted") {

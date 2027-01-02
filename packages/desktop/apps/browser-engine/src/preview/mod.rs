@@ -35,7 +35,7 @@ const MAX_PROXIES_GLOBAL: usize = 64;
 
 #[derive(Clone, Debug)]
 pub enum PreviewKind {
-    Local { root: String, pin: RootPin, document: String, home: Option<String> },
+    Local { root: String, pin: RootPin, document: String },
     Remote { root: String, session_prefix: String, document: String },
     Artifact { artifact_id: String },
 }
@@ -206,16 +206,16 @@ impl PreviewGrant {
             return None;
         }
         let out = match &self.kind {
-            PreviewKind::Local { root, document, home, .. } => {
+            PreviewKind::Local { root, document, .. } => {
                 let (rel, suffix) = parse_preview_url(raw_url, &self.grant_host, cfg!(windows))?;
-                if !preview_allowed(root, document, &rel, rel == *document, home.as_deref()) {
+                if !preview_allowed(root, document, &rel, rel == *document) {
                     return None;
                 }
                 local_display_url(root, &rel, &suffix)
             }
             PreviewKind::Remote { root, session_prefix, document } => {
                 let (rel, suffix) = parse_preview_url(raw_url, &self.grant_host, root_is_windows(root))?;
-                if !preview_allowed(root, document, &rel, rel == *document, None) {
+                if !preview_allowed(root, document, &rel, rel == *document) {
                     return None;
                 }
                 format!("{session_prefix}{}{suffix}", encode_rel_path(&rel))
@@ -252,12 +252,12 @@ impl PreviewGrant {
         };
         match (&self.kind, spec) {
             (
-                PreviewKind::Local { root, document, home, .. },
+                PreviewKind::Local { root, document, .. },
                 PreviewSpec::Local { root: next_root, document: next_doc },
             ) if same_root(root, next_root) => {
                 let doc = next_doc.replace('\\', "/").trim_start_matches('/').to_owned();
                 if !preview_path_valid(&doc, cfg!(windows))
-                    || !preview_allowed(root, document, &doc, false, home.as_deref())
+                    || !preview_allowed(root, document, &doc, false)
                 {
                     return None;
                 }
@@ -269,7 +269,7 @@ impl PreviewGrant {
             ) if same_root(root, next_root) && session_prefix.eq_ignore_ascii_case(next_prefix) => {
                 let doc = next_doc.replace('\\', "/").trim_start_matches('/').to_owned();
                 if !preview_path_valid(&doc, root_is_windows(root))
-                    || !preview_allowed(root, document, &doc, false, None)
+                    || !preview_allowed(root, document, &doc, false)
                 {
                     return None;
                 }
@@ -372,19 +372,18 @@ impl PreviewRegistry {
         &self,
         tab_id: u64,
         spec: PreviewSpec,
-        home: Option<&str>,
     ) -> Result<(Arc<PreviewGrant>, String, String), &'static str> {
         let grant_host = random_grant_host()?;
         let (kind, internal, display) = match spec {
             PreviewSpec::Local { root, document } => {
                 let doc = document.replace('\\', "/").trim_start_matches('/').to_owned();
-                if !preview_path_valid(&doc, cfg!(windows)) || !preview_allowed(&root, &doc, &doc, true, home) {
+                if !preview_path_valid(&doc, cfg!(windows)) || !preview_allowed(&root, &doc, &doc, true) {
                     return Err("browser.address.workspace");
                 }
-                let pin = handle_path::pin_root(&root, home).ok_or("browser.address.workspace")?;
+                let pin = handle_path::pin_root(&root).ok_or("browser.address.workspace")?;
                 let internal = preview_url(&grant_host, &doc, "");
                 let display = local_display_url(&root, &doc, "");
-                (PreviewKind::Local { root, pin, document: doc, home: home.map(str::to_owned) }, internal, display)
+                (PreviewKind::Local { root, pin, document: doc }, internal, display)
             }
             PreviewSpec::Remote { root, session_prefix, document } => {
                 let doc = document.replace('\\', "/").trim_start_matches('/').to_owned();
@@ -392,7 +391,7 @@ impl PreviewRegistry {
                 if !prefix.starts_with("workspace://")
                     || !prefix.ends_with('/')
                     || !preview_path_valid(&doc, root_is_windows(&root))
-                    || !preview_allowed(&root, &doc, &doc, true, None)
+                    || !preview_allowed(&root, &doc, &doc, true)
                 {
                     return Err("browser.address.workspace");
                 }

@@ -82,7 +82,7 @@ impl EngineManager {
         let mut is_allowed_ext_url: Option<String> = None;
         let mut allowed_ext_list: Vec<String> = Vec::new();
         let (initial_url, display_url, isolated, allow_extension_pages, is_popup) = if let Some(spec) = preview_spec.clone() {
-            let (grant, internal, display) = match self.previews.create_grant(tab_id, spec, self.home.as_deref()) {
+            let (grant, internal, display) = match self.previews.create_grant(tab_id, spec) {
                 Ok(v) => v,
                 Err(code) => {
                     // Fail closed immediately — never fall through to `Default` context!

@@ -309,12 +309,6 @@ mod native {
                 PreviewTarget::Preview { display_url, spec } => {
                     Ok(OpenTarget::Preview { display_url, spec })
                 }
-                PreviewTarget::Refused("browser.address.home") => {
-                    Err(browser_pane::policy::Refusal::HomeWorkspace.agent_message(false).into())
-                }
-                PreviewTarget::Refused("browser.address.broad_workspace") => {
-                    Err(browser_pane::policy::Refusal::BroadWorkspace.agent_message(false).into())
-                }
                 PreviewTarget::Refused(_) | PreviewTarget::NotPreview => {
                     Err("The file:// URL is outside this session's workspace or cannot be opened."
                         .into())
@@ -335,12 +329,6 @@ mod native {
         match app.resolve_workspace_file_target(sid, trimmed, true) {
             PreviewTarget::Preview { display_url, spec } => {
                 Ok(OpenTarget::Preview { display_url, spec })
-            }
-            PreviewTarget::Refused("browser.address.home") => {
-                Err(browser_pane::policy::Refusal::HomeWorkspace.agent_message(false).into())
-            }
-            PreviewTarget::Refused("browser.address.broad_workspace") => {
-                Err(browser_pane::policy::Refusal::BroadWorkspace.agent_message(false).into())
             }
             PreviewTarget::Refused(_) | PreviewTarget::NotPreview => {
                 Err("The workspace file is outside this session's workspace or cannot be opened."

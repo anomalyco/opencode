@@ -147,8 +147,6 @@ pub struct EngineManager {
     pub(super) registered_ext_ids: Arc<Mutex<HashSet<String>>>,
     /// The app's scheme, once it said (`HostMsg::SetColorScheme`).
     dark: Option<bool>,
-    /// The user's home directory, for filtering overly broad workspace `file_roots`.
-    home: Option<String>,
     /// The pages' downloads, in the profile's `opencode-page-downloads` folder.
     downloads: Arc<crate::downloads::Downloads>,
     /// Engine profile directory holding `opencode-page-downloads` and `opencode-page-uploads`.
@@ -226,7 +224,6 @@ impl EngineManager {
             ext_clipboard_write_ids,
             registered_ext_ids,
             dark: None,
-            home: crate::profile::home_dir(),
             downloads: crate::downloads::Downloads::open(&downloads),
             profile_dir: downloads.profile.clone(),
             prompt_shared: crate::prompts::PromptShared::default(),

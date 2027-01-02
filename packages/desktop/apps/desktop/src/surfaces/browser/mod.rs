@@ -418,7 +418,7 @@ mod native {
             }
             let Some(id) = sid else { return Vec::new() };
             let dir = self.browser_session_directory_for(owner, id, fallback_dir);
-            self.pinned_sidecar_root(&dir).into_iter().collect()
+            self.pinned_sidecar_preview_root(&dir).into_iter().collect()
         }
 
         /// Default browser isolation context for tabs opened in session `sid`: derived from `sid`'s

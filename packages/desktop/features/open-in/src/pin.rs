@@ -122,9 +122,9 @@ pub fn pinned_local_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
     }
 }
 
-/// Resolves and pins a local workspace root once per normalized raw path for explicit
-/// user-initiated "Open in" actions, permitting verified local `$HOME`/broad directories while
-/// keeping [`pinned_local_root`] strictly confined for browser HTML previews.
+/// Resolves and pins a local workspace root once per normalized raw path for "Open in" actions and
+/// isolated browser previews, permitting verified local `$HOME`/broad directories while keeping
+/// [`pinned_local_root`] narrowed for callers such as plugin local-FS confinement.
 pub fn pinned_open_in_root(raw_dir: &str, home: Option<&str>) -> Option<String> {
     pin_local_root_entry(raw_dir, home).open_in_path()
 }
