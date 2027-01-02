@@ -553,6 +553,113 @@ async fn maps_failures_to_acp_errors() {
     }
 }
 
+// https://github.com/anomalyco/opencode/issues/67009
+#[tokio::test]
+async fn sends_usage_update_before_returning_a_failed_turn_error() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                vec![
+                    delivered(&call.session_id, &call.id),
+                    step_ended(&call.session_id, "msg_1", "tool-calls", usage(100, 20, 0, 0, 0)),
+                    durable_event(
+                        "session.step.failed",
+                        json!({
+                            "sessionID": call.session_id,
+                            "assistantMessageID": "msg_2",
+                            "error": { "type": "provider.rate-limit", "message": "slow down", "status": 429 },
+                            "tokens": usage(120, 10, 5, 0, 0),
+                        }),
+                    ),
+                    failed(
+                        &call.session_id,
+                        json!({ "type": "provider.rate-limit", "message": "slow down", "status": 429 }),
+                    ),
+                ]
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.request(
+        "session/set_config_option",
+        json!({ "sessionId": acp.session_id, "configId": "model", "value": "test/second-model" }),
+    )
+    .await
+    .unwrap();
+    {
+        let mut session = make_session(&acp.session_id, "/workspace");
+        session["cost"] = json!(1.25);
+        acp.server.state().sessions.insert(acp.session_id.clone(), session);
+    }
+
+    let error = acp.prompt(&acp.session_id, "hello").await.unwrap_err();
+    assert_matches(&error.json(), &json!({ "code": -32603 }));
+    let updates: Vec<Value> =
+        lock(&acp.updates).iter().filter(|item| item["update"]["sessionUpdate"] == "usage_update").cloned().collect();
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionId": acp.session_id,
+            "update": { "sessionUpdate": "usage_update", "used": 135, "size": 200_000, "cost": { "amount": 1.25, "currency": "USD" } },
+        })]
+    );
+}
+
+#[tokio::test]
+async fn keeps_earlier_step_usage_when_a_later_step_fails_with_zero_tokens() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                vec![
+                    delivered(&call.session_id, &call.id),
+                    step_ended(&call.session_id, "msg_1", "tool-calls", usage(100, 20, 0, 0, 0)),
+                    durable_event(
+                        "session.step.failed",
+                        json!({
+                            "sessionID": call.session_id,
+                            "assistantMessageID": "msg_2",
+                            "error": { "type": "provider.unavailable", "message": "Overloaded", "status": 503 },
+                            "tokens": usage(0, 0, 0, 0, 0),
+                        }),
+                    ),
+                    failed(
+                        &call.session_id,
+                        json!({ "type": "provider.unavailable", "message": "Overloaded", "status": 503 }),
+                    ),
+                ]
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+    acp.request(
+        "session/set_config_option",
+        json!({ "sessionId": acp.session_id, "configId": "model", "value": "test/second-model" }),
+    )
+    .await
+    .unwrap();
+    {
+        let mut session = make_session(&acp.session_id, "/workspace");
+        session["cost"] = json!(0.5);
+        acp.server.state().sessions.insert(acp.session_id.clone(), session);
+    }
+
+    let error = acp.prompt(&acp.session_id, "hello").await.unwrap_err();
+    assert_matches(&error.json(), &json!({ "code": -32603 }));
+    let updates: Vec<Value> =
+        lock(&acp.updates).iter().filter(|item| item["update"]["sessionUpdate"] == "usage_update").cloned().collect();
+    assert_eq!(
+        updates,
+        vec![json!({
+            "sessionId": acp.session_id,
+            "update": { "sessionUpdate": "usage_update", "used": 120, "size": 200_000, "cost": { "amount": 0.5, "currency": "USD" } },
+        })]
+    );
+}
+
 #[tokio::test]
 async fn session_cancel_during_setup_or_before_admission_returns_cancelled() {
     let dir = opencode_util::temp::tempdir().unwrap();

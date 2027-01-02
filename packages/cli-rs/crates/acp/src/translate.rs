@@ -720,7 +720,9 @@ fn child_ended<'a>(
 
 fn record_step(state: &mut TurnState, tokens: &TokenUsageInfo) {
     let tokens = Tokens::of(tokens);
-    state.usage = Some(Usage { turn: state.usage.map_or(tokens, |usage| usage.turn.add(&tokens)), last: tokens });
+    // A step that finishes without provider usage carries all-zero tokens; keep the last known occupancy.
+    let last = if tokens.total() > 0.0 { tokens } else { state.usage.map_or(tokens, |usage| usage.last) };
+    state.usage = Some(Usage { turn: state.usage.map_or(tokens, |usage| usage.turn.add(&tokens)), last });
 }
 
 fn stop_reason(terminal: Terminal, finish: Option<&str>, error: Option<&str>) -> &'static str {
