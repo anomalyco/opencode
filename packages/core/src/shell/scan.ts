@@ -12,6 +12,13 @@ export type OpaqueReason =
   | "unterminated-escape"
   | "unterminated-quote"
 
+type DirectoryScope = {
+  id: number
+  parent: number
+  depth: number
+  update: boolean
+}
+
 type Command = {
   resource: string
   words: string[]
@@ -24,10 +31,14 @@ type Command = {
   redirectWordCount?: number
   // Exclusive prefix end relative to resource for commandless or group redirects.
   redirectPrefixEnd?: number
+  // Present only when the scanner tracks shell directory changes for permission analysis.
+  directory?: DirectoryScope
 }
 
 // Opaque describes a parsing limitation, not a permission decision.
 export type Result = { kind: "scanned"; commands: Command[] } | { kind: "opaque"; reason: OpaqueReason }
+
+export type ScanOptions = { readonly trackDirectories?: boolean }
 
 const BASH_REDIRECTS = ["&>>", "&>", "<<<", "<<-", "<<", "<>", "<&", ">&", ">|", ">>", ">", "<"]
 const BASH_LIST_OPERATORS = ["&&", "||", "|&"]
@@ -156,6 +167,8 @@ type BashContext = {
   sinkBracket?: boolean
   variableSink?: boolean
   evalSink?: boolean
+  track?: { next: number }
+  scope?: Omit<DirectoryScope, "update">
 }
 
 type BashHeredoc = {
@@ -202,6 +215,11 @@ type BashState = {
   assignmentWord: boolean
   assignmentHeadUnsafe: boolean
   invalid: OpaqueReason | undefined
+  orList: boolean
+  pipeline: boolean
+  emitted: Command[]
+  listStart: number
+  pipelineStart: number
   redirectTarget: boolean
   dupRedirect: boolean
   hereString: boolean
@@ -225,9 +243,13 @@ type BashEvaluation = "arithmetic" | "binding" | "deferred"
 // Dash alike, so it is the default.
 export type Dialect = "bash" | "zsh" | "posix"
 
-export function scan(input: string, dialect: Dialect = "posix"): Result {
+export function scan(input: string, dialect: Dialect = "posix", options?: ScanOptions): Result {
   if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
-  const context: BashContext = { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH, dialect }
+  const context: BashContext = {
+    remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH,
+    dialect,
+    ...(options?.trackDirectories ? { track: { next: 1 }, scope: { id: 0, parent: 0, depth: 0 } } : {}),
+  }
   const result = scanBash(input, 0, 0, context)
   if (result.kind === "opaque") return result
   if (
@@ -374,6 +396,58 @@ function bashBuiltinIndex(state: BashState) {
   return name
 }
 
+function childDirectoryScope(context: BashContext) {
+  if (!context.track || !context.scope) return undefined
+  return { id: context.track.next++, parent: context.scope.id, depth: context.scope.depth + 1 }
+}
+
+function trackBashCommand(state: BashState, command: Command) {
+  const scope = state.context.scope
+  if (!state.context.track || !scope) return
+  command.directory = { ...scope, update: !state.orList && !state.pipeline }
+  state.emitted.push(command)
+}
+
+function untrackBashCommands(state: BashState, start: number) {
+  const scope = state.context.scope?.id
+  for (const command of state.emitted.slice(start)) {
+    if (command.directory && command.directory.id === scope) command.directory.update = false
+  }
+}
+
+function trackBashSeparator(state: BashState, separator: string) {
+  if (!state.context.track) return
+  if (separator === "|" || separator === "|&") {
+    untrackBashCommands(state, state.pipelineStart)
+    state.pipeline = true
+    return
+  }
+  if (separator === "||") {
+    untrackBashCommands(state, state.listStart)
+    state.orList = true
+    state.pipeline = false
+    state.pipelineStart = state.emitted.length
+    return
+  }
+  if (separator === "&" || separator === "&!" || separator === "&|") {
+    untrackBashCommands(state, state.listStart)
+    state.orList = false
+    state.pipeline = false
+    state.listStart = state.emitted.length
+    state.pipelineStart = state.emitted.length
+    return
+  }
+  if (separator === "&&") {
+    state.pipeline = false
+    state.pipelineStart = state.emitted.length
+    return
+  }
+  state.orList = false
+  state.pipeline = false
+  state.listStart = state.emitted.length
+  state.pipelineStart = state.emitted.length
+}
+
 function finishBashCommand(state: BashState, boundary = false, newline = false) {
   finishBashWord(state)
   if (state.redirectTarget) state.invalid ??= "invalid-redirect"
@@ -400,6 +474,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
         : {}),
     }
     state.commands.push(command)
+    trackBashCommand(state, command)
     const builtin = bashBuiltinIndex(state)
     const builtinName = state.words[builtin]
     const builtinArgs = state.words.slice(builtin + 1)
@@ -498,6 +573,25 @@ function scanBash(
   // A group shares its parent's heredocs; a substitution starts its own.
   heredocs?: BashHeredoc[],
   outer?: BashText,
+  scope?: Omit<DirectoryScope, "update">,
+): BashResult {
+  const previous = context.scope
+  if (scope) context.scope = scope
+  try {
+    return scanBashBody(input, start, depth, context, close, heredocs, outer)
+  } finally {
+    context.scope = previous
+  }
+}
+
+function scanBashBody(
+  input: string,
+  start: number,
+  depth: number,
+  context: BashContext,
+  close?: ")" | "}" | "nofork",
+  heredocs?: BashHeredoc[],
+  outer?: BashText,
 ): BashResult {
   if (depth > MAX_SUBSTITUTION_DEPTH || context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
   const state: BashState = {
@@ -523,6 +617,11 @@ function scanBash(
     assignmentWord: false,
     assignmentHeadUnsafe: false,
     invalid: undefined,
+    orList: false,
+    pipeline: false,
+    emitted: [],
+    listStart: 0,
+    pipelineStart: 0,
     redirectTarget: false,
     dupRedirect: false,
     hereString: false,
@@ -792,6 +891,7 @@ function scanBashOperatorOrSeparator(
   if (separator === "\n" && !pending(state)) return readBashHeredocs(state, index, depth, context)
   if (separator === ";" && context.dialect === "zsh" && !pending(state) && !state.dangling) return index
   finishBashCommand(state, true, separator === "\n")
+  trackBashSeparator(state, separator)
   if (structure?.kind === "for" && structure.phase === "header") structure.phase = "do"
   state.dangling = !(separator === ";" || separator === "\n" || (separator.startsWith("&") && separator !== "&&"))
   // Reprocess the newline to read pending heredoc bodies.
@@ -890,7 +990,16 @@ function scanBashCommandStart(
       if (bashCrossesHeredoc(state, index, end)) return { kind: "opaque", reason: "heredoc" }
       if (!forHeader && context.dialect === "posix") {
         // Dash reads `((` as two nested subshells, so posix reports both readings.
-        const subshells = scanBash(input, index + 1, depth + 1, context, ")")
+        const subshells = scanBash(
+          input,
+          index + 1,
+          depth + 1,
+          context,
+          ")",
+          undefined,
+          undefined,
+          childDirectoryScope(context),
+        )
         if (subshells.kind === "opaque") return subshells
         if (subshells.end !== end) return { kind: "opaque", reason: "compound-command" }
         const seen = new Set(state.commands.map(bashCommandKey))
@@ -914,9 +1023,26 @@ function scanBashCommandStart(
     (char === "(" ||
       (char === "{" && testAt(SPACE_CONTINUATION_AHEAD_RE, input, index + 1)))
   ) {
-    const group = scanBash(input, index + 1, depth + 1, context, char === "{" ? "}" : ")", state.heredocs)
+    const group = scanBash(
+      input,
+      index + 1,
+      depth + 1,
+      context,
+      char === "{" ? "}" : ")",
+      state.heredocs,
+      undefined,
+      char === "{" ? undefined : childDirectoryScope(context),
+    )
     if (group.kind === "opaque") return group
     if (!input.slice(index + 1, group.end).trim()) return { kind: "opaque", reason: "invalid-structure" }
+    if (char === "{" && context.track) {
+      const scope = context.scope?.id
+      for (const command of group.commands) {
+        if (!command.directory || command.directory.id !== scope) continue
+        if (state.orList || state.pipeline) command.directory.update = false
+        state.emitted.push(command)
+      }
+    }
     state.commands.push(...group.commands)
     bashStatement(state)
     state.compoundEnd = true
@@ -1317,7 +1443,7 @@ function scanBashNested(
   close: ")" | "nofork",
   text?: BashText,
 ): number | Opaque {
-  const nested = scanBash(input, start, depth + 1, context, close, undefined, text)
+  const nested = scanBash(input, start, depth + 1, context, close, undefined, text, childDirectoryScope(context))
   if (nested.kind === "opaque") return nested
   commands.push(...nested.commands)
   return nested.end
@@ -1428,7 +1554,16 @@ function scanBashBacktick(
   for (let index = start + 1; index < input.length; index++) {
     if (--context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
     if (input[index] === "`") {
-      const inner = scanBash(source, 0, depth, context, undefined, undefined, text)
+      const inner = scanBash(
+        source,
+        0,
+        depth,
+        context,
+        undefined,
+        undefined,
+        text,
+        childDirectoryScope(context),
+      )
       if (inner.kind === "opaque") return { kind: "opaque", reason: "command-substitution" }
       commands.push(...inner.commands)
       return index
