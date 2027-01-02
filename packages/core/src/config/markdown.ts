@@ -35,10 +35,11 @@ export function joinLegacyVariant(data: Record<string, unknown>) {
   return { ...data, model: `${data.model}#${data.variant}` }
 }
 
-// Other coding agents accept unquoted colons, leading tags like `[Tag] text` and
-// leading YAML indicators like `` `cmd` text `` or `@scope text` in frontmatter
-// values. Retry values YAML rejects as block scalars so existing config files
-// keep working without rewriting valid YAML flow collections.
+// Other coding agents accept unquoted colons, leading tags like `[Tag] text`,
+// leading quoted words like `"word" text` and leading YAML indicators like
+// `` `cmd` text `` or `@scope text` in frontmatter values. Retry values YAML
+// rejects as block scalars so existing config files keep working without
+// rewriting valid YAML flow collections or quoted values.
 function sanitize(content: string) {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
   if (!match) return content
@@ -53,8 +54,8 @@ function sanitize(content: string) {
     const entry = line.match(/^([a-zA-Z_][a-zA-Z0-9_.-]*)\s*:\s*(.*)$/)
     if (!entry) return [line]
     const value = entry[2].trim()
-    if (value === "" || value.startsWith('"') || value.startsWith("'")) return [line]
-    if (value.startsWith("[") || value.startsWith("{")) {
+    if (value === "") return [line]
+    if (/^["'[{]/.test(value)) {
       const scan = scanFlow(value, { stack: [], quote: undefined })
       if (scan.status === "open") flow = scan.state
       if (scan.status !== "trailing") return [line]
@@ -80,6 +81,7 @@ type FlowState = {
   quote: '"' | "'" | undefined
 }
 
+// Scans a flow collection or a quoted scalar, which is a quote with an empty stack.
 function scanFlow(text: string, state: FlowState) {
   const stack = [...state.stack]
   let quote = state.quote
@@ -90,7 +92,10 @@ function scanFlow(text: string, state: FlowState) {
         i++
         continue
       }
-      if (ch === '"') quote = undefined
+      if (ch === '"') {
+        quote = undefined
+        if (stack.length === 0) return scanEnd(text.slice(i + 1))
+      }
       continue
     }
     if (quote === "'") {
@@ -100,6 +105,7 @@ function scanFlow(text: string, state: FlowState) {
           continue
         }
         quote = undefined
+        if (stack.length === 0) return scanEnd(text.slice(i + 1))
       }
       continue
     }
@@ -119,12 +125,14 @@ function scanFlow(text: string, state: FlowState) {
     if (ch === "]" || ch === "}") {
       if (stack.at(-1) !== ch) return { status: "invalid" as const, state: undefined }
       stack.pop()
-      if (stack.length === 0) {
-        const rest = text.slice(i + 1).trim()
-        if (rest === "" || rest.startsWith("#")) return { status: "closed" as const, state: undefined }
-        return { status: "trailing" as const, state: undefined }
-      }
+      if (stack.length === 0) return scanEnd(text.slice(i + 1))
     }
   }
   return { status: "open" as const, state: { stack, quote } }
+}
+
+function scanEnd(text: string) {
+  const rest = text.trim()
+  if (rest === "" || rest.startsWith("#")) return { status: "closed" as const, state: undefined }
+  return { status: "trailing" as const, state: undefined }
 }
