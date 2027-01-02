@@ -102,7 +102,7 @@ pub const TERM_LINE_HEIGHT: Knob = Knob::new("Line height", 1.0, 2.0, 1.0)
 
 pub const TERMINAL_KNOBS: &[Knob] = &[TERM_FONT, TERM_SIZE, TERM_LINE_HEIGHT];
 
-/// Knob group registered by the host app in its `⌥⇧⌘K` tuning panel.
+/// Terminal knob group for the Storybook `Terminal/Pane` stage (not registered in `⌥⇧⌘K`).
 pub const TERMINAL_GROUP: Group = Group::new("Terminal", "terminal", TERMINAL_KNOBS);
 
 /// Target pane slot inside a session's side/split/bottom regions.

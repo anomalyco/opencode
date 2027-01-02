@@ -267,8 +267,10 @@ impl AppearanceHost for App {
         *self.appearance_state.reduced_motion = on;
     }
 
-    fn sync_terminal_knobs(&mut self) {
-        crate::terminal::sync_knobs(&mut self.diag.knobs, &self.settings);
+    fn set_terminal_font_knob(&mut self, index: usize) {
+        self.diag
+            .knobs
+            .set(&crate::terminal::TERM_FONT, index as f32);
     }
 
     fn set_terminal_custom_font(&self, name: &str) {

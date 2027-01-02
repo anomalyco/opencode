@@ -81,12 +81,12 @@ pub(super) fn compute_pane_layout(
     pane_size: (f32, f32),
     env_scale: f32,
 ) -> PaneLayout {
-    let (font_choice, style) = terminal_font_style(host.knobs());
+    let (font_choice, style) = terminal_font_style(host.knobs(), host.terminal_font_size());
     // ghostty-web's whole-device-pixel cell, the glyphs spaced one cell apart. `env_scale` is the
     // view's, at the app's zoom.
     let scale = env_scale;
     let (cell_w, cell_h) = cell_metrics_at(font_choice, style, scale);
-    let cell_h = scale_cell_height(cell_h, host.knobs(), scale);
+    let cell_h = scale_cell_height(cell_h, host.terminal_line_height(), scale);
     let style = style
         .tracking(cell_tracking(font_choice, style, scale))
         .lh(cell_h);

@@ -86,36 +86,6 @@ pub(crate) fn set_custom_font(name: &str) {
     split::set_custom_font_hook(name);
 }
 
-/// Mirrors `settings`'s terminal font, size, and line height into `knobs` without dirtying
-/// `Tracked` when values already match.
-pub(crate) fn sync_knobs(
-    knobs: &mut rune::Tracked<Box<rune_knobs::Knobs>>,
-    settings: &crate::settings::Settings,
-) {
-    set_knob_if_changed(knobs, &TERM_FONT, settings.terminal_font as f32);
-    sync_metric_knobs(knobs, settings);
-}
-
-/// Mirrors `settings`'s terminal font size and line height into `knobs` without dirtying
-/// `Tracked` when values already match.
-pub(crate) fn sync_metric_knobs(
-    knobs: &mut rune::Tracked<Box<rune_knobs::Knobs>>,
-    settings: &crate::settings::Settings,
-) {
-    set_knob_if_changed(knobs, &TERM_SIZE, f32::from(settings.terminal_font_size));
-    set_knob_if_changed(knobs, &TERM_LINE_HEIGHT, f32::from(settings.terminal_line_height) / 100.0);
-}
-
-fn set_knob_if_changed(
-    knobs: &mut rune::Tracked<Box<rune_knobs::Knobs>>,
-    knob: &rune_knobs::Knob,
-    value: f32,
-) {
-    if (rune::Tracked::untracked(knobs).get(knob) - value).abs() > f32::EPSILON {
-        knobs.set(knob, value);
-    }
-}
-
 impl TerminalSurfaceHost for App {
     crate::kernel::impl_app_slot_methods!(TERMINAL => get: terminal, untracked: terminal_untracked, mut: terminal_mut -> TerminalPane);
     crate::kernel::delegate_app_host_methods!(
@@ -239,6 +209,20 @@ impl TerminalSurfaceHost for App {
 
     fn terminal_theme(&self, dark: bool) -> TerminalTheme {
         theme_from_pal(&crate::palette::pal(dark))
+    }
+
+    fn terminal_font_size(&self) -> f32 {
+        if cfg!(feature = "knobs") && self.is_story_stage() {
+            return self.diag.knobs.get(&TERM_SIZE);
+        }
+        f32::from(self.settings.terminal_font_size)
+    }
+
+    fn terminal_line_height(&self) -> f32 {
+        if cfg!(feature = "knobs") && self.is_story_stage() {
+            return self.diag.knobs.get(&TERM_LINE_HEIGHT);
+        }
+        f32::from(self.settings.terminal_line_height) / 100.0
     }
 
     fn terminal_option_meta(&self) -> bool {
