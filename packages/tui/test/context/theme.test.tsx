@@ -5,8 +5,8 @@ import { expect, test } from "bun:test"
 import { onCleanup } from "solid-js"
 import { resolveThemeDocument } from "@opencode/theme/tui"
 import { ConfigProvider, useConfig, type Info } from "../../src/config"
-import { ThemeProvider, useTheme, useThemes } from "../../src/context/theme"
-import { getOpenCodeTheme, getOpenCodeClassicTheme } from "../../src/theme"
+import { ThemeProvider, useTheme, useThemes, type ThemeError } from "../../src/context/theme"
+import { getOpenCodeTheme, getOpenCodeClassicTheme, setCustomThemes } from "../../src/theme"
 import { emptyThemeSource, tmpdir } from "../fixture/fixture"
 import { TestTuiContexts } from "../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../fixture/tui-runtime"
@@ -244,3 +244,51 @@ test("mounting a second ThemeProvider does not unmount or overwrite the first", 
     first.renderer.destroy()
   }
 })
+
+test.each(["opencode", "broken", "system"])(
+  "a broken custom opencode theme falls back to the built-in one when %s is selected",
+  async (name) => {
+    await using temporary = await tmpdir()
+    const settings: Info = { theme: { name } }
+    const custom = { opencode: { base: {} }, broken: { base: {} } }
+    const errors: ThemeError[] = []
+    let themes!: ReturnType<typeof useThemes>
+    let theme!: ReturnType<typeof useTheme>
+    function Probe() {
+      themes = useThemes()
+      theme = useTheme()
+      onCleanup(themes.onError((error) => errors.push(error)))
+      return null
+    }
+    setCustomThemes(custom)
+    try {
+      const app = await testRender(
+        () => (
+          <TestTuiContexts paths={{ state: temporary.path }}>
+            <ConfigProvider
+              config={createTuiResolvedConfig(settings)}
+              service={{ get: async () => settings, update: async () => settings }}
+            >
+              <ThemeProvider mode="dark" source={{ discover: async () => custom }}>
+                <Probe />
+              </ThemeProvider>
+            </ConfigProvider>
+          </TestTuiContexts>
+        ),
+        { width: 20, height: 2 },
+      )
+      try {
+        await app.renderOnce()
+        expect(themes.selected).toBe("opencode")
+        expect(
+          theme.background.base.equals(resolveThemeDocument(getOpenCodeTheme(), "dark").background.base),
+        ).toBeTrue()
+        expect(errors.map((error) => error.name)).toEqual([name])
+      } finally {
+        app.renderer.destroy()
+      }
+    } finally {
+      setCustomThemes({})
+    }
+  },
+)
