@@ -57,12 +57,16 @@ function serveUI(
   if (isStaticAssetPath(key) && requested === undefined)
     return Effect.succeed(HttpServerResponse.empty({ status: 404, headers: { "cache-control": "no-store" } }))
   const name = requested !== undefined ? key : "index.html"
-  const file = requested ?? assets["index.html"]
-  if (file === undefined) return Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+  const page = requested ?? assets["index.html"]
+  if (page === undefined) return Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+  // Any other path is one of the app's routes (`/settings`, `/server/<base64>/session/<id>`): the page, with a relative
+  // `<base>` back to the folder it's mounted in (which a proxy may have stripped), so its relative URLs load from there.
+  const depth = requested === undefined ? key.split("/").length - 1 : 0
+  const file = depth > 0 ? withBase(page, "../".repeat(depth)) : page
   if (request.method !== "GET" && request.method !== "HEAD")
     return Effect.succeed(HttpServerResponse.empty({ status: 405 }))
   const html = name === "index.html"
-  const etag = etagFor(etags, name, file, encoded !== undefined)
+  const etag = etagFor(etags, depth > 0 ? `${name}#${depth}` : name, file, encoded !== undefined)
   const headers = {
     "content-type": contentType(name),
     // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot.js), so every response revalidates via ETag.
@@ -82,6 +86,14 @@ function serveUI(
       ? HttpServerResponse.empty({ status: 200, headers })
       : HttpServerResponse.raw(file, { headers, contentType: headers["content-type"] }),
   )
+}
+
+function withBase(page: string | Uint8Array, href: string) {
+  const html = typeof page === "string" ? page : Buffer.from(page).toString()
+  if (/<base\b/i.test(html)) return html
+  const base = `<base href="${href}">`
+  const charset = html.match(/<meta\s+charset[^>]*>/i)
+  return charset ? html.replace(charset[0], `${charset[0]}${base}`) : `${base}${html}`
 }
 
 const STATIC_ASSET_PREFIXES = [

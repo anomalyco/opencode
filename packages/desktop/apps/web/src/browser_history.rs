@@ -1,15 +1,17 @@
 //! The browser's history follows the app's (`apps/desktop/src/shell/nav/history.rs`, Desktop's titlebar history): every
-//! place the app goes is a browser entry with its own address (`?session=<id>`), so Back and
-//! Forward, a reload and a pasted address go where a web app's would.
+//! place the app goes is a browser entry with its own address, the web app's routes under the
+//! page's mount (`/server/<base64 server>/session/<id>`, `/settings`, `/automations`,
+//! `/new-session`), so Back and Forward, a reload and a pasted address go where a web app's would.
+//! An older address's `?session=<id>` or `?settings` opens that place, then gives way to its route.
 
 use std::cell::RefCell;
 
-use opencode_desktop::{App, web_api};
+use opencode_desktop::{App, web_api, web_api::Page};
 use wasm_bindgen::{JsCast, prelude::*};
 
 thread_local! {
-    /// The app's history index, the place it showed (session, Settings open) and the address of
-    /// the browser entry that stands for it.
+    /// The app's history index, the place it showed and the address of the browser entry that
+    /// stands for it.
     static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
 }
 
@@ -18,10 +20,42 @@ struct Entry {
     url: String,
 }
 
+/// [`Page`], owned, so a poll can tell whether the app moved without building an address.
+#[derive(PartialEq, Eq)]
+enum Place {
+    Home,
+    Settings,
+    Automations,
+    NewSession,
+    Session { server: String, id: String },
+}
+
+impl Place {
+    fn of(page: Page<'_>) -> Place {
+        match page {
+            Page::Home => Place::Home,
+            Page::Settings => Place::Settings,
+            Page::Automations => Place::Automations,
+            Page::NewSession => Place::NewSession,
+            Page::Session { server, id } => Place::Session { server: server.to_owned(), id: id.to_owned() },
+        }
+    }
+
+    fn is(&self, page: Page<'_>) -> bool {
+        match (self, page) {
+            (Place::Home, Page::Home)
+            | (Place::Settings, Page::Settings)
+            | (Place::Automations, Page::Automations)
+            | (Place::NewSession, Page::NewSession) => true,
+            (Place::Session { server, id }, Page::Session { server: s, id: i }) => server == s && id == i,
+            _ => false,
+        }
+    }
+}
+
 struct Seen {
     index: usize,
-    session: Option<String>,
-    settings: bool,
+    place: Place,
     entries: Vec<Entry>,
     cursor: usize,
 }
@@ -41,24 +75,17 @@ fn find_entry(entries: &[Entry], cursor: usize, state: usize, url: &str) -> Opti
 /// that finds the app where it was reads nothing of the page.
 pub(crate) fn sync(s: &App) {
     let index = web_api::nav_index(s);
-    let session = web_api::active_session_id(s);
-    let settings = web_api::settings_open(s);
+    let page = web_api::page(s);
     SEEN.with_borrow_mut(|slot| {
-        if slot.as_ref().is_some_and(|v| v.index == index && v.session.as_deref() == session && v.settings == settings) {
+        if slot.as_ref().is_some_and(|v| v.index == index && v.place.is(page)) {
             return;
         }
-        let url = address(s);
+        let url = address(page);
         let Some(history) = web_sys::window().and_then(|w| w.history().ok()) else { return };
         let state = JsValue::from(index as u32);
         let Some(seen) = slot.as_mut() else {
             drop(history.replace_state_with_url(&state, "", Some(&url)));
-            *slot = Some(Seen {
-                index,
-                session: session.map(str::to_owned),
-                settings,
-                entries: vec![Entry { state: index, url }],
-                cursor: 0,
-            });
+            *slot = Some(Seen { index, place: Place::of(page), entries: vec![Entry { state: index, url }], cursor: 0 });
             return;
         };
         if let Some(pos) = find_entry(&seen.entries, seen.cursor, index, &url) {
@@ -79,8 +106,7 @@ pub(crate) fn sync(s: &App) {
             }
         }
         seen.index = index;
-        seen.session = session.map(str::to_owned);
-        seen.settings = settings;
+        seen.place = Place::of(page);
     });
 }
 
@@ -94,9 +120,8 @@ pub(crate) fn listen(handle: rune::AppHandle<App>) {
             while web_api::nav_index(s) != target && web_api::navigate(s, target > web_api::nav_index(s), tx) {}
             // The browser is on that entry already.
             let index = web_api::nav_index(s);
-            let session = web_api::active_session_id(s).map(str::to_owned);
-            let settings = web_api::settings_open(s);
-            let url = address(s);
+            let page = web_api::page(s);
+            let url = address(page);
             SEEN.with_borrow_mut(|slot| {
                 if let Some(seen) = slot.as_mut() {
                     if let Some(pos) = find_entry(&seen.entries, seen.cursor, target, &url)
@@ -116,16 +141,9 @@ pub(crate) fn listen(handle: rune::AppHandle<App>) {
                         seen.cursor = 0;
                     }
                     seen.index = index;
-                    seen.session = session;
-                    seen.settings = settings;
+                    seen.place = Place::of(page);
                 } else {
-                    *slot = Some(Seen {
-                        index,
-                        session,
-                        settings,
-                        entries: vec![Entry { state: index, url }],
-                        cursor: 0,
-                    });
+                    *slot = Some(Seen { index, place: Place::of(page), entries: vec![Entry { state: index, url }], cursor: 0 });
                 }
             });
             web_api::nav_index(s) != start
@@ -135,26 +153,36 @@ pub(crate) fn listen(handle: rune::AppHandle<App>) {
     on_pop.forget();
 }
 
-/// The page's address for where the app is: its own query (the server and flags) with the
-/// session open, if any, omitting a bare `?` when the query is empty and preserving `location.hash`.
-fn address(s: &App) -> String {
+/// The page's mount: the path of the document's base, which `boot.js` pins to the folder it
+/// loaded from (`/`, or `/rune/` behind a proxy), so it holds on any route.
+pub(crate) fn mount() -> String {
+    let Some(window) = web_sys::window() else { return "/".to_owned() };
+    let origin = window.location().origin().unwrap_or_default();
+    let base = window.document().and_then(|d| d.base_uri().ok().flatten()).unwrap_or_default();
+    let path = base.strip_prefix(origin.as_str()).unwrap_or("/");
+    let path = path.split(['?', '#']).next().unwrap_or_default();
+    // The folder: a base that names a file (`/index.html`) mounts beside it.
+    match path.rfind('/') {
+        Some(end) => path[..=end].to_owned(),
+        None => "/".to_owned(),
+    }
+}
+
+/// The page's address for `page`: its route under the mount, with the page's own query (the
+/// server and flags, less an older address's `session` and `settings`), omitting a bare `?` when
+/// the query is empty and preserving `location.hash`.
+fn address(page: Page<'_>) -> String {
     let Some(location) = web_sys::window().map(|w| w.location()) else { return String::new() };
     let Ok(params) = web_sys::UrlSearchParams::new_with_str(&location.search().unwrap_or_default()) else { return String::new() };
     params.delete("session");
     params.delete("settings");
-    if let Some(id) = web_api::active_session_id(s) {
-        params.set("session", id);
-    }
-    if web_api::settings_open(s) {
-        params.set("settings", "");
-    }
-    let path = location.pathname().unwrap_or_default();
+    let mount = mount();
+    let route = page.path();
     let query = String::from(params.to_string());
     let hash = location.hash().unwrap_or_default();
-    // Exact-size: the path, optional `?query`, and preserved `#hash`, in one allocation.
     if query.is_empty() {
-        [path.as_str(), hash.as_str()].concat()
+        [mount.as_str(), route.as_str(), hash.as_str()].concat()
     } else {
-        [path.as_str(), "?", query.as_str(), hash.as_str()].concat()
+        [mount.as_str(), route.as_str(), "?", query.as_str(), hash.as_str()].concat()
     }
 }
