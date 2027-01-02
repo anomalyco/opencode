@@ -14,6 +14,7 @@ import { Bus } from "./bus.js"
 import { Watcher } from "./filesystem/watcher.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { sameDirectory } from "@opencode/util/path"
 import { EnvironmentHost } from "./environment/host.js"
 import { Location } from "./location.js"
 import { AbsolutePath } from "./schema.js"
@@ -402,9 +403,19 @@ export const layer = (options?: Options) =>
         // Integration documents load right after managed policies: every remote, user, and project layer overrides
         // their settings, and since policies evaluate earliest-loaded first, only managed policies outrank theirs.
         // Global entries sit below explicit and direct files; project directories rank above them.
-        const globalSupplementary = sources.global
-          ? yield* loadDirectory(sources.global, references).pipe(Effect.orDie)
-          : []
+        const globalDirs = sources.globalDirs
+          ? sources.globalDirs
+              .filter((root) => root.present || (sources.global !== undefined && sameDirectory(root.path, sources.global)))
+              .map((root) => root.path)
+          : sources.global
+            ? [sources.global]
+            : []
+        const globalSupplementary = yield* Effect.forEach(globalDirs, (directory) =>
+          loadDirectory(directory, references),
+        ).pipe(
+          Effect.orDie,
+          Effect.map((entries) => entries.flat()),
+        )
         const projectSupplementary = yield* Effect.forEach(
           sources.project.filter((root) => root.present),
           (root) => loadDirectory(root.path, references),

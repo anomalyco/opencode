@@ -4,6 +4,7 @@ import path from "path"
 import { Effect } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { comparablePathKey, containsDirectory } from "@opencode/util/path"
 import { Location } from "../location.js"
 import { Project } from "../project.js"
 import { AbsolutePath } from "../schema.js"
@@ -20,6 +21,7 @@ export interface Sources {
   /** Read the Windows Group Policy registry key (`HKLM\SOFTWARE\Policies\opencode`). */
   readonly registry?: boolean
   readonly global?: AbsolutePath
+  readonly globalDirs?: readonly { readonly path: AbsolutePath; readonly present: boolean }[]
   readonly explicit?: AbsolutePath
   readonly direct: readonly AbsolutePath[]
   readonly project: readonly { readonly path: AbsolutePath; readonly present: boolean }[]
@@ -88,21 +90,38 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     return systemDirectory()
   })()
   const globalDirectory = AbsolutePath.make(global.config)
-  const globalAgentsDirectory = AbsolutePath.make(path.join(global.home, ".agents"))
-  const globalClaudeDirectory = AbsolutePath.make(path.join(global.home, ".claude"))
-  const configDirectories = [...(system ? [system] : []), globalDirectory]
-  const globalRoots = yield* Effect.forEach(
-    [...configDirectories, globalClaudeDirectory, globalAgentsDirectory],
-    (item) => fs.resolve(item),
+  const globalEntries = yield* Effect.forEach(
+    global.configDirs.map((directory) => AbsolutePath.make(directory)),
+    (directory) =>
+      fs
+        .resolve(directory)
+        .pipe(Effect.map((resolved) => ({ directory, resolved, key: comparablePathKey(resolved) }))),
     { concurrency: "unbounded" },
   )
+  // Keep the highest-priority spelling when symlinked global directories resolve to the same path.
+  const dedupedGlobalEntries = globalEntries.filter(
+    (entry, index) => !globalEntries.slice(index + 1).some((later) => later.key === entry.key),
+  )
+  const dedupedGlobal = dedupedGlobalEntries.map((entry) => entry.directory)
+  const globalAgentsDirectory = AbsolutePath.make(path.join(global.home, ".agents"))
+  const globalClaudeDirectory = AbsolutePath.make(path.join(global.home, ".claude"))
+  const configDirectories = [...(system ? [system] : []), ...dedupedGlobal]
+  const resolvedSystem = system ? [yield* fs.resolve(system)] : []
+  const globalRoots = [
+    ...resolvedSystem,
+    ...dedupedGlobalEntries.map((entry) => entry.resolved),
+    yield* fs.resolve(globalClaudeDirectory),
+    yield* fs.resolve(globalAgentsDirectory),
+  ]
+  const globalRootKeys = globalRoots.map(comparablePathKey)
   const current = yield* fs.resolve(location.directory)
+  const currentKey = comparablePathKey(current)
   // The global config dir is also the server's base configuration location, so it reads its own nested
   // project entries but never its ancestors'.
   const directories =
     options?.project === false
       ? []
-      : globalRoots.slice(0, configDirectories.length).includes(current)
+      : globalRootKeys.slice(0, configDirectories.length).includes(currentKey)
         ? [location.directory]
         : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
   const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
@@ -144,12 +163,14 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     (file) => fs.resolve(file),
     { concurrency: "unbounded" },
   )
+  const globalFileKeys = globalFiles.map(comparablePathKey)
   // Global sources must not re-enter through the project walk.
-  const visibleEntries = discovered.filter((entry) =>
-    globalEnabled
-      ? !globalRoots.includes(entry.resolved) && !globalFiles.includes(entry.resolved)
-      : !globalRoots.some((root) => entry.resolved === root || entry.resolved.startsWith(root + path.sep)),
-  )
+  const visibleEntries = discovered.filter((entry) => {
+    const key = comparablePathKey(entry.resolved)
+    return globalEnabled
+      ? !globalRootKeys.includes(key) && !globalFileKeys.includes(key)
+      : !globalRoots.some((root) => containsDirectory(root, entry.resolved))
+  })
   const visible = visibleEntries.map((entry) => entry.item)
 
   // A custom system directory replaces platform discovery, so it also skips host MDM preferences and Group Policy.
@@ -159,11 +180,20 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       ? (yield* Effect.filter(preferencePaths(ConfigHost.userName()), fs.isFile)).at(0)
       : undefined
 
+  const globalDirs = globalEnabled
+    ? yield* Effect.forEach(
+        dedupedGlobal,
+        (directory) => fs.isDir(directory).pipe(Effect.map((present) => ({ path: directory, present }))),
+        { concurrency: "unbounded" },
+      )
+    : []
+
   return {
     system: globalEnabled && system ? { path: system, present: yield* fs.isDir(system) } : undefined,
     preferences,
     registry: platformManaged && process.platform === "win32",
     global: globalEnabled ? globalDirectory : undefined,
+    globalDirs,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
     direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
     project: yield* Effect.forEach(

@@ -3,7 +3,7 @@ export * as ConfigInstructionPlugin from "./instruction.js"
 import { define } from "@opencode/plugin/effect/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
-import { containsDirectory } from "@opencode/util/path"
+import { comparablePathKey, containsDirectory } from "@opencode/util/path"
 import path from "path"
 import { Effect, FiberMap, PlatformError, PubSub, Result, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
@@ -37,6 +37,7 @@ export const Plugin = define({
       const watcher = yield* Watcher.Service
       const changes = yield* PubSub.sliding<string>(1)
       const watches = yield* FiberMap.make<string>()
+      const globalWatches = yield* FiberMap.make<string>()
       const lock = Semaphore.makeUnsafe(1)
       const rules = environment.path
       const start = environment.local ? yield* fs.resolve(location.directory) : location.directory
@@ -47,14 +48,32 @@ export const Plugin = define({
       const project = environment.local && discovery.project && containsDirectory(root, start)
       const stop = home !== undefined && containsDirectory(home, start) ? home : root
       const names = InstructionDiscovery.filenames(discovery)
+      const resolveGlobalEntry = (directory: string, name: string) =>
+        fs.resolve(directory).pipe(
+          Effect.flatMap((resolvedDir) => {
+            const entry = path.join(resolvedDir, name)
+            return fs.resolve(entry).pipe(Effect.map((target) => ({ entry, target })))
+          }),
+        )
       // ~/.claude/CLAUDE.md stands in for the global AGENTS.md when it is missing.
-      const globalFiles =
+      const rawGlobalEntries =
         home !== undefined
-          ? [
-              yield* fs.resolve(path.join(global.config, "AGENTS.md")),
-              ...(discovery.claude ? [yield* fs.resolve(path.join(home, ".claude", "CLAUDE.md"))] : []),
-            ]
+          ? yield* Effect.forEach(
+              [
+                ...global.configDirs.toReversed().map((directory) => [directory, "AGENTS.md"] as const),
+                ...(discovery.claude ? [[path.join(home, ".claude"), "CLAUDE.md"] as const] : []),
+              ],
+              ([directory, name]) => resolveGlobalEntry(directory, name),
+            )
           : []
+      const globalFileKeys = rawGlobalEntries.map((item) => comparablePathKey(item.target))
+      const globalFiles = rawGlobalEntries
+        .filter((_, index) => globalFileKeys.indexOf(globalFileKeys[index]) === index)
+        .map((item) => item.target)
+      const globalFileKeySet = new Set([
+        ...globalFileKeys,
+        ...rawGlobalEntries.map((item) => comparablePathKey(item.entry)),
+      ])
       const loaded: { current: Loaded } = { current: { type: "available", files: [] } }
       const configured: { sources: string[]; remote: Map<string, InstructionDiscovery.File> } = {
         sources: [],
@@ -62,24 +81,52 @@ export const Plugin = define({
       }
 
       const publish = (update: Watcher.Update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)
+      const projectCandidates =
+        environment.local && project
+          ? SessionInstructions.ancestors(start, stop, rules).flatMap((directory) =>
+              names.map((name) => rules.join(directory, name)),
+            )
+          : []
+      const excludedProjectFiles = discovery.global
+        ? undefined
+        : new Set(projectCandidates.filter((file) => globalFileKeySet.has(comparablePathKey(file))))
       // The ancestor walk can reach the global file when the location sits
       // beneath the global config dir; global: false excludes it there too.
       const candidates = environment.local
         ? [
             ...(discovery.global ? globalFiles : []),
-            ...(project
-              ? SessionInstructions.ancestors(start, stop, rules)
-                  .flatMap((directory) => names.map((name) => rules.join(directory, name)))
-                  .filter((file) => discovery.global || !globalFiles.includes(file))
-              : []),
+            ...projectCandidates.filter((file) => !excludedProjectFiles?.has(file)),
           ]
         : []
-      for (const [directory, files] of Map.groupBy(candidates, (file) => path.dirname(file))) {
-        const updates = yield* watcher.subscribe({
-          path: directory,
-          type: "entries",
-          names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
-        })
+      const candidateGroups = Array.from(
+        Map.groupBy(candidates, (file) => comparablePathKey(path.dirname(file))),
+        ([key, files]) => ({
+          key,
+          input: {
+            path: path.dirname(files[0]),
+            type: "entries" as const,
+            names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
+          },
+        }),
+      )
+      const globalDirKeys = new Set(
+        discovery.global ? globalFiles.map((file) => comparablePathKey(path.dirname(file))) : [],
+      )
+      const globalGroups = candidateGroups.filter((group) => globalDirKeys.has(group.key))
+      const projectGroups = candidateGroups.filter((group) => !globalDirKeys.has(group.key))
+      const syncGlobalWatches = () =>
+        Effect.forEach(
+          globalGroups,
+          (group) =>
+            Effect.suspend(() => watcher.subscribe(group.input)).pipe(
+              Effect.flatMap(Stream.runForEach(publish)),
+              FiberMap.run(globalWatches, group.key, { onlyIfMissing: true, startImmediately: true }),
+            ),
+          { discard: true },
+        )
+      yield* syncGlobalWatches()
+      for (const group of projectGroups) {
+        const updates = yield* watcher.subscribe(group.input)
         yield* updates.pipe(Stream.runForEach(publish), Effect.forkScoped({ startImmediately: true }))
       }
 
@@ -101,7 +148,7 @@ export const Plugin = define({
           start,
           stop,
           names,
-          exclude: discovery.global ? undefined : new Set(globalFiles),
+          exclude: excludedProjectFiles,
         })
         return discovered.unavailable ? Instructions.unavailable : discovered.files
       })
@@ -121,13 +168,20 @@ export const Plugin = define({
               ...options,
               ...(hasLiteralParent ? { cwd: directory } : {}),
             })
-            .pipe(Effect.orElseSucceed(() => [] as string[]))
+            .pipe(
+              Effect.map((items) => items.toSorted()),
+              Effect.orElseSucceed(() => [] as string[]),
+            )
         }
-        if (project) return yield* fs.globUp(expanded, start, root)
+        if (project) return yield* fs.globUp(expanded, start, root).pipe(Effect.map((items) => items.toSorted()))
         if (!discovery.global) return []
-        return yield* fs
-          .scan(expanded, { ...options, cwd: global.config })
-          .pipe(Effect.orElseSucceed(() => [] as string[]))
+        const matches = yield* Effect.forEach(global.configDirs, (cwd) =>
+          fs.scan(expanded, { ...options, cwd }).pipe(
+            Effect.map((items) => items.toSorted()),
+            Effect.orElseSucceed(() => [] as string[]),
+          ),
+        )
+        return matches.flat()
       })
 
       const configuredSource = Effect.fn("ConfigInstructionPlugin.configuredSource")(function* () {
@@ -141,7 +195,7 @@ export const Plugin = define({
             continue
           }
           if (!environment.available) continue
-          for (const item of (yield* match(source)).toSorted()) {
+          for (const item of yield* match(source)) {
             const resolved = yield* fs.resolve(item)
             if (watched.has(resolved)) continue
             watched.add(resolved)
@@ -207,6 +261,26 @@ export const Plugin = define({
           ),
         )
 
+      const dedupeFiles = Effect.fnUntraced(function* (files: readonly InstructionDiscovery.File[]) {
+        const keys = yield* Effect.forEach(
+          files,
+          (item) =>
+            isUrl(item.path)
+              ? Effect.succeed(item.path)
+              : environment.local
+                ? fs.resolve(item.path).pipe(Effect.map(comparablePathKey))
+                : Effect.succeed(comparablePathKey(item.path)),
+          { concurrency: "unbounded" },
+        )
+        const seen = new Set<string>()
+        return files.filter((_, index) => {
+          const key = keys[index]
+          if (seen.has(key)) return false
+          seen.add(key)
+          return true
+        })
+      })
+
       const refresh = Effect.fn("ConfigInstructionPlugin.refresh")(
         function* (file?: string) {
           const sources = yield* Effect.all({
@@ -214,10 +288,11 @@ export const Plugin = define({
             project: isolate("project", projectSource()),
             configured: isolate("configured", configuredSource()),
           })
-          loaded.current =
+          const files =
             Array.isArray(sources.global) && Array.isArray(sources.project) && Array.isArray(sources.configured)
-              ? { type: "available", files: [...sources.global, ...sources.project, ...sources.configured] }
-              : { type: "unavailable" }
+              ? yield* isolate("dedupe", dedupeFiles([...sources.global, ...sources.project, ...sources.configured]))
+              : Instructions.unavailable
+          loaded.current = Array.isArray(files) ? { type: "available", files } : { type: "unavailable" }
           if (!file) return
           yield* Effect.logDebug("instructions rescanned", {
             file,
@@ -238,7 +313,13 @@ export const Plugin = define({
       )
       // Subscribe before the first config read so an update in between still triggers a reload.
       yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
-        Stream.runForEach(() => reconfigure().pipe(Effect.andThen(refresh()), Effect.andThen(discovery.reload()))),
+        Stream.runForEach(() =>
+          syncGlobalWatches().pipe(
+            Effect.andThen(reconfigure()),
+            Effect.andThen(refresh()),
+            Effect.andThen(discovery.reload()),
+          ),
+        ),
         Effect.forkScoped({ startImmediately: true }),
       )
       yield* reconfigure()

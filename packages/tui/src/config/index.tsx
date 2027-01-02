@@ -6,6 +6,7 @@ import { Schema } from "effect"
 import { createContext, createMemo, onCleanup, type JSX, useContext } from "solid-js"
 import { createStore, reconcile } from "solid-js/store"
 import { safeWatch } from "../util/watch"
+import { comparablePathKey } from "@opencode/util/path"
 import { existsSync, lstatSync, realpathSync } from "node:fs"
 import path from "path"
 import { TuiKeybind } from "./keybind"
@@ -365,6 +366,7 @@ const ConfigContext = createContext<{
 export function ConfigProvider(props: {
   config: Resolved
   service?: Interface
+  watchPaths?: readonly string[]
   options?: { terminalSuspend: boolean; environment?: Readonly<Record<string, string | undefined>> }
   children: JSX.Element
 }) {
@@ -399,16 +401,17 @@ export function ConfigProvider(props: {
     pending = save.catch(() => {})
     return save
   }
-  const watchers = host?.path
-    ? watchFile(host.path, () => {
-        const id = latest
-        pending = pending
-          .then(() => host.get())
-          // A save queued after this reload applies a newer state that already includes the file's contents.
-          .then((info) => settle(id, info))
-          .catch(() => {})
-      })
-    : []
+  const reload = () => {
+    if (!host) return
+    const id = latest
+    pending = pending
+      .then(() => host.get())
+      // A save queued after this reload applies a newer state that already includes the file's contents.
+      .then((info) => settle(id, info))
+      .catch(() => {})
+  }
+  const files = props.watchPaths ?? (host?.path ? [host.path] : [])
+  const watchers = host ? watchFiles(files, reload) : []
   onCleanup(() => watchers.forEach((watcher) => watcher?.close()))
   return (
     <ConfigContext.Provider value={{ data: config, path: host?.path, update }}>{props.children}</ConfigContext.Provider>
@@ -416,17 +419,39 @@ export function ConfigProvider(props: {
 }
 
 // Editing a symlinked file's target changes nothing in the link's directory, so also watch the target's directory.
-function watchFile(file: string, reload: () => void) {
-  const watcher = safeWatch(path.dirname(file), reload)
-  if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() || !existsSync(file)) return [watcher]
-  const target = realpathSync(file)
-  if (path.dirname(target) === realpathSync(path.dirname(file))) return [watcher]
-  return [
-    watcher,
-    safeWatch(path.dirname(target), (_event, filename) => {
-      if (filename === null || filename === path.basename(target)) reload()
-    }),
-  ]
+function watchFiles(files: readonly string[], reload: () => void) {
+  const dirKey = (dir: string) => comparablePathKey(existsSync(dir) ? realpathSync(dir) : path.resolve(dir))
+  const watched = new Set<string>()
+  const watchers: ReturnType<typeof safeWatch>[] = []
+  for (const file of files) {
+    const dir = path.dirname(file)
+    const key = dirKey(dir)
+    if (watched.has(key)) continue
+    watched.add(key)
+    watchers.push(safeWatch(dir, reload))
+  }
+  const targets = new Map<string, { readonly dir: string; readonly names: Set<string> }>()
+  for (const file of files) {
+    if (!lstatSync(file, { throwIfNoEntry: false })?.isSymbolicLink() || !existsSync(file)) continue
+    const target = realpathSync(file)
+    const dir = path.dirname(target)
+    const key = dirKey(dir)
+    if (watched.has(key)) continue
+    let group = targets.get(key)
+    if (!group) {
+      group = { dir, names: new Set() }
+      targets.set(key, group)
+    }
+    group.names.add(path.basename(target))
+  }
+  for (const { dir, names } of targets.values()) {
+    watchers.push(
+      safeWatch(dir, (_event, filename) => {
+        if (filename === null || names.has(filename)) reload()
+      }),
+    )
+  }
+  return watchers
 }
 
 export function useConfig() {

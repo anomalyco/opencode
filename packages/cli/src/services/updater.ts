@@ -202,8 +202,11 @@ const make = Effect.gen(function* () {
   const npm = prefixNpm ?? "npm"
 
   const readPolicy = Effect.fnUntraced(function* () {
-    const values = yield* Effect.forEach(["config.json", "opencode.json", "opencode.jsonc"], (name) =>
-      fs.readFileString(path.join(global.config, name)).pipe(
+    const files = global.configDirs.flatMap((directory) =>
+      ["config.json", "opencode.json", "opencode.jsonc"].map((name) => path.join(directory, name)),
+    )
+    const values = yield* Effect.forEach(files, (filepath) =>
+      fs.readFileString(filepath).pipe(
         Effect.map(decodePolicy),
         Effect.orElseSucceed(() => undefined),
       ),

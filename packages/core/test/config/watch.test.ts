@@ -62,4 +62,41 @@ describe("ConfigWatch.plan", () => {
       names: ["opencode.json"],
     })
   })
+
+  test("watches present globalDirs as directories and absent non-primary ones via their parent", () => {
+    const base = AbsolutePath.make(path.resolve("watch-plan-base"))
+    const override = AbsolutePath.make(path.resolve("watch-plan-override"))
+    const missing = {
+      ...sources,
+      global: override,
+      globalDirs: [
+        { path: base, present: false },
+        { path: override, present: true },
+      ],
+    }
+    const missingPlan = Array.from(ConfigWatch.plan(missing).values())
+    expect(missingPlan).toContainEqual({ path: override, type: "directory", ignore: FSUtil.ignoreGlobs })
+    expect(missingPlan).not.toContainEqual({ path: base, type: "directory", ignore: FSUtil.ignoreGlobs })
+    expect(missingPlan).toContainEqual({
+      path: path.dirname(base),
+      type: "entries",
+      names: [path.basename(base)],
+    })
+    const presentPlan = Array.from(
+      ConfigWatch.plan({
+        ...missing,
+        globalDirs: [
+          { path: base, present: true },
+          { path: override, present: true },
+        ],
+      }).values(),
+    )
+    expect(presentPlan).toContainEqual({ path: base, type: "directory", ignore: FSUtil.ignoreGlobs })
+    expect(presentPlan).toContainEqual({
+      path: path.dirname(base),
+      type: "entries",
+      names: [path.basename(base)],
+    })
+    expect(ConfigWatch.inputs(missing, new Set(), [])(path.join(base, "opencode.json"))).toBe(true)
+  })
 })

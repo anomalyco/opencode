@@ -147,4 +147,52 @@ describe("ConfigDiscovery.discover", () => {
       ),
     ),
   )
+
+  it.live(
+    "exposes globalDirs in priority order, tracks presence, deduplicates symlinks, and respects global: false",
+    () =>
+      Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+        Effect.flatMap((tmp) =>
+          Effect.gen(function* () {
+            const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+            const base = path.join(root, "base")
+            const override = path.join(root, "override")
+            const missingBase = path.join(root, "missing-base")
+            const alias = path.join(root, "alias")
+            const project = path.join(root, "project")
+            yield* Effect.promise(async () => {
+              await fs.mkdir(base, { recursive: true })
+              await fs.mkdir(override, { recursive: true })
+              await fs.mkdir(project, { recursive: true })
+              await fs.symlink(override, alias, process.platform === "win32" ? "junction" : undefined)
+            })
+            const run = (configDirs: readonly string[], global?: boolean) =>
+              ConfigDiscovery.discover({ system: false, ...(global === undefined ? {} : { global }) }).pipe(
+                Effect.provide(
+                  Layer.mergeAll(
+                    AppNodeBuilder.build(FSUtil.node),
+                    Global.layerWith({ config: override, configDirs, home: path.join(root, "home") }),
+                    Layer.succeed(
+                      Location.Service,
+                      Location.Service.of(location({ directory: AbsolutePath.make(project) })),
+                    ),
+                  ),
+                ),
+              )
+            expect((yield* run([base, override])).globalDirs).toEqual([
+              { path: AbsolutePath.make(base), present: true },
+              { path: AbsolutePath.make(override), present: true },
+            ])
+            expect((yield* run([missingBase, override])).globalDirs).toEqual([
+              { path: AbsolutePath.make(missingBase), present: false },
+              { path: AbsolutePath.make(override), present: true },
+            ])
+            expect((yield* run([alias, override])).globalDirs).toEqual([
+              { path: AbsolutePath.make(override), present: true },
+            ])
+            expect((yield* run([base, override], false)).globalDirs).toEqual([])
+          }),
+        ),
+      ),
+  )
 })

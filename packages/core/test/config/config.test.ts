@@ -64,6 +64,7 @@ function testLayer(
   credentialNode = emptyCredentialNode,
   wellknownNode = emptyWellknownNode,
   options?: Config.Options,
+  globalDirs?: readonly string[],
 ) {
   const locationLayer = Layer.succeed(
     Location.Service,
@@ -77,7 +78,13 @@ function testLayer(
   const built = AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node]), [
     Config.node.replace(Config.configured({ system: false, debounce: Duration.millis(5), ...options })),
     Location.node.replace(locationLayer),
-    Global.node.replace(Global.layerWith({ config: globalDirectory, home: path.join(globalDirectory, "home") })),
+    Global.node.replace(
+      Global.layerWith({
+        config: globalDirectory,
+        ...(globalDirs ? { configDirs: globalDirs } : {}),
+        home: path.join(globalDirectory, "home"),
+      }),
+    ),
     Credential.node.replace(credentialNode),
     WellKnown.node.replace(wellknownNode),
     Watcher.node.replace(watcher),
@@ -348,6 +355,78 @@ describe("Config", () => {
           Effect.andThen(once.pipe(Effect.provide(testLayer(link, global, real)))),
           // Same spelling on both sides: still exactly once.
           Effect.andThen(once.pipe(Effect.provide(testLayer(real, global, real)))),
+        )
+      }),
+    ),
+  )
+
+  it.live("layers additive global configDirs lowest to highest priority and watches both", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const base = path.join(tmp.path, "base")
+        const override = path.join(tmp.path, "override")
+        const project = path.join(tmp.path, "project")
+        const watcher = Watcher.testLayer
+        return Effect.promise(async () => {
+          await fs.mkdir(base, { recursive: true })
+          await fs.mkdir(override, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(path.join(base, "opencode.json"), JSON.stringify({ username: "from-base", shell: "base" }))
+          await fs.writeFile(path.join(override, "opencode.json"), JSON.stringify({ shell: "override" }))
+        }).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const testWatcher = yield* Watcher.Test
+              const entries = yield* config.entries()
+              expect(entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))).toEqual([
+                AbsolutePath.make(base),
+                AbsolutePath.make(override),
+              ])
+              expect(Config.latest(entries, "username")).toBe("from-base")
+              expect(Config.latest(entries, "shell")).toBe("override")
+              const watched = (yield* testWatcher.subscriptions())
+                .filter((subscription) => subscription.type === "directory")
+                .map((subscription) => subscription.path)
+              expect(watched).toContain(base)
+              expect(watched).toContain(override)
+            }).pipe(
+              Effect.provide(
+                testLayer(
+                  project,
+                  override,
+                  project,
+                  undefined,
+                  watcher,
+                  emptyCredentialNode,
+                  emptyWellknownNode,
+                  undefined,
+                  [base, override],
+                ),
+              ),
+            ),
+          ),
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              const entries = yield* config.entries()
+              expect(entries.flatMap((entry) => (entry.type === "directory" ? [entry.path] : []))).toEqual([])
+            }).pipe(
+              Effect.provide(
+                testLayer(
+                  project,
+                  override,
+                  project,
+                  undefined,
+                  watcher,
+                  emptyCredentialNode,
+                  emptyWellknownNode,
+                  { global: false },
+                  [base, override],
+                ),
+              ),
+            ),
+          ),
         )
       }),
     ),
