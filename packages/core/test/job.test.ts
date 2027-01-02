@@ -571,6 +571,64 @@ describe("Job", () => {
     }),
   )
 
+  for (const quiet of [false, true]) {
+    it.live(`stops jobs admitted during session cancellation (quiet: ${quiet})`, () =>
+      Effect.gen(function* () {
+        const jobs = yield* Job.Service
+        const sessionID = SessionSchema.ID.make("ses_late_job")
+        const cancelling = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const stopped = yield* Deferred.make<void>()
+        yield* jobs.start({
+          id: "first",
+          type: "test",
+          metadata: { sessionID },
+          run: Effect.never,
+          cancel: Deferred.succeed(cancelling, undefined).pipe(Effect.andThen(Deferred.await(release))),
+        })
+        const cleanup = yield* jobs.cancelSession(sessionID, { quiet }).pipe(Effect.forkScoped)
+        yield* Deferred.await(cancelling)
+        yield* jobs.start({
+          id: "late",
+          type: "shell",
+          recovery: { kind: "shell", sessionID, shellID: "late", command: "bun test" },
+          background: true,
+          run: Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(stopped, undefined))),
+        })
+        expect((yield* jobs.pendingBackground).map((job) => job.id)).toContain("late")
+        yield* Deferred.succeed(release, undefined)
+        const result = yield* Fiber.join(cleanup)
+        expect(yield* jobs.get("late")).toBeUndefined()
+        expect(yield* jobs.pendingBackground).toEqual([])
+        expect(yield* Deferred.isDone(stopped)).toBe(true)
+        expect(result.map((job) => job.id)).toEqual(["first", "late"])
+      }),
+    )
+  }
+
+  it.live("does not cancel a replacement job owned by another session", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const sessionID = SessionSchema.ID.make("ses_original")
+      const other = SessionSchema.ID.make("ses_replacement")
+      const start = (id: string, owner: SessionSchema.ID, cancel?: Effect.Effect<void>) =>
+        jobs.start({ id, type: "test", metadata: { sessionID: owner }, run: Effect.never, cancel })
+
+      yield* start(
+        "first",
+        sessionID,
+        Effect.gen(function* () {
+          yield* jobs.cancel("shared")
+          yield* start("shared", other)
+        }),
+      )
+      yield* start("shared", sessionID)
+      yield* jobs.cancelSession(sessionID)
+      expect((yield* jobs.get("shared"))?.status).toBe("running")
+      yield* jobs.cancelSession(other)
+    }),
+  )
+
   it.live("cancels running session jobs and removes unacknowledged SQLite job rows on cancelSession", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
