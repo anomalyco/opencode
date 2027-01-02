@@ -54,6 +54,8 @@ fn seed_devices(s: &mut App, pair_tab: Option<crate::settings::pages::devices::m
         wire::{DeviceConnection, DeviceInfo, DeviceKind, DeviceStatus},
     };
     on(s, Page::Devices);
+    let active = crate::servers::runtime::active(s).clone();
+    s.kernel.slots.get_mut(&crate::session::meta::flags::FLAGS).set_fixture(&active, None, "devices", true);
     let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
     let server = sp.server.key.clone();
     let hailmary = DeviceInfo {
