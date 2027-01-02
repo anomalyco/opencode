@@ -87,7 +87,8 @@ export namespace FSUtil {
             process.platform === "win32" && real.toLowerCase() === resolved.toLowerCase() ? resolved : real,
           ),
           Effect.catchIf(
-            (error) => error.reason._tag === "NotFound" || isAccessDenied(error),
+            (error) =>
+              error.reason._tag === "NotFound" || isAccessDenied(error) || isInvalidRoot(resolved, errorCode(error)),
             () => Effect.succeed(resolved),
           ),
           Effect.orDie,
@@ -213,13 +214,22 @@ export namespace FSUtil {
 
   export const node = makeGlobalNode({ service: Service, layer: layer, deps: [filesystem] })
 
+  function errorCode(error: PlatformError) {
+    const cause = error.reason.cause
+    return error.reason._tag === "Unknown" && cause instanceof globalThis.Error && "code" in cause
+      ? cause.code
+      : undefined
+  }
+
+  // Bun on Windows can fail realpath with EINVAL on drive roots (such as C:\) inside restricted sandboxes.
+  // A filesystem root is already canonical; keep EINVAL fatal on every other path.
+  function isInvalidRoot(resolved: string, code: unknown) {
+    return code === "EINVAL" && path.parse(resolved).root === resolved
+  }
+
   /** Permission denial, including macOS sandbox and privacy denials that surface as Unknown with an EPERM cause. */
   export function isAccessDenied(error: PlatformError) {
-    if (error.reason._tag === "PermissionDenied") return true
-    const cause = error.reason.cause
-    return (
-      error.reason._tag === "Unknown" && cause instanceof globalThis.Error && "code" in cause && cause.code === "EPERM"
-    )
+    return error.reason._tag === "PermissionDenied" || errorCode(error) === "EPERM"
   }
 
   // Pure helpers that don't need Effect (path manipulation, sync operations)
@@ -242,7 +252,8 @@ export namespace FSUtil {
     try {
       return normalizePath(realpathSync(resolved))
     } catch (e: any) {
-      if (["ENOENT", "ENOTDIR", "EPERM", "EACCES"].includes(e?.code)) return normalizePath(resolved)
+      if (["ENOENT", "ENOTDIR", "EPERM", "EACCES"].includes(e?.code) || isInvalidRoot(resolved, e?.code))
+        return normalizePath(resolved)
       throw e
     }
   }
