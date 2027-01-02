@@ -188,7 +188,7 @@ pub const PIERRE: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
 /// A tree row (`file-tree-v2-row`) with its name in `font`: a folder shows only its chevron,
 /// 1 px low, a file its `@pierre/trees` icon, in its type's colour on the selected row; the
 /// selected row takes the pressed overlay and the base text colour.
-pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file_glyph: Option<TreeIcon>, selected: bool, font: TextStyle) -> El {
+pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file_glyph: Option<TreeIcon>, selected: bool, font: TextStyle, strong: bool) -> El {
     let lead = match (expanded, file_glyph) {
         (Some(open), _) => icon(if open { &CHEVRON_DOWN } else { &CHEVRON_RIGHT }, 16.0)
             .color(if selected { p.text } else { p.icon_muted })
@@ -220,7 +220,7 @@ pub fn tree_row_in(p: &Pal, name: &str, depth: u32, expanded: Option<bool>, file
                 .gap(6.0)
                 .center_y()
                 .child(lead)
-                .child(text(crate::one_line::one_line(name).into_owned()).font(font).color(if selected { p.text } else { p.muted })),
+                .child(text(crate::one_line::one_line(name).into_owned()).font(font).color(if selected || strong { p.text } else { p.muted })),
         )
         .child(el().grow(1.0))
 }

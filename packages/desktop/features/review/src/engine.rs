@@ -2,8 +2,9 @@
 //! diff/file fetches, debounced event invalidation, mode/style/expand switches, and job execution.
 
 mod reads;
+mod text;
 
-use opencode_code_view::data::review::{ChangeList, ReviewFetchScope, fetch_live_file_text};
+use opencode_code_view::data::review::{ChangeList, ReviewFetchScope};
 use opencode_code_view::ExpandMode;
 use opencode_kit::client::Server;
 use rune::Tx;
@@ -14,19 +15,20 @@ use serde_json::Value;
 use crate::focus::{Anchor, focus_change};
 use crate::folders;
 use crate::{
-    CachedReview, ChangeMode, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load, Refresh,
-    RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane, ReviewReply,
-    SessionReview,
+    CachedReview, ChangeMode, DiffFetch, DiffWidthEffect, DiffWidthEvent, FetchedFileText, Load,
+    Refresh, RefreshEffect, RefreshEvent, ReviewCacheKey, ReviewHost, ReviewJob, ReviewPane,
+    ReviewReply, SessionReview,
 };
 
 pub use reads::{
-    ensure_session, ensure_session_summary, note_branch_updated, prefetch_vcs, refresh,
-    refresh_on_open, set_mode, set_session_mode,
+    ensure_session, ensure_session_summary, note_branch_updated, note_references_updated,
+    prefetch_vcs, refresh, refresh_on_open, set_mode, set_session_mode,
 };
 use reads::{
-    apply_fetched_diffs, apply_fetched_vcs, set_session_mode_with_scope,
+    apply_fetched_diffs, apply_fetched_refs, apply_fetched_vcs, set_session_mode_with_scope,
     take_next_deferred_file_text,
 };
+use text::spawn_file_text_fetch;
 
 /// Executes a [`ReviewJob`] off the UI thread against the live [`Server`].
 pub async fn execute_job(server: &Server, job: ReviewJob) -> ReviewReply {
@@ -66,10 +68,16 @@ pub fn poll(host: &mut dyn ReviewHost, tx: &mut Tx) -> bool {
         tx.instant();
         changed = true;
     }
+    if let Some(answer) = host.review().refs_fetch.take()
+        && apply_fetched_refs(host, answer)
+    {
+        tx.instant();
+        changed = true;
+    }
     let mut pending_diff_action = None;
-    if let Some(fetched) = host.review().diff_fetch.take() {
+    if let Some(DiffFetch { fetched, refs, main_root }) = host.review().diff_fetch.take() {
         let sid = fetched.session_id.clone();
-        let (did_change, focus) = apply_fetched_diffs(host, fetched);
+        let (did_change, focus) = apply_fetched_diffs(host, fetched, refs, main_root);
         let r = host.review();
         if !r.diff_fetch.is_busy() && r.asked.is_some() {
             host.review_mut().asked = None;
@@ -482,26 +490,6 @@ pub fn set_expand_mode(host: &mut dyn ReviewHost, mode: ExpandMode) {
     {
         request_missing_file_texts(host, &sid);
     }
-}
-
-fn spawn_file_text_fetch(
-    host: &mut dyn ReviewHost,
-    srv: Server,
-    sid: String,
-    directory: String,
-    path: String,
-) {
-    let server_base = srv.base.clone();
-    let dir_key = crate::dir_key(&directory);
-    let review = host.review_mut();
-    review.file_fetch_session = Some(sid.clone());
-    review.file_fetch.request(
-        (sid, server_base, dir_key, directory, path),
-        move |(session_id, server_base, dir_key, dir, path)| async move {
-            let content = fetch_live_file_text(&srv, &dir, &path).await;
-            FetchedFileText { session_id, server_base, dir_key, path, content }
-        },
-    );
 }
 
 /// Re-hydrates a reclaimed, summary-only, or stale-revision session (when no full diff fetch is

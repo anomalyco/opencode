@@ -4,16 +4,19 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_code_view::data::review::{
-    FetchedDiffs, FetchedVcs, ReviewFetchScope, ReviewFetchSpec, collapsed_folders,
-    fetch_live_diff_only, fetch_live_summary_only, fetch_live_vcs, load_fixture_diffs,
+    FetchedDiffs, FetchedVcs, RefFetchState, RefTarget, ReviewFetchScope, ReviewFetchSpec,
+    collapsed_folders, fetch_live_diff_only, fetch_live_summary_only, fetch_live_vcs,
+    load_fixture_diffs,
 };
+use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireKind;
 use rune::time::Instant;
 use serde_json::Value;
 
 use crate::{
-    Anchor, CachedReview, CachedVcs, ChangeMode, Load, RefreshEvent, ReviewCacheKey,
-    ReviewHost, ReviewPane, SessionReview, dir_key, expand_folder,
+    Anchor, CachedReview, CachedVcs, ChangeMode, DiffFetch, Load, RefreshEvent, ReviewCacheKey,
+    ReviewHost, ReviewPane, RefState, RefsAnswer, SessionReview, dir_key, expand_folder,
+    review_refs,
 };
 
 /// Prefetches `/api/vcs` for `directory` without blocking diff loads, matching Desktop's
@@ -32,6 +35,69 @@ pub fn prefetch_vcs(host: &mut dyn ReviewHost, directory: &str) {
     let review = host.review_mut();
     review.vcs_asked = Some(key.clone());
     review.vcs_fetch.request((key, dir), move |((base, dkey), dir)| async move { (base, dkey, fetch_live_vcs(&srv, &dir).await) });
+}
+
+/// Prefetches the session root's reference catalog without blocking diff loads (Asa Q3): the
+/// shared [`opencode_kit::references::ReferenceCatalog`] owns the roots, state and revision;
+/// this asks once per `(server_base, dir_key)` and feeds the answer back through
+/// [`apply_fetched_refs`].
+pub fn prefetch_references(host: &mut dyn ReviewHost, directory: &str) {
+    if directory.is_empty() {
+        return;
+    }
+    let Some(srv) = host.live_server().cloned() else { return };
+    let key = (srv.base.clone(), dir_key(directory));
+    if host.review().refs_asked.as_ref() == Some(&key) {
+        return;
+    }
+    // The panel rebound to another `(server_base, dir_key)`: its catalog restarts.
+    if host.review().refs_key.as_ref() != Some(&key) {
+        let review = host.review_mut();
+        review.refs_key = Some(key.clone());
+        review.refs = opencode_kit::references::ReferenceCatalog::default();
+    }
+    if !host.review().refs.is_idle() {
+        return;
+    }
+    let dir = directory.to_owned();
+    let review = host.review_mut();
+    review.refs_asked = Some(key.clone());
+    review.refs.mark_loading();
+    review.refs_fetch.request((key, dir), move |(key, dir)| async move {
+        RefsAnswer { key, result: opencode_kit::references::list(&srv, &dir).await }
+    });
+}
+
+/// Lands a reference-catalog answer: only the key still asked for applies (a rebound panel's
+/// stale answer is dropped); the catalog owns the state and revision either way.
+pub(crate) fn apply_fetched_refs(host: &mut dyn ReviewHost, answer: RefsAnswer) -> bool {
+    if host.review().refs_asked.as_ref() != Some(&answer.key) {
+        return false;
+    }
+    host.review_mut().refs_asked = None;
+    match answer.result {
+        Ok(infos) => host.review_mut().refs.load(&infos),
+        Err(_) => host.review_mut().refs.mark_failed(),
+    }
+    // A landed catalog changes which roots the shown review asks: bump the revision and
+    // refresh so the next ensure refetches the diffs with them merged in.
+    {
+        let review = host.review_mut();
+        review.revision += 1;
+        review.refresh.step(RefreshEvent::Immediate);
+    }
+    true
+}
+
+/// `reference.updated` arrived (Asa Q3): the catalog invalidates — `rev` bumps, a re-ask is
+/// wanted now unless a fetch is still in flight — and the shown panel refetches on its next
+/// pass. Returns whether the caller should treat this as a change.
+pub fn note_references_updated(host: &mut dyn ReviewHost) -> bool {
+    let refetch = host.review_mut().refs.invalidate();
+    if refetch {
+        host.review_mut().refs_asked = None;
+    }
+    refetch && host.should_refresh_on_poll()
 }
 
 /// Invalidates cached VCS metadata for `directory` when `vcs.branch.updated` arrives and refreshes
@@ -209,6 +275,7 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
 
     // Fetch `/api/vcs` concurrently on its own channel so `/api/vcs/diff` never waits on it.
     prefetch_vcs(host, &directory);
+    prefetch_references(host, &directory);
     if host.review().asked_covers(session_id, mode, rev, scope) { return; }
     let spec = {
         let review = host.review_mut();
@@ -221,17 +288,26 @@ fn ensure_session_with_scope(host: &mut dyn ReviewHost, session_id: &str, scope:
                 ReviewFetchScope::Full => (collapsed_folders(&sr.tree), sr.active_path.clone(), sr.diffs.find_query(), sr.narrow.open_paths()),
             })
             .unwrap_or_default();
+        // Turn diffs are per session, not per directory: no reference roots there (Asa Q2).
+        let refs: Vec<RefTarget> = if mode == ChangeMode::Turn {
+            Vec::new()
+        } else {
+            review_refs(&review.refs, &directory)
+                .into_iter()
+                .map(|(name, directory)| RefTarget { name, directory })
+                .collect()
+        };
+        // Asa 3г: Git/Branch reviews always prefix every path with its root's display name,
+        // the main root included; Turn keeps bare paths.
+        let prefix = (mode != ChangeMode::Turn).then(|| opencode_kit::references::main_display(&directory));
         ReviewFetchSpec {
-            session_id: session_id.to_owned(), directory, mode, revision: rev, diff_mode,
+            session_id: session_id.to_owned(), directory, prefix, refs, mode, revision: rev, diff_mode,
             expand_mode, collapsed, active_path, find_query, narrow_open,
         }
     };
     host.trace_review_asked(session_id, rev);
     host.review_mut().diff_fetch.request(spec, move |spec| async move {
-        match scope {
-            ReviewFetchScope::SummaryOnly => fetch_live_summary_only(&srv, spec).await,
-            ReviewFetchScope::Full => fetch_live_diff_only(&srv, spec).await,
-        }
+        fetch_with_refs(&srv, spec, scope).await
     });
 }
 
@@ -295,7 +371,35 @@ pub(super) fn apply_fetched_vcs(host: &mut dyn ReviewHost, server_base: String, 
 }
 
 /// Lands a read; returns whether visible review state changed and any deferred focus target.
-pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDiffs) -> (bool, Option<(String, Option<Anchor>)>) {
+/// Fetches the review — the main root plus every reference root the spec carries, merged by the
+/// fetch itself before the tree and payloads are built — and maps each reference's outcome
+/// into the panel's [`RefState`].
+async fn fetch_with_refs(srv: &Server, spec: ReviewFetchSpec, scope: ReviewFetchScope) -> DiffFetch {
+    let main_root = spec.prefix.clone();
+    let fetched = match scope {
+        ReviewFetchScope::SummaryOnly => fetch_live_summary_only(srv, spec).await,
+        ReviewFetchScope::Full => fetch_live_diff_only(srv, spec).await,
+    };
+    let refs = fetched
+        .refs
+        .iter()
+        .map(|(name, state)| {
+            let state = match state {
+                RefFetchState::Ready { count } => RefState::Ready { count: *count },
+                RefFetchState::Failed { why } => RefState::Failed { why: why.clone() },
+            };
+            (name.clone(), state)
+        })
+        .collect();
+    DiffFetch { fetched, refs, main_root }
+}
+
+pub(super) fn apply_fetched_diffs(
+    host: &mut dyn ReviewHost,
+    fetched: FetchedDiffs,
+    refs: Vec<(String, RefState)>,
+    main_root: Option<String>,
+) -> (bool, Option<(String, Option<Anchor>)>) {
     let swap = Instant::now();
     let stale_server = !fetched.server_base.is_empty() && host.live_server().is_none_or(|s| s.base != fetched.server_base);
     // Desktop drops the answer of a target it no longer waits for (`machine.ts:137, 212`): a
@@ -329,7 +433,7 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
             |sr| (sr.diffs.mode(), sr.diffs.expand_mode()),
         );
     let wrap = host.wrap_lines();
-    let prepared = match fetched.changes {
+    let mut prepared = match fetched.changes {
         Ok(prepared) => prepared,
         Err(e) => {
             let what = opencode_i18n::t!("rune.review.readFailed").to_owned();
@@ -379,6 +483,12 @@ pub(super) fn apply_fetched_diffs(host: &mut dyn ReviewHost, fetched: FetchedDif
                 opencode_code_view::prepared::drop_off_ui(prepared);
                 return (false, None);
             }
+            sr.ref_states = refs.into_iter().collect();
+            sr.main_root = main_root;
+            // The fetch builds the tree (main + reference roots); the session's root ordering
+            // pins the main root first (or sorts all roots by name) before it lands.
+            let main_now = sr.main_root.clone();
+            crate::sort_review_tree(&mut prepared.tree, main_now.as_deref(), sr.root_sort);
             let keep_multi =
                 is_multi_file(sr) && super::matches_server(sr, &fetched.server_base);
             let existing = cache_key.as_ref().and_then(|k| cache.get(k));

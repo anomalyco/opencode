@@ -25,6 +25,7 @@ use opencode_code_view::prepared::{drop_off_ui, into_send_files};
 use opencode_code_view::{DiffDocState, ExpandMode};
 use opencode_kit::client::Server;
 use opencode_kit::async_task::AsyncLatest;
+use opencode_kit::references::{ReferenceCatalog, ReferenceInfo};
 use opencode_kit::wire_error::WireError;
 use rune::time::Instant;
 use rune::{Tx, Waker};
@@ -33,10 +34,10 @@ use serde_json::Value;
 
 pub use engine::{
     apply_reply, ensure_session, ensure_session_summary, execute_job, flush_deferred_pane_widths,
-    note_branch_updated, note_event, open_for_session, poll, prefetch_vcs, refresh,
-    refresh_on_open, rehydrate_if_reclaimed, request_file_text, request_missing_file_texts,
-    seed_pane_width, set_diff_mode, set_expand_mode, set_mode, set_pane_width, set_session_mode,
-    show, sync_narrow_wrap,
+    note_branch_updated, note_event, note_references_updated, open_for_session, poll, prefetch_vcs,
+    refresh, refresh_on_open, rehydrate_if_reclaimed, request_file_text,
+    request_missing_file_texts, seed_pane_width, set_diff_mode, set_expand_mode, set_mode,
+    set_pane_width, set_session_mode, show, sync_narrow_wrap,
 };
 pub use focus::{Anchor, Located, focus_change, locate};
 pub use folders::expand_folder;
@@ -189,12 +190,191 @@ pub fn dir_key(dir: &str) -> String {
     out
 }
 
+/// The reference roots a review asks, in order: the main root's directory first, then the
+/// catalog's roots minus any nested inside an earlier one (Asa Q2), named by the kit display
+/// chain reserved against the main root's display (Asa 3г: the main root never yields its name).
+pub(crate) fn review_refs(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+) -> Vec<(String, String)> {
+    if directory.is_empty() {
+        return Vec::new();
+    }
+    let reserved = opencode_kit::references::main_display(directory);
+    let mut taken = vec![dir_key(directory)];
+    let mut out = Vec::new();
+    for (name, root) in opencode_kit::references::display_names(catalog.roots(), &reserved) {
+        let key = dir_key(&root.path);
+        let nested = taken.iter().any(|parent| {
+            key == *parent || key.strip_prefix(parent.as_str()).is_some_and(|rest| rest.starts_with('/'))
+        });
+        if nested {
+            continue;
+        }
+        taken.push(key);
+        out.push((name, root.path.clone()));
+    }
+    out
+}
+
+/// The only inverse of the review path prefix: `@<root>/<rel>` → `(root, rel)`; `None` for a
+/// bare path (Turn mode). The main root is recognised by [`opencode_kit::references::main_display`].
+pub fn strip_main_prefix<'a>(path: &'a str, main: &str) -> Option<&'a str> {
+    let (root, rel) = opencode_kit::references::parse_reference_path(path)?;
+    (root == main).then_some(rel)
+}
+
+/// The internal review path for a bare workspace-relative path: `@<main>/rel` in Git/Branch
+/// modes (`main` set), unchanged in Turn; a path already naming a root (`@root/…`) stays.
+pub fn with_main_prefix(path: &str, main: Option<&str>) -> String {
+    if path.starts_with('@') {
+        return path.to_owned();
+    }
+    match main {
+        Some(root) => opencode_kit::references::format_reference_path(root, path),
+        None => path.to_owned(),
+    }
+}
+
+/// Ordering of the review change tree's root folders: the main root pinned first (default) or
+/// every root by name (main included).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootSort {
+    #[default]
+    MainFirst,
+    Name,
+}
+
+impl RootSort {
+    pub fn parse(value: &str) -> Self {
+        if value == "name" { Self::Name } else { Self::MainFirst }
+    }
+}
+
+/// Sorts the tree's sibling folders: directories first, then by name, with the main root's node
+/// pinned first in [`RootSort::MainFirst`] (the root folder id is `@<main>`).
+pub(crate) fn sort_review_tree(
+    tree: &mut rune_kit::TreeModel<rune_kit::FileNode<Arc<ReviewFileMeta>>>,
+    main_root: Option<&str>,
+    sort: RootSort,
+) {
+    let main_node = main_root.map(|root| format!("@{root}"));
+    tree.sort_by(|a, b| {
+        if sort == RootSort::MainFirst {
+            let a_main = main_node.as_deref() == Some(a.path.as_str());
+            let b_main = main_node.as_deref() == Some(b.path.as_str());
+            if a_main != b_main {
+                return if a_main { std::cmp::Ordering::Less } else { std::cmp::Ordering::Greater };
+            }
+        }
+        b.dir.cmp(&a.dir).then_with(|| rune::text::compare_names(&a.name, &b.name))
+    });
+}
+
+/// Sets session `sid`'s review root ordering (`"main-first"` | `"name"`) and re-sorts the shown
+/// tree at once.
+pub fn set_root_sort(host: &mut dyn ReviewHost, sid: &str, sort: &str) {
+    let mode = RootSort::parse(sort);
+    let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return };
+    if sr.root_sort == mode {
+        return;
+    }
+    sr.root_sort = mode;
+    let main = sr.main_root.clone();
+    crate::sort_review_tree(&mut sr.tree, main.as_deref(), mode);
+    sr.bump_tree_rev();
+    sr.stamp += 1;
+    host.on_review_changed(sid);
+}
+
+/// The reference roots' `(display, config alias)` pairs annotation keys resolve against
+/// (Asa 4а: canonical keys use the stable config alias, not the mutable display name).
+pub fn annotation_roots(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+) -> Vec<(String, String)> {
+    let reserved = opencode_kit::references::main_display(directory);
+    opencode_kit::references::display_names(catalog.roots(), &reserved)
+        .into_iter()
+        .map(|(display, local)| (display, local.name.clone()))
+        .collect()
+}
+
+/// The review's internal doc path for a canonical annotation key (the inverse of the Notes
+/// mapper): a bare key becomes `@<main_root>/key` in Git/Branch modes; `@configAlias/rel`
+/// becomes `@display/rel`; anything unknown stays as it is.
+pub fn annotation_doc_path(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+    main_root: Option<&str>,
+    key: &str,
+) -> String {
+    let Some((root, rel)) = opencode_kit::references::parse_reference_path(key) else {
+        return match main_root {
+            Some(main) => opencode_kit::references::format_reference_path(main, key),
+            None => key.to_owned(),
+        };
+    };
+    annotation_roots(catalog, directory)
+        .into_iter()
+        .find(|(_, alias)| alias == root)
+        .map(|(display, _)| opencode_kit::references::format_reference_path(&display, rel))
+        .unwrap_or_else(|| key.to_owned())
+}
+
+/// Resolves an internal review path to the `(directory, server-relative path)` a host server
+/// read needs: `@main/rel` → the session directory + `rel`; `@ref/rel` → the reference root's
+/// path + `rel`; a bare path (Turn mode) → the session directory + the path. `None` when the
+/// path names a root the catalog does not know.
+pub(crate) fn review_read_target(
+    catalog: &opencode_kit::references::ReferenceCatalog,
+    directory: &str,
+    path: &str,
+) -> Option<(String, String)> {
+    let Some((root, rel)) = opencode_kit::references::parse_reference_path(path) else {
+        return Some((directory.to_owned(), path.to_owned()));
+    };
+    if root == opencode_kit::references::main_display(directory) {
+        return Some((directory.to_owned(), rel.to_owned()));
+    }
+    review_refs(catalog, directory)
+        .into_iter()
+        .find(|(name, _)| name == root)
+        .map(|(_, root_path)| (root_path, rel.to_owned()))
+}
+
 /// Cached `/api/vcs` metadata for one `(server_base, dir_key)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedVcs {
     pub branch_current: Option<String>,
     pub branch_default: Option<String>,
     pub lacks_provider: bool,
+}
+
+/// A landed reference-catalog fetch, keyed by the `(server_base, dir_key)` it was asked for;
+/// a panel that rebound to another key drops the stale answer instead of applying it.
+pub(crate) struct RefsAnswer {
+    pub(crate) key: (String, String),
+    pub(crate) result: Result<Vec<ReferenceInfo>, WireError>,
+}
+
+/// Per-reference load state for one session's review (Asa Q2: substates live inside
+/// [`SessionReview`]; a failed reference never blocks the main root's changes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefState {
+    Ready { count: usize },
+    NoVcs,
+    Failed { why: String },
+}
+
+/// A landed diff fetch: the main root's answer plus the reference roots' outcomes, keyed by
+/// reference alias in the order they were asked for.
+pub struct DiffFetch {
+    pub(crate) fetched: FetchedDiffs,
+    pub(crate) refs: Vec<(String, RefState)>,
+    /// The main root's `@<root>/` display prefix the fetch applied (`None` in Turn mode, where
+    /// paths stay bare); the inverse strip boundaries read it from [`SessionReview::main_root`].
+    pub(crate) main_root: Option<String>,
 }
 
 /// Cache key mirroring Desktop's query key (`packages/gui-plugins/src/review/model.ts:327-330`):
@@ -291,10 +471,17 @@ pub struct ReviewPane {
     pub expand_mode: ExpandMode,
     pub refresh: Refresh,
     pub revision: u64,
-    pub(crate) diff_fetch: AsyncLatest<FetchedDiffs>,
+    pub(crate) diff_fetch: AsyncLatest<DiffFetch>,
     pub(crate) vcs_fetch: AsyncLatest<(String, String, Option<FetchedVcs>)>,
     pub(crate) file_fetch: AsyncLatest<FetchedFileText>,
     pub(crate) file_fetch_session: Option<String>,
+    /// The reference roots of the panel's `(server_base, dir_key)` (Asa Q3: the shared kit
+    /// catalog; state, roots and revision live there, the fetch below feeds it).
+    pub refs: ReferenceCatalog,
+    /// The `(server_base, dir_key)` the catalog was fetched for; another key restarts it.
+    pub(crate) refs_key: Option<(String, String)>,
+    pub(crate) refs_asked: Option<(String, String)>,
+    pub(crate) refs_fetch: AsyncLatest<RefsAnswer>,
     pub(crate) asked: Option<(String, ChangeMode, u64, ReviewFetchScope)>,
     /// Desktop's `waiting` (`packages/gui-plugins/src/review/machine.ts:22-28, 50, 92`): sessions
     /// whose changes were wanted before the server listed them, so their folder isn't known.
@@ -318,7 +505,9 @@ impl Default for ReviewPane {
             // Desktop's `review.diffStyle` starts split; `FILESYSTEM_DEBOUNCE` runs in `Refresh`.
             diff_mode: DiffMode::Split, expand_mode: ExpandMode::Collapse, refresh: Refresh::Idle, revision: 1,
             diff_fetch: AsyncLatest::default(), vcs_fetch: AsyncLatest::default(), file_fetch: AsyncLatest::default(),
-            file_fetch_session: None, asked: None, waiting: HashSet::new(), vcs_asked: None,
+            file_fetch_session: None, refs: ReferenceCatalog::default(), refs_key: None,
+            refs_asked: None, refs_fetch: AsyncLatest::default(), asked: None,
+            waiting: HashSet::new(), vcs_asked: None,
             vcs_cache: HashMap::new(), cache: HashMap::new(), cache_seq: 0, session_seq: 0,
             wake_due: std::cell::Cell::new(None),
         }
@@ -429,7 +618,7 @@ impl ReviewPane {
         self.asked = None;
         if self.diff_fetch.is_busy() {
             if let Some(fetched) = self.diff_fetch.take() {
-                if let Ok(prepared) = fetched.changes {
+                if let Ok(prepared) = fetched.fetched.changes {
                     drop_off_ui(prepared);
                 }
             } else {
