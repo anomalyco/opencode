@@ -99,6 +99,7 @@ import { deduplicateVisibleImages } from "../../prompt/attachment"
 import { useEpilogue } from "../../context/epilogue"
 import { normalizePath } from "../../util/path"
 import { PermissionPrompt } from "./permission"
+import { InteractivityProvider } from "../../context/interactivity"
 import { FormPrompt } from "./form"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
@@ -301,11 +302,16 @@ export function Session(props: {
   const [composer, setComposer] = createStore({
     open: false,
     tab: undefined as string | undefined,
+    // The permission the picker was opened over. Any other permission takes the picker's place.
+    permissionID: undefined as string | undefined,
   })
-  const composerVisible = createMemo(
-    () => promptedPermissions().length === 0 && (composer.open || (!!session()?.parentID && forms().length === 0)),
-  )
-  props.onTerminalPicker?.(() => setComposer({ open: true, tab: "terminals" }))
+  const composerVisible = createMemo(() => {
+    const permission = promptedPermission()
+    if (permission) return composer.open && composer.permissionID === permission.id
+    return composer.open || (!!session()?.parentID && forms().length === 0)
+  })
+  const openComposer = (tab: string) => setComposer({ open: true, tab, permissionID: promptedPermission()?.id })
+  props.onTerminalPicker?.(() => openComposer("terminals"))
   onCleanup(() => props.onTerminalPicker?.(undefined))
   createEffect(() => {
     if (props.promptMuted && composer.open) setComposer("open", false)
@@ -1782,9 +1788,9 @@ export function Session(props: {
       id: "session.child.first",
       group: "Session",
       run: (tab?: string) => {
-        if (tab === "shell" || tab === "subagents" || tab === "jobs") setComposer({ open: true, tab })
-        else if (composer.open || session()?.parentID) setComposer("open", false)
-        else setComposer({ open: true, tab: openingTab() })
+        if (tab === "shell" || tab === "subagents" || tab === "jobs") openComposer(tab)
+        else if (composerVisible() || session()?.parentID) setComposer("open", false)
+        else openComposer(openingTab())
         dialog.clear()
       },
     },
@@ -2181,26 +2187,32 @@ export function Session(props: {
                 visibleTerminalID={props.visibleTerminalID}
               />
               <Switch>
-                <Match when={composerVisible()}>{null}</Match>
+                {/* Hidden rather than unmounted under the picker, so the choice and any typed rejection reason survive. */}
                 <Match when={promptedPermissions().length > 0}>
                   <Show when={promptedPermission()?.id} keyed>
                     {(_) => {
                       const request = promptedPermission()
                       return request ? (
-                        <PermissionPrompt
-                          request={request}
-                          directory={session()?.location.directory}
-                          width={paneWidth()}
-                          origin={
-                            mainSessionID() && request.sessionID !== currentSessionID()
-                              ? (data.session.get(request.sessionID)?.title ?? "main session")
-                              : undefined
-                          }
-                        />
+                        <InteractivityProvider enabled={!composerVisible()}>
+                          <box visible={!composerVisible()} flexShrink={0}>
+                            <PermissionPrompt
+                              request={request}
+                              directory={session()?.location.directory}
+                              width={paneWidth()}
+                              hidden={composerVisible()}
+                              origin={
+                                mainSessionID() && request.sessionID !== currentSessionID()
+                                  ? (data.session.get(request.sessionID)?.title ?? "main session")
+                                  : undefined
+                              }
+                            />
+                          </box>
+                        </InteractivityProvider>
                       ) : null
                     }}
                   </Show>
                 </Match>
+                <Match when={composerVisible()}>{null}</Match>
                 <Match when={forms().length > 0}>
                   <Show when={forms()[0]?.id} keyed>
                     {(_) => {

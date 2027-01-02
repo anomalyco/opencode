@@ -116,6 +116,7 @@ export function PermissionPrompt(props: {
   directory?: string
   origin?: string
   width?: number
+  hidden?: boolean
 }) {
   const data = useData()
   const toast = useToast()
@@ -238,6 +239,7 @@ export function PermissionPrompt(props: {
               semanticLabel={permissionSemanticLabel(props.request.action, current.title)}
               instance={props.request.id}
               width={props.width}
+              hidden={props.hidden}
               header={header()}
               body={(option) => (
                 <Show when={option === "always"} fallback={presentationBody()}>
@@ -323,6 +325,13 @@ function RejectPrompt(props: {
         run: () => props.onConfirm(input.plainText),
       },
     ],
+  }))
+  // Down also toggles the subagent picker; keep it in the reason while one is being written.
+  Keymap.createLayer(() => ({
+    mode: "base",
+    priority: 1,
+    enabled: () => input?.focused ?? false,
+    bindings: ["input.move.down"],
   }))
 
   return (
@@ -430,6 +439,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   id?: string
   group?: string
   width?: number
+  hidden?: boolean
   choicesLabel?: string
   header?: JSX.Element
   body: JSX.Element | ((option: keyof T) => JSX.Element)
@@ -635,7 +645,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   )
 
   return (
-    <Show when={!store.expanded} fallback={<Portal>{content()}</Portal>}>
+    <Show when={!store.expanded || props.hidden} fallback={<Portal>{content()}</Portal>}>
       {content()}
     </Show>
   )
