@@ -708,6 +708,11 @@ pub fn file_viewer(app: &App, p: &Pal, session: &str, directory: &str, path: &st
         }
     }
     let (i, (key, spec, f)) = found.into_iter().find(|(i, _)| plugins.list[*i].running())?;
+    // A viewer whose own render is drawing `ui.codeView` for this file gets the built-in view
+    // instead of entering its still-running script again (the same guard `code:` surfaces have).
+    if plugins.list[i].adopted_script().and_then(|vm| vm.vm_id()).is_some_and(cx::is_vm_active) {
+        return None;
+    }
     let f = f?;
     let abs_parts: [&str; 3] = if opencode_kit::path::is_absolute(path) {
         [path, "", ""]
