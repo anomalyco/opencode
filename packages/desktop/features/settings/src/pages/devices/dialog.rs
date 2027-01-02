@@ -56,14 +56,32 @@ fn is_published_version(v: &str) -> bool {
         && rest.bytes().next().is_some_and(|b| b.is_ascii_digit())
 }
 
+/// Keeps strict `[A-Za-z0-9_-]+` tokens readable and POSIX single-quotes anything else.
+fn shell_quote_token(value: &str) -> std::borrow::Cow<'_, str> {
+    if !value.is_empty() && value.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) {
+        return std::borrow::Cow::Borrowed(value);
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('\'');
+    for ch in value.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    std::borrow::Cow::Owned(out)
+}
+
 /// The display can break at the pipe. Copy always uses a single shell command.
 fn headless_join_command(version: Option<&str>, code: &str) -> (String, String, &'static str) {
+    let arg = shell_quote_token(code);
     let Some(ver) = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v)) else {
-        let sep = if code.starts_with('-') { "-- " } else { "" };
-        let cmd = format!("opencode-link join --install {sep}{code}");
+        let cmd = format!("opencode-link join --install -- {arg}");
         return (cmd.clone(), cmd, t!("rune.settings.devices.pair.headlessLocalDesc"));
     };
-    let sh = format!("sh -s -- {code}");
+    let sh = format!("sh -s -- {arg}");
     let desc = t!("rune.settings.devices.pair.headlessDesc");
     if ver.contains("-dev-") {
         let env = format!("CHANNEL=dev VERSION={ver}");

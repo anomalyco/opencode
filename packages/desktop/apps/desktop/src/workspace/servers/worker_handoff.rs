@@ -6,7 +6,8 @@
 
 #![forbid(unsafe_code)]
 
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Sender, channel};
@@ -33,7 +34,7 @@ enum HandoffOp {
     },
     Disable {
         server_key: String,
-        server: Server,
+        server: Option<Server>,
         server_pub_hex: Option<String>,
     },
 }
@@ -46,27 +47,52 @@ fn queue() -> &'static Sender<HandoffOp> {
         let _ = std::thread::Builder::new()
             .name("opencode-link-handoff".to_owned())
             .spawn(move || {
-                let mut known_pubs: std::collections::HashMap<String, String> =
-                    std::collections::HashMap::new();
+                let mut known_pubs: HashMap<String, String> = HashMap::new();
                 while let Ok(op) = rx.recv() {
                     match op {
                         HandoffOp::Enable { server_key, server, server_pub_hex, relays, on_done } => {
+                            let prev_cached = known_pubs.get(&server_key).cloned();
+                            let prior_keys = if server_pub_hex.is_some() || prev_cached.is_some() {
+                                collect_pub_keys(
+                                    [server_pub_hex.as_deref(), prev_cached.as_deref()],
+                                    Some(&server_key),
+                                )
+                            } else {
+                                BTreeSet::new()
+                            };
                             let res = run_enable(server, server_pub_hex, relays);
                             match &res {
-                                Ok(None) => {}
                                 Ok(Some(resolved_pub)) => {
                                     known_pubs.insert(server_key, resolved_pub.clone());
+                                    for old in &prior_keys {
+                                        if old != resolved_pub {
+                                            remove_local_server(old);
+                                        }
+                                    }
+                                }
+                                Ok(None) => {
+                                    known_pubs.remove(&server_key);
+                                    for old in &prior_keys {
+                                        remove_local_server(old);
+                                    }
                                 }
                                 Err(err) => {
                                     eprintln!("opencode-rune: worker handoff failed: {err}");
+                                    known_pubs.remove(&server_key);
+                                    for old in &prior_keys {
+                                        remove_local_server(old);
+                                    }
                                 }
                             }
                             on_done(res);
                         }
                         HandoffOp::Disable { server_key, server, server_pub_hex } => {
                             let cached_pub = known_pubs.remove(&server_key);
-                            let effective_pub = server_pub_hex.or(cached_pub);
-                            run_disable(server, effective_pub);
+                            let keys = collect_pub_keys(
+                                [server_pub_hex.as_deref(), cached_pub.as_deref()],
+                                Some(&server_key),
+                            );
+                            run_disable(server, &keys);
                         }
                     }
                 }
@@ -131,21 +157,67 @@ struct AddServerOutput {
     reloaded: bool,
 }
 
-fn decode_server_pub_hex(raw: Option<&str>) -> Option<String> {
-    let raw = raw?.trim();
+fn decode_server_pub_bytes(raw: &str) -> Option<[u8; 32]> {
+    let raw = raw.trim();
     if raw.is_empty() {
         return None;
     }
-    if opencode_p2p::hex_decode_exact::<32>(raw).is_ok() {
-        return Some(raw.to_ascii_lowercase());
+    if let Ok(bytes) = opencode_p2p::hex_decode_exact::<32>(raw) {
+        return Some(bytes);
     }
     let bytes = base64_url_decode(raw)?;
-    if bytes.len() != 32 {
-        return None;
+    <[u8; 32]>::try_from(bytes.as_slice()).ok()
+}
+
+fn decode_server_pub_hex(raw: Option<&str>) -> Option<String> {
+    decode_server_pub_bytes(raw?).map(|b| opencode_p2p::hex_encode(&b))
+}
+
+fn collect_pub_keys<'a>(
+    candidates: impl IntoIterator<Item = Option<&'a str>>,
+    server_url: Option<&str>,
+) -> BTreeSet<String> {
+    let mut keys = BTreeSet::new();
+    for raw in candidates {
+        if let Some(hex) = decode_server_pub_hex(raw) {
+            keys.insert(hex);
+        }
     }
-    let mut arr = [0u8; 32];
-    arr.copy_from_slice(&bytes);
-    Some(opencode_p2p::hex_encode(&arr))
+    if let Some(url) = server_url
+        && let Some(bytes) = parse_p2p_url(url)
+    {
+        keys.insert(opencode_p2p::hex_encode(&bytes));
+    }
+    keys
+}
+
+fn resolve_server_pub(
+    server_base: &str,
+    prior_hex: Option<&str>,
+    resp_field: Option<&Value>,
+) -> Result<String, String> {
+    let resp_pub = match resp_field {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) if s.trim().is_empty() => None,
+        Some(Value::String(s)) => Some(
+            decode_server_pub_bytes(s)
+                .ok_or_else(|| "server response contained an invalid serverPub".to_owned())?,
+        ),
+        Some(_) => return Err("server response contained an invalid serverPub".to_owned()),
+    };
+    let resolved = if let Some(expected) = parse_p2p_url(server_base) {
+        if resp_pub.is_some_and(|got| got != expected) {
+            return Err("server public key does not match p2p:// address".to_owned());
+        }
+        expected
+    } else if let Some(got) = resp_pub {
+        got
+    } else {
+        prior_hex
+            .and_then(decode_server_pub_bytes)
+            .ok_or_else(|| "could not determine 64-hex server public key".to_owned())?
+    };
+    Ok(opencode_p2p::hex_encode(&resolved))
 }
 
 fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String>) -> Result<Option<String>, String> {
@@ -199,16 +271,13 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
     };
 
     let data = resp.get("data").unwrap_or(&resp);
-    let resolved_pub = decode_server_pub_hex(data.get("serverPub").and_then(Value::as_str))
-        .or_else(|| server_pub_hex.as_deref().and_then(|s| decode_server_pub_hex(Some(s))))
-        .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)));
     let Some(worker_id) = data
         .get("workerId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
     else {
-        rollback_enable(&server, &worker_bin, None);
+        rollback_enable(&server, None);
         return Err("server response missing data.workerId".to_owned());
     };
     let assigned_name = data
@@ -217,9 +286,12 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(worker_id);
-    let Some(resolved_pub) = resolved_pub else {
-        rollback_enable(&server, &worker_bin, None);
-        return Err("could not determine 64-hex server public key".to_owned());
+    let resolved_pub = match resolve_server_pub(&server.base, server_pub_hex.as_deref(), data.get("serverPub")) {
+        Ok(hex) => hex,
+        Err(err) => {
+            rollback_enable(&server, None);
+            return Err(err);
+        }
     };
 
     let first_relay = data
@@ -250,13 +322,13 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
     {
         Ok(out) => out,
         Err(e) => {
-            rollback_enable(&server, &worker_bin, Some(&resolved_pub));
+            rollback_enable(&server, Some(&resolved_pub));
             return Err(format!("failed to run opencode-link add-server: {e}"));
         }
     };
     if !add_out.status.success() {
         let stderr = String::from_utf8_lossy(&add_out.stderr);
-        rollback_enable(&server, &worker_bin, Some(&resolved_pub));
+        rollback_enable(&server, Some(&resolved_pub));
         return Err(format!("opencode-link add-server failed ({}): {}", add_out.status, stderr.trim()));
     }
 
@@ -269,46 +341,65 @@ fn run_enable(server: Server, server_pub_hex: Option<String>, relays: Vec<String
         let start_out = match Command::new(&worker_bin).arg("start").output() {
             Ok(out) => out,
             Err(e) => {
-                rollback_enable(&server, &worker_bin, Some(&resolved_pub));
+                rollback_enable(&server, Some(&resolved_pub));
                 return Err(format!("failed to run opencode-link start: {e}"));
             }
         };
         if !start_out.status.success() {
             let stderr = String::from_utf8_lossy(&start_out.stderr);
-            rollback_enable(&server, &worker_bin, Some(&resolved_pub));
+            rollback_enable(&server, Some(&resolved_pub));
             return Err(format!("opencode-link start failed ({}): {}", start_out.status, stderr.trim()));
         }
     }
     Ok(Some(resolved_pub))
 }
 
-fn rollback_enable(server: &Server, worker_bin: &Path, server_pub_hex: Option<&str>) {
-    if let Some(hex) = server_pub_hex {
-        let _ = Command::new(worker_bin)
-            .args(["remove-server", "--pub", hex, "--reload", "--json"])
-            .output();
+fn remove_local_server(pub_hex: &str) {
+    let Some(hex) = decode_server_pub_hex(Some(pub_hex)) else { return };
+    let Some(worker_bin) = find_worker_binary() else { return };
+    match Command::new(&worker_bin)
+        .args(["remove-server", "--pub", &hex, "--reload", "--json"])
+        .output()
+    {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            eprintln!(
+                "opencode-rune: opencode-link remove-server failed for {hex} ({}): {}",
+                out.status,
+                stderr.trim()
+            );
+        }
+        Err(e) => {
+            eprintln!("opencode-rune: failed to run opencode-link remove-server for {hex}: {e}");
+        }
     }
-    let _ = opencode_kit::async_task::block_on_fast(server.write(
-        "DELETE",
-        "/api/experimental/device/self/worker",
-        None,
-    ));
 }
 
-fn run_disable(server: Server, server_pub_hex: Option<String>) {
-    let pub_hex = server_pub_hex
-        .as_deref()
-        .and_then(|s| decode_server_pub_hex(Some(s)))
-        .or_else(|| parse_p2p_url(&server.base).map(|b| opencode_p2p::hex_encode(&b)));
-    let _ = opencode_kit::async_task::block_on_fast(server.write(
+fn delete_remote_worker(server: &Server) {
+    if let Err(e) = opencode_kit::async_task::block_on_fast(server.write(
         "DELETE",
         "/api/experimental/device/self/worker",
         None,
-    ));
-    if let (Some(hex), Some(worker_bin)) = (pub_hex, find_worker_binary()) {
-        let _ = Command::new(&worker_bin)
-            .args(["remove-server", "--pub", &hex, "--reload", "--json"])
-            .output();
+    )) {
+        eprintln!("opencode-rune: DELETE /api/experimental/device/self/worker failed: {e}");
+    }
+}
+
+fn rollback_enable(server: &Server, server_pub_hex: Option<&str>) {
+    if let Some(hex) = server_pub_hex {
+        remove_local_server(hex);
+    }
+    delete_remote_worker(server);
+}
+
+fn run_disable(server: Option<Server>, keys: &BTreeSet<String>) {
+    // Revoke locally first so a slow or unreachable server cannot delay removing local access.
+    for hex in keys {
+        remove_local_server(hex);
+    }
+    if let Some(server) = server {
+        delete_remote_worker(&server);
     }
 }
 
@@ -331,12 +422,12 @@ pub(crate) fn enable_worker_for_server(
     });
 }
 
-/// Enqueues serialized worker unlinking (`DELETE /api/experimental/device/self/worker` +
-/// `opencode-link remove-server --pub <hex> --reload`), best-effort. Falls back to the
-/// queue-cached `resolved_pub` for `server_key` when a preceding `Enable` was still in flight.
+/// Enqueues serialized worker unlinking: revokes every known local `opencode-link` key (supplied,
+/// queue-cached, and `p2p://` URL key) first, then calls `DELETE /api/experimental/device/self/worker`
+/// when a client `Server` is available.
 pub(crate) fn disable_worker_for_server(
     server_key: String,
-    server: Server,
+    server: Option<Server>,
     server_pub_hex: Option<String>,
 ) {
     let _ = queue().send(HandoffOp::Disable { server_key, server, server_pub_hex });

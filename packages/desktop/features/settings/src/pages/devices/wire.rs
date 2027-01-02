@@ -283,7 +283,7 @@ pub fn parse_devices_response(value: &Value) -> Vec<DeviceInfo> {
 
 pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIssued> {
     let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object())?;
-    let code = non_empty_str(obj.get("code"))?;
+    let code = non_empty_str(obj.get("code")).filter(|c| opencode_kit::pairing::is_pair_token(c))?;
     let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
     let id = non_empty_str(obj.get("id"));
     Some(PairIssued {
