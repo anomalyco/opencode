@@ -113,6 +113,16 @@ const layer = Layer.effect(
           (yield* fs.existsSafe(path.join(gitDirectory, "HEAD"))) &&
           (yield* git.repo.objectFormat(existing).pipe(Effect.mapError((cause) => failure("capture", cause)))) ===
             (yield* git.repo.objectFormat(source).pipe(Effect.mapError((cause) => failure("capture", cause))))
+        if (reusable) {
+          // A linked worktree keeps its store path when the main repo moves, so refresh stale alternates in place.
+          const alternates = path.join(gitDirectory, "objects", "info", "alternates")
+          const expected = path.join(source.commonDirectory, "objects") + "\n"
+          const current = yield* fs
+            .readFileStringSafe(alternates)
+            .pipe(Effect.mapError((cause) => failure("capture", cause)))
+          if (current !== expected)
+            yield* fs.writeWithDirs(alternates, expected).pipe(Effect.mapError((cause) => failure("capture", cause)))
+        }
         const snapshotRepository = reusable
           ? existing
           : yield* git.repo
