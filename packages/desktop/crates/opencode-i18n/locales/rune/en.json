@@ -1007,6 +1007,7 @@
   "rune.dialog.server.namePlaceholder": "Workstation",
   "rune.dialog.server.linkLabel": "Code",
   "rune.dialog.server.linkPlaceholder": "Paste code",
+  "rune.dialog.server.codeHint": "Get a code in Settings › Link → Link device, or run opencode link.",
   "rune.dialog.server.optionalCode": "Code (optional)",
   "rune.dialog.server.wordCodePending": "Codes without a server URL require peer-to-peer transport, which is unavailable in the browser. Choose Advanced → Direct HTTP and enter the server URL and code.",
   "rune.dialog.server.p2pLibraryMissing": "Peer-to-peer linking requires libblood_p2p, which is not installed in this build. Choose Advanced → Direct HTTP and enter the server URL and code.",

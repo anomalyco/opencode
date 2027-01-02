@@ -647,8 +647,12 @@ pub(crate) fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
     if state.method != Method::Password {
         let link_label = if state.method == Method::Direct { t!("rune.dialog.server.optionalCode") } else { t!("rune.dialog.server.linkLabel") };
         let link_placeholder = t!("rune.dialog.server.linkPlaceholder");
+        let hint_text = t!("rune.dialog.server.codeHint").to_owned();
+        let spans = ["Settings › Link → Link device", "opencode link"].into_iter().filter_map(|m| hint_text.find(m).map(|at| rune::Span::new(at, at + m.len()).color(p.text).weight(530.0))).collect();
+        let code_hint = rune::rich(hint_text, spans).font(rune::TextStyle::new(12.0, 440.0).lh(18.0)).color(p.muted).wrap();
         let mut g = vec![label(link_label), field("dialog-server-link", &d.link, link_label, link_placeholder, invalid && !url_error, |s| &mut s.kernel.slots.get_mut(&DIALOG).link, Field::Link)];
         g.extend(error);
+        g.push(code_hint);
         body = body.child(group(g));
     }
     if state.method == Method::Password && !pairing_in_url && !p2p_in_url {
