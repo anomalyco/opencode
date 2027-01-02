@@ -7,7 +7,7 @@ import { Effect, Option } from "effect"
 import type { HttpServerRequest } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { ServerAuth } from "../auth"
-import { principalKey, resolvePrincipal } from "../middleware/authorization"
+import { resolvePrincipal } from "../middleware/authorization"
 
 export const makePush = Effect.gen(function* () {
   const list = yield* PushList.Service
@@ -36,7 +36,7 @@ export const makePush = Effect.gen(function* () {
     ) {
       const principal =
         request && ServerAuth.required(auth) ? yield* resolvePrincipal(request, auth, devices) : undefined
-      const principalId = principal ? principalKey(principal) : undefined
+      const principalId = principal ? ServerAuth.principalId(principal) : undefined
       return {
         data: yield* list
           .register(id, payload, principalId !== undefined ? { principalId } : undefined)

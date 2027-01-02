@@ -13,7 +13,7 @@ import { Socket } from "effect/socket"
 import { Api } from "../api"
 import { ServerAuth } from "../auth"
 import { CorsConfig, isAllowedRequestOrigin } from "../cors"
-import { isPrincipalRevoked, principalKey, resolvePrincipal } from "../middleware/authorization"
+import { isPrincipalRevoked, resolvePrincipal } from "../middleware/authorization"
 import { DeviceStreamTracker } from "../stream-tracker"
 import { locationErrors, requestRef, response } from "../location"
 import { holdLocation, type Outbound, runPtySocket } from "./pty-socket"
@@ -135,7 +135,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
               mcpClient: ctx.query.name,
               directory: location.directory,
               workspaceID: location.workspaceID,
-              ...(principal ? { principalId: principalKey(principal) } : {}),
+              ...(principal ? { principalId: ServerAuth.principalId(principal) } : {}),
             }),
           )
         }),
@@ -163,7 +163,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
           } else if (ServerAuth.required(auth)) {
             const principal = yield* resolvePrincipal(ctx.request, auth, devices)
             if (!principal) return HttpServerResponse.empty({ status: 401 })
-            trackedPrincipal = principalKey(principal)
+            trackedPrincipal = ServerAuth.principalId(principal)
           }
 
           return yield* Effect.gen(function* () {
