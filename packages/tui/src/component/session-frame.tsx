@@ -8,7 +8,7 @@ import {
 } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
-import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, Show } from "solid-js"
+import { batch, createEffect, createMemo, createResource, createSignal, on, onCleanup, Show, untrack } from "solid-js"
 import { useConfig } from "../config"
 import { useData } from "../context/data"
 import { Keymap } from "../context/keymap"
@@ -157,7 +157,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   renderer.on(CliRenderEvents.FOCUSED_RENDERABLE, onFocused)
   onCleanup(() => renderer.off(CliRenderEvents.FOCUSED_RENDERABLE, onFocused))
   createEffect(() => {
-    if (fullscreen()) focusRightPane()
+    if (fullscreen()) untrack(focusRightPane)
   })
   createEffect(() => {
     if (rightPane() !== "terminal" && rightPane() !== "panel") setActivePane("session")
@@ -165,7 +165,7 @@ export function SessionFrame(props: { sessionID: string; verticalTabsWidth: numb
   createEffect(() => {
     if (!restoreTerminalFocus() || selectedTerminal()) return
     setRestoreTerminalFocus(false)
-    focusSession()
+    untrack(focusSession)
   })
   Keymap.createLayer(() => ({
     mode: "global",

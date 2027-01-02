@@ -1,5 +1,5 @@
 import { createStore, unwrap } from "solid-js/store"
-import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show, untrack } from "solid-js"
 import { usePaste, useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import {
@@ -235,12 +235,12 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     const target = inputTarget()
     if (!target || target.isDestroyed) return
     if (!active()) {
-      target.blur()
+      untrack(() => target.blur())
       target.focusable = false
       return
     }
     target.focusable = true
-    target.focus()
+    untrack(() => target.focus())
   })
 
   onCleanup(
