@@ -8,6 +8,7 @@
 
 pub mod branches;
 mod location;
+mod query;
 pub mod servers;
 pub mod view;
 
@@ -22,7 +23,6 @@ use opencode_ui::keymap::Bind;
 use opencode_ui::palette::Pal;
 use rune::machine::{Attempt, Seq};
 use rune::{El, Key, KeyEvent, PointerEvent, TextEdit, Tx};
-use rune_kit::search::{FoldScratch, FoldSearcher};
 
 pub use branches::{List as BranchList, apply_answer as apply_branch_answer, open_git_location};
 pub use servers::{Kind as ServerKind, Listed as ListedServer, poll};
@@ -31,7 +31,8 @@ pub use view::view;
 pub(super) use opencode_kit::path::same_directory;
 
 use crate::entries::move_for;
-use crate::{PROJECT_OVERLAY_ID, search_fold, step_list_nav};
+use crate::{PROJECT_OVERLAY_ID, step_list_nav};
+use query::{QueryMatcher, filter_ranked};
 
 /// Object-safe host boundary for the project, worktree, server, and base-branch location switcher.
 pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlays {
@@ -257,28 +258,6 @@ pub struct SwitcherRow {
     pub kind: RowKind,
 }
 
-/// Query folded once under the active locale for a full filter pass, reusing scratch buffers.
-pub(super) struct QueryMatcher {
-    searcher: Option<(FoldSearcher, FoldScratch)>,
-}
-
-impl QueryMatcher {
-    pub(super) fn new(query: &str) -> Self {
-        let trimmed = query.trim();
-        let searcher = (!trimmed.is_empty()).then(|| (FoldSearcher::new(search_fold(), trimmed), FoldScratch::new()));
-        Self { searcher }
-    }
-
-    pub(super) fn is_empty(&self) -> bool {
-        self.searcher.is_none()
-    }
-
-    pub(super) fn matches_any(&mut self, fields: &[&str]) -> bool {
-        let Some((searcher, scratch)) = &mut self.searcher else { return true };
-        fields.iter().any(|f| searcher.contains(f, scratch))
-    }
-}
-
 impl ProjectSwitcher {
     pub fn is_open(&self) -> bool {
         self.state.is_open()
@@ -356,14 +335,11 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             let mut out = Vec::new();
             servers::push_project_action_rows(host, &mut out, &mut matcher);
             let home = host.home_folder();
-            let used = host.used_projects().into_iter().map(|p| (p, true));
-            let others = host.other_projects().into_iter().map(|p| (p, false));
-            out.extend(
-                used.chain(others)
-                    .filter(|(p, _)| !servers::shown_as_home(home.as_deref(), p))
-                    .filter(|(p, _)| matcher.matches_any(&[&p.name, &p.directory]))
-                    .map(|(p, used)| project_row_item(p, used)),
-            );
+            let used = host.used_projects().into_iter().filter(|p| !servers::shown_as_home(home.as_deref(), p));
+            let others = host.other_projects().into_iter().filter(|p| !servers::shown_as_home(home.as_deref(), p));
+            // Best match first within each group, used before the others.
+            out.extend(filter_ranked(q, used, |p| matcher.score(&[&p.name, &p.directory])).into_iter().map(|p| project_row_item(p, true)));
+            out.extend(filter_ranked(q, others, |p| matcher.score(&[&p.name, &p.directory])).into_iter().map(|p| project_row_item(p, false)));
             out
         }
     }

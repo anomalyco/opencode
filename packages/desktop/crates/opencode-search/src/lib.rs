@@ -10,6 +10,7 @@ pub mod case_fold;
 pub mod file_rank;
 mod fold;
 pub mod fulltext;
+mod loose;
 pub mod fuzzysort;
 pub mod model_search;
 mod packed_paths;
@@ -111,6 +112,7 @@ pub(crate) fn visit_graphemes(
     graphemes(s, &mut visit);
 }
 
-pub use arena::{SUBSTRING, SearchArena};
+pub use arena::{Narrowed, SearchArena};
+pub use loose::{SUBSTRING, score, spans};
 pub use fold::{Folded, SearchFold};
 pub use slab::{SlabFind, SlabMatch};
