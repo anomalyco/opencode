@@ -693,6 +693,59 @@ describe("Session-owned handles", () => {
     }),
   )
 
+  it.live("keeps undo and the stored messages when a compaction ID conflicts on either side of the boundary", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup()
+      const handle = fixture.sessions.forSession(sessionID)
+      const first = yield* handle.prompt({ text: "A", resume: false })
+      const second = yield* handle.prompt({ text: "B", resume: false })
+      yield* handle.prompt({ text: "C", resume: false })
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      const history = yield* fixture.store.context(sessionID)
+      expect(history).toHaveLength(3)
+      yield* fixture.bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: second.id, files: [] },
+      })
+
+      for (const id of [first.id, second.id]) {
+        expect(yield* handle.compact({ id }).pipe(Effect.flip)).toMatchObject({
+          _tag: "Session.CompactionConflictError",
+          inputID: id,
+        })
+        expect((yield* handle.get()).revert?.messageID).toBe(second.id)
+        expect(yield* fixture.store.context(sessionID)).toEqual(history)
+      }
+      expect(yield* handle.inbox()).toEqual([])
+      expect(fixture.wakes).toEqual([])
+    }),
+  )
+
+  it.live("keeps a retried compaction muted until new work commits the revert", () =>
+    Effect.gen(function* () {
+      const fixture = yield* setup()
+      const handle = fixture.sessions.forSession(sessionID)
+      const boundary = yield* handle.prompt({ text: "undo me", resume: false })
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      const queued = yield* handle.compact({ delivery: "queue" })
+      yield* fixture.bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary.id, files: [] },
+      })
+
+      expect(yield* handle.compact({ id: queued.id })).toEqual(queued)
+      expect((yield* handle.get()).revert?.messageID).toBe(boundary.id)
+      expect(yield* handle.inbox()).toEqual([queued])
+      expect(fixture.wakes).toHaveLength(1)
+
+      const fresh = yield* handle.compact({})
+      expect(fresh.id).not.toBe(queued.id)
+      expect((yield* handle.get()).revert).toBeUndefined()
+      expect(yield* handle.inbox()).toEqual([fresh])
+      expect(fixture.wakes).toHaveLength(2)
+    }),
+  )
+
   it.live("keeps preparation interruptible without admitting input or committing a staged revert", () =>
     Effect.gen(function* () {
       const fixture = yield* setup({
