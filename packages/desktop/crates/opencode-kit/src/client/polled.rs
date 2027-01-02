@@ -476,7 +476,14 @@ impl McpReactorWebSocket {
                 ws.get_ref().set_write_timeout(Some(CLOSE_TIMEOUT));
                 ws.close(code).ok();
                 ws.flush().ok();
+                ws.get_ref().half_close();
             }
+        }
+    }
+
+    pub(crate) fn half_close_p2p(&self) {
+        if let Self::P2p(ws) = self {
+            ws.get_ref().half_close();
         }
     }
 }

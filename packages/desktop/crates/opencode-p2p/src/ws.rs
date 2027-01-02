@@ -69,11 +69,22 @@ pub(crate) struct WsTable {
     slots: HashMap<u32, WsSlot>,
     by_poll_key: HashMap<usize, u32>,
     next_poll_key: usize,
+    unflushed_enqueue: bool,
 }
 
 impl WsTable {
     pub(crate) fn new() -> Self {
-        Self { slots: HashMap::new(), by_poll_key: HashMap::new(), next_poll_key: FIRST_POLL_KEY }
+        Self {
+            slots: HashMap::new(),
+            by_poll_key: HashMap::new(),
+            next_poll_key: FIRST_POLL_KEY,
+            unflushed_enqueue: false,
+        }
+    }
+
+    /// True if an outbound frame was queued on an open socket since the last [`Self::poll`].
+    pub(crate) fn has_unflushed_enqueue(&self) -> bool {
+        self.unflushed_enqueue
     }
 
     fn alloc_poll_key(&mut self) -> usize {
@@ -120,7 +131,10 @@ impl WsTable {
     fn enqueue(&mut self, relay_idx: u32, msg: Message) {
         match self.slots.get_mut(&relay_idx) {
             Some(WsSlot::Dialing { queued, .. }) => queued.push_back(msg),
-            Some(WsSlot::Open { tx, .. }) => tx.push_back(msg),
+            Some(WsSlot::Open { tx, .. }) => {
+                tx.push_back(msg);
+                self.unflushed_enqueue = true;
+            }
             None => {}
         }
     }
@@ -158,8 +172,11 @@ impl WsTable {
     }
 
     /// Completes pending dials, flushes outbound queues, reads inbound frames, and re-arms poller
-    /// interest for every active relay WebSocket.
-    pub(crate) fn poll(&mut self, poller: &Arc<Poller>, out: &mut Vec<WsEvent>) {
+    /// interest for every active relay WebSocket. Returns `true` when any open socket hit
+    /// [`MAX_READS_PER_POLL`] and may still hold buffered inbound frames.
+    pub(crate) fn poll(&mut self, poller: &Arc<Poller>, out: &mut Vec<WsEvent>) -> bool {
+        self.unflushed_enqueue = false;
+        let mut more_reads = false;
         let ids: Vec<u32> = self.slots.keys().copied().collect();
         for relay_idx in ids {
             let Some(slot) = self.slots.remove(&relay_idx) else { continue };
@@ -176,7 +193,14 @@ impl WsTable {
                             Ok(ws) => {
                                 self.by_poll_key.insert(poll_key, relay_idx);
                                 out.push(WsEvent::Open(relay_idx));
-                                self.drive_open(relay_idx, Box::new(ws), poll_key, queued, false, out);
+                                more_reads |= self.drive_open(
+                                    relay_idx,
+                                    Box::new(ws),
+                                    poll_key,
+                                    queued,
+                                    false,
+                                    out,
+                                );
                             }
                             Err(err) => out.push(WsEvent::Closed {
                                 relay_idx,
@@ -200,10 +224,11 @@ impl WsTable {
                     }
                 },
                 WsSlot::Open { ws, poll_key, tx, needs_flush } => {
-                    self.drive_open(relay_idx, ws, poll_key, tx, needs_flush, out);
+                    more_reads |= self.drive_open(relay_idx, ws, poll_key, tx, needs_flush, out);
                 }
             }
         }
+        more_reads
     }
 
     fn drive_open(
@@ -214,7 +239,7 @@ impl WsTable {
         mut tx: VecDeque<Message>,
         mut needs_flush: bool,
         out: &mut Vec<WsEvent>,
-    ) {
+    ) -> bool {
         let mut closed: Option<(u16, String)> = None;
 
         // 1. Flush queued outbound frames.
@@ -223,6 +248,7 @@ impl WsTable {
         }
 
         // 2. Read bounded inbound frames.
+        let mut drained = false;
         if closed.is_none() {
             for _ in 0..MAX_READS_PER_POLL {
                 match ws.get_mut().read() {
@@ -244,7 +270,11 @@ impl WsTable {
                         break;
                     }
                     Ok(Message::Frame(_)) => {}
+                    Err(tungstenite::Error::Io(err)) if err.kind() == ErrorKind::Interrupted => {
+                        continue;
+                    }
                     Err(tungstenite::Error::Io(err)) if err.kind() == ErrorKind::WouldBlock => {
+                        drained = true;
                         break;
                     }
                     Err(
@@ -273,14 +303,32 @@ impl WsTable {
             self.by_poll_key.remove(&poll_key);
             let _ = ws.remove(ws_tcp);
             out.push(WsEvent::Closed { relay_idx, code, reason });
-            return;
+            return false;
         }
 
         let want_write = needs_flush || !tx.is_empty() || ws_tls_wants_write(ws.get());
         let interest = if want_write { Event::all(poll_key) } else { Event::readable(poll_key) };
         ws.modify(ws_tcp, interest).ok();
         self.slots.insert(relay_idx, WsSlot::Open { ws, poll_key, tx, needs_flush });
+        !drained
     }
+}
+
+/// Flushes `ws`'s internal output buffer while `*needs_flush` is set. Returns `Ok(false)` on
+/// `WouldBlock` and retries `Interrupted` in place.
+fn flush_ws_once(ws: &mut WsConn, needs_flush: &mut bool) -> Result<bool, (u16, String)> {
+    while *needs_flush {
+        match ws.flush() {
+            Ok(()) => *needs_flush = false,
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => return Ok(false),
+            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                return Err((1000, String::new()));
+            }
+            Err(e) => return Err((1006, e.to_string())),
+        }
+    }
+    Ok(true)
 }
 
 fn flush_ws(
@@ -288,37 +336,40 @@ fn flush_ws(
     tx: &mut VecDeque<Message>,
     needs_flush: &mut bool,
 ) -> Result<(), (u16, String)> {
-    if *needs_flush {
-        match ws.flush() {
-            Ok(()) => *needs_flush = false,
-            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => return Ok(()),
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-                return Err((1000, String::new()));
-            }
-            Err(e) => return Err((1006, e.to_string())),
-        }
+    if !flush_ws_once(ws, needs_flush)? {
+        return Ok(());
     }
-    while let Some(msg) = tx.pop_front() {
-        match ws.write(msg) {
-            Ok(()) => *needs_flush = true,
-            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {
-                *needs_flush = true;
-                return Ok(());
+    while !tx.is_empty() {
+        let before = tx.len();
+        while let Some(msg) = tx.pop_front() {
+            match ws.write(msg) {
+                Ok(()) => *needs_flush = true,
+                Err(tungstenite::Error::WriteBufferFull(back)) => {
+                    tx.push_front(*back);
+                    *needs_flush = true;
+                    break;
+                }
+                Err(tungstenite::Error::Io(e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    // `tungstenite` appends the frame to `out_buffer` before writing to the stream.
+                    *needs_flush = true;
+                    if e.kind() == ErrorKind::WouldBlock {
+                        return Ok(());
+                    }
+                    break;
+                }
+                Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                    return Err((1000, String::new()));
+                }
+                Err(e) => return Err((1006, e.to_string())),
             }
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-                return Err((1000, String::new()));
-            }
-            Err(e) => return Err((1006, e.to_string())),
         }
-    }
-    if *needs_flush {
-        match ws.flush() {
-            Ok(()) => *needs_flush = false,
-            Err(tungstenite::Error::Io(e)) if e.kind() == ErrorKind::WouldBlock => {}
-            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
-                return Err((1000, String::new()));
-            }
-            Err(e) => return Err((1006, e.to_string())),
+        if !flush_ws_once(ws, needs_flush)? {
+            return Ok(());
+        }
+        if tx.len() == before {
+            return Err((1006, "websocket write buffer full".into()));
         }
     }
     Ok(())

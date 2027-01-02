@@ -42,7 +42,7 @@ impl Server {
         if !path.starts_with('/') || path.starts_with("//") {
             return None;
         }
-        Some([self.base.trim_end_matches('/'), "/", path.trim_start_matches('/')].concat())
+        Some(self.endpoint_url(path))
     }
 
     /// Requests a signed read URL for machine file `path` so media players can stream range

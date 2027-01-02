@@ -13,7 +13,7 @@ use polling::Poller;
 
 use crate::codec::PathInfo;
 use crate::crypto::Identity;
-use crate::error::{CloseReason, DEFAULT_STUN_ADDR, P2pError};
+use crate::error::{CloseReason, DEFAULT_RELAY_URL, DEFAULT_STUN_ADDR, P2pError};
 use crate::ffi::load_lib;
 use crate::stream::P2pStream;
 
@@ -164,8 +164,9 @@ pub struct P2pEndpoint {
 impl P2pEndpoint {
     /// Starts a new `blood-p2p` endpoint authenticated with `client_seed` and connected to `relays`.
     ///
-    /// Pass `stun_addr = None` to use [`DEFAULT_STUN_ADDR`] when `relays` is non-empty, or
-    /// `Some(String::new())` to explicitly disable STUN.
+    /// Pass `stun_addr = None` to use [`DEFAULT_STUN_ADDR`] when `relays` uses only
+    /// [`DEFAULT_RELAY_URL`] (skipped for custom relays), or `Some(String::new())` to explicitly
+    /// disable STUN.
     pub fn bind(
         client_seed: [u8; 32],
         relays: Vec<String>,
@@ -184,7 +185,12 @@ impl P2pEndpoint {
         let thread_cmd_tx = cmd_tx.clone();
         let stun = match stun_addr {
             Some(s) => (!s.trim().is_empty()).then_some(s),
-            None => (!relays.is_empty()).then(|| DEFAULT_STUN_ADDR.to_owned()),
+            None => {
+                let mut non_empty = relays.iter().map(|r| r.trim()).filter(|r| !r.is_empty()).peekable();
+                let default_only = non_empty.peek().is_some()
+                    && non_empty.all(|r| r.trim_end_matches('/') == DEFAULT_RELAY_URL);
+                default_only.then(|| DEFAULT_STUN_ADDR.to_owned())
+            }
         };
 
         std::thread::Builder::new()

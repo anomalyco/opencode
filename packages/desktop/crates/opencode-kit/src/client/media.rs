@@ -43,9 +43,10 @@ impl Server {
         Some(format!("{}{path}", self.base))
     }
 
-    /// Whether this server sends an `Authorization` header on API requests.
+    /// Whether this server authenticates API requests (via an `Authorization` header or a
+    /// peer-authenticated `p2p://` transport) and therefore cannot be streamed via a bare URL.
     pub fn has_auth(&self) -> bool {
-        self.auth.is_some()
+        self.auth.is_some() || self.p2p.is_some()
     }
 
     /// Authenticated media bytes from `path` (up to [`MAX_MEDIA_BYTES`]), sending credentials

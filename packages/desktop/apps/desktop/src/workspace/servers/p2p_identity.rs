@@ -23,11 +23,6 @@ fn identity_path() -> Result<PathBuf, String> {
 }
 
 fn parse_seed_bytes(raw: &[u8]) -> Option<[u8; 32]> {
-    if raw.len() == 32 {
-        let mut out = [0u8; 32];
-        out.copy_from_slice(raw);
-        return Some(out);
-    }
     let text = std::str::from_utf8(raw).ok()?.trim();
     opencode_p2p::hex_decode_exact::<32>(text).ok()
 }

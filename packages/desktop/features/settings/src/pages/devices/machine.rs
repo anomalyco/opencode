@@ -7,7 +7,7 @@ use std::hash::{Hash, Hasher};
 use opencode_kit::servers::ServerKey;
 use rune::OwnedIcon;
 
-use super::qr::{build_qr_icon, qr_payload};
+use super::qr::{build_qr_icon, custom_relays, is_loopback_url, qr_payload};
 use super::wire::{DeviceInfo, DevicesLoadOutcome, PairIssued, PairPollOutcome};
 
 pub const PAIR_POLL_INTERVAL_SECS: f64 = 2.0;
@@ -54,13 +54,40 @@ pub enum PairPhase {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JoinTarget {
+    Relay(String),
+    Server(String),
+}
+
 pub struct PairCodeData {
     pub id: Option<String>,
     pub code: String,
     pub version: Option<String>,
+    pub join_target: Option<JoinTarget>,
     pub qr: Option<OwnedIcon>,
     pub copied: Option<CopiedField>,
     pub poll: PollState,
+}
+
+fn resolve_join_target(issued: &PairIssued) -> Option<JoinTarget> {
+    if issued.p2p_pairing && !issued.relays.is_empty() {
+        return custom_relays(&issued.relays)
+            .into_iter()
+            .find_map(opencode_runtime::pairing::relay_url)
+            .map(JoinTarget::Relay);
+    }
+    issued
+        .urls
+        .iter()
+        .filter(|u| {
+            u.trim()
+                .split_once("://")
+                .is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+                && !is_loopback_url(u)
+        })
+        .find_map(|u| opencode_runtime::pairing::server_address(u))
+        .map(JoinTarget::Server)
 }
 
 #[derive(Default)]
@@ -227,8 +254,10 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             match result {
                 Ok(issued) => {
-                    let payload = qr_payload(&issued.code, &issued.urls, issued.hostname.as_deref(), &issued.relays);
+                    let qr_relays: &[String] = if issued.p2p_pairing { &issued.relays } else { &[] };
+                    let payload = qr_payload(&issued.code, &issued.urls, issued.hostname.as_deref(), qr_relays);
                     let qr = build_qr_icon(&payload);
+                    let join_target = resolve_join_target(&issued);
                     let has_id = issued.id.as_ref().is_some_and(|s| !s.is_empty());
                     let poll = if has_id {
                         let due = now + PAIR_POLL_INTERVAL_SECS;
@@ -241,6 +270,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                         id: issued.id,
                         code: issued.code,
                         version: issued.version,
+                        join_target,
                         qr,
                         copied: None,
                         poll,

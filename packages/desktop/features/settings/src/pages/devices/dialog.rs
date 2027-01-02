@@ -11,7 +11,7 @@ use rune::{Align, Color, Cx, El, Icon, OwnedIcon, Span, TextStyle, Tx, TxHandler
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
-use super::machine::{CopiedField, Event, PairCodeData, PairPhase};
+use super::machine::{CopiedField, Event, JoinTarget, PairCodeData, PairPhase};
 use crate::host::SettingsHost;
 
 const MONO_FIELD: TextStyle = TextStyle::new(13.0, 440.0).lh(20.0).mono();
@@ -75,13 +75,27 @@ fn shell_quote_token(value: &str) -> std::borrow::Cow<'_, str> {
 }
 
 /// The display can break at the pipe. Copy always uses a single shell command.
-fn headless_join_command(version: Option<&str>, code: &str) -> (String, String, &'static str) {
+fn headless_join_command(
+    version: Option<&str>,
+    code: &str,
+    target: Option<&JoinTarget>,
+) -> (String, String, &'static str) {
     let arg = shell_quote_token(code);
+    let flag = target.map(|t| match t {
+        JoinTarget::Relay(url) => format!("--relay {}", shell_quote_token(url)),
+        JoinTarget::Server(url) => format!("--server {}", shell_quote_token(url)),
+    });
     let Some(ver) = version.map(|v| v.trim_start_matches('v')).filter(|v| is_published_version(v)) else {
-        let cmd = format!("opencode-link join --install -- {arg}");
+        let cmd = match &flag {
+            Some(f) => format!("opencode-link join --install {f} -- {arg}"),
+            None => format!("opencode-link join --install -- {arg}"),
+        };
         return (cmd.clone(), cmd, t!("rune.settings.devices.pair.headlessLocalDesc"));
     };
-    let sh = format!("sh -s -- {arg}");
+    let sh = match &flag {
+        Some(f) => format!("sh -s -- join {f} -- {arg}"),
+        None => format!("sh -s -- {arg}"),
+    };
     let desc = t!("rune.settings.devices.pair.headlessDesc");
     if ver.contains("-dev-") {
         return (format!("{INSTALL} CHANNEL=dev {sh}"), format!("{INSTALL}\nCHANNEL=dev {sh}"), desc);
@@ -202,7 +216,7 @@ fn code_body(p: &Pal, wire: Wire, data: &PairCodeData, width: f32) -> El {
         description(p, t!("rune.settings.devices.pair.tabDesktop"), t!("rune.settings.devices.pair.desktopDesc")),
         code_field(p, wire, data, CopiedField::Code),
     );
-    let (command, display, desc) = headless_join_command(data.version.as_deref(), &data.code);
+    let (command, display, desc) = headless_join_command(data.version.as_deref(), &data.code, data.join_target.as_ref());
     let line = |words: String| text(words)
         .font(MONO_CMD)
         .color(p.text)

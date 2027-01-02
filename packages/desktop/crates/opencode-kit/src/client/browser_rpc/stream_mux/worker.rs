@@ -1,37 +1,48 @@
 //! Single-writer non-blocking WebSocket I/O worker for [`super::ClientMux`].
 
 use std::io::ErrorKind;
-use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
 use rune_core::time::Instant;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error as WsError, Message, WebSocket};
+use tungstenite::{Error as WsError, Message};
 
 use super::super::stream_wire::{MAX_STREAM_WINDOW_BYTES, Frame, ResetCode, decode_frame, encode_frame};
 use super::super::types::{CLOSE_ATTACHMENT_CLOSED, CLOSE_ATTACHMENT_REPLACED, MuxCloseInfo};
 use super::{ClientMux, StreamStatus};
-use crate::client::polled::{PolledSocket, PolledWebSocket, tcp_ref};
+use crate::client::ClientWebSocket;
+use crate::client::polled::{McpReactorWebSocket, PolledSocket, tcp_ref};
 
 const MAX_READS_PER_TURN: usize = 64;
 const MAX_WRITES_PER_TURN: usize = 16;
 
 pub(super) fn run_mux_loop(
     mux: Arc<ClientMux>,
-    ws: WebSocket<MaybeTlsStream<TcpStream>>,
+    ws: ClientWebSocket,
     on_closed: Box<dyn FnOnce(MuxCloseInfo) + Send + 'static>,
 ) {
-    tcp_ref(&ws).set_nodelay(true).ok();
-    tcp_ref(&ws).set_nonblocking(true).ok();
-    let mut ws = match PolledSocket::add(mux.poller.clone(), ws, polling::Event::readable(0)) {
-        Ok(ws) => ws,
-        Err((_ws, e)) => {
-            let info = finish_and_notify(&mux, 1006, format!("Poller failed: {e}"));
-            on_closed(info);
-            return;
+    let mut ws = match ws {
+        ClientWebSocket::Tcp(raw) => {
+            tcp_ref(&raw).set_nodelay(true).ok();
+            tcp_ref(&raw).set_nonblocking(true).ok();
+            match PolledSocket::add(mux.poller.clone(), *raw, polling::Event::readable(0)) {
+                Ok(polled) => McpReactorWebSocket::Polled(polled),
+                Err((_ws, e)) => {
+                    let info = finish_and_notify(&mux, 1006, format!("Poller failed: {e}"));
+                    on_closed(info);
+                    return;
+                }
+            }
+        }
+        ClientWebSocket::P2p(raw) => {
+            raw.get_ref().set_nonblocking(true);
+            let wake_poller = Arc::clone(&mux.poller);
+            raw.get_ref().set_readiness_waker(Some(Arc::new(move || {
+                wake_poller.notify().ok();
+            })));
+            McpReactorWebSocket::P2p(raw)
         }
     };
 
@@ -223,16 +234,22 @@ pub(super) fn run_mux_loop(
             continue;
         }
 
-        events.clear();
-        let interest = if write_blocked || pending_ws_bytes > 0 || pending_flush {
-            polling::Event::all(0)
+        if ws.is_p2p() {
+            if ws.p2p_has_readable() {
+                continue;
+            }
         } else {
-            polling::Event::readable(0)
-        };
-        if ws.modify(interest).is_err() {
-            exit_reason = Some((1006, "Browser tunnel poller failed.".into(), true));
-            break;
+            let interest = if write_blocked || pending_ws_bytes > 0 || pending_flush {
+                polling::Event::all(0)
+            } else {
+                polling::Event::readable(0)
+            };
+            if ws.modify(interest).is_err() {
+                exit_reason = Some((1006, "Browser tunnel poller failed.".into(), true));
+                break;
+            }
         }
+        events.clear();
         let wait_dur = if hb_interval.is_zero() {
             None
         } else {
@@ -249,23 +266,20 @@ pub(super) fn run_mux_loop(
         }
     }
 
-    let ws = ws.deregister_mut();
     let (code, reason, terminate) = exit_reason.unwrap_or_else(|| (1000, "Browser tunnel closed.".into(), false));
-    if !terminate {
-        tcp_ref(ws).set_nonblocking(false).ok();
-        tcp_ref(ws).set_write_timeout(Some(Duration::from_millis(250))).ok();
-        ws.close(Some(CloseFrame {
+    if terminate {
+        ws.delete();
+    } else {
+        ws.close_blocking(Some(CloseFrame {
             code: CloseCode::from(code),
             reason: reason.chars().take(120).collect::<String>().into(),
-        }))
-        .ok();
-        ws.flush().ok();
+        }));
     }
     let info = finish_and_notify(&mux, code, reason);
     on_closed(info);
 }
 
-fn send_goaway_protocol_error(ws: &mut PolledWebSocket, reason: &str) {
+fn send_goaway_protocol_error(ws: &mut McpReactorWebSocket, reason: &str) {
     if let Ok(bytes) = encode_frame(&Frame::Goaway {
         code: ResetCode::ProtocolError,
         reason: reason.to_owned(),

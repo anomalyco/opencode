@@ -43,7 +43,7 @@ export function buildPairView(
   },
 ) {
   const devices = server.experimental?.devices?.p2pPairing === true
-  const relays = customRelays(server.experimental?.devices?.relays)
+  const relays = devices ? customRelays(server.experimental?.devices?.relays) : undefined
   const link = (url: string) => new URL(`/auth/connect/${pairing.code}`, url).href
   const local = server.urls[0] ? new URL(server.urls[0]) : undefined
   if (local) local.hostname = "localhost"
@@ -51,10 +51,14 @@ export function buildPairView(
   const remote = server.urls.filter((url) => !isLoopback(new URL(url).hostname))
   const qrUrls = remote.length > 0 ? remote : server.urls
   const qrPayload = devices
-    ? qrUrls.length > 0
-      ? JSON.stringify(relays ? { code: pairing.code, urls: qrUrls, relays } : { code: pairing.code, urls: qrUrls })
+    ? JSON.stringify({
+        code: pairing.code,
+        ...(qrUrls.length > 0 ? { urls: qrUrls } : {}),
+        ...(relays ? { relays } : {}),
+      })
+    : remote[0]
+      ? link(remote[0])
       : undefined
-    : links[0]
   return {
     code: pairing.code,
     devices,

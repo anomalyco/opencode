@@ -7,7 +7,7 @@ import fs from "node:fs/promises"
 import os, { EOL } from "node:os"
 import path from "node:path"
 import { Server, Standalone } from "../src/commands/commands"
-import pairHandler, { formatPairOutput, remoteWarning } from "../src/commands/handlers/pair"
+import pairHandler, { formatPairOutput, formatWorkerJoinHint, remoteWarning } from "../src/commands/handlers/pair"
 import { ServiceConfig } from "../src/services/service-config"
 import { OPENCODE_VERSION } from "../src/version"
 
@@ -75,15 +75,21 @@ describe("formatPairOutput", () => {
     expect(out.endsWith(`${EOL}${EOL}  ${code}${EOL}${EOL}`)).toBe(true)
   })
 
-  test("device pairing code with no URLs still prints placeholder and pairing code", () => {
+  test("device pairing code with no URLs still emits QR, placeholder, and pairing code", () => {
     const code = "ABEiM0RVZneImaq7zN3u_w"
     const out = formatPairOutput({ urls: [], code, expiresIn: 300, devices: true })
+    const expectedQr = renderUnicodeCompact(JSON.stringify({ code }), { border: 2 })
+      .split("\n")
+      .map((line) => "  " + line)
+      .join(EOL)
     expect(out).toBe(
       [
         "",
         "  Open a link to connect. Links work once and expire in 5 minutes.",
         "",
         "  (no server URLs)",
+        "",
+        expectedQr,
         "",
         `  ${code}`,
         "",
@@ -118,6 +124,40 @@ describe("formatPairOutput", () => {
     expect(formatPairOutput({ urls, code, expiresIn: 300, devices: true, relays: multi })).toContain(
       qr({ code, urls, relays: multi }),
     )
+
+    // When p2pPairing is false, omit relays from QR JSON even if custom relays are configured.
+    const remoteUrls = ["https://remote.example"]
+    expect(formatPairOutput({ urls: remoteUrls, code, expiresIn: 300, devices: false, relays: custom })).toContain(
+      qr({ code, urls: remoteUrls }),
+    )
+  })
+
+  test("formatWorkerJoinHint includes --relay for custom relays and --server when p2pPairing is false", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
+    expect(
+      formatWorkerJoinHint(code, {
+        urls: ["https://remote.example"],
+        experimental: { devices: { p2pPairing: true, relays: ["wss://p2p.anoma.ly/ws"] } },
+      }),
+    ).toBeUndefined()
+    expect(
+      formatWorkerJoinHint(code, {
+        urls: ["https://remote.example"],
+        experimental: { devices: { p2pPairing: true, relays: ["wss://relay.example.com/ws"] } },
+      }),
+    ).toBe(`opencode-link join --relay 'wss://relay.example.com/ws' -- ${code}`)
+    expect(
+      formatWorkerJoinHint(code, {
+        urls: ["http://127.0.0.1:4096", "https://remote.example/"],
+        experimental: { devices: { p2pPairing: false, relays: ["wss://relay.example.com/ws"] } },
+      }),
+    ).toBe(`opencode-link join --server 'https://remote.example' -- ${code}`)
+    expect(
+      formatWorkerJoinHint(code, {
+        urls: ["http://127.0.0.1:4096"],
+        experimental: { devices: { p2pPairing: false } },
+      }),
+    ).toBeUndefined()
   })
 
   test("remoteWarning mentions paired devices and server password", () => {

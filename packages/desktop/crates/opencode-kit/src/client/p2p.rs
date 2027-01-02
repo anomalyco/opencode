@@ -415,7 +415,19 @@ mod native {
         timeout: Duration,
         send_auth: bool,
     ) -> tungstenite::Result<ClientWebSocket> {
-        let mut req = url.into_client_request()?;
+        let req = url.into_client_request()?;
+        connect_websocket_request(server, req, config, timeout, send_auth)
+    }
+
+    /// Like [`connect_websocket`], accepting a pre-built upgrade request so callers can attach
+    /// custom headers (such as `x-opencode-browser-ticket`).
+    pub(crate) fn connect_websocket_request(
+        server: &Server,
+        mut req: tungstenite::handshake::client::Request,
+        config: Option<WebSocketConfig>,
+        timeout: Duration,
+        send_auth: bool,
+    ) -> tungstenite::Result<ClientWebSocket> {
         if let Some(p2p) = server.p2p_config() {
             let deadline = Instant::now() + timeout;
             let stream = P2pClient::shared()
@@ -519,7 +531,7 @@ mod native {
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{ClientWebSocket, connect_websocket};
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use native::{p2p_agent, p2p_agent_with_timeouts};
+pub(crate) use native::{connect_websocket_request, p2p_agent, p2p_agent_with_timeouts};
 impl super::Server {
     /// A direct `blood-p2p` (`opencode-http/1`) server authenticated by its pinned Ed25519 peer
     /// key with zero local proxy ports and no HTTP `Authorization` header.
