@@ -23,7 +23,7 @@ function wordmark(pad = "") {
   })
 }
 
-export type SessionEpilogue = { readonly title: string; readonly sessionID?: string }
+export type SessionEpilogue = { readonly title: string; readonly sessionID: string }
 
 // Printed after the TUI closes.
 export function epilogue(input: { readonly session?: SessionEpilogue; readonly updatedVersion?: string }) {
