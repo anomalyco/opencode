@@ -1,4 +1,4 @@
-import { Schema, type Effect } from "effect"
+import { Effect, Schema, SchemaGetter, type SchemaIssue } from "effect"
 import {
   mergeJsonRecords,
   type AIError,
@@ -158,5 +158,42 @@ export const withNative = <Body>(
 }
 
 export const jsonEvent = <const S extends Schema.Top>(schema: S) => Schema.fromJsonString(schema)
+
+/**
+ * `jsonEvent` for streams that send one small event per token. `unchanged` recognizes a parsed event that `schema`
+ * would accept and return as it is, which skips the schema's per-key checks and copies; every other event, valid or
+ * not, still decodes through `schema`.
+ */
+export const jsonDeltaEvent = <Event>(
+  schema: Schema.Codec<Event, unknown>,
+  unchanged: (value: unknown) => boolean,
+): Schema.Codec<Event, string> => {
+  const decode = Schema.decodeUnknownEffect(Schema.fromJsonString(schema))
+  const encode = Schema.encodeEffect(Schema.fromJsonString(schema))
+  return Schema.String.pipe(
+    Schema.decodeTo(
+      Schema.declare<Event>((value): value is Event => typeof value === "object" && value !== null),
+      {
+        decode: SchemaGetter.transformEffect((frame: string): Effect.Effect<Event, SchemaIssue.Issue> => {
+          const event = parse(frame)
+          if (unchanged(event)) return Effect.succeed(event as Event)
+          return decode(frame).pipe(Effect.mapError((error) => error.issue))
+        }),
+        encode: SchemaGetter.transformEffect((event: Event) =>
+          encode(event).pipe(Effect.mapError((error) => error.issue)),
+        ),
+      },
+    ),
+  )
+}
+
+// Invalid JSON is left for the schema to report.
+const parse = (frame: string): unknown => {
+  try {
+    return JSON.parse(frame)
+  } catch {
+    return undefined
+  }
+}
 
 export * as Protocol from "./protocol.js"
