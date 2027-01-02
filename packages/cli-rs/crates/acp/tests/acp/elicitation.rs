@@ -35,7 +35,8 @@ fn questions(session: &str, id: &str) -> Value {
     )
 }
 
-const CAPABLE: Capabilities = Capabilities { child_session_updates: false, form_elicitation: true, compaction: false };
+const CAPABLE: Capabilities =
+    Capabilities { child_session_updates: false, subagents: false, form_elicitation: true, compaction: false };
 
 fn form(fields: Value, metadata: Value) -> Value {
     json!({ "id": "frm_test", "sessionID": "ses_test", "title": "Test", "metadata": metadata, "fields": fields })

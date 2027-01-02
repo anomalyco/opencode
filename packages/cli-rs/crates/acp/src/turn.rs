@@ -334,6 +334,7 @@ impl Turns {
                     cwd: attached.cwd.clone(),
                     start: Some(prepared.start.clone()),
                     child_updates: capabilities.child_session_updates,
+                    subagents: capabilities.subagents,
                     compaction: capabilities.compaction,
                 },
             )
@@ -859,6 +860,11 @@ impl Turns {
                 permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
                 self.connection.session_update(&turn.ctx.session_id, &update)
             }
+            Output::SessionUpdateTo { session, mut update, diff } => {
+                permission::add_completed_diffs(&mut update, diff.as_ref(), &turn.ctx.cwd).await;
+                self.connection.session_update(&session, &update)
+            }
+            Output::SubagentUpdate { session, update } => self.connection.session_update(&session, &update),
             Output::ChildUpdate { mut update, diff } => {
                 if let child::Event::Update(update) = &mut update.event {
                     permission::add_completed_diffs(update, diff.as_ref(), &turn.ctx.cwd).await;
@@ -989,6 +995,9 @@ fn inherit(state: &TurnState) -> TurnState {
         asks: state.asks.clone(),
         streamed: state.streamed.clone(),
         tools: state.tools.clone(),
+        subagent_tools: state.subagent_tools.clone(),
+        child_outcomes: state.child_outcomes.clone(),
+        generation: state.generation + 1,
         ..TurnState::default()
     }
 }
