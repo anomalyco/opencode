@@ -103,6 +103,7 @@ fn models<S: PickerHost>(s: &S, p: &Pal) -> El {
                 .shrink()
                 .min_h(0.0)
                 .child(col().w_full().pt(1.0).pb(12.0).child(search))
+                .child(crate::provider_filter::view::<S>(s, p))
                 // `settings-panel`: no bar, as Desktop hides it (`select-dialog.tsx:174-178`, `settings.css:593-607`).
                 .child(opencode_ui::scroller::scroller("picker-drawer-scroll").hidden(col().w_full().shrink().min_h(0.0), groups)),
         )

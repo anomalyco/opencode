@@ -64,6 +64,10 @@ impl PresetMenuState {
         self.pointer.set(None);
         self.recent.clear();
     }
+
+    pub fn close_speed_menu(&mut self) {
+        self.speed_menu.step(SpeedEvent::Close);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,7 +170,7 @@ pub fn listed_models(pk: &Pickers) -> Vec<&Model> {
     pk.catalog
         .models
         .iter()
-        .filter(|m| !m.is_speed() && pk.visible(m))
+        .filter(|m| !m.is_speed() && pk.visible(m) && pk.matches_provider_filter(m))
         .collect()
 }
 
@@ -577,6 +581,7 @@ pub(super) fn entries_inner<'a>(
             let mut seen: FxHashSet<&'a str> = FxHashSet::default();
             let mut raw_hits: Vec<(Row<'a>, bool)> = offers
                 .into_iter()
+                .filter(|e| pk.matches_provider_filter(e.model))
                 .filter(|e| match filter {
                     OfferFilter::Free => e.offer.free,
                     OfferFilter::Discount => e.offer.until.is_some(),
@@ -594,6 +599,7 @@ pub(super) fn entries_inner<'a>(
                     if model.is_speed()
                         || !(pk.visible(model) || pk.discoverable_in_search(model))
                         || !is_free_model(pk, model)
+                        || !pk.matches_provider_filter(model)
                         || !seen.insert(model.key.as_ref())
                     {
                         continue;
@@ -629,7 +635,7 @@ pub(super) fn entries_inner<'a>(
             .catalog
             .models
             .iter()
-            .filter(|m| !m.is_speed() && pk.visible(m))
+            .filter(|m| !m.is_speed() && pk.visible(m) && pk.matches_provider_filter(m))
             .filter_map(|model| {
                 let fields = [model.name.as_ref(), model.id(), model.group.as_ref()];
                 let whole = query.score(&fields).map(search::named);
@@ -653,7 +659,7 @@ pub(super) fn entries_inner<'a>(
             .catalog
             .models
             .iter()
-            .filter(|m| pk.discoverable_in_search(m))
+            .filter(|m| pk.discoverable_in_search(m) && pk.matches_provider_filter(m))
             .filter(|model| {
                 query.matches_named(&[model.name.as_ref(), model.id()])
                     || (!has_named_visible && query.matches_named(&[model.group.as_ref()]))

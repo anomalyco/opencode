@@ -116,7 +116,8 @@ impl<'a> IntoIterator for &'a PickerItems {
 }
 
 /// Complete invalidation stamp for `model_items`, covering every catalog slice,
-/// preference list (`favorites`, `recent`, `user` visibility), and active UI locale.
+/// preference/selection state (`favorites`, `recent`, `user` visibility, provider filter),
+/// and active UI locale.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct ModelItemsStamp {
     catalog_id: u64,
@@ -135,6 +136,9 @@ impl ModelItemsStamp {
         prefs.favorites.hash(&mut h);
         prefs.recent.hash(&mut h);
         prefs.user.hash(&mut h);
+        let mut selected: Vec<&str> = state.provider_selection.iter().map(String::as_str).collect();
+        selected.sort_unstable();
+        selected.hash(&mut h);
         Self {
             catalog_id: Tracked::id(&pk.catalog),
             catalog_ver: Tracked::version(&pk.catalog),
@@ -150,7 +154,6 @@ impl ModelItemsStamp {
 struct CachedModelItems {
     stamp: ModelItemsStamp,
     query: String,
-    provider_filter: Option<String>,
     current_provider: String,
     current_id: String,
     in_drawer: bool,
@@ -171,7 +174,6 @@ impl ModelItemsCache {
         &self,
         stamp: &ModelItemsStamp,
         query: &str,
-        provider_filter: Option<&str>,
         current_provider: &str,
         current_id: &str,
         in_drawer: bool,
@@ -180,7 +182,6 @@ impl ModelItemsCache {
         let entry = borrow.as_ref()?;
         if entry.stamp == *stamp
             && entry.query == query
-            && entry.provider_filter.as_deref() == provider_filter
             && entry.current_provider == current_provider
             && entry.current_id == current_id
             && entry.in_drawer == in_drawer
@@ -191,12 +192,10 @@ impl ModelItemsCache {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn store(
         &self,
         stamp: ModelItemsStamp,
         query: &str,
-        provider_filter: Option<&str>,
         current_provider: &str,
         current_id: &str,
         in_drawer: bool,
@@ -207,7 +206,6 @@ impl ModelItemsCache {
             Some(entry) => {
                 entry.stamp = stamp;
                 query.clone_into(&mut entry.query);
-                entry.provider_filter = provider_filter.map(str::to_owned);
                 current_provider.clone_into(&mut entry.current_provider);
                 current_id.clone_into(&mut entry.current_id);
                 entry.in_drawer = in_drawer;
@@ -217,7 +215,6 @@ impl ModelItemsCache {
                 *borrow = Some(CachedModelItems {
                     stamp,
                     query: query.to_owned(),
-                    provider_filter: provider_filter.map(str::to_owned),
                     current_provider: current_provider.to_owned(),
                     current_id: current_id.to_owned(),
                     in_drawer,
@@ -244,12 +241,11 @@ impl Pickers {
         let state = &*self.state;
         let query = self.search.text.as_str();
         let stamp = ModelItemsStamp::capture(self, cat, state);
-        let provider_filter = state.provider_filter.as_deref();
-        if let Some(hit) = state.items_cache.get(&stamp, query, provider_filter, current_provider, current_id, in_drawer) {
+        if let Some(hit) = state.items_cache.get(&stamp, query, current_provider, current_id, in_drawer) {
             return hit;
         }
         let built = PickerItems::from_vec(build());
-        state.items_cache.store(stamp, query, provider_filter, current_provider, current_id, in_drawer, built.clone());
+        state.items_cache.store(stamp, query, current_provider, current_id, in_drawer, built.clone());
         built
     }
 
@@ -271,6 +267,11 @@ impl Pickers {
             .provider_filter
             .as_ref()
             .map_or(0, String::capacity)
+            .saturating_add(
+                s.provider_selection
+                    .capacity()
+                    .saturating_mul(size_of::<String>() + 1),
+            )
             .saturating_add(Tracked::untracked(&self.search).text.capacity())
             .saturating_add(s.selections.estimated_bytes())
             .saturating_add(s.prefs.estimated_bytes())
@@ -331,12 +332,14 @@ impl Pickers {
         for k in &s.collapsed_providers {
             total = total.saturating_add(k.capacity());
         }
+        for k in &s.provider_selection {
+            total = total.saturating_add(k.capacity());
+        }
         if let Ok(cache) = s.items_cache.0.try_borrow()
             && let Some(entry) = cache.as_ref()
         {
             total = total
                 .saturating_add(entry.query.capacity())
-                .saturating_add(entry.provider_filter.as_ref().map_or(0, String::capacity))
                 .saturating_add(entry.current_provider.capacity())
                 .saturating_add(entry.current_id.capacity())
                 .saturating_add(entry.items.len().saturating_mul(size_of::<Item>()));

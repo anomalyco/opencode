@@ -31,6 +31,8 @@ export async function renderLocal(
     config?: Parameters<typeof createTuiResolvedConfig>[0]
     fetch?: FetchHandler
     clock?: Clock
+    width?: number
+    height?: number
   } = {},
 ) {
   const temporary = await tmpdir()
@@ -90,7 +92,7 @@ export async function renderLocal(
         </ArgsProvider>
       </TestTuiContexts>
     ),
-    { width: 100, height: 30, kittyKeyboard: true, clock: input.clock },
+    { width: input.width ?? 100, height: input.height ?? 30, kittyKeyboard: true, clock: input.clock },
   )
   await waitForModel(() => local !== undefined && local.model.ready)
   await data.location.sync()

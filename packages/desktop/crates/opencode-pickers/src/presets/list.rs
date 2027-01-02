@@ -35,7 +35,11 @@ fn recent_at_open_ops(s: &dyn ops::PresetOps) -> Vec<String> {
             break;
         }
         let key = pk.standard_key(key);
-        let listed = pk.catalog.models.find_key(&key).is_some_and(|m| !m.is_speed() && pk.visible(m));
+        let listed = pk
+            .catalog
+            .models
+            .find_key(&key)
+            .is_some_and(|m| !m.is_speed() && pk.visible(m) && pk.matches_provider_filter(m));
         if listed && !starred.contains(key.as_str()) && !out.contains(&key) {
             out.push(key);
         }
@@ -59,6 +63,7 @@ pub(super) fn entries<'a>(
 ) -> Vec<Entry<'a>> {
     let favorites: Vec<Row<'a>> = valid
         .iter()
+        .filter(|entry| pk.matches_provider_filter(entry.model))
         .map(|entry| Row {
             kind: RowKind::Preset(entry.index),
             id: format!("preset:{}", entry.index),
@@ -70,7 +75,14 @@ pub(super) fn entries<'a>(
 
     let mut recent: Vec<Row<'a>> = Vec::new();
     for key in &pk.preset_menu.recent {
-        let Some(model) = pk.catalog.models.find_key(key).filter(|m| !m.is_speed()) else { continue };
+        let Some(model) = pk
+            .catalog
+            .models
+            .find_key(key)
+            .filter(|m| !m.is_speed() && pk.matches_provider_filter(m))
+        else {
+            continue;
+        };
         let in_use = now.as_ref().is_some_and(|now| now.key() == *key);
         if !in_use && !pk.visible(model) {
             continue;

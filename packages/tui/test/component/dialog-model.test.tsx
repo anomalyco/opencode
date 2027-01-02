@@ -343,6 +343,87 @@ test("lists every model once an integration that serves none has had time to dis
   expect(setup.captureCharFrame()).toContain("Select model")
 })
 
+test.each([true, false])(
+  "filters models by the providers checked in the dropdown above the list (new designs: %p)",
+  async (newDesigns) => {
+    await using setup = await renderLocal({
+      height: 60,
+      config: { experimental: { "new-designs": newDesigns } },
+      models: [
+        { ...model("zen"), providerID: "opencode", name: "Zen Model" },
+        { ...model("deep"), providerID: "deepseek", name: "Deep Model" },
+        { ...model("local"), providerID: "ollama", name: "Local Model" },
+      ],
+      fetch: (url) => {
+        if (url.pathname === "/api/provider")
+          return json({
+            location: { directory },
+            data: [
+              { id: "opencode", name: "OpenCode", activation: "auto", package: "opencode" },
+              { id: "anthropic", name: "Anthropic", activation: "auto", package: "anthropic" },
+              { id: "deepseek", name: "DeepSeek", activation: "enabled", package: "deepseek" },
+              { id: "ollama", name: "Ollama", activation: "enabled", package: "openai-compatible" },
+            ],
+          })
+      },
+    })
+    setup.dialog.replace(() => <DialogModel />)
+    await renderUntil(setup, () => setup.captureCharFrame().includes("Local Model"))
+    let frame = setup.captureCharFrame()
+    expect(frame).toContain("Providers")
+    expect(frame).toContain("All providers")
+    expect(frame).toContain("Zen Model")
+    expect(frame).toContain("Deep Model")
+    expect(frame).toContain("Local Model")
+
+    setup.mockInput.pressTab()
+    await renderUntil(setup, () => setup.captureCharFrame().includes("[ ] OpenCode"))
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("[ ] OpenCode")
+    // A default provider with no models yet is still listed.
+    expect(frame).toContain("[ ] Anthropic")
+    expect(frame).toContain("[ ] DeepSeek")
+    expect(frame).toContain("[ ] Ollama")
+
+    setup.mockInput.pressArrow("down")
+    setup.mockInput.pressKey(" ")
+    await renderUntil(setup, () => setup.captureCharFrame().includes("[x] OpenCode"))
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("Zen Model")
+    expect(frame).not.toContain("Deep Model")
+    expect(frame).not.toContain("Local Model")
+
+    setup.mockInput.pressArrow("down")
+    setup.mockInput.pressArrow("down")
+    setup.mockInput.pressKey(" ")
+    await renderUntil(setup, () => setup.captureCharFrame().includes("[x] DeepSeek"))
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("2 providers")
+    expect(frame).toContain("Zen Model")
+    expect(frame).toContain("Deep Model")
+    expect(frame).not.toContain("Local Model")
+
+    setup.mockInput.pressEscape()
+    await renderUntil(setup, () => !setup.captureCharFrame().includes("[x] DeepSeek"))
+    expect(setup.dialog.stack).toHaveLength(1)
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("2 providers")
+    expect(frame).toContain("Zen Model")
+    expect(frame).toContain("Deep Model")
+
+    setup.mockInput.pressTab()
+    await renderUntil(setup, () => setup.captureCharFrame().includes("[x] OpenCode"))
+    setup.mockInput.pressArrow("up")
+    setup.mockInput.pressKey(" ")
+    await renderUntil(setup, () => setup.captureCharFrame().includes("Local Model"))
+    frame = setup.captureCharFrame()
+    expect(frame).toContain("[x] All providers")
+    expect(frame).toContain("Zen Model")
+    expect(frame).toContain("Deep Model")
+    expect(frame).toContain("Local Model")
+  },
+)
+
 // The renderer isn't started, so each check draws a frame. The polling lets real timers outside the renderer's clock
 // run, such as the filter's focus and the data refreshes.
 async function renderUntil(setup: Awaited<ReturnType<typeof renderLocal>>, matches: () => boolean) {

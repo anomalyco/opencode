@@ -5,11 +5,14 @@ mod details;
 mod rows;
 mod sections;
 
+use std::hash::{Hash, Hasher};
+
 use opencode_kit::model::{Model, ModelRef, effort_label};
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::popover as pop;
 use opencode_ui::style::UI;
 use rune::{Align, Color, El, KeyPlatform, Spring, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rustc_hash::FxHasher;
 
 use super::actions::ops as preset_ops;
 use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model_inner, integration_of};
@@ -285,6 +288,7 @@ mod layer_ops {
         fn anchor(&self) -> std::borrow::Cow<'static, str>;
         fn scrim(&self) -> El;
         fn search_header(&self, p: &Pal, active_desc: String) -> El;
+        fn provider_filter(&self, p: &Pal) -> El;
         fn list_section(&self, p: &Pal, args: ListSectionArgs<'_, '_>) -> El;
         fn tune_bar(&self, p: &Pal, row: &Row<'_>, offered: &[Speed], menu_w: f32) -> El;
         fn wire_surface(&self, surface: El) -> El;
@@ -307,6 +311,9 @@ mod layer_ops {
         }
         fn search_header(&self, p: &Pal, active_desc: String) -> El {
             super::search_header::<S>(self, p, active_desc)
+        }
+        fn provider_filter(&self, p: &Pal) -> El {
+            crate::provider_filter::view::<S>(self, p)
         }
         fn list_section(&self, p: &Pal, args: ListSectionArgs<'_, '_>) -> El {
             sections::list_section::<S>(
@@ -350,7 +357,17 @@ fn layer_inner(
 
     let [win_w, win_h] = rune::memo::layout_size("zoom").unwrap_or([1200.0, 800.0]);
     let menu_w = MENU_W.min((win_w - 16.0).max(280.0));
-    let scroll_max_h = LIST_MAX_H.min(win_h * 0.5).max(120.0);
+    let provider_h = crate::provider_filter::section_height(s.pickers());
+    let scroll_max_h = (LIST_MAX_H - provider_h).min(win_h * 0.5).max(120.0);
+    let provider_stamp = {
+        let pk = s.pickers();
+        let mut h = FxHasher::default();
+        let mut selected: Vec<&str> = pk.provider_selection.iter().map(String::as_str).collect();
+        selected.sort_unstable();
+        selected.hash(&mut h);
+        pk.provider_panel.hash(&mut h);
+        h.finish()
+    };
 
     let sel = s.selection();
     let inputs = (
@@ -366,6 +383,7 @@ fn layer_inner(
         (menu_w.to_bits(), scroll_max_h.to_bits()),
         (&sel.agent, &sel.model, sel.effort as u8),
         ops.number_hints(),
+        provider_stamp,
     );
     let mut open_submenu: Option<(Row<'_>, Vec<Speed>)> = None;
     // Memoize the clipped interior (leaving the outer `"model-presets"` surface and
@@ -388,6 +406,7 @@ fn layer_inner(
             _ => active.map(|r| format!("model-presets-row-{}", r.id)),
         };
         let search_bar = ops.search_header(p, active_desc.unwrap_or_default());
+        let provider_bar = ops.provider_filter(p);
         let list_body = ops.list_section(
             p,
             layer_ops::ListSectionArgs {
@@ -415,6 +434,7 @@ fn layer_inner(
             .min_h(0.0)
             .clip_rounded(8.0)
             .child(search_bar)
+            .child(provider_bar)
             .child(list_body)
             .children(tune)
     });

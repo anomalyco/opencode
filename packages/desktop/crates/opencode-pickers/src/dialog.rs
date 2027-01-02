@@ -78,6 +78,8 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
             tx.instant();
             if s.pickers().header_menu.is_open() {
                 workspace::dispatch_header_menu(s, workspace::HeaderMenuEvent::Close, tx);
+            } else if s.pickers().provider_panel_open() {
+                s.pickers_mut().provider_panel_close();
             } else {
                 s.close_picker(true);
             }
@@ -91,7 +93,7 @@ pub fn layer<S: PickerHost>(s: &S, p: &Pal) -> Vec<El> {
 
 mod dialog_ops {
     use opencode_ui::palette::Pal;
-    use rune::{El, Tx};
+    use rune::{El, KeyEvent, Tx};
 
     use super::super::{ModelAction, PickerHost, Pickers, flyout, hover, workspace};
 
@@ -103,11 +105,17 @@ mod dialog_ops {
         fn model_action(&self, p: &Pal, action: ModelAction) -> El;
         fn wire_search_field(&self, field: El) -> El;
         fn wire_dialog(&self, dialog: El) -> El;
+        fn provider_filter(&self, p: &Pal) -> El;
         fn list(&self, p: &Pal) -> El;
         fn wire_model_row(&self, row: El, key: &str) -> El;
     }
 
     const _: Option<&dyn DialogOps> = None;
+
+    fn dialog_key<S: PickerHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+        workspace::header_menu_key::<S>(s, ev, tx)
+            || crate::provider_filter::key::<S>(s, ev, tx)
+    }
 
     impl<S: PickerHost> DialogOps for S {
         fn pickers(&self) -> &Pickers { <S as PickerHost>::pickers(self) }
@@ -131,8 +139,9 @@ mod dialog_ops {
             dialog
                 // Presses on its own space stay in it, off the scrim.
                 .on_press(|_: &mut S| {})
-                .on_key(workspace::header_menu_key::<S>)
+                .on_key(dialog_key::<S>)
         }
+        fn provider_filter(&self, p: &Pal) -> El { crate::provider_filter::view::<S>(self, p) }
         fn list(&self, p: &Pal) -> El { super::list::<S>(self, p) }
         fn wire_model_row(&self, row: El, key: &str) -> El {
             let pick = key.to_owned();
@@ -226,6 +235,7 @@ fn dialog_inner(s: &dyn dialog_ops::DialogOps, p: &Pal, has_flyout: bool) -> El 
             .min_h(0.0)
             .clip_rounded(LIST.radius())
             .child(pop::search_row(p, "picker-search-row", search_slot, trailing))
+            .child(s.provider_filter(p))
             .child(s.list(p)),
     )
 }
@@ -268,7 +278,8 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let selected = pk.standard_key(&s.picker_current(Kind::Model));
     let ws_header = s.picker_workspace_header();
     let flyout_model = pk.hover.flyout_model();
-    let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
+    let provider_h = crate::provider_filter::section_height(pk);
+    let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + provider_h + 2.0 * LIST.inset + 1.0)).max(240.0);
     let total_h = exact_list_height(&items, ws_header.is_some());
     let mut list = pop::List::new("picker-options", LIST)
         .role("listbox")

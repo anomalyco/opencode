@@ -36,6 +36,10 @@ export interface DialogSelectProps<T> {
   /** Fill the parent's height, keeping the footer at the bottom. */
   grow?: boolean
   placeholder?: string
+  /** Content rendered above the list below the header, such as a filter dropdown. */
+  toolbar?: JSX.Element
+  /** Height of `toolbar` in rows, including the blank row below it. */
+  toolbarHeight?: number
   footer?: JSX.Element
   emptyView?: JSX.Element
   noMatchView?: JSX.Element
@@ -285,7 +289,8 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
   })
 
   const dimensions = useTerminalDimensions()
-  const limit = createMemo(() => Math.floor(dimensions().height / 2) - 6)
+  const toolbarHeight = () => props.toolbarHeight ?? 0
+  const limit = createMemo(() => Math.max(0, Math.floor(dimensions().height / 2) - 6 - toolbarHeight()))
   const panelWidth = createMemo(() => Math.min(dialogWidth(dialog.size), Math.max(0, dimensions().width - 2)))
   const rowTextWidth = createMemo(() => panelWidth() - DIALOG_LIST_INSET * 2)
   const detailsWidth = createMemo(() =>
@@ -309,7 +314,7 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
       ? 1
       : 1 + (newDesigns() && props.description ? 1 : 0) + (props.renderFilter !== false ? 2 : 0)
     const footer = props.footer || visibleActions().length > 0 ? (dialog.tight ? 2 : (props.footerGap ?? 1) + 2) : 0
-    const chrome = (dialog.tight ? 0 : 3) + header + footer + 1
+    const chrome = (dialog.tight ? 0 : 3) + header + footer + 1 + toolbarHeight()
     return dimensions().height - top - chrome - Math.max(0, height())
   })
   const canShowClippedDetail = createMemo(
@@ -801,6 +806,11 @@ export function DialogSelect<T>(props: DialogSelectProps<T>) {
         </Show>
       }
     >
+      <Show when={toolbarHeight() > 0}>
+        <box marginLeft={-DIALOG_INSET} marginRight={-DIALOG_INSET} marginBottom={1}>
+          {props.toolbar}
+        </box>
+      </Show>
       <DialogBleed>
         <Show
           when={grouped().length > 0}

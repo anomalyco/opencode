@@ -40,8 +40,7 @@ fn rank_and_group(models: Vec<&Model>) -> Vec<(String, Vec<&Model>)> {
 /// order (`select-dialog.tsx:85-98`, `:496`): its popular ones first, then the rest by name.
 pub(super) fn model_items(pk: &Pickers, current: &str, in_drawer: bool) -> Vec<Item> {
     let current = &pk.standard_key(current);
-    let provider_filter = pk.provider_filter.as_deref();
-    let matches_provider = |m: &Model| provider_filter.is_none_or(|p| m.provider() == p);
+    let matches_provider = |m: &Model| pk.matches_provider_filter(m);
     let searching = !pk.search.text.trim().is_empty();
     let (favorites, recent, raw_groups) = if searching {
         let query = search::Query::new(&pk.search.text);
@@ -160,8 +159,16 @@ fn cmp_fold(a: &str, b: &str) -> std::cmp::Ordering {
     a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase))
 }
 
+pub(crate) fn provider_rank(provider: &str) -> usize {
+    POPULAR.iter().position(|p| *p == provider).unwrap_or(POPULAR.len())
+}
+
+pub(crate) fn provider_label_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    cmp_fold(a, b)
+}
+
 pub(crate) fn cmp_provider_rank(a: &Model, b: &Model) -> std::cmp::Ordering {
-    let pa = POPULAR.iter().position(|p| *p == a.provider()).unwrap_or(POPULAR.len());
-    let pb = POPULAR.iter().position(|p| *p == b.provider()).unwrap_or(POPULAR.len());
+    let pa = provider_rank(a.provider());
+    let pb = provider_rank(b.provider());
     pa.cmp(&pb).then_with(|| if pa == POPULAR.len() { cmp_fold(&a.group, &b.group) } else { std::cmp::Ordering::Equal })
 }
