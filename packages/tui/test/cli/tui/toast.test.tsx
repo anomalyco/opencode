@@ -115,3 +115,126 @@ test("toast hides only the terminal cursor it covers, until dismissed", async ()
     app.renderer.destroy()
   }
 })
+
+test("replacing a toast clears title and action from the previous toast", async () => {
+  let toast: ToastContext | undefined
+  const Capture = captureToast((value) => (toast = value))
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={createTuiResolvedConfig()}>
+        <ThemeProvider mode="dark" source={emptyThemeSource}>
+          <ToastProvider>
+            <Capture />
+            <Toast />
+          </ToastProvider>
+        </ThemeProvider>
+      </ConfigProvider>
+    ),
+    { width: 60, height: 12 },
+  )
+
+  try {
+    await app.waitFor(() => toast !== undefined)
+    let runs = 0
+    toast!.show({
+      title: "Failed to load theme: mine",
+      message: "bad theme",
+      variant: "error",
+      duration: 60_000,
+      action: { label: "Open", run: () => (runs += 1) },
+    })
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("Failed to load theme: mine")
+    expect(app.captureCharFrame()).toContain("Open")
+
+    toast!.show({ message: "queued", variant: "info", duration: 60_000 })
+    await app.renderOnce()
+
+    expect(toast!.currentToast?.message).toBe("queued")
+    expect(toast!.currentToast?.title).toBeUndefined()
+    expect(toast!.currentToast?.action).toBeUndefined()
+    expect(app.captureCharFrame()).toContain("queued")
+    expect(app.captureCharFrame()).not.toContain("Failed to load theme: mine")
+    expect(app.captureCharFrame()).not.toContain("Open")
+
+    toast!.activate()
+    expect(runs).toBe(0)
+    expect(toast!.currentToast).toBeNull()
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("advancing to a queued toast clears title and action from the previous toast", async () => {
+  let toast: ToastContext | undefined
+  const Capture = captureToast((value) => (toast = value))
+  const app = await testRender(() => (
+    <ToastProvider>
+      <Capture />
+    </ToastProvider>
+  ))
+
+  try {
+    await app.waitFor(() => toast !== undefined)
+    let runs = 0
+    toast!.show({
+      title: "Plugin error",
+      message: "failed",
+      variant: "error",
+      duration: 60_000,
+      action: { label: "Open plugins", run: () => (runs += 1) },
+    })
+    toast!.pause()
+    toast!.show({ message: "Copied", variant: "success", duration: 60_000 })
+
+    toast!.activate()
+    expect(runs).toBe(1)
+    expect(toast!.currentToast?.message).toBe("Copied")
+    expect(toast!.currentToast?.title).toBeUndefined()
+    expect(toast!.currentToast?.action).toBeUndefined()
+
+    toast!.activate()
+    expect(runs).toBe(1)
+    expect(toast!.currentToast).toBeNull()
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("activating a toast runs its own action when a queued toast also has an action", async () => {
+  let toast: ToastContext | undefined
+  const Capture = captureToast((value) => (toast = value))
+  const app = await testRender(() => (
+    <ToastProvider>
+      <Capture />
+    </ToastProvider>
+  ))
+
+  try {
+    await app.waitFor(() => toast !== undefined)
+    const calls: string[] = []
+    toast!.show({
+      message: "First error",
+      variant: "error",
+      duration: 60_000,
+      action: { label: "First", run: () => calls.push("first") },
+    })
+    toast!.pause()
+    toast!.show({
+      message: "Second error",
+      variant: "error",
+      duration: 60_000,
+      action: { label: "Second", run: () => calls.push("second") },
+    })
+
+    toast!.activate()
+    expect(calls).toEqual(["first"])
+    expect(toast!.currentToast?.message).toBe("Second error")
+
+    toast!.activate()
+    expect(calls).toEqual(["first", "second"])
+    expect(toast!.currentToast).toBeNull()
+  } finally {
+    app.renderer.destroy()
+  }
+})
