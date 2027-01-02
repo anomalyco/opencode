@@ -8,7 +8,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { Noise } from "@opencode/core/machine/noise"
@@ -56,7 +56,7 @@ const started = (id: string): Extract<Machine.FromWorker, { type: "started" }> =
 const release = (id: string): Machine.ToWorker => ({ type: "release", id: Machine.ProcessID.make(id) })
 
 const layers = (directory: string) =>
-  AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Devices.node, Machines.node, Identity.node]), [
     Global.node.replace(
       Global.layerWith({
         data: directory,
@@ -73,7 +73,7 @@ const layers = (directory: string) =>
   ])
 
 /** A home of its own in a fresh directory, holding `seed` as its key when given and a key of its own otherwise. */
-const home = <A, E>(body: Effect.Effect<A, E, Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
+const home = <A, E>(body: Effect.Effect<A, E, Devices.Service | Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     if (seed)
@@ -128,18 +128,16 @@ const wires = (setup: { readonly toHome?: Tamper; readonly toWorker?: Tamper } =
 
 type Wires = Effect.Success<ReturnType<typeof wires>>
 
-const invite = (machines: Machines.Interface, id: Environment.ID) =>
-  machines.invite(id, { reach: [] }).pipe(Effect.map((printed) => Option.getOrThrow(Join.decode(printed))))
-
-/** Adds `name` and pairs a fresh worker key with it over the link. */
+/** Adds `name` and pairs a fresh worker key with it. */
 const enrol = (name: string) =>
   Effect.gen(function* () {
     const machines = yield* Machines.Service
+    const devices = yield* Devices.Service
+    const identity = yield* Identity.Service
     const id = yield* machines.add(name)
-    const printed = yield* invite(machines, id)
     const worker = newWorker()
-    yield* Effect.scoped(linked({ home: printed.home, identity: worker, secret: printed.secret }))
-    return { machines, id, home: printed.home, worker }
+    yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: id })
+    return { machines, devices, id, home: yield* identity.publicKey(), worker }
   })
 
 type Paired = Effect.Success<ReturnType<typeof enrol>>
@@ -254,15 +252,11 @@ const tunnelled = (options: Link.DialOptions) =>
 it.effect("runs a command and reads a file through the link, with only ciphertext on the carrier", () =>
   home(
     Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
-      const printed = yield* invite(machines, id)
+      const gpu = yield* enrol("gpu")
+      const machines = gpu.machines
+      const id = gpu.id
       const MARKER = "plaintext-marker-5f1c"
-      const tunnel = yield* tunnelled({
-        home: printed.home,
-        identity: newWorker(),
-        secret: printed.secret,
-      })
+      const tunnel = yield* tunnelled({ home: gpu.home, identity: gpu.worker })
       const environment = yield* machines.get(id)
       const handle = yield* environment.spawner.spawn(
         ChildProcess.make("/bin/echo", [MARKER], { cwd: `/work/${MARKER}` }),
@@ -314,19 +308,24 @@ it.effect("serves a worker as the machine it paired as, whatever its hello says"
 it.effect("refuses a served link whose proved key its machine replaced before the home served it", () =>
   home(
     Effect.gen(function* () {
-      const gpu = yield* enrol("gpu")
+      const machines = yield* Machines.Service
+      const devices = yield* Devices.Service
+      const identity = yield* Identity.Service
+      const worker = newWorker()
+      const client = yield* devices.createTokenClient({ name: "gpu" })
+      const linkedWorker = yield* devices.linkWorker({ deviceId: client.device.id, key: worker.publicKey, name: "gpu" })
+      const id = Environment.ID.make(linkedWorker.workerId)
       const carrier = yield* wires()
       const serving = yield* Effect.forkChild(Link.serve(carrier.home), { startImmediately: true })
-      const dialing = yield* raw(carrier, { home: gpu.home, identity: gpu.worker })
+      const dialing = yield* raw(carrier, { home: yield* identity.publicKey(), identity: worker })
       yield* dialing.message(HELLO)
       const link = yield* Fiber.join(serving)
       // The handshake is through with the old key, and the machine is paired again before the home serves it.
-      const printed = Option.getOrThrow(Join.decode(yield* gpu.machines.invite(gpu.id, { reach: [], replace: true })))
-      yield* gpu.machines.join({ secret: printed.secret, key: newWorker().publicKey })
-      expect(yield* gpu.machines.connect(link.machine, link.connection).pipe(Effect.flip)).toBeInstanceOf(
+      yield* devices.linkWorker({ deviceId: client.device.id, key: newWorker().publicKey })
+      expect(yield* machines.connect(link.machine, link.connection).pipe(Effect.flip)).toBeInstanceOf(
         Machines.UnknownKey,
       )
-      expect((yield* gpu.machines.list()).find((machine) => machine.id === gpu.id)?.status).toEqual({
+      expect((yield* machines.list()).find((machine) => machine.id === id)?.status).toEqual({
         type: "offline",
       })
     }),
@@ -336,15 +335,9 @@ it.effect("refuses a served link whose proved key its machine replaced before th
 it.effect("carries messages of many frames intact both ways, one whole message after another", () =>
   home(
     Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
-      const printed = yield* invite(machines, id)
-      const tunnel = yield* tunnelled({
-        home: printed.home,
-        identity: newWorker(),
-        secret: printed.secret,
-      })
-      const files = (yield* machines.get(id)).files
+      const gpu = yield* enrol("gpu")
+      const tunnel = yield* tunnelled({ home: gpu.home, identity: gpu.worker })
+      const files = (yield* gpu.machines.get(gpu.id)).files
       const large = new Uint8Array(randomBytes(1024 * 1024))
       yield* files.write("/big", large)
       expect((yield* tunnel.files.read("/big")).bytes).toEqual(large)
@@ -704,14 +697,12 @@ it.effect("reproduces the pinned v1 transcript", () => {
   const inputs = transcript.inputs
   return home(
     Effect.gen(function* () {
-      const machines = yield* Machines.Service
+      const devices = yield* Devices.Service
       const identity = yield* Identity.Service
-      const id = yield* machines.add(inputs.machine)
       const worker = Identity.fromSeed(hex(inputs.worker_seed))
-      const printed = yield* invite(machines, id)
-      // Real invitations are random, so the worker is paired first. The pinned secret is then unknown to the home,
-      // which lets the paired key in, the same path a lost welcome takes: message 3 still carries the secret.
-      yield* Effect.scoped(linked({ home: printed.home, identity: worker, secret: printed.secret }))
+      // The worker is paired first; message 3 still carries the pinned secret for the v1 wire transcript.
+      yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: inputs.machine })
+      const homeKey = yield* identity.publicKey()
       const carrier = yield* wires()
       const serving = yield* Effect.forkChild(
         Link.serve(carrier.home, {
@@ -721,7 +712,7 @@ it.effect("reproduces the pinned v1 transcript", () => {
         { startImmediately: true },
       )
       const dialed = yield* Link.connect(carrier.worker, {
-        home: printed.home,
+        home: homeKey,
         identity: worker,
         secret: hex(inputs.secret),
         static: ok(Noise.keyPair(hex(inputs.worker_static))),

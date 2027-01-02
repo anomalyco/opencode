@@ -11,7 +11,6 @@ import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { describeRefusal, NotSent } from "@opencode/core/machine/driver"
 import { Identity } from "@opencode/core/machine/identity"
-import { Join } from "@opencode/core/machine/join"
 import { Machines } from "@opencode/core/machine/machines"
 import { CloseReason, type CloseReasonCode, P2p } from "@opencode/core/machine/p2p"
 import { DEFAULT_RELAY_URL, type TokenPairTable } from "@opencode/core/machine/p2p-binding"
@@ -209,32 +208,6 @@ const deviceRelays = Effect.gen(function* () {
   if (flag?.relays) return flag.relays
   return yield* baseConfigDeviceRelays
 })
-
-function slugifyWorkerName(proposed: string | null): string {
-  const raw = (proposed ?? "")
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .replace(/-{2,}/g, "-")
-  let base = raw.length >= 2 && /^[a-z]/.test(raw) ? raw.slice(0, 63) : raw.length > 0 ? `w-${raw}`.slice(0, 63) : "worker"
-  base = base.replace(/-+$/, "")
-  if (base.length < 2 || base === "local" || Workspace.isID(base) || !Schema.is(Machines.Name)(base)) {
-    base = "worker"
-  }
-  return base
-}
-
-function deduplicateWorkerName(base: string, existing: ReadonlySet<string>): string {
-  if (!existing.has(base) && base !== "local" && !Workspace.isID(base) && Schema.is(Machines.Name)(base)) return base
-  for (let i = 2; i < 10_000; i++) {
-    const suffix = `-${i}`
-    const candidate = `${base.slice(0, 63 - suffix.length).replace(/-+$/, "")}${suffix}`
-    if (!existing.has(candidate) && candidate !== "local" && !Workspace.isID(candidate) && Schema.is(Machines.Name)(candidate)) {
-      return candidate
-    }
-  }
-  return `${base.slice(0, 50)}-${crypto.randomUUID().slice(0, 8)}`
-}
 
 const PAIR_PUBLISH_TIMEOUT_MS = 2_500
 
@@ -484,7 +457,6 @@ export namespace DeviceP2p {
                   return { ok: false, reason: preDenied }
                 }
 
-                let createdWorkerId: Environment.ID | undefined
                 const enrolled = await runPromise(
                   devices
                     .enrollP2pDevice({
@@ -493,39 +465,6 @@ export namespace DeviceP2p {
                       name: req.name,
                       platform: req.platform,
                       ...(entry.workerName !== undefined ? { fixedWorkerName: entry.workerName } : {}),
-                      lookupWorkerByKey: (keyB64) =>
-                        machines.identify(Buffer.from(keyB64, "base64url")).pipe(
-                          Effect.map((id) => ({ id, name: id })),
-                          Effect.orElseSucceed(() => undefined),
-                        ),
-                      enrollWorker: (input) =>
-                        Effect.gen(function* () {
-                          const existingList = yield* machines.list()
-                          const existingNames = new Set(existingList.map((m) => m.id as string))
-                          const chosenName =
-                            input.fixedWorkerName ??
-                            deduplicateWorkerName(slugifyWorkerName(input.proposedName), existingNames)
-                          const id = yield* machines.add(chosenName).pipe(
-                            Effect.tap((added) =>
-                              Effect.sync(() => {
-                                createdWorkerId = added
-                              }),
-                            ),
-                            Effect.catchTag("Machines.AlreadyExists", (e) => Effect.succeed(e.machine)),
-                            Effect.orDie,
-                          )
-                          const joinStr = yield* machines.invite(id, { reach: [] }).pipe(Effect.orDie)
-                          const decoded = Option.getOrUndefined(Join.decode(joinStr))
-                          if (!decoded) return yield* Effect.die(new Error("Failed to decode internal worker invite"))
-                          yield* machines.join({ secret: decoded.secret, key: input.key }).pipe(Effect.orDie)
-                          return { id, assignedName: id }
-                        }).pipe(
-                          Effect.onError(() =>
-                            createdWorkerId !== undefined
-                              ? machines.remove(createdWorkerId).pipe(Effect.ignore)
-                              : Effect.void,
-                          ),
-                        ),
                     })
                     .pipe(
                       Effect.match({
@@ -554,13 +493,7 @@ export namespace DeviceP2p {
                   if (rolledBack) return
                   rolledBack = true
                   if (res.alreadyEnrolled) return
-                  await runPromise(
-                    devices
-                      .remove(res.id, {
-                        removeWorker: (workerId) => machines.remove(Environment.ID.make(workerId)),
-                      })
-                      .pipe(Effect.ignore),
-                  )
+                  await runPromise(devices.remove(res.id).pipe(Effect.ignore))
                 }
 
                 const postDenied = await checkAllowed()
@@ -973,13 +906,7 @@ export const makeDevice = Effect.gen(function* () {
 
       const workerList = yield* machines.list()
       const workerById = new Map(workerList.map((w) => [w.id as string, w]))
-      const workerSummaries = workerList.map((w) => ({
-        id: w.id as string,
-        name: w.id as string,
-        platform: w.status.type === "online" ? `${w.status.os}/${w.status.arch}` : null,
-      }))
-
-      const unified = yield* devices.list(workerSummaries, { currentDeviceId })
+      const unified = yield* devices.list({ currentDeviceId })
 
       const data: Device.Info[] = unified.map((item) => {
         const isWorkerOnly = !item.legacy && !item.capabilities.includes("client") && item.capabilities.includes("worker")
@@ -988,16 +915,14 @@ export const makeDevice = Effect.gen(function* () {
 
         let status: Device.Status
         if (item.legacy) {
-          const legacy = devices.getLegacyToken(item.id)
           const trackedActive =
             streamTracker.activeCount(item.id) > 0 ||
-            (legacy !== undefined && streamTracker.activeCount(legacy.tokenHash) > 0)
+            (item.tokenHash !== undefined && streamTracker.activeCount(item.tokenHash) > 0)
           status =
             trackedActive || item.current === true ? { type: "online", connection: { type: "http" } } : { type: "offline" }
         } else if (isWorkerOnly) {
           status = worker ? toDeviceStatus(worker.status) : { type: "offline" }
         } else {
-          const client = devices.getClient(item.id)
           const p2pActive = p2p.activeConnections(item.id) > 0
           const trackedActive = streamTracker.activeCount(item.id) > 0
           if (worker?.status.type === "online") {
@@ -1005,7 +930,7 @@ export const makeDevice = Effect.gen(function* () {
           } else if (p2pActive) {
             status = { type: "online", connection: { type: "p2p" } }
           } else if (trackedActive || item.current === true) {
-            status = { type: "online", connection: { type: client?.key ? "p2p" : "http" } }
+            status = { type: "online", connection: { type: item.hasClientKey ? "p2p" : "http" } }
           } else if (worker?.status.type === "incompatible") {
             status = worker.status
           } else {
@@ -1037,9 +962,7 @@ export const makeDevice = Effect.gen(function* () {
 
     remove: Effect.fn("DeviceHandler.remove")(function* (id: string) {
       yield* requireEnabled
-      const removed = yield* devices.remove(id, {
-        removeWorker: (workerId) => machines.remove(Environment.ID.make(workerId)),
-      })
+      const removed = yield* devices.remove(id)
       if (!removed) {
         return yield* new DeviceNotFoundError({ device: id, message: `No device with id ${JSON.stringify(id)}.` })
       }
@@ -1093,42 +1016,6 @@ export const makeDevice = Effect.gen(function* () {
           key: keyBytes,
           name: payload.name,
           platform: payload.platform,
-          lookupWorkerByKey: (keyB64) =>
-            machines.identify(Buffer.from(keyB64, "base64url")).pipe(
-              Effect.map((id) => ({ id, name: id })),
-              Effect.orElseSucceed(() => undefined),
-            ),
-          enrollWorker: (input) =>
-            Effect.gen(function* () {
-              let targetId: Environment.ID
-              if (input.existingWorkerId !== null) {
-                targetId = Environment.ID.make(input.existingWorkerId)
-              } else {
-                const existingList = yield* machines.list()
-                const existingNames = new Set(existingList.map((m) => m.id as string))
-                const chosenName = deduplicateWorkerName(slugifyWorkerName(input.proposedName), existingNames)
-                targetId = yield* machines.add(chosenName).pipe(
-                  Effect.catchTag("Machines.AlreadyExists", (e) => Effect.succeed(e.machine)),
-                  Effect.orDie,
-                )
-              }
-
-              const joinStr = yield* machines
-                .invite(targetId, { reach: [], replace: input.existingWorkerId !== null })
-                .pipe(
-                  Effect.catchTag("Machines.NotFound", () =>
-                    machines.add(targetId).pipe(
-                      Effect.catchTag("Machines.AlreadyExists", (e) => Effect.succeed(e.machine)),
-                      Effect.flatMap((addedId) => machines.invite(addedId, { reach: [] })),
-                    ),
-                  ),
-                  Effect.orDie,
-                )
-              const decoded = Option.getOrUndefined(Join.decode(joinStr))
-              if (!decoded) return yield* Effect.die(new Error("Failed to decode internal worker invite"))
-              yield* machines.join({ secret: decoded.secret, key: input.key }).pipe(Effect.orDie)
-              return { id: targetId, assignedName: targetId }
-            }),
         })
         .pipe(
           Effect.catchTags({
@@ -1176,9 +1063,7 @@ export const makeDevice = Effect.gen(function* () {
     ) {
       const principal = yield* requirePairedClientPrincipal(request)
       yield* devices
-        .unlinkWorker(principal.deviceId, {
-          removeWorker: (workerId) => machines.remove(Environment.ID.make(workerId)),
-        })
+        .unlinkWorker(principal.deviceId)
         .pipe(Effect.catchTag("Devices.ClientNotFound", (err) => Effect.fail(new ForbiddenError({ message: err.message }))))
       return HttpApiSchema.NoContent.make()
     }),

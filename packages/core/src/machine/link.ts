@@ -156,17 +156,11 @@ type Authenticate = (peer: {
   readonly secret: Uint8Array
 }) => Effect.Effect<Environment.ID, Refused>
 
-// A key the home already knows is a reconnect whatever else the message carries; an unknown key needs a valid secret.
+// A key the home already knows is a reconnect whatever else the message carries; unknown keys are refused.
 const authenticateMachine =
   (machines: Machines.Interface): Authenticate =>
   (peer) =>
-    machines.identify(peer.key).pipe(
-      Effect.catch(() => {
-        if (peer.hasSecret)
-          return machines.join({ secret: peer.secret, key: peer.key }).pipe(Effect.mapError(() => new Refused()))
-        return Effect.fail(new Refused())
-      }),
-    )
+    machines.identify(peer.key).pipe(Effect.mapError(() => new Refused()))
 
 /**
  * Logs why this side refused a handshake, then fails with the bare `Refused`: the peer still learns nothing. Defects

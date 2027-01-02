@@ -1016,6 +1016,130 @@ describe("DatabaseMigration", () => {
     )
   })
 
+  test("merges machine, device_client, and device_legacy_token into device", async () => {
+    await run(
+      Effect.gen(function* () {
+        const db = yield* makeDb
+        const targetIdx = migrations.findIndex((m) => m.id === "20270102042713_device_table")
+        expect(targetIdx).toBeGreaterThan(0)
+        yield* DatabaseMigration.applyOnly(db, migrations.slice(0, targetIdx))
+
+        // Linked client + worker (machine.key wins over stale device_client.worker_key).
+        yield* db.run(sql`INSERT INTO machine (id, key, time_created) VALUES ('mac-studio', 'wkey-linked-fresh', 100)`)
+        yield* db.run(sql`
+          INSERT INTO device_client (id, name, role, platform, key, token_hash, worker_id, worker_key, time_created, time_last_seen)
+          VALUES ('dev_linked', 'Mac Studio', 'desktop', 'darwin/arm64', 'ckey-linked', NULL, 'mac-studio', 'wkey-linked-stale', 110, 200)
+        `)
+        // Client-only token device.
+        yield* db.run(sql`
+          INSERT INTO device_client (id, name, role, platform, key, token_hash, worker_id, worker_key, time_created, time_last_seen)
+          VALUES ('dev_phone', 'iPhone', 'client', 'ios', NULL, 'hash-phone', NULL, NULL, 120, 220)
+        `)
+        // Standalone paired and unpaired workers.
+        yield* db.run(sql`INSERT INTO machine (id, key, time_created) VALUES ('apollo', 'wkey-apollo', 130)`)
+        yield* db.run(sql`INSERT INTO machine (id, key, time_created) VALUES ('pending-box', NULL, 140)`)
+        // Active and revoked legacy tokens.
+        yield* db.run(sql`
+          INSERT INTO device_legacy_token (id, token_hash, user_agent, first_seen, last_seen, revoked_at)
+          VALUES ('old_active', 'hash-old-1', 'OpenCode-iOS/1.0', 150, 250, NULL)
+        `)
+        yield* db.run(sql`
+          INSERT INTO device_legacy_token (id, token_hash, user_agent, first_seen, last_seen, revoked_at)
+          VALUES ('old_revoked', 'hash-old-2', 'OpenCode-Web/1.0', 160, 260, 300)
+        `)
+
+        yield* DatabaseMigration.applyOnly(db, migrations.slice(targetIdx))
+
+        const oldTables = yield* db.all<{ name: string }>(sql`
+          SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('machine', 'device_client', 'device_legacy_token')
+        `)
+        expect(oldTables).toEqual([])
+
+        const rows = yield* db.all<Record<string, unknown>>(sql`SELECT * FROM device ORDER BY time_created`)
+        expect(rows).toHaveLength(6)
+        expect(rows[0]).toEqual({
+          id: "dev_linked",
+          name: "Mac Studio",
+          worker_name: "mac-studio",
+          platform: "darwin/arm64",
+          client_key: "ckey-linked",
+          worker_key: "wkey-linked-fresh",
+          token_hash: null,
+          legacy: 0,
+          time_revoked: null,
+          time_created: 110,
+          time_last_seen: 200,
+        })
+        expect(rows[1]).toEqual({
+          id: "dev_phone",
+          name: "iPhone",
+          worker_name: null,
+          platform: "ios",
+          client_key: null,
+          worker_key: null,
+          token_hash: "hash-phone",
+          legacy: 0,
+          time_revoked: null,
+          time_created: 120,
+          time_last_seen: 220,
+        })
+        expect(rows[2]).toMatchObject({
+          name: null,
+          worker_name: "apollo",
+          client_key: null,
+          worker_key: "wkey-apollo",
+          legacy: 0,
+          time_created: 130,
+          time_last_seen: null,
+        })
+        expect(String(rows[2].id).startsWith("dev_")).toBe(true)
+        expect(rows[3]).toMatchObject({
+          worker_name: "pending-box",
+          worker_key: null,
+          legacy: 0,
+          time_created: 140,
+        })
+        expect(String(rows[3].id).startsWith("dev_")).toBe(true)
+        expect(rows[4]).toEqual({
+          id: "old_active",
+          name: null,
+          worker_name: null,
+          platform: "OpenCode-iOS/1.0",
+          client_key: null,
+          worker_key: null,
+          token_hash: "hash-old-1",
+          legacy: 1,
+          time_revoked: null,
+          time_created: 150,
+          time_last_seen: 250,
+        })
+        expect(rows[5]).toEqual({
+          id: "old_revoked",
+          name: null,
+          worker_name: null,
+          platform: "OpenCode-Web/1.0",
+          client_key: null,
+          worker_key: null,
+          token_hash: "hash-old-2",
+          legacy: 1,
+          time_revoked: 300,
+          time_created: 160,
+          time_last_seen: 260,
+        })
+
+        const indexes = (yield* db.all<{ name: string }>(sql`
+          SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'device' AND name LIKE 'device_%' ORDER BY name
+        `)).map((row) => row.name)
+        expect(indexes).toEqual([
+          "device_client_key_idx",
+          "device_token_hash_idx",
+          "device_worker_key_idx",
+          "device_worker_name_idx",
+        ])
+      }),
+    )
+  })
+
   test("imports an existing Drizzle migration journal once", async () => {
     await run(
       Effect.gen(function* () {

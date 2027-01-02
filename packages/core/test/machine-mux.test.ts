@@ -7,7 +7,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machine } from "@opencode/core/machine/index"
 import { Machines } from "@opencode/core/machine/machines"
@@ -23,7 +23,7 @@ const fromHex = (value: string) => new Uint8Array(Buffer.from(value, "hex"))
 const toHex = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex")
 
 const layers = (directory: string) =>
-  AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Devices.node, Machines.node, Identity.node]), [
     Global.node.replace(
       Global.layerWith({
         data: directory,
@@ -39,7 +39,7 @@ const layers = (directory: string) =>
     Database.node.replace(Database.configured({ path: path.join(directory, "opencode.db") })),
   ])
 
-const home = <A, E>(body: Effect.Effect<A, E, Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
+const home = <A, E>(body: Effect.Effect<A, E, Devices.Service | Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     if (seed)
@@ -81,12 +81,12 @@ const wires = (options?: { readonly onHomeSend?: (bytes: Uint8Array) => void }) 
 const enrol = (name: string) =>
   Effect.gen(function* () {
     const machines = yield* Machines.Service
+    const devices = yield* Devices.Service
+    const identity = yield* Identity.Service
     const id = yield* machines.add(name)
-    const join = yield* machines.invite(id, { reach: [{ type: "url", url: "ws://127.0.0.1:4096" }] })
-    const decoded = Join.decode(join)
-    if (decoded._tag !== "Some") throw new Error("Failed to decode join")
     const worker = Identity.fromSeed(randomBytes(32))
-    return { machines, id, home: decoded.value.home, secret: decoded.value.secret, worker }
+    yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: id })
+    return { machines, id, home: yield* identity.publicKey(), worker }
   })
 
 const HELLO_V4: Machine.Hello & { readonly protocol: 4 } = {
@@ -201,7 +201,6 @@ it.effect("serves protocol 4 mux-v1 links with binary bulk-read, bulk-write, str
       const worker = yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         onOpen: makeBulkHandler(workerFiles),
       })
@@ -279,7 +278,6 @@ it.effect("preempts active multi-MiB bulk writes with control channel 1 frames a
       const worker = yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         onOpen: makeBulkHandler(workerFiles),
       })
@@ -338,7 +336,6 @@ it.effect("persists and resumes protocol 4 links across Durable Object hibernati
       const worker = yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         onOpen: makeBulkHandler(workerFiles),
       })
@@ -500,7 +497,6 @@ it.effect("handles 6 concurrent bulk reads and writes under WORKERD_BUDGETS with
       yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         budgets: Mux.WORKERD_BUDGETS,
         onOpen: makeBulkHandler(workerFiles),
@@ -547,7 +543,6 @@ it.effect("closes bulk-read channel on early Stream.take(1) and restores DO hibe
       yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: {
           ...HELLO_V4,
           home: "/Users/very-long-username-for-attachment-size-budget-test/workspace/home",
@@ -592,7 +587,6 @@ it.effect("aborts blocked bulk-write promptly when worker returns an error mid-s
       yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         onOpen: (incoming) =>
           Effect.gen(function* () {
@@ -636,7 +630,6 @@ it.effect("honors StreamOptions offset and bytesToRead (including bytesToRead: 0
       yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         onOpen: makeBulkHandler(workerFiles),
       })
@@ -677,7 +670,6 @@ it.effect("delivers >512 KiB multi-frame control message cleanly after queued co
       const workerMux = yield* Link.connectMux(carrier.worker, {
         home: paired.home,
         identity: paired.worker,
-        secret: paired.secret,
         hello: HELLO_V4,
         onOpen: makeBulkHandler(workerFiles),
       })

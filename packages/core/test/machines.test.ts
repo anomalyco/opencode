@@ -2,14 +2,12 @@ import { expect } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Environment } from "@opencode/core/environment/index"
-import { KV } from "@opencode/core/kv"
 import { Identity } from "@opencode/core/machine/identity"
-import { Join } from "@opencode/core/machine/join"
 import { Machine } from "@opencode/core/machine/index"
 import { Machines } from "@opencode/core/machine/machines"
 import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { MachineTable } from "@opencode/core/machine/sql"
+import { Devices, DeviceTable } from "@opencode/core/device/index"
 import { eq } from "drizzle-orm"
 import { randomBytes } from "node:crypto"
 import path from "node:path"
@@ -28,7 +26,6 @@ import {
   Stream,
 } from "effect"
 import { ChildProcess } from "effect/process"
-import { TestClock } from "effect/testing"
 import { makePeers, makeWorker, type Peers } from "./fixture/machine-worker"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it, testEffect } from "./lib/effect"
@@ -71,83 +68,13 @@ const tempGlobal = (directory: string) =>
   )
 
 const buildLayers = (directory: string, replacements: LayerNode.Replacements) =>
-  AppNodeBuilder.build(LayerNode.group([Database.node, KV.node, Machines.node, Identity.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Devices.node, Machines.node, Identity.node]), [
     tempGlobal(directory),
     ...replacements,
   ])
 
 const tempLayers = (directory: string) =>
   buildLayers(directory, [Database.node.replace(Database.configured({ path: path.join(directory, "opencode.db") }))])
-
-// Holds the first write of a `join` or the delete of a `remove` so a test can interleave another call while it waits.
-const holdBuilder = <T extends object>(
-  builder: T,
-  gate: Deferred.Deferred<void>,
-  entered: Deferred.Deferred<void>,
-): T =>
-  new Proxy(builder, {
-    get(target, property) {
-      const value = (target as unknown as Record<PropertyKey, unknown>)[property]
-      if (typeof value !== "function") return value
-      const call = value as (...args: unknown[]) => unknown
-      if (property === "get" || property === "run")
-        return (...args: unknown[]) =>
-          Deferred.succeed(entered, undefined).pipe(
-            Effect.andThen(Deferred.await(gate)),
-            Effect.andThen(call.apply(target, args) as Effect.Effect<unknown>),
-          )
-      return (...args: unknown[]) => holdBuilder(call.apply(target, args) as object, gate, entered)
-    },
-  })
-
-const holdWrites = (db: Database.Interface["db"], gate: Deferred.Deferred<void>, entered: Deferred.Deferred<void>) =>
-  new Proxy(db, {
-    get(target, property) {
-      const value = (target as unknown as Record<PropertyKey, unknown>)[property]
-      if (typeof value !== "function") return value
-      const call = value as (...args: unknown[]) => unknown
-      // KV writes pass through: a join spends its join string before it reaches the machine table.
-      if (property === "update" || property === "delete")
-        return (...args: unknown[]) =>
-          args[0] === MachineTable
-            ? holdBuilder(call.apply(target, args) as object, gate, entered)
-            : call.apply(target, args)
-      return call.bind(target)
-    },
-  })
-
-const gatedDatabase = (directory: string, gate: Deferred.Deferred<void>, entered: Deferred.Deferred<void>) =>
-  Layer.effect(
-    Database.Service,
-    Effect.gen(function* () {
-      const real = yield* Database.Service
-      return Database.Service.of({ db: holdWrites(real.db, gate, entered) })
-    }),
-  ).pipe(
-    Layer.provide(
-      Database.layer({ path: path.join(directory, "opencode.db") }).pipe(
-        Layer.provide(Layer.succeed(Global.Service, Global.make({ data: directory, state: directory }))),
-      ),
-    ),
-  )
-
-const gatedIdentity = (key: Uint8Array, gate: Deferred.Deferred<void>, entered: Deferred.Deferred<void>) => {
-  let calls = 0
-  return Layer.succeed(Identity.Service, {
-    // The first invite loads the key as usual; the second parks between its yields and its checks.
-    publicKey: () =>
-      Effect.suspend(() => {
-        calls++
-        if (calls < 2) return Effect.succeed(key)
-        return Deferred.succeed(entered, undefined).pipe(
-          Effect.andThen(Deferred.await(gate)),
-          Effect.andThen(Effect.succeed(key)),
-        )
-      }),
-    sign: () => Effect.die("unused"),
-    seed: () => Effect.die("unused"),
-  })
-}
 
 const service = testEffect(AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node])))
 
@@ -392,377 +319,6 @@ it.effect("reports a machine another process added to the same database", () =>
   }),
 )
 
-const invite = (machines: Machines.Interface, id: Environment.ID, replace = false) =>
-  machines
-    .invite(id, { reach: [{ type: "url", url: "https://home.example" }], replace })
-    .pipe(Effect.map((text) => Option.getOrThrow(Join.decode(text))))
-
-it.effect("pairs a machine from a printed join string and identifies it after a rebuild", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const layers = tempLayers(tmp.path)
-    const key = new Uint8Array(32).fill(9)
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const printed = yield* invite(machines, id)
-        expect(printed.home).toEqual(yield* (yield* Identity.Service).publicKey())
-        expect(printed.reach).toEqual([{ type: "url", url: "https://home.example" }])
-        expect(yield* machines.join({ secret: printed.secret, key })).toBe(id)
-        expect(yield* machines.list()).toEqual([Machines.Info.make({ id, status: { type: "offline" } })])
-        expect(yield* machines.identify(key)).toBe(id)
-        const worker = yield* dial(machines, id)
-        yield* worker.restore
-        expect(yield* machines.list()).toEqual([
-          Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
-        ])
-        yield* worker.cut
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-    yield* Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      expect(yield* machines.identify(key)).toBe(machineID("gpu"))
-      expect((yield* machines.list())[0]?.status.type).toBe("offline")
-    }).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
-it.effect("honours a join string printed before the service was rebuilt and spends it once", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const layers = tempLayers(tmp.path)
-    const key = new Uint8Array(32).fill(9)
-    const printed = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        return yield* invite(machines, id)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-    // A cold service, as after a Durable Object eviction, still honours the string the old one printed.
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        expect(yield* machines.join({ secret: printed.secret, key })).toBe(machineID("gpu"))
-        expect(
-          yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(7) }).pipe(Effect.flip),
-        ).toBeInstanceOf(Machines.InvalidJoin)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-    // Spent on the KV side too: a third service cannot redeem it again.
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        expect(yield* machines.identify(key)).toBe(machineID("gpu"))
-        expect(
-          yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(7) }).pipe(Effect.flip),
-        ).toBeInstanceOf(Machines.InvalidJoin)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
-it.effect("clears a stored join string when its machine is removed", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const layers = tempLayers(tmp.path)
-    const printed = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const printed = yield* invite(machines, id)
-        yield* machines.remove(id)
-        return printed
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        yield* machines.add("gpu")
-        expect(
-          yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(9) }).pipe(Effect.flip),
-        ).toBeInstanceOf(Machines.InvalidJoin)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
-it.effect("refuses a stored join string that expired while the service was away", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const layers = tempLayers(tmp.path)
-    const printed = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const printed = yield* invite(machines, id)
-        yield* TestClock.adjust("6 minutes")
-        return printed
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        expect(
-          yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(9) }).pipe(Effect.flip),
-        ).toBeInstanceOf(Machines.InvalidJoin)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
-it.effect("spends a join secret once, expires it and refuses a stranger, all as one error", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const key = new Uint8Array(32).fill(9)
-        const printed = yield* invite(machines, id)
-        const stranger = yield* machines.join({ secret: new Uint8Array(32).fill(8), key }).pipe(Effect.flip)
-        yield* machines.join({ secret: printed.secret, key })
-        const again = yield* machines.join({ secret: printed.secret, key }).pipe(Effect.flip)
-        // The stranger's try did not spend the real secret above, which joined once.
-        expect(stranger).toBeInstanceOf(Machines.InvalidJoin)
-        expect(again).toBeInstanceOf(Machines.InvalidJoin)
-        expect(again.message).toBe(stranger.message)
-
-        const late = yield* invite(machines, id, true)
-        yield* TestClock.adjust("6 minutes")
-        const expired = yield* machines.join({ secret: late.secret, key }).pipe(Effect.flip)
-        expect(expired).toBeInstanceOf(Machines.InvalidJoin)
-        expect(expired.message).toBe(stranger.message)
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("refuses an oversized join string before writing KV or clobbering an existing invite", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const kv = yield* KV.Service
-        const id = yield* machines.add("gpu")
-        const oversized = [{ type: "url" as const, url: "https://home.example/" + "a".repeat(4_000) }]
-
-        expect(yield* machines.invite(id, { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(Machines.JoinTooLong)
-        expect((yield* kv.scan({ prefix: "machine.invite:" })).entries).toEqual([])
-        expect(yield* machines.invite(machineID("ghost"), { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(
-          Machines.NotFound,
-        )
-
-        // A subsequent oversized invite preserves the existing valid invitation; paired precedence beats JoinTooLong.
-        const valid = yield* invite(machines, id)
-        expect(yield* machines.invite(id, { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(Machines.JoinTooLong)
-        expect(yield* machines.join({ secret: valid.secret, key: new Uint8Array(32).fill(9) })).toBe(id)
-        expect(yield* machines.invite(id, { reach: oversized }).pipe(Effect.flip)).toBeInstanceOf(
-          Machines.AlreadyPaired,
-        )
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("invalidates the older join string when a machine is invited again", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const key = new Uint8Array(32).fill(9)
-        const first = yield* invite(machines, id)
-        const second = yield* invite(machines, id)
-        expect(yield* machines.join({ secret: first.secret, key }).pipe(Effect.flip)).toBeInstanceOf(
-          Machines.InvalidJoin,
-        )
-        expect(yield* machines.join({ secret: second.secret, key })).toBe(id)
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("replaces a paired machine's key only when asked, and the old key stops identifying it", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const old = new Uint8Array(32).fill(9)
-        const next = new Uint8Array(32).fill(7)
-        yield* machines.join({ secret: (yield* invite(machines, id)).secret, key: old })
-        expect(yield* invite(machines, id).pipe(Effect.flip)).toBeInstanceOf(Machines.AlreadyPaired)
-        yield* machines.join({ secret: (yield* invite(machines, id, true)).secret, key: next })
-        expect(yield* machines.identify(old).pipe(Effect.flip)).toBeInstanceOf(Machines.UnknownKey)
-        expect(yield* machines.identify(next)).toBe(id)
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("refuses a key another machine already wears and spends the refused secret", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const gpu = yield* machines.add("gpu")
-        const box = yield* machines.add("box")
-        const key = new Uint8Array(32).fill(9)
-        yield* machines.join({ secret: (yield* invite(machines, gpu)).secret, key })
-        const printed = yield* invite(machines, box)
-        expect(yield* machines.join({ secret: printed.secret, key }).pipe(Effect.flip)).toBeInstanceOf(
-          Machines.InvalidJoin,
-        )
-        expect(
-          yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(7) }).pipe(Effect.flip),
-        ).toBeInstanceOf(Machines.InvalidJoin)
-        expect(yield* machines.identify(key)).toBe(gpu)
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("refuses a key that is not 32 bytes without spending the secret", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const gpu = yield* machines.add("gpu")
-        const printed = yield* invite(machines, gpu)
-        for (const key of [new Uint8Array(), new Uint8Array(31).fill(9), new Uint8Array(33).fill(9)])
-          expect(yield* machines.join({ secret: printed.secret, key }).pipe(Effect.flip)).toBeInstanceOf(
-            Machines.InvalidJoin,
-          )
-        expect(yield* machines.identify(new Uint8Array()).pipe(Effect.flip)).toBeInstanceOf(Machines.UnknownKey)
-        expect(yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(9) })).toBe(gpu)
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("drops a pending join string when the machine is removed and refuses work for a stranger", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const printed = yield* invite(machines, id)
-        yield* machines.remove(id)
-        // A fresh machine of the same name would accept the old secret if removal had left it pending.
-        yield* machines.add("gpu")
-        expect(
-          yield* machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(9) }).pipe(Effect.flip),
-        ).toBeInstanceOf(Machines.InvalidJoin)
-        expect(yield* invite(machines, machineID("ghost")).pipe(Effect.flip)).toBeInstanceOf(Machines.NotFound)
-        expect(yield* machines.identify(new Uint8Array(32).fill(9)).pipe(Effect.flip)).toBeInstanceOf(
-          Machines.UnknownKey,
-        )
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
-
-it.effect("refuses an invite whose machine is paired while it loads the home key", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const gate = yield* Deferred.make<void>()
-    const entered = yield* Deferred.make<void>()
-    const layers = buildLayers(tmp.path, [
-      Database.node.replace(Database.configured({ path: path.join(tmp.path, "opencode.db") })),
-      Identity.node.replace(gatedIdentity(new Uint8Array(32).fill(5), gate, entered)),
-    ])
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const first = yield* invite(machines, id)
-        const pending = yield* Effect.forkChild(
-          machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] }),
-          {
-            startImmediately: true,
-          },
-        )
-        yield* Deferred.await(entered)
-        const key = new Uint8Array(32).fill(9)
-        yield* machines.join({ secret: first.secret, key })
-        yield* Deferred.succeed(gate, undefined)
-        const late = yield* Fiber.join(pending).pipe(Effect.exit)
-        expect(late._tag === "Failure" && Cause.squash(late.cause)).toBeInstanceOf(Machines.AlreadyPaired)
-        expect(yield* machines.identify(key)).toBe(id)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
-it.effect("never pairs two joins when the name is invited again mid-join", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const gate = yield* Deferred.make<void>()
-    const entered = yield* Deferred.make<void>()
-    const layers = buildLayers(tmp.path, [Database.node.replace(gatedDatabase(tmp.path, gate, entered))])
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const first = yield* invite(machines, id)
-        const oldKey = new Uint8Array(32).fill(9)
-        const joining = yield* Effect.forkChild(machines.join({ secret: first.secret, key: oldKey }), {
-          startImmediately: true,
-        })
-        yield* Deferred.await(entered)
-        const second = yield* invite(machines, id)
-        const newKey = new Uint8Array(32).fill(7)
-        const later = yield* Effect.forkChild(machines.join({ secret: second.secret, key: newKey }), {
-          startImmediately: true,
-        })
-        yield* Deferred.succeed(gate, undefined)
-        expect(yield* Fiber.join(joining)).toBe(id)
-        const late = yield* Fiber.join(later).pipe(Effect.exit)
-        expect(late._tag === "Failure" && Cause.squash(late.cause)).toBeInstanceOf(Machines.InvalidJoin)
-        expect(yield* machines.identify(oldKey)).toBe(id)
-        expect(yield* machines.identify(newKey).pipe(Effect.flip)).toBeInstanceOf(Machines.UnknownKey)
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
-it.effect("fails a join that was in flight when its machine was removed and re-added", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    const gate = yield* Deferred.make<void>()
-    const entered = yield* Deferred.make<void>()
-    const layers = buildLayers(tmp.path, [Database.node.replace(gatedDatabase(tmp.path, gate, entered))])
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        const id = yield* machines.add("gpu")
-        const printed = yield* invite(machines, id)
-        const removing = yield* Effect.forkChild(machines.remove(id), { startImmediately: true })
-        yield* Deferred.await(entered)
-        const reading = yield* Effect.forkChild(machines.add("gpu"), { startImmediately: true })
-        const joining = yield* Effect.forkChild(
-          machines.join({ secret: printed.secret, key: new Uint8Array(32).fill(9) }),
-          { startImmediately: true },
-        )
-        yield* Deferred.succeed(gate, undefined)
-        yield* Fiber.join(removing)
-        expect(yield* Fiber.join(reading)).toBe(id)
-        const late = yield* Fiber.join(joining).pipe(Effect.exit)
-        expect(late._tag === "Failure" && Cause.squash(late.cause)).toBeInstanceOf(Machines.InvalidJoin)
-        expect((yield* machines.list()).map((machine) => machine.status.type)).toEqual(["unpaired"])
-      }),
-    ).pipe(Effect.provide(layers, { local: true }))
-  }),
-)
-
 /**
  * Runs `effect` one runtime operation at a time and interrupts it after `steps` of them. Returns false when it finished
  * first, so a caller stepping `steps` up from 0 has interrupted it between every two operations it makes.
@@ -802,35 +358,12 @@ const stored = (id: Environment.ID) =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     return yield* db
-      .select({ key: MachineTable.key })
-      .from(MachineTable)
-      .where(eq(MachineTable.id, id))
+      .select({ key: DeviceTable.worker_key })
+      .from(DeviceTable)
+      .where(eq(DeviceTable.worker_name, id))
       .get()
       .pipe(Effect.orDie)
   })
-
-it.effect("an interrupted join leaves the machine paired on disk and in memory, or its invitation still good", () =>
-  Effect.gen(function* () {
-    const tmp = yield* tmpdirScoped()
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        const machines = yield* Machines.Service
-        let steps = 0
-        for (; steps < 10_000; steps++) {
-          const id = yield* machines.add(`gpu-${steps}`)
-          const printed = yield* invite(machines, id)
-          const key = new Uint8Array(randomBytes(32))
-          if (!(yield* interruptAfter(machines.join({ secret: printed.secret, key }), steps))) break
-          const paired = Option.isSome(yield* machines.identify(key).pipe(Effect.option))
-          expect([steps, paired]).toEqual([steps, (yield* stored(id))?.key != null])
-          if (!paired) expect(yield* machines.join({ secret: printed.secret, key })).toBe(id)
-        }
-        expect(steps).toBeGreaterThan(10)
-        expect(steps).toBeLessThan(10_000)
-      }),
-    ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
-  }),
-)
 
 it.effect("an interrupted remove forgets the machine on disk and in memory, or in neither", () =>
   Effect.gen(function* () {
@@ -838,11 +371,12 @@ it.effect("an interrupted remove forgets the machine on disk and in memory, or i
     yield* Effect.scoped(
       Effect.gen(function* () {
         const machines = yield* Machines.Service
+        const devices = yield* Devices.Service
         let steps = 0
         for (; steps < 10_000; steps++) {
           const id = yield* machines.add(`gpu-${steps}`)
           const key = new Uint8Array(randomBytes(32))
-          yield* machines.join({ secret: (yield* invite(machines, id)).secret, key })
+          yield* devices.enrollP2pDevice({ role: "worker", key, fixedWorkerName: id })
           if (!(yield* interruptAfter(machines.remove(id), steps))) break
           const known = (yield* machines.list()).some((machine) => machine.id === id)
           const paired = Option.isSome(yield* machines.identify(key).pipe(Effect.option))
@@ -879,10 +413,10 @@ it.effect("an interrupted add knows the machine on disk and in memory, or in nei
 /** A paired machine whose fake worker reaches the others through `peers`, and that machine's key as the home stores it. */
 const pairedPeer = (machines: Machines.Interface, name: string, peers: Peers) =>
   Effect.gen(function* () {
+    const devices = yield* Devices.Service
     const id = yield* machines.add(name)
-    const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
     const key = randomBytes(32)
-    yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key })
+    yield* devices.enrollP2pDevice({ role: "worker", key, fixedWorkerName: id })
     const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, peers)
     yield* worker.restore
     return { id, worker, key: key.toString("base64url"), files: Environment.makeFiles(worker.files) }
@@ -1026,8 +560,15 @@ it.effect("disconnects and unlinks a machine whose key is replaced", () =>
     yield* Effect.scoped(
       Effect.gen(function* () {
         const machines = yield* Machines.Service
+        const devices = yield* Devices.Service
         const peers = makePeers()
-        const gpu = yield* pairedPeer(machines, "gpu", peers)
+        const gpuClient = yield* devices.createTokenClient({ name: "gpu" })
+        const gpuKey = randomBytes(32)
+        const gpuLinked = yield* devices.linkWorker({ deviceId: gpuClient.device.id, key: gpuKey, name: "gpu" })
+        const gpuId = machineID(gpuLinked.workerId)
+        const gpuWorker = yield* makeWorker({ connect: (connection) => machines.connect(gpuId, connection) }, peers)
+        yield* gpuWorker.restore
+        const gpu = { id: gpuId, worker: gpuWorker, key: gpuKey.toString("base64url"), files: Environment.makeFiles(gpuWorker.files) }
         const pro = yield* pairedPeer(machines, "pro", peers)
         yield* gpu.files.write("/a", bytes("one"))
         yield* machines.copy({ machine: gpu.id, path: "/a" }, { machine: pro.id, path: "/b" })
@@ -1035,7 +576,7 @@ it.effect("disconnects and unlinks a machine whose key is replaced", () =>
         const forward = yield* machines.forward({ machine: gpu.id, port: 3000 }, { machine: pro.id, port: 8000 })
 
         const replacement = randomBytes(32)
-        yield* machines.join({ secret: (yield* invite(machines, gpu.id, true)).secret, key: replacement })
+        yield* devices.linkWorker({ deviceId: gpuClient.device.id, key: replacement })
 
         // The worker the old key proved no longer serves the machine, and its processes and forward went with it.
         expect((yield* machines.list()).find((machine) => machine.id === gpu.id)?.status).toEqual({ type: "offline" })
@@ -1084,26 +625,30 @@ it.effect("closes on reconnect a link its worker kept through the machine's remo
   }),
 )
 
-it.effect("refuses a key another process already paired, as one join refusal", () =>
+it.effect("sees a key another process paired directly in SQLite and refuses pairing it to another name", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     yield* Effect.scoped(
       Effect.gen(function* () {
         const machines = yield* Machines.Service
+        const devices = yield* Devices.Service
         const db = (yield* Database.Service).db
         const gpu = yield* machines.add("gpu")
         const key = new Uint8Array(32).fill(9)
-        // Another process paired `box` with this key after this one loaded the table, so only the unique index knows.
         yield* db
-          .insert(MachineTable)
-          .values({ id: machineID("box"), key: Buffer.from(key).toString("base64url"), time_created: 0 })
+          .insert(DeviceTable)
+          .values({
+            id: Devices.generateDeviceId(),
+            worker_name: machineID("box"),
+            worker_key: Buffer.from(key).toString("base64url"),
+            time_created: 0,
+          })
           .run()
           .pipe(Effect.orDie)
-        const printed = yield* invite(machines, gpu)
-        expect(yield* machines.join({ secret: printed.secret, key }).pipe(Effect.flip)).toBeInstanceOf(
-          Machines.InvalidJoin,
-        )
-        expect(yield* machines.identify(key).pipe(Effect.flip)).toBeInstanceOf(Machines.UnknownKey)
+        expect(
+          yield* devices.enrollP2pDevice({ role: "worker", key, fixedWorkerName: gpu }).pipe(Effect.flip),
+        ).toBeInstanceOf(Devices.KeyAlreadyPaired)
+        expect(yield* machines.identify(key)).toBe(machineID("box"))
         expect((yield* machines.list()).find((machine) => machine.id === gpu)?.status).toEqual({ type: "unpaired" })
       }),
     ).pipe(Effect.provide(tempLayers(tmp.path), { local: true }))
@@ -1118,8 +663,9 @@ it.effect("leaves a live link alone when its worker reconnects to a home that ne
     yield* Effect.scoped(
       Effect.gen(function* () {
         const machines = yield* Machines.Service
+        const devices = yield* Devices.Service
         const id = yield* machines.add("gpu")
-        yield* machines.join({ secret: (yield* invite(machines, id)).secret, key })
+        yield* devices.enrollP2pDevice({ role: "worker", key, fixedWorkerName: id })
       }),
     ).pipe(Effect.provide(layers, { local: true }))
     // A home starting with no links in memory, as after a restart or a wake, still knows the machine it paired.
@@ -1157,9 +703,10 @@ it.effect("leaves a live link alone when its worker reconnects to a home that ne
 /** A machine paired with a key the test holds, for connections the test drives itself. */
 const pairedWith = (machines: Machines.Interface, name: string) =>
   Effect.gen(function* () {
+    const devices = yield* Devices.Service
     const id = yield* machines.add(name)
     const key = randomBytes(32)
-    yield* machines.join({ secret: (yield* invite(machines, id)).secret, key })
+    yield* devices.enrollP2pDevice({ role: "worker", key, fixedWorkerName: id })
     return { id, key }
   })
 
@@ -1311,8 +858,9 @@ it.effect("attributes PeerFailed to fromID when fromID is removed, re-added, and
         answer(sender.replies, connect)
         yield* Effect.yieldNow
         yield* machines.remove(gpu.id)
+        const devices = yield* Devices.Service
         const readded = yield* machines.add("gpu")
-        yield* machines.join({ secret: (yield* invite(machines, readded)).secret, key: gpu.key })
+        yield* devices.enrollP2pDevice({ role: "worker", key: gpu.key, fixedWorkerName: readded })
         answer(receiver.replies, accept)
         const error = yield* Fiber.join(forwarding).pipe(Effect.flip)
         expect(error).toBeInstanceOf(Machine.PeerFailed)

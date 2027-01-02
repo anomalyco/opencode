@@ -1,13 +1,13 @@
 import { describe, expect } from "bun:test"
 import { randomBytes } from "node:crypto"
-import { Effect, Layer, Option, Schema } from "effect"
+import { Effect, Layer, Schema } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Environment, makeMemoryDriver } from "@opencode/core/environment/index"
 import { Flag } from "@opencode/core/flag"
 import { Instructions } from "@opencode/core/instructions/index"
 import { Location } from "@opencode/core/location"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { MachineInstructions } from "@opencode/core/machine/instructions"
 import { Machines } from "@opencode/core/machine/machines"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -163,8 +163,8 @@ describe("MachineInstructions", () => {
       expect(waiting.text).toBe(
         "These machines can't be used until someone acts on that machine or this server: gpu, pro.",
       )
-      const invite = yield* machines.invite(id, { reach: [{ type: "url", url: "https://home.example" }] })
-      yield* machines.join({ secret: Option.getOrThrow(Join.decode(invite)).secret, key: randomBytes(32) })
+      const devices = yield* Devices.Service
+      yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: id })
       // The first usable machine restates the list, so the session learns how to name one in a path.
       const initialized = yield* readUpdate(yield* load, waiting)
       expect(initialized.text).toBe(
@@ -193,7 +193,7 @@ describe("MachineInstructions", () => {
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
     }).pipe(
       Effect.provide(
-        AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, MachineInstructions.node]), [
+        AppNodeBuilder.build(LayerNode.group([Database.node, Devices.node, Machines.node, MachineInstructions.node]), [
           flag("devices"),
           localLocation,
         ]),

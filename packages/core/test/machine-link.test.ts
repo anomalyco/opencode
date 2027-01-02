@@ -7,7 +7,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
-import { Join } from "@opencode/core/machine/join"
+import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
 import { Noise } from "@opencode/core/machine/noise"
@@ -45,7 +45,7 @@ const HOME_LABEL = text("opencode-link-v1/home:")
 const MACHINE_LABEL = text("opencode-link-v1/machine:")
 
 const layers = (directory: string) =>
-  AppNodeBuilder.build(LayerNode.group([Database.node, Machines.node, Identity.node]), [
+  AppNodeBuilder.build(LayerNode.group([Database.node, Devices.node, Machines.node, Identity.node]), [
     Global.node.replace(
       Global.layerWith({
         data: directory,
@@ -62,7 +62,7 @@ const layers = (directory: string) =>
   ])
 
 /** A home of its own in a fresh directory, holding `seed` as its key when given and a key of its own otherwise. */
-const home = <A, E>(body: Effect.Effect<A, E, Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
+const home = <A, E>(body: Effect.Effect<A, E, Devices.Service | Machines.Service | Identity.Service | Scope.Scope>, seed?: Uint8Array) =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
     if (seed)
@@ -72,9 +72,6 @@ const home = <A, E>(body: Effect.Effect<A, E, Machines.Service | Identity.Servic
       })
     return yield* Effect.scoped(body).pipe(Effect.provide(layers(tmp.path), { local: true }))
   })
-
-const invite = (machines: Machines.Interface, id: Environment.ID, replace = false) =>
-  machines.invite(id, { reach: [], replace }).pipe(Effect.map((printed) => Option.getOrThrow(Join.decode(printed))))
 
 /** Replaces a message on its way, or drops it and hangs up when it returns undefined. `index` counts per direction. */
 type Tamper = (message: Uint8Array, index: number) => Uint8Array | undefined
@@ -140,24 +137,25 @@ const forged = (worker: Identity.Key, flag: number, secret: Uint8Array) => (carr
     return ok(ok(noise.split()).receive.decrypt(yield* carrier.receive))
   })
 
-/** Adds `gpu`, enrols a fresh worker for it over the link, and returns what a reconnect needs. */
+/** Adds `gpu`, pairs a fresh worker key for it, and returns what a connection needs. */
 const enrolled = Effect.gen(function* () {
   const machines = yield* Machines.Service
+  const devices = yield* Devices.Service
+  const identity = yield* Identity.Service
   const id = yield* machines.add("gpu")
-  const printed = yield* invite(machines, id)
   const worker = newWorker()
-  ok((yield* connect({ home: printed.home, identity: worker, secret: printed.secret })).worker)
-  return { machines, id, home: printed.home, worker }
+  yield* devices.enrollP2pDevice({ role: "worker", key: worker.publicKey, fixedWorkerName: id })
+  return { machines, devices, id, home: yield* identity.publicKey(), worker }
 })
 
-it.effect("enrols an invited machine and carries transport messages both ways", () =>
+it.effect("connects a paired machine and carries transport messages both ways", () =>
   home(
     Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
-      const printed = yield* invite(machines, id)
-      const worker = newWorker()
-      const link = yield* connect({ home: printed.home, identity: worker, secret: printed.secret })
+      const paired = yield* enrolled
+      const machines = paired.machines
+      const id = paired.id
+      const worker = paired.worker
+      const link = yield* connect({ home: paired.home, identity: worker })
       const accepted = ok(link.home)
       const dialed = ok(link.worker)
       expect(accepted.machine).toBe(id)
@@ -195,48 +193,26 @@ it.effect("reconnects a paired worker without its secret and refuses a key it ha
   ),
 )
 
-it.effect("lets a worker whose welcome was lost after pairing back in with the same secret", () =>
-  home(
-    Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
-      const printed = yield* invite(machines, id)
-      const worker = newWorker()
-      const options = { home: printed.home, identity: worker, secret: printed.secret }
-      const lost = yield* connect(options, {
-        toWorker: (message, index) => (index === 1 ? undefined : message),
-      })
-      expect(ok(lost.home).machine).toBe(id)
-      refused(lost.worker)
-      expect(yield* machines.identify(worker.publicKey)).toBe(id)
-
-      const retry = yield* connect(options)
-      expect(ok(retry.home).machine).toBe(id)
-      expect(ok(retry.worker).machine).toBe("gpu")
-    }),
-  ),
-)
-
-it.effect("takes a known key as a reconnect whatever secret it brings, and pairs a new key only with a secret", () =>
+it.effect("lets a paired worker whose welcome was lost reconnect, and ignores any secret on a known key", () =>
   home(
     Effect.gen(function* () {
       const paired = yield* enrolled
-      const box = yield* paired.machines.add("box")
-      const printed = yield* invite(paired.machines, box)
-      const known = yield* connect({ home: paired.home, identity: paired.worker, secret: printed.secret })
-      expect(ok(known.home).machine).toBe(paired.id)
-      // The invitation the paired worker presented is still good for the machine it was printed for.
-      expect(
-        ok((yield* connect({ home: paired.home, identity: newWorker(), secret: printed.secret })).home).machine,
-      ).toBe(box)
+      const options = { home: paired.home, identity: paired.worker, secret: randomBytes(32) }
+      const lost = yield* connect(options, {
+        toWorker: (message, index) => (index === 1 ? undefined : message),
+      })
+      expect(ok(lost.home).machine).toBe(paired.id)
+      refused(lost.worker)
 
-      const replacement = yield* invite(paired.machines, paired.id, true)
-      const next = newWorker()
-      expect(ok((yield* connect({ home: paired.home, identity: next, secret: replacement.secret })).home).machine).toBe(
-        paired.id,
-      )
-      expect(yield* paired.machines.identify(next.publicKey)).toBe(paired.id)
-      refused((yield* connect({ home: paired.home, identity: paired.worker })).home)
+      const retry = yield* connect(options)
+      expect(ok(retry.home).machine).toBe(paired.id)
+      expect(ok(retry.worker).machine).toBe("gpu")
+
+      // An unpaired key is refused even when carrying a 32-byte secret.
+      const unknown = yield* connect({ home: paired.home, identity: newWorker(), secret: randomBytes(32) })
+      refused(unknown.home)
+      refused(unknown.worker)
+      expect(unknown.sent.byHome).toHaveLength(1)
     }),
   ),
 )
@@ -244,11 +220,9 @@ it.effect("takes a known key as a reconnect whatever secret it brings, and pairs
 it.effect("never writes message 3 to a home that does not prove the pinned key", () =>
   home(
     Effect.gen(function* () {
-      const machines = yield* Machines.Service
+      const paired = yield* enrolled
       const identity = yield* Identity.Service
-      const id = yield* machines.add("gpu")
-      const printed = yield* invite(machines, id)
-      const worker = newWorker()
+      const worker = paired.worker
       const other = newWorker()
       const impostors: ReadonlyArray<Identity.Interface> = [
         // A valid signature by a key that is not the pinned one.
@@ -265,18 +239,12 @@ it.effect("never writes message 3 to a home that does not prove the pinned key",
         },
       ]
       for (const impostor of impostors) {
-        const link = yield* connect(
-          { home: printed.home, identity: worker, secret: printed.secret },
-          { identity: impostor },
-        )
+        const link = yield* connect({ home: paired.home, identity: worker }, { identity: impostor })
         refused(link.worker)
         refused(link.home)
         expect(link.sent.byWorker).toHaveLength(1)
       }
-      // The impostors ran on this home's Machines, so the secret would be spent had it reached them.
-      expect(
-        ok((yield* connect({ home: printed.home, identity: worker, secret: printed.secret })).worker).machine,
-      ).toBe("gpu")
+      expect(ok((yield* connect({ home: paired.home, identity: worker })).worker).machine).toBe("gpu")
     }),
   ),
 )
@@ -360,29 +328,6 @@ it.effect("refuses a signature from another handshake, over the static key alone
   ),
 )
 
-it.effect("refuses a wrong, expired or spent secret alike, sending nothing after message 2", () =>
-  home(
-    Effect.gen(function* () {
-      const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
-      const printed = yield* invite(machines, id)
-      const dial = (secret: Uint8Array) => connect({ home: printed.home, identity: newWorker(), secret })
-      const wrong = yield* dial(randomBytes(32))
-      yield* TestClock.adjust("6 minutes")
-      const expired = yield* dial(printed.secret)
-      // The machine is paired now, and its spent secret comes back with another key.
-      const fresh = yield* invite(machines, id)
-      ok((yield* connect({ home: fresh.home, identity: newWorker(), secret: fresh.secret })).home)
-      const spent = yield* dial(fresh.secret)
-      for (const link of [wrong, expired, spent]) {
-        refused(link.home)
-        refused(link.worker)
-        expect(link.sent.byHome).toHaveLength(1)
-      }
-    }),
-  ),
-)
-
 it.effect("refuses each handshake message one byte short or long, and any has_secret but 0 or 1", () =>
   home(
     Effect.gen(function* () {
@@ -413,9 +358,8 @@ it.effect("refuses each handshake message one byte short or long, and any has_se
 
       // The forged worker writes a message 3 the home accepts when its fields are right.
       expect(ok((yield* run(forged(paired.worker, 0, new Uint8Array(32)))).worker)).toEqual(text("gpu"))
-      const fresh = yield* invite(paired.machines, yield* paired.machines.add("box"))
       for (const [worker, flag, secret] of [
-        [newWorker(), 2, fresh.secret],
+        [newWorker(), 2, randomBytes(32)],
         [paired.worker, 2, new Uint8Array(32)],
         [paired.worker, 0, new Uint8Array(32).fill(1)],
       ] as const) {
@@ -423,7 +367,7 @@ it.effect("refuses each handshake message one byte short or long, and any has_se
         refused(link.home)
         expect(link.sent.byHome).toHaveLength(1)
       }
-      expect(ok((yield* run(forged(newWorker(), 1, fresh.secret))).worker)).toEqual(text("box"))
+      expect(ok((yield* run(forged(paired.worker, 1, randomBytes(32)))).worker)).toEqual(text("gpu"))
     }),
   ),
 )
