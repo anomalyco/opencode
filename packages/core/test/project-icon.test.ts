@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import path from "path"
 import fs from "fs/promises"
+import os from "os"
 import { eq } from "drizzle-orm"
 import { Effect, Exit, Fiber, Stream, Tracer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -493,6 +494,21 @@ it.live("does not take icons from nested repositories", () =>
     expect((yield* ProjectIcon.discover(filesystem, tmp.path))?.path.split(path.sep).join("/")).toBe(
       "site/favicon.svg",
     )
+  }),
+)
+
+// Linux has no protected home folders.
+;(process.platform === "linux" ? it.live.skip : it.live)("does not look for icons in protected home folders", () =>
+  Effect.gen(function* () {
+    const home = os.homedir()
+    const filesystem = yield* FSUtil.Service
+    for (const directory of ["Documents", "site"]) {
+      yield* Effect.acquireRelease(
+        Effect.promise(() => Bun.write(path.join(home, directory, "favicon.svg"), svg)),
+        () => Effect.promise(() => fs.rm(path.join(home, directory), { recursive: true })),
+      )
+    }
+    expect((yield* ProjectIcon.discover(filesystem, home))?.path.split(path.sep).join("/")).toBe("site/favicon.svg")
   }),
 )
 
