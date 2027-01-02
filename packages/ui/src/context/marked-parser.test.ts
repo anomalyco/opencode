@@ -32,6 +32,71 @@ test("renders inline and block math", async () => {
 })
 
 test.each([
+  "\\[\nx^2\n\\]\n",
+  "\\[\n\\frac{a}{b}\n\\]",
+  "\\[x^2\\]",
+  "\\[ x \\]",
+  "\\[a]b\\]",
+  "\\[a\\]\t",
+  "- \\[x\\]\n",
+  "\\[ \nx\n\\] \n",
+  "\\[\n\n\\]",
+  "\\[\n\\]",
+])("renders bracket display math: %j", async (text) => {
+  const html = await parser.parse(text)
+  expect(html).toContain('<span class="katex-display">')
+  expect(html).not.toContain("\\[")
+})
+
+// Like the TUI's math extension, only a whole `\[…\]` line opens display math, so escaped brackets in prose stay text.
+test.each([
+  "inline \\[x^2\\] stays text",
+  "\\[x^2\\] tail",
+  "\\[a\\] \\[b\\]",
+  "\\[a\\]b\\]",
+  "`\\[x\\]`",
+  "```\n\\[x\\]\n```",
+  "\\\\[x\\\\]",
+  "\\[x^2",
+])("does not treat %j as bracket math", async (text) => {
+  expect(await parser.parse(text)).not.toContain("katex")
+})
+
+test("renders bracket TeX that KaTeX cannot parse like the dollar form", async () => {
+  expect(await parser.parse("\\[\n\\notacommand{x}\n\\]")).toBe(await parser.parse("$$\n\\notacommand{x}\n$$"))
+})
+
+test("keeps a block across blank lines as one formula", async () => {
+  const html = await parser.parse("\\[\na\n\nb\n\\]")
+  expect(html.match(/katex-display/g)).toHaveLength(1)
+})
+
+// A block starts at a block boundary, as a `$$` block does; only the short inline forms work mid-paragraph.
+test("needs a blank line before a bracket block, like a dollar block", async () => {
+  expect(await parser.parse("Here:\n\\[x^2\\]")).not.toContain("katex")
+  expect(await parser.parse("Here:\n$$\nx^2\n$$")).not.toContain("katex")
+  expect(await parser.parse("Here:\n\n\\[x^2\\]")).toContain("katex")
+})
+
+// Each attempt used to scan to the end of the document, so a run of unmatched openers took seconds.
+test("lexes bracket-heavy paragraphs in near-linear time", () => {
+  const startedAt = performance.now()
+  parser.lexer("\\[\n\n".repeat(16_000))
+  parser.lexer("\\[\n" + " ".repeat(160_000) + "x")
+  expect(performance.now() - startedAt).toBeLessThan(1_000)
+})
+
+// A LaTeX line break with spacing only renders in the multi-line form, where `\\` is consumed as one unit.
+test("renders a multi-line bracket block with a spaced LaTeX line break", async () => {
+  const html = await parser.parse("\\[\n\\begin{aligned} a &= b \\\\[2pt] c &= d \\end{aligned}\n\\]")
+  expect(html).toContain('<span class="katex-display">')
+})
+
+test.each(["\\[\\]", "a \\[ b"])("keeps an empty or unclosed bracket delimiter as text: %j", async (text) => {
+  expect(await parser.parse(text)).not.toContain("katex")
+})
+
+test.each([
   "Energy is $E = mc^2$.",
   "因此 $x^2$ 是正数",
   "因此$x^2$是正数",
