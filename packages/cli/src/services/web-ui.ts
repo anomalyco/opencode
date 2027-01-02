@@ -3,11 +3,13 @@ import { Effect, FileSystem } from "effect"
 import { HttpServerError, HttpServerRequest, HttpServerResponse } from "effect/http"
 import { createHash } from "node:crypto"
 import { load, type AssetMap, type BrotliMap } from "../app-assets"
+import { SpellDictionaries } from "./spell-dictionaries"
 
 export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
   readonly assets?: AssetMap
   readonly brotli?: BrotliMap
   readonly immutable?: boolean
+  readonly dictionaries?: SpellDictionaries.Options
 }) {
   const fileSystem = yield* FileSystem.FileSystem
   const assets = options?.assets
@@ -17,6 +19,7 @@ export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
         immutable: options.immutable ?? options.brotli !== undefined,
       })
     : yield* Effect.cached(load().pipe(Effect.provideService(FileSystem.FileSystem, fileSystem)))
+  const dictionaries = SpellDictionaries.make(options?.dictionaries)
   const etags = new Map<string, string>()
   return <E, R>(api: Effect.Effect<HttpServerResponse.HttpServerResponse, E, R>) =>
     Effect.gen(function* () {
@@ -36,7 +39,7 @@ export const handler = Effect.fn("cli.web-ui.handler")(function* (options?: {
         )
       return yield* assets.pipe(
         Effect.flatMap((loaded) =>
-          serveUI(request, url, loaded.files, loaded.brotli, loaded.immutable ? etags : undefined),
+          serveUI(request, url, loaded.files, loaded.brotli, loaded.immutable ? etags : undefined, dictionaries),
         ),
       )
     })
@@ -48,40 +51,48 @@ function serveUI(
   assets: AssetMap,
   brotli: BrotliMap | undefined,
   etags: Map<string, string> | undefined,
+  dictionaries: SpellDictionaries.Resolver,
 ) {
-  const key = url.pathname.replace(/^\//, "")
-  // A browser that takes brotli gets the embedded bytes as they are, so the server decompresses nothing. The HTML stays
-  // decoded so CSP inspection (if any) can read the document directly.
-  const encoded = key !== "index.html" && acceptsBrotli(request.headers["accept-encoding"]) ? brotli?.[key] : undefined
-  const requested = encoded ?? assets[key]
-  if (isStaticAssetPath(key) && requested === undefined)
-    return Effect.succeed(HttpServerResponse.empty({ status: 404, headers: { "cache-control": "no-store" } }))
-  const name = requested !== undefined ? key : "index.html"
-  const file = requested ?? assets["index.html"]
-  if (file === undefined) return Effect.succeed(HttpServerResponse.empty({ status: 404 }))
-  if (request.method !== "GET" && request.method !== "HEAD")
-    return Effect.succeed(HttpServerResponse.empty({ status: 405 }))
-  const html = name === "index.html"
-  const etag = etagFor(etags, name, file, encoded !== undefined)
-  const headers = {
-    "content-type": contentType(name),
-    // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot.js), so every response revalidates via ETag.
-    "cache-control": "no-cache",
-    etag,
-    "content-security-policy": html
-      ? cspForHtml(typeof file === "string" ? file : Buffer.from(file).toString())
-      : csp(),
-    "x-content-type-options": "nosniff",
-    ...(!html && brotli?.[name] !== undefined ? { vary: "accept-encoding" } : {}),
-    ...(encoded ? { "content-encoding": "br" } : {}),
-  }
-  if (matchesIfNoneMatch(request.headers["if-none-match"], etag))
-    return Effect.succeed(HttpServerResponse.empty({ status: 304, headers }))
-  return Effect.succeed(
-    request.method === "HEAD"
+  return Effect.gen(function* () {
+    const key = url.pathname.replace(/^\//, "")
+    // A browser that takes brotli gets the embedded bytes as they are, so the server decompresses nothing. The HTML stays
+    // decoded so CSP inspection (if any) can read the document directly.
+    const encoded =
+      key !== "index.html" && acceptsBrotli(request.headers["accept-encoding"]) ? brotli?.[key] : undefined
+    const embedded = encoded ?? assets[key]
+    // Web spellchecker dictionaries outside the bundled en-US are fetched once, verified against the
+    // pinned catalog, and cached on disk instead of inflating every CLI package with every language.
+    const requested =
+      embedded ??
+      (SpellDictionaries.matches(key) && (request.method === "GET" || request.method === "HEAD")
+        ? yield* dictionaries(key)
+        : undefined)
+    if (isStaticAssetPath(key) && requested === undefined)
+      return HttpServerResponse.empty({ status: 404, headers: { "cache-control": "no-store" } })
+    const name = requested !== undefined ? key : "index.html"
+    const file = requested ?? assets["index.html"]
+    if (file === undefined) return HttpServerResponse.empty({ status: 404 })
+    if (request.method !== "GET" && request.method !== "HEAD") return HttpServerResponse.empty({ status: 405 })
+    const html = name === "index.html"
+    const etag = etagFor(etags, name, file, encoded !== undefined)
+    const headers = {
+      "content-type": contentType(name),
+      // Rune Web filenames are unhashed (app.js, app_bg.wasm, boot.js), so every response revalidates via ETag.
+      "cache-control": "no-cache",
+      etag,
+      "content-security-policy": html
+        ? cspForHtml(typeof file === "string" ? file : Buffer.from(file).toString())
+        : csp(),
+      "x-content-type-options": "nosniff",
+      ...(!html && brotli?.[name] !== undefined ? { vary: "accept-encoding" } : {}),
+      ...(encoded ? { "content-encoding": "br" } : {}),
+    }
+    if (matchesIfNoneMatch(request.headers["if-none-match"], etag))
+      return HttpServerResponse.empty({ status: 304, headers })
+    return request.method === "HEAD"
       ? HttpServerResponse.empty({ status: 200, headers })
-      : HttpServerResponse.raw(file, { headers, contentType: headers["content-type"] }),
-  )
+      : HttpServerResponse.raw(file, { headers, contentType: headers["content-type"] })
+  })
 }
 
 const STATIC_ASSET_PREFIXES = [

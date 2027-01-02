@@ -1468,6 +1468,8 @@ The complete license, source credits, and verbatim component notices ship in `ap
   distributed as widely as possible.
   ```
 
+Additional browser-client spellcheck dictionaries are not bundled. They are fetched on demand from the pinned **LibreOffice/dictionaries** commit `79195b017e6d70151337856c59e7d13d311d6630` (`https://github.com/LibreOffice/dictionaries`) using the catalog in `packages/cli/src/services/spell-catalog.ts`, verified against per-file SHA-256 hashes, and cached locally. The full upstream license and notice files for each dictionary ship with the browser distribution at `spell/<tag>.LICENSE.txt` and are listed in the catalog. Dictionaries without an upstream license/readme notice, without a CLDR spelling tag, or over Rune's 32 MiB file limit are not included.
+
 ---
 
 ## 5. Native & Vendored Engines
