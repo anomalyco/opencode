@@ -95,6 +95,10 @@ export type ResourceContent = Mcp.ResourceContent
 export const AppCallResult = Mcp.AppCallResult
 export type AppCallResult = Mcp.AppCallResult
 
+// MCP only defines idempotentHint for tools that write; a read-only tool is safe to repeat too.
+export const repeatable = (tool: Pick<McpClient.Tool, "annotations">) =>
+  tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true
+
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("MCP.NotFoundError", {
   server: ServerName,
 }) {
@@ -1519,7 +1523,7 @@ export const layer = (options?: Options) =>
               tool: input.name,
               message: McpLifecycle.unavailable(server, target.entry.phase),
             })
-          // A call our own reconnect cut off had been sent and may have run, so it fails here instead of being sent again.
+          // A call our own reconnect cut off had been sent and may have run, so non-repeatable tools fail instead of being sent again.
           const once = (connection: McpClient.Connection) =>
             call(connection).pipe(
               Effect.mapError((error) =>
@@ -1532,7 +1536,10 @@ export const layer = (options?: Options) =>
                   : error,
               ),
             )
-          return yield* target.entry.connection.recovering(target.client, once).pipe(failed("server"))
+          const listed = target.entry.connection.tools?.find((tool) => tool.name === input.name)
+          return yield* target.entry.connection
+            .recovering(target.client, listed && repeatable(listed) ? call : once)
+            .pipe(failed("server"))
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
           // An attached client's instructions speak for its name, as its tools do; the newest live one serves.
