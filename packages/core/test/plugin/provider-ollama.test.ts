@@ -51,6 +51,9 @@ describe("OllamaPlugin", () => {
                 return Response.json({
                   models: [
                     summary("gemma3:4b", "gemma-digest", "gemma3"),
+                    summary("qwen3.8:capped", "capped-digest", "qwen38"),
+                    summary("qwen3:over-trained", "over-digest", "qwen3"),
+                    summary("qwen3.5:mlx", "mlx-digest", "qwen3_5"),
                     summary("unknown-context", "unknown-digest"),
                     summary("nomic-embed", "embed-digest"),
                     summary("removed-model", "removed-digest"),
@@ -66,9 +69,31 @@ describe("OllamaPlugin", () => {
                       capabilities: ["completion", "tools", "vision"],
                       model_info: { "gemma3.context_length": 131_072 },
                     }
-                  : body.model === "unknown-context"
-                    ? show({ family: "unknown", capabilities: ["completion"], context: 0 })
-                    : show({ family: "nomic-bert", capabilities: ["embedding"], context: 8192 }),
+                  : body.model === "qwen3.8:capped"
+                    ? show({
+                        family: "qwen38",
+                        capabilities: ["completion", "tools"],
+                        context: 262_144,
+                        parameters: 'num_ctx                        16384\nstop                           "<|im_end|>"',
+                      })
+                    : body.model === "qwen3:over-trained"
+                      ? show({
+                          family: "qwen3",
+                          capabilities: ["completion"],
+                          context: 40_960,
+                          parameters: "num_ctx                        131072",
+                        })
+                      : body.model === "qwen3.5:mlx"
+                        ? show({
+                            family: "qwen3_5",
+                            capabilities: ["completion", "tools"],
+                            context: 262_144,
+                            parameters: "num_ctx                        4096",
+                            runner: "mlx",
+                          })
+                        : body.model === "unknown-context"
+                          ? show({ family: "unknown", capabilities: ["completion"], context: 0 })
+                          : show({ family: "nomic-bert", capabilities: ["embedding"], context: 8192 }),
               )
             },
           }),
@@ -100,6 +125,15 @@ describe("OllamaPlugin", () => {
             family: "gemma3",
             capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
             limit: { context: 131_072, output: 32_000 },
+          })
+          expect(yield* modelState.get(providerID, Model.ID.make("qwen3.8:capped"))).toMatchObject({
+            limit: { context: 16_384 },
+          })
+          expect(yield* modelState.get(providerID, Model.ID.make("qwen3:over-trained"))).toMatchObject({
+            limit: { context: 40_960 },
+          })
+          expect(yield* modelState.get(providerID, Model.ID.make("qwen3.5:mlx"))).toMatchObject({
+            limit: { context: 262_144 },
           })
           expect(yield* modelState.get(providerID, Model.ID.make("unknown-context"))).toMatchObject({
             limit: { context: 200_000, output: 32_000 },
@@ -273,17 +307,24 @@ function summary(model: string, digest: string, family = "llama") {
   }
 }
 
-function show(input: { family?: string; capabilities: string[]; context: number }) {
+function show(input: {
+  family?: string
+  capabilities: string[]
+  context: number
+  parameters?: string
+  runner?: string
+}) {
   const family = input.family ?? "llama"
   return {
-    parameters: "temperature 0.7",
+    parameters: input.parameters ?? "temperature 0.7",
     details: {
       parent_model: "",
-      format: "gguf",
+      format: input.runner === "mlx" ? "safetensors" : "gguf",
       family,
       families: [family],
       parameter_size: "8B",
-      quantization_level: "Q4_K_M",
+      quantization_level: input.runner === "mlx" ? "nvfp4" : "Q4_K_M",
+      ...(input.runner ? { runner: input.runner } : {}),
     },
     capabilities: input.capabilities,
     model_info: {
