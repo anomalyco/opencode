@@ -2,7 +2,9 @@ import path from "node:path"
 import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
 import { sql } from "drizzle-orm"
-import { Deferred, Effect, Fiber, Ref } from "effect"
+import { Deferred, Effect, Fiber, Ref, Schedule } from "effect"
+import { SqlClient } from "effect/sql"
+import { isSqlError } from "effect/sql/SqlError"
 import { EffectDrizzleSqlite } from "@opencode/core/database/drizzle"
 import { sqliteLayer } from "@opencode/core/database/sqlite.bun"
 import { tmpdirScoped } from "./fixture/tmpdir"
@@ -62,6 +64,64 @@ it.live("a deferred transaction lets other connections write while it reads", ()
 
       expect(other).toBeUndefined()
       expect(yield* db.all(sql`SELECT value FROM probe`)).toEqual([{ value: "other" }])
+    }).pipe(Effect.provide(sqliteLayer({ filename })))
+  }),
+)
+
+it.live("does not retry a transaction after its body starts", () =>
+  Effect.gen(function* () {
+    const filename = path.join((yield* tmpdirScoped()).path, "probe.db")
+    yield* Effect.gen(function* () {
+      const client = yield* SqlClient.SqlClient
+      const db = yield* EffectDrizzleSqlite.makeWithDefaults({
+        retry: Schedule.max([Schedule.spaced("100 millis"), Schedule.recurs(2)]),
+      })
+      yield* db.run(sql`CREATE TABLE probe (value TEXT)`)
+      const bodyRuns = yield* Ref.make(0)
+      const error = yield* db
+        .transaction(
+          (tx) =>
+            Effect.gen(function* () {
+              yield* Ref.update(bodyRuns, (count) => count + 1)
+              yield* tx.all(sql`SELECT * FROM probe`)
+              expect(yield* writeFromOtherConnection(filename, "other")).toBeUndefined()
+              yield* client`INSERT INTO probe VALUES ('mine')`
+            }),
+          { behavior: "deferred" },
+        )
+        .pipe(Effect.flip)
+
+      expect(yield* Ref.get(bodyRuns)).toBe(1)
+      expect(isSqlError(error)).toBe(true)
+      if (!isSqlError(error)) return
+      expect(error.reason._tag).toBe("LockTimeoutError")
+    }).pipe(Effect.provide(sqliteLayer({ filename })))
+  }),
+)
+
+it.live("does not retry a begin that fails for another reason than a lock", () =>
+  Effect.gen(function* () {
+    const filename = path.join((yield* tmpdirScoped()).path, "probe.db")
+    yield* Effect.gen(function* () {
+      const client = yield* SqlClient.SqlClient
+      const scheduleCalls = yield* Ref.make(0)
+      const db = yield* EffectDrizzleSqlite.makeWithDefaults({
+        retry: Schedule.recurs(2).pipe(
+          Schedule.tap(() => Ref.update(scheduleCalls, (count) => count + 1)),
+        ),
+      })
+      yield* db.run(sql`CREATE TABLE probe (value TEXT)`)
+      const bodyRuns = yield* Ref.make(0)
+      yield* client`BEGIN`
+      const error = yield* db
+        .transaction(() => Ref.update(bodyRuns, (count) => count + 1))
+        .pipe(Effect.flip)
+
+      expect(isSqlError(error)).toBe(true)
+      if (!isSqlError(error)) return
+      expect(error.reason._tag).not.toBe("LockTimeoutError")
+      expect(yield* Ref.get(bodyRuns)).toBe(0)
+      expect((yield* Ref.get(scheduleCalls)) - 1).toBe(0)
     }).pipe(Effect.provide(sqliteLayer({ filename })))
   }),
 )

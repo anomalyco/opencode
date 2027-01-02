@@ -1,7 +1,7 @@
 /* oxlint-disable */
-import { Effect } from "effect"
+import { Effect, type Schedule } from "effect"
 import { BeginTransaction, type SqlClient } from "effect/sql/SqlClient"
-import type { SqlError } from "effect/sql/SqlError"
+import { isSqlError, type SqlError } from "effect/sql/SqlError"
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core/errors"
 import type { EffectLoggerShape } from "drizzle-orm/effect-core/logger"
 import type { QueryEffectHKTBase } from "drizzle-orm/effect-core/query-effect"
@@ -39,6 +39,7 @@ export type EffectSQLiteRunResult = readonly never[]
 
 export interface EffectSQLiteSessionOptions {
   logger: EffectLoggerShape
+  retry?: Schedule.Schedule<unknown, unknown> | undefined
 }
 
 export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEffectHKT, EffectSQLiteRunResult> {
@@ -84,13 +85,27 @@ export class EffectSQLiteSession extends SQLiteEffectSession<EffectSQLiteQueryEf
     transaction: (tx: EffectSQLiteTransaction) => Effect.Effect<A, E, R>,
     config?: SQLiteTransactionConfig,
   ): Effect.Effect<A, E | SqlError, R> {
-    const body = Effect.suspend(() => transaction(new EffectSQLiteTransaction(this.dialect, this)))
-    if (config?.behavior === undefined || managesTransactionsNatively(this.client)) {
-      return this.client.withTransaction(body)
-    }
-    return this.client
-      .withTransaction(Effect.provideService(body, BeginTransaction, undefined))
-      .pipe(Effect.provideService(BeginTransaction, `BEGIN ${config.behavior.toUpperCase()}`))
+    return Effect.suspend(() => {
+      let bodyStarted = false
+      const body = Effect.suspend(() => {
+        bodyStarted = true
+        return transaction(new EffectSQLiteTransaction(this.dialect, this))
+      })
+      const run =
+        config?.behavior === undefined || managesTransactionsNatively(this.client)
+          ? this.client.withTransaction(body)
+          : this.client
+              .withTransaction(Effect.provideService(body, BeginTransaction, undefined))
+              .pipe(Effect.provideService(BeginTransaction, `BEGIN ${config.behavior.toUpperCase()}`))
+      const retry = this.options.retry
+      if (!retry) return run
+      return run.pipe(
+        Effect.retry({
+          schedule: retry,
+          while: (error) => !bodyStarted && isSqlError(error) && error.reason._tag === "LockTimeoutError",
+        }),
+      )
+    })
   }
 }
 
