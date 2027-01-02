@@ -4,6 +4,7 @@ import { Clock, Context, Duration, Effect, Layer, Option, Queue } from "effect"
 import type { Document } from "@opencode/schema/config"
 import { Bus } from "./bus.js"
 import { Config } from "./config.js"
+import { Environment } from "./environment/index.js"
 import { Job } from "./job.js"
 import { Location } from "./location.js"
 import { LocationLifecycle } from "./location-lifecycle.js"
@@ -36,7 +37,7 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
       const touch = (ref: Location.Ref) => Effect.sync(() => touchSync(ref))
 
       // Read across every instance cached at the Location (default and private): any opt-out disables eviction,
-      // otherwise keep the longest configured timeout so no instance is swept before its own deadline.
+      // otherwise use the longest configured timeout while the directory exists.
       const idleTimeout = (ref: Location.Ref) =>
         Effect.gen(function* () {
           const contexts = yield* locations.cachedContexts(ref)
@@ -52,7 +53,7 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
               return configured?.info.experimental?.location_idle_timeout ?? timeToLive
             })
           })
-          return timeouts.reduce<false | Duration.Duration>(
+          const timeout = timeouts.reduce<false | Duration.Duration>(
             (longest, timeout) =>
               longest === false || timeout === false
                 ? false
@@ -61,6 +62,15 @@ export function layer(options: { readonly timeToLive?: Duration.Input; readonly 
                   : longest,
             Duration.zero,
           )
+          if (timeout === false || ref.workspaceID !== undefined) return timeout
+          // External worktree removal leaves local MCP processes running until the Location closes.
+          // Only a missing root shortens the timeout. A failed filesystem check is inconclusive.
+          const environment = Context.getOption(contexts[0], Environment.Service)
+          if (Option.isNone(environment) || !environment.value.local) return timeout
+          const exists = yield* Environment.exists(environment.value.files, ref.directory).pipe(
+            Effect.orElseSucceed(() => true),
+          )
+          return exists ? timeout : Duration.zero
         }).pipe(
           Effect.scoped,
           Effect.catchCause(() => Effect.succeed(timeToLive)),
