@@ -19,7 +19,7 @@ Returns: `SessionsResponse`
 
 ## POST /api/session
 
-Create a session at the requested location. A parentID creates a linked child session at its parent's location.
+Create a session at the requested location. A parentID creates a linked child session at its parent's location. The location directory must be an absolute path.
 
 Body:
 - `id?: string` If a session with this ID already exists, it is returned unchanged, so retries are safe.
