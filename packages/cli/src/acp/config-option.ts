@@ -22,6 +22,9 @@ export function currentModel(catalog: Catalog, selection: Selection) {
 export function configOptions(catalog: Catalog, selection: Selection): SessionConfigOption[] {
   const model = currentModel(catalog, selection)
   const variants = findModel(catalog.models, model)?.variants.map((variant) => variant.id) ?? []
+  const models = catalog.models.toSorted(
+    (a, b) => Order.String(a.providerID, b.providerID) || a.name.localeCompare(b.name),
+  )
   return [
     {
       id: "model",
@@ -29,12 +32,17 @@ export function configOptions(catalog: Catalog, selection: Selection): SessionCo
       category: "model",
       type: "select",
       currentValue: advertisedModel(model),
-      options: catalog.models
-        .toSorted((a, b) => Order.String(a.providerID, b.providerID) || a.name.localeCompare(b.name))
-        .map((item) => ({
-          value: advertisedModel(item),
-          name: `${catalog.providerNames.get(item.providerID) ?? item.providerID} / ${item.name}`,
-        })),
+      options: Array.from(
+        Map.groupBy(models, (item) => item.providerID),
+        ([providerID, providerModels]) => ({
+          group: providerID,
+          name: catalog.providerNames.get(providerID) ?? providerID,
+          options: providerModels.map((item) => ({
+            value: advertisedModel(item),
+            name: item.name,
+          })),
+        }),
+      ),
     },
     ...(variants.length > 0
       ? [

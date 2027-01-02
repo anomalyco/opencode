@@ -35,17 +35,35 @@ fn catalog() -> Catalog {
 
 // Grouped by provider ID; inside a provider, the server's order (newest first), not the names' order.
 #[test]
-fn labels_models_with_their_provider_display_name_or_id() {
+fn groups_models_by_provider_with_model_only_labels() {
     let model =
         config_options(&catalog(), &Selection::default()).into_iter().find(|option| option["id"] == "model").unwrap();
     assert_eq!(
         model["options"],
         json!([
-            { "value": "anthropic/claude/sonnet-4", "name": "Anthropic / Claude Sonnet 4" },
-            { "value": "anthropic/claude-opus", "name": "Anthropic / Claude Opus" },
-            { "value": "anthropic/claude-haiku", "name": "Anthropic / Claude Haiku" },
-            { "value": "openai/gpt-5", "name": "openai / GPT-5" },
-            { "value": "test/effort", "name": "test / Effort" },
+            {
+                "group": "anthropic",
+                "name": "Anthropic",
+                "options": [
+                    { "value": "anthropic/claude/sonnet-4", "name": "Claude Sonnet 4" },
+                    { "value": "anthropic/claude-opus", "name": "Claude Opus" },
+                    { "value": "anthropic/claude-haiku", "name": "Claude Haiku" },
+                ],
+            },
+            {
+                "group": "openai",
+                "name": "openai",
+                "options": [
+                    { "value": "openai/gpt-5", "name": "GPT-5" },
+                ],
+            },
+            {
+                "group": "test",
+                "name": "test",
+                "options": [
+                    { "value": "test/effort", "name": "Effort" },
+                ],
+            },
         ])
     );
 }

@@ -134,14 +134,23 @@ function messages(text: string) {
 }
 
 // TypeScript lists the `model` config option's models by name, Rust in the server's order inside each provider
-// (parity/deviations/C11-acp-model-order.md), so both sides compare that list sorted by value.
+// (parity/deviations/C11-acp-model-order.md), so both sides compare each group sorted by value.
 function modelOrder(line: string) {
   if (!line.includes('"configOptions"')) return line
   return JSON.stringify(JSON.parse(line), (_, value) =>
     value?.id === "model" && Array.isArray(value.options)
       ? {
           ...value,
-          options: value.options.toSorted((a: { value: string }, b: { value: string }) => (a.value < b.value ? -1 : 1)),
+          options: value.options.map((group: { options?: { value: string }[] }) =>
+            Array.isArray(group.options)
+              ? {
+                  ...group,
+                  options: group.options.toSorted((a: { value: string }, b: { value: string }) =>
+                    a.value < b.value ? -1 : 1,
+                  ),
+                }
+              : group,
+          ),
         }
       : value,
   )
