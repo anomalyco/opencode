@@ -4,7 +4,7 @@ import { Option, Schema, SchemaGetter } from "effect"
 import { isRecord } from "../util/record"
 import { useTuiPaths } from "./runtime"
 import { createSimpleContext } from "./helper"
-import { editorIntegration } from "../editor"
+import { editorIntegration, editorIntegrationDisabled } from "../editor"
 
 const MCP_PROTOCOL_VERSION = "2025-11-25"
 
@@ -114,6 +114,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
   init: (props: { integration?: EditorIntegration; WebSocketImpl?: typeof WebSocket }) => {
     const paths = useTuiPaths()
     const editor = props.integration ?? editorIntegration
+    const disabled = editorIntegrationDisabled()
     const value = process.env.CLAUDE_CODE_SSE_PORT || process.env.OPENCODE_EDITOR_SSE_PORT
     const parsedPort = value ? Number.parseInt(value, 10) : undefined
     const port =
@@ -171,7 +172,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
     }
 
     const connect = () => {
-      if (closed) return
+      if (closed || disabled) return
 
       const connection = resolveEditorConnection(directory, port, editor.connection)
       if (!connection) {
@@ -320,6 +321,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
 
     return {
       enabled() {
+        if (disabled) return false
         return Boolean(resolveEditorConnection(directory, port, editor.connection) || (zedTerminal && editor.selection))
       },
       connected() {
