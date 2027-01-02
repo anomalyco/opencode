@@ -354,11 +354,50 @@ priv enum AiprModelApi {
     Decision { proto: DecisionProtocol },
 }
 
+/// Per-model wire-compatibility overrides applied on top of the resolved provider preset.
+///
+/// Unset (`.None`) fields preserve the provider preset's default.
+@derive(Eq, Show)
+pub struct Compatibility {
+    /// Emit `max_tokens` (`true`) instead of `max_completion_tokens` (`false`) on OpenAI Chat.
+    pub use_max_tokens: Option<bool> = .None,
+    /// Emit `strict: false` on OpenAI Chat function tool declarations.
+    pub emit_strict: Option<bool> = .None,
+    /// Emit `stream_options: {"include_usage": true}` on OpenAI Chat.
+    pub include_stream_usage: Option<bool> = .None,
+    /// Emit `developer` instead of `system` for system messages on OpenAI Chat.
+    pub send_developer_role: Option<bool> = .None,
+    /// Assistant-message JSON field name used when encoding reasoning text on OpenAI Chat
+    /// (for example `"reasoning_content"` or `"reasoning"`). Empty strings are ignored; reserved
+    /// fields (`"role"`, `"content"`, `"refusal"`, `"tool_calls"`) fail with
+    /// `ErrorKind.InvalidRequest`.
+    pub reasoning_field: Option<str> = .None,
+}
+
+priv fn aipr_apply_compatibility(config: ProviderConfig, compat: Compatibility) -> ProviderConfig fails { Error } {
+    let cfg = config.clone()
+    if compat.use_max_tokens is .Some(v) { cfg.use_max_tokens = v }
+    if compat.emit_strict is .Some(v) { cfg.emit_strict = v }
+    if compat.include_stream_usage is .Some(v) { cfg.include_stream_usage = v }
+    if compat.send_developer_role is .Some(v) { cfg.send_developer_role = v }
+    if compat.reasoning_field is .Some(rf) {
+        match rf {
+            "role" | "content" | "refusal" | "tool_calls" => {
+                fail ais_invalid_req("OpenAI Chat reasoning field conflicts with reserved field ${rf}")
+            },
+            "" => (),
+            _ => { cfg.reasoning_field = rf.clone() },
+        }
+    }
+    cfg
+}
+
 /// A model bound to a configured `Provider`.
 pub struct Model {
     priv provider: Provider,
     priv model_id: str,
     priv api: AiprModelApi = .Default,
+    priv compatibility: Compatibility = Compatibility {},
 }
 
 impl std.Show for Model {
@@ -390,6 +429,13 @@ pub fn Model.id(model: Model) -> str {
 /// Canonical identifier of the provider owning `model`.
 pub fn Model.provider_id(model: Model) -> str {
     model.provider.provider_id.clone()
+}
+
+/// Returns `model` with per-model wire-compatibility overrides applied on top of its provider
+/// preset. Unset (`.None`) fields in `compatibility` keep the preset's default.
+pub fn Model.with_compatibility(move model: Model, compatibility: Compatibility) -> Model {
+    model.compatibility = compatibility.clone()
+    model
 }
 
 priv const AIPR_ALL_IDS: [str; 38] = [
@@ -440,6 +486,38 @@ pub fn Provider.ids() -> Vec<str> {
         out.push(id.clone())
     }
     out
+}
+
+/// Returns the default static base URL for provider `id` (and optional `protocol`), or `.None` for
+/// unknown, templated cloud, or caller-supplied compatible providers.
+///
+/// Accepts the `"moonshot"` alias for `"moonshotai"`. When `protocol` is `.None`, returns the base
+/// URL for the provider's default preset (including media-only providers and `cohere`'s native v2
+/// endpoint). Pure; does not read `std.sys.Env`.
+pub fn Provider.default_base_url(id: str, protocol: Option<TextProtocol> = .None) -> Option<str> {
+    let canon = aipr_canonical_id(id)
+    if protocol is .Some(tp) {
+        if canon == "cohere" && tp == .Cohere { return .Some(COHERE_DEFAULT_BASE_URL) }
+        if canon == "google" && tp == .GoogleInteractions { return .Some(GOOGLE_INTERACTIONS_DEFAULT_BASE_URL) }
+        let .Some(core) = aipr_to_core_protocol(tp) else { return .None }
+        let .Some(preset) = provider_preset_for(canon, core) else { return .None }
+        return .Some(preset.base_url)
+    }
+    if canon == "cohere" { return .Some(COHERE_DEFAULT_BASE_URL) }
+    if provider_preset(canon) is .Some(preset) { return .Some(preset.base_url) }
+    if media_provider_preset(canon) is .Some(preset) { return .Some(preset.base_url) }
+    .None
+}
+
+/// Returns the primary default API-key environment variable name for static provider `id`, or
+/// `.None` for unknown, templated cloud, or caller-supplied compatible providers.
+///
+/// Accepts the `"moonshot"` alias for `"moonshotai"`. Pure; does not read `std.sys.Env`.
+pub fn Provider.default_env_key(id: str) -> Option<str> {
+    let canon = aipr_canonical_id(id)
+    if provider_preset(canon) is .Some(preset) { return .Some(preset.env_key) }
+    if media_provider_preset(canon) is .Some(preset) { return .Some(preset.env_key) }
+    .None
 }
 
 priv fn aipr_static(id: str, options: ProviderOptions) -> Provider {
