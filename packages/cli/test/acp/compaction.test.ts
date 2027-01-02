@@ -2,7 +2,16 @@ import { describe, expect, test } from "bun:test"
 import type { CompactionUpdate, SessionNotification } from "@agentclientprotocol/sdk"
 import type { OpenCodeEventEncoded } from "@opencode/protocol/groups/event"
 import { Schema } from "effect"
-import { durableEvent, enqueued, ephemeralEvent, startSession, turn, type InitializeOptions } from "./wire-fixture"
+import {
+  durableEvent,
+  enqueued,
+  ephemeralEvent,
+  startSession,
+  stepEnded,
+  tokens,
+  turn,
+  type InitializeOptions,
+} from "./wire-fixture"
 
 const summary = "Summary of the earlier conversation"
 const decodeCompact = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }))
@@ -33,6 +42,40 @@ describe("acp standard compaction updates over the wire", () => {
     expect(compacted.response.stopReason).toBe("end_turn")
   })
 
+  test("reports the server's context estimate after /compact", async () => {
+    const compacted = await compactTurn(
+      (sessionID, id) => [
+        durableEvent("session.compaction.started", { sessionID, reason: "manual", inputID: id }),
+        durableEvent("session.compaction.ended", { sessionID, reason: "manual", text: summary }),
+      ],
+      {},
+    )
+    await using acp = compacted.acp
+
+    expect(acp.updates.filter((item) => item.update.sessionUpdate === "usage_update")).toEqual([
+      {
+        sessionId: acp.sessionId,
+        update: { sessionUpdate: "usage_update", used: 5_061, size: 100_000, cost: { amount: 0, currency: "USD" } },
+      },
+    ])
+  })
+
+  test("reports a model call's measured usage when it follows a compaction", async () => {
+    const compacted = await compactTurn(
+      (sessionID, id) => [
+        durableEvent("session.compaction.started", { sessionID, reason: "auto", inputID: id }),
+        durableEvent("session.compaction.ended", { sessionID, reason: "auto", text: summary }),
+        stepEnded(sessionID, "msg_after", { tokens: tokens(40) }),
+      ],
+      {},
+    )
+    await using acp = compacted.acp
+
+    expect(
+      acp.updates.flatMap((item) => (item.update.sessionUpdate === "usage_update" ? [item.update.used] : [])),
+    ).toEqual([80])
+  })
+
   test("treats a null compaction capability as unsupported", async () => {
     const compacted = await compactTurn(
       (sessionID, id) => [
@@ -59,7 +102,10 @@ async function compactTurn(
   const held = Promise.withResolvers<Response>()
   const acp = await startSession({
     capabilities,
-    fetch: (request) => (request.path.endsWith("/compact") ? held.promise : undefined),
+    fetch: (request) => {
+      if (request.path.endsWith("/compact")) return held.promise
+      return request.path.endsWith("/context/usage") ? contextUsage(5_061) : undefined
+    },
   })
   const response = acp.prompt(acp.sessionId, "/compact")
   const request = await acp.until(
@@ -70,6 +116,25 @@ async function compactTurn(
   acp.server.send(...turn(acp.sessionId, id, ...events(acp.sessionId, id)))
   held.resolve(enqueued(acp.sessionId, id, "compaction", {}))
   return { acp, id, response: await response }
+}
+
+function contextUsage(estimatedTotal: number) {
+  const cache = { input: 0, cacheRead: 0, cacheWrite: 0 }
+  return Response.json({
+    data: {
+      sessionID: "ses_1",
+      throughSeq: 1,
+      compacted: true,
+      compactionCount: 1,
+      estimatedTotal,
+      window: { measured: 0, limit: 100_000, lastOutput: 0, lastReasoning: 0 },
+      cache: { last: cache, session: cache, misses: 0 },
+      media: { count: 0, bytes: 0 },
+      prompt: { source: "live", system: [], tools: [] },
+      buckets: [],
+      steps: [],
+    },
+  })
 }
 
 function marker(sessionId: string, value: Record<string, unknown>): SessionNotification {

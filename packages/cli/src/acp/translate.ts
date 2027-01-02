@@ -60,6 +60,8 @@ export type TurnState = {
   readonly streamed: ReadonlyMap<string, string>
   readonly finish?: SessionMessage.Assistant["finish"]
   readonly usage?: { readonly turn: TokenUsage.Info; readonly last: TokenUsage.Info }
+  /** A compaction replaced the context that `usage.last` measured, and no step has measured the new one yet. */
+  readonly compacted?: boolean
   readonly stepError?: SessionError.Error
   readonly executionError?: SessionError.Error
 }
@@ -280,6 +282,8 @@ function rootEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Fo
       const recorded = event.data.tokens ? recordStep(state, event.data.tokens) : state
       return { state: { ...recorded, stepError: event.data.error }, outputs: [] }
     }
+    case "session.compaction.ended":
+      return sessionEvent({ ...state, compacted: true }, event, ctx, undefined)
     case "session.execution.succeeded":
       return { state: { ...state, started: Boolean(ctx.start) }, outputs: [], terminal: "succeeded" }
     case "session.execution.interrupted":
@@ -534,6 +538,7 @@ function recordStep(state: TurnState, tokens: TokenUsage.Info): TurnState {
         : tokens,
       last: tokens,
     },
+    compacted: false,
   }
 }
 

@@ -511,13 +511,20 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const sendUsageUpdate = Effect.fn("cli.acp.turn.usage")(
     function* (attached: Attached, state: ACPTranslate.TurnState) {
-      const used = state.usage ? TokenUsage.total(state.usage.last) : 0
-      if (!used) return
+      const measured = state.usage ? TokenUsage.total(state.usage.last) : 0
+      if (!measured && !state.compacted) return
       const catalog = yield* input.catalog.get(attached.cwd)
       const model = findModel(catalog.models, currentModel(catalog, yield* Ref.get(attached.selection)))
       if (!model?.limit.context) return
-      const [info, subagents] = yield* Effect.all(
+      const [used, info, subagents] = yield* Effect.all(
         [
+          // No model call has measured the compacted context, so use the server's estimate.
+          state.compacted
+            ? input.client.experimental.session.contextUsage({ sessionID: attached.id, topItems: 1 }).pipe(
+                Effect.catch(ACPClient.classify),
+                Effect.map((usage) => usage.estimatedTotal),
+              )
+            : Effect.succeed(measured),
           input.client.session.get({ sessionID: attached.id }).pipe(Effect.catch(ACPClient.classify)),
           subagentCost(input.client, attached.id),
         ],
