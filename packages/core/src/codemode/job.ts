@@ -67,6 +67,7 @@ const finish = (
   execute: Effect.Effect<Tool.NormalizedResult, Tool.Error>,
   output: ToolOutput.Interface,
   result: Deferred.Deferred<Tool.NormalizedResult, Tool.Error>,
+  background: boolean,
 ) =>
   // Uninterruptible so closing the job's scope always settles `result`: a blocked call must never wait on a value its
   // interrupted run can no longer report. Only the step itself is interruptible.
@@ -75,6 +76,7 @@ const finish = (
       const exit = yield* restore(execute).pipe(
         Effect.provideService(Job.BlockingParent, id),
         Effect.provideService(RunID, id),
+        Effect.provideService(CodeModeJobRun.Background, background),
         Effect.interruptible,
         Effect.exit,
       )
@@ -208,7 +210,13 @@ export const resume = Effect.fnUntraced(function* (input: {
     recovery: input.background.recovery,
     notificationID: input.background.notificationID,
     background: true,
-    run: finish(input.background.id, input.execute, input.output, result),
+    run: finish(
+      input.background.id,
+      input.execute,
+      input.output,
+      result,
+      input.background.recovery.kind === "codemode" && input.background.recovery.background === true,
+    ),
   })
   yield* input.started
   yield* deliver({
@@ -249,11 +257,12 @@ export const make = Effect.fnUntraced(function* (
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         yield* context.progress({ background: true })
+        const startedBackground = options?.background === true
         yield* jobs.start({
           id,
           type: "codemode",
           title: "Code Mode script",
-          recovery: { kind: "codemode", sessionID, jobID: id },
+          recovery: { kind: "codemode", sessionID, jobID: id, ...(startedBackground ? { background: true } : {}) },
           run: finish(
             id,
             execute({
@@ -276,6 +285,7 @@ export const make = Effect.fnUntraced(function* (
             }),
             output,
             result,
+            startedBackground,
           ),
         })
         const timeoutMs = Math.min(options?.timeout ?? CodeModeTool.DEFAULT_TIMEOUT_MS, CodeModeTool.MAX_TIMEOUT_MS)

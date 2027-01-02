@@ -43,7 +43,11 @@ export const OutstandingItem = Schema.Union([
 export type OutstandingItem = typeof OutstandingItem.Type
 
 export const RecoverySchema = Schema.Union([
-  CodeMode,
+  Schema.Struct({
+    ...CodeMode.fields,
+    /** Set when the script was explicitly started with `background: true`, not moved there later. */
+    background: Schema.optionalKey(Schema.Boolean),
+  }),
   Shell,
   Image,
   Schema.Struct({

@@ -381,6 +381,50 @@ describe("shell commands across a graceful restart", () => {
     }),
   )
 
+  it.live("stops and releases a repaired top-level background shell across a graceful restart", () =>
+    Effect.gen(function* () {
+      const { daemon, llm, project, server } = yield* world
+      let started = false
+      yield* llm.serve((request) => {
+        if (!started && request.tools.some((tool) => tool.name === "execute")) {
+          started = true
+          return TestLLM.toolCall("call-repaired-bg", "shell", { command: idleCommand, background: true })
+        }
+        return TestLLM.text("Done", "done")
+      })
+      const first = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(first, Exit.void))
+      const one = yield* server(first, "full_codemode")
+      const sessions = Context.get(one, Session.Service)
+      const session = yield* sessions.create({
+        location: { directory: AbsolutePath.make(project) },
+        agent: Agent.ID.make("build"),
+        model: Model.Ref.make({ id: Model.ID.make("restart"), providerID: Provider.ID.make("test") }),
+      })
+      const services = Context.get(one, LocationServiceMap.Service).get(session.location)
+      yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
+      yield* sessions.prompt({ sessionID: session.id, text: "run in background" })
+      yield* until(() => started)
+      yield* sessions.wait(session.id)
+      const find = () =>
+        daemon.processes.find((item) => item.mode === "pipe" && item.pipe?.metadata.command === idleCommand)
+      yield* until(() => find()?.lifecycle.status === "running")
+      const proc = find()!
+      expect(proc.pipe?.metadata).not.toHaveProperty("timeoutDeadline")
+      expect(yield* Context.get(one, PersistentPty.Service).handoff()).not.toBeNull()
+      yield* Scope.close(first, Exit.void)
+      expect(proc.lifecycle.status).toBe("running")
+      expect(proc.pipe?.metadata).toHaveProperty("retain", true)
+
+      const second = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(second, Exit.void))
+      const two = yield* server(second, "full_codemode")
+      yield* Context.get(two, SessionRestart.Service).resumeSuspendedSessions
+      expect(proc.lifecycle.status).toBe("exited")
+      expect(proc.pipe?.metadata).not.toHaveProperty("retain")
+    }),
+  )
+
   it.live("reattaches a persistent shell through reconnect with a fresh Job.Service instead of orphaning it", () =>
     Effect.gen(function* () {
       const { daemon, project, server } = yield* world

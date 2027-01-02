@@ -25,6 +25,7 @@ import {
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { CodeModeJobRun } from "../../codemode/job-run.js"
 import { CodeModeTool } from "../../codemode/tool.js"
 import { Environment } from "../../environment/index.js"
 import { Job } from "../../job.js"
@@ -113,7 +114,7 @@ const PersistentInput = withPersistent(Input)
 const CodeModeInput = Schema.Struct({
   ...Struct.omit(Input.fields, ["timeout", "background"]),
   timeout: Schema.optionalKey(NonNegativeInt).annotate({
-    description: `Stops the command and throws after this many milliseconds (default ${CODEMODE_TIMEOUT_MS}, 0 for no timeout).`,
+    description: `Stops the command and throws after this many milliseconds, even if the script later moves to the background (default ${CODEMODE_TIMEOUT_MS}, or 0 when execute starts with background: true; 0 for no timeout). Pass a larger timeout or 0 for long builds or tests.`,
   }),
 })
 
@@ -618,16 +619,6 @@ export const Plugin = {
       // moves the script, with the command, to the background.
       const stops = background || context.codemode === true
       const requested = "timeout" in input ? input.timeout : undefined
-      // Code Mode defaults to CODEMODE_TIMEOUT_MS, treats 0 as no timeout, and has no upper cap. A direct foreground
-      // timeout of 0 falls back to the default so it can't block a turn. A persistent shell is clamped to 0 after the
-      // before hook runs below.
-      const timeout =
-        context.codemode === true
-          ? (requested ?? CODEMODE_TIMEOUT_MS)
-          : stops
-            ? (requested ?? 0)
-            : Math.min(requested || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
-      const finalTimeout = { value: timeout }
       // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the command
       // and fails the call, and the command gets no job the session could move to the background or be told about.
       const timeoutBackgrounds = !stops && context.automation === undefined
@@ -637,6 +628,17 @@ export const Plugin = {
       // Uninterruptible from spawning to returning the data, so an interrupt cannot orphan a started command.
       return Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
+          // Code Mode defaults to CODEMODE_TIMEOUT_MS (or 0 in a job started with background: true, matching direct
+          // background shells), treats 0 as no timeout, and has no upper cap. A direct foreground timeout of 0 falls
+          // back to the default so it can't block a turn. A persistent shell is clamped to 0 after the before hook.
+          const backgroundJob = context.automation === undefined && (yield* CodeModeJobRun.Background)
+          const timeout =
+            context.codemode === true && !backgroundJob
+              ? (requested ?? CODEMODE_TIMEOUT_MS)
+              : stops
+                ? (requested ?? 0)
+                : Math.min(requested || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+          const finalTimeout = { value: timeout }
           // Listens for the user's stop for the whole call, starting before the command does, so a stop always
           // reaches this tool through `cancel` instead of interrupting it, even while the command starts.
           const stopped = yield* Deferred.make<void>()
@@ -669,6 +671,13 @@ export const Plugin = {
             )
             // The rg the grep and glob tools use, if already there; the shell never downloads it.
             const rg = target.environment.local ? yield* ripgrep.installed : undefined
+            const parent = yield* CodeModeTool.Parent
+            // A top-level shell call routed into a Code Mode job has no execute snapshot; record its owning job so
+            // restart recovery stops it when that job is gone, independent of part rows or alias names.
+            const codeModeJobID =
+              context.codemode === true && parent === undefined && !persistent
+                ? yield* CodeModeJobRun.RunID
+                : undefined
             const preparedTarget: { value: FileAccess.Target | undefined } = { value: undefined }
             const info = yield* shell.create(
               {
@@ -682,7 +691,8 @@ export const Plugin = {
                 // The call in the transcript that started the command, so clients can tell whose it is.
                 metadata: {
                   sessionID: context.sessionID,
-                  callID: (yield* CodeModeTool.Parent) ?? context.id,
+                  callID: parent ?? context.id,
+                  ...(codeModeJobID !== undefined ? { codeModeJobID } : {}),
                   ...(background ? { background: true } : {}),
                   ...(persistent ? ShellPersistent.marked : {}),
                 },
