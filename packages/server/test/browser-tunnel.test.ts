@@ -64,7 +64,7 @@ const echoServer = Effect.acquireRelease(
   (listener) => Effect.sync(() => listener.stop(true)),
 )
 
-const bootServer = () =>
+const bootServer = (configContent?: Record<string, unknown>) =>
   Effect.gen(function* () {
     const directory = (yield* tmpdirScoped("opencode-browser-tunnel-")).path
     const server = yield* ServerProcess.start<never, never>({
@@ -78,6 +78,7 @@ const bootServer = () =>
       config: {
         directory,
         project: false,
+        ...(configContent ? { content: JSON.stringify(configContent) } : {}),
       },
     })
     return { base: HttpServer.formatAddress(server.address) }
@@ -92,13 +93,13 @@ const postJson = (base: string, pathname: string, body: unknown, headers: Record
     }),
   )
 
-const mintTicket = (base: string, connectionID: string) =>
+const mintTicket = (base: string, connectionID: string, authorization = authHeader) =>
   Effect.gen(function* () {
     const res = yield* postJson(
       base,
       BROWSER_TUNNEL_TOKEN_PATH,
       { connectionID, protocol: 1 },
-      { authorization: authHeader, [PTY_CONNECT_TOKEN_HEADER]: PTY_CONNECT_TOKEN_HEADER_VALUE },
+      { authorization, [PTY_CONNECT_TOKEN_HEADER]: PTY_CONNECT_TOKEN_HEADER_VALUE },
     )
     expect(res.status).toBe(200)
     return (yield* Effect.promise(() => res.json())) as {
@@ -331,6 +332,93 @@ it.live(
         }),
       )
       expect(statusAfterClose).toBe(403)
+    }),
+  20_000,
+)
+
+it.live(
+  "binds browser tunnel tickets, grants, and active sockets to the issuing device principal and terminates on revocation",
+  () =>
+    Effect.gen(function* () {
+      const env = yield* bootServer({ experimental: { devices: true } })
+      const url = new URL(BROWSER_TUNNEL_PATH, env.base)
+
+      // Pair a client device to obtain an ocdev_* token and its dev_* ID.
+      const pairRes = yield* postJson(env.base, "/api/pair", {}, { authorization: authHeader })
+      expect(pairRes.status).toBe(200)
+      const { code } = (yield* Effect.promise(() => pairRes.json())) as { code: string }
+      const connectRes = yield* Effect.promise(() =>
+        fetch(new URL(`/auth/connect/${encodeURIComponent(code)}?name=Laptop`, env.base), {
+          headers: { accept: "application/json" },
+        }),
+      )
+      expect(connectRes.status).toBe(200)
+      const { token } = (yield* Effect.promise(() => connectRes.json())) as { token: string }
+      const deviceAuth = `Basic ${btoa(`opencode:${token}`)}`
+
+      const listRes = yield* Effect.promise(() =>
+        fetch(new URL("/api/experimental/device", env.base), { headers: { authorization: deviceAuth } }),
+      )
+      expect(listRes.status).toBe(200)
+      const list = (yield* Effect.promise(() => listRes.json())) as {
+        data: Array<{ id: string; current: boolean }>
+      }
+      const deviceId = list.data.find((d) => d.current)?.id
+      expect(deviceId).toBeDefined()
+
+      // Device opens an active tunnel and holds an unredeemed ticket for a second connection.
+      const activeTicket = yield* mintTicket(env.base, "dev-active", deviceAuth)
+      const pendingTicket = yield* mintTicket(env.base, "dev-pending", deviceAuth)
+      const deviceSocket = yield* openSocket(url, {
+        [BROWSER_TUNNEL_CONNECTION_HEADER]: "dev-active",
+        [BROWSER_TUNNEL_PROTOCOL_HEADER]: "1",
+        [BROWSER_TUNNEL_TICKET_HEADER]: activeTicket.ticket,
+      })
+      yield* Effect.promise(() => once(deviceSocket, "open"))
+
+      // Another principal cannot mint tickets or add egress grants on the device's connection.
+      const hijackTicket = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_TOKEN_PATH,
+        { connectionID: "dev-active", protocol: 1 },
+        { authorization: authHeader, [PTY_CONNECT_TOKEN_HEADER]: PTY_CONNECT_TOKEN_HEADER_VALUE },
+      )
+      expect(hijackTicket.status).toBe(403)
+      const hijackGrant = yield* postJson(
+        env.base,
+        BROWSER_TUNNEL_GRANT_PATH,
+        { connectionID: "dev-active", target: { host: "10.0.0.5", port: 4000 } },
+        { authorization: authHeader },
+      )
+      expect(hijackGrant.status).toBe(403)
+
+      // The password principal's own tunnel stays open across device revocation.
+      const pwTicket = yield* mintTicket(env.base, "pw-active", authHeader)
+      const pwSocket = yield* openSocket(url, {
+        [BROWSER_TUNNEL_CONNECTION_HEADER]: "pw-active",
+        [BROWSER_TUNNEL_PROTOCOL_HEADER]: "1",
+        [BROWSER_TUNNEL_TICKET_HEADER]: pwTicket.ticket,
+      })
+      yield* Effect.promise(() => once(pwSocket, "open"))
+
+      // Revoking the device immediately closes its active tunnel and invalidates its pending ticket.
+      const deviceClosed = once(deviceSocket, "close")
+      const delRes = yield* Effect.promise(() =>
+        fetch(new URL(`/api/experimental/device/${deviceId}`, env.base), {
+          method: "DELETE",
+          headers: { authorization: authHeader },
+        }),
+      )
+      expect(delRes.status).toBe(204)
+      yield* Effect.promise(() => deviceClosed)
+
+      const pendingStatus = yield* upgradeStatus(url, {
+        [BROWSER_TUNNEL_CONNECTION_HEADER]: "dev-pending",
+        [BROWSER_TUNNEL_PROTOCOL_HEADER]: "1",
+        [BROWSER_TUNNEL_TICKET_HEADER]: pendingTicket.ticket,
+      })
+      expect([401, 403]).toContain(pendingStatus)
+      expect(pwSocket.readyState).toBe(WebSocket.OPEN)
     }),
   20_000,
 )

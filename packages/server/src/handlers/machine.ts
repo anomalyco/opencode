@@ -9,6 +9,8 @@ import { Context, Effect, Latch, Option, Scope, Semaphore } from "effect"
 import { HttpMiddleware, type HttpServerRequest, HttpServerResponse } from "effect/http"
 import { Socket } from "effect/socket"
 import { IncomingMessage } from "node:http"
+import { RemoteAccess } from "../remote-access"
+import { DeviceStreamTracker } from "../stream-tracker"
 import { devicesEnabled } from "./device"
 
 /** Handshakes in progress across the server: what strangers can hold open at once, each for at most ten seconds. */
@@ -168,6 +170,8 @@ export const keepalive = (transport: Transport) =>
  */
 export const makeDeviceLink = Effect.gen(function* () {
   const enabled = yield* devicesEnabled
+  const policyDenied = yield* RemoteAccess.make
+  const streamTracker = Option.getOrUndefined(yield* Effect.serviceOption(DeviceStreamTracker.Service))
   const services = yield* Effect.context<Machines.Service | Identity.Service>()
   const handshakes = Semaphore.makeUnsafe(MAX_HANDSHAKES)
   const scope = yield* Effect.scope
@@ -197,29 +201,43 @@ export const makeDeviceLink = Effect.gen(function* () {
       !(yield* enabled)
     )
       return HttpServerResponse.empty({ status: 404 })
+    if ((yield* policyDenied) !== undefined) return HttpServerResponse.empty({ status: 403 })
     return yield* Effect.gen(function* () {
       const sockets = yield* server
       const admitted = yield* handshakes.withPermitsIfAvailable(1)(
         Effect.gen(function* () {
           const transport = yield* upgrade(sockets, incoming)
           yield* HttpMiddleware.withLoggerDisabled(Effect.void)
-          const socket = yield* Socket.fromWebSocket(Effect.succeed(transport))
-          const state = { helloRefused: false }
-          const link = yield* Link.serve(
-            carrier(yield* socket.reader, transport),
-            {},
-            {
-              helloRefused: () => {
-                state.helloRefused = true
+          const untrackHandshake = streamTracker?.register("worker::handshake", {
+            close: () => drop(transport),
+          })
+          const link = yield* Effect.gen(function* () {
+            const socket = yield* Socket.fromWebSocket(Effect.succeed(transport))
+            const state = { helloRefused: false }
+            return yield* Link.serve(
+              carrier(yield* socket.reader, transport),
+              {},
+              {
+                helloRefused: () => {
+                  state.helloRefused = true
+                },
               },
-            },
-          ).pipe(
-            Effect.onError(() => (state.helloRefused ? Effect.void : Effect.sync(() => drop(transport)))),
-          )
+            ).pipe(Effect.onError(() => (state.helloRefused ? Effect.void : Effect.sync(() => drop(transport)))))
+          }).pipe(Effect.ensuring(Effect.sync(() => untrackHandshake?.())))
           return { transport, link }
         }),
       )
       if (Option.isNone(admitted)) return HttpServerResponse.empty({ status: 503 })
+      if (streamTracker) {
+        yield* streamTracker.track(DeviceStreamTracker.workerPrincipalId(admitted.value.link.machine), {
+          close: () => drop(admitted.value.transport),
+        })
+      }
+      // Re-check after the handshake and tracker registration in case devices or policy flipped mid-handshake.
+      if (!(yield* enabled) || (yield* policyDenied) !== undefined) {
+        drop(admitted.value.transport)
+        return HttpServerResponse.empty()
+      }
       yield* Effect.forkScoped(keepalive(admitted.value.transport))
       const machines = yield* Machines.Service
       yield* machines.connect(admitted.value.link.machine, admitted.value.link.connection)

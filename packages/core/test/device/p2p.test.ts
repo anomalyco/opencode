@@ -773,4 +773,134 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
       }).pipe(Effect.provide(tempIdentityLayers(dir.path)))
     }),
   )
+
+  it.effect("rolls back pairing on TokenResp write failure, aborts when commit returns false, and enforces isEnabled on subsequent HTTP streams", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      yield* Effect.gen(function* () {
+        const mockState = {
+          bindOptions: undefined as BindOptions | undefined,
+          signalAuthed: true,
+          published: [] as Array<{ seq: number; status: string; ttlSecs?: number }>,
+          updatedRelays: [] as Array<readonly string[]>,
+          closedWith: [] as Array<{ reason?: CloseReasonCode; lingerMs?: number }>,
+        }
+        const binding = makeMockBinding(mockState)
+        const clientKey = new Uint8Array(randomBytes(32))
+        const clientKeyB64 = Buffer.from(clientKey).toString("base64url")
+        const joinerKey = new Uint8Array(randomBytes(32))
+
+        let enabled = true
+        let nextGen = 1
+        let commitResult = true
+        let rollbacks = 0
+        let commits = 0
+        const pairTable: TokenPairTable = {
+          activeCount: () => 1,
+          prune: () => 0,
+          state: () => "completed",
+          insert: async () => ({ id: { slot: 0, gen: nextGen }, keys: makeMockLookupKey() }),
+          claim: async () => ({
+            id: { slot: 0, gen: nextGen++ },
+            req: { ed25519Pub: joinerKey, role: "client", name: "Phone", platform: "ios" },
+          }),
+          respond: async () => new Uint8Array([0x33]),
+          cancel: () => true,
+          wipe: () => {},
+        }
+
+        const firstSocket = Promise.withResolvers<P2p.PeerHttpSocket>()
+        const emitted: P2p.PeerHttpSocket[] = []
+
+        const handle = yield* P2p.listen({
+          relays: ["wss://p2p.anoma.ly/ws"],
+          isEnabled: () => enabled,
+          lookupDevice: (key) =>
+            Buffer.from(key).toString("base64url") === clientKeyB64
+              ? { id: "dev_1", role: "client", key: clientKeyB64, name: null, platform: null }
+              : undefined,
+          pairTable,
+          onEnroll: async () => ({
+            ok: true,
+            resp: {
+              serverPub: new Uint8Array(32).fill(7),
+              deviceId: "dev_new",
+              assignedName: "Phone",
+              relayUrls: [],
+            },
+            publishUsed: { lookupSeed: new Uint8Array(32).fill(1), seq: 2, ttlSecs: 300 },
+            commit: async () => {
+              commits += 1
+              return commitResult
+            },
+            rollback: async () => {
+              rollbacks += 1
+            },
+          }),
+          emitConnection: (socket) => {
+            socket.on("error", () => {})
+            emitted.push(socket)
+            firstSocket.resolve(socket)
+          },
+        }).pipe(
+          Effect.provideService(P2p.Testing, {
+            offline: false,
+            load: async () => binding,
+            watch: () => {},
+          }),
+        )
+        expect(handle).toBeDefined()
+        const onConnection = mockState.bindOptions!.onConnection!
+
+        const waitClose = (conn: MockPeerConn) =>
+          conn.closed
+            ? Promise.resolve(conn.closeReason)
+            : new Promise<CloseReasonCode | null>((resolve) => {
+                conn.onClose((reason) => resolve(reason))
+              })
+
+        // 1. TokenResp write failure triggers rollback without calling commit or publishing `used`.
+        const failConn = new MockPeerConn(joinerKey, P2p.PROTOCOL_PAIR)
+        const [failServerStream, failJoinerStream] = MemoryPeerStream.pair(1)
+        failServerStream.write = async () => {
+          throw new Error("broken stream")
+        }
+        failConn.pushInboundStream(failServerStream)
+        const failClosed = waitClose(failConn)
+        onConnection(failConn)
+        yield* Effect.promise(() => failJoinerStream.write(new Uint8Array([0x01])))
+        expect(yield* Effect.promise(() => failClosed)).toBe(CloseReason.Aborted)
+        expect(rollbacks).toBe(1)
+        expect(commits).toBe(0)
+        expect(mockState.published).toEqual([])
+
+        // 2. commit() returning false aborts without publishing `used`.
+        commitResult = false
+        const rejectConn = new MockPeerConn(joinerKey, P2p.PROTOCOL_PAIR)
+        const [rejectServerStream, rejectJoinerStream] = MemoryPeerStream.pair(2)
+        rejectConn.pushInboundStream(rejectServerStream)
+        const rejectClosed = waitClose(rejectConn)
+        onConnection(rejectConn)
+        yield* Effect.promise(() => rejectJoinerStream.write(new Uint8Array([0x01])))
+        expect(yield* Effect.promise(() => rejectClosed)).toBe(CloseReason.Aborted)
+        expect(commits).toBe(1)
+        expect(mockState.published).toEqual([])
+
+        // 3. Disabling isEnabled() rejects subsequent streams on an already-established opencode-http/1 connection.
+        const httpConn = new MockPeerConn(clientKey, P2p.PROTOCOL_HTTP)
+        const [s1] = MemoryPeerStream.pair(3)
+        httpConn.pushInboundStream(s1)
+        onConnection(httpConn)
+        yield* Effect.promise(() => firstSocket.promise)
+        expect(emitted.length).toBe(1)
+
+        enabled = false
+        const httpClosed = waitClose(httpConn)
+        const [s2] = MemoryPeerStream.pair(4)
+        httpConn.pushInboundStream(s2)
+        expect(yield* Effect.promise(() => httpClosed)).toBe(CloseReason.Transient)
+        expect(emitted.length).toBe(1)
+      }).pipe(Effect.provide(tempIdentityLayers(dir.path)))
+    }),
+  )
 })

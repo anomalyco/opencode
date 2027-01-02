@@ -311,6 +311,10 @@ export type EnrollCallbackResult =
         readonly seq: number
         readonly ttlSecs?: number
       }
+      /** Optional final commit invoked after `TokenResp` is written; returning `false` aborts the pairing. */
+      readonly commit?: () => boolean | Promise<boolean>
+      /** Optional rollback invoked if building or writing `TokenResp` fails. */
+      readonly rollback?: () => void | Promise<void>
     }
   | {
       readonly ok: false
@@ -605,9 +609,26 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         return
       }
 
-      const respFrame = await options.pairTable.respond(claimed.id, serverKey, result.resp)
-      claimedId = undefined
-      await withTimeout(stream.write(respFrame), PAIR_STREAM_DEADLINE_MS, "pair write resp")
+      try {
+        const respFrame = await options.pairTable.respond(claimed.id, serverKey, result.resp)
+        claimedId = undefined
+        await withTimeout(stream.write(respFrame), PAIR_STREAM_DEADLINE_MS, "pair write resp")
+      } catch (err) {
+        if (result.rollback) {
+          await Promise.resolve(result.rollback()).catch(() => {})
+        }
+        throw err
+      }
+      if (result.commit) {
+        const committed = await Promise.resolve(result.commit()).catch(async () => {
+          if (result.rollback) await Promise.resolve(result.rollback()).catch(() => {})
+          return false
+        })
+        if (!committed) {
+          await conn.abort(CloseReason.Aborted).catch(() => {})
+          return
+        }
+      }
       stream.close()
 
       if (result.publishUsed) {
@@ -736,6 +757,10 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         }
         if (!(await checkPolicy())) {
           await conn.abort(CloseReason.PolicyDenied).catch(() => {})
+          break
+        }
+        if (!(await checkEnabled())) {
+          await conn.abort(CloseReason.Transient).catch(() => {})
           break
         }
         const socket = peerStreamToDuplex(stream, { maxFrameBytes: MAX_FRAME_BYTES })

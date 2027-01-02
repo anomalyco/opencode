@@ -298,6 +298,57 @@ describe("ServerPairing legacy compatibility and Devices token lifecycle", () =>
       }),
     ))
 
+  test("reserveP2p blocks concurrent HTTP redemption and duplicate claims while honoring cancel and expiry", () =>
+    runWithPairing(
+      Effect.gen(function* () {
+        const pairing = yield* ServerPairing.Service
+
+        // 1. P2P reservation blocks HTTP, duplicate reserveP2p, and wrong/missing claimId; matching claimId commits.
+        const inv1 = yield* pairing.issueToken()
+        const claim1 = yield* pairing.reserveP2p(inv1.id)
+        expect(claim1).toBeDefined()
+        expect(yield* pairing.reserveP2p(inv1.id)).toBeUndefined()
+        expect(yield* pairing.consumeHttp(inv1.code)).toEqual({ ok: false, reason: "just_redeemed" })
+        expect(yield* pairing.status(inv1.id)).toEqual({ state: "pending" })
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" })).toBe(false)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" }, "claim_wrong")).toBe(false)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", name: "Phone", role: "client" }, claim1)).toBe(true)
+        expect(yield* pairing.consumeP2p(inv1.id, { id: "dev_1", role: "client" }, claim1)).toBe(false)
+        expect(yield* pairing.status(inv1.id)).toEqual({
+          state: "paired",
+          device: { id: "dev_1", name: "Phone", role: "client" },
+        })
+
+        // 2. HTTP redemption first prevents P2P reservation.
+        const inv2 = yield* pairing.issueToken()
+        expect((yield* pairing.consumeHttp(inv2.code)).ok).toBe(true)
+        expect(yield* pairing.reserveP2p(inv2.id)).toBeUndefined()
+
+        // 3. Cancellation and policy cancelAll invalidate an in-flight reservation.
+        const inv3 = yield* pairing.issueToken()
+        const claim3 = yield* pairing.reserveP2p(inv3.id)
+        expect(claim3).toBeDefined()
+        expect(yield* pairing.cancel(inv3.id, "cancelled")).toBe(true)
+        expect(yield* pairing.consumeP2p(inv3.id, { id: "dev_3", role: "client" }, claim3)).toBe(false)
+        expect(yield* pairing.status(inv3.id)).toEqual({ state: "cancelled" })
+
+        const inv4 = yield* pairing.issueToken()
+        const claim4 = yield* pairing.reserveP2p(inv4.id)
+        expect(claim4).toBeDefined()
+        expect(yield* pairing.cancelAll("policy")).toBe(1)
+        expect(yield* pairing.consumeP2p(inv4.id, { id: "dev_4", role: "client" }, claim4)).toBe(false)
+        expect(yield* pairing.status(inv4.id)).toEqual({ state: "policy" })
+
+        // 4. Expiry invalidates an in-flight reservation.
+        const inv5 = yield* pairing.issueToken()
+        const claim5 = yield* pairing.reserveP2p(inv5.id)
+        expect(claim5).toBeDefined()
+        yield* TestClock.adjust(ServerPairing.TTL)
+        expect(yield* pairing.consumeP2p(inv5.id, { id: "dev_5", role: "client" }, claim5)).toBe(false)
+        expect(yield* pairing.status(inv5.id)).toEqual({ state: "expired" })
+      }),
+    ))
+
   test("cancel, cancelAll, expiry, setPairedDevice, terminal retention, and fault-isolated hooks", () =>
     runWithPairing(
       Effect.gen(function* () {
@@ -453,6 +504,33 @@ describe("DeviceStreamTracker", () => {
     expect(tracker.closeAll()).toBe(1)
     expect(passwordClosed).toBe(1)
     expect(tracker.activeCount()).toBe(0)
+  })
+
+  test("revokeMatching(isDevicePrincipal) closes device and worker handles (including worker:password) without closing password or legacy sessions", () => {
+    const tracker = DeviceStreamTracker.make()
+    const closed: string[] = []
+    const legacyHash = "a".repeat(64)
+    for (const id of [
+      DeviceStreamTracker.PASSWORD_PRINCIPAL_ID,
+      "old_legacy1",
+      legacyHash,
+      "dev_client1",
+      "gpu-1",
+      DeviceStreamTracker.workerPrincipalId("password"),
+      "worker::handshake",
+    ]) {
+      tracker.register(id, { close: () => closed.push(id) })
+    }
+
+    expect(tracker.revokeMatching(DeviceStreamTracker.isDevicePrincipal)).toBe(4)
+    expect(closed.sort()).toEqual(["dev_client1", "gpu-1", "worker::handshake", "worker:password"])
+    expect(tracker.activeCount(DeviceStreamTracker.PASSWORD_PRINCIPAL_ID)).toBe(1)
+    expect(tracker.activeCount("old_legacy1")).toBe(1)
+    expect(tracker.activeCount(legacyHash)).toBe(1)
+
+    // Policy deny (revokeAllPaired) also closes legacy sessions while still leaving password open.
+    expect(tracker.revokeAllPaired()).toBe(2)
+    expect(tracker.activeCount(DeviceStreamTracker.PASSWORD_PRINCIPAL_ID)).toBe(1)
   })
 
   test("scoped track helper unregisters automatically and layer finalizer closes remaining handles", async () => {
