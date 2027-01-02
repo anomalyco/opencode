@@ -1,6 +1,8 @@
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
+import { clonePlain } from "@opencode/util/clone-plain"
+import type { OpenCodeEventEncoded } from "@opencode/protocol/groups/event"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
 import { Effect, Schema, SchemaAST, Scope, Stream } from "effect"
@@ -28,6 +30,11 @@ interface CompiledEndpoint {
 }
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
+
+// Subscribers share a publication. Even a single plugin needs its own copy because
+// the encoder can retain nested references to live tool metadata.
+const encodedEvents = new WeakMap<object, OpenCodeEventEncoded>()
+
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
 const isMissingSession = Schema.is(
   Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
@@ -230,7 +237,15 @@ export function fromPromise(plugin: Plugin) {
             import("@opencode/protocol/errors"),
           ]),
         )
-        const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
+        const encode = Schema.encodeUnknownEffect(OpenCodeEvent)
+        const encodeOpenCodeEvent = (event: object) => {
+          const cached = encodedEvents.get(event)
+          if (cached) return Effect.succeed(clonePlain(cached))
+          return Effect.map(encode(event), (value) => {
+            encodedEvents.set(event, value)
+            return clonePlain(value)
+          })
+        }
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
         const CommandEndpoints = ClientApi.groups["server.command"].endpoints
         const CredentialEndpoints = ClientApi.groups["server.credential"].endpoints
@@ -395,7 +410,7 @@ export function fromPromise(plugin: Plugin) {
             ) =>
               streams(
                 host.event.subscribe({ types: options?.types }).pipe(
-                  Stream.mapEffect((event) => encodeOpenCodeEvent(event)),
+                  Stream.mapEffect(encodeOpenCodeEvent),
                   Stream.map((event) => event as SelectedEvent<OpenCodeEvent, Type>),
                 ),
                 options,

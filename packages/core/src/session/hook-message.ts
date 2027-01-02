@@ -1,6 +1,7 @@
 export * as SessionHookMessage from "./hook-message.js"
 
 import { Media, type Message } from "@opencode/ai/effect"
+import { clonePlain } from "@opencode/util/clone-plain"
 import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
 
 /** A request message as core builds it. `metadata` is the stored Session message's, for hooks to read. */
@@ -73,21 +74,4 @@ const move = <M extends { readonly content: ReadonlyArray<object> }>(
   const renamed = rename(message)
   if (renamed === message && content.every((part, index) => part === message.content[index])) return message
   return { ...renamed, content }
-}
-
-const clonePlain = <T>(value: T): T => {
-  if (value === null || typeof value !== "object") return value
-  if (Array.isArray(value)) return value.map(clonePlain) as T
-  const proto = Object.getPrototypeOf(value)
-  if (proto !== Object.prototype && proto !== null) return value
-  const out: Record<string, unknown> = proto === null ? Object.create(null) : {}
-  for (const [key, item] of Object.entries(value)) {
-    const cloned = clonePlain(item)
-    if (key === "__proto__") {
-      Object.defineProperty(out, key, { value: cloned, enumerable: true, writable: true, configurable: true })
-      continue
-    }
-    out[key] = cloned
-  }
-  return out as T
 }
