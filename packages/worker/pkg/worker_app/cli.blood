@@ -9,6 +9,23 @@ pub enum CliCmd {
         name: Option<str>,
         relay: str,
     },
+    Pubkey {
+        json: bool,
+    },
+    AddServer {
+        pub_hex: str,
+        relay: str,
+        name: str,
+        device_id: Option<str>,
+        reload: bool,
+        json: bool,
+    },
+    RemoveServer {
+        pub_hex: Option<str>,
+        name: Option<str>,
+        reload: bool,
+        json: bool,
+    },
     Run {
         no_udp: bool,
         stun: str,
@@ -40,9 +57,12 @@ pub enum CliError {
 pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
     let state: Option<str> = .None
     let install = true // default --install per Dax Dec 24; --no-install opts out
+    let reload = true // default reload running daemon on add-server / remove-server
     let json = false
     let no_udp = false
     let name: Option<str> = .None
+    let pub_hex: Option<str> = .None
+    let device_id: Option<str> = .None
     let relay = DEFAULT_RELAY_URL
     let stun = DEFAULT_STUN_ADDR
     let pos = Vec.new<str>()
@@ -59,6 +79,8 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         if a == "--json" { json = true; i += 1u64; continue }
         if a == "--install" { install = true; i += 1u64; continue }
         if a == "--no-install" { install = false; i += 1u64; continue }
+        if a == "--reload" { reload = true; i += 1u64; continue }
+        if a == "--no-reload" { reload = false; i += 1u64; continue }
         if a == "--no-udp" { no_udp = true; i += 1u64; continue }
         if a == "--state" {
             if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--state requires a path" } }
@@ -69,6 +91,18 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         if a == "--name" {
             if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--name requires a value" } }
             name = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if a == "--pub" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--pub requires a 64-char hex public key" } }
+            pub_hex = .Some(args[i + 1u64].clone())
+            i += 2u64
+            continue
+        }
+        if a == "--device-id" {
+            if i + 1u64 >= args.len { fail CliError.BadArgs { message: "--device-id requires a value" } }
+            device_id = .Some(args[i + 1u64].clone())
             i += 2u64
             continue
         }
@@ -95,13 +129,53 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
     let sub = pos[0]
     if sub == "help" { return ParsedCli { state, cmd: CliCmd.Help } }
     if sub == "version" { return ParsedCli { state, cmd: CliCmd.Version { json } } }
+    if sub == "pubkey" { return ParsedCli { state, cmd: CliCmd.Pubkey { json } } }
     if sub == "stdio" { return ParsedCli { state, cmd: CliCmd.Stdio } }
-    if sub == "run" { return ParsedCli { state, cmd: CliCmd.Run { no_udp, stun } } }
+    if sub == "run" || sub == "serve" { return ParsedCli { state, cmd: CliCmd.Run { no_udp, stun } } }
     if sub == "start" { return ParsedCli { state, cmd: CliCmd.Start { no_udp, stun } } }
     if sub == "stop" { return ParsedCli { state, cmd: CliCmd.Stop } }
     if sub == "status" { return ParsedCli { state, cmd: CliCmd.Status } }
     if sub == "install" { return ParsedCli { state, cmd: CliCmd.Install } }
     if sub == "uninstall" { return ParsedCli { state, cmd: CliCmd.Uninstall } }
+    if sub == "add-server" {
+        let .Some(pk) = pub_hex else {
+            fail CliError.BadArgs { message: "add-server requires --pub <64-hex>" }
+        }
+        let .Some(nm) = name else {
+            fail CliError.BadArgs { message: "add-server requires --name <assigned-name>" }
+        }
+        if nm.trim().is_empty() {
+            fail CliError.BadArgs { message: "add-server --name must not be empty" }
+        }
+        if relay.trim().is_empty() {
+            fail CliError.BadArgs { message: "add-server --relay must not be empty" }
+        }
+        return ParsedCli {
+            state,
+            cmd: CliCmd.AddServer {
+                pub_hex: pk,
+                relay,
+                name: nm,
+                device_id,
+                reload,
+                json,
+            },
+        }
+    }
+    if sub == "remove-server" {
+        if pub_hex is .None && name is .None {
+            fail CliError.BadArgs { message: "remove-server requires --pub <64-hex> or --name <name>" }
+        }
+        return ParsedCli {
+            state,
+            cmd: CliCmd.RemoveServer {
+                pub_hex,
+                name,
+                reload,
+                json,
+            },
+        }
+    }
     if sub == "join" {
         let input: Option<str> = if pos.len() == 1u64 {
             .None
@@ -119,5 +193,5 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
 }
 
 pub fn help_text() -> str {
-    "opencode-worker ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-worker [--state <dir>] <command>\n\nCommands:\n  join [<link>|<words...>] [--no-install] [--name <name>] [--relay <url>]\n  run         Run worker in foreground [--no-udp] [--stun <host:port>]\n  start       Start worker in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background worker\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  stdio       Run one session over stdin/stdout (length-prefixed JSON)\n  version     Print version (--json)\n"
+    "opencode-worker ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-worker [--state <dir>] <command>\n\nCommands:\n  join [<link>|<words...>] [--install|--no-install] [--name <name>] [--relay <url>]\n  pubkey      Print worker public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name>) [--reload|--no-reload]\n  run|serve   Run worker in foreground [--no-udp] [--stun <host:port>]\n  start       Start worker in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background worker\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  stdio       Run one session over stdin/stdout (length-prefixed JSON)\n  version     Print version (--json)\n"
 }

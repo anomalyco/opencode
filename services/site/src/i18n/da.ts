@@ -212,7 +212,7 @@ export const dict = {
     "Logfiler til overvågning af misbrug genereres ved al brug af API-funktioner og opbevares i op til 30 dage.",
   "go.faq.a5.learnMore": "Læs mere",
   "go.faq.a5.deepseekRetention":
-    "ZDR-aftalen fornyes månedligt. Den nuværende aftale er gyldig til og med 31. december 2026.",
+    "ZDR-aftalen fornyes månedligt. Den nuværende aftale er gyldig til og med 31. januar 2027.",
   "go.faq.q6": "Kan jeg tilføje kredit?",
   "go.faq.a6": "Hvis du har brug for mere end det inkluderede forbrug, kan du tilføje kredit på din konto.",
   "go.faq.q7": "Kan jeg opsige abonnementet?",
@@ -362,6 +362,7 @@ export const dict = {
   "docs.version.label": "Version af docs",
   "docs.version.latest": "(nyeste)",
   "docs.version.latestDocs": "Nyeste dokumentation",
+  "docs.version.latestName": "Nyeste",
   "docs.version.v1Docs": "V1-dokumentation",
   "docs.version.switch": "{{version}}, skift dokumentationsversion",
   "docs.version.notice": "Du ser en tidligere version af dokumentationen.",

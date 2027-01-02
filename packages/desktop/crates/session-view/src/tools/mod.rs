@@ -17,6 +17,7 @@ pub mod error;
 mod execute;
 pub(crate) mod fallback;
 mod files;
+mod generate;
 mod lists;
 mod log;
 pub mod media;
@@ -317,7 +318,8 @@ fn render_route<S: TimelineHost>(
         ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),
         ops::ToolRoute::ScriptTool => codemode::script_tool(s, p, cx, c),
         ops::ToolRoute::CodemodeSearch => codemode::codemode_search_tool(s, p, cx, c),
-        ops::ToolRoute::CodemodeLlm => codemode::codemode_llm_tool(s, p, cx, c),
+        ops::ToolRoute::GenerateText => generate::text_tool(s, p, cx, c),
+        ops::ToolRoute::Classify => generate::classify_tool(s, p, cx, c),
         ops::ToolRoute::Files => files::group(s, p, cx, &[*c]),
         ops::ToolRoute::RepeatedRead => codemode::repeated_read_tool(s, p, cx, c),
         ops::ToolRoute::Read => lists::read(s, p, cx, c),

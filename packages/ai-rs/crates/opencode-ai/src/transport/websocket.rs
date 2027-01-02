@@ -3177,6 +3177,7 @@ mod live {
 
     /// Live WebSocket connector backed by `tokio-tungstenite` + `rustls` (`ring`).
     #[derive(Debug, Clone, Default)]
+    #[allow(clippy::exhaustive_structs, reason = "deliberately closed unit struct")]
     pub struct TungsteniteConnector;
 
     impl WebSocketConnector for TungsteniteConnector {

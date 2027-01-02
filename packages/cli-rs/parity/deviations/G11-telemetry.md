@@ -7,6 +7,10 @@ once a second.
 Rust:
 
 - Logs only. The client has no spans to export, so nothing goes to `/v1/traces`.
+- Uncompressed `http/json` only. `OTEL_SDK_DISABLED`, `OTEL_LOGS_EXPORTER`, `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`, and
+  `OTEL_EXPORTER_OTLP_LOGS_HEADERS` are respected. `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL` (falling back to
+  `OTEL_EXPORTER_OTLP_PROTOCOL`) skips export for any value other than `http/json` (including `http/protobuf` and
+  `grpc`), and `OTEL_EXPORTER_OTLP_*COMPRESSION` (`gzip`) is ignored (no protobuf or gzip crate is pulled in).
 - The exporter posts once per batch with no retry of transient failures. A failed post drops records for 60 s, as
   Effect's exporter does after its retries.
 - Each record is appended to the log file at once, one write per line, instead of in batches.

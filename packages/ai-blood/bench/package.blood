@@ -1,0 +1,9 @@
+/// `ai_bench`: deterministic, zero-network streaming codec benchmark (`namespace ai_bench`).
+Package {
+    name: "ai_bench"
+    src: "src"
+    entry: "ai_bench.main"
+    deps: [
+        Dep { name: "ai", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

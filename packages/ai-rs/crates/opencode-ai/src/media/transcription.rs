@@ -768,75 +768,21 @@ impl<'a> TranscriptionClient<'a> {
                 .await
             }
             TranscriptionKind::Queued => {
-                let model = request.model.clone();
-                let http = request.model.http().merge(&request.http);
-                let api_key = request.api_key.clone();
-                let run = options.run.clone();
-                let started = self
-                    .submit_queued(protocol.clone(), request, &options.run)
+                let (started, job) = self
+                    .start_queued_job(protocol, request, &options.run)
                     .await?;
-                let id = started.id.clone();
-                let exec = self.client.executor()?.clone();
-                let p_status = protocol.clone();
-                let m_status = model.clone();
-                let h_status = http.clone();
-                let k_status = api_key.clone();
-                let r_status = run.clone();
-                let id_status = id.clone();
-
-                let cancel = queued_cancel_fn(&exec, &protocol, &model, &id, &http, &api_key, &run);
-
-                let p_result = protocol;
-                let m_result = model;
-                let h_result = http;
-                let k_result = api_key;
-                let r_result = run;
-                let id_result = id;
-                let exec_result = exec.clone();
-                let clock = self.client.clock().clone();
-                let c_status = clock.clone();
-                let c_result = clock.clone();
-
+                let cancel = job.cancel_fn();
+                let clock = job.clock.clone();
+                let status_job = job.clone();
                 poll_wait_with_clock(
                     started,
                     options.poll,
                     &clock,
                     move || {
-                        let exec = exec.clone();
-                        let clock = c_status.clone();
-                        let protocol = p_status.clone();
-                        let model = m_status.clone();
-                        let http = h_status.clone();
-                        let api_key = k_status.clone();
-                        let run = r_status.clone();
-                        let id = id_status.clone();
-                        async move {
-                            read_queued_status(
-                                &exec,
-                                &clock,
-                                protocol.as_ref(),
-                                &model,
-                                &id,
-                                &http,
-                                api_key.as_ref(),
-                                &run,
-                            )
-                            .await
-                        }
+                        let job = status_job.clone();
+                        async move { job.status().await }
                     },
-                    move || async move {
-                        read_queued_result(
-                            &exec_result,
-                            &c_result,
-                            p_result.as_ref(),
-                            &m_result,
-                            &id_result,
-                            &h_result,
-                            k_result.as_ref(),
-                            &r_result,
-                        )
-                        .await
-                    },
+                    move || async move { job.result().await },
                     cancel,
                 )
                 .await
@@ -892,35 +838,12 @@ impl<'a> TranscriptionClient<'a> {
                 Ok(TranscriptionEventStream::new(stream))
             }
             TranscriptionKind::Queued => {
-                let model = request.model.clone();
-                let http = request.model.http().merge(&request.http);
-                let api_key = request.api_key.clone();
-                let run = options.run.clone();
-                let started = self
-                    .submit_queued(protocol.clone(), request, &options.run)
+                let (started, job) = self
+                    .start_queued_job(protocol, request, &options.run)
                     .await?;
-                let id = started.id.clone();
-                let exec = self.client.executor()?.clone();
-                let p_status = protocol.clone();
-                let m_status = model.clone();
-                let h_status = http.clone();
-                let k_status = api_key.clone();
-                let r_status = run.clone();
-                let id_status = id.clone();
-
-                let cancel = queued_cancel_fn(&exec, &protocol, &model, &id, &http, &api_key, &run);
-
-                let p_result = protocol;
-                let m_result = model;
-                let h_result = http;
-                let k_result = api_key;
-                let r_result = run;
-                let id_result = id;
-                let exec_result = exec.clone();
-                let clock = self.client.clock().clone();
-                let c_status = clock.clone();
-                let c_result = clock.clone();
-
+                let cancel = job.cancel_fn();
+                let clock = job.clock.clone();
+                let status_job = job.clone();
                 let stream = poll_stream_with_clock(
                     started,
                     options.poll,
@@ -928,43 +851,10 @@ impl<'a> TranscriptionClient<'a> {
                     TranscriptionEvent::from,
                     |response| vec![TranscriptionEvent::from_response(response)],
                     move || {
-                        let exec = exec.clone();
-                        let clock = c_status.clone();
-                        let protocol = p_status.clone();
-                        let model = m_status.clone();
-                        let http = h_status.clone();
-                        let api_key = k_status.clone();
-                        let run = r_status.clone();
-                        let id = id_status.clone();
-                        Box::pin(async move {
-                            read_queued_status(
-                                &exec,
-                                &clock,
-                                protocol.as_ref(),
-                                &model,
-                                &id,
-                                &http,
-                                api_key.as_ref(),
-                                &run,
-                            )
-                            .await
-                        })
+                        let job = status_job.clone();
+                        Box::pin(async move { job.status().await })
                     },
-                    move || {
-                        Box::pin(async move {
-                            read_queued_result(
-                                &exec_result,
-                                &c_result,
-                                p_result.as_ref(),
-                                &m_result,
-                                &id_result,
-                                &h_result,
-                                k_result.as_ref(),
-                                &r_result,
-                            )
-                            .await
-                        })
-                    },
+                    move || Box::pin(async move { job.result().await }),
                     cancel,
                 );
                 Ok(TranscriptionEventStream::new(stream))
@@ -1002,22 +892,9 @@ impl<'a> TranscriptionClient<'a> {
     }
 
     async fn run_status(&self, model: &Model, id: &str, options: JobOptions) -> Result<JobStatus> {
-        self.client.ensure_not_disposed()?;
-        let protocol = extract_protocol(model)?;
-        if protocol.kind() != TranscriptionKind::Queued {
-            return Err(not_queued(model, "status"));
-        }
-        read_queued_status(
-            self.client.executor()?,
-            self.client.clock(),
-            protocol.as_ref(),
-            model,
-            id,
-            model.http(),
-            options.api_key.as_ref(),
-            &options.run,
-        )
-        .await
+        self.attach_queued_job(model, id, "status", options)?
+            .status()
+            .await
     }
 
     /// Read the finished result for a queued transcription job ID.
@@ -1036,22 +913,9 @@ impl<'a> TranscriptionClient<'a> {
         id: &str,
         options: JobOptions,
     ) -> Result<TranscriptionResponse> {
-        self.client.ensure_not_disposed()?;
-        let protocol = extract_protocol(model)?;
-        if protocol.kind() != TranscriptionKind::Queued {
-            return Err(not_queued(model, "result"));
-        }
-        read_queued_result(
-            self.client.executor()?,
-            self.client.clock(),
-            protocol.as_ref(),
-            model,
-            id,
-            model.http(),
-            options.api_key.as_ref(),
-            &options.run,
-        )
-        .await
+        self.attach_queued_job(model, id, "result", options)?
+            .result()
+            .await
     }
 
     /// Ask the provider to cancel a queued transcription job.
@@ -1065,12 +929,8 @@ impl<'a> TranscriptionClient<'a> {
     }
 
     async fn run_cancel(&self, model: &Model, id: &str, options: JobOptions) -> Result<()> {
-        self.client.ensure_not_disposed()?;
-        let protocol = extract_protocol(model)?;
-        if protocol.kind() != TranscriptionKind::Queued {
-            return Err(not_queued(model, "cancel"));
-        }
-        let Some((method, path)) = protocol.cancel_endpoint(id) else {
+        let job = self.attach_queued_job(model, id, "cancel", options)?;
+        let Some((method, path)) = job.protocol.cancel_endpoint(id) else {
             return Err(AiError::unsupported_for(
                 "transcription.cancel",
                 model.provider(),
@@ -1082,17 +942,54 @@ impl<'a> TranscriptionClient<'a> {
                 ),
             ));
         };
-        send_queued_cancel(
-            self.client.executor()?,
-            protocol.as_ref(),
+        job.cancel(method, &path).await
+    }
+
+    async fn start_queued_job(
+        &self,
+        protocol: std::sync::Arc<dyn TranscriptionProtocol>,
+        request: TranscriptionRequest,
+        run: &RunOptions,
+    ) -> Result<(StartedJob, QueuedJob)> {
+        let model = request.model.clone();
+        let http = request.model.http().merge(&request.http);
+        let api_key = request.api_key.clone();
+        let started = self.submit_queued(protocol.clone(), request, run).await?;
+        let job = QueuedJob {
+            executor: self.client.executor()?.clone(),
+            clock: self.client.clock().clone(),
+            protocol,
             model,
-            method,
-            &path,
-            model.http(),
-            options.api_key.as_ref(),
-            &options.run,
-        )
-        .await
+            id: started.id.clone(),
+            http,
+            api_key,
+            run: run.clone(),
+        };
+        Ok((started, job))
+    }
+
+    fn attach_queued_job(
+        &self,
+        model: &Model,
+        id: &str,
+        operation: &str,
+        options: JobOptions,
+    ) -> Result<QueuedJob> {
+        self.client.ensure_not_disposed()?;
+        let protocol = extract_protocol(model)?;
+        if protocol.kind() != TranscriptionKind::Queued {
+            return Err(not_queued(model, operation));
+        }
+        Ok(QueuedJob {
+            executor: self.client.executor()?.clone(),
+            clock: self.client.clock().clone(),
+            protocol,
+            model: model.clone(),
+            id: id.to_owned(),
+            http: model.http().clone(),
+            api_key: options.api_key,
+            run: options.run,
+        })
     }
 
     async fn run_stream_protocol(
@@ -1226,119 +1123,56 @@ fn resolve_path(
         .unwrap_or_else(|| protocol.path(request, mode))
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn send_queued_cancel(
-    exec: &crate::transport::RequestExecutor,
-    protocol: &dyn TranscriptionProtocol,
-    model: &Model,
-    method: &str,
-    path: &str,
-    http: &HttpOptions,
-    api_key: Option<&Secret>,
-    run: &RunOptions,
-) -> Result<()> {
-    execute_media_http(
-        exec,
-        model,
-        method,
-        path,
-        None,
-        protocol.fixed_headers(),
-        http,
-        api_key,
-        run,
-    )
-    .await?;
-    Ok(())
+#[derive(Clone)]
+struct QueuedJob {
+    executor: crate::transport::RequestExecutor,
+    clock: std::sync::Arc<dyn Clock>,
+    protocol: std::sync::Arc<dyn TranscriptionProtocol>,
+    model: Model,
+    id: String,
+    http: HttpOptions,
+    api_key: Option<Secret>,
+    run: RunOptions,
 }
 
-fn queued_cancel_fn(
-    exec: &crate::transport::RequestExecutor,
-    protocol: &std::sync::Arc<dyn TranscriptionProtocol>,
-    model: &Model,
-    id: &str,
-    http: &HttpOptions,
-    api_key: &Option<Secret>,
-    run: &RunOptions,
-) -> Option<BoxCancelFn> {
-    let (method, path) = protocol.cancel_endpoint(id)?;
-    let exec = exec.clone();
-    let protocol = protocol.clone();
-    let model = model.clone();
-    let http = http.clone();
-    let api_key = api_key.clone();
-    let run = run.clone();
-    Some(Box::new(move || {
-        Box::pin(async move {
-            send_queued_cancel(
-                &exec,
-                protocol.as_ref(),
-                &model,
-                method,
-                &path,
-                &http,
-                api_key.as_ref(),
-                &run,
-            )
-            .await
-        })
-    }))
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn read_queued_status(
-    executor: &crate::transport::RequestExecutor,
-    clock: &std::sync::Arc<dyn Clock>,
-    protocol: &dyn TranscriptionProtocol,
-    model: &Model,
-    id: &str,
-    http: &HttpOptions,
-    api_key: Option<&Secret>,
-    run: &RunOptions,
-) -> Result<JobStatus> {
-    let path = protocol.status_path(id)?;
-    let response = retry_read(clock, || {
+impl QueuedJob {
+    async fn send(&self, method: &str, path: &str) -> Result<ExecutedResponse> {
         execute_media_http(
-            executor,
-            model,
-            "GET",
-            &path,
+            &self.executor,
+            &self.model,
+            method,
+            path,
             None,
-            protocol.fixed_headers(),
-            http,
-            api_key,
-            run,
+            self.protocol.fixed_headers(),
+            &self.http,
+            self.api_key.as_ref(),
+            &self.run,
         )
-    })
-    .await?;
-    protocol.decode_status(id, response).await
-}
+        .await
+    }
 
-#[allow(clippy::too_many_arguments)]
-async fn read_queued_result(
-    executor: &crate::transport::RequestExecutor,
-    clock: &std::sync::Arc<dyn Clock>,
-    protocol: &dyn TranscriptionProtocol,
-    model: &Model,
-    id: &str,
-    http: &HttpOptions,
-    api_key: Option<&Secret>,
-    run: &RunOptions,
-) -> Result<TranscriptionResponse> {
-    let path = protocol.result_path(id)?;
-    let response = retry_read(clock, || {
-        execute_media_http(
-            executor,
-            model,
-            "GET",
-            &path,
-            None,
-            protocol.fixed_headers(),
-            http,
-            api_key,
-            run,
-        )
-    })
-    .await?;
-    protocol.decode_result(id, response).await
+    async fn status(&self) -> Result<JobStatus> {
+        let path = self.protocol.status_path(&self.id)?;
+        let response = retry_read(&self.clock, || self.send("GET", &path)).await?;
+        self.protocol.decode_status(&self.id, response).await
+    }
+
+    async fn result(&self) -> Result<TranscriptionResponse> {
+        let path = self.protocol.result_path(&self.id)?;
+        let response = retry_read(&self.clock, || self.send("GET", &path)).await?;
+        self.protocol.decode_result(&self.id, response).await
+    }
+
+    async fn cancel(&self, method: &str, path: &str) -> Result<()> {
+        self.send(method, path).await?;
+        Ok(())
+    }
+
+    fn cancel_fn(&self) -> Option<BoxCancelFn> {
+        let (method, path) = self.protocol.cancel_endpoint(&self.id)?;
+        let job = self.clone();
+        Some(Box::new(move || {
+            Box::pin(async move { job.cancel(method, &path).await })
+        }))
+    }
 }

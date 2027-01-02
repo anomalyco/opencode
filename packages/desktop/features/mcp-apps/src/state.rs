@@ -461,6 +461,7 @@ pub(super) fn pending_work(host: &dyn McpAppsHost) -> PendingWork {
         || state.load_ready.load(Ordering::Acquire) > 0
         || state.has_pending_reveal()
         || McpAppHttpServer::has_inbound()
+        || super::chat::has_pending_outcomes(host)
     {
         state.quiet_stamp.set(None);
         return PendingWork::Immediate;

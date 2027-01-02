@@ -387,7 +387,9 @@ pub(super) fn calls_foot_in(
             let Some(first) = steps.first() else {
                 return TRIGGER_INSET;
             };
-            let has_images = first.tool_ref().is_some_and(|t| !t.files.is_empty());
+            let has_images = first
+                .tool_ref()
+                .is_some_and(|t| crate::images::shows_tool(t.name, t.payload, t.files));
             if has_images
                 || first
                     .tool_ref()
@@ -516,14 +518,16 @@ pub(super) fn calls_in(kind: Calls, steps: &[Step], hooks: &CallsHooks<'_>) -> E
             Calls::Reads => prefixed_full_col("reads-", first.id, (hooks.reads)(calls)),
             Calls::Files => col(),
             Calls::One => {
-                let files = steps[0].tool_ref().map_or(&[][..], |t| t.files);
+                let files = steps[0].tool_ref().map_or(std::borrow::Cow::Borrowed(&[][..]), |t| {
+                    crate::images::shown_tool_files(t.name, t.payload, t.files)
+                });
                 let skip_files =
                     crate::tools::media::own_media(first.name, first.status, first.payload);
                 let gal = if files.is_empty() || skip_files {
                     None
                 } else {
                     with_key(format_args!("step-images-{}", first.id), |k| {
-                        (hooks.gallery)(first.id, k, files)
+                        (hooks.gallery)(first.id, k, &files)
                     })
                 };
                 let body = (hooks.one_body)(first);

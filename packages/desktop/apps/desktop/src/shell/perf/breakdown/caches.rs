@@ -68,7 +68,12 @@ pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, us
         "app.mcp_apps",
         slots
             .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
-            .map_or(0, |m| m.estimated_bytes()),
+            .map_or(0, |m| m.estimated_bytes())
+            .saturating_add(
+                slots
+                    .try_untracked(&crate::surfaces::mcp_apps::MCP_APP_CHAT)
+                    .map_or(0, |c| c.estimated_bytes()),
+            ),
     );
     push("app.files.tree_tls", tree_tls_bytes);
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()

@@ -459,13 +459,17 @@ fn build_connect(cx: &Rc<DialogCx>, state: &Rc<Connect>) -> View {
             state.phase.get() == ConnectPhase::Auth && state.attempt.borrow().is_some()
         }))),
     );
-    cx.layer(
-        KeymapLayer::new(vec![
-            cmd("return", "Open OpenCode Go", |state| state.open_go()),
-            cmd("r", "Check Go subscription", Connect::check_again),
-        ])
-        .enabled(Condition::when(bind!(state, |state| state.phase.get() == ConnectPhase::Waiting))),
-    );
+    for (subscribed, title) in [(false, "Open OpenCode Go"), (true, "Browse models")] {
+        cx.layer(
+            KeymapLayer::new(vec![
+                cmd("return", title, |state| state.open()),
+                cmd("r", "Check Go subscription", Connect::check_again),
+            ])
+            .enabled(Condition::when(bind!(state, |state| {
+                state.phase.get() == ConnectPhase::Waiting && state.subscribed() == subscribed
+            }))),
+        );
+    }
     cx.layer(
         KeymapLayer::new(vec![cmd("r", "Retry connecting", Connect::retry)])
             .enabled(Condition::when(bind!(state, |state| state.phase.get() == ConnectPhase::Error))),
@@ -490,9 +494,15 @@ impl Connect {
         }
     }
 
+    fn subscribed(&self) -> bool {
+        self.local.usage().flatten().is_some_and(|info| info.go.is_some())
+    }
+
     fn title(&self) -> String {
         let fallback = match self.phase.get() {
-            ConnectPhase::Waiting => return "Waiting for OpenCode Go".to_owned(),
+            ConnectPhase::Waiting => {
+                return if self.subscribed() { "OpenCode Go is active" } else { "Waiting for OpenCode Go" }.to_owned();
+            }
             ConnectPhase::Error => "Connect OpenCode Console",
             ConnectPhase::Loading | ConnectPhase::Auth => "Connect an integration",
         };
@@ -531,21 +541,31 @@ impl Connect {
                 ];
             }
             (ConnectPhase::Waiting, _) => {
-                ui.body.add(
-                    &Text::new(app, "Finish subscribing to OpenCode Go in your browser, then check again.")
-                        .fg(theme.text.muted)
-                        .wrap(WrapMode::Word),
-                );
-                ui.body.add(&go_link(app, theme.markdown.link).wrap(WrapMode::Word));
+                let subscribed = self.subscribed();
+                let copy = if subscribed {
+                    "No Go model can be selected automatically yet."
+                } else {
+                    "Finish subscribing to OpenCode Go in your browser, then check again."
+                };
+                ui.body.add(&Text::new(app, copy).fg(theme.text.muted).wrap(WrapMode::Word));
+                if !subscribed {
+                    ui.body.add(&go_link(app, theme.markdown.link).wrap(WrapMode::Word));
+                }
                 match self.check_error.borrow().clone() {
                     Some(message) => {
                         ui.body.add(&Text::new(app, message).fg(theme.text.feedback.error.base).wrap(WrapMode::Word));
                     }
                     None => {
-                        let status = if self.checking.get() {
-                            "Checking subscription…"
-                        } else if self.polling_paused.get() {
+                        let status = if self.polling_paused.get() {
                             "Automatic checks paused. Press r to check again."
+                        } else if subscribed {
+                            if self.checking.get() {
+                                "Checking for Go models…"
+                            } else {
+                                "We'll keep checking for Go models."
+                            }
+                        } else if self.checking.get() {
+                            "Checking subscription…"
                         } else if self.checked_once.get() {
                             "No active Go subscription found yet. Checking automatically…"
                         } else {
@@ -555,7 +575,8 @@ impl Connect {
                     }
                 }
                 props.secondary = vec![action("check again", "r", Connect::check_again).disabled(self.checking.get())];
-                props.primary = vec![action("open link", "enter", |state| state.open_go())];
+                let primary = if subscribed { "browse models" } else { "open link" };
+                props.primary = vec![action(primary, "enter", |state| state.open())];
             }
             (ConnectPhase::Error, _) => {
                 let message = self.error.borrow().as_ref().map(|(msg, _)| msg.clone()).unwrap_or_default();
@@ -653,8 +674,12 @@ impl Connect {
         if self.closed.get() {
             return;
         }
-        if self.phase.get() == ConnectPhase::Waiting && self.valid() && self.go_model().is_some() {
-            self.finish();
+        if self.phase.get() == ConnectPhase::Waiting {
+            if self.valid() && self.go_model().is_some() {
+                self.finish();
+                return;
+            }
+            self.render();
             return;
         }
         if let Some(ui) = self.ui.borrow().as_ref() {
@@ -948,8 +973,12 @@ impl Connect {
         integration::copy_oauth(&self.local, &attempt, "Could not copy to the clipboard");
     }
 
-    fn open_go(&self) {
-        open_go_url(&self.local);
+    fn open(&self) {
+        if !self.subscribed() {
+            open_go_url(&self.local);
+            return;
+        }
+        super::model::show(&self.local, None);
     }
 
     fn check_again(self: &Rc<Self>) {

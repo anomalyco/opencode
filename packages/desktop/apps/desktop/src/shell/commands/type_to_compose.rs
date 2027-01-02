@@ -421,6 +421,7 @@ impl App {
             && !self.timeline_fx.diagram.is_open()
             && !crate::files::split::ready_module(self).is_some_and(|m| (m.has_fullscreen_video)(self))
             && !crate::deep_links::asking(self)
+            && !crate::surfaces::mcp_apps::asking_message(self)
             && !self.question_shown()
             && !self.dock_shown()
     }

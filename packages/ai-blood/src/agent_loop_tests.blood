@@ -1,0 +1,292 @@
+/// Unit tests for `src/agent_loop.blood`.
+namespace ai
+
+priv fn aialt_tool(name: str, desc: str) -> ToolDef {
+    ToolDef { name: name.clone(), description: desc.clone(), parameters_json: "{}" }
+}
+
+test "pending_calls gates on can_finalize_tools, skips provider_executed, and formats invalid JSON" {
+    let invalid: Vec<ToolInputError> = [
+        ToolInputError { id: "bad_1", name: "write", raw_input: "{oops", error: "parse error" },
+    ]
+    let non_final: Vec<FinishReason> = [.Length, .ContentFilter, .Error, .Unknown]
+    for i in 0u64..non_final.len() {
+        assert !can_finalize_tools(non_final[i])
+        let resp = StepResponse {
+            message: Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "c1", name: "read", arguments_json: "{}" }],
+            },
+            finish_reason: non_final[i],
+        }
+        assert pending_calls(resp, invalid).len() == 0u64
+    }
+
+    let ok_reasons: Vec<FinishReason> = [.Stop, .ToolCalls]
+    for i in 0u64..ok_reasons.len() {
+        assert can_finalize_tools(ok_reasons[i])
+        let resp = StepResponse {
+            message: Message {
+                role: .Assistant,
+                parts: [
+                    .Text { text: "checking" },
+                    .ToolCall { id: "srv_1", name: "web_search", arguments_json: "{\"q\":\"x\"}" },
+                    .ToolCall { id: "c1", name: "read", arguments_json: "{\"path\":\"a\"}", thought_signature: .Some("sig1") },
+                ],
+            },
+            finish_reason: ok_reasons[i],
+            provider_executed_ids: ["srv_1"],
+        }
+        let calls = pending_calls(resp, invalid)
+        assert calls.len() == 2u64
+        assert calls[0].call.id == "c1"
+        assert calls[0].call.name == "read"
+        assert calls[0].call.arguments_json == "{\"path\":\"a\"}"
+        assert calls[0].call.thought_signature == .Some("sig1")
+        assert calls[0].error.is_none()
+
+        assert calls[1].call.id == "bad_1"
+        assert calls[1].call.name == "write"
+        assert calls[1].call.arguments_json == "{}"
+        assert calls[1].error == .Some("Invalid tool arguments: the input is not valid JSON. Received: {oops")
+    }
+}
+
+test "step_assistant, step_messages, and next_request replay invalid calls and reset forced tool_choice" {
+    let resp = StepResponse {
+        message: Message {
+            role: .Assistant,
+            parts: [
+                .Text { text: "running" },
+                .ToolCall { id: "c1", name: "read", arguments_json: "{\"p\":\"1\"}" },
+            ],
+        },
+        finish_reason: .ToolCalls,
+    }
+    let invalid: Vec<ToolInputError> = [
+        ToolInputError { id: "bad_1", name: "edit", raw_input: "not-json" },
+    ]
+    let calls = pending_calls(resp, invalid)
+    let results: Vec<ToolDispatchResult> = [
+        ToolDispatchResult { content: "hello", is_error: false },
+        ToolDispatchResult {
+            content: (calls[1].error ?? "").clone(),
+            is_error: true,
+        },
+    ]
+
+    let asst = step_assistant(resp, calls)
+    assert asst.role == .Assistant
+    assert asst.parts.len() == 3u64
+    assert asst.parts[2] is .ToolCall { id: "bad_1", name: "edit", arguments_json: "{}", .. }
+
+    let msgs = step_messages(resp, calls, results)?
+    let short_err = try {
+        let _ = step_messages(resp, calls, [ToolDispatchResult { content: "only-one" }])?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert short_err
+    assert msgs.len() == 3u64
+    assert msgs[0].role == .Assistant
+    assert msgs[1].role == .Tool
+    assert msgs[1].parts[0] is .ToolResult { call_id: "c1", tool_name: "read", content: "hello", is_error: false, .. }
+    assert msgs[2].role == .Tool
+    assert msgs[2].parts[0] is .ToolResult {
+        call_id: "bad_1",
+        tool_name: "edit",
+        content: "Invalid tool arguments: the input is not valid JSON. Received: not-json",
+        is_error: true,
+        ..
+    }
+
+    // Forced Required and Named reset to Auto while preserving disable_parallel_tool_use.
+    let req_required = Request {
+        model: "m",
+        system: "sys",
+        messages: [Message { role: .User, parts: [.Text { text: "go" }] }],
+        tools: [aialt_tool("read", "r")],
+        tool_choice: .Some(.Required),
+        disable_parallel_tool_use: true,
+        prompt_cache_key: "k1",
+    }
+    let next1 = next_request(req_required, resp, calls, results)?
+    assert next1.tool_choice == .Some(.Auto)
+    assert next1.disable_parallel_tool_use
+    assert next1.prompt_cache_key == "k1"
+    assert next1.messages.len() == 4u64
+    assert next1.tools.len() == 1u64
+
+    let req_named = Request {
+        model: "m",
+        messages: [],
+        tool_choice: .Some(.Named { name: "read" }),
+        disable_parallel_tool_use: true,
+    }
+    let next2 = next_request(req_named, resp, calls, results)?
+    assert next2.tool_choice == .Some(.Auto)
+    assert next2.disable_parallel_tool_use
+
+    // Disabled and None stay unchanged.
+    let req_disabled = Request { model: "m", messages: [], tool_choice: .Some(.Disabled) }
+    assert next_request(req_disabled, resp, calls, results)?.tool_choice == .Some(.Disabled)
+    let req_none = Request { model: "m", messages: [] }
+    assert next_request(req_none, resp, calls, results)?.tool_choice.is_none()
+}
+
+test "add_usage and add_loop_usage match exact COMBINE_USAGE semantics" {
+    assert add_usage(.None, .None).is_none()
+    let u1 = Usage { input_tokens: 10u64, output_tokens: 5u64, total_tokens: 15u64, has_cost: true, cost_usd: 0.25 }
+    let u2 = Usage { input_tokens: std.u64.MAX, output_tokens: 3u64, total_tokens: 3u64, has_cost: false, cost_usd: 99.0 }
+    let sum = add_usage(.Some(u1), .Some(u2)) ?? Usage {}
+    assert sum.input_tokens == std.u64.MAX
+    assert sum.output_tokens == 8u64
+    assert sum.has_cost && sum.cost_usd == 0.25
+
+    // One-sided LoopUsage preserves the present side verbatim, including native_json.
+    let l1 = LoopUsage {
+        context_tokens: .Some(100u64),
+        input_tokens: .Some(10u64),
+        web_searches: .Some(1u64),
+        image: .Some(ImageUsageFlow {
+            input: .Some(ImageUsageMeter { tokens: .Some(50u64), images: .Some(1u64), megapixels: .Some(0.5) }),
+        }),
+        experimental: .Some(ExperimentalUsage { input_characters: .Some(20u64) }),
+        cost: .Some(UsageCost { usd: 0.1, source: .Provider }),
+        native_json: .Some("{\"raw\":1}"),
+    }
+    let only_l1 = add_loop_usage(.Some(aial_clone_loop_usage(l1)), .None) ?? LoopUsage {}
+    assert only_l1.native_json == .Some("{\"raw\":1}")
+
+    // Two-sided: context_tokens = latest, cost = Provider iff both Provider, native_json = None.
+    let l2 = LoopUsage {
+        context_tokens: .Some(250u64),
+        input_tokens: .Some(20u64),
+        output_tokens: .Some(7u64),
+        image: .Some(ImageUsageFlow {
+            input: .Some(ImageUsageMeter { tokens: .Some(25u64), megapixels: .Some(1.5) }),
+            output: .Some(ImageUsageMeter { images: .Some(2u64) }),
+        }),
+        audio: .Some(AudioUsageFlow { output: .Some(AudioUsageMeter { seconds: .Some(3.5) }) }),
+        video: .Some(VideoUsageFlow { output: .Some(VideoUsageMeter { tokens: .Some(9u64), seconds: .Some(2.0) }) }),
+        experimental: .Some(ExperimentalUsage { plan_credits: .Some(4.0) }),
+        cost: .Some(UsageCost { usd: 0.2, source: .Provider }),
+        native_json: .Some("{\"raw\":2}"),
+    }
+    let both = add_loop_usage(.Some(l1), .Some(l2)) ?? LoopUsage {}
+    assert both.context_tokens == .Some(250u64)
+    assert both.input_tokens == .Some(30u64)
+    assert both.output_tokens == .Some(7u64)
+    assert both.reasoning_tokens.is_none()
+    assert both.web_searches == .Some(1u64)
+    assert both.native_json.is_none()
+    assert (both.cost ?? UsageCost { usd: 0.0, source: .Absent }).source == .Provider
+    if both.image is .Some(img) {
+        assert (img.input ?? ImageUsageMeter {}).tokens == .Some(75u64)
+        assert (img.input ?? ImageUsageMeter {}).images == .Some(1u64)
+        assert (img.input ?? ImageUsageMeter {}).megapixels == .Some(2.0)
+        assert (img.output ?? ImageUsageMeter {}).images == .Some(2u64)
+    } else {
+        assert false
+    }
+    if both.audio is .Some(aud) {
+        assert (aud.output ?? AudioUsageMeter {}).seconds == .Some(3.5)
+    } else {
+        assert false
+    }
+    if both.video is .Some(vid) {
+        assert (vid.output ?? VideoUsageMeter {}).tokens == .Some(9u64)
+    } else {
+        assert false
+    }
+    assert (both.experimental ?? ExperimentalUsage {}).input_characters == .Some(20u64)
+    assert (both.experimental ?? ExperimentalUsage {}).plan_credits == .Some(4.0)
+
+    // Missing step context_tokens keeps prior; mixing Estimate downgrades cost source to Estimate.
+    let l3 = LoopUsage {
+        context_tokens: .None,
+        cost: .Some(UsageCost { usd: 0.5, source: .Estimate }),
+    }
+    let mixed = add_loop_usage(.Some(both), .Some(l3)) ?? LoopUsage {}
+    assert mixed.context_tokens == .Some(250u64)
+    assert (mixed.cost ?? UsageCost { usd: 0.0, source: .Absent }).source == .Estimate
+
+    let from_u = loop_usage_from_usage(u1, .Provider)
+    assert from_u.cost == .Some(UsageCost { usd: 0.25, source: .Provider })
+    assert loop_usage_from_usage(u2, .Provider).cost.is_none()
+}
+
+test "fold_tools and runnable_tools remove first, replace in place, and append new or re-added tools" {
+    let base: Vec<ToolDef> = [aialt_tool("a", "a1"), aialt_tool("b", "b1"), aialt_tool("c", "c1")]
+    let updates: Vec<ToolChanges> = [
+        ToolChanges {
+            add: [aialt_tool("b", "b2"), aialt_tool("d", "d1"), aialt_tool("a", "a2"), aialt_tool("d", "d2")],
+            remove: ["a", "missing"],
+        },
+        ToolChanges {
+            remove: ["c"],
+        },
+    ]
+    let active = runnable_tools(base, updates)
+    // "a" was removed then re-added -> appended after "d"; "b" replaced in place; "d" last-write-wins; "c" removed.
+    assert active.len() == 3u64
+    assert active[0].name == "b" && active[0].description == "b2"
+    assert active[1].name == "d" && active[1].description == "d2"
+    assert active[2].name == "a" && active[2].description == "a2"
+}
+
+test "fold_step_events preserves block order, signatures, invalid calls, and rejects missing finish" {
+    let events: Vec<StreamEvent> = [
+        .StepStart { index: 0u32 },
+        .ReasoningStart { id: "r1", field: "reasoning_content" },
+        .ReasoningDelta { id: "r1", text: "think ", field: "reasoning_content" },
+        .TextStart { id: "t1" },
+        .TextDelta { id: "t1", text: "hi" },
+        .ReasoningDelta { id: "r1", text: "more", field: "reasoning_content" },
+        .ReasoningEnd { id: "r1", signature: .Some("rsig") },
+        .TextEnd { id: "t1", thought_signature: .Some("tsig") },
+        .ToolCall { id: "c1", name: "read", arguments_json: "{}" },
+        .ToolInputError { id: "c2", name: "write", raw_input: "{bad", error: "eof" },
+        .Finish { reason: .ToolCalls, raw_reason: "tool_calls", usage: Usage { input_tokens: 4u64, output_tokens: 2u64 } },
+    ]
+    let outcome = fold_step_events(events)?
+    assert outcome.response.finish_reason == .ToolCalls
+    assert outcome.response.raw_finish == "tool_calls"
+    assert outcome.response.message.parts.len() == 3u64
+    assert outcome.response.message.parts[0] is .Reasoning { text: "think more", signature: .Some("rsig"), .. }
+    assert outcome.response.message.parts[1] is .Text { text: "hi", thought_signature: .Some("tsig") }
+    assert outcome.response.message.parts[2] is .ToolCall { id: "c1", .. }
+    assert outcome.invalid.len() == 1u64
+    assert outcome.pending.len() == 2u64
+
+    let incomplete: Result<StepOutcome, Error> = try fold_step_events([.TextDelta { id: "t1", text: "partial" }])
+    assert incomplete is .Err(Error { kind: .IncompleteStream, retryable: true, .. })
+}
+
+test "is_unexecuted_error and retry_backoff_ms match upstream retry.ts" {
+    assert !is_unexecuted_error(Error { kind: .ContentFilter, status: 400u16, message: "x" }, true, .Some(true))
+    assert is_unexecuted_error(Error { kind: .InvalidRequest, status: 400u16, message: "x" }, false, .Some(true))
+    assert !is_unexecuted_error(Error { kind: .RateLimit, status: 429u16, message: "x", retryable: true }, false, .Some(false))
+    assert is_unexecuted_error(Error { kind: .RateLimit, status: 429u16, message: "x", retryable: true }, false, .None)
+    assert is_unexecuted_error(Error { kind: .ProviderInternal, status: 503u16, message: "x", retryable: true }, false, .None)
+    assert is_unexecuted_error(Error { kind: .ProviderInternal, status: 529u16, message: "x", retryable: true }, false, .None)
+    assert !is_unexecuted_error(Error { kind: .ProviderInternal, status: 500u16, message: "x", retryable: true }, false, .None)
+    assert is_unexecuted_error(Error { kind: .Network, message: "econnrefused", retryable: true }, true, .None)
+    assert !is_unexecuted_error(Error { kind: .Network, message: "reset", retryable: true }, false, .None)
+    assert !is_unexecuted_error(Error { kind: .Network, message: "tls cert", retryable: false }, true, .None)
+    assert !is_unexecuted_error(Error { kind: .Timeout, message: "timeout", retryable: true }, false, .None)
+
+    // 2s -> 4s -> 8s -> 10s (capped), jittered [0.8, 1.2], retry-after clamped to 60s.
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .None, 0.5) == 2_000u64
+    assert retry_backoff_ms(1u64, 2_000u64, 10_000u64, 60_000u64, .None, 0.5) == 4_000u64
+    assert retry_backoff_ms(2u64, 2_000u64, 10_000u64, 60_000u64, .None, 0.5) == 8_000u64
+    assert retry_backoff_ms(3u64, 2_000u64, 10_000u64, 60_000u64, .None, 0.5) == 10_000u64
+    assert retry_backoff_ms(std.u64.MAX, 2_000u64, 10_000u64, 60_000u64, .None, 0.5) == 10_000u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .None, 0.0) == 1_600u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .None, 1.0) == 2_400u64
+    assert retry_backoff_ms(3u64, 2_000u64, 10_000u64, 60_000u64, .None, 1.0) == 12_000u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .Some(45_000u64), 0.5) == 45_000u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .Some(999_999u64), 0.5) == 60_000u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .Some(100u64), 0.5) == 2_000u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 60_000u64, .None, std.f64.NAN) == 2_000u64
+    assert retry_backoff_ms(0u64, 2_000u64, 10_000u64, 0u64, .Some(500u64), 0.5) == 0u64
+}

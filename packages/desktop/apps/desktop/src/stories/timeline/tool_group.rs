@@ -538,7 +538,7 @@ fn codemode_flattened_scene(s: &mut App) {
                     { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
                     { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
                     { "tool": "Bun", "status": "completed", "input": { "method": "file", "path": "src/app.ts" } },
-                    { "tool": "llm", "status": "completed", "input": { "label": "Summarize frame layout" } }
+                    { "tool": "generate.text", "status": "completed", "input": { "prompt": "Summarize frame layout" } }
                 ]
             }),
         ),

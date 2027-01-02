@@ -1,0 +1,389 @@
+/// Shared media body helpers and image, speech, transcription, and video replay modes
+/// (`namespace ai_replay`).
+namespace ai_replay
+
+priv struct AiroMediaBody {
+    priv body: str,
+    priv decoded_bytes: u64,
+}
+
+priv enum AiroSpeechFmtParse {
+    Ok { format: str },
+    Err { error: str },
+}
+
+priv fn airo_is_binary_image_ct(ct: str) -> bool {
+    ct.starts_with("image/") || ct == "application/octet-stream"
+}
+
+priv fn airo_is_binary_audio_ct(ct: str) -> bool {
+    ct.starts_with("audio/") || ct == "application/octet-stream"
+}
+
+priv fn airo_decode_media_body(raw: str, body_encoding: str, is_binary: bool) -> Result<AiroMediaBody, str> {
+    try {
+        let media = match air_parse_body_encoding(body_encoding)? {
+            .Utf8 => AiroMediaBody { body: raw.clone(), decoded_bytes: raw.len() },
+            .Base64 => {
+                let decoded = air_decode_base64(raw)?
+                let n = decoded.len()
+                if is_binary {
+                    AiroMediaBody { body: raw.clone(), decoded_bytes: n }
+                } else if n == 0u64 {
+                    AiroMediaBody { body: "", decoded_bytes: 0u64 }
+                } else {
+                    let text = std.bytes.to_str(decoded.view_of())?
+                    AiroMediaBody { body: text, decoded_bytes: n }
+                }
+            },
+        }
+        .Ok(media)
+    } catch {
+        std.Malformed { at } => .Err("invalid response body encoding at byte ${at}"),
+    }
+}
+
+priv fn airo_image_protocol_label(p: ai.ImageProtocol) -> str {
+    match p {
+        .OpenAi => "OpenAi",
+        .Google => "Google",
+        .Xai => "Xai",
+        .GoogleInteractions => "GoogleInteractions",
+        .CloudflareWorkersAi => "CloudflareWorkersAi",
+        .Alibaba => "Alibaba",
+        .Meta => "Meta",
+        .Minimax => "Minimax",
+        .Zai => "Zai",
+    }
+}
+
+priv fn airo_replay_image_interaction(it: std.json.Value, parsed: AiroParsedResp) -> AiroStep {
+    if parsed.status < 200u16 || parsed.status >= 300u16 {
+        return .Skip
+    }
+    match airo_parse_req(it) {
+        .Err { error } => .Invalid { error },
+        .Ok { url, .. } => {
+            let is_bin = airo_is_binary_image_ct(parsed.content_type)
+            let media = match airo_decode_media_body(parsed.resp_body, parsed.body_encoding, is_bin) {
+                .Ok(decoded) => decoded,
+                .Err(error) => return .Invalid { error },
+            }
+            let .Some(proto) = airo_detect_image_protocol(url, media.body, parsed.content_type) else {
+                return .Skip
+            }
+            let resp_bytes: Vec<u8> = try {
+                match air_parse_body_encoding(parsed.body_encoding)? {
+                    .Utf8 => std.bytes.of_str(parsed.resp_body),
+                    .Base64 => air_decode_base64(parsed.resp_body)?,
+                }
+            } catch {
+                std.Malformed { at } => return .Invalid { error: "invalid response body encoding at byte ${at}" },
+            }
+            try {
+                let resp = airo_stub_image(proto, parsed.status, parsed.content_type, resp_bytes)?
+                let jobs = if resp.job_id.is_some() { 1u64 } else { 0u64 }
+                .Ok {
+                    count: resp.images.len(),
+                    extra: jobs,
+                    protocol: airo_image_protocol_label(resp.protocol),
+                }
+            } catch {
+                ai.Error { kind, .. } => {
+                    let kname = airo_error_kind_name(kind)
+                    .Failed { detail: "invalid image (${kname})" }
+                },
+            }
+        },
+    }
+}
+
+priv fn airo_replay_image_text(json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.Image, json_text, "no matching 2xx HTTP image interactions", .StopFirst)
+}
+
+priv fn airo_speech_protocol_label(p: ai.SpeechProtocol) -> str {
+    match p {
+        .OpenAi => "OpenAi",
+        .ElevenLabs => "ElevenLabs",
+        .Deepgram => "Deepgram",
+        .Cartesia => "Cartesia",
+        .Google => "Google",
+        .Xai => "Xai",
+    }
+}
+
+priv fn airo_speech_request_format(req_body: str) -> AiroSpeechFmtParse {
+    let trimmed = req_body.trim()
+    if trimmed.len() == 0u64 {
+        return .Ok { format: "" }
+    }
+    let root = try {
+        std.json.decode<std.json.Value>(trimmed)?
+    } catch {
+        std.json.Bad { at, .. } => {
+            return .Err { error: "invalid speech request json at byte ${at}" }
+        },
+    }
+    let format = try { json_opt_str(root, "response_format")? ?? "" } catch {
+        std.Malformed { .. } => return .Err { error: "speech request.response_format is not a string" },
+    }
+    .Ok { format }
+}
+
+priv fn airo_replay_speech_interaction(it: std.json.Value, parsed: AiroParsedResp) -> AiroStep {
+    if parsed.status < 200u16 || parsed.status >= 300u16 {
+        return .Skip
+    }
+    match airo_parse_req(it) {
+        .Err { error } => .Invalid { error },
+        .Ok { url, req_encoding, req_raw, .. } => {
+            let .Some(proto) = airo_detect_speech_protocol(url, parsed.content_type) else {
+                return .Skip
+            }
+            let needs_fmt = match proto {
+                .OpenAi => true,
+                .ElevenLabs | .Deepgram | .Cartesia | .Google | .Xai => false,
+            }
+            let response_format = if needs_fmt && (req_raw.len() > 0u64 || req_encoding.len() > 0u64) {
+                let req_body = match airo_decode_utf8_or_err(req_raw, req_encoding, "request") {
+                    .Ok(text) => text,
+                    .Err(error) => return .Invalid { error },
+                }
+                match airo_speech_request_format(req_body) {
+                    .Ok { format } => format,
+                    .Err { error } => return .Invalid { error },
+                }
+            } else {
+                ""
+            }
+            let resp_bytes: Vec<u8> = try {
+                match air_parse_body_encoding(parsed.body_encoding)? {
+                    .Utf8 => std.bytes.of_str(parsed.resp_body),
+                    .Base64 => air_decode_base64(parsed.resp_body)?,
+                }
+            } catch {
+                std.Malformed { at } => return .Invalid { error: "invalid response body encoding at byte ${at}" },
+            }
+            try {
+                let resp = airo_stub_speech(proto, parsed.status, parsed.content_type, resp_bytes, response_format)?
+                if resp.bytes.len() == 0u64 {
+                    .Failed { detail: "speech response has no audio bytes" }
+                } else {
+                    .Ok { count: resp.bytes.len(), protocol: airo_speech_protocol_label(resp.protocol), detail: resp.media_type.clone() }
+                }
+            } catch {
+                ai.Error { kind, .. } => {
+                    let kname = airo_error_kind_name(kind)
+                    .Failed { detail: "invalid speech (${kname})" }
+                },
+            }
+        },
+    }
+}
+
+priv fn airo_replay_speech_text(json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.Speech, json_text, "no matching 2xx HTTP speech interactions", .StopFirst)
+}
+
+priv fn airo_transcription_protocol_label(p: ai.TranscriptionProtocol) -> str {
+    match p {
+        .OpenAi => "OpenAi",
+        .AssemblyAi => "AssemblyAi",
+        .Deepgram => "Deepgram",
+        .ElevenLabs => "ElevenLabs",
+        .Google => "Google",
+    }
+}
+
+priv fn airo_is_upload_only_resp(body: str) -> bool {
+    let trimmed = body.trim()
+    if !trimmed.starts_with("{") { return false }
+    let root = try {
+        std.json.decode<std.json.Value>(trimmed)?
+    } catch {
+        std.json.Bad { .. } => { return false }
+    }
+    match root {
+        .Object { keys, values } => {
+            if keys.len() != 1u64 || values.len() != 1u64 || keys.get(0u64) != "upload_url" {
+                return false
+            }
+            match values.get(0u64) {
+                .Str => true,
+                .Null | .Bool | .Number | .List | .Object => false,
+            }
+        },
+        .Null | .Bool | .Number | .Str | .List => false,
+    }
+}
+
+priv fn airo_replay_transcription_interaction(it: std.json.Value, parsed: AiroParsedResp) -> AiroStep {
+    if parsed.status < 200u16 || parsed.status >= 300u16 {
+        return .Skip
+    }
+    match airo_parse_req(it) {
+        .Err { error } => .Invalid { error },
+        .Ok { url, .. } => {
+            let is_bin = airo_is_binary_audio_ct(parsed.content_type)
+            let media = match airo_decode_media_body(parsed.resp_body, parsed.body_encoding, is_bin) {
+                .Ok(decoded) => decoded,
+                .Err(error) => return .Invalid { error },
+            }
+            if is_bin {
+                return .Skip
+            }
+            if airo_is_upload_only_resp(media.body) {
+                return .Skip
+            }
+            let .Some(proto) = airo_detect_transcription_protocol(url, parsed.content_type, media.body) else {
+                return .Skip
+            }
+            try {
+                let resp = airo_stub_transcription(proto, parsed.status, parsed.content_type, media.body)?
+                .Ok {
+                    count: resp.text.len(),
+                    protocol: airo_transcription_protocol_label(resp.protocol),
+                }
+            } catch {
+                ai.Error { kind, .. } => {
+                    let kname = airo_error_kind_name(kind)
+                    .Failed { detail: "invalid transcription (${kname})" }
+                },
+            }
+        },
+    }
+}
+
+priv fn airo_replay_transcription_text(json_text: str) -> AiroOutcome {
+    airo_replay_walk_text(.Transcription, json_text, "no matching 2xx HTTP transcription interactions", .StopFirst)
+}
+
+priv fn airo_video_protocol_label(p: ai.VideoProtocol) -> str {
+    match p {
+        .Xai => "xai",
+        .Meta => "meta",
+        .Minimax => "minimax",
+        .OpenRouter => "openrouter",
+        .GoogleInteractions => "google-interactions",
+        .Seedance => "seedance",
+        .Alibaba => "alibaba-video",
+    }
+}
+
+priv fn airo_is_video_download_ct(ct: str) -> bool {
+    ct.starts_with("video/")
+        || ct.starts_with("audio/")
+        || ct == "application/octet-stream"
+        || ct.starts_with("image/")
+}
+
+priv fn airo_replay_video_interaction(proto: Option<ai.VideoProtocol>, idx: u64, it: std.json.Value) -> AiroStep {
+    match airo_check_http_transport(it) {
+        .Http => (),
+        .Skip => return .Skip,
+        .Invalid { error } => return .Invalid { error },
+    }
+    match airo_parse_interaction(it) {
+        .Invalid { error } => .Invalid { error },
+        .Ready { status, content_type, body_encoding, resp_body, .. } => {
+            let (method, url): (str, str) = match airo_parse_req(it) {
+                .Err { error } => return .Invalid { error },
+                .Ok { method: req_method, url: req_url, .. } => (req_method, req_url),
+            }
+            let ix_kind = airo_infer_video_kind(method, url, content_type)
+            let is_download = airo_is_video_download_ct(content_type) || ix_kind == "download"
+            let media = match airo_decode_media_body(resp_body, body_encoding, is_download) {
+                .Ok(decoded) => decoded,
+                .Err(error) => return .Invalid { error },
+            }
+            if is_download {
+                let nbytes = media.decoded_bytes
+                if status != 200u16 {
+                    return .Failed {
+                        detail: "FAIL ${idx} download kind=${ix_kind} status=${status} expected=200 bytes=${nbytes}",
+                    }
+                }
+                if nbytes == 0u64 {
+                    return .Failed {
+                        detail: "FAIL ${idx} download kind=${ix_kind} status=${status} error=empty_body",
+                    }
+                }
+                let ct_label = if content_type.len() > 0u64 { content_type.clone() } else { "unknown" }
+                return .Ok {
+                    count: 1u64,
+                    detail: "OK ${idx} download kind=${ix_kind} status=${status} bytes=${nbytes} type=${ct_label}",
+                }
+            }
+            let resolved: ai.VideoProtocol = match proto {
+                .Some(p) => p,
+                .None => match airo_infer_video_protocol(url) {
+                    .Some(p) => p,
+                    .None => {
+                        return .Failed {
+                            detail: "FAIL ${idx} ${ix_kind} status=${status} error=unknown_protocol",
+                        }
+                    },
+                },
+            }
+            let plabel = airo_video_protocol_label(resolved)
+            let is_poll = ix_kind == "poll"
+            try {
+                let snap = airo_stub_video(resolved, status, media.body, is_poll)?
+                let st = airo_video_status_str(snap.status)
+                let assets = snap.assets.len()
+                .Ok {
+                    count: 1u64,
+                    detail: "OK ${idx} ${ix_kind} proto=${plabel} status=${status} job=${st} assets=${assets}",
+                }
+            } catch {
+                ai.Error { kind, .. } => {
+                    let kname = airo_error_kind_name(kind)
+                    .Failed {
+                        detail: "FAIL ${idx} ${ix_kind} proto=${plabel} status=${status} error=${kname}",
+                    }
+                },
+            }
+        },
+    }
+}
+
+priv fn airo_replay_video_text(proto: Option<ai.VideoProtocol>, json_text: str) -> AiroVideoOutcome {
+    let items = match airo_load_interactions(json_text) {
+        .Ok { items } => items,
+        .Err { message } => return .Invalid { message },
+    }
+    let report_buf = std.bytes.Bytes.with_capacity(128u64)
+    let seen = 0u64
+    let ok = 0u64
+    let fail_count = 0u64
+    for ii in 0u64..items.len() {
+        match airo_replay_video_interaction(proto, ii, items.get(ii)) {
+            .Skip => (),
+            .Ok { detail, .. } => {
+                seen = seen + 1u64
+                ok = ok + 1u64
+                report_buf.push_str(detail)
+                report_buf.push_str("\n")
+            },
+            .Failed { detail } => {
+                seen = seen + 1u64
+                fail_count = fail_count + 1u64
+                report_buf.push_str(detail)
+                report_buf.push_str("\n")
+            },
+            .Invalid { error } => {
+                return .Invalid { message: "interaction ${ii}: ${error}" }
+            },
+        }
+    }
+    report_buf.push_str("video: total=${seen} ok=${ok} fail=${fail_count}\n")
+    let exit = if fail_count > 0u64 || seen == 0u64 { 1u8 } else { 0u8 }
+    .Report {
+        interactions: seen,
+        count: ok,
+        errors: fail_count,
+        report: report_buf.to_str() ?? "",
+        exit,
+    }
+}

@@ -129,8 +129,8 @@ pub(crate) use registry::fnv1a_64;
 pub use registry::SETTINGS_WINDOW_ID;
 pub use registry::{Kind, connect, host_window_count};
 pub use settings_sync::{
-    sync_color_scheme, sync_keep_service_running, sync_sections, sync_server_removed,
-    sync_settings, sync_zoom,
+    sync_color_scheme, sync_keep_service_running, sync_model_prefs, sync_sections,
+    sync_server_removed, sync_settings, sync_zoom,
 };
 pub use shown::{any_other_window_unreported, other_windows_shown};
 pub(crate) use shown::{

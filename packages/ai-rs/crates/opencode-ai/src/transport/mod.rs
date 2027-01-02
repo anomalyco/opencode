@@ -52,6 +52,7 @@ mod tls {
     use rustls::{DigitallySignedStruct, SignatureScheme};
 
     pub(crate) fn tls_config() -> Arc<rustls::ClientConfig> {
+        #[allow(clippy::expect_used, reason = "one-time default TLS config bootstrap")]
         static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
             // Match packages/cli-rs: ring avoids CMake/NASM build requirements of aws-lc-sys.
             #[allow(deprecated)]
@@ -185,6 +186,7 @@ impl TransportError {
 
 /// How a [`Transport`] treats `3xx` responses.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum RedirectMode {
     /// Follow redirects inside the transport.
     #[default]

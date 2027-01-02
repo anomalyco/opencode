@@ -346,7 +346,7 @@ impl App {
                 .cloned()
                 .unwrap_or_default();
         }
-        let quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
+        let mut quotes = if command.is_none() { self.kernel.slots.get(&crate::quote::QUOTE).quotes() } else { Vec::new() };
         // A file comment attaches its lines (`request.ts:186-207`), before the file context.
         // Comments touching removed diff lines omit the file attachment on all targets (the
         // prompt text carries the path and side, and the working-tree file lacks removed lines
@@ -372,10 +372,11 @@ impl App {
         });
         let saved_context = if command.is_none() { self.composer_ext.attach.context.clone() } else { Vec::new() };
         let context: Vec<_> = if command.is_none() { commented.chain(crate::add_selection::take(self)).collect() } else { Vec::new() };
-        let text = match &command {
+        let mut text = match &command {
             Some((_, args)) => args.clone(),
             None => opencode_kit::quote::model_text(&attachments::path_lines(&wire.text, &refs), &quotes),
         };
+        let app_ctx = if command.is_none() && clear_draft { crate::surfaces::mcp_apps::take_for_prompt(self, &mut text, &mut quotes) } else { Default::default() };
         // Direct sends from a floating/inline comment field launch from that field; otherwise a
         // prompt of only composer quote chips leaves from its first chip, and any other from `"prompt"`.
         let from = origin.launch_from().map_or_else(|| self.composer_launch_from(&wire.display), str::to_owned);
@@ -454,6 +455,7 @@ impl App {
                 && prompt.agents.is_empty() && prompt.skills.is_empty() && wire.display == text;
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted {
+                if !app_ctx.is_empty() { opencode_kit::model::set_user_comments(&local, quotes); }
                 if !queue && !was_busy {
                     self.note_idle_send(&id, &local, false);
                 }
@@ -463,8 +465,9 @@ impl App {
                 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                 if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                 crate::plugin_host::composer_submitted(self, Some(id.clone()), sub_dir.clone(), sub_mode);
-            } else if !saved_context.is_empty() {
-                self.composer_ext.attach.context.extend(saved_context);
+            } else {
+                if !saved_context.is_empty() { self.composer_ext.attach.context.extend(saved_context); }
+                crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);
             }
             if queue {
                 // Sent in place, the reader stays where they are.
@@ -540,12 +543,12 @@ impl App {
                     if journal {
                         let paths=sent.paths.clone();
                         rune::marks::mark("send.enqueue");
-                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        if !self.enqueue_prompt(sent,w) {self.composer_ext.attach.paths.extend(paths);self.composer_ext.attach.context.extend(saved_context);crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);return;}
                         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
                         if !saved_context.is_empty() { crate::queue::split::attach_pending_context(self, &local, saved_context); }
                         rune::marks::mark("send.enqueued");
                     } else {
-                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);return;}
+                        if !self.write(w) {self.composer_ext.attach.paths.extend(sent.paths);self.composer_ext.attach.context.extend(saved_context);crate::surfaces::mcp_apps::restore_for_prompt(self, app_ctx);return;}
                         self.unsent.note(sent);
                         self.composer_ext.attach.echoes.push((id.clone(), local.clone(), text.clone()));
                     }

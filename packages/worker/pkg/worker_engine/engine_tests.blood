@@ -80,6 +80,112 @@ test "fs operations end to end" {
     }
 }
 
+priv fn set_path_mode(path: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    let err: Option<std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, mode)?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    std.sys.Fs.close_quiet(move fd)
+    if err is .Some(e) { fail e }
+}
+
+priv fn run_preserve_mode_case(dir: str) needs { std.sys.Fs } fails { std.sys.IoError, worker_proto.FsError, std.Malformed } {
+    // 493 == 0o755, 509 == 0o775, 384 == 0o600, 511 == 0o777, 73 == 0o111.
+    let script = std.path.join(dir, "build.sh")
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("#!/bin/sh\necho v1\n") }, 65536u64)?
+    let created = std.sys.Fs.lstat(script)?
+    assert (created.mode & 73u16) == 0u16
+
+    set_path_mode(script, 493u32)?
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("#!/bin/sh\necho v2\n") }, 65536u64)?
+    assert (std.sys.Fs.lstat(script)?.mode & 511u16) == 493u16
+    assert std.sys.Fs.read_text(script)? == "#!/bin/sh\necho v2\n"
+
+    // Group-write bit must survive even under a 0o022 umask.
+    set_path_mode(script, 509u32)?
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("#!/bin/sh\necho v3\n") }, 65536u64)?
+    assert (std.sys.Fs.lstat(script)?.mode & 511u16) == 509u16
+
+    // Restricted files must not be widened to 0o644.
+    set_path_mode(script, 384u32)?
+    let _ = execute_fs_call(worker_proto.FileCall.Write { path: script.clone(), bytes: std.bytes.of_str("secret\n") }, 65536u64)?
+    assert (std.sys.Fs.lstat(script)?.mode & 511u16) == 384u16
+
+    // BulkWriter: new file stays 0o600, overwriting preserves 0o755 and 0o775.
+    let bulk_script = std.path.join(dir, "bulk.sh")
+    let bw1 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    let e1: Option<worker_proto.FsError> = try {
+        bw1.write_chunk(std.bytes.of_str("#!/bin/sh\necho b1\n").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if e1 is .Some(e) {
+        BulkWriter.abort(move bw1)
+        fail e
+    }
+    let _ = BulkWriter.commit(move bw1)?
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 384u16
+
+    set_path_mode(bulk_script, 493u32)?
+    let bw2 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    let e2: Option<worker_proto.FsError> = try {
+        bw2.write_chunk(std.bytes.of_str("#!/bin/sh\necho b2\n").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if e2 is .Some(e) {
+        BulkWriter.abort(move bw2)
+        fail e
+    }
+    let _ = BulkWriter.commit(move bw2)?
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 493u16
+    assert std.sys.Fs.read_text(bulk_script)? == "#!/bin/sh\necho b2\n"
+
+    set_path_mode(bulk_script, 509u32)?
+    let bw3 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    let e3: Option<worker_proto.FsError> = try {
+        bw3.write_chunk(std.bytes.of_str("#!/bin/sh\necho b3\n").view_of())?
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if e3 is .Some(e) {
+        BulkWriter.abort(move bw3)
+        fail e
+    }
+    let _ = BulkWriter.commit(move bw3)?
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 509u16
+
+    // Aborting an overwrite leaves the existing mode and content intact.
+    set_path_mode(bulk_script, 493u32)?
+    let bw4 = BulkWriter.open(bulk_script, worker_proto.BulkWriteMode.Write)?
+    BulkWriter.abort(move bw4)
+    assert (std.sys.Fs.lstat(bulk_script)?.mode & 511u16) == 493u16
+    assert std.sys.Fs.read_text(bulk_script)? == "#!/bin/sh\necho b3\n"
+}
+
+test "fs write and bulk writer preserve existing file mode" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-mode-")?
+        let dir = td.path().clone()
+        let ok = try {
+            run_preserve_mode_case(dir)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+            worker_proto.FsError { .. } => false,
+            std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+
 test "process manager spawn, stdin, output, attach, exit" {
     provide { std.sys.Host } {
         let pm = ProcessManager.new()
@@ -112,6 +218,88 @@ test "process manager spawn, stdin, output, attach, exit" {
         let replay = pm.attach("p1", 0u64)
         assert replay.len() >= 2u64
         ProcessManager.shutdown_all(move pm)
+    }
+}
+
+test "process manager inherits worker env and applies overrides" {
+    provide { std.sys.Host } {
+        let .Some(expected_home) = std.sys.Env.var("HOME") else {
+            assert false
+            return ()
+        }
+        assert !expected_home.is_empty()
+        let expected_user = std.sys.Env.var("USER") ?? ""
+        let override_home = "/tmp/ocw-override-home"
+        assert expected_home != override_home
+
+        let pm = ProcessManager.new()
+        let st1 = pm.start(
+            "p-inherit",
+            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""],
+            "/",
+            [worker_proto.EnvEntry { key: "OCW_TEST_EXTRA", value: "added" }],
+            false,
+            .None,
+        )
+        assert st1 is .Started { .. }
+
+        let out1 = Vec.new<u8>()
+        let exit1 = false
+        for _step: u64 in 0u64..100u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { id, data, .. } {
+                    if id == "p-inherit" { std.Vec.push_bytes(mut out1, data.view_of()) }
+                }
+                if evs[i] is .Exit { id, code, .. } {
+                    if id == "p-inherit" {
+                        assert code == .Some(0i32)
+                        exit1 = true
+                    }
+                }
+            }
+            if exit1 { break }
+        }
+
+        let st2 = pm.start(
+            "p-override",
+            ["/bin/sh", "-c", "printf 'HOME=[%s] USER=[%s] EXTRA=[%s]\\n' \"$$HOME\" \"$$USER\" \"$$OCW_TEST_EXTRA\""],
+            "/",
+            [
+                worker_proto.EnvEntry { key: "HOME", value: override_home.clone() },
+                worker_proto.EnvEntry { key: "OCW_TEST_EXTRA", value: "replaced" },
+            ],
+            false,
+            .None,
+        )
+        assert st2 is .Started { .. }
+
+        let out2 = Vec.new<u8>()
+        let exit2 = false
+        for _step: u64 in 0u64..100u64 {
+            let evs = pm.poll(10000000u64)
+            for i: u64 in 0u64..evs.len() {
+                if evs[i] is .Output { id, data, .. } {
+                    if id == "p-override" { std.Vec.push_bytes(mut out2, data.view_of()) }
+                }
+                if evs[i] is .Exit { id, code, .. } {
+                    if id == "p-override" {
+                        assert code == .Some(0i32)
+                        exit2 = true
+                    }
+                }
+            }
+            if exit2 { break }
+        }
+
+        ProcessManager.shutdown_all(move pm)
+
+        let s1: Option<str> = try { .Some(std.text.from_utf8(out1)?) } catch { std.Malformed { .. } => .None }
+        let s2: Option<str> = try { .Some(std.text.from_utf8(out2)?) } catch { std.Malformed { .. } => .None }
+        assert exit1
+        assert s1 == .Some("HOME=[${expected_home}] USER=[${expected_user}] EXTRA=[added]\n")
+        assert exit2
+        assert s2 == .Some("HOME=[${override_home}] USER=[${expected_user}] EXTRA=[replaced]\n")
     }
 }
 
@@ -458,7 +646,7 @@ test "process manager SIGTERM graceful exit and SIGKILL immediate abort" {
     }
 }
 
-priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+priv fn run_output_file_and_disk_pm_case(dir: str) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, std.Malformed } {
     let out_file = std.path.join(std.path.join(dir, "logs"), "cmd.out")
     let ring_dir = DiskOutput.prepare_output_dir(dir)?
 
@@ -554,6 +742,81 @@ test "process manager outputFile creation, line counting, attach, and disk-backe
         } catch {
             std.sys.IoError { .. } => false,
             std.Malformed { .. } => false,
+        }
+        td.close()?
+        assert ok
+    }
+}
+test "servers.json multi-server upsert, dedup, remove, legacy home.json fallback, and stamp" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-servers-")?
+        let dir = td.path().clone()
+        let ok = try {
+            let pub_a: [u8; 32] = [0x11u8; 32]
+            let pub_b: [u8; 32] = [0x22u8; 32]
+            assert parse_hex_32(std.enc.hex_32(pub_a))? == pub_a
+
+            // Legacy home.json fallback when servers.json does not yet exist
+            let legacy = SavedHome {
+                home_pub: pub_a,
+                relays: ["wss://relay-a.example/ws"],
+                machine: "alpha",
+                device_id: .Some("dev_a"),
+            }
+            save_home(dir, legacy)?
+            let loaded0 = load_servers(dir)?
+            assert loaded0.len() == 1u64
+            assert loaded0[0].home_pub == pub_a
+            assert loaded0[0].machine == "alpha"
+
+            // Upserting server B migrates legacy A into servers.json and adds B
+            let srv_b = SavedHome {
+                home_pub: pub_b,
+                relays: ["wss://relay-b.example/ws"],
+                machine: "beta",
+                device_id: .None,
+            }
+            let after_b = upsert_server(dir, srv_b)?
+            assert after_b.len() == 2u64
+            assert after_b[0].home_pub == pub_a
+            assert after_b[1].home_pub == pub_b
+
+            // Updating server A by pubkey replaces in place (no duplicate)
+            let srv_a2 = SavedHome {
+                home_pub: pub_a,
+                relays: ["wss://relay-a2.example/ws"],
+                machine: "alpha-renamed",
+                device_id: .Some("dev_a2"),
+            }
+            let after_a2 = upsert_server(dir, srv_a2)?
+            assert after_a2.len() == 2u64
+            assert after_a2[0].machine == "alpha-renamed"
+            assert after_a2[0].relays[0] == "wss://relay-a2.example/ws"
+            assert after_a2[0].device_id == .Some("dev_a2")
+
+            let (st_exists, _, st_len) = servers_file_stamp(dir)
+            assert st_exists
+            assert st_len > 0u64
+
+            // Remove by pubkey removes only A (and cleans stale home.json)
+            assert remove_server_by_pub(dir, pub_a)?
+            assert !remove_server_by_pub(dir, pub_a)?
+            let after_rm_a = load_servers(dir)?
+            assert after_rm_a.len() == 1u64
+            assert after_rm_a[0].home_pub == pub_b
+            assert load_home(dir)? is .None
+
+            // Remove by name removes B
+            assert remove_server_by_name(dir, "beta")? == 1u64
+            assert remove_server_by_name(dir, "beta")? == 0u64
+            assert load_servers(dir)?.is_empty()
+            true
+        } catch {
+            StateError.NoStateDir => false,
+            StateError.Io { .. } => false,
+            StateError.InvalidIdentity => false,
+            StateError.InvalidHome { .. } => false,
+            StateError.Locked => false,
         }
         td.close()?
         assert ok

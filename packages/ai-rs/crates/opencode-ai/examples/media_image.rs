@@ -35,6 +35,33 @@ mod example {
         // #endregion
         Ok((image.media_type.clone(), bytes.len()))
     }
+
+    #[expect(dead_code)]
+    async fn docs_example(client: &Client, provider: &openai::OpenAi) -> Result<()> {
+        // #region docs
+        let response = client
+            .image()
+            .generate(
+                ImageRequest::new(
+                    provider.image("gpt-image-2.6-sunburst"),
+                    "A small red lighthouse on a rock, flat illustration",
+                )
+                .aspect("1:1")
+                .resolution("1K")
+                .native(
+                    OpenAiImageOptions::default()
+                        .quality("low")
+                        .output_format("jpeg")
+                        .output_compression(30),
+                ),
+            )
+            .await?;
+        let image = &response.images[0]; // a MediaAsset with owned bytes or a provider URL
+        let bytes = client.media().bytes(image).await?; // also client.media().write, base64, data_url, chunks (or image.write(client, ...))
+        // #endregion
+        let _ = bytes;
+        Ok(())
+    }
 }
 
 #[cfg(all(feature = "reqwest-transport", feature = "image"))]

@@ -10,7 +10,7 @@ use super::ActiveConn;
 use super::machines::{ConnExit, ReadBudget, WriteState};
 use crate::client::mcp::mark_ready;
 use crate::client::mcp::protocol::{FrameAction, SendOutcome, handle_frame, outbound_message};
-use crate::client::polled::PolledWebSocket;
+use crate::client::polled::McpReactorWebSocket;
 
 /// Maximum WebSocket frames read per connection per reactor turn before yielding to sibling sockets.
 const MAX_READS_PER_TURN: usize = 64;
@@ -105,7 +105,7 @@ fn dispatch_text_frame(conn: &mut ActiveConn, text: &str) -> Option<ConnExit> {
     None
 }
 
-fn enqueue_write(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState, msg: Message) -> SendOutcome {
+fn enqueue_write(ws: &mut McpReactorWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState, msg: Message) -> SendOutcome {
     pending_writes.push_back(msg);
     if !flush_writes(ws, pending_writes, write_state) { return SendOutcome::Failed; }
     match *write_state {
@@ -114,7 +114,7 @@ fn enqueue_write(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message
     }
 }
 
-fn flush_writes(ws: &mut PolledWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState) -> bool {
+fn flush_writes(ws: &mut McpReactorWebSocket, pending_writes: &mut VecDeque<Message>, write_state: &mut WriteState) -> bool {
     loop {
         let before = pending_writes.len();
         while let Some(msg) = pending_writes.pop_front() {

@@ -1,0 +1,954 @@
+/// Provider HTTP and in-band SSE error classification (`namespace ai`, prefix `ais_`).
+/// Shared ordered classifier backing `classify_http_error`, `ais_classify_sse_error`, and `src/http_error.blood`.
+namespace ai
+
+priv const AIS_MEDIA_STEMS: [str; 4] = ["image", "pdf", "video", "audio"]
+priv const AIS_MEDIA_EXCL_PLURAL: [str; 4] = ["page", "token", "pixel", "byte"]
+priv const AIS_SIZE_UNITS: [str; 6] = ["mb", "mib", "kb", "kib", "gb", "gib"]
+priv const AIS_BYTE_UNITS: [str; 8] = ["b", "bytes", "kb", "kib", "mb", "mib", "gb", "gib"]
+priv const AIS_LIMIT_WORDS: [str; 3] = ["maximum", "max", "limit"]
+priv const AIS_EXCEED_VERBS: [str; 3] = ["s ", "ed ", "ing "]
+priv const AIS_EXCEED_WORDS: [str; 3] = ["exceeded", "exceeds", "exceed"]
+priv const AIS_MAX_WORDS: [str; 2] = ["maximum ", "max "]
+priv const AIS_COUNT_WORDS: [str; 2] = ["number of ", "count of "]
+
+priv const AIS_PAYLOAD_PHRASES: [str; 11] = [
+    "request_too_large", "request entity too large", "payload too large", "request too large",
+    "request body too large", "request body is too large", "request size exceeds the limit of",
+    "exceeds the body size limit", "request exceeds the maximum size",
+    "request exceeds the maximum number of bytes", "use a smaller request size",
+]
+
+priv const AIS_OVERFLOW_EXCL_PHRASES: [str; 8] = [
+    "rate limit", "too many requests", "request size exceeds the limit of",
+    "request bodies must be at most", "max_tokens must be less than",
+    "max tokens must be less than", "too many tokens, please wait",
+    "too many tokens per day, please wait",
+]
+
+priv const AIS_OVERFLOW_PHRASES: [str; 36] = [
+    "context_length_exceeded", "context length exceeded", "model_context_window_exceeded",
+    "exceeded this model context window limit", "exceeds the context window",
+    "context window exceeds limit", "context window exceeded", "maximum context length",
+    "context length is only ", "prompt is too long", "prompt too long", "prompt exceeds max length",
+    "prompt 超长", "reduce the length of the messages", "input is too long for requested model",
+    "input is too long for selected model", "input is too long for the requested model",
+    "input is too long for the selected model", "too large for the model's configured input limit",
+    "too large for the models configured input limit", "number of input tokens exceeds maximum length",
+    "tokens in request more than max tokens allowed", "maximum prompt length is ",
+    "exceeds maximum input length", "exceeds the maximum allowed input length of ",
+    "exceeds maximum allowed input length of ", "longer than the model's context length",
+    "longer than the models context length", "exceeds the limit of ",
+    "exceeds the available context size", "greater than the context length",
+    "exceeded model token limit", "range of input length should be", "too many tokens",
+    "token limit exceeded", "`inputs` tokens + `max_new_tokens` must be <=",
+]
+
+priv const AIS_CONTENT_POLICY_PHRASES: [str; 9] = [
+    "violating our usage policy", "blocked by content filtering policy",
+    "content management policy", "content_filter", "contains sensitive content",
+    "rejected as a result of our safety system", "rejected by the safety system",
+    "detected potentially unsafe or sensitive content",
+    "rejected in accordance with our terms of use",
+]
+
+priv const AIS_QUOTA_ANY_PHRASES: [str; 3] = [
+    "insufficient_quota", "freelimitzero", "freelimitgoactiveerror",
+]
+
+priv const AIS_QUOTA_429_PHRASES: [str; 4] = [
+    "budget exceeded", "usage limit", "package has expired", "plan does not yet include",
+]
+
+priv const AIS_RATE_LIMIT_PHRASES: [str; 4] = [
+    "rate increased too quickly", "too many requests", "too_many_requests", "toomanyrequests",
+]
+
+priv const AIS_SERVER_ERROR_WORDS: [str; 33] = [
+    "try again", "timed out", "retry request", "retry the request", "retry this request",
+    "retry your request", "try the request again", "try this request again",
+    "try your request again", "at capacity", "overloaded", "temporarily unavailable",
+    "service unavailable", "service_unavailable", "service-unavailable",
+    "server error", "server_error", "server-error",
+    "internal error", "internal_error", "internal-error",
+    "server busy", "server is busy", "provider returned error", "provider returned an error",
+    "resource exhausted", "resource_exhausted", "resource-exhausted", "resourceexhausted",
+    "upstream connect", "upstream connection", "upstream request",
+    "request buffer limit while retrying upstream",
+]
+
+priv fn ais_is_failed_http_status(status: u16) -> bool { status >= 400u16 }
+priv fn ais_is_word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+priv fn ais_is_sep_byte(b: u8) -> bool { b == '-' || b == '_' || std.text.is_ascii_space(b) }
+priv fn ais_is_word_start(low: str, pos: u64) -> bool { pos == 0u64 || !ais_is_word_byte(low.byte(pos - 1u64)) }
+priv fn ais_is_word_end(low: str, pos: u64) -> bool { pos >= low.len() || !ais_is_word_byte(low.byte(pos)) }
+
+priv fn ais_preceded_by(low: str, pos: u64, prefix: str) -> bool {
+    let plen: u64 = prefix.len()
+    pos >= plen && std.text.matches_at(low, pos - plen, prefix)
+}
+
+priv fn ais_followed_by_opt_sep(low: str, pos: u64, suffix: str) -> bool {
+    std.text.matches_at(low, pos, suffix)
+        || (pos < low.len() && ais_is_sep_byte(low.byte(pos)) && std.text.matches_at(low, pos + 1u64, suffix))
+}
+
+priv fn ais_contains_any(low: str, table: [str]) -> bool {
+    for i: u64 in 0u64..table.len() {
+        if low.contains(table[i]) { return true }
+    }
+    false
+}
+
+priv fn ais_contains_sep_pair(low: str, head: str, tail: str) -> bool {
+    let hlen: u64 = head.len()
+    if hlen == 0u64 { return false }
+    let from: u64 = 0u64
+    loop {
+        let .Some(at) = ais_find_from(low, head, from) else { return false }
+        if ais_followed_by_opt_sep(low, at + hlen, tail) { return true }
+        from = at + 1u64
+    }
+}
+
+priv fn ais_contains_word_phrase(low: str, phrase: str) -> bool {
+    let plen: u64 = phrase.len()
+    if plen == 0u64 { return false }
+    let from: u64 = 0u64
+    loop {
+        let .Some(at) = ais_find_from(low, phrase, from) else { return false }
+        if ais_is_word_start(low, at) && ais_is_word_end(low, at + plen) { return true }
+        from = at + 1u64
+    }
+}
+
+priv fn ais_contains_any_word(low: str, table: [str]) -> bool {
+    for i: u64 in 0u64..table.len() {
+        if ais_contains_word_phrase(low, table[i]) { return true }
+    }
+    false
+}
+
+priv fn ais_skip_spaces(low: str, pos: u64) -> u64 {
+    let p: u64 = pos
+    while p < low.len() && std.text.is_ascii_space(low.byte(p)) { p += 1u64 }
+    p
+}
+
+@derive(Copy, Eq)
+priv enum AisDigitMode { Plain, WithComma }
+
+priv fn ais_skip_digits(low: str, pos: u64, mode: AisDigitMode) -> Option<u64> {
+    let p: u64 = pos
+    while p < low.len() {
+        let b: u8 = low.byte(p)
+        if !std.text.is_ascii_digit(b) && !(mode == .WithComma && b == ',') { break }
+        p += 1u64
+    }
+    if p > pos { .Some(p) } else { .None }
+}
+
+priv fn ais_match_opt(low: str, pos: u64, lit: str) -> u64 {
+    if std.text.matches_at(low, pos, lit) { pos + lit.len() } else { pos }
+}
+
+priv fn ais_match_word_end(low: str, pos: u64, word: str) -> bool {
+    std.text.matches_at(low, pos, word) && ais_is_word_end(low, pos + word.len())
+}
+
+priv fn ais_match_any_word_end(low: str, pos: u64, table: [str]) -> bool {
+    for i: u64 in 0u64..table.len() {
+        if ais_match_word_end(low, pos, table[i]) { return true }
+    }
+    false
+}
+
+priv fn ais_match_any_lit(low: str, pos: u64, table: [str]) -> Option<u64> {
+    for i: u64 in 0u64..table.len() {
+        if std.text.matches_at(low, pos, table[i]) { return .Some(pos + table[i].len()) }
+    }
+    .None
+}
+
+priv fn ais_match_opt_plural_pos(low: str, pos: u64, word: str) -> Option<u64> {
+    if !std.text.matches_at(low, pos, word) { return .None }
+    let end: u64 = ais_match_opt(low, pos + word.len(), "s")
+    if ais_is_word_end(low, end) { .Some(end) } else { .None }
+}
+
+priv fn ais_is_media_excluded_unit(low: str, pos: u64) -> bool {
+    let p: u64 = ais_skip_spaces(low, pos)
+    for i: u64 in 0u64..AIS_MEDIA_EXCL_PLURAL.len() {
+        if ais_match_opt_plural_pos(low, p, AIS_MEDIA_EXCL_PLURAL[i]).is_some() { return true }
+    }
+    ais_match_word_end(low, p, "px")
+}
+
+priv fn ais_is_at_most_excluded_unit(low: str, pos: u64) -> bool {
+    ais_is_media_excluded_unit(low, pos) || ais_match_any_word_end(low, ais_skip_spaces(low, pos), AIS_SIZE_UNITS)
+}
+
+@derive(Copy, Eq)
+priv enum AisMediaMode { Plural, ParenS, TooMany }
+
+priv fn ais_match_media_kind(low: str, pos: u64, mode: AisMediaMode) -> Option<u64> {
+    if ais_match_any_lit(low, pos, AIS_MEDIA_STEMS) is .Some(end) {
+        if mode == .ParenS && std.text.matches_at(low, end, "(s)") {
+            return if ais_is_word_end(low, end + 3u64) { .Some(end + 3u64) } else { .None }
+        }
+        let fin: u64 = ais_match_opt(low, end, "s")
+        if ais_is_word_end(low, fin) { return .Some(fin) }
+        return .None
+    }
+    if mode == .TooMany { ais_match_opt_plural_pos(low, pos, "media file") } else { .None }
+}
+
+@derive(Copy, Eq)
+priv enum AisPluralMode { Singular, AllowPlural }
+
+priv fn ais_preceded_by_media_kind(low: str, end: u64, mode: AisPluralMode) -> bool {
+    let base: u64 = if mode == .AllowPlural && end > 0u64 && low.byte(end - 1u64) == 's' { end - 1u64 } else { end }
+    for i: u64 in 0u64..AIS_MEDIA_STEMS.len() {
+        let w: str = AIS_MEDIA_STEMS[i]
+        if ais_preceded_by(low, base, w) && ais_is_word_start(low, base - w.len()) { return true }
+    }
+    false
+}
+
+priv fn ais_has_limit_within(low: str, start: u64, max_gap: u64) -> bool {
+    let cap: u64 = if low.len() - start > max_gap { start + max_gap } else { low.len() }
+    let r: u64 = start
+    while r < low.len() && r <= cap {
+        let b: u8 = low.byte(r)
+        if b == '\n' || b == '\r' { return false }
+        if ais_is_word_start(low, r) && ais_match_any_word_end(low, r, AIS_LIMIT_WORDS) { return true }
+        r += 1u64
+    }
+    false
+}
+
+priv fn ais_has_exceed_limit_within(low: str, start: u64) -> bool {
+    let cap: u64 = if low.len() - start > 20u64 { start + 20u64 } else { low.len() }
+    let q: u64 = start
+    while q < low.len() && q <= cap {
+        let b: u8 = low.byte(q)
+        if b == '\n' || b == '\r' { return false }
+        if ais_is_word_start(low, q) {
+            if ais_match_opt_plural_pos(low, q, "exceed") is .Some(ex_end) {
+                if ais_has_limit_within(low, ex_end, 25u64) { return true }
+            }
+        }
+        q += 1u64
+    }
+    false
+}
+
+priv fn ais_any_anchor(low: str, anchor: str, check: |u64| -> bool) -> bool {
+    let from: u64 = 0u64
+    loop {
+        let .Some(at) = ais_find_from(low, anchor, from) else { return false }
+        if check(at) { return true }
+        from = at + 1u64
+    }
+}
+
+priv fn ais_any_word_anchor(low: str, anchor: str, check: |u64| -> bool) -> bool {
+    ais_any_anchor(low, anchor, |at| ais_is_word_start(low, at) && check(at + anchor.len()))
+}
+
+/// Mirrors `mediaLimitPatterns` in `packages/ai/src/provider-error.ts`.
+priv fn ais_is_media_limit_text(low: str) -> bool {
+    if low.len() == 0u64 { return false }
+    if ais_contains_word_phrase(low, "too much media") { return true }
+    if ais_any_word_anchor(low, "too many ", |p| {
+        if ais_match_media_kind(low, p, .TooMany) is .Some(end) { !ais_is_media_excluded_unit(low, end) } else { false }
+    }) { return true }
+    if ais_any_anchor(low, " count exceeds ", |at| {
+        ais_preceded_by_media_kind(low, at, .Singular)
+            && ais_match_any_word_end(low, ais_match_opt(low, at + 15u64, "the "), AIS_LIMIT_WORDS)
+    }) { return true }
+    if ais_any_word_anchor(low, "request contains ", |p| {
+        let .Some(p1) = ais_skip_digits(low, p, .Plain) else { return false }
+        if p1 >= low.len() || low.byte(p1) != ' ' { return false }
+        let .Some(p2) = ais_match_media_kind(low, p1 + 1u64, .Plural) else { return false }
+        let p3: u64 = ais_skip_spaces(low, ais_match_opt(low, p2, ","))
+        std.text.matches_at(low, p3, "exceeding ")
+            && ais_match_any_word_end(low, ais_match_opt(low, p3 + 10u64, "the "), AIS_LIMIT_WORDS)
+    }) { return true }
+    if ais_any_word_anchor(low, "number of ", |p| {
+        let p2: u64 = ais_match_opt(low, ais_match_opt(low, p, "the "), "input ")
+        let .Some(end) = ais_match_media_kind(low, p2, .Plural) else { return false }
+        !ais_is_media_excluded_unit(low, end) && ais_has_exceed_limit_within(low, end)
+    }) { return true }
+    if ais_any_word_anchor(low, "exceed", |p| {
+        let .Some(p1) = ais_match_any_lit(low, p, AIS_EXCEED_VERBS) else { return false }
+        let .Some(p3) = ais_match_any_lit(low, ais_match_opt(low, p1, "the "), AIS_MAX_WORDS) else { return false }
+        let .Some(p5) = ais_match_any_lit(low, ais_match_opt(low, p3, "allowed "), AIS_COUNT_WORDS) else { return false }
+        let .Some(end) = ais_match_media_kind(low, p5, .Plural) else { return false }
+        !ais_is_media_excluded_unit(low, end)
+    }) { return true }
+    if ais_any_word_anchor(low, "at most ", |p| {
+        let .Some(p1) = ais_skip_digits(low, p, .Plain) else { return false }
+        if p1 >= low.len() || low.byte(p1) != ' ' { return false }
+        let .Some(end) = ais_match_media_kind(low, ais_match_opt(low, p1 + 1u64, "new "), .ParenS) else { return false }
+        !ais_is_at_most_excluded_unit(low, end)
+    }) { return true }
+    if ais_any_anchor(low, " the api limit", |at| {
+        if !ais_is_word_end(low, at + 14u64) { return false }
+        for i: u64 in 0u64..AIS_EXCEED_WORDS.len() {
+            let w: str = AIS_EXCEED_WORDS[i]
+            if ais_preceded_by(low, at, w) {
+                let vs: u64 = at - w.len()
+                return vs > 0u64 && low.byte(vs - 1u64) == ' ' && ais_preceded_by_media_kind(low, vs - 1u64, .AllowPlural)
+            }
+        }
+        false
+    }) { return true }
+    ais_any_word_anchor(low, "a request may include ", |p| {
+        let p1_opt: Option<u64> = if std.text.matches_at(low, p, "one") { .Some(p + 3u64) } else { ais_skip_digits(low, p, .Plain) }
+        let .Some(p1) = p1_opt else { return false }
+        p1 < low.len() && low.byte(p1) == ' ' && ais_match_media_kind(low, p1 + 1u64, .Plural).is_some()
+    })
+}
+
+priv fn ais_is_payload_too_large_text(low: str) -> bool {
+    if low.len() == 0u64 { return false }
+    if ais_contains_any(low, AIS_PAYLOAD_PHRASES) { return true }
+    if ais_any_word_anchor(low, "request bodies must be at most ", |p| {
+        let .Some(p1) = ais_skip_digits(low, p, .Plain) else { return false }
+        let after: u64 = if p1 < low.len() && low.byte(p1) == '.' {
+            let .Some(p2) = ais_skip_digits(low, p1 + 1u64, .Plain) else { return false }
+            p2
+        } else { p1 }
+        ais_match_any_word_end(low, ais_skip_spaces(low, after), AIS_BYTE_UNITS)
+    }) { return true }
+    if ais_any_word_anchor(low, "decoded body exceeds ", |p| {
+        let .Some(pd) = ais_skip_digits(low, p, .Plain) else { return false }
+        ais_match_word_end(low, pd, " bytes")
+    }) { return true }
+    // Matches `/^input is too long\.?$/im` (Bedrock OpenAI Responses byte-cap rejection).
+    if ais_any_anchor(low, "input is too long", |at| {
+        if at > 0u64 && low.byte(at - 1u64) != '\n' && low.byte(at - 1u64) != '\r' { return false }
+        let end: u64 = ais_match_opt(low, at + 17u64, ".")
+        end >= low.len() || low.byte(end) == '\n' || low.byte(end) == '\r'
+    }) { return true }
+    low.contains("message size (") && low.contains(" bytes) exceeds ") && low.contains("mb limit")
+}
+
+priv fn ais_match_exceeds_model_context_limit(low: str, pos: u64) -> bool {
+    if !std.text.matches_at(low, pos, "exceed") { return false }
+    let p1: u64 = ais_match_opt(low, pos + 6u64, "s")
+    if !std.text.matches_at(low, p1, " the model") { return false }
+    let p3: u64 = ais_match_opt(low, ais_match_opt(low, p1 + 10u64, "'"), "s")
+    std.text.matches_at(low, p3, " context limit")
+}
+
+/// Mirrors Tencent TokenHub 400001/400003 patterns in `packages/ai/src/provider-error.ts`.
+priv fn ais_has_tokenhub_context_limit(low: str) -> bool {
+    if ais_any_anchor(low, "input tokens", |at| {
+        let after: u64 = at + 12u64
+        if after < low.len() && low.byte(after) == ' ' && ais_match_exceeds_model_context_limit(low, after + 1u64) {
+            return true
+        }
+        let ps: u64 = ais_skip_spaces(low, after)
+        if ps >= low.len() || low.byte(ps) != '(' { return false }
+        let .Some(pd) = ais_skip_digits(low, ps + 1u64, .WithComma) else { return false }
+        pd + 1u64 < low.len() && low.byte(pd) == ')' && low.byte(pd + 1u64) == ' '
+            && ais_match_exceeds_model_context_limit(low, pd + 2u64)
+    }) { return true }
+    if ais_any_anchor(low, "which ", |at| ais_match_exceeds_model_context_limit(low, at + 6u64)) { return true }
+    ais_any_word_anchor(low, "model context limit", |p0| {
+        let p1: u64 = ais_skip_spaces(low, p0)
+        if p1 == p0 { return false }
+        if ais_match_word_end(low, p1, "exceeded") { return true }
+        let .Some(pd) = ais_skip_digits(low, p1, .WithComma) else { return false }
+        let pt: u64 = ais_skip_spaces(low, pd)
+        if pt == pd { return false }
+        let .Some(pe) = ais_match_opt_plural_pos(low, pt, "token") else { return false }
+        let px: u64 = ais_skip_spaces(low, pe)
+        px > pe && ais_match_word_end(low, px, "exceeded")
+    })
+}
+
+priv fn ais_is_context_overflow_excluded(low: str) -> bool {
+    low.len() > 0u64
+        && (low.starts_with("throttling error:")
+            || low.starts_with("service unavailable:")
+            || ais_contains_any(low, AIS_OVERFLOW_EXCL_PHRASES))
+}
+
+priv fn ais_has_context_overflow_pattern(low: str) -> bool {
+    if low.len() == 0u64 { return false }
+    if ais_contains_any(low, AIS_OVERFLOW_PHRASES) || ais_has_tokenhub_context_limit(low) { return true }
+    if low.contains("input token count") && low.contains("exceeds the maximum") { return true }
+    if low.contains("input length") && low.contains("exceeds") && low.contains("context length") { return true }
+    if low.contains("prompt has ") && low.contains("configured context size is ") { return true }
+    if !low.starts_with("400") && !low.starts_with("413") { return false }
+    let p2: u64 = ais_match_opt(low, ais_skip_spaces(low, 3u64), "status code")
+    std.text.matches_at(low, ais_skip_spaces(low, p2), "(no body)")
+}
+
+priv fn ais_is_context_overflow_pair(msg_low: str, body_low: str) -> bool {
+    !ais_is_context_overflow_excluded(msg_low)
+        && !ais_is_context_overflow_excluded(body_low)
+        && (ais_has_context_overflow_pattern(msg_low) || ais_has_context_overflow_pattern(body_low))
+}
+
+priv fn ais_skip_opt_nonword(low: str, pos: u64, target: str) -> Option<u64> {
+    if std.text.matches_at(low, pos, target) { return .Some(pos + target.len()) }
+    if pos < low.len() && !ais_is_word_byte(low.byte(pos)) && std.text.matches_at(low, pos + 1u64, target) {
+        return .Some(pos + 1u64 + target.len())
+    }
+    .None
+}
+
+priv fn ais_is_thinking_signature_text(low: str) -> bool {
+    ais_any_anchor(low, "invalid ", |at| {
+        let .Some(p1) = ais_skip_opt_nonword(low, at + 8u64, "signature") else { return false }
+        let .Some(p2) = ais_skip_opt_nonword(low, p1, " in ") else { return false }
+        let .Some(p3) = ais_skip_opt_nonword(low, p2, "thinking") else { return false }
+        ais_skip_opt_nonword(low, p3, " block").is_some()
+    })
+}
+
+priv fn ais_is_content_policy_text(low: str) -> bool {
+    low.len() > 0u64 && (ais_contains_any(low, AIS_CONTENT_POLICY_PHRASES) || ais_contains_sep_pair(low, "content", "policy"))
+}
+
+priv fn ais_is_quota_any_status_text(low: str) -> bool {
+    ais_contains_any(low, AIS_QUOTA_ANY_PHRASES)
+}
+
+priv fn ais_is_quota_429_text(low: str) -> bool {
+    if low.len() == 0u64 { return false }
+    ais_contains_any(low, AIS_QUOTA_429_PHRASES)
+        || ais_contains_sep_pair(low, "insufficient", "quota")
+        || ais_contains_sep_pair(low, "insufficient", "balance")
+        || ais_any_anchor(low, "quota", |at| !ais_preceded_by(low, at, "token_") && ais_followed_by_opt_sep(low, at + 5u64, "exceeded"))
+        || ais_any_anchor(low, "limit exhausted", |at| {
+            !ais_preceded_by(low, at, "rate")
+                && !(at >= 5u64 && ais_is_sep_byte(low.byte(at - 1u64)) && ais_preceded_by(low, at - 1u64, "rate"))
+        })
+}
+
+priv fn ais_is_rate_limit_text(low: str) -> bool {
+    low.len() > 0u64 && (ais_contains_any(low, AIS_RATE_LIMIT_PHRASES) || ais_contains_sep_pair(low, "rate", "limit"))
+}
+
+priv fn ais_is_server_error_text(low: str) -> bool {
+    low.len() > 0u64 && ais_contains_any_word(low, AIS_SERVER_ERROR_WORDS)
+}
+
+priv const AIS_CF_THROTTLING: u16 = 1u16
+priv const AIS_CF_MEDIA_LIMIT: u16 = 2u16
+priv const AIS_CF_PAYLOAD_TOO_LARGE: u16 = 4u16
+priv const AIS_CF_CONTEXT_OVERFLOW: u16 = 8u16
+priv const AIS_CF_CONTENT_FILTER: u16 = 16u16
+priv const AIS_CF_QUOTA: u16 = 32u16
+priv const AIS_CF_GO_ACTIVE: u16 = 64u16
+priv const AIS_CF_AUTH: u16 = 128u16
+priv const AIS_CF_RATE_LIMIT: u16 = 256u16
+priv const AIS_CF_SERVER: u16 = 512u16
+priv const AIS_CF_INVALID_REQ: u16 = 1024u16
+
+priv fn ais_code_bits(c: str) -> u16 {
+    let bits: u16 = match c {
+        "too_many_images" | "too_many_videos" | "too_many_pdfs" | "too_many_audios" => AIS_CF_MEDIA_LIMIT,
+        "request_too_large" | "payload_too_large" | "user_request_timeout" => AIS_CF_PAYLOAD_TOO_LARGE,
+        "context_length_exceeded" | "model_context_window_exceeded" => AIS_CF_CONTEXT_OVERFLOW,
+        "content_filter" | "content_moderation" | "responsibleaipolicyviolation"
+        | "content_policy_violation" | "image_content_policy_violation" | "cyber_policy"
+        | "refusal" | "datainspectionfailed" | "moderation_blocked"
+        | "imagine:content-moderated" | "safety" | "prohibited_content" | "blocklist"
+        | "image_safety" | "content_blocked" | "sensitive_words_detected" => AIS_CF_CONTENT_FILTER,
+        "insufficient_quota" | "usage_not_included" | "billing_error"
+        | "contract_spend_limit_reached" | "enforced_spend_limit_reached"
+        | "gousagelimiterror" | "budgetlimiterror" | "freeusagelimiterror"
+        | "creditlimitexceeded" | "credit_limit_exceeded" | "freelimitzero" => AIS_CF_QUOTA,
+        "freelimitgoactiveerror" => AIS_CF_QUOTA | AIS_CF_GO_ACTIVE,
+        "authentication_error" | "permission_error" | "permission_denied"
+        | "api_key_invalid" => AIS_CF_AUTH,
+        "throttlingexception" => AIS_CF_THROTTLING | AIS_CF_RATE_LIMIT,
+        "too_many_requests" | "throttling_error" => AIS_CF_RATE_LIMIT,
+        "api_error" | "internal_error" | "internal" | "internalserverexception"
+        | "modelstreamerrorexception" | "overloaded_error" | "overloaded"
+        | "server_error" | "server_is_overloaded" | "slow_down"
+        | "service_unavailable" | "serviceunavailableexception" | "unavailable"
+        | "temporarily_unavailable" | "resource_exhausted" | "bad_gateway"
+        | "gateway_timeout" | "timeout" | "timeout_error" | "request_timeout"
+        | "deadline_exceeded" | "timed_out" => AIS_CF_SERVER,
+        "model_not_found" | "invalid_prompt" | "invalid_request" | "invalid_request_error"
+        | "validationexception" => AIS_CF_INVALID_REQ,
+        _ => 0u16,
+    }
+    if c.contains("rate_limit") { bits |= AIS_CF_RATE_LIMIT }
+    if c.contains("exhausted") || c.contains("unavailable") { bits |= AIS_CF_SERVER }
+    bits
+}
+
+priv fn ais_scan_codes(codes: Vec<str>) -> u16 {
+    let bits: u16 = 0u16
+    for i: u64 in 0u64..codes.len() { bits |= ais_code_bits(codes[i]) }
+    bits
+}
+
+priv fn ais_push_code_range(mut codes: Vec<str>, s: str, start: u64, end: u64) {
+    let (lo, hi): (u64, u64) = ais_trim_bounds(s, start, end)
+    if lo < hi {
+        let low: str = ais_ascii_lower_range(s, lo, hi)
+        if low.len() > 0u64 { codes.push(low) }
+    }
+}
+
+priv fn ais_push_opt_code(mut codes: Vec<str>, opt: Option<str>) {
+    if opt is .Some(s) { ais_push_code_range(mut codes, s, 0u64, s.len()) }
+}
+
+priv fn ais_push_aws_code(mut codes: Vec<str>, s: str) {
+    let n: u64 = s.len()
+    let end: u64 = n
+    for i: u64 in 0u64..n {
+        if s.byte(i) == ':' { end = i; break }
+    }
+    let start: u64 = 0u64
+    for j: u64 in 0u64..end {
+        if s.byte(j) == '#' { start = j + 1u64; break }
+    }
+    ais_push_code_range(mut codes, s, start, end)
+}
+
+priv fn ais_push_aws_opt_code(mut codes: Vec<str>, opt: Option<str>) {
+    if opt is .Some(s) { ais_push_aws_code(mut codes, s) }
+}
+
+priv fn ais_push_gateway_label_code(mut codes: Vec<str>, msg: str) {
+    let n: u64 = msg.len()
+    let colon: u64 = 0u64
+    while colon < n {
+        let b: u8 = msg.byte(colon)
+        if b == '\n' { return }
+        if b == ':' { break }
+        colon += 1u64
+    }
+    if colon == 0u64 || colon + 3u64 >= n { return }
+    if msg.byte(colon + 1u64) != ' ' || msg.byte(colon + 2u64) != '[' { return }
+    let start: u64 = colon + 3u64
+    let cur: u64 = start
+    while cur < n {
+        let b: u8 = msg.byte(cur)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' { break }
+        cur += 1u64
+    }
+    if cur > start && cur < n && msg.byte(cur) == ']' {
+        ais_push_code_range(mut codes, msg, start, cur)
+    }
+}
+
+priv fn ais_push_details_reasons(mut codes: Vec<str>, obj: std.json.Value) {
+    if obj.get_view("details") is .Some(dv) {
+        if dv.is_array() {
+            let n: u64 = dv.len()
+            for i: u64 in 0u64..n {
+                if dv.at_view(i) is .Some(item) {
+                    ais_push_opt_code(mut codes, json_str(item, "reason"))
+                }
+            }
+        } else if dv.is_object() {
+            ais_push_opt_code(mut codes, json_str(dv, "error_code"))
+        }
+    }
+}
+
+priv fn ais_push_error_obj_codes(mut codes: Vec<str>, ev: std.json.Value) {
+    ais_push_opt_code(mut codes, json_str(ev, "code"))
+    ais_push_opt_code(mut codes, json_str(ev, "type"))
+    ais_push_opt_code(mut codes, json_str(ev, "status"))
+    ais_push_opt_code(mut codes, json_str(ev, "error_type"))
+    ais_push_details_reasons(mut codes, ev)
+}
+
+/// Collects lowercased structured provider error codes (including nested `details[].reason` and
+/// object-shaped `details.error_code`).
+priv fn ais_collect_json_codes(root: std.json.Value, mut codes: Vec<str>) {
+    let root_code: Option<str> = json_str(root, "code")
+    if root_code is .Some(rc) {
+        ais_push_code_range(mut codes, rc, 0u64, rc.len())
+        ais_push_aws_code(mut codes, rc)
+    }
+    ais_push_aws_opt_code(mut codes, json_str(root, "__type"))
+    ais_push_opt_code(mut codes, json_str(root, "error_type"))
+    ais_push_details_reasons(mut codes, root)
+    if root.get_view("error") is .Some(ev) {
+        ais_push_error_obj_codes(mut codes, ev)
+        if ev.get_view("innererror") is .Some(iv) {
+            ais_push_opt_code(mut codes, json_str(iv, "code"))
+        }
+        if ev.get_view("metadata") is .Some(mv) {
+            ais_push_opt_code(mut codes, json_str(mv, "error_type"))
+        }
+    }
+    if root.get_view("response") is .Some(rv) {
+        ais_push_opt_code(mut codes, json_str(rv, "error_type"))
+        if rv.get_view("error") is .Some(rev) { ais_push_error_obj_codes(mut codes, rev) }
+    }
+    if root.get_view("exception") is .Some(xv) {
+        ais_push_opt_code(mut codes, json_str(xv, "type"))
+    }
+}
+
+priv fn ais_opt_http_status(v: std.json.Value, key: str) -> u16 {
+    match json_u64(v, key) {
+        .Some(n) => if n >= 100u64 && n <= 599u64 { n.to_u16() } else { 0u16 },
+        .None => 0u16,
+    }
+}
+
+priv fn ais_pick_u16(a: u16, b: u16) -> u16 {
+    if a != 0u16 { a } else { b }
+}
+
+priv fn ais_obj_http_status(v: std.json.Value) -> u16 {
+    ais_pick_u16(
+        ais_opt_http_status(v, "status"),
+        ais_pick_u16(ais_opt_http_status(v, "status_code"), ais_opt_http_status(v, "code")),
+    )
+}
+
+priv fn ais_extract_wire_status(root: std.json.Value) -> u16 {
+    let wire_status: u16 = ais_obj_http_status(root)
+    if root.get_view("error") is .Some(ev) {
+        wire_status = ais_pick_u16(wire_status, ais_obj_http_status(ev))
+    }
+    if root.get_view("response") is .Some(rv) {
+        wire_status = ais_pick_u16(wire_status, ais_opt_http_status(rv, "status_code"))
+        if rv.get_view("error") is .Some(rev) {
+            wire_status = ais_pick_u16(wire_status, ais_obj_http_status(rev))
+        }
+    }
+    wire_status
+}
+
+/// Decodes a trimmed JSON error object or singleton `[{ "error": { ... } }]` wrapper.
+priv fn ais_decode_error_root(trimmed: str) -> Option<std.json.Value> {
+    if trimmed.len() == 0u64 { return .None }
+    let first: u8 = trimmed.byte(0u64)
+    if first != '{' && first != '[' { return .None }
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.decode<std.json.Value>(trimmed)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    match parsed {
+        .Some(.Object { keys, values }) => .Some(.Object { keys, values }),
+        .Some(.List { items }) => {
+            if items.len() != 1u64 { return .None }
+            let wrapped: std.json.Value = .List { items }
+            let .Some(first_item) = wrapped.at_view(0u64) else { return .None }
+            if ais_opt_get_is_obj(first_item, "error") { .Some(first_item.to_owned()) } else { .None }
+        }
+        .Some(.Null) | .Some(.Bool) | .Some(.Number) | .Some(.Str) | .None => .None,
+    }
+}
+
+priv fn ais_nested_error_message(root: std.json.Value) -> Option<str> {
+    let .Some(ev) = root.get_view("error") else { return .None }
+    if ais_opt_str_value(ev) is .Some(s) { return .Some(s) }
+    ais_opt_nonblank_str(ev, "message")
+}
+
+priv fn ais_common_fallback_message(root: std.json.Value) -> Option<str> {
+    if ais_opt_nonblank_str(root, "message") is .Some(s) { return .Some(s) }
+    if ais_opt_nonblank_str(root, "Message") is .Some(s) { return .Some(s) }
+    if ais_opt_nonblank_str(root, "detail") is .Some(s) { return .Some(s) }
+    if root.get_view("errors") is .Some(errs) {
+        if errs.at_view(0u64) is .Some(first) {
+            return ais_opt_nonblank_str(first, "message")
+        }
+    }
+    .None
+}
+
+priv fn ais_extract_generic_message(root: std.json.Value) -> Option<str> {
+    if ais_nested_error_message(root) is .Some(s) { return .Some(s) }
+    if root.get_view("response") is .Some(rv) {
+        if ais_nested_error_message(rv) is .Some(s) { return .Some(s) }
+    }
+    ais_common_fallback_message(root)
+}
+
+/// Matches `/\blimit:\s*0(?:[^\d.]|$)/i` against a lowercased response body.
+priv fn ais_has_google_limit_zero(body_low: str) -> bool {
+    let from: u64 = 0u64
+    loop {
+        let .Some(at) = ais_find_from(body_low, "limit:", from) else { return false }
+        from = at + 1u64
+        if !ais_is_word_start(body_low, at) { continue }
+        let p: u64 = ais_skip_spaces(body_low, at + 6u64)
+        if p < body_low.len() && body_low.byte(p) == '0' {
+            let after: u64 = p + 1u64
+            if after >= body_low.len() { return true }
+            let b: u8 = body_low.byte(after)
+            if !std.text.is_ascii_digit(b) && b != '.' { return true }
+        }
+    }
+}
+
+/// Parses a `google.rpc.RetryInfo.retryDelay` string matching `/^(\d+(?:\.\d+)?)(ms|s)$/`.
+priv fn ais_parse_google_retry_delay_ms(delay: str) -> Option<u64> {
+    let (lo, hi): (u64, u64) = ais_trim_bounds(delay, 0u64, delay.len())
+    let n: u64 = hi - lo
+    if n >= 3u64 && delay.byte(hi - 2u64) == 'm' && delay.byte(hi - 1u64) == 's' {
+        return aih_parse_retry_duration_ms(delay, lo, hi - 2u64, .Millis)
+    }
+    if n >= 2u64 && delay.byte(hi - 1u64) == 's' {
+        return aih_parse_retry_duration_ms(delay, lo, hi - 1u64, .Seconds)
+    }
+    .None
+}
+
+priv fn ais_is_short_google_violation(v: std.json.Value) -> bool {
+    if v.get_view("quotaValue") is .Some(qv) {
+        if qv.as_str() is .Some(qs) {
+            if qs == "0" { return false }
+        } else if qv.as_f64() is .Some(qf) {
+            if qf == 0.0 { return false }
+        }
+    }
+    let .Some(qid) = json_str(v, "quotaId") else { return false }
+    qid.contains("PerMinute") || qid.contains("PerSecond")
+}
+
+/// Extracts `(short_quota, retry_after_ms)` from Google `error.details` (`google.rpc.QuotaFailure`
+/// and `google.rpc.RetryInfo`), mirroring `googleErrorDetails` in `packages/ai/src/provider-error.ts`.
+priv fn ais_google_error_details(raw_body: str, body_low: str) -> (bool, Option<u64>) {
+    if !raw_body.contains("google.rpc.") { return (false, .None) }
+    let .Some(root) = ais_decode_error_root(raw_body.trim()) else { return (false, .None) }
+    let .Some(ev) = root.get_view("error") else { return (false, .None) }
+    let .Some(dv) = ev.get_view("details") else { return (false, .None) }
+    if !dv.is_array() { return (false, .None) }
+    let saw_violation: bool = false
+    let all_short: bool = true
+    let saw_retry_info: bool = false
+    let retry_ms: Option<u64> = .None
+    let n: u64 = dv.len()
+    for i: u64 in 0u64..n {
+        let .Some(item) = dv.at_view(i) else { continue }
+        let .Some(ty) = json_str(item, "@type") else { continue }
+        if ty.ends_with("google.rpc.QuotaFailure") {
+            if item.get_view("violations") is .Some(vv) {
+                if vv.is_array() {
+                    let vn: u64 = vv.len()
+                    for j: u64 in 0u64..vn {
+                        if vv.at_view(j) is .Some(viol) {
+                            saw_violation = true
+                            if !ais_is_short_google_violation(viol) { all_short = false }
+                        }
+                    }
+                }
+            }
+        }
+        if !saw_retry_info && ty.ends_with("google.rpc.RetryInfo") {
+            saw_retry_info = true
+            if json_str(item, "retryDelay") is .Some(delay) {
+                retry_ms = ais_parse_google_retry_delay_ms(delay)
+            }
+        }
+    }
+    let short_quota: bool = saw_violation && all_short && !ais_has_google_limit_zero(body_low)
+    (short_quota, retry_ms)
+}
+
+/// Single ordered classifier matching `packages/ai/src/provider-error.ts` precedence.
+priv fn ais_classify_kind(
+    status: u16,
+    flags: u16,
+    msg_low: str,
+    body_low: str,
+    google_short_quota: bool,
+) -> (ErrorKind, bool) {
+    let client_scoped: bool = status == 0u16 || (status >= 400u16 && status < 500u16)
+    let media_status: bool = status == 0u16 || status == 400u16 || status == 413u16 || status == 422u16
+    if media_status && (flags & AIS_CF_THROTTLING) == 0u16 {
+        if (flags & AIS_CF_MEDIA_LIMIT) != 0u16 || ais_is_media_limit_text(msg_low) || ais_is_media_limit_text(body_low) {
+            return (.MediaLimit, false)
+        }
+    }
+    // Check explicit byte-size limits before context overflow, and bare 413 last.
+    if status != 429u16 && (flags & AIS_CF_THROTTLING) == 0u16 {
+        if (flags & AIS_CF_PAYLOAD_TOO_LARGE) != 0u16 || ais_is_payload_too_large_text(msg_low) || ais_is_payload_too_large_text(body_low) {
+            return (.PayloadTooLarge, false)
+        }
+    }
+    if client_scoped {
+        if (flags & AIS_CF_CONTEXT_OVERFLOW) != 0u16 { return (.ContextOverflow, false) }
+        if status != 429u16 && (flags & AIS_CF_THROTTLING) == 0u16 && ais_is_context_overflow_pair(msg_low, body_low) {
+            return (.ContextOverflow, false)
+        }
+    }
+    if status == 413u16 { return (.PayloadTooLarge, false) }
+    if client_scoped && status != 429u16 && ais_is_thinking_signature_text(msg_low) {
+        return (.InvalidReasoning, false)
+    }
+    if (flags & AIS_CF_CONTENT_FILTER) != 0u16 || (client_scoped && ais_is_content_policy_text(msg_low)) {
+        return (.ContentFilter, false)
+    }
+    if status == 402u16 || (flags & AIS_CF_QUOTA) != 0u16 || ais_is_quota_any_status_text(msg_low) || ais_is_quota_any_status_text(body_low) {
+        return (.QuotaExceeded, false)
+    }
+    if status == 429u16 && !google_short_quota && (ais_is_quota_429_text(msg_low) || ais_is_quota_429_text(body_low)) {
+        return (.QuotaExceeded, false)
+    }
+    if status == 401u16 || status == 403u16 || (flags & AIS_CF_AUTH) != 0u16 {
+        return (.Authentication, false)
+    }
+    if status == 400u16 && (msg_low.contains("incorrect api key provided") || body_low.contains("incorrect api key provided")) {
+        return (.Authentication, false)
+    }
+    if status == 429u16 || (flags & AIS_CF_RATE_LIMIT) != 0u16 || ais_is_rate_limit_text(msg_low) || ais_is_rate_limit_text(body_low) {
+        return (.RateLimit, true)
+    }
+    if status == 408u16 || status == 409u16 || status >= 500u16 {
+        return (.ProviderInternal, true)
+    }
+    if status < 400u16 {
+        if (flags & AIS_CF_SERVER) != 0u16 { return (.ProviderInternal, true) }
+        if (flags & AIS_CF_INVALID_REQ) == 0u16 && (ais_is_server_error_text(msg_low) || ais_is_server_error_text(body_low)) {
+            return (.ProviderInternal, true)
+        }
+    }
+    if (flags & AIS_CF_INVALID_REQ) != 0u16 || (status >= 400u16 && status < 500u16) {
+        return (.InvalidRequest, false)
+    }
+    (.ProviderUnknown, true)
+}
+
+/// Shared ordered classification entry point for HTTP, protocol-aware, and SSE errors.
+/// `status` is `0` when no HTTP status is present; retry overrides apply only for failed (`>= 400`) statuses.
+priv fn ais_classify_error(
+    status: u16,
+    codes: Vec<str>,
+    message: str,
+    raw_body: str,
+    retry_after_ms: Option<u64>,
+    should_retry_hdr: Option<bool>,
+) -> Error {
+    let flags: u16 = ais_scan_codes(codes)
+    let msg_low: str = std.text.ascii_lower_str(message)
+    let body_low: str = std.text.ascii_lower_str(raw_body)
+    let (google_short_quota, google_retry_ms): (bool, Option<u64>) = ais_google_error_details(raw_body, body_low)
+    let (kind, def_retry): (ErrorKind, bool) = ais_classify_kind(status, flags, msg_low, body_low, google_short_quota)
+    let is_go_active: bool = (flags & AIS_CF_GO_ACTIVE) != 0u16 || body_low.contains("freelimitgoactiveerror") || msg_low.contains("freelimitgoactiveerror")
+    let failed_http: bool = ais_is_failed_http_status(status)
+    let carries_retry_after: bool = kind is .QuotaExceeded | .RateLimit | .ProviderInternal
+    let out_retry_after: Option<u64> = if !carries_retry_after {
+        .None
+    } else if failed_http {
+        match retry_after_ms {
+            .Some(ms) => .Some(ms),
+            .None => google_retry_ms,
+        }
+    } else if status == 0u16 {
+        google_retry_ms
+    } else {
+        .None
+    }
+    let eff_should_retry: Option<bool> = if failed_http { should_retry_hdr } else { .None }
+    let retryable: bool = if is_go_active {
+        false
+    } else {
+        eff_should_retry ?? def_retry
+    }
+    Error { kind, status, message: message.clone(), retryable, retry_after_ms: out_retry_after }
+}
+
+/// Decodes `trimmed` as a JSON error root (when present), appends its structured codes to `codes`,
+/// and returns `(root, eff_status)` where a non-zero `status` takes precedence over `wire_status`.
+priv fn ais_collect_http_codes(status: u16, trimmed: str, mut codes: Vec<str>) -> (Option<std.json.Value>, u16) {
+    match ais_decode_error_root(trimmed) {
+        .Some(root) => {
+            let wire_status: u16 = ais_extract_wire_status(root)
+            ais_collect_json_codes(root, mut codes)
+            let eff_status: u16 = if status != 0u16 { status } else { wire_status }
+            (.Some(root), eff_status)
+        }
+        .None => (.None, status),
+    }
+}
+
+/// Classifies an HTTP/provider failure following `packages/ai/src/provider-error.ts` order.
+priv fn classify_http_error(status: u16, body: str, retry_after_ms: Option<u64>, should_retry_hdr: Option<bool>) -> Error {
+    let trimmed: str = body.trim()
+    let codes: Vec<str> = []
+    let (root_opt, eff_status): (Option<std.json.Value>, u16) = ais_collect_http_codes(status, trimmed, mut codes)
+    let scan_msg: str = match root_opt {
+        .Some(root) => ais_extract_generic_message(root) ?? trimmed.clone(),
+        .None => trimmed.clone(),
+    }
+    ais_push_gateway_label_code(mut codes, scan_msg)
+    let failed_http: bool = ais_is_failed_http_status(status)
+    let eff_retry_after: Option<u64> = if failed_http { retry_after_ms } else { .None }
+    let eff_should_retry: Option<bool> = if failed_http { should_retry_hdr } else { .None }
+    let classified: Error = ais_classify_error(eff_status, codes, scan_msg, trimmed, eff_retry_after, eff_should_retry)
+    Error {
+        kind: classified.kind,
+        status: eff_status,
+        message: body.clone(),
+        retryable: classified.retryable,
+        retry_after_ms: classified.retry_after_ms,
+    }
+}
+
+/// Classifies an in-band SSE error frame via the shared ordered classifier, honoring embedded
+/// numeric HTTP status when present and preserving `message`.
+priv fn ais_classify_sse_error(root: std.json.Value, raw_body: str, message: str) -> Error {
+    let wire_status: u16 = ais_extract_wire_status(root)
+    let codes: Vec<str> = []
+    ais_collect_json_codes(root, mut codes)
+    ais_push_gateway_label_code(mut codes, message)
+    ais_classify_error(wire_status, codes, message, raw_body, .None, .None)
+}
+
+/// Returns true for Google Gemini candidate `finishReason` content-filter codes (exact match).
+priv fn ais_is_google_finish_filter_code(code: str) -> bool {
+    match code {
+        "IMAGE_SAFETY"
+        | "RECITATION"
+        | "SAFETY"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "MODEL_ARMOR"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "IMAGE_RECITATION"
+        | "LANGUAGE"
+        | "ESCALATION"
+        | "PUP_LIMITED_DISABLED" => true,
+        _ => false,
+    }
+}
+
+/// Normalizes a Google finish reason or RPC error code (stripping any `.../` prefix and ASCII
+/// whitespace, mapping `-` to `_`, and ASCII-uppercasing) and returns true for content-filter
+/// codes (including `CONTENT_BLOCKED`).
+priv fn ais_is_google_filter_reason(reason: str) -> bool {
+    let n: u64 = reason.len()
+    let start: u64 = 0u64
+    for i: u64 in 0u64..n {
+        if reason.byte(i) == '/' {
+            start = i + 1u64
+        }
+    }
+    let norm: std.bytes.Bytes = std.bytes.Bytes.with_capacity(n - start)
+    for i: u64 in start..n {
+        let b: u8 = reason.byte(i)
+        if !std.text.is_ascii_space(b) {
+            if b == '-' {
+                norm.push_byte('_')
+            } else {
+                norm.push_byte(std.text.ascii_upper(b))
+            }
+        }
+    }
+    let code: str = norm.to_str() ?? ""
+    code == "CONTENT_BLOCKED" || ais_is_google_finish_filter_code(code)
+}

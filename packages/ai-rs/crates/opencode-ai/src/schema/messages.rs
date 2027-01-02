@@ -336,6 +336,7 @@ impl ToolResultPart {
 
 /// Typed payload of a [`CompactionPart`], making dual/invalid compaction states unrepresentable.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum CompactionContent {
     /// Encrypted compaction checkpoint (e.g. OpenAI Responses `/compact` or trigger).
     Encrypted(String),
@@ -694,6 +695,7 @@ impl ToolMessage {
 /// Plain conversation message tagged by `role`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "kebab-case")]
+#[allow(clippy::exhaustive_enums, reason = "deliberately closed enum")]
 pub enum Message {
     /// System variant.
     System(SystemMessage),

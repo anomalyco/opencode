@@ -444,19 +444,24 @@ pub(crate) fn delegation(tool: &SessionMessageAssistantTool) -> bool {
     }
 }
 
-/// An `execute`'s `agent()`, `agent.start()` and `llm()` calls (and `subagent` tool calls, as agents).
+/// An `execute`'s `agent()`, `agent.start()`, and model-tool calls (and `subagent` tool calls, as agents).
 fn script_counts(tool: &SessionMessageAssistantTool) -> (usize, usize, usize) {
     let metadata = tool_metadata(&tool.state);
     let Some(calls) = metadata.get("toolCalls").and_then(|calls| calls.as_array()) else { return (0, 0, 0) };
-    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold(
-        (0, 0, 0),
-        |(agents, workers, llm), name| match name {
-            "agent" | "subagent" | "task" => (agents + 1, workers, llm),
-            "agent.start" => (agents, workers + 1, llm),
-            "llm" => (agents, workers, llm + 1),
-            _ => (agents, workers, llm),
-        },
-    )
+    calls.iter().filter_map(|call| call.get("tool")?.as_str()).fold((0, 0, 0), |(agents, workers, models), name| {
+        match name {
+            "agent" | "subagent" | "task" => (agents + 1, workers, models),
+            "agent.start" => (agents, workers + 1, models),
+            _ if matches!(
+                ToolKind::of(name),
+                ToolKind::GenerateText | ToolKind::GenerateImage | ToolKind::GenerateVideo | ToolKind::Classify
+            ) =>
+            {
+                (agents, workers, models + 1)
+            }
+            _ => (agents, workers, models),
+        }
+    })
 }
 
 fn tool<'a>(index: Messages<'a>, message: MessageKey, part: &Part) -> Option<&'a SessionMessageAssistantTool> {
@@ -1003,11 +1008,10 @@ impl GroupView {
             parts.push(format!("Launched {}", plural(launched, "agent")));
         }
         if agents + workers + llm > 0 {
-            let counts: Vec<String> = [(agents, "agent"), (workers, "worker")]
+            let counts: Vec<String> = [(agents, "agent"), (workers, "worker"), (llm, "model call")]
                 .into_iter()
                 .filter(|(count, _)| *count > 0)
                 .map(|(count, noun)| plural(count, noun))
-                .chain((llm > 0).then(|| format!("{llm} llm")))
                 .collect();
             parts.push(format!("Script: {}", counts.join(", ")));
         }

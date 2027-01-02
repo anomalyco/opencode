@@ -14,32 +14,13 @@ use crate::media::protocol::{
     DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
     decoded_asset, inline_required, modality_usage, ref_id, total_tokens,
 };
-use crate::protocols::shared::{is_http_url, subtract_tokens};
+use crate::protocols::shared::{is_gemini_content_filtered, is_http_url, subtract_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMap, NativeMetadata, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 const ROUTE: MediaIdentity = MediaIdentity::new("google-images", "Google Images", "google");
-
-const CONTENT_FILTER_REASONS: &[&str] = &[
-    "IMAGE_SAFETY",
-    "RECITATION",
-    "SAFETY",
-    "BLOCKLIST",
-    "PROHIBITED_CONTENT",
-    "SPII",
-    "MODEL_ARMOR",
-    "IMAGE_PROHIBITED_CONTENT",
-    "IMAGE_RECITATION",
-    "LANGUAGE",
-    "ESCALATION",
-    "PUP_LIMITED_DISABLED",
-];
-
-pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
-    CONTENT_FILTER_REASONS.contains(&reason)
-}
 
 /// Typed provider-native `generationConfig` options for Google Images.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

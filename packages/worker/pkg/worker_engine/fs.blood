@@ -52,6 +52,79 @@ priv fn max_raw_bytes_for(max_message: u64) -> u64 {
     (avail / 4u64) * 3u64
 }
 
+/// Returns the `0o777` permission bits of an existing regular file at `path` (without following
+/// symlinks, since atomic rename replaces a symlink itself), or `.None` when missing, non-regular,
+/// or on a virtual `Fs` layer that leaves `Stat.mode == 0`.
+priv fn existing_file_mode(path: str) -> Option<u32> needs { std.sys.Fs } fails { worker_proto.FsError } {
+    let st = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        e => {
+            if e.kind is .NotFound || e.kind is .NotDir {
+                return .None
+            }
+            fail io_to_fs_error(e, path)
+        }
+    }
+    if st.kind is .File && st.mode != 0u16 {
+        // 511 == 0o777; matches std.os.replace_file (does not carry setuid/setgid/sticky bits).
+        .Some((st.mode & 511u16).to_u32())
+    } else {
+        .None
+    }
+}
+
+/// Publishes `file` over `path`, restoring `keep_mode` via `fchmod` (bypassing `umask`) before
+/// optional sync, close, and atomic rename.
+priv fn commit_atomic_with_mode(
+    move file: std.sys.AtomicFile,
+    path: str,
+    keep_mode: Option<u32>,
+    sync: Option<std.os.SyncMode>,
+) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(mode) = keep_mode else {
+        std.sys.AtomicFile.commit_with(move file, sync)?
+        return ()
+    }
+    let target = std.path.OsPath.from_str(path)
+    let (tmp, fd) = std.sys.AtomicFile.into_parts(move file)
+    let prep_err: Option<std.sys.IoError> = try {
+        std.sys.set_file_mode(fd, mode)?
+        if sync is .Some(sync_mode) {
+            std.sys.Fs.sync(fd, sync_mode)?
+        }
+        .None
+    } catch {
+        e => .Some(e),
+    }
+    if prep_err is .Some(e) {
+        std.sys.Fs.close_quiet(move fd)
+        let _removed: bool = try { std.sys.Fs.remove_os(tmp)?; true } catch { std.sys.IoError { .. } => false }
+        fail e
+    }
+    try {
+        std.sys.Fs.close(move fd)?
+    } catch {
+        e => {
+            let _removed: bool = try { std.sys.Fs.remove_os(tmp)?; true } catch { std.sys.IoError { .. } => false }
+            fail e
+        }
+    }
+    try {
+        std.sys.Fs.rename_os(tmp, target)?
+    } catch {
+        e => {
+            let _removed: bool = try { std.sys.Fs.remove_os(tmp)?; true } catch { std.sys.IoError { .. } => false }
+            fail e
+        }
+    }
+    if sync is .Some(_) {
+        if target.parent_in(std.path.host_flavor()) is .Some(dir) {
+            std.sys.Fs.sync_dir_os(std.path.OsPath.from_bytes(dir))?
+        }
+    }
+}
+
 pub fn stat_file_info(path: str) -> worker_proto.FileInfo needs { std.sys.Fs } fails { worker_proto.FsError } {
     let st = try { std.sys.Fs.lstat(path)? } catch { e => { fail io_to_fs_error(e, path) } }
     stat_to_file_info(st)
@@ -138,8 +211,28 @@ pub fn execute_fs_call(call: worker_proto.FileCall, max_message: u64) -> worker_
             worker_proto.FsResult.Read { info, bytes }
         }
         .Write { path, bytes } => {
-            try { std.sys.Fs.write_atomic(path, bytes.view_of())? }
-            catch { e => { fail io_to_fs_error(e, path) } }
+            let keep_mode = existing_file_mode(path)?
+            try {
+                if keep_mode is .Some(_) {
+                    // 384 == 0o600; stage overwrites privately before restoring keep_mode on commit.
+                    let af = std.sys.AtomicFile.create(path, 384u32)?
+                    let write_err: Option<std.sys.IoError> = try {
+                        std.sys.AtomicFile.write_all(af, bytes.view_of())?
+                        .None
+                    } catch {
+                        e => .Some(e),
+                    }
+                    if write_err is .Some(e) {
+                        std.sys.AtomicFile.abort(move af)
+                        fail e
+                    }
+                    commit_atomic_with_mode(move af, path, keep_mode, .None)?
+                } else {
+                    std.sys.Fs.write_atomic(path, bytes.view_of())?
+                }
+            } catch {
+                e => { fail io_to_fs_error(e, path) }
+            }
             worker_proto.FsResult.Null
         }
         .Append { path, bytes } => {

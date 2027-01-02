@@ -66,8 +66,9 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
         false => server_urls(&client, args.url.as_deref()).await?,
     };
     let pairing = client.server_pair().await?;
-    print(&links(&urls, &pairing.code, pairing.expires_in))?;
-    if is_four_word_code(&pairing.code) || args.remote || args.url.is_some() {
+    let words = pairing.words == Some(true) || is_four_word_code(&pairing.code);
+    print(&links(&urls, &pairing.code, pairing.expires_in, words))?;
+    if words || args.remote || args.url.is_some() {
         return Ok(());
     }
     if let Some(hint) = ssh_hint(&endpoint.url) {
@@ -85,8 +86,7 @@ pub(crate) async fn server_urls(client: &Client, url: Option<&str>) -> error::Re
 }
 
 /// The links, QR code, and (for four-word device codes) the four words below the QR, as TS prints them to stdout.
-fn links(urls: &[String], code: &str, expires_in: i64) -> String {
-    let devices = is_four_word_code(code);
+fn links(urls: &[String], code: &str, expires_in: i64, words: bool) -> String {
     let links: Vec<String> = urls
         .iter()
         .map(|url| {
@@ -102,7 +102,7 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
         .iter()
         .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
         .collect();
-    let qr_urls: Vec<&String> = if devices && remote.is_empty() { urls.iter().collect() } else { remote };
+    let qr_urls: Vec<&String> = if words && remote.is_empty() { urls.iter().collect() } else { remote };
     let mut lines = vec![
         String::new(),
         format!(
@@ -126,7 +126,7 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
                 .join("\n"),
         );
     }
-    if devices {
+    if words {
         lines.push(String::new());
         lines.push(format!("  {code}"));
     }
@@ -238,22 +238,22 @@ mod tests {
 
     #[test]
     fn links_follow_the_server_urls() {
-        let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600);
+        let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600, false);
         assert_eq!(
             text,
             "\n  Open a link to connect. Links work once and expire in 10 minutes.\n\n  http://127.0.0.1:4096/auth/connect/abc\n  http://[::1]:4096/auth/connect/abc\n\n"
         );
-        assert!(links(&[], "abc", 90).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
-        let remote = links(&["https://x.example/base".into()], "abc", 600);
+        assert!(links(&[], "abc", 90, false).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
+        let remote = links(&["https://x.example/base".into()], "abc", 600, false);
         assert!(remote.contains("  https://x.example/auth/connect/abc\n\n  ████"));
-        assert!(!links(&["http://localhost.:4096".into()], "abc", 600).contains("████"));
-        assert!(links(&["https://127.example.com".into()], "abc", 600).contains("████"));
+        assert!(!links(&["http://localhost.:4096".into()], "abc", 600, false).contains("████"));
+        assert!(links(&["https://127.example.com".into()], "abc", 600, false).contains("████"));
     }
 
     #[test]
     fn four_word_links_always_include_qr_and_words() {
         let code = "violin-garden-tiger-lamp";
-        let loopback = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096".into()], code, 300);
+        let loopback = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096".into()], code, 300, true);
         let expected_loopback_qr = qr::render_unicode_compact(
             &serde_json::json!({ "code": code, "urls": ["http://127.0.0.1:4096", "http://[::1]:4096"] }).to_string(),
             2,
@@ -266,7 +266,7 @@ mod tests {
         assert!(loopback.contains(&expected_loopback_qr));
         assert!(loopback.ends_with(&format!("\n\n  {code}\n\n")));
 
-        let mixed = links(&["http://127.0.0.1:4096".into(), "http://192.168.1.20:4096".into()], code, 300);
+        let mixed = links(&["http://127.0.0.1:4096".into(), "http://192.168.1.20:4096".into()], code, 300, true);
         let expected_remote_qr = qr::render_unicode_compact(
             &serde_json::json!({ "code": code, "urls": ["http://192.168.1.20:4096"] }).to_string(),
             2,
@@ -279,6 +279,9 @@ mod tests {
         assert!(mixed.contains(&format!("  http://192.168.1.20:4096/auth/connect/{code}")));
         assert!(mixed.contains(&expected_remote_qr));
         assert!(mixed.ends_with(&format!("\n\n  {code}\n\n")));
+
+        let flagged = links(&["http://127.0.0.1:4096".into()], "CUSTOM", 300, true);
+        assert!(flagged.contains("████") && flagged.ends_with("\n\n  CUSTOM\n\n"));
     }
 
     /// device.test.ts "service URL classification".
@@ -302,7 +305,9 @@ mod tests {
     fn server_urls_with_non_ascii_hosts_do_not_panic() {
         let url = "https://Bücher.example";
         assert!(matches!(opencode_api::js::parse_url(url), Err(opencode_api::js::UrlError::NonAsciiHost(_))));
-        assert!(links(&[url.into()], "abc", 600).contains("  https://Bücher.example/auth/connect/abc\n\n  ████"));
+        assert!(
+            links(&[url.into()], "abc", 600, false).contains("  https://Bücher.example/auth/connect/abc\n\n  ████")
+        );
         assert_eq!(ssh_hint(url), None);
     }
 }

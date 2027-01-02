@@ -102,9 +102,6 @@ const safeJson = (v: unknown) => {
 }
 const isFileEntry = (v: unknown): v is { path: string; content: string } =>
   isRecord(v) && typeof v.path === "string" && typeof v.content === "string"
-const IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-// Matches `isMediaAttachment` in `./runner/to-llm-message.ts` so skipped images (e.g. image/bmp) don't shift file indices.
-const isMediaMime = (mime: string) => IMAGE_MIMES.has(mime) || mime === "application/pdf" || Mime.audioVideo.has(mime)
 const isNative = (m: SessionMessage.MediaInfo) => m.type === "compaction" && SessionHistory.isNativeCompaction(m)
 const toRole = (r: Message["role"]): SCU.RawRole => (r === "system" || r === "assistant" || r === "tool" ? r : "user")
 const toolsLen = (tools: readonly SCU.PromptPart[]) =>
@@ -117,7 +114,7 @@ const toModelRef = (v: { id: string; providerID: string; variant?: string }): Mo
 const stubFile = (file: Attachment): FileAttachment => {
   if (!("uri" in file)) return file
   const { uri, bytes: _b, width: _w, height: _h, ...rest } = file
-  return { ...rest, data: isMediaMime(file.mime) ? uri : "" }
+  return { ...rest, data: Mime.isMedia(file.mime) ? uri : "" }
 }
 const stubMsg = (msg: SessionMessage.MediaInfo): SessionMessage.Info => {
   if (msg.type !== "user") return msg
@@ -355,7 +352,7 @@ function projectMessages(
       const skills = (m.skills ?? []).map((s, index) => ({ s, index })).filter((x) => x.s.text !== undefined)
       const seen = new Map<string, Set<string>>()
       const files = (m.files ?? []).flatMap((file, index) => {
-        if (isMediaMime(file.mime) && file.source.type === "inline" && file.mention?.text) {
+        if (Mime.isMedia(file.mime) && file.source.type === "inline" && file.mention?.text) {
           const meta = JSON.stringify([file.mime, file.name ?? null, file.description ?? null, file.mention.text])
           const payload = "uri" in file ? file.uri : file.data
           const set = seen.get(meta) ?? new Set<string>()
@@ -385,7 +382,7 @@ function projectMessages(
           const chars = p.text.length + (hit && "uri" in hit.file ? (hit.file.bytes ?? 0) : 0)
           put("files", hit?.file.name || "attachment", chars, estimateTokens(chars), msgRef(m.id, fileRefOpts(hit)))
         } else if (p.type === "text") {
-          const hit = pick((f) => isMediaMime(f.mime), false)
+          const hit = pick((f) => Mime.isMedia(f.mime), false)
           put(
             "files",
             hit?.file.name || snip(p.text) || "attachment",
@@ -394,7 +391,7 @@ function projectMessages(
             msgRef(m.id, fileRefOpts(hit)),
           )
         } else if (p.type === "media") {
-          const hit = pick((f) => isMediaMime(f.mime), true)
+          const hit = pick((f) => Mime.isMedia(f.mime), true)
           const f = hit?.file
           const mime = f?.mime ?? p.media.mediaType
           const isRef = f !== undefined && "uri" in f

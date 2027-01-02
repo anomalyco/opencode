@@ -618,9 +618,30 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       if (options.onPairComplete) {
         await Promise.resolve(options.onPairComplete(pairId, result.resp)).catch(() => {})
       }
+
+      // Allow `enrollResp` to flush and the peer to close cleanly before `finally` aborts and
+      // evicts this pairing connection from `endpoint.conns`.
+      if (!conn.closed) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            unsub()
+            resolve()
+          }, 500)
+          const unsub = conn.onClose(() => {
+            clearTimeout(timer)
+            resolve()
+          })
+          if (conn.closed) {
+            clearTimeout(timer)
+            unsub()
+            resolve()
+          }
+        })
+      }
     } catch {
       if (!conn.closed) await conn.abort(CloseReason.Aborted).catch(() => {})
     } finally {
+      if (!conn.closed) await conn.abort(CloseReason.LocalClose, { lingerMs: 100 }).catch(() => {})
       pairConns.delete(conn)
     }
   }
@@ -685,7 +706,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
       await conn.abort(CloseReason.Revoked).catch(() => {})
       return
     }
-    if (device.role !== "client") {
+    if (device.role !== "client" && device.role !== "desktop") {
       await conn.abort(CloseReason.WrongRole).catch(() => {})
       return
     }
@@ -742,7 +763,7 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         if (!isServerReady() || !options.emitConnection) return CloseReason.Transient
         const device = options.lookupDevice ? await options.lookupDevice(peerKey) : undefined
         if (!device) return CloseReason.Revoked
-        if (device.role !== "client") return CloseReason.WrongRole
+        if (device.role !== "client" && device.role !== "desktop") return CloseReason.WrongRole
         return null
       }
       default:

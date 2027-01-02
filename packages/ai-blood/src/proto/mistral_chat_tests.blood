@@ -1,0 +1,308 @@
+/// Unit tests for the native Mistral Chat codec (`src/proto/mistral_chat.blood`) and dispatch.
+namespace ai
+
+test "mistral_tool_id_is_valid and mistral_tool_id_hash match upstream vectors" {
+    assert mistral_tool_id_is_valid("AbC123xYz")
+    assert !mistral_tool_id_is_valid("AbC123xY")
+    assert !mistral_tool_id_is_valid("AbC123xYz0")
+    assert !mistral_tool_id_is_valid("call_1234")
+    assert mistral_tool_id_hash("call_1") == "mx0ooqt4r"
+    assert mistral_tool_id_hash("call_abc123_long_id") == "uv0v5l6fd"
+    assert mistral_tool_id_hash("generated:0") == "ig0ge61dy"
+    assert mistral_tool_id_hash("call_1:1") == "ug0gri8cm"
+    assert mistral_tool_id_hash("toolu_01A09q90qw90lq917835lq9") == "t10pr4bej"
+}
+
+test "mistral_chat_encode_request normalizes tool IDs, reserves valid IDs, sets strict:false, any, random_seed, and prefix" {
+    // Include "mx0ooqt4r" (the hash of "call_1") later in history so "call_1" collides to "ug0gri8cm".
+    let req = Request {
+        model: "mistral-large-latest",
+        system: "Be concise.",
+        messages: [
+            Message { role: .User, parts: [.Text { text: "hi" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning {
+                        text: "plan",
+                        field: "thinking",
+                        signature: .Some("{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"plan\"}]}"),
+                        protocol: "mistral-chat",
+                    },
+                    .Text { text: "calling" },
+                    .ToolCall { id: "call_1", name: "read", arguments_json: "{\"p\":\"a\"}" },
+                ],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "call_1", tool_name: "read", content: "ok" }],
+            },
+            Message {
+                role: .Assistant,
+                parts: [.ToolCall { id: "mx0ooqt4r", name: "done", arguments_json: "{}" }],
+            },
+            Message {
+                role: .Tool,
+                parts: [.ToolResult { call_id: "mx0ooqt4r", tool_name: "done", content: "yes" }],
+            },
+            Message {
+                role: .Assistant,
+                parts: [.Text { text: "Answer: " }],
+            },
+        ],
+        tools: [ToolDef { name: "read", description: "Read", parameters_json: "{\"type\":\"object\"}" }],
+        tool_choice: .Some(.Required),
+        max_tokens: .Some(512u64),
+        seed: .Some(42u64),
+        disable_parallel_tool_use: true,
+        prompt_cache_key: "ck-1",
+        reasoning: .Some(RequestReasoning { effort: "high" }),
+    }
+    let body: str = mistral_chat_encode_request(req)?
+    assert body.contains("\"tool_choice\":\"any\"")
+    assert body.contains("\"strict\":false")
+    assert body.contains("\"random_seed\":42")
+    assert body.contains("\"max_tokens\":512")
+    assert body.contains("\"parallel_tool_calls\":false")
+    assert body.contains("\"prompt_cache_key\":\"ck-1\"")
+    // req.reasoning.effort is not copied into reasoning_effort; only options.reasoning_effort is read.
+    assert !body.contains("\"reasoning_effort\"")
+    assert !body.contains("stream_options")
+    assert body.contains("\"id\":\"ug0gri8cm\"")
+    assert body.contains("\"tool_call_id\":\"ug0gri8cm\"")
+    assert body.contains("\"id\":\"mx0ooqt4r\"")
+    assert body.contains("\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"plan\"}]")
+    assert body.contains("\"content\":\"Answer: \",\"prefix\":true")
+
+    let with_eff = mistral_chat_encode_request_with(req, MistralChatOptions { reasoning_effort: "high" })?
+    assert with_eff.contains("\"reasoning_effort\":\"high\"")
+
+    // prompt_mode alone succeeds even when req.reasoning.effort is set.
+    let with_pm = mistral_chat_encode_request_with(req, MistralChatOptions { prompt_mode: "reasoning" })?
+    assert with_pm.contains("\"prompt_mode\":\"reasoning\"")
+    assert !with_pm.contains("\"reasoning_effort\"")
+
+    // Dispatched through try_encode_request when config.id == "mistral".
+    let .Some(preset) = provider_preset("mistral") else { assert false; return }
+    let cfg = provider_preset_to_config(preset, "sk-m", "mistral-large-latest")
+    assert try_encode_request(req, cfg)? == body
+
+    // Mutual exclusion of options.reasoning_effort and options.prompt_mode.
+    let bad_opts = try {
+        let _ = mistral_chat_encode_request_with(
+            req,
+            MistralChatOptions { reasoning_effort: "high", prompt_mode: "reasoning" },
+        )?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert bad_opts
+
+    let bad_pm = try {
+        let _ = mistral_chat_encode_request_with(req, MistralChatOptions { prompt_mode: "other" })?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert bad_pm
+}
+
+test "mistral_chat_encode_request omits unsigned/invalid thinking, wraps leading system, and rejects unsupported parts" {
+    // Unsigned reasoning and malformed thinking[] units must not synthesize thinking chunks.
+    let req = Request {
+        model: "magistral-medium-latest",
+        messages: [
+            Message { role: .System, parts: [.Text { text: "stay sharp" }] },
+            Message {
+                role: .Assistant,
+                parts: [
+                    .Reasoning { text: "unsigned", field: "thinking", protocol: "mistral-chat" },
+                    .Reasoning {
+                        text: "bad-unit",
+                        field: "thinking",
+                        signature: .Some("{\"type\":\"thinking\",\"thinking\":[\"nope\"]}"),
+                        protocol: "mistral-chat",
+                    },
+                    .Reasoning {
+                        text: "null-text",
+                        field: "thinking",
+                        signature: .Some("{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":null}]}"),
+                        protocol: "mistral-chat",
+                    },
+                    .Reasoning {
+                        text: "num-type",
+                        field: "thinking",
+                        signature: .Some("{\"type\":\"thinking\",\"thinking\":[{\"type\":1}]}"),
+                        protocol: "mistral-chat",
+                    },
+                    .Text { text: "plain" },
+                ],
+            },
+            Message { role: .User, parts: [.Text { text: "next" }] },
+        ],
+    }
+    let body = mistral_chat_encode_request(req)?
+    assert !body.contains("\"role\":\"system\"")
+    assert body.contains("\"role\":\"user\",\"content\":\"<system-update>\\nstay sharp\\n</system-update>\"")
+    assert body.contains("{\"role\":\"assistant\",\"content\":\"plain\"}")
+    assert !body.contains("\"thinking\"")
+
+    // Unsupported media and unsupported message parts fail with InvalidRequest instead of dropping.
+    let bad_media = Request {
+        model: "mistral-large-latest",
+        messages: [
+            Message {
+                role: .User,
+                parts: [.Media { media: MediaPart { media_type: "video/mp4", url: "https://example.com/v.mp4" } }],
+            },
+        ],
+    }
+    let rejected_media = try {
+        let _ = mistral_chat_encode_request(bad_media)?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert rejected_media
+
+    let .Some(preset) = provider_preset("mistral") else { assert false; return }
+    let cfg = provider_preset_to_config(preset, "sk-m", "mistral-large-latest")
+    let rejected_dispatch = try {
+        let _ = try_encode_request(bad_media, cfg)?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert rejected_dispatch
+    let rejected_post = try {
+        let _ = provider_config_build_post(cfg, bad_media)?
+        false
+    } catch { Error { kind, message, .. } => kind == .InvalidRequest && message.contains("video/mp4") }
+    assert rejected_post
+
+    let bad_sys = Request {
+        model: "mistral-large-latest",
+        messages: [Message { role: .System, parts: [.Reasoning { text: "x" }] }],
+    }
+    let rejected_sys = try {
+        let _ = mistral_chat_encode_request(bad_sys)?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidRequest }
+    assert rejected_sys
+}
+
+test "mistral_chat_encode_request_with encodes image_url, document_url, and inline input_audio" {
+    let req = Request {
+        model: "pixtral-large-latest",
+        messages: [
+            Message {
+                role: .User,
+                parts: [
+                    .Text { text: "inspect" },
+                    .Media { media: MediaPart { media_type: "image/png", url: "https://example.com/a.png" } },
+                    .Media { media: MediaPart { media_type: "application/pdf", url: "https://example.com/a.pdf" } },
+                    .Media { media: MediaPart { media_type: "audio/wav", data_base64: "AAAA" } },
+                ],
+            },
+        ],
+    }
+    let body = mistral_chat_encode_request_with(req, MistralChatOptions { safe_prompt: .Some(true) })?
+    assert body.contains("{\"type\":\"image_url\",\"image_url\":\"https://example.com/a.png\"}")
+    assert body.contains("{\"type\":\"document_url\",\"document_url\":\"https://example.com/a.pdf\"}")
+    assert body.contains("{\"type\":\"input_audio\",\"input_audio\":\"AAAA\"}")
+    assert body.contains("\"safe_prompt\":true")
+    assert mistral_chat_http_endpoint("") == "https://api.mistral.ai/v1/chat/completions"
+    assert mistral_chat_http_endpoint("https://proxy.example/v1/?a=1") == "https://proxy.example/v1/chat/completions?a=1"
+    assert mistral_chat_http_headers("k").len() == 2u64
+}
+
+test "mistral_chat decodes thinking chunks, tool IDs, object args, reasoning_tokens, and dispatches via CodecState.for_config" {
+    let .Some(preset) = provider_preset("mistral") else { assert false; return }
+    let cfg = provider_preset_to_config(preset, "sk-m", "magistral-medium-latest")
+    let st = codec_state_for_config(cfg)
+    let out: Vec<StreamEvent> = []
+    codec_state_feed(mut st, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"step 1\"}]},{\"type\":\"text\",\"text\":\"ok\"}]}}]}", mut out)?
+    codec_state_feed(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":{\"x\":1}}}]}}]}", mut out)?
+    codec_state_feed(mut st, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"null\",\"function\":{\"name\":\"calc\"}}]},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":40,\"num_cached_tokens\":25,\"completion_tokens_details\":{\"reasoning_tokens\":15}}}", mut out)?
+    codec_state_feed(mut st, "[DONE]", mut out)?
+    codec_state_finish(mut st, mut out, .RequireReason)?
+
+    assert codec_state_finish_reason(st) == .Some(.ToolCalls)
+    assert codec_state_raw_finish(st) == "stop"
+    let u = codec_state_usage(st)
+    assert u.input_tokens == 100u64
+    assert u.output_tokens == 40u64
+    assert u.cache_read_tokens == 25u64
+    assert u.reasoning_tokens == 15u64
+    assert u.total_tokens == 140u64
+
+    let saw_r: bool = false
+    let saw_t: bool = false
+    let saw_tc: bool = false
+    for i: u64 in 0u64..out.len() {
+        match out[i] {
+            .ReasoningDelta { text, field, .. } => {
+                if text == "step 1" && field == "thinking" { saw_r = true }
+            }
+            .TextDelta { text, .. } => {
+                if text == "ok" { saw_t = true }
+            }
+            .ToolCall { id, name, arguments_json, .. } => {
+                if id == "mx0ooqt4r" && name == "calc" && arguments_json == "{\"x\":1}" { saw_tc = true }
+            }
+            _ => (),
+        }
+    }
+    assert saw_r && saw_t && saw_tc
+}
+
+test "mistral_chat maps model_length, network_error, late content, and missing tool name" {
+    let st_len = mistral_chat_state_new()
+    let out_len: Vec<StreamEvent> = []
+    mistral_chat_feed_data(mut st_len, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"model_length\"}]}", mut out_len)?
+    let late_err = try {
+        mistral_chat_feed_data(mut st_len, "{\"choices\":[{\"delta\":{\"content\":\"late\"}}]}", mut out_len)?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidOutput }
+    assert late_err
+    assert mistral_chat_finish_reason(st_len) == .Some(.Length)
+
+    let st_net = mistral_chat_state_new()
+    let out_net: Vec<StreamEvent> = []
+    let net_err = try {
+        mistral_chat_feed_data(mut st_net, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"network_error\"}]}", mut out_net)?
+        false
+    } catch { Error { kind, retryable, .. } => kind == .ProviderInternal && retryable }
+    assert net_err
+
+    let st_noname = mistral_chat_state_new()
+    let out_nn: Vec<StreamEvent> = []
+    let nn_err = try {
+        mistral_chat_feed_data(mut st_noname, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}", mut out_nn)?
+        false
+    } catch { Error { kind, .. } => kind == .InvalidOutput }
+    assert nn_err
+
+    let st_inc = mistral_chat_state_new()
+    let out_inc: Vec<StreamEvent> = []
+    let inc_err = try {
+        mistral_chat_finish(mut st_inc, mut out_inc, .RequireReason)?
+        false
+    } catch { Error { kind, retryable, .. } => kind == .IncompleteStream && retryable }
+    assert inc_err
+
+    // Non-tool-eligible finish (model_length) and AllowPartial omit ToolInputEnd.
+    let st_trunc = mistral_chat_state_new()
+    let out_trunc: Vec<StreamEvent> = []
+    mistral_chat_feed_data(mut st_trunc, "{\"choices\":[{\"delta\":{\"content\":[{\"type\":\"text\",\"text\":null}],\"tool_calls\":[{\"index\":0,\"id\":\"AbC123xYz\",\"function\":{\"name\":\"calc\",\"arguments\":\"{\\\"x\\\":\"}}]}}]}", mut out_trunc)?
+    mistral_chat_feed_data(mut st_trunc, "{\"choices\":[{\"delta\":{},\"finish_reason\":\"model_length\"}],\"usage\":{\"prompt_tokens\":10.0,\"completion_tokens\":5.5}}", mut out_trunc)?
+    mistral_chat_finish(mut st_trunc, mut out_trunc, .RequireReason)?
+    assert mistral_chat_usage(st_trunc).input_tokens == 10u64
+    assert mistral_chat_usage(st_trunc).output_tokens == 5u64
+    for i: u64 in 0u64..out_trunc.len() {
+        assert !(out_trunc[i] is .ToolInputEnd)
+        assert !(out_trunc[i] is .ToolCall)
+    }
+
+    let st_part = mistral_chat_state_new()
+    let out_part: Vec<StreamEvent> = []
+    mistral_chat_feed_data(mut st_part, "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"AbC123xYz\",\"function\":{\"name\":\"calc\",\"arguments\":\"{}\"}}]}}]}", mut out_part)?
+    mistral_chat_finish(mut st_part, mut out_part, .AllowPartial)?
+    for i: u64 in 0u64..out_part.len() {
+        assert !(out_part[i] is .ToolInputEnd)
+        assert !(out_part[i] is .ToolCall)
+    }
+}

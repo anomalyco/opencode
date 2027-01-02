@@ -67,6 +67,7 @@ export const docsSections: DocsSection[] = [
           { title: "Skills", slug: "skills" },
           { title: "Themes", slug: "themes" },
           { title: "Commands", slug: "commands" },
+          { title: "Automations", slug: "automations" },
           { title: "Plugins", slug: "plugins" },
           { title: "Providers", slug: "providers" },
           { title: "Web search", slug: "websearch" },
@@ -142,10 +143,7 @@ export const docsSections: DocsSection[] = [
       },
       {
         title: "AI",
-        items: [
-          { title: "Overview", slug: "build/ai" },
-          { title: "Rust", slug: "build/ai/rust" },
-        ],
+        items: [{ title: "Overview", slug: "build/ai" }],
       },
       {
         title: "Effect",
@@ -154,7 +152,6 @@ export const docsSections: DocsSection[] = [
           { title: "RPC", slug: "build/plugins/effect/rpc" },
           { title: "Client", slug: "build/client/effect" },
           { title: "SDK", slug: "build/sdk/effect" },
-          { title: "AI", slug: "build/ai/effect" },
         ],
       },
       {

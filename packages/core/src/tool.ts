@@ -106,7 +106,7 @@ export interface SnapshotOptions {
   readonly services?: Context.Context<CodeModeTool.Services>
   /** What `opencode://` fetch sends requests through; gated by the `opencode_api` permission. */
   readonly api?: Context.Context<CodeModeTool.Api>
-  /** What runs Code Mode's agent() and llm() with `mode.agents`. */
+  /** What runs Code Mode's agent() and agent.start() with `mode.agents`. */
   readonly agents?: CodeModeAgents.Interface
   readonly tools?: Policy
 }
@@ -950,7 +950,12 @@ function wrapExecute(execute: Tool.Execute): Tool.Execute {
 function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>) {
   for (const path of paths) {
     const tool = registered.get(path.replaceAll(".", "_"))
-    if (tool && defaultCodeMode(tool) && CodeModeTool.qualifiedName(tool) === path) yield [path, tool] as const
+    if (
+      tool &&
+      defaultCodeMode(tool) &&
+      (CodeModeTool.qualifiedName(tool) === path || CodeModeTool.legacyPaths.has(path))
+    )
+      yield [path, tool] as const
   }
 }
 

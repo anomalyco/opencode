@@ -12,6 +12,12 @@
 //!   with raw JSON wire overrides routed through [`HttpOptions::body`].
 
 #![deny(missing_docs)]
+#![warn(
+    clippy::exhaustive_enums,
+    clippy::exhaustive_structs,
+    clippy::expect_used,
+    clippy::unwrap_used
+)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod agent_loop;
@@ -43,13 +49,14 @@ pub mod secret;
 pub mod tool;
 pub mod transport;
 
-#[cfg(all(test, feature = "anthropic"))]
+#[cfg(test)]
+#[cfg(feature = "anthropic")]
 mod anthropic_threads_unit_tests;
 #[cfg(all(fuzzing, feature = "all-providers"))]
 #[doc(hidden)]
 pub mod fuzz_support;
+#[cfg(test)]
 #[cfg(all(
-    test,
     feature = "image",
     feature = "video",
     feature = "openai",

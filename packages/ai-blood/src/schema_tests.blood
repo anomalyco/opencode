@@ -1,0 +1,1815 @@
+/// Regression tests for `ai.classify_http_error` media-count limit classification (`prefix aist_`).
+namespace ai
+
+priv fn aist_is_media_limit(status: u16, body: str) -> bool {
+    let err: Error = classify_http_error(status, body, .None, .None)
+    err.kind == .MediaLimit && !err.retryable
+}
+
+test "classifies upstream media count limit rejections without matching size or quota limits" {
+    let media_failures: Vec<str> = [
+        "Invalid data for image - reason too many images in request (max 32)",
+        "Too many images in request: 35 > 30",
+        "Upstream request failed: [invalid_request_error] request contains 52 images, exceeding the maximum of 50 allowed per request",
+        "Total number of images exceeds the maximum allowed of 20.",
+        "At most 8 image(s) may be provided in one prompt.",
+        "Upstream request failed: [invalid_parameter] Image count exceeds limit: 101 (max: 100)",
+        "Exceeded maximum number of images (50) allowed in the request.",
+        "Upstream request failed: [invalid_request_error] .messages[24]: Too many images: max 600 images per request, got 601",
+        "The request failed because the number of the input image (54) exceeds the limit (50).",
+        "Upstream request failed: [bad_request] This turn adds 111 images; this model takes at most 4 new images per turn.",
+        "Upstream request failed: [invalid_request_error] Too many PDFs in request: 6 > 3",
+        "Upstream request failed: [too_many_videos] A request may include one video, earlier messages included.",
+        "Too much media: 0 document pages + 102 images > 100",
+        "too many images and documents: 104 + 1 > 100",
+        "too much media",
+        "A request may include 2 audio",
+        "request contains 10 pdfs exceeding the limit",
+        "Exceeding the max allowed count of videos",
+        "images exceed the API limit",
+        "image exceeds the API limit",
+        "pdfs exceeded the API limit.",
+        "too many media files",
+        "at most 8 image(s)",
+        "video count exceeds the maximum",
+        "number of images 123456789012345678 exceeds limit",
+    ]
+    for msg in media_failures {
+        assert aist_is_media_limit(400, msg)
+    }
+
+    let non_media_count: Vec<str> = [
+        "PDF has 501 pages, which exceeds the 100-page limit.",
+        "Image total pixels exceeds maximum allowed size (5242880px), actual: 5529600px",
+        "The image you provided requires 47628 patches after processing, exceeding the limit of 30000.",
+        "messages.12.content.1.image.source.base64: image exceeds 10 MB maximum",
+        "Image exceeds the maximum image size of 5MB",
+        "image exceeds the maximum allowed image dimensions of 8000x8000 pixels",
+        "The number of image tokens (9000) exceeds the maximum allowed",
+        "too many PDF pages: max 100",
+        "You've reached your image generation limit.",
+        "You have reached your daily limit of 10 images.",
+        "Model supports at most 8192 output tokens",
+        "At most 10 image MB allowed",
+        "At most 10 image KiB allowed",
+        "At most 10 image px allowed",
+        "At most 100 pdf pages allowed",
+        "At most 8 image(s)foo",
+        "Exceeded maximum number of image tokens",
+        "request exceeds the api limit for images",
+        "image count exceeds 10",
+        "number of images 1234567890123456789 exceeds limit",
+        "number of images\nexceeds the maximum",
+    ]
+    for msg in non_media_count {
+        assert classify_http_error(400, msg, .None, .None).kind != .MediaLimit
+    }
+
+    let json_body: str = "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"At most 8 image(s) may be provided in one prompt.\"}}"
+    assert aist_is_media_limit(400, json_body)
+    assert aist_is_media_limit(413, "Total number of images exceeds the maximum allowed of 20.")
+    assert aist_is_media_limit(422, "At most 8 image(s) may be provided in one prompt.")
+    assert aist_is_media_limit(0, "At most 8 image(s) may be provided in one prompt.")
+    assert classify_http_error(429, "At most 8 image(s) may be provided in one prompt.", .None, .None).kind == .RateLimit
+    assert classify_http_error(500, "At most 8 image(s) may be provided in one prompt.", .None, .None).kind == .ProviderInternal
+    let throttled: str = "{\"error\":{\"code\":\"ThrottlingException\",\"message\":\"At most 8 image(s) may be provided in one prompt.\"}}"
+    assert classify_http_error(400, throttled, .None, .None).kind == .RateLimit
+}
+priv fn aist_header_val(hs: Vec<Header>, name: str) -> Option<str> {
+    for i: u64 in 0u64..hs.len() {
+        if hs[i].name == name { return .Some(hs[i].value.clone()) }
+    }
+    .None
+}
+
+priv fn aist_inline_is(src: AisInlineMedia, want_mt: str, want_b64: str) -> bool {
+    match src {
+        .Inline { media_type, data_base64, .. } => media_type == want_mt && data_base64 == want_b64,
+        .Invalid | .Absent => false,
+    }
+}
+
+test "media part helpers, defaults, cache classification, and ProviderConfig.build_post" {
+    let mp = MediaPart { media_type: "image/png" }
+    assert mp.data_base64 == "" && mp.url == "" && mp.file_uri == ""
+    assert mp.filename.is_none() && mp.detail.is_none()
+
+    assert ais_media_base_type("Image/PNG") == "image/png"
+    assert ais_media_base_type("Application/PDF") == "application/pdf"
+    assert ais_media_base_type("audio/mpeg") == "audio/mpeg"
+    assert ais_media_base_type("image/svg+xml") == "image/svg+xml"
+    assert ais_media_base_type("application/vnd.ms-excel") == "application/vnd.ms-excel"
+    assert ais_media_base_type("a!#$&^_.+-/b") == "a!#$&^_.+-/b"
+    assert ais_media_base_type(" Image/PNG; charset=binary") == ""
+    assert ais_media_base_type("Application/PDF; name=a.pdf") == ""
+    assert ais_media_base_type("image/png;") == ""
+    assert ais_media_base_type("image/png ") == ""
+    assert ais_media_base_type(" image/png") == ""
+    assert ais_media_base_type("image/png\n") == ""
+    assert ais_media_base_type("image/png\u{0000}") == ""
+    assert ais_media_base_type("data:image/png") == ""
+    assert ais_media_base_type("file:///tmp/private.png") == ""
+    assert ais_media_base_type("") == ""
+    assert ais_media_base_type("image") == ""
+    assert ais_media_base_type("image/") == ""
+    assert ais_media_base_type("/png") == ""
+    assert ais_media_base_type("a/b/c") == ""
+
+    assert ais_audio_format("audio/mpeg") == "mp3"
+    assert ais_audio_format("audio/x-wav") == "wav"
+    assert ais_audio_format("audio/wave") == "wav"
+    assert ais_audio_format("audio/mp4") == "m4a"
+    assert ais_audio_format("audio/flac") == "flac"
+    assert ais_audio_format("audio/ogg") == "ogg"
+    assert ais_audio_format("image/png") == ""
+
+    let gs_mp = MediaPart { media_type: "video/mp4", url: "https://example.com/v.mp4", file_uri: "gs://bucket/v.mp4" }
+    assert ais_media_ref_uri(gs_mp) == "gs://bucket/v.mp4"
+    assert ais_media_http_url(gs_mp) == "https://example.com/v.mp4"
+    assert ais_media_file_id(gs_mp) == ""
+
+    let fid_mp = MediaPart { media_type: "application/pdf", file_uri: "file-abc" }
+    assert ais_media_ref_uri(fid_mp) == ""
+    assert ais_media_http_url(fid_mp) == ""
+    assert ais_media_file_id(fid_mp) == "file-abc"
+
+    let uri_http = MediaPart { media_type: "image/jpeg", file_uri: "http://example.com/a.jpg" }
+    assert ais_media_ref_uri(uri_http) == "http://example.com/a.jpg"
+    assert ais_media_http_url(uri_http) == "http://example.com/a.jpg"
+    assert ais_media_file_id(uri_http) == ""
+
+    // Unsupported URI schemes, bare schemes, and non-opaque file ids are rejected.
+    assert ais_media_ref_uri(MediaPart { media_type: "video/mp4", file_uri: "file:///tmp/movie.mp4" }) == ""
+    assert ais_media_ref_uri(MediaPart { media_type: "application/pdf", file_uri: "file:/tmp/a.pdf" }) == ""
+    assert ais_media_ref_uri(MediaPart { media_type: "image/png", url: "ftp://example.com/a.png" }) == ""
+    assert ais_media_ref_uri(MediaPart { media_type: "image/png", url: "data:image/png;base64,QUJD" }) == ""
+    assert ais_media_ref_uri(MediaPart { media_type: "video/mp4", file_uri: "gs://" }) == ""
+    assert ais_media_ref_uri(MediaPart { media_type: "image/png", url: "https://" }) == ""
+    assert ais_media_file_id(MediaPart { media_type: "image/png", file_uri: "file_1.v2" }) == "file_1.v2"
+    assert ais_media_file_id(MediaPart { media_type: "image/png", file_uri: "data:image/png;base64,QUJD" }) == ""
+    assert ais_media_file_id(MediaPart { media_type: "application/pdf", file_uri: "file:/tmp/a.pdf" }) == ""
+    assert ais_media_file_id(MediaPart { media_type: "application/pdf", file_uri: "dir/file-1" }) == ""
+    assert ais_media_file_id(MediaPart { media_type: "application/pdf", file_uri: "file id" }) == ""
+
+    // data: URIs are normalized once across data_base64, file_uri, and url; malformed ones are Invalid.
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,QUJD" }), "image/png", "QUJD")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "", file_uri: "DATA:Image/JPEG;charset=binary;BASE64,REVG" }), "image/jpeg", "REVG")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", url: "data:image/png;base64,R0hJ" }), "image/png", "R0hJ")
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "data:image/png;base64," }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "data:image/png,raw" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,data:image/png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", file_uri: "data:bad", url: "https://example.com/a.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "   " }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "file:///tmp/priv.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "file:///tmp/private.png", url: "https://example.com/a.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", url: "data:image/png;base64,file:///tmp/private.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", file_uri: "data:image/png;base64,file:///tmp/private.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "data:image/png;base64,file:///tmp/private.png" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "https://example.com/a.png" }) is .Invalid
+    // Invalid declared or data-URL-inferred MIME types and empty declared MIME on raw base64 are rejected.
+    assert ais_media_inline(MediaPart { media_type: "", data_base64: "QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "   ", data_base64: "QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png;", data_base64: "QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png; charset=binary", data_base64: "QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "data:image/png", data_base64: "QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:data:image/png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", url: "data:data:image/png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:file:///tmp/private.png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", url: "data:file:///tmp/private.png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data: image/png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:image/png ;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png;foo=bar", url: "data:image/png;base64,QUJD" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "   ", url: "data:image/png;base64,QUJD" }) is .Invalid
+
+    // Base64 normalization strips ASCII whitespace, restores padding, and rejects smuggling.
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "not!base64" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "QU-D" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "QU_D" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "QU:D" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "Y" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "YQ=" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "abc==" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "=" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "==" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "====" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "A===" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", data_base64: "QU=D" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "image/png", url: "data:image/png;base64,   " }) is .Invalid
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "QU\nJD" }), "image/png", "QUJD")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "QU\t\r\n\u{000b}\u{000c} JD" }), "image/png", "QUJD")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "iVBO\nRw0KGgo=" }), "image/png", "iVBORw0KGgo=")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "YQ" }), "image/png", "YQ==")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "YWI" }), "image/png", "YWI=")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "iVBORw0KGgo" }), "image/png", "iVBORw0KGgo=")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "AR==" }), "image/png", "AR==")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "AQJ=" }), "image/png", "AQJ=")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", url: "data:image/png;base64,iVBO\nRw0KGgo" }), "image/png", "iVBORw0KGgo=")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", url: "data:image/png;base64,YQ" }), "image/png", "YQ==")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "AQ==" }), "image/png", "AQ==")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "AQI=" }), "image/png", "AQI=")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "  QUJD\n" }), "image/png", "QUJD")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", data_base64: "+/09AZaz" }), "image/png", "+/09AZaz")
+    assert aist_inline_is(ais_media_inline(MediaPart { media_type: "image/png", url: "data:image/png;base64, QUJD " }), "image/png", "QUJD")
+    assert ais_media_inline(MediaPart { media_type: "image/png", url: "https://example.com/a.png" }) is .Absent
+
+    let sys_empty: Vec<Part> = [.Text { text: "" }]
+    assert ais_wrap_system_update(sys_empty) == ""
+    let sys_mixed: Vec<Part> = [.Text { text: "a <&>" }, .Text { text: "b" }]
+    assert ais_wrap_system_update(sys_mixed) == "<system-update>\na &lt;&amp;&gt;\nb\n</system-update>"
+
+    let empty_parts: Vec<ToolResultPart> = []
+    assert !ais_tool_result_has_media(empty_parts)
+    assert ais_tool_result_text("sunny", empty_parts) == "sunny"
+
+    let mixed: Vec<ToolResultPart> = [
+        .Text { text: "one" },
+        .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+        .Text { text: "two" },
+    ]
+    assert ais_tool_result_has_media(mixed)
+    assert ais_tool_result_text("", mixed) == "onetwo"
+    assert ais_tool_result_text("head", mixed) == "headonetwo"
+    assert ais_tool_result_text_joined("", mixed, "\n") == "one\ntwo"
+    assert ais_tool_result_text_joined("head", mixed, "\n") == "head\none\ntwo"
+
+    let two_img: Vec<ToolResultPart> = [
+        .Media { media: MediaPart { media_type: "image/jpeg", data_base64: "QUJD" } },
+        .Media { media: MediaPart { media_type: "image/png", data_base64: "REVG" } },
+    ]
+    assert ais_tool_result_text("capture", two_img) == "capture"
+
+    let tr_default: Part = Part.ToolResult { call_id: "c1" }
+    let tr_ok: bool = match tr_default {
+        .ToolResult { call_id, tool_name, content, is_error, parts } => {
+            call_id == "c1" && tool_name == "" && content == "" && !is_error && parts.len() == 0u64
+        }
+        .Text | .Reasoning | .ToolCall | .Media => false,
+    }
+    assert tr_ok
+
+    let req = Request {
+        model: "gemini-3-pro-preview",
+        messages: [Message {
+            role: .User,
+            parts: [
+                .Text { text: "look" },
+                .Media { media: MediaPart { media_type: "image/png", data_base64: "QUJD" } },
+            ],
+        }],
+    }
+    let layout: CacheLayout = cache_layout_for_request(req)
+    assert layout.messages[0u64].parts[1u64].kind == .Cacheable
+
+    let g_cfg = provider_google("gk-test")
+    assert !g_cfg.legacy_media
+    let g_post: HttpPost = provider_config_build_post(g_cfg, req)?
+    assert g_post.url == provider_config_endpoint_url(g_cfg, req.model)
+    assert aist_header_val(g_post.headers, "x-goog-api-key") == .Some("gk-test")
+    assert g_post.timeout_ms == 900_000
+    assert g_post.body == try_encode_request(req, g_cfg)?
+
+    let a_cfg = provider_anthropic("ak-test")
+    let a_post: HttpPost = provider_config_build_post(a_cfg, req)?
+    assert a_post.url == provider_config_endpoint_url(a_cfg, req.model)
+    assert aist_header_val(a_post.headers, "x-api-key") == .Some("ak-test")
+    assert aist_header_val(a_post.headers, "Authorization").is_none()
+    assert a_post.body == try_encode_request(req, a_cfg)?
+
+    let c_cfg = provider_opencode("ok-test")
+    let c_post: HttpPost = provider_config_build_post(c_cfg, req)?
+    assert c_post.url == provider_config_endpoint_url(c_cfg, req.model)
+    assert aist_header_val(c_post.headers, "Authorization") == .Some("Bearer ok-test")
+    assert c_post.body == try_encode_request(req, c_cfg)?
+
+    let r_cfg = provider_openai_responses("rk-test")
+    let r_post: HttpPost = provider_config_build_post(r_cfg, req)?
+    assert r_post.url == provider_config_endpoint_url(r_cfg, req.model)
+    assert r_post.body == try_encode_request(req, r_cfg)?
+}
+
+priv struct AistErrPair {
+    body: str,
+    message: str,
+    kind: ErrorKind,
+    status: u16,
+    retryable: bool,
+}
+
+test "matches kind, effective status, and retryability across classify_http_error and ais_classify_sse_error" {
+    let rows: Vec<AistErrPair> = [
+        AistErrPair {
+            body: "{\"error\":{\"type\":\"rate_limit_error\",\"code\":\"rate_limit_exceeded\",\"status\":429,\"message\":\"slow down\"}}",
+            message: "slow down",
+            kind: .RateLimit,
+            status: 429u16,
+            retryable: true,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"type\":\"authentication_error\",\"status_code\":401,\"message\":\"bad key\"}}",
+            message: "bad key",
+            kind: .Authentication,
+            status: 401u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"code\":400,\"status\":\"INVALID_ARGUMENT\",\"message\":\"bad param\"}}",
+            message: "bad param",
+            kind: .InvalidRequest,
+            status: 400u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"code\":\"bad_request\",\"innererror\":{\"code\":\"content_filter\"},\"status\":400,\"message\":\"blocked\"}}",
+            message: "blocked",
+            kind: .ContentFilter,
+            status: 400u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"metadata\":{\"error_type\":\"insufficient_quota\"},\"status\":402,\"message\":\"out of credit\"}}",
+            message: "out of credit",
+            kind: .QuotaExceeded,
+            status: 402u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"type\":\"response.failed\",\"response\":{\"status_code\":503,\"error\":{\"type\":\"server_error\",\"code\":\"overloaded_error\",\"message\":\"busy\"}}}",
+            message: "busy",
+            kind: .ProviderInternal,
+            status: 503u16,
+            retryable: true,
+        },
+        AistErrPair {
+            body: "{\"type\":\"response.failed\",\"response\":{\"error\":{\"status\":400,\"code\":\"context_length_exceeded\",\"message\":\"too long\"}}}",
+            message: "too long",
+            kind: .ContextOverflow,
+            status: 400u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"status\":\"RESOURCE_EXHAUSTED\",\"details\":[{\"reason\":\"API_KEY_INVALID\"}],\"message\":\"key rejected\"}}",
+            message: "key rejected",
+            kind: .Authentication,
+            status: 0u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"code\":\"FreeLimitGoActiveError\",\"status\":429,\"message\":\"upgrade active\"}}",
+            message: "upgrade active",
+            kind: .QuotaExceeded,
+            status: 429u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"exception\":{\"type\":\"ThrottlingException\"},\"message\":\"throttled\"}",
+            message: "throttled",
+            kind: .RateLimit,
+            status: 0u16,
+            retryable: true,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Upstream request failed: [too_many_images] too many\"}}",
+            message: "Upstream request failed: [too_many_images] too many",
+            kind: .MediaLimit,
+            status: 0u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"code\":\"request_too_large\",\"status\":413,\"message\":\"body too big\"}}",
+            message: "body too big",
+            kind: .PayloadTooLarge,
+            status: 413u16,
+            retryable: false,
+        },
+        AistErrPair {
+            body: "{\"status\":502,\"error\":{\"code\":\"bad_gateway\",\"message\":\"upstream down\"}}",
+            message: "upstream down",
+            kind: .ProviderInternal,
+            status: 502u16,
+            retryable: true,
+        },
+        AistErrPair {
+            body: "{\"error\":{\"code\":999,\"message\":\"mystery\"}}",
+            message: "mystery",
+            kind: .ProviderUnknown,
+            status: 0u16,
+            retryable: true,
+        },
+    ]
+    for ri: u64 in 0u64..rows.len() {
+        let root: std.json.Value = std.json.decode<std.json.Value>(rows[ri].body)?
+        let http_err: Error = classify_http_error(0u16, rows[ri].body, .None, .None)
+        let sse_err: Error = ais_classify_sse_error(root, rows[ri].body, rows[ri].message)
+        assert http_err.kind == rows[ri].kind && http_err.status == rows[ri].status && http_err.retryable == rows[ri].retryable
+        assert sse_err.kind == rows[ri].kind && sse_err.status == rows[ri].status && sse_err.retryable == rows[ri].retryable
+        if rows[ri].status > 0u16 {
+            let http_explicit: Error = classify_http_error(rows[ri].status, rows[ri].body, .None, .None)
+            assert http_explicit.kind == rows[ri].kind && http_explicit.status == rows[ri].status && http_explicit.retryable == rows[ri].retryable
+        }
+    }
+}
+
+priv fn aist_cost_pos_zero(opt: Option<f64>) -> bool {
+    match opt {
+        .Some(v) => v == 0.0 && std.f64.to_bits(v) == 0u64,
+        .None => false,
+    }
+}
+
+priv fn aist_url_is(url: str, want_host: str, want_path: str) -> bool {
+    let (host, path): (str, str) = ais_split_url_host_path(url)
+    host == want_host && path == want_path
+}
+
+priv fn aist_req_str_err(v: std.json.Value, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: str = ais_req_str(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+priv fn aist_opt_str_err(v: std.json.Value, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: Option<str> = ais_opt_str_strict(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+priv fn aist_opt_obj_err(v: std.json.Value, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: Option<std.json.Value> = ais_opt_obj(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+test "ais_copy_error and finite nonnegative cost helpers preserve exact semantics" {
+    let orig: Error = Error {
+        kind: .RateLimit,
+        status: 429u16,
+        message: "slow down",
+        retryable: true,
+        retry_after_ms: .Some(1500u64),
+    }
+    let copied: Error = ais_copy_error(orig)
+    assert copied.kind == .RateLimit
+    assert copied.status == 429u16
+    assert copied.message == "slow down"
+    assert copied.retryable
+    assert copied.retry_after_ms == .Some(1500u64)
+
+    let neg_zero: f64 = std.f64.from_bits(std.f64.SIGN)
+    let pos_inf: f64 = std.f64.from_bits(std.f64.INF)
+    let neg_inf: f64 = std.f64.from_bits(std.f64.SIGN | std.f64.INF)
+    let nan_val: f64 = std.f64.from_bits(std.f64.INF | 1u64)
+
+    assert aist_cost_pos_zero(ais_finite_nonneg_cost(0.0))
+    assert aist_cost_pos_zero(ais_finite_nonneg_cost(neg_zero))
+    assert ais_finite_nonneg_cost(0.25) == .Some(0.25)
+    assert ais_finite_nonneg_cost(-0.001).is_none()
+    assert ais_finite_nonneg_cost(pos_inf).is_none()
+    assert ais_finite_nonneg_cost(neg_inf).is_none()
+    assert ais_finite_nonneg_cost(nan_val).is_none()
+
+    let obj: std.json.Value = std.json.decode<std.json.Value>(
+        "{\"ok\":0.5,\"z\":0,\"nz\":-0.0,\"neg\":-1,\"s\":\"0.5\",\"b\":true,\"n\":null,\"a\":[],\"o\":{},\"big\":1e999}"
+    )?
+    assert ais_opt_cost_f64(obj, "ok") == .Some(0.5)
+    assert aist_cost_pos_zero(ais_opt_cost_f64(obj, "z"))
+    assert aist_cost_pos_zero(ais_opt_cost_f64(obj, "nz"))
+    assert ais_opt_cost_f64(obj, "neg").is_none()
+    assert ais_opt_cost_f64(obj, "s").is_none()
+    assert ais_opt_cost_f64(obj, "b").is_none()
+    assert ais_opt_cost_f64(obj, "n").is_none()
+    assert ais_opt_cost_f64(obj, "a").is_none()
+    assert ais_opt_cost_f64(obj, "o").is_none()
+    assert ais_opt_cost_f64(obj, "big").is_none()
+    assert ais_opt_cost_f64(obj, "missing").is_none()
+    assert json_f64(obj, "ok") == .Some(0.5)
+    assert json_f64(obj, "neg") == .Some(-1.0)
+    assert json_f64(obj, "big").is_none()
+    let neg_big: std.json.Value = std.json.decode<std.json.Value>("{\"nb\":-1e999}")?
+    assert json_f64(neg_big, "nb").is_none()
+
+    let non_obj: std.json.Value = std.json.decode<std.json.Value>("[1,2]")?
+    assert ais_opt_cost_f64(non_obj, "ok").is_none()
+    assert ais_opt_copilot_cost(non_obj).is_none()
+
+    let cp_ok: std.json.Value = std.json.decode<std.json.Value>("{\"copilot_usage\":{\"total_nano_aiu\":250000000000}}")?
+    assert ais_opt_copilot_cost(cp_ok) == .Some(2.5)
+    let cp_nz: std.json.Value = std.json.decode<std.json.Value>("{\"copilot_usage\":{\"total_nano_aiu\":-0.0}}")?
+    assert aist_cost_pos_zero(ais_opt_copilot_cost(cp_nz))
+    let cp_neg: std.json.Value = std.json.decode<std.json.Value>("{\"copilot_usage\":{\"total_nano_aiu\":-5}}")?
+    assert ais_opt_copilot_cost(cp_neg).is_none()
+    let cp_str: std.json.Value = std.json.decode<std.json.Value>("{\"copilot_usage\":{\"total_nano_aiu\":\"100\"}}")?
+    assert ais_opt_copilot_cost(cp_str).is_none()
+    let cp_null: std.json.Value = std.json.decode<std.json.Value>("{\"copilot_usage\":null}")?
+    assert ais_opt_copilot_cost(cp_null).is_none()
+}
+
+test "ais_split_url_host_path, ais_push_kv, and strict JSON readers handle edge cases" {
+    assert aist_url_is("  HTTPS://API.Example.COM:8443/V1/Audio/Speech/?x=1&y=2#Frag  ", "api.example.com", "/v1/audio/speech")
+    assert aist_url_is("https://user:pass@Host.Example:443/Path/One///#h?q=1", "host.example", "/path/one")
+    assert aist_url_is("https://user@evil.example:p@ss@Real.Example:8443/V1/@me?a=@b#c@d", "real.example", "/v1/@me")
+    assert aist_url_is("https://a@b@Host.Example/p", "host.example", "/p")
+    assert aist_url_is("http://[::1]:8080/V1/Test?k=v", "[::1]:8080", "/v1/test")
+    assert aist_url_is("https://API.Example.COM:9000/", "api.example.com", "")
+    assert aist_url_is("https://API.Example.COM?a=1", "api.example.com", "")
+    assert aist_url_is("/V1/SystemOne/?trace=1#top", "", "/v1/systemone")
+    assert aist_url_is("", "", "")
+    assert aist_url_is("///", "", "")
+    assert aist_url_is("https://", "", "")
+    assert aist_url_is("https://?q=1", "", "")
+
+    let empty_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert ais_wrap_object(mut empty_b) == "{}"
+    let obj_b: std.bytes.Bytes = std.bytes.Bytes.new()
+    ais_push_kv_str(mut obj_b, "msg", "a\"b\\c")
+    ais_push_kv(mut obj_b, "n", "42")
+    assert ais_wrap_object(mut obj_b) == "{\"msg\":\"a\\\"b\\\\c\",\"n\":42}"
+
+    let doc: std.json.Value = std.json.decode<std.json.Value>(
+        "{\"s\":\"hi\",\"n\":null,\"b\":false,\"num\":3,\"arr\":[1],\"obj\":{\"k\":\"v\"}}"
+    )?
+    assert ais_req_str(doc, "s", "field s")? == "hi"
+    assert aist_req_str_err(doc, "missing", "field s", "missing or invalid field s")
+    assert aist_req_str_err(doc, "n", "field s", "missing or invalid field s")
+    assert aist_req_str_err(doc, "b", "field s", "missing or invalid field s")
+    assert aist_req_str_err(doc, "num", "field s", "missing or invalid field s")
+    assert aist_req_str_err(doc, "arr", "field s", "missing or invalid field s")
+    assert aist_req_str_err(doc, "obj", "field s", "missing or invalid field s")
+
+    assert ais_opt_str_strict(doc, "s", "opt s")? == .Some("hi")
+    assert ais_opt_str_strict(doc, "missing", "opt s")?.is_none()
+    assert ais_opt_str_strict(doc, "n", "opt s")?.is_none()
+    assert aist_opt_str_err(doc, "b", "opt s", "invalid opt s type")
+    assert aist_opt_str_err(doc, "num", "opt s", "invalid opt s type")
+    assert aist_opt_str_err(doc, "arr", "opt s", "invalid opt s type")
+    assert aist_opt_str_err(doc, "obj", "opt s", "invalid opt s type")
+
+    assert ais_opt_obj(doc, "missing", "opt o")?.is_none()
+    assert ais_opt_obj(doc, "n", "opt o")?.is_none()
+    let got_obj: Option<std.json.Value> = ais_opt_obj(doc, "obj", "opt o")?
+    let obj_ok: bool = match got_obj {
+        .Some(inner) => json_str(inner, "k") == .Some("v"),
+        .None => false,
+    }
+    assert obj_ok
+    assert aist_opt_obj_err(doc, "s", "opt o", "opt o must be a JSON object")
+    assert aist_opt_obj_err(doc, "b", "opt o", "opt o must be a JSON object")
+    assert aist_opt_obj_err(doc, "num", "opt o", "opt o must be a JSON object")
+    assert aist_opt_obj_err(doc, "arr", "opt o", "opt o must be a JSON object")
+}
+
+test "ais_doc helpers match Value semantics on duplicate keys, escapes, trim, u64, and cost" {
+    let parsed: std.json.Doc = std.json.Doc.parse(
+        "{\"k\":\"first\",\"\\u006b\":\"second\",\"esc\":\"a\\nb\\\"c\\u00e9\\ud83d\\ude00\",\"lone\":\"\\ud800\",\"pad\":\" \\tSTOP\\n \",\"blank\":\" \\u0020 \",\"z\":0,\"nz\":-0,\"neg\":-1,\"fl\":1.0,\"exp\":1e5,\"max\":18446744073709551615,\"ovf\":18446744073709551616,\"cost\":0.25,\"cost_nz\":-0.0,\"cost_neg\":-0.5,\"cost_big\":1e999,\"copilot_usage\":{\"total_nano_aiu\":150000000000}}"
+    )?
+    let r: std.json.DocNode = parsed.root()
+    assert ais_doc_opt_str(r, "k") == .Some("second")
+    assert ais_doc_opt_str_eq(r, "k", "second")
+    assert !ais_doc_opt_str_eq(r, "k", "first")
+    assert ais_doc_opt_str(r, "esc") == .Some("a\nb\"c\u{e9}\u{1f600}")
+    assert ais_doc_opt_str(r, "lone") == .Some("\u{fffd}")
+    let pad_opt: Option<str> = match r.get("pad") { .Some(n) => ais_doc_trim_str(n), .None => .None }
+    let blank_opt: Option<str> = match r.get("blank") { .Some(n) => ais_doc_trim_str(n), .None => .None }
+    assert pad_opt == .Some("STOP")
+    assert blank_opt.is_none()
+    assert ais_doc_opt_u64(r, "z") == .Some(0u64)
+    assert ais_doc_opt_u64(r, "nz").is_none()
+    assert ais_doc_opt_u64(r, "neg").is_none()
+    assert ais_doc_opt_u64(r, "fl").is_none()
+    assert ais_doc_opt_u64(r, "exp").is_none()
+    assert ais_doc_opt_u64(r, "max") == .Some(18446744073709551615u64)
+    assert ais_doc_opt_u64(r, "ovf").is_none()
+    assert ais_doc_opt_cost_f64(r, "cost") == .Some(0.25)
+    assert aist_cost_pos_zero(ais_doc_opt_cost_f64(r, "cost_nz"))
+    assert ais_doc_opt_cost_f64(r, "cost_neg").is_none()
+    assert ais_doc_opt_cost_f64(r, "cost_big").is_none()
+    assert ais_doc_opt_copilot_cost(r) == .Some(1.5)
+}
+
+priv fn aist_doc_has_float(src: str) -> bool fails { std.json.Bad } {
+    let d: std.json.Doc = std.json.Doc.parse(src)?
+    ais_doc_may_have_float(d.root())
+}
+
+test "ais_doc_may_have_float flags floats, out-of-range numbers, and depth >= 24 only" {
+    assert !aist_doc_has_float("null")?
+    assert !aist_doc_has_float("true")?
+    assert !aist_doc_has_float("false")?
+    assert !aist_doc_has_float("\"hello\"")?
+    assert !aist_doc_has_float("0")?
+    assert !aist_doc_has_float("-0")?
+    assert !aist_doc_has_float("-42")?
+    assert !aist_doc_has_float("9223372036854775807")?
+    assert !aist_doc_has_float("-9223372036854775808")?
+    assert !aist_doc_has_float("18446744073709551615")?
+    assert !aist_doc_has_float("{\"a\":0,\"b\":-0,\"c\":-42,\"d\":9223372036854775807,\"e\":18446744073709551615,\"s\":\"ok\",\"t\":true,\"f\":false,\"n\":null,\"arr\":[1,{\"x\":-0},[]]}")?
+
+    assert aist_doc_has_float("1.0")?
+    assert aist_doc_has_float("1.50")?
+    assert aist_doc_has_float("1e2")?
+    assert aist_doc_has_float("1.00000000000000000001")?
+    assert aist_doc_has_float("-0.0")?
+    assert aist_doc_has_float("18446744073709551616")?
+    assert aist_doc_has_float("-9223372036854775809")?
+    assert aist_doc_has_float("{\"ok\":1,\"nested\":[true,{\"v\":1.50}]}")?
+    assert aist_doc_has_float("[0,1,1e2]")?
+
+    let o23: str = std.text.repeat("[", 23u64)
+    let c23: str = std.text.repeat("]", 23u64)
+    let o24: str = std.text.repeat("[", 24u64)
+    let c24: str = std.text.repeat("]", 24u64)
+    let o25: str = std.text.repeat("[", 25u64)
+    let c25: str = std.text.repeat("]", 25u64)
+    assert !aist_doc_has_float("${o23}0${c23}")?
+    assert !aist_doc_has_float("${o24}${c24}")?
+    assert aist_doc_has_float("${o24}0${c24}")?
+    assert aist_doc_has_float("${o25}${c25}")?
+
+    let shaped_raw: str = "[{\"k\":1,\"\\u006b\":-0,\"min\":-9223372036854775808,\"max\":18446744073709551615},{\"k\":2,\"k\":-0},{\"k\":3,\"k\":-0}]"
+    let shaped_want: str = "[{\"k\":1,\"k\":-0,\"min\":-9223372036854775808,\"max\":18446744073709551615},{\"k\":2,\"k\":-0},{\"k\":3,\"k\":-0}]"
+    let shaped_doc: std.json.Doc = std.json.Doc.parse(shaped_raw)?
+    let shaped_val: std.json.Value = shaped_doc.root().to_value()
+    assert !ais_doc_may_have_float(shaped_doc.root())
+    assert shaped_doc.root().encode() == shaped_want && shaped_val.encode() == shaped_want
+}
+
+test "core SSE feeds preserve exact floats, -0, and duplicate keys across fast and lossless paths" {
+    let gst = google_stream_state_new()
+    let gout: Vec<StreamEvent> = []
+    google_feed_data(
+        mut gst,
+        "{\"candidates\":[{\"index\":0,\"content\":{\"parts\":[{\"functionCall\":{\"id\":\"c_fast\",\"name\":\"fast\",\"args\":{ \"k\" : 1 , \"k\" : -0 , \"max\" : 18446744073709551615 }}},{\"functionCall\":{\"id\":\"c_loss\",\"name\":\"loss\",\"args\":{ \"p\" : 1.00000000000000000001 , \"t\" : 1.50 , \"z\" : -0 , \"d\" : 1 , \"d\" : 2 }}},{\"functionCall\":{\"id\":\"c_skip\",\"name\":\"skip\",\"args\":{\"x\":-0}},\"thoughtSignature\":\"skip_thought_signature_validator\"}]},\"finishReason\":\"STOP\"}]}",
+        mut gout,
+    )?
+    google_finish(mut gst, mut gout, .RequireReason)?
+    let ggl_fast_ok: bool = false
+    let ggl_loss_ok: bool = false
+    let ggl_skip_ok: bool = false
+    for i: u64 in 0u64..gout.len() {
+        if gout[i] is .ToolCall { id, arguments_json, thought_signature, .. } {
+            if id == "c_fast" { ggl_fast_ok = arguments_json == "{\"k\":1,\"k\":-0,\"max\":18446744073709551615}" }
+            if id == "c_loss" { ggl_loss_ok = arguments_json == "{\"p\":1.00000000000000000001,\"t\":1.50,\"z\":-0,\"d\":1,\"d\":2}" }
+            if id == "c_skip" { ggl_skip_ok = arguments_json == "{\"x\":-0}" && thought_signature.is_none() }
+        }
+    }
+    assert ggl_fast_ok && ggl_loss_ok && ggl_skip_ok
+
+    let ast = anthropic_stream_state_new()
+    let aout: Vec<StreamEvent> = []
+    anthropic_feed_data(mut ast, "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"a_fast\",\"name\":\"fast\",\"input\":{ \"k\" : 1 , \"k\" : -0 }}}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"content_block_stop\",\"index\":0}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"a_loss\",\"name\":\"loss\",\"input\":{ \"p\" : 1.00000000000000000001 , \"t\" : 1.50 , \"z\" : -0 , \"d\" : 1 , \"d\" : 2 }}}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"content_block_stop\",\"index\":1}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\",\"id\":\"a_nz\",\"name\":\"nz\",\"input\":-0}}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"content_block_stop\",\"index\":2}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"output_tokens\":3}}", mut aout)?
+    anthropic_feed_data(mut ast, "{\"type\":\"message_stop\"}", mut aout)?
+    anthropic_finish(mut ast, mut aout, .RequireReason)?
+    let ant_fast_ok: bool = false
+    let ant_loss_ok: bool = false
+    let ant_nz_ok: bool = false
+    for i: u64 in 0u64..aout.len() {
+        if aout[i] is .ToolInputDelta { id, text, .. } {
+            if id == "a_fast" { ant_fast_ok = text == "{\"k\":1,\"k\":-0}" }
+            if id == "a_loss" { ant_loss_ok = text == "{\"p\":1.00000000000000000001,\"t\":1.50,\"z\":-0,\"d\":1,\"d\":2}" }
+            if id == "a_nz" { ant_nz_ok = text == "-0" }
+        }
+    }
+    assert ant_fast_ok && ant_loss_ok && ant_nz_ok
+
+    let ost = chat_stream_state_new()
+    let oout: Vec<StreamEvent> = []
+    openai_chat_feed_data(
+        mut ost,
+        "{\"choices\":[{\"index\":0,\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.text\",\"text\":\"a\",\"z\":-0,\"k\":1,\"k\":2},{\"type\":\"reasoning.encrypted\",\"data\":\"enc\",\"p\":1.00000000000000000001,\"t\":1.50}]}}]}",
+        mut oout,
+    )?
+    assert ost.reasoning_details_json.len() == 2u64
+    assert ost.reasoning_details_json[0u64] == "{\"type\":\"reasoning.text\",\"text\":\"a\",\"z\":-0,\"k\":1,\"k\":2}"
+    assert ost.reasoning_details_json[1u64] == "{\"type\":\"reasoning.encrypted\",\"data\":\"enc\",\"p\":1.00000000000000000001,\"t\":1.50}"
+
+}
+
+test "mime, url authority, url host-path split, and data-url charset hardening" {
+    // RFC 6838: alphanumeric first byte and max 127 bytes per segment.
+    let s127: str = std.text.repeat("a", 127u64)
+    let s128: str = std.text.repeat("a", 128u64)
+    assert ais_media_base_type("0/9") == "0/9"
+    assert ais_media_base_type("${s127}/${s127}") == "${s127}/${s127}"
+    assert ais_media_base_type("image/-png") == ""
+    assert ais_media_base_type("-image/png") == ""
+    assert ais_media_base_type("image/.png") == ""
+    assert ais_media_base_type("${s128}/png") == ""
+    assert ais_media_base_type("image/${s128}") == ""
+
+    // HTTP(S) and gs:// URLs require non-empty authority and no ASCII whitespace/control bytes.
+    assert !ais_is_http_url("https://?x=1")
+    assert !ais_is_http_url("https://#frag")
+    assert !ais_is_http_url("https:///path")
+    assert !ais_is_http_url("http://?x=1")
+    assert !ais_is_http_url("https://example.com/a b.png")
+    assert !ais_is_http_url("https://example.com/\n")
+    assert !ais_is_http_url("https://example.com/\u{007f}")
+    assert !ais_is_gs_uri("gs:///clip.mp4")
+    assert !ais_is_gs_uri("gs://?x=1")
+    assert !ais_is_gs_uri("gs://#frag")
+    assert !ais_is_gs_uri("gs://bucket/a b.mp4")
+    assert ais_is_http_url("https://example.com/a.png?x=1#y")
+    assert ais_is_gs_uri("gs://bucket/clip.mp4")
+
+    // Relative paths and scheme-less hosts ignore "://" after query/fragment or first slash.
+    assert aist_url_is("/v1/audio/speech?next=https://example.org", "", "/v1/audio/speech")
+    assert aist_url_is("/v1/audio/speech?cb=https://x.example/hook", "", "/v1/audio/speech")
+    assert aist_url_is("/v1/audio/speech/#cb=https://x.example/hook", "", "/v1/audio/speech")
+    assert aist_url_is("api.example.com/v1/videos?callback=https://x.example/hook", "api.example.com", "/v1/videos")
+    assert aist_url_is("api.example.com/v1/http://nested?x=1", "api.example.com", "/v1/http://nested")
+    assert aist_url_is("?next=https://example.org", "", "")
+    assert detect_speech_protocol("/v1/audio/speech?next=https://example.org", "audio/mpeg") == .Some(.OpenAi)
+    assert detect_speech_protocol("/v1/audio/speech?cb=https://x.example/hook", "audio/mpeg") == .Some(.OpenAi)
+
+    // data: URI charset extraction preserves normalized charset and rejects empty/conflicting values.
+    let cs_latin: AisInlineMedia = ais_media_inline(MediaPart { media_type: "", url: "data:text/plain;charset=ISO-8859-1;base64,Y2Fm6Q==" })
+    assert match cs_latin { .Inline { media_type, data_base64, charset } => media_type == "text/plain" && data_base64 == "Y2Fm6Q==" && charset == "iso-8859-1", .Invalid | .Absent => false }
+    let cs_quoted: AisInlineMedia = ais_media_inline(MediaPart { media_type: "", url: "data:text/plain; charset=\"UTF-8\" ;base64,aGVsbG8=" })
+    assert match cs_quoted { .Inline { charset, .. } => charset == "utf-8", .Invalid | .Absent => false }
+    let cs_none: AisInlineMedia = ais_media_inline(MediaPart { media_type: "", url: "data:text/plain;base64,aGVsbG8=" })
+    assert match cs_none { .Inline { charset, .. } => charset == "", .Invalid | .Absent => false }
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:text/plain;charset=;base64,aGVsbG8=" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:text/plain;charset=\"\";base64,aGVsbG8=" }) is .Invalid
+    assert ais_media_inline(MediaPart { media_type: "", url: "data:text/plain;charset=utf-8;charset=iso-8859-1;base64,aGVsbG8=" }) is .Invalid
+}
+
+test "classifies every payload, overflow, content-policy, quota, and server-error phrase and rejects near-misses" {
+    let payload_pos: Vec<str> = [
+        "request_too_large",
+        "413 request entity too large",
+        "payload too large for route",
+        "request too large",
+        "request body too large",
+        "request body is too large",
+        "request size exceeds the limit of 10mb",
+        "upload exceeds the body size limit",
+        "request exceeds the maximum size",
+        "request exceeds the maximum number of bytes allowed",
+        "please use a smaller request size",
+        "request bodies must be at most 32mb",
+        "request bodies must be at most 64 mib",
+        "request bodies must be at most 1.5 gb",
+        "request bodies must be at most 100 bytes",
+        "request bodies must be at most 8 b",
+        "decoded body exceeds 1024 bytes",
+        "err: decoded body exceeds 0 bytes.",
+        "xdecoded body exceeds 1 bytes; decoded body exceeds 2 bytes",
+        "message size (12000 bytes) exceeds 10mb limit",
+    ]
+    let payload_neg: Vec<str> = [
+        "",
+        "request_too_big",
+        "request entity is too large",
+        "payload is too large",
+        "request is too large",
+        "request body too small",
+        "request body is very large",
+        "request size exceeds limit of 10mb",
+        "exceeds body size limit",
+        "request exceeds maximum size",
+        "request exceeds the maximum number of items",
+        "use a larger request size",
+        "request bodies must be at most",
+        "request bodies must be at most 32",
+        "request bodies must be at most 32 items",
+        "request bodies must be at most 32 tokens",
+        "request bodies must be at most 1. mb",
+        "request bodies must be at most 32 byte",
+        "request bodies must be at most 32mbx",
+        "xrequest bodies must be at most 32mb",
+        "xdecoded body exceeds 1024 bytes",
+        "_decoded body exceeds 1024 bytes",
+        "decoded body exceeds  bytes",
+        "decoded body exceeds bytes",
+        "decoded body exceeds 1024 bytesx",
+        "decoded body exceeds 1024 bytes_",
+        "decoded body exceeds 1024 byte",
+        "decoded body exceeds 1024 kb",
+        "decoded body exceeds 10a2 bytes",
+        "message size 12000 bytes) exceeds 10mb limit",
+        "message size (12000 byte) exceeds 10mb limit",
+        "message size (12000 bytes) exceeds 10 kb limit",
+    ]
+    assert !ais_is_payload_too_large_text("")
+    for msg in payload_pos { assert ais_is_payload_too_large_text(msg) }
+    for msg in payload_neg { assert !ais_is_payload_too_large_text(msg) }
+
+    let overflow_pos: Vec<str> = [
+        "error: context_length_exceeded",
+        "context length exceeded",
+        "model_context_window_exceeded",
+        "exceeded this model context window limit",
+        "exceeds the context window",
+        "context window exceeds limit",
+        "context window exceeded",
+        "maximum context length is 8192",
+        "this model context length is only 4096",
+        "prompt is too long: 9000 tokens",
+        "prompt too long",
+        "prompt exceeds max length",
+        "prompt 超长了",
+        "please reduce the length of the messages",
+        "input is too long for requested model",
+        "input is too long for selected model",
+        "input is too long for the requested model",
+        "input is too long for the selected model",
+        "too large for the model's configured input limit",
+        "too large for the models configured input limit",
+        "input tokens exceed the model's context limit",
+        "input tokens exceeds the model context limit",
+        "number of input tokens exceeds maximum length",
+        "tokens in request more than max tokens allowed",
+        "maximum prompt length is 8192",
+        "input exceeds maximum input length",
+        "exceeds the maximum allowed input length of 4096",
+        "exceeds maximum allowed input length of 4096",
+        "longer than the model's context length",
+        "longer than the models context length",
+        "request exceeds the limit of 128000",
+        "exceeds the available context size",
+        "greater than the context length",
+        "exceeded model token limit",
+        "range of input length should be [1, 30720]",
+        "too many tokens in prompt",
+        "token limit exceeded",
+        "`inputs` tokens + `max_new_tokens` must be <= 4096",
+        "input token count 9000 exceeds the maximum of 8192",
+        "input length 9000 exceeds max 8192 context length",
+        "prompt has 5000 tokens and configured context size is 4096",
+        "400 (no body)",
+        "400(no body)",
+        "400 status code (no body)",
+        "413 status code (no body)",
+    ]
+    let overflow_neg: Vec<str> = [
+        "",
+        "context_length_exceed",
+        "context length exceed",
+        "model_context_win_exceeded",
+        "context-window",
+        "max context length",
+        "context length is only",
+        "prompt is very long",
+        "prompt long",
+        "prompt exceeds length",
+        "prompt 超短",
+        "reduce the length of the message",
+        "input is too long for a requested model",
+        "input is too long for a selected model",
+        "input is too long for the other model",
+        "too large for the configured input limit",
+        "input tokens exceed the model limit",
+        "input tokens exceeds the model limit",
+        "number of input tokens exceeds max length",
+        "tokens in request more than max allowed",
+        "maximum prompt length is",
+        "exceeds max input length",
+        "exceeds the maximum allowed input length of",
+        "exceeds maximum allowed input length of",
+        "longer than the model context length",
+        "exceeds the limit of",
+        "exceeds available context size",
+        "greater than context length",
+        "exceeded model token count",
+        "range of input length must be [1, 10]",
+        "too many token",
+        "token limits exceeded",
+        "inputs tokens + max_new_tokens must be <= 4096",
+        "input token count 9000 exceeds maximum",
+        "input length 9000 exceeds limit",
+        "input length 9000 over max context length",
+        "token count exceeds max context length",
+        "prompt has 5000 tokens and context size is 4096",
+        "prompt has 5000 tokens and configured context size is",
+        "prompt 5000 tokens and configured context size is 4096",
+        "exceeds context window",
+        "invalid context window parameter",
+        "500 (no body)",
+        "400 bad request",
+        "400 bad request (no body)",
+        "4000 (no body)",
+        "413 status (no body)",
+        "err 400 (no body)",
+        "413 payload",
+    ]
+    for msg in overflow_pos { assert ais_has_context_overflow_pattern(msg) }
+    for msg in overflow_neg { assert !ais_has_context_overflow_pattern(msg) }
+
+    let overflow_excl_pos: Vec<str> = [
+        "throttling error: prompt too long",
+        "service unavailable: prompt too long",
+        "hit rate limit while prompt too long",
+        "too many requests: prompt too long",
+        "request size exceeds the limit of 10mb",
+        "request bodies must be at most 10mb",
+        "max_tokens must be less than 4096",
+        "max tokens must be less than 4096",
+        "too many tokens, please wait",
+        "too many tokens per day, please wait",
+    ]
+    let overflow_excl_neg: Vec<str> = [
+        "",
+        "upstream throttling error: prompt too long",
+        "upstream service unavailable: prompt too long",
+        "ratelimit: prompt too long",
+        "too many request",
+        "request size exceeds limit of 10mb",
+        "request bodies must be under 10mb",
+        "max_tokens must be greater than 0",
+        "max tokens must be <= 4096",
+        "too many tokens in prompt",
+        "too many tokens per minute, please wait",
+    ]
+    for msg in overflow_excl_pos {
+        assert ais_is_context_overflow_excluded(msg)
+        assert !ais_is_context_overflow_pair(msg, "prompt too long")
+        assert !ais_is_context_overflow_pair("prompt too long", msg)
+    }
+    for msg in overflow_excl_neg { assert !ais_is_context_overflow_excluded(msg) }
+    assert ais_is_context_overflow_pair("prompt too long", "other")
+    assert ais_is_context_overflow_pair("other", "prompt too long")
+    assert !ais_is_context_overflow_pair("other", "other")
+
+    let policy_pos: Vec<str> = [
+        "violating our usage policy",
+        "blocked by content filtering policy",
+        "contentpolicy",
+        "content policy",
+        "content-policy",
+        "content_policy",
+        "content\tpolicy",
+        "content\npolicy",
+        "content ok; content-policy",
+        "content management policy",
+        "content_filter",
+        "contains sensitive content",
+        "rejected as a result of our safety system",
+        "rejected by the safety system",
+        "detected potentially unsafe or sensitive content",
+        "rejected in accordance with our terms of use",
+    ]
+    let policy_neg: Vec<str> = [
+        "",
+        "violating usage policy",
+        "blocked by content filter policy",
+        "content  policy",
+        "content/policy",
+        "content:policy",
+        "content.policy",
+        "contents policy",
+        "content manag policy",
+        "content filter",
+        "contains public content",
+        "rejected as a result of safety system",
+        "rejected by a safety system",
+        "detected potentially unsafe content",
+        "rejected in accordance with terms of use",
+    ]
+    for msg in policy_pos { assert ais_is_content_policy_text(msg) }
+    for msg in policy_neg { assert !ais_is_content_policy_text(msg) }
+
+    let quota_any_pos: Vec<str> = ["insufficient_quota", "err: freelimitzero", "freelimitgoactiveerror"]
+    let quota_any_neg: Vec<str> = ["", "insufficient quota", "free_limit_zero", "freelimitgoactive"]
+    for msg in quota_any_pos { assert ais_is_quota_any_status_text(msg) }
+    for msg in quota_any_neg { assert !ais_is_quota_any_status_text(msg) }
+
+    let quota_429_pos: Vec<str> = [
+        "insufficientquota",
+        "insufficient quota",
+        "insufficient-quota",
+        "insufficient_quota",
+        "insufficient\tquota",
+        "insufficientbalance",
+        "insufficient balance",
+        "insufficient-balance",
+        "insufficient_balance",
+        "quota exceeded",
+        "quota_exceeded",
+        "quota-exceeded",
+        "quotaexceeded",
+        "my_quota exceeded",
+        "token quota exceeded",
+        "token_quota_exceeded; quota_exceeded",
+        "budget exceeded",
+        "usage limit reached",
+        "limit exhausted",
+        "daily limit exhausted",
+        "rate limit exhausted; daily limit exhausted",
+        "package has expired",
+        "your plan does not yet include this model",
+    ]
+    let quota_429_neg: Vec<str> = [
+        "",
+        "insufficient  quota",
+        "insufficient/quota",
+        "insufficient quot",
+        "insufficient  balance",
+        "insufficient/balance",
+        "insufficient funds",
+        "token_quota_exceeded",
+        "token_quota exceeded",
+        "token_quota-exceeded",
+        "token_quotaexceeded",
+        "quota  exceeded",
+        "quota/exceeded",
+        "budget exceed",
+        "usage-limit",
+        "rate limit exhausted",
+        "rate-limit exhausted",
+        "rate_limit exhausted",
+        "ratelimit exhausted",
+        "rate\tlimit exhausted",
+        "limit  exhausted",
+        "limits exhausted",
+        "package expired",
+        "plan does not include this model",
+    ]
+    for msg in quota_429_pos { assert ais_is_quota_429_text(msg) }
+    for msg in quota_429_neg { assert !ais_is_quota_429_text(msg) }
+
+    let server_phrases: Vec<str> = [
+        "try again",
+        "timed out",
+        "retry request",
+        "retry the request",
+        "retry this request",
+        "retry your request",
+        "try the request again",
+        "try this request again",
+        "try your request again",
+        "at capacity",
+        "overloaded",
+        "temporarily unavailable",
+        "service unavailable",
+        "service_unavailable",
+        "service-unavailable",
+        "server error",
+        "server_error",
+        "server-error",
+        "internal error",
+        "internal_error",
+        "internal-error",
+        "server busy",
+        "server is busy",
+        "provider returned error",
+        "provider returned an error",
+        "resource exhausted",
+        "resource_exhausted",
+        "resource-exhausted",
+        "resourceexhausted",
+        "upstream connect",
+        "upstream connection",
+        "upstream request",
+        "request buffer limit while retrying upstream",
+    ]
+    for phrase in server_phrases {
+        assert ais_is_server_error_text(phrase)
+        assert ais_is_server_error_text("err: ${phrase}.")
+        assert ais_is_server_error_text("x${phrase}; ${phrase}")
+        assert !ais_is_server_error_text("x${phrase}")
+        assert !ais_is_server_error_text("${phrase}x")
+        assert !ais_is_server_error_text("_${phrase}")
+        assert !ais_is_server_error_text("${phrase}_")
+    }
+    let server_neg: Vec<str> = [
+        "",
+        "try-again",
+        "timedout",
+        "retry_request",
+        "retry the requests",
+        "atcapacity",
+        "overload",
+        "temporarily available",
+        "service/unavailable",
+        "server/error",
+        "internal/error",
+        "server_busy",
+        "provider returned no error",
+        "resource/exhausted",
+        "upstream connected",
+        "upstream connections",
+        "upstream requests",
+        "request buffer limit while retrying",
+    ]
+    for msg in server_neg { assert !ais_is_server_error_text(msg) }
+
+    // Spot-check ASCII lowering and HTTP status gating through classify_http_error.
+    assert classify_http_error(400u16, "Decoded Body Exceeds 42 Bytes", .None, .None).kind == .PayloadTooLarge
+    assert classify_http_error(429u16, "Decoded Body Exceeds 42 Bytes", .None, .None).kind == .RateLimit
+    assert classify_http_error(400u16, "Prompt Is Too Long", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(400u16, "Blocked By Content Filtering Policy", .None, .None).kind == .ContentFilter
+    assert classify_http_error(500u16, "Blocked By Content Filtering Policy", .None, .None).kind == .ProviderInternal
+    assert classify_http_error(429u16, "Budget Exceeded", .None, .None).kind == .QuotaExceeded
+    assert classify_http_error(400u16, "Budget Exceeded", .None, .None).kind == .InvalidRequest
+    assert classify_http_error(429u16, "token_quota_exceeded", .None, .None).kind == .RateLimit
+    assert classify_http_error(429u16, "Rate Limit Exhausted", .None, .None).kind == .RateLimit
+    assert classify_http_error(400u16, "FreeLimitZero", .None, .None).kind == .QuotaExceeded
+    assert classify_http_error(0u16, "Server Is Busy", .None, .None).kind == .ProviderInternal
+    assert classify_http_error(400u16, "Server Is Busy", .None, .None).kind == .InvalidRequest
+}
+
+priv fn aist_doc_opt_str_node_err(v: std.json.DocNode, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: Option<std.json.DocNode> = ais_doc_opt_str_node(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+priv fn aist_doc_opt_ne_str_err(v: std.json.DocNode, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: Option<str> = ais_doc_opt_ne_str_strict(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+priv fn aist_doc_opt_obj_err(v: std.json.DocNode, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: Option<std.json.DocNode> = ais_doc_opt_obj(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+priv fn aist_doc_opt_u64_err(v: std.json.DocNode, key: str, label: str, want_msg: str) -> bool {
+    try {
+        let _: Option<u64> = ais_doc_opt_u64_strict(v, key, label)?
+        false
+    } catch {
+        Error { kind, message, .. } => kind == .InvalidOutput && message == want_msg,
+    }
+}
+
+test "ais_is_google_filter_reason and ais_opt_xai_tick_cost normalize and reject edge values" {
+    let filter_pos: Vec<str> = [
+        "CONTENT_BLOCKED",
+        "SAFETY",
+        "IMAGE_SAFETY",
+        "RECITATION",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+        "MODEL_ARMOR",
+        "IMAGE_PROHIBITED_CONTENT",
+        "IMAGE_RECITATION",
+        "LANGUAGE",
+        "ESCALATION",
+        "PUP_LIMITED_DISABLED",
+        "google.rpc.Code/CONTENT_BLOCKED",
+        "a/b/safety",
+        "  prohibited-content  ",
+        "image - safety",
+        "Model-Armor",
+        "\tmodel\n_armor ",
+    ]
+    for code in filter_pos {
+        assert ais_is_google_filter_reason(code)
+    }
+    let filter_neg: Vec<str> = [
+        "",
+        "STOP",
+        "MAX_TOKENS",
+        "CONTENT_BLOCKED/OK",
+        "SAFETY_EXTRA",
+        "OTHER",
+        "google.rpc.Code/INTERNAL",
+    ]
+    for code in filter_neg {
+        assert !ais_is_google_filter_reason(code)
+    }
+
+    let ok_hi: std.json.Value = std.json.decode<std.json.Value>("{\"cost_in_usd_ticks\":25000000000}")?
+    assert ais_opt_xai_tick_cost(ok_hi) == .Some(2.5)
+    let ok_half: std.json.Value = std.json.decode<std.json.Value>("{\"cost_in_usd_ticks\":5000000000}")?
+    assert ais_opt_xai_tick_cost(ok_half) == .Some(0.5)
+    let ok_zero: std.json.Value = std.json.decode<std.json.Value>("{\"cost_in_usd_ticks\":0}")?
+    assert aist_cost_pos_zero(ais_opt_xai_tick_cost(ok_zero))
+    let ok_nz: std.json.Value = std.json.decode<std.json.Value>("{\"cost_in_usd_ticks\":-0.0}")?
+    assert aist_cost_pos_zero(ais_opt_xai_tick_cost(ok_nz))
+    let bad_ticks: Vec<str> = [
+        "{\"cost_in_usd_ticks\":-1}",
+        "{\"cost_in_usd_ticks\":\"100\"}",
+        "{\"cost_in_usd_ticks\":null}",
+        "{\"cost_in_usd_ticks\":true}",
+        "{\"cost_in_usd_ticks\":1e999}",
+        "{}",
+        "[1,2]",
+    ]
+    for raw in bad_ticks {
+        let v: std.json.Value = std.json.decode<std.json.Value>(raw)?
+        assert ais_opt_xai_tick_cost(v).is_none()
+    }
+}
+
+test "ais_doc strict readers validate strings, objects, and u64 fields with exact error messages" {
+    let parsed: std.json.Doc = std.json.Doc.parse(
+        "{\"s\":\"first\",\"\\u0073\":\"second\",\"empty\":\"\",\"ws\":\" \",\"n\":null,\"b\":true,\"num\":7,\"arr\":[1],\"obj\":{\"k\":\"v\"},\"z\":0,\"u\":42,\"max\":18446744073709551615,\"nz\":-0,\"neg\":-1,\"fl\":1.0,\"exp\":1e2,\"ovf\":18446744073709551616}"
+    )?
+    let r: std.json.DocNode = parsed.root()
+
+    assert ais_doc_opt_str_node(r, "missing", "f")?.is_none()
+    assert ais_doc_opt_str_node(r, "n", "f")?.is_none()
+    let .Some(sn) = ais_doc_opt_str_node(r, "s", "f")? else { assert false; return }
+    assert sn.as_str() == .Some("second")
+    assert ais_doc_opt_str_strict(r, "empty", "f")? == .Some("")
+    assert ais_doc_opt_str_strict(r, "missing", "f")?.is_none()
+    assert ais_doc_opt_str_strict(r, "n", "f")?.is_none()
+    let non_str: Vec<str> = ["b", "num", "arr", "obj"]
+    for k in non_str {
+        assert aist_doc_opt_str_node_err(r, k, "field", "invalid field type")
+        assert aist_doc_opt_ne_str_err(r, k, "field", "invalid field type")
+    }
+
+    assert ais_doc_opt_ne_str_node(r, "missing", "f")?.is_none()
+    assert ais_doc_opt_ne_str_node(r, "n", "f")?.is_none()
+    assert ais_doc_opt_ne_str_node(r, "empty", "f")?.is_none()
+    let .Some(wsn) = ais_doc_opt_ne_str_node(r, "ws", "f")? else { assert false; return }
+    assert wsn.as_str() == .Some(" ")
+    assert ais_doc_opt_ne_str_strict(r, "s", "f")? == .Some("second")
+    assert ais_doc_opt_ne_str_strict(r, "empty", "f")?.is_none()
+
+    assert ais_doc_opt_obj(r, "missing", "item")?.is_none()
+    assert ais_doc_opt_obj(r, "n", "item")?.is_none()
+    let .Some(on) = ais_doc_opt_obj(r, "obj", "item")? else { assert false; return }
+    assert ais_doc_opt_str(on, "k") == .Some("v")
+    let non_obj: Vec<str> = ["s", "b", "num", "arr"]
+    for k in non_obj {
+        assert aist_doc_opt_obj_err(r, k, "item", "item must be an object")
+    }
+
+    assert ais_doc_opt_u64_strict(r, "missing", "idx")?.is_none()
+    assert ais_doc_opt_u64_strict(r, "n", "idx")?.is_none()
+    assert ais_doc_opt_u64_strict(r, "z", "idx")? == .Some(0u64)
+    assert ais_doc_opt_u64_strict(r, "u", "idx")? == .Some(42u64)
+    assert ais_doc_opt_u64_strict(r, "max", "idx")? == .Some(18446744073709551615u64)
+    let bad_u64_num: Vec<str> = ["nz", "neg", "fl", "exp"]
+    for k in bad_u64_num {
+        assert aist_doc_opt_u64_err(r, k, "idx", "invalid idx")
+    }
+    assert aist_doc_opt_u64_err(r, "ovf", "idx", "idx overflow")
+    let bad_u64_ty: Vec<str> = ["b", "s", "arr", "obj"]
+    for k in bad_u64_ty {
+        assert aist_doc_opt_u64_err(r, k, "idx", "invalid idx")
+    }
+}
+
+// --- Extracted from src/schema.blood ---
+
+test "classifies standard provider HTTP errors with retryability" {
+    assert classify_http_error(401, "bad key", .None, .None).kind == .Authentication
+    assert !classify_http_error(401, "bad key", .None, .None).retryable
+    assert classify_http_error(429, "rate_limit_exceeded", .Some(500), .None).retryable
+    assert classify_http_error(400, "context_length_exceeded", .None, .None).kind == .ContextOverflow
+    assert classify_http_error(529, "overloaded", .None, .None).retryable
+    assert !classify_http_error(500, "err", .None, .Some(false)).retryable
+    assert !classify_http_error(429, "FreeLimitGoActiveError", .None, .Some(true)).retryable
+}
+
+test "builds JSON arrays in place with ais_push_json_item and ais_wrap_array" {
+    let empty = std.bytes.Bytes.new()
+    assert empty.len() == 0
+    assert ais_wrap_array(mut empty) == "[]"
+
+    let one = std.bytes.Bytes.new()
+    ais_push_json_item(mut one, "{\"a\":1}")
+    assert one.len() > 0
+    assert ais_wrap_array(mut one) == "[{\"a\":1}]"
+
+    let two = std.bytes.Bytes.new()
+    ais_push_json_item(mut two, "{\"a\":1}")
+    ais_push_json_item(mut two, "[2,3]")
+    assert ais_wrap_array(mut two) == "[{\"a\":1},[2,3]]"
+}
+
+test "can_finalize_tools accepts only stop and tool-calls" {
+    assert can_finalize_tools(.Stop)
+    assert can_finalize_tools(.ToolCalls)
+    assert !can_finalize_tools(.Length)
+    assert !can_finalize_tools(.ContentFilter)
+    assert !can_finalize_tools(.Error)
+    assert !can_finalize_tools(.Unknown)
+    assert ais_reason_allows_tools(.Some(.Stop))
+    assert ais_reason_allows_tools(.Some(.ToolCalls))
+    assert !ais_reason_allows_tools(.Some(.Length))
+    assert !ais_reason_allows_tools(.None)
+}
+
+test "claude version predicates and anthropic_beta_header match upstream rules" {
+    assert claude_supports_adaptive_thinking("claude-sonnet-4-6")
+    assert claude_supports_adaptive_thinking("us.anthropic.claude-opus-4-6-v1:0")
+    assert claude_supports_adaptive_thinking("anthropic/claude-sonnet-4.6@20260101")
+    assert claude_supports_adaptive_thinking("claude-sonnet-5")
+    assert !claude_supports_adaptive_thinking("claude-sonnet-4-5")
+    assert !claude_supports_adaptive_thinking("claude-sonnet-4-20250514")
+    assert !claude_supports_adaptive_thinking("claude-sonnet-4.20250514")
+    assert !claude_supports_adaptive_thinking("claude-3-7-sonnet-20250219")
+    assert !claude_supports_adaptive_thinking("notclaude-sonnet-5-1")
+
+    assert claude_supports_block_binding("claude-alpha-5-1")
+    assert claude_supports_block_binding("anthropic/CLAUDE-ALPHA-5.2-20260101")
+    assert claude_supports_block_binding("claude-alpha-5-10")
+    assert claude_supports_block_binding("claude-alpha-6:0")
+    assert !claude_supports_block_binding("claude-alpha-5")
+    assert !claude_supports_block_binding("claude-alpha-5-0")
+    assert !claude_supports_block_binding("claude-alpha-5-20260101")
+
+    let cfg = provider_anthropic("ak-test")
+    assert !cfg.require_assistant_after_tool
+    let plain = Request {
+        model: "claude-sonnet-4-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    assert anthropic_beta_header(cfg, plain) == "interleaved-thinking-2025-05-14"
+
+    let titles_off = Request {
+        model: "claude-sonnet-4-6",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { enabled: false, adaptive: true, display: "titles" }),
+    }
+    assert anthropic_beta_header(cfg, titles_off) == "interleaved-thinking-2025-05-14"
+
+    let titles_inactive = Request {
+        model: "claude-sonnet-4-6",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { display: "titles" }),
+    }
+    assert anthropic_beta_header(cfg, titles_inactive) == "interleaved-thinking-2025-05-14"
+
+    let both = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+    }
+    let base_beta = "interleaved-thinking-2025-05-14"
+    let extra = "${ANTHROPIC_THINKING_BINDING_BETA},${ANTHROPIC_THINKING_TITLES_BETA}"
+    let want_both = "${base_beta},${extra}"
+    assert anthropic_beta_header(cfg, both) == want_both
+    let post = provider_config_build_post(cfg, both)?
+    assert aist_header_val(post.headers, "anthropic-beta") == .Some(want_both.clone())
+
+    let dup_cfg = provider_anthropic("ak-test")
+    dup_cfg.anthropic_beta = " ${base_beta} , ${ANTHROPIC_THINKING_BINDING_BETA}, , "
+    assert anthropic_beta_header(dup_cfg, both) == want_both
+
+    let suppressed = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { block_binding: .Some(false) }),
+    }
+    assert anthropic_beta_header(cfg, suppressed) == "interleaved-thinking-2025-05-14"
+
+    let default_bind = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+    }
+    let want_bind = "interleaved-thinking-2025-05-14,${ANTHROPIC_THINKING_BINDING_BETA}"
+    assert anthropic_beta_header(cfg, default_bind) == want_bind
+
+    // Custom beta headers preserve mandatory interleaved-thinking and always trim/deduplicate.
+    let custom_cfg = provider_anthropic("ak-test")
+    custom_cfg.anthropic_beta = " existing-beta , existing-beta , "
+    assert aist_header_val(provider_config_build_headers(custom_cfg), "anthropic-beta") == .Some("existing-beta")
+    assert anthropic_beta_header(custom_cfg, plain) == "existing-beta,${base_beta}"
+    let want_custom_bind = "existing-beta,${base_beta},${ANTHROPIC_THINKING_BINDING_BETA}"
+    assert anthropic_beta_header(custom_cfg, default_bind) == want_custom_bind
+
+    // Empty anthropic_beta is the opt-out for non-beta Anthropic-compatible hosts.
+    let empty_cfg = provider_anthropic("ak-test")
+    empty_cfg.anthropic_beta = ""
+    assert anthropic_beta_header(empty_cfg, plain) == ""
+    assert anthropic_beta_header(empty_cfg, both) == ""
+    assert aist_header_val(provider_config_build_headers(empty_cfg), "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(empty_cfg, both)?.headers, "anthropic-beta").is_none()
+    let blank_cfg = provider_anthropic("ak-test")
+    blank_cfg.anthropic_beta = " \t "
+    assert anthropic_beta_header(blank_cfg, both) == ""
+    assert aist_header_val(provider_config_build_headers(blank_cfg), "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(blank_cfg, both)?.headers, "anthropic-beta").is_none()
+    blank_cfg.anthropic_beta = " , , "
+    assert anthropic_beta_header(blank_cfg, both) == ""
+    assert aist_header_val(provider_config_build_headers(blank_cfg), "anthropic-beta").is_none()
+    assert aist_header_val(provider_config_build_post(blank_cfg, both)?.headers, "anthropic-beta").is_none()
+    let .Some(minimax_preset) = provider_preset_for("minimax", .Anthropic) else {
+        assert false
+        return
+    }
+    let minimax_cfg = provider_preset_to_config(minimax_preset, "sk-test", "claude-alpha-5-1")
+    assert aist_header_val(provider_config_build_post(minimax_cfg, both)?.headers, "anthropic-beta").is_none()
+
+    // Non-empty speed adds fast-mode-2026-02-01 before thinking betas in upstream order.
+    let fast_both = Request {
+        model: "claude-alpha-5-1",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { adaptive: true, display: "titles" }),
+        anthropic: AnthropicRequestOptions { speed: "fast" },
+    }
+    let want_fast = "existing-beta,${base_beta},${ANTHROPIC_FAST_MODE_BETA},${extra}"
+    assert anthropic_beta_header(custom_cfg, fast_both) == want_fast
+    assert aist_header_val(provider_config_build_post(empty_cfg, fast_both)?.headers, "anthropic-beta").is_none()
+
+    // Shared resolve_anthropic_thinking fits explicit budgets against max_tokens or 32,000.
+    let fit_req = Request {
+        model: "claude-sonnet-4-5",
+        max_tokens: .Some(4_000u64),
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { budget_tokens: .Some(3_500u64) }),
+    }
+    assert resolve_anthropic_thinking(fit_req) == .Some(AnthropicThinkingConfig {
+        mode: .Enabled { budget_tokens: 2_000u64 },
+    })
+    let fit_default_req = Request {
+        model: "claude-sonnet-4-5",
+        messages: [Message { role: .User, parts: [.Text { text: "hi" }] }],
+        reasoning: .Some(RequestReasoning { budget_tokens: .Some(20_000u64) }),
+    }
+    assert resolve_anthropic_thinking(fit_default_req) == .Some(AnthropicThinkingConfig {
+        mode: .Enabled { budget_tokens: 16_000u64 },
+    })
+    assert resolve_anthropic_thinking(plain) is .None
+    assert resolve_anthropic_thinking(titles_off) is .None
+    assert resolve_anthropic_thinking(default_bind) == .Some(AnthropicThinkingConfig {
+        mode: .Adaptive,
+        block_binding: true,
+    })
+}
+
+priv fn aist_opt_f64_same_bits(a: Option<f64>, b: Option<f64>) -> bool {
+    match (a, b) {
+        (.None, .None) => true,
+        (.Some(x), .Some(y)) => std.f64.to_bits(x) == std.f64.to_bits(y),
+        _ => false,
+    }
+}
+
+priv fn aist_is_valid_json_str(s: str) -> bool {
+    let b = std.bytes.Bytes.with_capacity(s.len())
+    b.push_str(s)
+    ais_is_valid_json_bytes(b.view_of())
+}
+
+test "ais_opt_copilot_cost and ais_doc_opt_copilot_cost agree across edge cases" {
+    let cases: Vec<str> = [
+        "{\"copilot_usage\":{\"total_nano_aiu\":0}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":-0.0}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":-5}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":-0.0001}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":0.5}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":50000000000}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":125000000000.0}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":18446744073709551615}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":1e20}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":1e999}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":\"100\"}}",
+        "{\"copilot_usage\":{\"total_nano_aiu\":null}}",
+        "{\"copilot_usage\":{}}",
+        "{\"copilot_usage\":null}",
+        "[]",
+    ]
+    for i in 0u64..cases.len() {
+        let val: std.json.Value = std.json.decode<std.json.Value>(cases[i])?
+        let doc: std.json.Doc = std.json.Doc.parse(cases[i])?
+        let from_val = ais_opt_copilot_cost(val)
+        let from_doc = ais_doc_opt_copilot_cost(doc.root())
+        assert aist_opt_f64_same_bits(from_val, from_doc)
+    }
+
+    let z_doc = std.json.Doc.parse(cases[0u64])?
+    let nz_doc = std.json.Doc.parse(cases[1u64])?
+    assert aist_cost_pos_zero(ais_doc_opt_copilot_cost(z_doc.root()))
+    assert aist_cost_pos_zero(ais_doc_opt_copilot_cost(nz_doc.root()))
+    let neg_doc = std.json.Doc.parse(cases[2u64])?
+    let neg_frac_doc = std.json.Doc.parse(cases[3u64])?
+    assert ais_doc_opt_copilot_cost(neg_doc.root()).is_none()
+    assert ais_doc_opt_copilot_cost(neg_frac_doc.root()).is_none()
+    let frac_doc = std.json.Doc.parse(cases[4u64])?
+    assert ais_doc_opt_copilot_cost(frac_doc.root()) == .Some(0.5 / 100_000_000_000.0)
+    let half_doc = std.json.Doc.parse(cases[5u64])?
+    assert ais_doc_opt_copilot_cost(half_doc.root()) == .Some(0.5)
+    let max_doc = std.json.Doc.parse(cases[7u64])?
+    assert ais_doc_opt_copilot_cost(max_doc.root()).is_some()
+    let big_doc = std.json.Doc.parse(cases[8u64])?
+    assert ais_doc_opt_copilot_cost(big_doc.root()) == .Some(1_000_000_000.0)
+    let ovf_doc = std.json.Doc.parse(cases[9u64])?
+    assert ais_doc_opt_copilot_cost(ovf_doc.root()).is_none()
+}
+
+test "ais_opt_nonblank_str rejects whitespace-only while ais_doc_opt_ne_str_node accepts it" {
+    let raw = "{\"ws\":\"   \",\"tabs\":\"\\t\\n\",\"empty\":\"\",\"pad\":\" hi \",\"n\":null,\"num\":1}"
+    let val: std.json.Value = std.json.decode<std.json.Value>(raw)?
+    let doc: std.json.Doc = std.json.Doc.parse(raw)?
+    let root = doc.root()
+
+    assert ais_opt_nonblank_str(val, "ws").is_none()
+    assert ais_opt_nonblank_str(val, "tabs").is_none()
+    assert ais_opt_nonblank_str(val, "empty").is_none()
+    assert ais_opt_nonblank_str(val, "n").is_none()
+    assert ais_opt_nonblank_str(val, "num").is_none()
+    assert ais_opt_nonblank_str(val, "missing").is_none()
+    assert ais_opt_nonblank_str(val, "pad") == .Some(" hi ")
+
+    let .Some(ws_node) = ais_doc_opt_ne_str_node(root, "ws", "ws")? else {
+        assert false
+        return
+    }
+    assert ws_node.as_str() == .Some("   ")
+    assert ais_doc_opt_ne_str_node(root, "empty", "empty")?.is_none()
+}
+
+test "FinishReason.wire, ais_json_str, canonical_json_object, and ais_is_valid_json_bytes" {
+    assert FinishReason.wire(.Stop) == "stop"
+    assert FinishReason.wire(.Length) == "length"
+    assert FinishReason.wire(.ToolCalls) == "tool-calls"
+    assert FinishReason.wire(.ContentFilter) == "content-filter"
+    assert FinishReason.wire(.Error) == "error"
+    assert FinishReason.wire(.Unknown) == "unknown"
+
+    assert ais_json_str("") == "\"\""
+    assert ais_json_str("plain") == "\"plain\""
+    assert ais_json_str("a\"b\\c\nd\te") == "\"a\\\"b\\\\c\\nd\\te\""
+
+    assert canonical_json_object("  { } ") == .Some("{}")
+    assert canonical_json_object(" { \"a\" : 1 , \"b\" : \"x\" } ") == .Some("{\"a\":1,\"b\":\"x\"}")
+    assert canonical_json_object("").is_none()
+    assert canonical_json_object("   ").is_none()
+    assert canonical_json_object("[1,2]").is_none()
+    assert canonical_json_object("\"hi\"").is_none()
+    assert canonical_json_object("42").is_none()
+    assert canonical_json_object("true").is_none()
+    assert canonical_json_object("null").is_none()
+    assert canonical_json_object("{bad").is_none()
+    assert canonical_json_object("{} {}").is_none()
+
+    assert aist_is_valid_json_str("{}")
+    assert aist_is_valid_json_str("{\"k\":[1,true,null,\"v\"]}  ")
+    assert aist_is_valid_json_str("[1, 2]")
+    assert aist_is_valid_json_str("\"ok\"")
+    assert aist_is_valid_json_str("42")
+    assert aist_is_valid_json_str("false")
+    assert aist_is_valid_json_str("null")
+    assert !aist_is_valid_json_str("")
+    assert !aist_is_valid_json_str("   ")
+    assert !aist_is_valid_json_str("{\"k\":")
+    assert !aist_is_valid_json_str("{} {}")
+    assert !aist_is_valid_json_str("123 trailing")
+}
+
+@derive(Eq, Show)
+priv enum AistU64Outcome {
+    Ok { value: Option<u64> },
+    Err { kind: ErrorKind, message: str },
+}
+
+@derive(Eq, Show)
+priv enum AistStrOutcome {
+    Ok { value: Option<str> },
+    Err { kind: ErrorKind, message: str },
+}
+
+priv fn aist_val_u64_outcome(v: std.json.Value, key: str, label: str) -> AistU64Outcome {
+    try {
+        AistU64Outcome.Ok { value: ais_opt_u64_strict(v, key, label)? }
+    } catch {
+        Error { kind, message, .. } => AistU64Outcome.Err { kind, message },
+    }
+}
+
+priv fn aist_doc_u64_outcome(v: std.json.DocNode, key: str, label: str) -> AistU64Outcome {
+    try {
+        AistU64Outcome.Ok { value: ais_doc_opt_u64_strict(v, key, label)? }
+    } catch {
+        Error { kind, message, .. } => AistU64Outcome.Err { kind, message },
+    }
+}
+
+priv fn aist_val_str_outcome(v: std.json.Value, key: str, label: str) -> AistStrOutcome {
+    try {
+        AistStrOutcome.Ok { value: ais_opt_str_strict(v, key, label)? }
+    } catch {
+        Error { kind, message, .. } => AistStrOutcome.Err { kind, message },
+    }
+}
+
+priv fn aist_doc_str_outcome(v: std.json.DocNode, key: str, label: str) -> AistStrOutcome {
+    try {
+        AistStrOutcome.Ok { value: ais_doc_opt_str_strict(v, key, label)? }
+    } catch {
+        Error { kind, message, .. } => AistStrOutcome.Err { kind, message },
+    }
+}
+
+test "strict u64 and string readers agree between Value and DocNode on paired corpus" {
+    let raw: str = "{\"n\":null,\"b\":true,\"s\":\"hi\",\"empty\":\"\",\"arr\":[1],\"obj\":{\"k\":1},\"z\":0,\"u\":42,\"nz\":-0,\"neg\":-1,\"fl\":1.5,\"exp\":1e2,\"max\":18446744073709551615,\"ovf\":18446744073709551616,\"big_ovf\":99999999999999999999999999999,\"ovf_fl0\":18446744073709551616.0,\"ovf_fl\":18446744073709551616.5,\"big_ovf_fl\":100000000000000000000.5,\"ovf_exp\":18446744073709551616e-10}"
+    let val: std.json.Value = std.json.decode<std.json.Value>(raw)?
+    let doc: std.json.Doc = std.json.Doc.parse(raw)?
+    let root: std.json.DocNode = doc.root()
+
+    let u64_keys: Vec<str> = [
+        "missing", "n", "b", "s", "arr", "obj", "z", "u", "nz", "neg", "fl", "exp", "max", "ovf", "big_ovf",
+        "ovf_fl0", "ovf_fl", "big_ovf_fl", "ovf_exp",
+    ]
+    for k in u64_keys {
+        assert aist_val_u64_outcome(val, k, "count") == aist_doc_u64_outcome(root, k, "count")
+    }
+    assert aist_doc_u64_outcome(root, "max", "count") == AistU64Outcome.Ok { value: .Some(18446744073709551615u64) }
+    assert aist_doc_u64_outcome(root, "ovf", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "count overflow" }
+    assert aist_doc_u64_outcome(root, "ovf_fl0", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+    assert aist_doc_u64_outcome(root, "ovf_fl", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+    assert aist_doc_u64_outcome(root, "big_ovf_fl", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+    assert aist_doc_u64_outcome(root, "ovf_exp", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+    assert aist_doc_u64_outcome(root, "nz", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+    assert aist_doc_u64_outcome(root, "exp", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+    assert aist_doc_u64_outcome(root, "s", "count") == AistU64Outcome.Err { kind: .InvalidOutput, message: "invalid count" }
+
+    let str_keys: Vec<str> = ["missing", "n", "empty", "s", "b", "u", "arr", "obj"]
+    for k in str_keys {
+        assert aist_val_str_outcome(val, k, "name") == aist_doc_str_outcome(root, k, "name")
+    }
+    assert aist_val_str_outcome(val, "u", "name") == AistStrOutcome.Err { kind: .InvalidOutput, message: "invalid name type" }
+
+    let dup_raws: Vec<str> = [
+        "{\"k\":18446744073709551616,\"\\u006b\":null}",
+        "{\"\\u006b\":42,\"k\":null}",
+        "{\"k\":42,\"\\u006b\":18446744073709551616}",
+        "{\"\\u006b\":null,\"k\":18446744073709551616}",
+        "{\"k\":18446744073709551616,\"\\u006b\":7}",
+        "{\"\\u006b\":null,\"k\":7}",
+    ]
+    let want_u64: Vec<AistU64Outcome> = [
+        .Ok { value: .None },
+        .Ok { value: .None },
+        .Err { kind: .InvalidOutput, message: "count overflow" },
+        .Err { kind: .InvalidOutput, message: "count overflow" },
+        .Ok { value: .Some(7u64) },
+        .Ok { value: .Some(7u64) },
+    ]
+    let want_str: Vec<AistStrOutcome> = [
+        .Ok { value: .None },
+        .Ok { value: .None },
+        .Err { kind: .InvalidOutput, message: "invalid name type" },
+        .Err { kind: .InvalidOutput, message: "invalid name type" },
+        .Err { kind: .InvalidOutput, message: "invalid name type" },
+        .Err { kind: .InvalidOutput, message: "invalid name type" },
+    ]
+    for i in 0u64..dup_raws.len() {
+        let dv = std.json.decode<std.json.Value>(dup_raws[i])?
+        let dd = std.json.Doc.parse(dup_raws[i])?
+        let dr = dd.root()
+        let vu = aist_val_u64_outcome(dv, "k", "count")
+        let du = aist_doc_u64_outcome(dr, "k", "count")
+        assert vu == du && vu == want_u64[i]
+        let vs = aist_val_str_outcome(dv, "k", "name")
+        let ds = aist_doc_str_outcome(dr, "k", "name")
+        assert vs == ds && vs == want_str[i]
+    }
+}
+
+test "parse_data_url extracts media_type, charset, and normalized base64 payload" {
+    assert parse_data_url("data:image/png;base64,iVBORw0KGgo=") == .Some(DataUrl {
+        media_type: "image/png",
+        charset: "",
+        data_base64: "iVBORw0KGgo=",
+    })
+    assert parse_data_url("  DATA:Text/Plain;Charset=\"UTF-8\";BASE64,SGVs bG8=\n ") == .Some(DataUrl {
+        media_type: "text/plain",
+        charset: "utf-8",
+        data_base64: "SGVsbG8=",
+    })
+    assert parse_data_url("https://example.com/a.png").is_none()
+    assert parse_data_url("data:text/plain,hello").is_none()
+    assert parse_data_url("data:text/plain;base64,").is_none()
+    assert parse_data_url("data:text/plain;charset=utf-8;charset=latin1;base64,SGVsbG8=").is_none()
+    assert parse_data_url("data:not-a-mime;base64,SGVsbG8=").is_none()
+}
+
+@timeout(ms: 2000)
+test "parse_data_url handles many bare parameters and rejects conflicting charset" {
+    let bare: str = std.text.repeat(";x", 200_000u64)
+    assert parse_data_url("data:image/png${bare};charset=utf-8;base64,QUJD") == .Some(DataUrl {
+        media_type: "image/png",
+        charset: "utf-8",
+        data_base64: "QUJD",
+    })
+    assert parse_data_url("data:image/png${bare};base64,QUJD") == .Some(DataUrl {
+        media_type: "image/png",
+        charset: "",
+        data_base64: "QUJD",
+    })
+    assert parse_data_url("data:text/plain;flag;charset=utf-8;base64,QUJD") == .Some(DataUrl {
+        media_type: "text/plain",
+        charset: "utf-8",
+        data_base64: "QUJD",
+    })
+    assert parse_data_url("data:text/plain;flag;charset=utf-8;other;charset=latin1;base64,QUJD").is_none()
+}
+
+test "find_base64_data_url_bounds and parse_data_url handle quoted params and codecs" {
+    assert find_base64_data_url_bounds("data:image/png;base64,QUJD") == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 14u64,
+        payload_start: 22u64,
+    })
+    assert find_base64_data_url_bounds("DATA:Text/Plain;Charset=UTF-8;BASE64,QUJD") == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 29u64,
+        payload_start: 37u64,
+    })
+    assert find_base64_data_url_bounds("data:;base64,QUJD") == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 5u64,
+        payload_start: 13u64,
+    })
+    assert parse_data_url("data:;base64,QUJD").is_none()
+    assert find_base64_data_url_bounds("data:image/png;base64,").is_none()
+    assert find_base64_data_url_bounds(" data:image/png;base64,QUJD").is_none()
+
+    // Quoted MIME parameter values may contain commas, escaped quotes, and `;base64,`.
+    let quoted_webm: str = "data:video/webm;codecs=\"vp8, opus\";base64,QUJD"
+    assert find_base64_data_url_bounds(quoted_webm) == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 34u64,
+        payload_start: 42u64,
+    })
+    assert find_base64_data_url_bounds("data:text/plain;note=\"a\\\"b;base64,c\";base64,QUJD") == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 36u64,
+        payload_start: 44u64,
+    })
+    assert find_base64_data_url_bounds("data:text/plain;note=\"a\\\\\";base64,QUJD") == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 26u64,
+        payload_start: 34u64,
+    })
+    assert find_base64_data_url_bounds("data:video/webm;codecs=\"vp8, opus;base64,QUJD").is_none()
+    assert find_base64_data_url_bounds("data:text/plain;note=\"unclosed\\").is_none()
+
+    // Unquoted WebM/MIME `codecs=` lists allow commas only between valid codec tokens.
+    let unquoted_webm: str = "data:video/webm;codecs=vp8,opus;base64,QUJD"
+    assert find_base64_data_url_bounds(unquoted_webm) == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 31u64,
+        payload_start: 39u64,
+    })
+    assert find_base64_data_url_bounds("data:video/webm;CODECS=av01.0.04M.08,mp4a.40.2;base64,QUJD") == .Some(DataUrlBounds {
+        header_start: 5u64,
+        marker_start: 46u64,
+        payload_start: 54u64,
+    })
+    assert find_base64_data_url_bounds("data:video/webm;codecs=vp8,;base64,QUJD").is_none()
+    assert find_base64_data_url_bounds("data:video/webm;codecs=,vp8;base64,QUJD").is_none()
+    assert find_base64_data_url_bounds("data:video/webm;codecs=vp8,,opus;base64,QUJD").is_none()
+    assert find_base64_data_url_bounds("data:video/webm;codecs=vp8,hello world;base64,QUJD").is_none()
+
+    // Any other unquoted comma terminates the header as a non-base64 RFC 2397 URL.
+    assert find_base64_data_url_bounds("data:text/plain,hello;base64,world").is_none()
+    assert find_base64_data_url_bounds("data:text/plain;charset=utf-8,hello;base64,world").is_none()
+    assert parse_data_url("data:text/plain,hello;base64,world").is_none()
+
+    assert parse_data_url(quoted_webm) == .Some(DataUrl {
+        media_type: "video/webm",
+        charset: "",
+        data_base64: "QUJD",
+    })
+    assert parse_data_url(unquoted_webm) == .Some(DataUrl {
+        media_type: "video/webm",
+        charset: "",
+        data_base64: "QUJD",
+    })
+    assert parse_data_url("data:text/plain;note=\"a;charset=latin1\";charset=utf-8;base64,QUJD") == .Some(DataUrl {
+        media_type: "text/plain",
+        charset: "utf-8",
+        data_base64: "QUJD",
+    })
+}
+
+test "ais_parse_u64_opt rejects leading plus and non-digit input" {
+    assert ais_parse_u64_opt("0") == .Some(0u64)
+    assert ais_parse_u64_opt("42") == .Some(42u64)
+    assert ais_parse_u64_opt("18446744073709551615") == .Some(18_446_744_073_709_551_615u64)
+    assert ais_parse_u64_opt("").is_none()
+    assert ais_parse_u64_opt("+").is_none()
+    assert ais_parse_u64_opt("+0").is_none()
+    assert ais_parse_u64_opt("+5").is_none()
+    assert ais_parse_u64_opt("-1").is_none()
+    assert ais_parse_u64_opt(" 5").is_none()
+    assert ais_parse_u64_opt("18446744073709551616").is_none()
+}

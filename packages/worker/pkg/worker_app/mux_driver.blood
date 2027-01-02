@@ -194,7 +194,7 @@ pub fn MuxDriver.on_encrypted_frame(
     mut pm: worker_engine.ProcessManager,
     ct: [u8],
     mut out_frames: Vec<Vec<u8>>,
-) needs { std.sys.Process, std.sys.Fs } fails { worker_proto.FrameError, worker_proto.MuxError } {
+) needs { std.sys.Process, std.sys.Fs, std.sys.Env } fails { worker_proto.FrameError, worker_proto.MuxError } {
     let pt = sess.decrypt_raw(ct)?
     if d.v3_fallback || !worker_proto.is_mux_frame(pt.view_of()) {
         d.v3_fallback = true

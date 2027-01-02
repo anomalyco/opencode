@@ -1,8 +1,11 @@
+// #region docs
 import { NodeFileSystem } from "@effect/platform-node"
-import { Effect, Stream } from "effect"
-import { fileURLToPath } from "node:url"
+import { Effect } from "effect"
 import { AI, ai } from "@opencode/ai/effect"
 import { openai } from "@opencode/ai/providers"
+// #endregion
+import { Stream } from "effect"
+import { fileURLToPath } from "node:url"
 
 // #region transcription
 const model = openai().transcription("gpt-4o-mini-transcribe")
@@ -19,5 +22,22 @@ export const program = Effect.gen(function* () {
   return { text, streamed }
 }).pipe(Effect.provide(NodeFileSystem.layer))
 // #endregion
+
+export async function docsExample() {
+  // #region docs
+  const program = Effect.gen(function* () {
+    const audio = yield* ai.media.file("./hello.mp3")
+    const { text } = yield* ai.transcription.generate({
+      model: openai().transcription("gpt-transcribe"),
+      audio,
+      language: "en",
+    })
+    return text
+  })
+
+  const text = await Effect.runPromise(program.pipe(Effect.provide([AI.layerFetch, NodeFileSystem.layer])))
+  console.log(text)
+  // #endregion
+}
 
 if (import.meta.main) console.log(await Effect.runPromise(program.pipe(Effect.provide(AI.layerFetch))))

@@ -316,6 +316,9 @@ import type {
   ExperimentalDeviceRemoveOutput,
   ExperimentalDeviceAddInput,
   ExperimentalDeviceAddOutput,
+  ExperimentalDeviceSelfWorkerRegisterInput,
+  ExperimentalDeviceSelfWorkerRegisterOutput,
+  ExperimentalDeviceSelfWorkerRemoveOutput,
   ExperimentalDeviceUpdateInput,
   ExperimentalDeviceUpdateOutput,
   ExperimentalPairCancelInput,
@@ -2091,6 +2094,22 @@ const EndpointExperimentalDeviceAdd = (raw: RawClient["server.experimental"]) =>
     ),
   )
 
+const EndpointExperimentalDeviceSelfWorkerRegister =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceSelfWorkerRegisterInput) =>
+    preserveEffect<ExperimentalDeviceSelfWorkerRegisterOutput>()(
+      raw["device.self.worker.register"]({
+        payload: { key: input["key"], name: input["name"], platform: input["platform"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalDeviceSelfWorkerRemove = (raw: RawClient["server.experimental"]) => () =>
+  preserveEffect<ExperimentalDeviceSelfWorkerRemoveOutput>()(
+    raw["device.self.worker.remove"]({}).pipe(Effect.mapError(mapClientError)),
+  )
+
 const EndpointExperimentalDeviceUpdate =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalDeviceUpdateInput) =>
     preserveEffect<ExperimentalDeviceUpdateOutput>()(
@@ -2334,6 +2353,12 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     list: EndpointExperimentalDeviceList(raw),
     remove: EndpointExperimentalDeviceRemove(raw),
     add: EndpointExperimentalDeviceAdd(raw),
+    self: {
+      worker: {
+        register: EndpointExperimentalDeviceSelfWorkerRegister(raw),
+        remove: EndpointExperimentalDeviceSelfWorkerRemove(raw),
+      },
+    },
     update: EndpointExperimentalDeviceUpdate(raw),
     file: {
       ticket: EndpointExperimentalDeviceFileTicket(raw),

@@ -333,6 +333,38 @@ test("split eligibility uses the columns remaining beside vertical session tabs"
   expect(setup.requests.diff).toHaveLength(1)
 })
 
+test.each([
+  { sidebar: "auto", key: "escape" },
+  { sidebar: "auto", key: "ctrl+c" },
+  { sidebar: "hide", key: "escape" },
+] as const)("closing the narrow sidebar overlay with $key keeps the $sidebar preference", async (input) => {
+  await using state = await tmpdir()
+  await using setup = await createSessionFixture(state.path, { width: 100, sidebar: input.sidebar })
+  await ready(setup)
+  // With tabs off, only the sidebar shows the session title.
+  const visible = (frame: string) => frame.includes("Panel fixture")
+  expect(visible(setup.captureCharFrame())).toBe(false)
+
+  setup.mockInput.pressKey("x", { ctrl: true })
+  setup.mockInput.pressKey("b")
+  await setup.waitForFrame(visible)
+  if (input.key === "escape") setup.mockInput.pressEscape()
+  if (input.key === "ctrl+c") setup.mockInput.pressKey("c", { ctrl: true })
+  await setup.waitForFrame((frame) => !visible(frame))
+  expect(setup.config().session?.sidebar).toBe(input.sidebar)
+
+  setup.resize(160, 36)
+  await setup.waitFor(() => setup.renderer.width === 160)
+  await setup.waitForFrame((frame) => visible(frame) === (input.sidebar === "auto"))
+
+  // A docked sidebar still saves the toggle.
+  setup.mockInput.pressKey("x", { ctrl: true })
+  setup.mockInput.pressKey("b")
+  const toggled = input.sidebar === "auto" ? "hide" : "auto"
+  await setup.waitForFrame((frame) => visible(frame) === (toggled === "auto"))
+  await setup.waitFor(() => setup.config().session?.sidebar === toggled)
+})
+
 test("panel focus, scrolling, and fullscreen use customized keys", async () => {
   await using state = await tmpdir()
   await using setup = await createSessionFixture(state.path, {
@@ -557,6 +589,7 @@ async function createSessionFixture(
     keybinds?: Config.Info["keybinds"]
     permission?: boolean
     form?: boolean
+    sidebar?: NonNullable<Config.Info["session"]>["sidebar"]
   } = {},
 ) {
   // Drafts survive app disposal in memory, so each production app needs its own session identity.
@@ -608,7 +641,7 @@ async function createSessionFixture(
     config: {
       animations: false,
       tabs: input.tabs ?? { enabled: false },
-      session: { sidebar: "hide" },
+      session: { sidebar: input.sidebar ?? "hide" },
       // Keep patch geometry stable while testing host presentation changes, not split/unified diff layout.
       diffs: { tree: false, view: "unified", ...input.diffs },
       keybinds: { "diff.open": "f6", ...input.keybinds },
