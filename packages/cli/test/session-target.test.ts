@@ -54,6 +54,28 @@ describe("session target resolver", () => {
     expect(target).toMatchObject({ session: { id: "ses_chosen" }, resume: false })
   })
 
+  test("rejects whitespace and control characters in explicit IDs before requesting a Session", async () => {
+    const client = OpenCode.make({ baseUrl: "https://opencode.test" })
+    const get = spyOn(client.session, "get")
+    const create = spyOn(client.session, "create")
+
+    for (const id of [
+      "ses_abc\nses_abc",
+      "ses_abc def",
+      "ses_abc\tdef",
+      "ses_abc\u0000def",
+      "ses_abc\u007fdef",
+      "ses_abc\u0085def",
+      "ses_abc\u00a0def",
+    ]) {
+      await expect(resolveSessionTarget({ client, session: id, prepare })).rejects.toThrow(
+        "Session ID must not contain whitespace or control characters",
+      )
+    }
+    expect(get).not.toHaveBeenCalled()
+    expect(create).not.toHaveBeenCalled()
+  })
+
   test("does not create a missing explicit Session to fork", async () => {
     const client = OpenCode.make({ baseUrl: "https://opencode.test" })
     spyOn(client.session, "get").mockRejectedValue({ _tag: "SessionNotFoundError" })
