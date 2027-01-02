@@ -843,6 +843,40 @@ async fn a_standalone_server_reports_its_url_and_ends_with_its_lease() {
     until(|| !alive(pid), "standalone exit").await;
 }
 
+#[tokio::test]
+async fn shutdown_lets_a_ready_server_finish_after_lease_eof() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let (gate, stopped) = (dir.path().join("gate"), dir.path().join("stopped"));
+    // No SIGTERM handler: a signal ends the child before it writes `stopped`.
+    let script = format!(
+        "printf '{{\"url\":\"http://127.0.0.1:1\"}}\\n'; read _ || true; while [ ! -e '{}' ]; do :; done; : > '{}'",
+        gate.display(),
+        stopped.display()
+    );
+    let server = standalone::start(&["sh".into(), "-c".into(), script.into()], dir.path(), false).await.unwrap();
+    let stop = server.shutdown();
+    tokio::pin!(stop);
+    tokio::select! {
+        biased;
+        () = &mut stop => {}
+        () = std::future::ready(()) => { std::fs::write(&gate, b"").unwrap(); stop.await; }
+    }
+    assert!(stopped.exists());
+}
+
+#[tokio::test]
+async fn drop_drains_stdout_while_waiting_for_shutdown() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let stopped = dir.path().join("stopped");
+    let script = format!(
+        "printf '{{\"url\":\"http://127.0.0.1:1\"}}\\n'; read _ || true; dd if=/dev/zero bs=65536 count=4 2>/dev/null && : > '{}'",
+        stopped.display()
+    );
+    let server = standalone::start(&["sh".into(), "-c".into(), script.into()], dir.path(), false).await.unwrap();
+    drop(server);
+    assert!(stopped.exists());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_standalone_server_that_exits_early_is_an_error() {
     let dir = opencode_util::temp::tempdir().unwrap();
