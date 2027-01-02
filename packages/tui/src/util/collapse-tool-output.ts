@@ -84,8 +84,8 @@ function collapseTail(output: string, maxLines: number, maxChars: number) {
   const lines = output.split("\n")
   if (lines.length <= maxLines && Array.from(output).length <= maxChars) return output
 
-  const count = Math.max(1, lines.length - Math.max(0, maxLines - 1))
-  const label = `(${count} earlier ${count === 1 ? "line" : "lines"})`
+  const count = maxLines <= 1 ? (lines.length > 1 ? lines.length : 0) : lines.length - (maxLines - 1)
+  const label = count > 0 ? `(${count} earlier ${count === 1 ? "line" : "lines"})` : "(earlier output omitted)"
   if (maxLines <= 1) return label
 
   const preview = Array.from(lines.slice(-(maxLines - 1)).join("\n"))
