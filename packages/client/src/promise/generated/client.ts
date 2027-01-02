@@ -446,7 +446,8 @@ interface RequestDescriptor {
   readonly binary?: true
 }
 
-const maxSseEventBytes = 16 * 1024 * 1024
+// Limit each normalized frame in UTF-16 code units, excluding the blank-line delimiter.
+const maxSseEventLength = 16 * 1024 * 1024
 
 export function make(options: ClientOptions) {
   const fetch = options.fetch ?? globalThis.fetch
@@ -535,7 +536,6 @@ export function make(options: ClientOptions) {
           }
           if (!next.done) requestOptions?.onActivity?.()
           buffer += decoder.decode(next.value, { stream: !next.done })
-          if (buffer.length > maxSseEventBytes) throw new ClientError("SseEventTooLarge")
           const trailingCarriageReturn = !next.done && buffer.endsWith("\r")
           if (trailingCarriageReturn) buffer = buffer.slice(0, -1)
           buffer = buffer.replaceAll("\r\n", "\n").replaceAll("\r", "\n")
@@ -543,6 +543,7 @@ export function make(options: ClientOptions) {
           if (next.done && buffer !== "") buffer += "\n\n"
           let boundary = buffer.indexOf("\n\n")
           while (boundary >= 0) {
+            if (boundary > maxSseEventLength) throw new ClientError("SseEventTooLarge")
             const block = buffer.slice(0, boundary)
             buffer = buffer.slice(boundary + 2)
             const data = block
@@ -558,6 +559,8 @@ export function make(options: ClientOptions) {
             }
             boundary = buffer.indexOf("\n\n")
           }
+          const pending = buffer.endsWith("\n\r") ? 2 : buffer.endsWith("\n") || buffer.endsWith("\r") ? 1 : 0
+          if (buffer.length - pending > maxSseEventLength) throw new ClientError("SseEventTooLarge")
           if (next.done) return
         }
       } finally {
