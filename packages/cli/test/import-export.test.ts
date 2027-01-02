@@ -94,6 +94,69 @@ test.concurrent("export is raw by default and supports explicit sanitization", a
   }
 }, 15_000)
 
+test.concurrent("metrics export requests sanitization and excludes transcript data", async () => {
+  const sanitization: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url)
+      if (url.pathname === "/api/info") return status()
+      if (url.pathname === `/api/experimental/session/${info.id}/export`) {
+        sanitization.push(url.searchParams.get("sanitize") ?? "")
+        return Response.json({
+          data: {
+            info,
+            messages: [
+              ...transfer.messages,
+              {
+                id: "msg_local",
+                type: "assistant",
+                agent: "build",
+                model: { providerID: "ollama", id: "qwen3" },
+                content: [{ type: "text", text: "private response" }],
+                credentialID: "private credential",
+                time: { created: 100, streamed: 300, completed: 500 },
+              },
+            ],
+          },
+        })
+      }
+      return new Response("Not found", { status: 404 })
+    },
+  })
+
+  try {
+    const [stdout, , exitCode] = await run([
+      "session",
+      "export",
+      info.id,
+      "--metrics",
+      "--server",
+      server.url.toString(),
+    ])
+    expect(exitCode).toBe(0)
+    expect(sanitization).toEqual(["true"])
+    expect(JSON.parse(stdout)).toMatchObject({
+      sessionID: info.id,
+      operations: [
+        {
+          operationID: "msg_local",
+          model: { providerID: "ollama", id: "qwen3", variant: null },
+          durationMs: 400,
+          responseDurationMs: 200,
+          tokens: null,
+          storedCostUSD: null,
+        },
+      ],
+    })
+    expect(stdout).not.toContain("private")
+    expect(stdout).not.toContain("First")
+    expect(stdout).not.toContain("Exported session")
+  } finally {
+    await server.stop(true)
+  }
+}, 15_000)
+
 test.concurrent("export requires a session outside an interactive terminal", async () => {
   const server = Bun.serve({
     port: 0,

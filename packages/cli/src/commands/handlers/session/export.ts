@@ -7,6 +7,7 @@ import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
 import { ServerConnection } from "../../../services/server-connection"
 import { errorMessage } from "../../../util/error"
+import { sessionMetrics } from "../../../util/session-metrics"
 
 export default Runtime.handler(
   Commands.commands.session.commands.export,
@@ -68,10 +69,12 @@ export default Runtime.handler(
           })
       if (!sessionID) return
       const data = yield* Effect.tryPromise({
-        try: () => client.experimental.session.export({ sessionID, sanitize: input.sanitize }),
+        try: () => client.experimental.session.export({ sessionID, sanitize: input.sanitize || input.metrics }),
         catch: (cause) => cause,
       })
-      process.stdout.write(JSON.stringify(data, null, 2) + EOL)
+      process.stdout.write(
+        JSON.stringify(input.metrics ? sessionMetrics(sessionID, data.messages) : data, null, 2) + EOL,
+      )
     }).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {
