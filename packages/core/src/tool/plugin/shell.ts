@@ -273,6 +273,7 @@ const notify = Effect.fnUntraced(function* (
           state: info.status,
           text,
           output,
+          ...(ShellPersistent.isMarked(info.metadata) ? ShellPersistent.marked : {}),
         }),
       })
       .pipe(

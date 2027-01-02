@@ -23,7 +23,10 @@ export type Period = {
 }
 
 export type Deps = {
-  readonly store: Pick<SessionStore.Interface, "get" | "turnFinalAssistantsAfter" | "release">
+  readonly store: Pick<
+    SessionStore.Interface,
+    "get" | "turnFinalAssistantsAfter" | "heldReportAssistantsAfter" | "release"
+  >
   readonly jobs: Job.Interface
   readonly inbox: Inbox
   /** Starts the parent's drain if its doorbell rings; the report's admission already rang it. */
@@ -131,9 +134,11 @@ export const make = (deps: Deps) => {
       return { status: "cancelled", body: "Subagent cancelled" }
     }
     // A corrupt message row must not abort the release or skip the outbox row.
-    const assistants = yield* deps.store
-      .turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
-      .pipe(Effect.result)
+    const assistants = yield* (
+      outcome.type === "succeeded" && wasHeld && startedSeq !== undefined
+        ? deps.store.heldReportAssistantsAfter({ sessionID, afterSeq: startedSeq })
+        : deps.store.turnFinalAssistantsAfter({ sessionID, afterSeq: startedSeq })
+    ).pipe(Effect.result)
     if (outcome.type !== "succeeded") {
       // Without a start boundary (e.g. a cursorless row restored on restart), avoid replaying the whole session.
       const selected =

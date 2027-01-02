@@ -33,6 +33,7 @@ import { SessionStopTree } from "@opencode/core/session/stop-tree"
 import { SubagentCompletion } from "@opencode/core/session/subagent-completion"
 import { SessionStore } from "@opencode/core/session/store"
 import { SubagentJob } from "@opencode/core/session/subagent-job"
+import { ShellResult } from "@opencode/core/shell/result"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Cause, Context, DateTime, Deferred, Effect, Exit, Fiber, Layer, Schema, Scope } from "effect"
 import { TestClock } from "effect/testing"
@@ -776,6 +777,7 @@ describe("SubagentReport joined settlement", () => {
   it.effect("unholds through prepare when a held subagent wakes after owned work completes", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
+      const bus = yield* Bus.Service
       const jobs = yield* Job.Service
       const parent = sessionID("ses_join_unhold_parent")
       const child = sessionID("ses_join_unhold_child")
@@ -807,6 +809,10 @@ describe("SubagentReport joined settlement", () => {
       // clears the outbox row (matching production notifiers); settle consumes the wake and reports once.
       yield* Deferred.succeed(shellDone, undefined)
       yield* jobs.wait({ id: shell.id })
+      yield* bus.publish(SessionEvent.Synthetic, {
+        sessionID: child,
+        ...ShellResult.notification({ jobID: shell.id, shellID: shell.id, command: "bun test", state: "completed", text: "done" }),
+      })
       yield* execution.wake(child)
       yield* jobs.completeBackground(shell.notificationID)
       yield* execution.awaitIdle(child)
@@ -815,11 +821,101 @@ describe("SubagentReport joined settlement", () => {
       expect(reports).toHaveLength(1)
       const body = text(reports[0])
       expect(body).toContain('state="completed"')
-      expect(body).toContain("Before wait")
+      expect(body).not.toContain("Before wait")
       expect(body).toContain("After completion")
       expect(body).not.toContain("Background work still running:")
       yield* jobs.wait({ id: child })
       expect((yield* jobs.get(child))?.status).toBeUndefined()
+    }),
+  )
+
+  it.effect("omits held pause turns superseded by an owned background-result wake", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const store = yield* SessionStore.Service
+      const jobs = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_join_omit_parent")
+      yield* seedSessions(database, [parent])
+      const report = SubagentReport.make({
+        store,
+        jobs,
+        inbox,
+        poke: () => Effect.void,
+        draining: Effect.succeed(new Set()),
+        isActive: () => Effect.succeed(false),
+      })
+      const cm = { source: "codemode", jobID: "cm_1", state: "completed" }
+      const watch = { source: "console.watch" }
+      const userShell = { source: "shell", shellID: "sh_u", state: "completed" }
+      const persistent = ShellResult.notification({
+        shellID: "sh_p",
+        jobID: "sh_p",
+        command: "serve",
+        state: "completed",
+        text: "done",
+        persistent: true,
+      }).metadata
+      type Turn = readonly ["u" | "uu" | Record<string, unknown>, string]
+      const cases: ReadonlyArray<readonly [string, ReadonlyArray<Turn>, string, string?]> = [
+        ["multi_wait", [["u", "Wait 1"], [cm, "Wait 2"], [cm, "Final"]], "Final"],
+        ["steered_initial_followup", [["uu", "Answered steer"], [cm, "Tests passed"]], "Answered steer\n\nTests passed"],
+        [
+          "followup_and_watch",
+          [["u", "Wait"], ["u", "Follow-up"], [cm, "Final"], [watch, "Noted"]],
+          "Follow-up\n\nFinal\n\nNoted",
+        ],
+        ["persistent_shell", [["u", "Report"], [persistent, "Exited"]], "Report\n\nExited"],
+        ["user_shell", [["u", "Report"], [userShell, "Ack"]], "Report\n\nAck"],
+        ["blank_final_fallback", [["u", "Wait"], [cm, "Report"], [cm, "   "]], "Report"],
+        [
+          "failed_keeps_prior",
+          [["u", "Wait"], [cm, "Partial"]],
+          "Subagent failed before completing its background work: boom\n\nPrior output (partial, written before failure):\nWait\n\nPartial",
+          "boom",
+        ],
+      ]
+      const time = { created: DateTime.makeUnsafe(0) }
+      const insert = (child: SessionID, seq: number, info: SessionMessage.Info) => {
+        const { id: _, type, ...data } = encodeMessage(info)
+        return database.db
+          .insert(SessionMessageTable)
+          .values({ id: info.id, session_id: child, type, seq, time_created: 0, data })
+          .run()
+          .pipe(Effect.orDie)
+      }
+      for (const [name, turns, expected, failure] of cases) {
+        const child = sessionID(`ses_join_omit_${name}`)
+        yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: name })
+        let seq = 2
+        for (const [wake, reply] of turns) {
+          const wakeID = SessionMessage.ID.make(`msg_seed_${child}_${seq}`)
+          yield* insert(
+            child,
+            seq++,
+            wake === "u" || wake === "uu"
+              ? SessionMessage.User.make({ id: wakeID, type: "user", text: "go", time })
+              : SessionMessage.Synthetic.make({ id: wakeID, type: "synthetic", text: "notice", metadata: wake, time }),
+          )
+          if (wake === "uu") {
+            yield* seedAssistant(database, child, seq++, "step")
+            const steerID = SessionMessage.ID.make(`msg_seed_${child}_${seq}`)
+            yield* insert(child, seq++, SessionMessage.User.make({ id: steerID, type: "user", text: "also", time }))
+          }
+          yield* seedAssistant(database, child, seq++, reply)
+          const idleID = SessionMessage.ID.make(`msg_seed_${child}_${seq}`)
+          yield* insert(child, seq++, SessionMessage.Idle.make({ id: idleID, type: "idle", outcome: "succeeded", time }))
+        }
+        yield* report.restoreHeld(child, 1)
+        const outcome = failure ? ({ type: "failed", error: { message: failure } } as const) : ({ type: "succeeded" } as const)
+        const settlement = yield* report.prepare(child, outcome)
+        yield* settlement.commit()
+        yield* settlement.deliver
+        const latest = (yield* SessionInbox.list(database.db, parent)).at(-1)
+        expect(text(latest)).toBe(
+          `<background-result kind="subagent" sessionID="${child}" state="${failure ? "error" : "completed"}" description="${name}">\n${expected}\n</background-result>`,
+        )
+      }
     }),
   )
 

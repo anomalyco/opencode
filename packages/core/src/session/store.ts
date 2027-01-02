@@ -9,6 +9,7 @@ import { AbsolutePath, PositiveInt, RelativePath } from "@opencode/schema/schema
 import { Database } from "../database/database.js"
 import { ProjectTable } from "../project/sql.js"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { BackgroundResult } from "./background-result.js"
 import { SessionHistory } from "./history.js"
 import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
@@ -83,6 +84,17 @@ export interface Interface {
   readonly turnFinalAssistantsAfter: (input: {
     readonly sessionID: Session.ID
     readonly afterSeq?: number
+  }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
+  /**
+   * Like {@link turnFinalAssistantsAfter} for a completed held subagent report, omitting
+   * earlier idle-delimited turns superseded by a later non-persistent background-result
+   * wake whose own turn produced non-whitespace text. Turns that received a follow-up
+   * user prompt, and turns after the last such wake (such as a non-background notice),
+   * are kept.
+   */
+  readonly heldReportAssistantsAfter: (input: {
+    readonly sessionID: Session.ID
+    readonly afterSeq: number
   }) => Effect.Effect<ReadonlyArray<SessionMessage.Assistant>, MessageDecodeError>
   readonly message: (
     messageID: SessionMessage.ID,
@@ -183,6 +195,25 @@ const layer = Layer.effect(
 
     const messageRow = (messageID: SessionMessage.ID) =>
       db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, messageID)).get().pipe(Effect.orDie)
+
+    const loadCompletedAssistants = Effect.fnUntraced(function* (ids: ReadonlyArray<SessionMessage.ID>) {
+      if (ids.length === 0) return []
+      const rows = yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(
+          and(
+            sql`${SessionMessageTable.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
+            completedAssistant,
+          ),
+        )
+        .orderBy(asc(SessionMessageTable.seq))
+        .all()
+        .pipe(Effect.orDie)
+      if (rows.length === 0) return []
+      const messages = yield* SessionHistory.decodeMessageRows(db, rows)
+      return messages.filter((message): message is SessionMessage.Assistant => message.type === "assistant")
+    })
 
     return Service.of({
       get: Effect.fnUntraced(function* (sessionID) {
@@ -335,22 +366,42 @@ const layer = Layer.effect(
         const ids = headers.flatMap((row, index) =>
           row.type === "assistant" && headers[index + 1]?.type !== "assistant" ? [row.id] : [],
         )
-        if (ids.length === 0) return []
-        const rows = yield* db
-          .select()
+        return yield* loadCompletedAssistants(ids)
+      }),
+      heldReportAssistantsAfter: Effect.fn("SessionStore.heldReportAssistantsAfter")(function* (input) {
+        // Extract metadata only for synthetic rows so assistant payloads, parts, and blobs stay untouched.
+        const headers = yield* db
+          .select({
+            id: SessionMessageTable.id,
+            type: SessionMessageTable.type,
+            metadata: sql<unknown>`CASE WHEN ${SessionMessageTable.type} = 'synthetic' THEN json_extract(${SessionMessageTable.data}, '$.metadata') END`,
+          })
           .from(SessionMessageTable)
           .where(
             and(
-              sql`${SessionMessageTable.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`,
-              completedAssistant,
+              eq(SessionMessageTable.session_id, input.sessionID),
+              inArray(SessionMessageTable.type, ["assistant", "idle", "user", "synthetic"]),
+              gt(SessionMessageTable.seq, input.afterSeq),
             ),
           )
           .orderBy(asc(SessionMessageTable.seq))
           .all()
           .pipe(Effect.orDie)
-        if (rows.length === 0) return []
-        const messages = yield* SessionHistory.decodeMessageRows(db, rows)
-        return messages.filter((message): message is SessionMessage.Assistant => message.type === "assistant")
+        const turns = groupReportTurns(headers)
+        const select = (from: number) =>
+          turns.filter((turn, index) => index >= from || turn.userFollowUp).map((turn) => turn.finalID)
+        const lastBg = turns.findLastIndex((turn, index) => index > 0 && turn.background)
+        if (lastBg === -1) return yield* loadCompletedAssistants(turns.map((turn) => turn.finalID))
+        const kept = yield* loadCompletedAssistants(select(lastBg))
+        if (kept.some((message) => message.id === turns[lastBg]?.finalID && hasAssistantText(message)))
+          return kept.filter(hasAssistantText)
+        // The latest background-woken turn had no visible text; load once and fall back to the newest earlier one.
+        const all = yield* loadCompletedAssistants(turns.map((turn) => turn.finalID))
+        const withText = new Set(all.filter(hasAssistantText).map((message) => message.id))
+        const fallback = turns.findLastIndex((turn, index) => index > 0 && turn.background && withText.has(turn.finalID))
+        if (fallback === -1) return all
+        const allowed = new Set(select(fallback))
+        return all.filter((message) => allowed.has(message.id) && withText.has(message.id))
       }),
       message: Effect.fn("SessionStore.message")(function* (messageID) {
         const row = yield* messageRow(messageID)
@@ -487,4 +538,55 @@ function titlePattern(search: string) {
     return "*?[".includes(char) ? `[${char}]` : char
   })
   return `*${chars.join("")}*`
+}
+
+function hasAssistantText(message: SessionMessage.Assistant) {
+  return message.content.some((part) => part.type === "text" && part.text.trim().length > 0)
+}
+
+function groupReportTurns(
+  headers: ReadonlyArray<{
+    readonly id: SessionMessage.ID
+    readonly type: SessionMessage.Type
+    readonly metadata: unknown
+  }>,
+) {
+  const turns: Array<{
+    readonly finalID: SessionMessage.ID
+    readonly background: boolean
+    readonly userFollowUp: boolean
+  }> = []
+  let finalID: SessionMessage.ID | undefined
+  let background = false
+  let user = false
+  let userFollowUp = false
+  const flush = () => {
+    if (finalID !== undefined) turns.push({ finalID, background, userFollowUp })
+    finalID = undefined
+    background = false
+    user = false
+    userFollowUp = false
+  }
+  for (const row of headers) {
+    if (row.type === "idle") {
+      flush()
+      continue
+    }
+    if (row.type === "assistant") {
+      finalID = row.id
+      continue
+    }
+    if (row.type === "user") {
+      // Any user prompt after the initial prompt (including one steered before the first idle) is a follow-up.
+      if (turns.length > 0 || finalID !== undefined || user) userFollowUp = true
+      user = true
+      continue
+    }
+    // Only a notice before the turn's first assistant step proves the job existed before this turn began;
+    // later synthetics are mid-turn continuations or jobs this turn may have started itself.
+    if (row.type === "synthetic" && finalID === undefined && BackgroundResult.isOwnedMetadataJson(row.metadata))
+      background = true
+  }
+  flush()
+  return turns
 }

@@ -4293,7 +4293,7 @@ describe("ShellTool persistent shells", () => {
               shellID,
               state: "completed",
             })
-            expect(notice?.payload.metadata).not.toHaveProperty("persistent")
+            expect(notice?.payload.metadata).toHaveProperty("persistent", true)
           }
           expect(
             (yield* jobs.pendingBackground).filter(
@@ -4463,7 +4463,7 @@ describe("ShellTool.notify persistent shells", () => {
         expect(reported[0]?.resume).not.toBe(false)
         expect(reported[0]?.text).toContain('<background-result kind="shell"')
         expect(reported[0]?.text).toContain("serve")
-        expect(reported[0]?.metadata).not.toHaveProperty("persistent")
+        expect(reported[0]?.metadata).toHaveProperty("persistent", true)
         const shellID = reported[0]?.metadata?.shellID
         expect(shellID).toEqual(expect.any(String))
         expect((yield* jobs.pendingBackground).filter((item) => item.id === shellID)).toEqual([])
@@ -4472,6 +4472,7 @@ describe("ShellTool.notify persistent shells", () => {
         expect(unchanged).toMatchObject([{ sessionID: reportedChild.id }])
         expect(unchanged[0]?.resume).not.toBe(false)
         expect(unchanged[0]?.text).toContain('<background-result kind="shell"')
+        expect(unchanged[0]?.metadata).not.toHaveProperty("persistent")
 
         const main = yield* sessions.create({
           title: "notify-main",
