@@ -929,7 +929,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
     }
   }
 
-  const mainTool = (item: SessionMessageAssistantTool, active?: Record<string, unknown>) => {
+  const mainTool = (item: SessionMessageAssistantTool) => {
     const tool = normalizeTool(item)
     if (tool.name !== "subagent" || tool.state.status === "streaming") return
     const found = childSessionID(record(tool.state.metadata))
@@ -937,10 +937,11 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
     const child = admitChild(found.sessionID)
     if (!child) return
     applyMeta(child, record(tool.state.input))
-    if (child.status === "running") {
-      const running = found.running && (!active || found.sessionID in active)
-      child.status = running ? "running" : "completed"
-    }
+    // Only downgrade a running child to completed when the tool metadata
+    // explicitly reports it is no longer running. Absence from the active-session
+    // map during hydration is not a completion signal; the child's own terminal
+    // execution event gates the transition.
+    if (child.status === "running" && !found.running) child.status = "completed"
     touch(child, tool.time.completed ?? tool.time.created)
   }
 
@@ -1027,7 +1028,7 @@ export function createSubagentTracker(input: SubagentTrackerInput): SubagentTrac
       for (const message of next.messages) {
         if (message.type !== "assistant") continue
         for (const item of message.content) {
-          if (item.type === "tool") mainTool(item, next.active)
+          if (item.type === "tool") mainTool(item)
         }
       }
       // Family index: adopt children directly from the current session list so
