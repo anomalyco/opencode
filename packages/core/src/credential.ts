@@ -33,6 +33,10 @@ export const Event = Credential.Event
 export const expiring = (value: OAuth, now: number, margin: Duration.Input = Duration.minutes(5)) =>
   value.expires !== 0 && value.expires <= now + Duration.toMillis(margin)
 
+// Stays under the 3 seconds a private server gets to stop before it is killed (`STOP_TIMEOUT` in the CLI's
+// standalone.ts).
+const SHUTDOWN_GRACE = Duration.seconds(2)
+
 /**
  * The credential a refused refresh leaves: still selected, so no other account takes over, but unusable until a new
  * sign-in replaces it.
@@ -68,6 +72,7 @@ export interface Interface {
    * failure. The row is read again under the lock: if `stale` is false, another caller already refreshed it and
    * that row is returned. If the row changes while `refresh` runs, the stored row wins. Resolves undefined when
    * the credential is gone. A caller fails after 30 seconds, but a refresh that answers later is still saved.
+   * Shutdown waits up to 2 seconds for a request already sent, so its result is saved too.
    */
   readonly refresh: (
     id: ID,
@@ -103,8 +108,21 @@ const layer = Layer.effect(
     const db = (yield* Database.Service).db
     const bus = yield* Bus.Service
     const flock = yield* EffectFlock.Service
-    const scope = yield* Effect.scope
     const pending = new Map<ID, Fiber.Fiber<OAuth | undefined, unknown>>()
+    // Refreshes whose request may have reached the issuer, unlike those still waiting for the file lock.
+    const requested = new Set<ID>()
+    // A server that rotates refresh tokens has already replaced the stored one. Dropping its answer would leave every
+    // process sharing the database with a used token, which can revoke the whole sign-in.
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(
+        Array.from(pending),
+        ([id, fiber]) =>
+          (requested.has(id) ? Fiber.await(fiber).pipe(Effect.timeoutOption(SHUTDOWN_GRACE)) : Effect.void).pipe(
+            Effect.andThen(Fiber.interrupt(fiber)),
+          ),
+        { concurrency: "unbounded", discard: true },
+      ),
+    )
     // Rows written before v2.1 may carry the old key credential shape.
     const decode = Schema.decodeUnknownSync(CredentialLegacy.Value)
     const stored = (row: typeof CredentialTable.$inferSelect) => {
@@ -162,12 +180,18 @@ const layer = Layer.effect(
             restore(Fiber.join(fiber).pipe(Effect.timeout("30 seconds")))
           const current = pending.get(id)
           if (current) return yield* join(current)
-          // The global scope owns the operation, not the first Session or Location waiting for it.
+          // The layer owns the operation, not the first Session or Location waiting for it. It is detached because the
+          // scope would interrupt it before the finalizer above could wait for it.
           // The file lock extends this to other processes sharing the database.
           const fiber = yield* operation.pipe(
             flock.withLock(`credential-refresh:${id}`),
-            Effect.ensuring(Effect.sync(() => pending.delete(id))),
-            Effect.forkIn(scope),
+            Effect.ensuring(
+              Effect.sync(() => {
+                pending.delete(id)
+                requested.delete(id)
+              }),
+            ),
+            Effect.forkDetach,
           )
           pending.set(id, fiber)
           return yield* join(fiber)
@@ -188,6 +212,7 @@ const layer = Layer.effect(
             // Callers stop waiting after 30 seconds, but the refresh runs on: its request may already have reached a
             // server that rotates refresh tokens, so its result must still be saved. This longer bound only frees the
             // lock when the token endpoint never answers.
+            requested.add(id)
             const value = yield* input.refresh(current.value).pipe(Effect.timeout("5 minutes"))
             const latest = yield* service.get(id)
             if (latest?.value.type !== "oauth") return undefined
