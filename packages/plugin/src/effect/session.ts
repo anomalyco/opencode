@@ -58,6 +58,67 @@ export interface SessionCompaction extends SessionContext {
 
 export interface SessionGenerate extends SessionContext {}
 
+export type SessionContextPruneKind = "primary" | "compaction" | "generate" | "usage"
+
+export interface SessionContextPruneError {
+  readonly type: string
+  readonly message: string
+}
+
+export interface SessionContextPrunePart {
+  readonly type: "text" | "reasoning" | "tool"
+  /** Kernel-classified type tags; filtering matches any tag against `keep` / `prune`. */
+  readonly tags: ReadonlyArray<string>
+  readonly name?: string
+  readonly status?: string
+  readonly executed?: boolean
+}
+
+export interface SessionContextPruneMessage {
+  readonly id: SessionMessage.ID
+  readonly type: SessionMessage.Type
+  /** Kernel-classified type tags for non-assistant messages (assistant parts carry their own tags). */
+  readonly tags: ReadonlyArray<string>
+  readonly metadata?: Record<string, unknown>
+  readonly assistant?: {
+    readonly completed: boolean
+    readonly finish?: string
+    readonly rawFinish?: string
+    readonly error?: SessionContextPruneError
+    readonly hasText: boolean
+    readonly parts: ReadonlyArray<SessionContextPrunePart>
+  }
+  readonly idle?: {
+    readonly outcome: string
+    readonly error?: SessionContextPruneError
+  }
+  readonly compaction?: {
+    readonly status: string
+  }
+}
+
+/**
+ * Result of asking the client (Host) which slice of history to slim and which kernel-classified
+ * types survive. `startID` is inclusive, `endID` exclusive; `null` means open-ended. `keep: null`
+ * disables the keep list; `prune: null` disables the prune list. An empty array is an active list:
+ * `keep: []` keeps nothing and `prune: []` prunes nothing. A part/message survives when it matches
+ * the keep list (or the keep list is disabled) and does not match the prune list.
+ */
+export interface SessionContextPruneSpec {
+  readonly startID: string | null
+  readonly endID: string | null
+  readonly keep: ReadonlyArray<string> | null
+  readonly prune: ReadonlyArray<string> | null
+}
+
+/** Runs before each model request is built; set `spec` to slim the context, leave it unset to keep it intact. */
+export interface SessionContextPrune {
+  readonly sessionID: Session.ID
+  readonly kind: SessionContextPruneKind
+  readonly messages: ReadonlyArray<SessionContextPruneMessage>
+  spec?: SessionContextPruneSpec | null
+}
+
 export interface SessionTitle extends SessionRequest {
   /** Set to use this title and skip the model request. */
   result?: string
@@ -236,6 +297,8 @@ export interface SessionHooks {
   readonly compaction: SessionCompaction
   /** Transient `session.generate` requests, including prompt-cache warming. Dispatched separately from `context`. */
   readonly generate: SessionGenerate
+  /** Asks for a context-slimming spec before a model request is built. */
+  readonly "context.prune": SessionContextPrune
   /** Title generation requests. Uses a separate prompt with no `agent` or `tools`. */
   readonly title: SessionTitle
   readonly "experimental.model.resolve": SessionModelResolve

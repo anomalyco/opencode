@@ -15,6 +15,7 @@ import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
 import { routeSystemUpdate } from "@opencode/core/session/context-usage-classify"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import {
@@ -43,6 +44,38 @@ const mockGlobal = Layer.succeed(Global.Service, {
   home: "/home/dev",
   config: "/home/dev/.config/opencode",
 } as Global.Interface)
+const mockPruneHook = Layer.succeed(
+  PluginHooks.Service,
+  PluginHooks.Service.of({
+    has: () => Effect.succeed(true),
+    register: () => Effect.die("unused"),
+    trigger: ((_domain: unknown, _name: unknown, event: any) =>
+      Effect.sync(() => {
+        const users = event.messages.filter((message: any) => message.type === "user")
+        const last = users[users.length - 1]
+        if (last === undefined) return event
+        event.spec = {
+          startID: null,
+          endID: last.id,
+          keep: [
+            "user",
+            "synthetic",
+            "system",
+            "skill",
+            "shell",
+            "compaction",
+            "idle",
+            "assistant.text",
+            "assistant.tool:question",
+            "assistant.tool:skill",
+          ],
+          prune: null,
+        }
+        return event
+      })) as PluginHooks.Interface["trigger"],
+  }),
+)
+const mockPruneFlags = Layer.mergeAll(mockGlobal, mockPruneHook)
 
 const seedSession = (db: Database.Interface["db"], id: SessionSchema.ID) =>
   Effect.gen(function* () {
@@ -543,5 +576,91 @@ describe("SessionContextUsage", () => {
         ])
         expect(usage.media.count).toBe(4)
       }),
+  )
+
+  itDb.effect("prunes previous blocks in context usage for every session type", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const sessionID = sid("prune_root")
+      yield* seedSession(db, sessionID)
+      yield* insertMsg(db, sessionID, 1, mid("u1"), "user", { text: "do it", time: { created: t0 } })
+      yield* insertMsg(db, sessionID, 2, mid("a1"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "tool-calls",
+        tokens: { input: 9000, output: 100, reasoning: 50, cache: { read: 0, write: 0 } },
+        content: [
+          { type: "reasoning", text: "SECRET_THINKING" },
+          { type: "text", text: "let me check" },
+          {
+            type: "tool",
+            id: "call_1",
+            name: "read",
+            state: {
+              status: "completed",
+              input: { path: "a.ts" },
+              content: [{ type: "text", text: "SECRET_TOOL_OUTPUT" }],
+            },
+            time: { created: t0 + 1, ran: t0 + 1, completed: t0 + 2 },
+          },
+        ],
+        time: { created: t0 + 1, completed: t0 + 2 },
+      })
+      yield* insertMsg(db, sessionID, 3, mid("a2"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "stop",
+        tokens: { input: 9500, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        content: [{ type: "text", text: "Final answer." }],
+        time: { created: t0 + 3, completed: t0 + 4 },
+      })
+      yield* insertMsg(db, sessionID, 4, mid("i1"), "idle", { outcome: "succeeded", time: { created: t0 + 5 } })
+      yield* insertMsg(db, sessionID, 5, mid("u2"), "user", { text: "next", time: { created: t0 + 6 } })
+
+      const unpruned = yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(mockGlobal))
+      expect(unpruned.window.measured).toBeGreaterThanOrEqual(9000)
+
+      const usage = yield* SessionContextUsage.get({ sessionID }).pipe(Effect.provide(mockPruneFlags))
+      Schema.decodeUnknownSync(SessionContextUsageSchema.Info)(usage)
+      expect(usage.window.measured).toBe(0)
+      expect(usage.estimatedTotal).toBeGreaterThan(0)
+      expect(usage.estimatedTotal).toBeLessThan(1000)
+      const chatItems = usage.buckets.find((bucket) => bucket.id === "chat")?.items ?? []
+      expect(chatItems.some((item) => item.label.includes("Final answer."))).toBe(true)
+      expect(chatItems.some((item) => item.label.includes("let me check"))).toBe(true)
+      expect(usage.steps).toHaveLength(0)
+
+      // Child sessions follow the same rule.
+      const childID = sid("prune_child")
+      yield* seedSession(db, childID)
+      yield* insertMsg(db, childID, 1, mid("cu1"), "user", { text: "do it", time: { created: t0 } })
+      yield* insertMsg(db, childID, 2, mid("ca1"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "tool-calls",
+        tokens: { input: 9000, output: 100, reasoning: 50, cache: { read: 0, write: 0 } },
+        content: [
+          {
+            type: "tool",
+            id: "call_1",
+            name: "read",
+            state: {
+              status: "completed",
+              input: { path: "a.ts" },
+              content: [{ type: "text", text: "SECRET_TOOL_OUTPUT" }],
+            },
+            time: { created: t0 + 1, ran: t0 + 1, completed: t0 + 2 },
+          },
+        ],
+        time: { created: t0 + 1, completed: t0 + 2 },
+      })
+      yield* insertMsg(db, childID, 3, mid("ci1"), "idle", { outcome: "succeeded", time: { created: t0 + 3 } })
+      yield* insertMsg(db, childID, 4, mid("cu2"), "user", { text: "next", time: { created: t0 + 4 } })
+      const childUsage = yield* SessionContextUsage.get({ sessionID: childID }).pipe(
+        Effect.provide(mockPruneFlags),
+      )
+      expect(childUsage.window.measured).toBe(0)
+      expect(childUsage.steps).toHaveLength(0)
+    }),
   )
 })

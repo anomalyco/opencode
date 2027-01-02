@@ -21,6 +21,7 @@ import { SessionInbox } from "../inbox.js"
 import { SessionBackground } from "../background.js"
 import { Job } from "../../job.js"
 import { SessionHistory } from "../history.js"
+import { SessionContextPrune } from "../context-prune.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
@@ -172,7 +173,11 @@ const layer = Layer.effect(
                       agent: selected.agent.id,
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
-                    const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
+                    const preview = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
+                    const history = {
+                      ...preview,
+                      messages: yield* SessionContextPrune.resolve(sessionID, "compaction", preview.messages),
+                    }
                     const result = yield* compaction.compact({
                       reason: "manual",
                       inputID,
@@ -459,19 +464,24 @@ const layer = Layer.effect(
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native")
+            if (!outcome.needsContinuation && loaded.model.compaction?.type !== "native") {
               yield* compaction.precompute(
                 // Reuse the warm runner history cache (evicted on drain exit) instead of reloading from SQLite,
                 // and refresh attachmentPaths so newly decoded FileAttachment instances stay mapped.
                 SessionHistory.entriesForRunner(db, sessionID, undefined, loaded.model).pipe(
                   Effect.flatMap(({ entries }) => {
                     const messages = entries.map((entry) => entry.message)
-                    return context
-                      .attachmentPaths(messages)
-                      .pipe(Effect.map((attachmentPaths) => ({ ...loaded, messages, attachmentPaths })))
+                    return SessionContextPrune.resolve(sessionID, "compaction", messages).pipe(
+                      Effect.flatMap((messages) =>
+                        context
+                          .attachmentPaths(messages)
+                          .pipe(Effect.map((attachmentPaths) => ({ ...loaded, messages, attachmentPaths }))),
+                      ),
+                    )
                   }),
                 ),
               )
+            }
             return outcome.needsContinuation
           }),
           Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
