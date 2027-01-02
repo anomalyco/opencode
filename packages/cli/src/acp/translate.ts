@@ -60,6 +60,8 @@ export type TurnState = {
   readonly streamed: ReadonlyMap<string, string>
   readonly finish?: SessionMessage.Assistant["finish"]
   readonly usage?: { readonly turn: TokenUsage.Info; readonly last: TokenUsage.Info }
+  /** The root session compacted after its last recorded step, so `usage.last` no longer describes the context. */
+  readonly compacted: boolean
   readonly stepError?: SessionError.Error
   readonly executionError?: SessionError.Error
 }
@@ -96,6 +98,7 @@ export const initial: TurnState = {
   shells: new Map(),
   asks: new Set(),
   streamed: new Map(),
+  compacted: false,
 }
 
 export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Folded {
@@ -342,7 +345,8 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
         state.compactions,
         ACPCompaction.usesStandardUpdates(ctx, child !== undefined),
       )
-      return { state: { ...state, compactions: applied.tracked }, outputs: applied.updates.flatMap(send) }
+      const compacted = state.compacted || (event.type === "session.compaction.ended" && !child)
+      return { state: { ...state, compactions: applied.tracked, compacted }, outputs: applied.updates.flatMap(send) }
     }
     case "session.compaction.delta": {
       const update = ACPCompaction.chunk(
@@ -534,6 +538,7 @@ function recordStep(state: TurnState, tokens: TokenUsage.Info): TurnState {
         : tokens,
       last: tokens,
     },
+    compacted: false,
   }
 }
 

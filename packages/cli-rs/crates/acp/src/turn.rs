@@ -12,9 +12,9 @@ use indexmap::IndexSet;
 use opencode_api::client::Client;
 use opencode_api::events::CONNECTED;
 use opencode_api::generated::{
-    PromptInputFileAttachment, SessionCommandInput, SessionCompactInput, SessionGetInput, SessionID,
-    SessionInboxDelivery, SessionInterruptInput, SessionListInput, SessionMessageID, SessionPromptInput,
-    SessionSyntheticInput, SessionsCursor, V2Event,
+    ExperimentalSessionContextUsageInput, PromptInputFileAttachment, SessionCommandInput, SessionCompactInput,
+    SessionGetInput, SessionID, SessionInboxDelivery, SessionInterruptInput, SessionListInput, SessionMessageID,
+    SessionPromptInput, SessionSyntheticInput, SessionsCursor, V2Event,
 };
 use opencode_util::lock;
 use serde_json::{Value, json};
@@ -703,7 +703,16 @@ impl Turns {
     }
 
     async fn send_usage_update(&self, attached: &Attached, state: &TurnState) -> Result<(), Failure> {
-        let used = state.usage.map_or(0.0, |usage| usage.last.total());
+        let used = if state.compacted {
+            let input = ExperimentalSessionContextUsageInput {
+                session_id: SessionID(attached.id.clone()),
+                top_items: Some(1),
+                include_text: None,
+            };
+            check(self.client.experimental_session_context_usage(&input).await)?.estimated_total as f64
+        } else {
+            state.usage.map_or(0.0, |usage| usage.last.total())
+        };
         if used == 0.0 {
             return Ok(());
         }
