@@ -150,6 +150,33 @@ Connect a client to it with `--server`:
 $ opencode --server http://127.0.0.1:4096
 ```
 
+**Queued prompts after a restart**
+
+The background service tries to resume interrupted sessions on startup.
+Standalone `opencode serve` skips this step. If you keep the same data
+directory, a prompt queued during a turn can still be waiting in the inbox.
+
+Before resending a prompt, check the inbox and look up the original message
+by ID. Set `SESSION_ID` to the session ID and `MESSAGE_ID` to the ID returned
+when you submitted the prompt. Enter the server password when prompted.
+
+```bash
+$ curl -u opencode "http://127.0.0.1:4096/api/session/$SESSION_ID/inbox"
+$ curl -u opencode "http://127.0.0.1:4096/api/session/$SESSION_ID/message/$MESSAGE_ID"
+```
+
+A pending prompt can return `404` from the message lookup until it reaches
+the transcript. If the session is idle and the ID is still in the inbox, use
+`steer` to wake the session and prioritize that prompt over queued work.
+
+```bash
+$ curl -u opencode -X PATCH -H 'Content-Type: application/json' \
+    -d '{"delivery":"steer"}' \
+    "http://127.0.0.1:4096/api/session/$SESSION_ID/inbox/$MESSAGE_ID"
+```
+
+Repeat the message lookup to confirm delivery without creating a duplicate.
+
 ### Authentication
 
 Set `OPENCODE_PASSWORD` to use a fixed password instead of a generated one. The
