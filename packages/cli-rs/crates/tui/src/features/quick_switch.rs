@@ -18,6 +18,7 @@ pub fn install(tui: &Rc<Tui>) {
         .collect();
     let names: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
     tui.settings.on_change(read_pins);
+    pins::install(tui);
     tui.keymap.install(
         "quick switch",
         [

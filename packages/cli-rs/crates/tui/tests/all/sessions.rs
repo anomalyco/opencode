@@ -523,6 +523,29 @@ fn pin_toggles_session_json() {
     assert!(kit.mutations().is_empty(), "pins are local");
 }
 
+/// #78037: another client's pins show in a list that is already open, and in one opened later.
+#[test]
+fn the_list_follows_pins_another_client_saves() {
+    let kit = Kit::new(Mode::List);
+    kit.open_list();
+    kit.wait_for("Pinned");
+    let save = |text: &str| {
+        let temp = kit.state.join("session.json.other");
+        std::fs::write(&temp, text).unwrap();
+        std::fs::rename(&temp, kit.state.join("session.json")).unwrap();
+    };
+    save(r#"{"pinned":[]}"#);
+    kit.wait_gone("Pinned");
+    kit.app.press("escape");
+    kit.wait_gone("Fix the parser");
+    save(r#"{"pinned":["ses_b"]}"#);
+    let pinned = [SessionID("ses_b".into())];
+    let list = || opencode_tui::dialogs::session_list::pins::list(&kit.tui);
+    assert!(kit.app.wait_until(WAIT, || list() == pinned), "{:?}", list());
+    kit.open_list();
+    kit.wait_for("Pinned");
+}
+
 /// #71012: pins are global. A pin no page loaded is read, keeping its row and its slot outside the directory; an
 /// archived pin has neither.
 #[test]
