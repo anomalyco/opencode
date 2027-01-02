@@ -26,7 +26,8 @@ export const make = (
     const get = store
       .get(sessionID)
       .pipe(Effect.flatMap((session) => (session ? Effect.succeed(session) : new NotFoundError({ sessionID }))))
-    yield* get
+    // An archived session keeps the record but is not woken for an unattended turn.
+    const resume = input.resume !== false && (yield* get).time.archived === undefined
     const id = input.id ?? SessionMessage.ID.create()
     const delivery = input.delivery ?? "steer"
     const admitted = yield* inbox
@@ -42,11 +43,11 @@ export const make = (
             metadata: input.metadata,
           }),
         },
-        wake: input.resume === false ? undefined : true,
+        wake: resume ? true : undefined,
       })
       .pipe(
         Effect.catchTag("SessionInbox.LifecycleConflict", () => new SyntheticConflictError({ sessionID, inputID: id })),
       )
-    if (input.resume !== false && !(yield* get).revert) yield* poke(sessionID)
+    if (resume && !(yield* get).revert) yield* poke(sessionID)
     return admitted
   }, Effect.uninterruptible)
