@@ -123,10 +123,13 @@ export const Plugin = define({
             })
             .pipe(Effect.orElseSucceed(() => [] as string[]))
         }
-        if (project) return yield* fs.globUp(expanded, start, root)
+        // Globs use `/` separators, so a Windows path such as `docs\*.md` needs converting. `\[` and other escapes of
+        // characters that Windows file names allow stay escapes.
+        const pattern = path.sep === "\\" ? expanded.replace(/\\(?![[\]{}()!])/g, "/") : expanded
+        if (project) return yield* fs.globUp(pattern, start, root)
         if (!discovery.global) return []
         return yield* fs
-          .scan(expanded, { ...options, cwd: global.config })
+          .scan(pattern, { ...options, cwd: global.config })
           .pipe(Effect.orElseSucceed(() => [] as string[]))
       })
 
