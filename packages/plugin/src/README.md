@@ -175,6 +175,14 @@ await ctx.tool.transform((tools) => {
 })
 ```
 
+The second argument to `execute(input, context)` identifies the call by `context.sessionID`, `context.messageID`, and
+`context.id`. It has no workspace field. The plugin's `ctx.location.directory` and optional `ctx.location.workspaceID`
+describe where that plugin instance loaded.
+
+If a move is requested during a foreground call, OpenCode records the result on that call before applying the move
+at a step boundary. For example, a lookup started in workspace A stays in the session history with its original
+call ID. A fresh lookup after the move uses the tool registered in workspace B.
+
 ## Reloading A Domain
 
 When data captured by a transform changes, reload the affected domain:
