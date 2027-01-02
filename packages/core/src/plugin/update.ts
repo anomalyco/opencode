@@ -16,7 +16,8 @@ interface Change {
 }
 
 export interface Interface {
-  readonly check: (target: string, options?: { readonly refresh?: boolean }) => Effect.Effect<boolean>
+  /** A failed explicit refresh has no result. Background checks keep the last known status. */
+  readonly check: (target: string, options?: { readonly refresh?: boolean }) => Effect.Effect<boolean | undefined>
   readonly update: (target: string) => Effect.Effect<void, Npm.InstallFailedError | EffectFlock.LockError>
   readonly changes: () => Stream.Stream<Change>
   /** Emits the number of each new check interval. Checks after it ask the registry or Git remote again. */
@@ -57,6 +58,7 @@ const layer = Layer.effect(
               Effect.tapCause((cause) => Effect.logWarning("failed to check plugin update", { target, cause })),
               Effect.option,
             )
+            if (options?.refresh && Option.isNone(outdated)) return undefined
             const value = Option.getOrElse(outdated, () => previous?.outdated ?? false)
             status.set(target, { outdated: value, cycle: checking })
             if ((previous?.outdated ?? false) !== value)

@@ -435,6 +435,8 @@ pub struct PluginSourcePackage {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outdated: Option<bool>,
+    #[serde(rename = "checkError", default, skip_serializing_if = "Option::is_none")]
+    pub check_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updating: Option<bool>,
 }

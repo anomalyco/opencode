@@ -30,14 +30,15 @@ export const inspect = Effect.fn("cli.plugin.inspect")(function* (selected?: str
   const serverItems = server.data.flatMap((plugin): Item[] => {
     if (plugin.source.type !== "package") return []
     if (selected !== undefined && plugin.source.target !== selected) return []
+    const error = plugin.state.status === "failed" ? plugin.state.error : plugin.source.checkError
     return [
       {
         runtime: "Server",
         target: plugin.source.target,
         name: plugin.id ?? plugin.source.target,
         ...(plugin.source.version ? { version: displayVersion(plugin.source.version) } : {}),
-        outdated: plugin.source.outdated === true,
-        ...(plugin.state.status === "failed" ? { error: plugin.state.error } : {}),
+        outdated: !plugin.source.checkError && plugin.source.outdated === true,
+        ...(error ? { error } : {}),
       },
     ]
   })
