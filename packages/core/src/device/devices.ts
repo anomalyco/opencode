@@ -156,6 +156,21 @@ export interface UnlinkWorkerResult {
 
 export type LinkWorkerError = InvalidKey | ClientNotFound | KeyAlreadyPaired
 
+export interface BindClientKeyInput {
+  readonly deviceId: string
+  readonly key: Uint8Array
+  readonly name?: string | null
+  readonly platform?: string | null
+}
+
+export interface BindClientKeyResult {
+  readonly id: string
+  readonly device: ClientDevice
+  readonly alreadyBound: boolean
+}
+
+export type BindClientKeyError = InvalidKey | ClientNotFound | KeyAlreadyPaired
+
 export interface Interface {
   /** Whether the device registry is ready to serve queries (always true once constructed). */
   readonly ready: () => boolean
@@ -168,6 +183,13 @@ export interface Interface {
    * Enforces key uniqueness across clients and workers and supports idempotent retries for the same key & role.
    */
   readonly enrollP2pDevice: (input: EnrollP2pDeviceInput) => Effect.Effect<EnrollP2pDeviceResult, EnrollError>
+  /**
+   * Binds a 32-byte Ed25519 P2P client public key onto an existing paired client device (`dev_*`),
+   * preserving its `token_hash` so HTTP fallback and single-row revocation both keep working.
+   * Idempotent when already bound to the same key; fails with `KeyAlreadyPaired` if the device is
+   * already bound to a different key or if the key is claimed by another client or worker.
+   */
+  readonly bindClientKey: (input: BindClientKeyInput) => Effect.Effect<BindClientKeyResult, BindClientKeyError>
   /**
    * Links or replaces a 32-byte Ed25519 worker key on an existing paired client device (`dev_*`) in a single row update.
    * Idempotent when called with the same key for the same device; rejects keys already claimed by another device.
@@ -636,6 +658,101 @@ const layer = Layer.effect(
               alreadyEnrolled: false,
               device,
             } satisfies EnrollP2pDeviceResult
+          }).pipe(Effect.uninterruptible),
+        )
+      }),
+
+      bindClientKey: Effect.fn("Devices.bindClientKey")(function* (input) {
+        if (input.key.byteLength !== KEY_BYTES) {
+          return yield* new InvalidKey({ length: input.key.byteLength })
+        }
+        const keyBase64Url = encodePublicKey(input.key)
+
+        return yield* lock.withPermits(1)(
+          Effect.gen(function* () {
+            const row = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.id, input.deviceId))
+              .get()
+              .pipe(Effect.orDie)
+            if (!row || !isClientRow(row)) return yield* new ClientNotFound({ id: input.deviceId })
+            const client = rowToClient(row)
+
+            const nextName = client.name ?? normalizeOptionalString(input.name)
+            const nextPlatform = normalizeOptionalString(input.platform) ?? client.platform
+
+            if (client.key === keyBase64Url) {
+              if (nextName === client.name && nextPlatform === client.platform) {
+                return { id: client.id, device: client, alreadyBound: true } satisfies BindClientKeyResult
+              }
+              const updatedRow = yield* db
+                .update(DeviceTable)
+                .set({ name: nextName, platform: nextPlatform })
+                .where(eq(DeviceTable.id, client.id))
+                .returning()
+                .get()
+                .pipe(Effect.orDie)
+              const updated = updatedRow ? rowToClient(updatedRow) : { ...client, name: nextName, platform: nextPlatform }
+              return { id: updated.id, device: updated, alreadyBound: true } satisfies BindClientKeyResult
+            }
+
+            if (client.key !== null) {
+              return yield* new KeyAlreadyPaired({ existingId: client.id, existingRole: "client" })
+            }
+
+            const existingClient = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.client_key, keyBase64Url))
+              .get()
+              .pipe(Effect.orDie)
+            if (existingClient && existingClient.id !== client.id) {
+              return yield* new KeyAlreadyPaired({
+                existingId: existingClient.id,
+                existingRole: "client",
+              })
+            }
+
+            const existingWorker = yield* db
+              .select()
+              .from(DeviceTable)
+              .where(eq(DeviceTable.worker_key, keyBase64Url))
+              .get()
+              .pipe(Effect.orDie)
+            if (existingWorker) {
+              return yield* new KeyAlreadyPaired({
+                existingId: existingWorker.worker_name ?? existingWorker.id,
+                existingRole: "worker",
+              })
+            }
+
+            const updatedRow = yield* db
+              .update(DeviceTable)
+              .set({ client_key: keyBase64Url, name: nextName, platform: nextPlatform })
+              .where(eq(DeviceTable.id, client.id))
+              .returning()
+              .get()
+              .pipe(
+                Effect.catchIf(isUniqueViolation, () => Effect.succeed(undefined)),
+                Effect.orDie,
+              )
+
+            if (!updatedRow) {
+              const raced = yield* db
+                .select()
+                .from(DeviceTable)
+                .where(eq(DeviceTable.client_key, keyBase64Url))
+                .get()
+                .pipe(Effect.orDie)
+              return yield* new KeyAlreadyPaired({
+                existingId: raced?.id ?? client.id,
+                existingRole: "client",
+              })
+            }
+
+            const updated = rowToClient(updatedRow)
+            return { id: updated.id, device: updated, alreadyBound: false } satisfies BindClientKeyResult
           }).pipe(Effect.uninterruptible),
         )
       }),

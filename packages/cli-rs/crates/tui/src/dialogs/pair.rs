@@ -59,7 +59,7 @@ fn is_loopback(hostname: &str) -> bool {
 }
 
 pub fn pairing(server: &ServerInfo, pairing: &PairingCode) -> Pairing {
-    let devices = pairing.id.is_some();
+    let devices = pairing.experimental.as_ref().is_some_and(|exp| exp.id.is_some());
     let link = |base: &url::Url| {
         opencode_api::js::join_url(base, &format!("/auth/connect/{}", pairing.code))
             .map(String::from)
@@ -208,7 +208,7 @@ mod tests {
     #[test]
     fn device_pairing_uses_reachable_urls_or_loopback_fallback() {
         let code = serde_json::from_value(serde_json::json!({
-            "id": "pair_1",
+            "experimental": { "id": "pair_1" },
             "code": "ABEiM0RVZneImaq7zN3u_w",
             "expires_in": 300,
         }))

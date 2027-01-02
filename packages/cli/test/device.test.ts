@@ -1,25 +1,15 @@
 import { NodeServices } from "@effect/platform-node"
 import { describe, expect, test } from "bun:test"
-import { Console, Duration, Effect, Option, Stdio } from "effect"
+import { Console, Effect, Option, Stdio } from "effect"
 import { EOL } from "node:os"
 import { Commands, Server } from "../src/commands/commands"
-import {
-  createDeviceClient,
-  formatDeviceError,
-  formatDeviceList,
-  formatDeviceUpdate,
-  formatDeviceUpdateError,
-  type DeviceInfo,
-  type DeviceUpdateInputPayload,
-  type DeviceUpdateResult,
-} from "../src/commands/handlers/device/common"
+import { createDeviceClient, formatDeviceError, formatDeviceList, type DeviceInfo } from "../src/commands/handlers/device/common"
 import {
   removalWarnings,
   runDeviceRemove,
   type DeviceRemoveOutput,
   type RemoveConfirmPrompt,
 } from "../src/commands/handlers/device/remove"
-import { runDeviceUpdate, type DeviceUpdateInput } from "../src/commands/handlers/device/update"
 import { Runtime } from "../src/framework/runtime"
 import { isLoopback, parseServerURL } from "../src/services/service-urls"
 import { renderHelp } from "./fixture/help"
@@ -56,8 +46,6 @@ describe("link commands", () => {
       [["link", "list", "--server", url], "list", Option.some(url)],
       [["--server", url, "link", "remove", "dev_1", "--yes"], "remove", Option.some(url)],
       [["link", "list"], "list", Option.none()],
-      [["link", "update", "--all", "--server", url], "update", Option.some(url)],
-      [["link", "update", "gpu", "--to", "0.3.0", "--force", "--wait"], "update", Option.none()],
     ]
 
     for (const [args, command, server] of cases) {
@@ -118,9 +106,6 @@ describe("device client", () => {
       if (method === "DELETE" && url.endsWith("/api/experimental/device/dev_abc")) {
         return new Response(null, { status: 204 })
       }
-      if (method === "POST" && url.endsWith("/api/experimental/device/gpu/update")) {
-        return Response.json({ data: { device: "gpu", version: "0.3.0", state: "downloading" } })
-      }
       return new Response("not found", { status: 404 })
     }) as typeof fetch
 
@@ -141,18 +126,10 @@ describe("device client", () => {
 
     await client.remove({ id: "dev_abc" })
 
-    const updated = await client.update({ name: "gpu", version: "0.3.0", mode: "force" })
-    expect(updated).toEqual({ device: "gpu", version: "0.3.0", state: "downloading" })
-
     expect(calls).toEqual([
       { method: "GET", url: "http://127.0.0.1:4096/api/experimental/device", body: undefined },
       { method: "POST", url: "http://127.0.0.1:4096/api/experimental/pair", body: { name: "gpu", workerOnly: true } },
       { method: "DELETE", url: "http://127.0.0.1:4096/api/experimental/device/dev_abc", body: undefined },
-      {
-        method: "POST",
-        url: "http://127.0.0.1:4096/api/experimental/device/gpu/update",
-        body: { version: "0.3.0", mode: "force" },
-      },
     ])
   })
 })
@@ -221,24 +198,6 @@ describe("device output formatting", () => {
     )
   })
 
-  test.each([
-    [{ state: "up-to-date" }, "gpu already runs worker 0.3.0."],
-    [{ state: "downloading" }, "gpu is downloading worker 0.3.0."],
-    [{ state: "restarting" }, "gpu is restarting on worker 0.3.0."],
-    [
-      { state: "draining", runningProcesses: 1, activeForwards: 2 },
-      "gpu has worker 0.3.0 ready and restarts once 1 running command and 2 port forwards finish.",
-    ],
-    [
-      { state: "draining" },
-      "gpu has worker 0.3.0 ready and restarts once 0 running commands and 0 port forwards finish.",
-    ],
-  ] satisfies Array<[Omit<DeviceUpdateResult, "device" | "version">, string]>)(
-    "describes update %j",
-    (result, line) => {
-      expect(formatDeviceUpdate({ device: "gpu", version: "0.3.0", ...result })).toBe(line)
-    },
-  )
 
   test("formats actionable error messages without --replace and using devices flag", () => {
     expect(formatDeviceError({ _tag: "ForbiddenError", message: "disabled" })).toContain("OPENCODE_FLAGS=devices")
@@ -255,12 +214,6 @@ describe("device output formatting", () => {
     expect(formatDeviceError({ _tag: "DeviceNotFoundError", device: "x", message: "missing" }, "x")).toBe(
       'No device "x".',
     )
-    expect(
-      formatDeviceUpdateError({ _tag: "ConflictError", resource: "gpu", message: "gpu's worker did not update: busy" }),
-    ).toBe("gpu's worker did not update: busy")
-    expect(
-      formatDeviceUpdateError({ _tag: "InvalidRequestError", kind: "invalid_version", message: "not a version" }),
-    ).toBe("not a version")
   })
 })
 
@@ -397,110 +350,6 @@ describe("device remove", () => {
   })
 })
 
-describe("device update", () => {
-  test("updates one worker, draining by default", async () => {
-    const result = await update({ name: "gpu" }, { update: () => ({ version: "0.2.0", state: "downloading" }) })
-    expect(result.updates).toEqual([{ name: "gpu", mode: "drain" }])
-    expect(result.stdout).toEqual(["gpu is downloading worker 0.2.0."])
-    expect(result.stderr).toEqual([])
-    expect(result.failed).toBe(false)
-  })
-
-  test("passes --to as the version and --force as the mode", async () => {
-    const result = await update(
-      { name: "gpu", to: "0.3.0", force: true },
-      { update: () => ({ version: "0.3.0", state: "restarting" }) },
-    )
-    expect(result.updates).toEqual([{ name: "gpu", version: "0.3.0", mode: "force" }])
-    expect(result.stdout).toEqual(["gpu is restarting on worker 0.3.0."])
-  })
-
-  test("--all includes linked desktop devices with worker capability", async () => {
-    const result = await update(
-      { all: true },
-      {
-        lists: [
-          [
-            { id: "dev_phone", capabilities: ["client"], status: { type: "online" } },
-            {
-              id: "dev_desk1",
-              capabilities: ["client", "worker"],
-              platform: "darwin/arm64",
-              status: { type: "online", version: "0.2.0" },
-            },
-          ],
-        ],
-        update: () => ({ version: "0.3.0", state: "downloading" }),
-      },
-    )
-    expect(result.updates).toEqual([{ name: "dev_desk1", mode: "drain" }])
-    expect(result.stdout).toEqual(["dev_desk1 is downloading worker 0.3.0."])
-    expect(result.failed).toBe(false)
-  })
-
-  test("needs exactly one of a name and --all", async () => {
-    expect(await failure({})).toBe("Pass a device name, or --all to update every online worker.")
-    expect(await failure({ name: "gpu", all: true })).toBe("Pass a device name or --all, not both.")
-  })
-
-  test("--all updates only online workers, ignores clients, notes non-online workers, and reports failures", async () => {
-    const result = await update(
-      { all: true },
-      {
-        lists: [
-          [
-            online("gpu", "0.1.0"),
-            online("cpu", "0.1.0"),
-            { id: "dev_client", capabilities: ["client"] },
-            { id: "old_client", capabilities: ["client"], legacy: true },
-            { id: "laptop", capabilities: ["worker"], status: { type: "offline" } },
-            { id: "fresh", capabilities: ["worker"], status: { type: "unpaired" } },
-            {
-              id: "pro",
-              capabilities: ["worker"],
-              status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } },
-            },
-          ],
-        ],
-        update: (req) => {
-          if (req.name === "cpu")
-            throw { _tag: "ServiceUnavailableError", service: "cpu", message: "cpu did not answer" }
-          return { version: "0.2.0", state: "draining", runningProcesses: 2, activeForwards: 0 }
-        },
-      },
-    )
-    expect(result.updates.map((req) => req.name).sort()).toEqual(["cpu", "gpu"])
-    expect(result.stdout).toEqual([
-      "Skipping laptop: offline.",
-      "Skipping fresh: unpaired.",
-      "Skipping pro: incompatible, worker speaks protocol 2, this server needs 3; update opencode-link on that device.",
-      "gpu has worker 0.2.0 ready and restarts once 2 running commands and 0 port forwards finish.",
-    ])
-    expect(result.stderr).toEqual(["cpu did not answer"])
-    expect(result.failed).toBe(true)
-  })
-
-  test("--wait polls until the worker is back on the new version", async () => {
-    const result = await update(
-      { name: "gpu", to: "0.3.0", wait: true },
-      {
-        lists: [
-          [online("gpu", "0.2.0")],
-          [{ id: "gpu", capabilities: ["worker"], status: { type: "offline" } }],
-          [online("gpu", "0.3.0")],
-        ],
-        update: () => ({ version: "0.3.0", state: "downloading" }),
-      },
-    )
-    expect(result.lists).toBe(3)
-    expect(result.stdout).toEqual(["gpu is downloading worker 0.3.0.", "gpu is online on worker 0.3.0."])
-    expect(result.failed).toBe(false)
-  })
-})
-
-function online(id: string, version: string): DeviceInfo {
-  return { id, capabilities: ["worker"], platform: "linux/x64", status: { type: "online", version } }
-}
 
 function fakePrompt(input: { readonly interactive: boolean; readonly answer?: boolean | symbol }) {
   const warnings: Array<string> = []
@@ -530,58 +379,6 @@ function fakeOutput(
   }
 }
 
-function updateInput(options: { name?: string; all?: boolean; to?: string; force?: boolean; wait?: boolean }) {
-  return {
-    name: Option.fromUndefinedOr(options.name),
-    all: options.all ?? false,
-    to: Option.fromUndefinedOr(options.to),
-    force: options.force ?? false,
-    wait: options.wait ?? false,
-  } satisfies DeviceUpdateInput
-}
-
-async function update(
-  options: Parameters<typeof updateInput>[0],
-  fake: {
-    readonly lists?: ReadonlyArray<ReadonlyArray<DeviceInfo>>
-    readonly update?: (input: DeviceUpdateInputPayload) => Omit<DeviceUpdateResult, "device">
-  },
-) {
-  const stdout: Array<string> = []
-  const stderr: Array<string> = []
-  const updates: Array<DeviceUpdateInputPayload> = []
-  const lists = fake.lists ?? []
-  const calls = { lists: 0 }
-  const client = {
-    list: async () => lists[Math.min(calls.lists++, lists.length - 1)] ?? [],
-    update: async (request: DeviceUpdateInputPayload) => {
-      updates.push(request)
-      const answer = fake.update?.(request)
-      if (!answer) throw new Error("unexpected update")
-      return { device: request.name, ...answer }
-    },
-  }
-  const failed = await Effect.runPromise(
-    runDeviceUpdate(
-      client,
-      updateInput(options),
-      { stdout: (line) => stdout.push(line), stderr: (line) => stderr.push(line) },
-      { interval: Duration.zero, attempts: 3 },
-    ),
-  )
-  return { failed, stdout, stderr, updates, lists: calls.lists }
-}
-
-async function failure(options: Parameters<typeof updateInput>[0]) {
-  const error = await Effect.runPromise(
-    runDeviceUpdate(
-      { list: async () => [], update: async () => Promise.reject(new Error("unused")) },
-      updateInput(options),
-      { stdout: () => {}, stderr: () => {} },
-    ).pipe(Effect.flip),
-  )
-  return error instanceof Error ? error.message : String(error)
-}
 
 async function runLink(args: ReadonlyArray<string>) {
   const ran: Array<string> = []
@@ -597,7 +394,7 @@ async function runLink(args: ReadonlyArray<string>) {
   await Effect.runPromise(
     Runtime.run(
       Commands,
-      [link, Commands.commands.pair, link.commands.list, link.commands.remove, link.commands.update].map((node) => ({
+      [link, Commands.commands.pair, link.commands.list, link.commands.remove].map((node) => ({
         spec: node.spec,
         load: load(node.name),
       })),

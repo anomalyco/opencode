@@ -171,8 +171,6 @@ fn link_commands_take_server_anywhere() {
         Command::Link(crate::args::LinkCommand::Remove(args)) => args.id == "gpu" && args.yes
     ));
     assert_eq!(server(&["link", "list"]).server, None);
-    assert_eq!(server(&["link", "update", "--all", "--server", url]).server.as_deref(), Some(url));
-    assert_eq!(server(&["link", "update", "gpu", "--to", "0.3.0", "--force", "--wait"]).server, None);
 }
 
 /// login-alias.test.ts: `login` parses into the same input as `auth login`.

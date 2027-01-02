@@ -308,7 +308,6 @@ const LOGIN: &[Param] = &[
     Param::Flag(string("answer", "Provider form answer (key=value; repeat for multiple fields)").count(AT_MOST_100)),
 ];
 const MCP_NAME: &str = "Name of the MCP server";
-const WORKER_NAME: &str = "Name of the worker device";
 const LINK: &[Param] = &[
     Param::Flag(string("name", "Add a worker device with this name and print only its one-time code")),
     Param::Flag(string("url", "Use an external HTTP(S) server URL in pairing URLs").check(Check::ServerUrl)),
@@ -527,16 +526,6 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
             Spec::new("remove", "Remove a linked device").params(&[
                 Param::Arg(arg("id", "ID of the device to remove")),
                 Param::Flag(boolean("yes", "Skip the confirmation prompt").alias(&["y"])),
-            ]),
-            Spec::new("update", "Update a linked device running opencode-link").params(&[
-                Param::Arg(optional("name", WORKER_NAME)),
-                Param::Flag(boolean("all", "Update every online worker device")),
-                Param::Flag(string(
-                    "to",
-                    "Worker version to update to, such as 0.2.0 (default: the one this server recommends)",
-                )),
-                Param::Flag(boolean("force", "Stop running commands and port forwards instead of waiting for them")),
-                Param::Flag(boolean("wait", "Wait until each worker reconnects on the new version")),
             ]),
         ]),
         Spec::new("pair", "Link a device (deprecated alias for link)").hidden().globals(SERVER_FLAGS).params(LINK),
@@ -955,22 +944,12 @@ pub enum LinkCommand {
     Pair(PairArgs),
     List,
     Remove(DeviceRemoveArgs),
-    Update(DeviceUpdateArgs),
 }
 
 #[derive(Debug)]
 pub struct DeviceRemoveArgs {
     pub id: String,
     pub yes: bool,
-}
-
-#[derive(Debug)]
-pub struct DeviceUpdateArgs {
-    pub id: Option<String>,
-    pub all: bool,
-    pub to: Option<String>,
-    pub force: bool,
-    pub wait: bool,
 }
 
 #[derive(Debug)]
@@ -1171,13 +1150,6 @@ fn command(path: &[&str], v: &mut Values) -> Option<Command> {
         ["link", rest @ ..] => Command::Link(match rest {
             [] => LinkCommand::Pair(link(v)),
             ["list"] => LinkCommand::List,
-            ["update"] => LinkCommand::Update(DeviceUpdateArgs {
-                id: v.string("name"),
-                all: v.flag("all"),
-                to: v.string("to"),
-                force: v.flag("force"),
-                wait: v.flag("wait"),
-            }),
             _ => LinkCommand::Remove(DeviceRemoveArgs { id: v.text("id"), yes: v.flag("yes") }),
         }),
         ["pair"] => Command::Link(LinkCommand::Pair(link(v))),

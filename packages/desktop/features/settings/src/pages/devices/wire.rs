@@ -226,7 +226,10 @@ pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIs
     let obj = value.get("data").and_then(Value::as_object).or_else(|| value.as_object())?;
     let code = non_empty_str(obj.get("code")).filter(|c| opencode_kit::pairing::is_pair_token(c))?;
     let expires_in = obj.get("expires_in").and_then(Value::as_u64).unwrap_or(300);
-    let id = non_empty_str(obj.get("id"));
+    let id = obj
+        .get("experimental")
+        .and_then(Value::as_object)
+        .and_then(|exp| non_empty_str(exp.get("id")));
     Some(PairIssued {
         id,
         code,

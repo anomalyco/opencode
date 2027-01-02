@@ -6,7 +6,7 @@ describe("DialogPair.buildPairView", () => {
     const code = "ABEiM0RVZneImaq7zN3u_w"
     const loopback = buildPairView(
       { urls: ["http://127.0.0.1:4096"] },
-      { id: "pair_1", code, expires_in: 300 },
+      { code, expires_in: 300, experimental: { id: "pair_1" } },
     )
     expect(loopback.devices).toBe(true)
     expect(loopback.code).toBe(code)
@@ -15,7 +15,7 @@ describe("DialogPair.buildPairView", () => {
 
     const mixed = buildPairView(
       { urls: ["http://127.0.0.1:4096", "http://192.168.1.20:4096"] },
-      { id: "pair_2", code, expires_in: 300 },
+      { code, expires_in: 300, experimental: { id: "pair_2" } },
     )
     expect(mixed.devices).toBe(true)
     expect(mixed.qrPayload).toBe(JSON.stringify({ code, urls: ["http://192.168.1.20:4096"] }))

@@ -53,19 +53,6 @@ export interface DeviceAddResult {
   readonly expires?: number
 }
 
-export interface DeviceUpdateInputPayload {
-  readonly name: string
-  readonly version?: string
-  readonly mode?: "drain" | "force"
-}
-
-export interface DeviceUpdateResult {
-  readonly device: string
-  readonly version: string
-  readonly state: "downloading" | "draining" | "restarting" | "up-to-date"
-  readonly runningProcesses?: number
-  readonly activeForwards?: number
-}
 
 export interface DeviceApiError {
   readonly _tag: string
@@ -85,10 +72,6 @@ export interface DeviceClient {
     options?: { readonly signal?: AbortSignal },
   ) => Promise<DeviceAddResult>
   readonly remove: (input: { readonly id: string }, options?: { readonly signal?: AbortSignal }) => Promise<void>
-  readonly update: (
-    input: DeviceUpdateInputPayload,
-    options?: { readonly signal?: AbortSignal },
-  ) => Promise<DeviceUpdateResult>
 }
 
 export const ensureDeviceClient = Effect.fn("cli.device.client")(function* () {
@@ -139,19 +122,6 @@ export function createDeviceClient(endpoint: Endpoint, fetcher: typeof fetch = f
       ),
     remove: async (input, options) => {
       await request("DELETE", `/api/experimental/device/${encodeURIComponent(input.id)}`, options)
-    },
-    update: async (input, options) => {
-      const payload = {
-        ...(input.version !== undefined ? { version: input.version } : {}),
-        ...(input.mode !== undefined ? { mode: input.mode } : {}),
-      }
-      return decodeDeviceUpdate(
-        await request("POST", `/api/experimental/device/${encodeURIComponent(input.name)}/update`, {
-          body: payload,
-          ...options,
-        }),
-        input.name,
-      )
     },
   }
 }
@@ -281,28 +251,6 @@ export function formatDeviceError(error: unknown, id?: string) {
   return errorMessage(error)
 }
 
-export function formatDeviceUpdate(result: DeviceUpdateResult) {
-  switch (result.state) {
-    case "up-to-date":
-      return `${result.device} already runs worker ${result.version}.`
-    case "downloading":
-      return `${result.device} is downloading worker ${result.version}.`
-    case "draining":
-      return `${result.device} has worker ${result.version} ready and restarts once ${plural(result.runningProcesses ?? 0, "running command")} and ${plural(result.activeForwards ?? 0, "port forward")} finish.`
-    case "restarting":
-      return `${result.device} is restarting on worker ${result.version}.`
-  }
-}
-
-/** The server words refusals, offline workers and invalid versions itself; the rest read as any device error. */
-export function formatDeviceUpdateError(error: unknown, name?: string) {
-  const api = asDeviceApiError(error)
-  if (api) {
-    if (api._tag === "ConflictError" || api._tag === "ServiceUnavailableError") return api.message
-    if (api._tag === "InvalidRequestError" && api.kind === "invalid_version") return api.message
-  }
-  return formatDeviceError(error, name)
-}
 
 export function reportDeviceError(error: unknown, id?: string) {
   return Effect.sync(() => {
@@ -527,25 +475,3 @@ export function decodeDeviceAdd(payload: unknown): DeviceAddResult {
   }
 }
 
-export function decodeDeviceUpdate(payload: unknown, fallbackName: string): DeviceUpdateResult {
-  const container = isRecord(payload) && isRecord(payload.data) ? payload.data : payload
-  if (!isRecord(container)) throw new Error("Unexpected response from server when updating device")
-  const device = stringField(container, "device", "machine", "id") ?? fallbackName
-  const version = stringField(container, "version")
-  const state = stringField(container, "state")
-  if (
-    !version ||
-    (state !== "downloading" && state !== "draining" && state !== "restarting" && state !== "up-to-date")
-  ) {
-    throw new Error("Unexpected update response from server")
-  }
-  const runningProcesses = numberField(container, "runningProcesses", "running_processes")
-  const activeForwards = numberField(container, "activeForwards", "active_forwards")
-  return {
-    device,
-    version,
-    state,
-    ...(runningProcesses !== undefined ? { runningProcesses } : {}),
-    ...(activeForwards !== undefined ? { activeForwards } : {}),
-  }
-}

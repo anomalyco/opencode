@@ -16270,6 +16270,105 @@
         "summary": "Remove a device"
       }
     },
+    "/api/experimental/device/self/key": {
+      "put": {
+        "tags": ["experimental"],
+        "operationId": "experimental.device.self.key",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Device.SelfKeyResult"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "ForbiddenError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "DeviceNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, and active relay URLs. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Register caller's P2P client key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Device.RegisterSelfKeyPayload"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/api/experimental/device/self/worker": {
       "post": {
         "tags": ["experimental"],
@@ -16345,7 +16444,7 @@
             }
           }
         },
-        "description": "Link or rotate a 32-byte Ed25519 worker public key on the calling paired client device so it can also connect as a worker over opencode-link/1. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "description": "Link or rotate a 32-byte Ed25519 worker public key (64-character lowercase hex) on the calling paired client device so it can also connect as a worker over opencode-link/1. Behind the devices flag. Experimental: may change without compatibility guarantees.",
         "summary": "Register caller's worker key",
         "requestBody": {
           "content": {
@@ -16400,114 +16499,6 @@
         },
         "description": "Disable worker capability on the calling paired client device, removing its backing worker entry and closing active opencode-link/1 connections without unpairing the client. Behind the devices flag. Experimental: may change without compatibility guarantees.",
         "summary": "Unlink caller's worker key"
-      }
-    },
-    "/api/experimental/device/{id}/update": {
-      "post": {
-        "tags": ["experimental"],
-        "operationId": "experimental.device.update",
-        "parameters": [
-          {
-            "name": "id",
-            "in": "path",
-            "schema": {
-              "type": "string"
-            },
-            "required": true
-          }
-        ],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "object",
-                  "properties": {
-                    "data": {
-                      "$ref": "#/components/schemas/Device.UpdateResult"
-                    }
-                  },
-                  "required": ["data"],
-                  "additionalProperties": false
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "DeviceNotFoundError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceNotFoundErrorEncoded"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "ConflictError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ConflictErrorEncoded"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "ServiceUnavailableError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Ask an online worker device to update itself to a version, fetched and verified from its own update source, and return its first answer. `drain` (the default) waits for running commands and port forwards to finish; `force` stops them. Behind the devices flag. Experimental: may change without compatibility guarantees.",
-        "summary": "Update a worker device",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/Device.UpdatePayload"
-              }
-            }
-          },
-          "required": true
-        }
       }
     },
     "/api/experimental/pair": {
@@ -22663,18 +22654,10 @@
                 ]
               },
               "device_relays": {
-                "anyOf": [
-                  {
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  {
-                    "type": "boolean",
-                    "enum": [false]
-                  }
-                ]
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
               },
               "policies": {
                 "type": "array",
@@ -23775,6 +23758,22 @@
         "required": ["id", "status"],
         "additionalProperties": false
       },
+      "Device.RegisterSelfKeyPayload": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "platform": {
+            "type": "string"
+          }
+        },
+        "required": ["key"],
+        "additionalProperties": false
+      },
       "Device.RegisterSelfWorkerPayload": {
         "type": "object",
         "properties": {
@@ -23791,13 +23790,29 @@
         "required": ["key"],
         "additionalProperties": false
       },
-      "Device.SelfWorkerResult": {
+      "Device.SelfKeyResult": {
         "type": "object",
         "properties": {
           "id": {
             "type": "string"
           },
-          "assignedName": {
+          "serverPub": {
+            "type": "string"
+          },
+          "relays": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["id", "serverPub", "relays"],
+        "additionalProperties": false
+      },
+      "Device.SelfWorkerResult": {
+        "type": "object",
+        "properties": {
+          "id": {
             "type": "string"
           },
           "workerId": {
@@ -23806,14 +23821,14 @@
           "serverPub": {
             "type": "string"
           },
-          "relayUrls": {
+          "relays": {
             "type": "array",
             "items": {
               "type": "string"
             }
           }
         },
-        "required": ["id", "assignedName", "workerId", "serverPub", "relayUrls"],
+        "required": ["id", "workerId", "serverPub", "relays"],
         "additionalProperties": false
       },
       "Device.Status": {
@@ -23973,44 +23988,6 @@
             "additionalProperties": false
           }
         ]
-      },
-      "Device.UpdatePayload": {
-        "type": "object",
-        "properties": {
-          "version": {
-            "type": "string"
-          },
-          "mode": {
-            "$ref": "#/components/schemas/Machine.UpdateMode"
-          }
-        },
-        "additionalProperties": false
-      },
-      "Device.UpdateResult": {
-        "type": "object",
-        "properties": {
-          "device": {
-            "type": "string"
-          },
-          "version": {
-            "$ref": "#/components/schemas/Machine.Version"
-          },
-          "state": {
-            "$ref": "#/components/schemas/Machine.UpdateState"
-          },
-          "runningProcesses": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          },
-          "activeForwards": {
-            "type": "integer",
-            "minimum": -9007199254740991,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": ["device", "version", "state"],
-        "additionalProperties": false
       },
       "DeviceNotFoundErrorEncoded": {
         "type": "object",
@@ -27111,17 +27088,6 @@
           }
         ]
       },
-      "Machine.UpdateMode": {
-        "type": "string",
-        "enum": ["drain", "force"]
-      },
-      "Machine.UpdateState": {
-        "type": "string",
-        "enum": ["downloading", "draining", "restarting", "up-to-date"]
-      },
-      "Machine.Version": {
-        "type": "string"
-      },
       "Mcp.AppCallResult": {
         "type": "object",
         "properties": {
@@ -28025,10 +27991,23 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
-          "id": {
+          "experimental": {
             "anyOf": [
               {
-                "type": "string"
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
               },
               {
                 "type": "null"
@@ -29766,7 +29745,20 @@
                         "type": "null"
                       }
                     ]
-                  },
+                  }
+                },
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "experimental": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
                   "devices": {
                     "anyOf": [
                       {
@@ -29815,19 +29807,6 @@
                   }
                 },
                 "additionalProperties": false
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "relays": {
-            "anyOf": [
-              {
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
               },
               {
                 "type": "null"

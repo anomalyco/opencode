@@ -1,20 +1,13 @@
-//! `link --name`, `link list`, `link remove` and `link update`: linked workers and clients through the
+//! `link --name`, `link list` and `link remove`: linked workers and clients through the
 //! experimental device API of `--server` or the background service. Most failures print one line to stderr and exit 1,
 //! matching TS's `reportDeviceError`; `link remove` without `--yes` also prints warnings before its non-TTY error
 //! and exits 130 when the interactive prompt is cancelled.
 
-use std::collections::HashMap;
-use std::time::Duration;
-
-use futures_util::stream::{self, StreamExt};
-use indexmap::IndexMap;
 use opencode_api::client::Client;
 use opencode_api::error::Error as ApiError;
 use opencode_api::generated::{
     ConflictError, DeviceCapability, DeviceInfo, DeviceNotFoundError, DeviceStatus, DeviceTransport,
-    DeviceUpdateResult, ExperimentalDeviceRemoveInput, ExperimentalDeviceUpdateInput, ExperimentalPairCreateInput,
-    ForbiddenError, InvalidRequestError, MachineRefusal, MachineUpdateMode, MachineUpdateState,
-    ServiceUnavailableError,
+    ExperimentalDeviceRemoveInput, ExperimentalPairCreateInput, ForbiddenError, InvalidRequestError, MachineRefusal,
 };
 use opencode_util::{bail, error, time};
 
@@ -23,18 +16,11 @@ use super::auth::{js_length, pad_end};
 use super::client::{Connected, block_on, connect};
 use super::service::Local;
 use super::stats::js_round;
-use crate::args::{DeviceUpdateArgs, LinkCommand};
+use crate::args::LinkCommand;
 use crate::output::{Exit, print};
 use crate::prompt;
 
 const NOT_REMOVED: &str = "Device was not removed.";
-
-/// How many devices `link update --all` asks at once.
-const UPDATE_CONCURRENCY: usize = 4;
-
-/// How `link update --wait` polls the device list: every two seconds, for at most 90.
-const WAIT_INTERVAL: Duration = Duration::from_secs(2);
-const WAIT_ATTEMPTS: usize = 45;
 
 pub fn add(context: &Context, name: &str) -> error::Result<()> {
     let result = block_on(async {
@@ -51,7 +37,6 @@ pub fn run(context: &Context, command: &LinkCommand) -> error::Result<()> {
     let id = match command {
         LinkCommand::Pair(args) => return super::pair::run(context, args),
         LinkCommand::Remove(remove) => Some(remove.id.as_str()),
-        LinkCommand::Update(update) => update.id.as_deref(),
         LinkCommand::List => None,
     };
     report(block_on(device(context, command)).and_then(|result| result), id)
@@ -75,12 +60,6 @@ async fn device(context: &Context, command: &LinkCommand) -> error::Result<()> {
             print(&format!("{}\n", list_text(&client.experimental_device_list().await?, time::now_ms())))
         }
         LinkCommand::Remove(args) => remove(client, &args.id, args.yes).await,
-        LinkCommand::Update(args) => {
-            if update(client, args).await? {
-                return Err(Exit(1).into());
-            }
-            Ok(())
-        }
     }
 }
 
@@ -133,130 +112,8 @@ fn removal_warnings(device: Option<&DeviceInfo>) -> Vec<String> {
     warnings
 }
 
-async fn update(client: &Client, args: &DeviceUpdateArgs) -> error::Result<bool> {
-    let targets = select_targets(client, args).await?;
-    let total = targets.len();
-    let results: Vec<Option<DeviceUpdateResult>> = stream::iter(targets)
-        .map(|id| async move {
-            let input = ExperimentalDeviceUpdateInput {
-                id: id.clone(),
-                version: args.to.clone(),
-                mode: Some(if args.force { MachineUpdateMode::Force } else { MachineUpdateMode::Drain }),
-            };
-            match client.experimental_device_update(&input).await {
-                Ok(result) => {
-                    let _ = print(&format!("{}\n", update_text(&result)));
-                    Some(result)
-                }
-                Err(error) => {
-                    eprintln!("{}", update_message(&error, Some(&id)));
-                    None
-                }
-            }
-        })
-        .buffered(UPDATE_CONCURRENCY)
-        .collect()
-        .await;
-    let updated: Vec<DeviceUpdateResult> = results.into_iter().flatten().collect();
-    let failed = updated.len() < total;
-    if !args.wait {
-        return Ok(failed);
-    }
-    let pending: IndexMap<String, String> = updated
-        .into_iter()
-        .filter(|result| result.state != MachineUpdateState::UpToDate)
-        .map(|result| (result.device, result.version.0))
-        .collect();
-    Ok(reconnect(client, pending).await? || failed)
-}
-
-async fn select_targets(client: &Client, args: &DeviceUpdateArgs) -> error::Result<Vec<String>> {
-    if args.id.is_some() && args.all {
-        bail!("Pass a device name or --all, not both.");
-    }
-    if let Some(id) = &args.id {
-        return Ok(vec![id.clone()]);
-    }
-    if !args.all {
-        bail!("Pass a device name, or --all to update every online worker.");
-    }
-    let mut online = Vec::new();
-    for device in client.experimental_device_list().await? {
-        if !is_worker(&device) {
-            continue;
-        }
-        if matches!(device.status, DeviceStatus::Online(_)) {
-            online.push(device.id);
-        } else {
-            let _ = print(&format!("Skipping {}: {}.\n", device.id, skip_reason(&device.status)));
-        }
-    }
-    if online.is_empty() {
-        let _ = print("No online workers to update.\n");
-    }
-    Ok(online)
-}
-
 fn is_worker(device: &DeviceInfo) -> bool {
     device.capabilities.contains(&DeviceCapability::Worker)
-}
-
-fn skip_reason(status: &DeviceStatus) -> String {
-    match status {
-        DeviceStatus::Unknown(_) => "offline".into(),
-        DeviceStatus::Incompatible(_) => match details(status, None) {
-            Some(detail) => format!("incompatible, {detail}"),
-            None => "incompatible".into(),
-        },
-        _ => status.tag().into(),
-    }
-}
-
-async fn reconnect(client: &Client, mut pending: IndexMap<String, String>) -> error::Result<bool> {
-    let mut refused = false;
-    let mut last: HashMap<String, DeviceStatus> = HashMap::new();
-    for attempt in 0..WAIT_ATTEMPTS {
-        if pending.is_empty() {
-            break;
-        }
-        if attempt > 0 {
-            tokio::time::sleep(WAIT_INTERVAL).await;
-        }
-        for device in client.experimental_device_list().await? {
-            let Some(version) = pending.get(&device.id).cloned() else { continue };
-            match &device.status {
-                DeviceStatus::Online(online) if online.version.as_deref() == Some(version.as_str()) => {
-                    let _ = print(&format!("{} is online on worker {version}.\n", device.id));
-                    pending.shift_remove(&device.id);
-                }
-                DeviceStatus::Incompatible(_) => {
-                    let detail = details(&device.status, None).map(|detail| format!(": {detail}")).unwrap_or_default();
-                    eprintln!("{} came back incompatible{detail}.", device.id);
-                    refused = true;
-                    pending.shift_remove(&device.id);
-                }
-                _ => {}
-            }
-            last.insert(device.id, device.status);
-        }
-    }
-    let seconds = js_round(WAIT_INTERVAL.as_secs_f64() * WAIT_ATTEMPTS as f64) as i64;
-    for (id, version) in &pending {
-        eprintln!("{}", timeout_line(id, version, seconds, last.get(id)));
-    }
-    Ok(refused || !pending.is_empty())
-}
-
-fn timeout_line(id: &str, version: &str, seconds: i64, status: Option<&DeviceStatus>) -> String {
-    let now = match status {
-        None | Some(DeviceStatus::Unknown(_)) => String::new(),
-        Some(DeviceStatus::Online(online)) => match online.version.as_deref().filter(|version| !version.is_empty()) {
-            Some(version) => format!("; it runs {version}"),
-            None => "; it is online".into(),
-        },
-        Some(status) => format!("; it is {}", status.tag()),
-    };
-    format!("Timed out after {seconds}s waiting for {id} to come back on worker {version}{now}.")
 }
 
 async fn client(context: &Context) -> error::Result<Connected> {
@@ -419,36 +276,12 @@ fn relative_time(timestamp_ms: i64, now: i64) -> String {
     format!("{}d ago", diff / 86_400_000)
 }
 
-fn update_text(result: &DeviceUpdateResult) -> String {
-    let (device, version) = (&result.device, result.version.as_str());
-    match &result.state {
-        MachineUpdateState::UpToDate => format!("{device} already runs worker {version}."),
-        MachineUpdateState::Downloading => format!("{device} is downloading worker {version}."),
-        MachineUpdateState::Draining => format!(
-            "{device} has worker {version} ready and restarts once {} and {} finish.",
-            plural(result.running_processes.unwrap_or(0), "running command", "running commands"),
-            plural(result.active_forwards.unwrap_or(0), "port forward", "port forwards"),
-        ),
-        MachineUpdateState::Restarting => format!("{device} is restarting on worker {version}."),
-        MachineUpdateState::Unknown(state) => format!("{device} is {state} worker {version}."),
-    }
-}
-
 fn plural(count: i64, singular: &str, plural_form: &str) -> String {
     format!("{count} {}", if count == 1 { singular } else { plural_form })
 }
 
 fn quote(text: &str) -> String {
     serde_json::to_string(text).unwrap_or_default()
-}
-
-fn update_message(api: &ApiError, id: Option<&str>) -> String {
-    if let Some(declared) = api.declared()
-        && (declared.is::<ConflictError>() || declared.is::<ServiceUnavailableError>())
-    {
-        return api.error_message();
-    }
-    api_message(api, id)
 }
 
 fn message(error: &error::Error, id: Option<&str>) -> String {
