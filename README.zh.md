@@ -70,7 +70,8 @@ OpenCode 也提供桌面版应用。可从 [opencode.ai/download](https://openco
 | --------------------- | ---------------------------------- |
 | macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
 | macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
+| Windows (x64)         | `opencode-desktop-win-x64.exe`     |
+| Windows (ARM64)       | `opencode-desktop-win-arm64.exe`   |
 | Linux                 | `.deb`、`.rpm` 或 AppImage         |
 
 ```bash
