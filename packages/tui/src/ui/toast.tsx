@@ -1,5 +1,4 @@
 import { createContext, createSignal, onCleanup, useContext, type ParentProps, Show } from "solid-js"
-import { createStore } from "solid-js/store"
 import { useTheme } from "../context/theme"
 import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
@@ -130,10 +129,8 @@ export function Toast() {
 }
 
 function init() {
-  const [store, setStore] = createStore({
-    currentToast: null as ToastOptions | null,
-    queue: [] as ToastOptions[],
-  })
+  const [currentToast, setCurrentToast] = createSignal<ToastOptions | null>(null)
+  const [queue, setQueue] = createSignal<ToastOptions[]>([])
 
   let timeoutHandle: NodeJS.Timeout | null = null
   let startedAt = 0
@@ -155,9 +152,9 @@ function init() {
 
   const dismiss = () => {
     clear()
-    const next = store.queue[0]
-    setStore("queue", (queue) => queue.slice(1))
-    setStore("currentToast", next ?? null)
+    const next = queue()[0]
+    setQueue((items) => items.slice(1))
+    setCurrentToast(next ?? null)
     if (!next) {
       paused = false
       return
@@ -169,38 +166,38 @@ function init() {
   const toast = {
     show(options: ToastInput) {
       const toastOptions = { ...options, duration: options.duration ?? 5000 }
-      if (store.currentToast && (paused || store.queue.length > 0)) {
-        setStore("queue", (queue) => [...queue, toastOptions])
+      if (currentToast() && (paused || queue().length > 0)) {
+        setQueue((items) => [...items, toastOptions])
         return
       }
-      setStore("currentToast", toastOptions)
+      setCurrentToast(toastOptions)
       start(toastOptions.duration)
     },
     error: (err: unknown) => {
       toast.show({ variant: "error", message: errorMessage(err) })
     },
     pause() {
-      if (!store.currentToast || paused) return
+      if (!currentToast() || paused) return
       paused = true
       remaining = Math.max(0, remaining - (Date.now() - startedAt))
       clear()
     },
     resume() {
-      if (!store.currentToast || !paused) return
+      if (!currentToast() || !paused) return
       paused = false
       start(remaining)
     },
     dismiss,
     activate() {
-      const action = store.currentToast?.action
+      const action = currentToast()?.action
       dismiss()
       action?.run()
     },
     get currentToast(): ToastOptions | null {
-      return store.currentToast
+      return currentToast()
     },
     get pending() {
-      return store.queue.length
+      return queue().length
     },
   }
   onCleanup(clear)
