@@ -479,3 +479,103 @@ it.effect("allows bindClientKey rotation only with allowRotate and rejects keys 
     }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
   }),
 )
+
+it.effect("upgrades a legacy old_* row in place and keeps a revoked tombstone on remove", () =>
+  Effect.gen(function* () {
+    const dir = yield* tmpdirScoped()
+    yield* Effect.gen(function* () {
+      const devices = yield* Devices.Service
+      const { db } = yield* Database.Service
+      const tokenHash = Devices.hashToken("legacy-upgrade-token")
+      const legacy = yield* devices.recordLegacyToken(tokenHash, "OpenCode-iOS/1.0")
+      expect(legacy.id.startsWith("old_")).toBe(true)
+
+      const k1 = new Uint8Array(randomBytes(32))
+      const k2 = new Uint8Array(randomBytes(32))
+      const other = yield* devices.createTokenClient({ name: "Other" })
+      const otherKey = new Uint8Array(randomBytes(32))
+      yield* devices.bindClientKey({ deviceId: other.device.id, key: otherKey })
+
+      // Rejects a key owned by another device without upgrading the legacy row.
+      const conflict = yield* devices
+        .bindClientKey({ deviceId: legacy.id, key: otherKey, allowRotate: true })
+        .pipe(Effect.exit)
+      expect(Exit.isFailure(conflict)).toBe(true)
+      expect((yield* devices.list()).find((d) => d.id === legacy.id)?.legacy).toBe(true)
+
+      // Upgrades the existing old_* row in place.
+      const upgraded = yield* devices.bindClientKey({
+        deviceId: legacy.id,
+        key: k1,
+        name: "Phone",
+        platform: "ios",
+        allowRotate: true,
+      })
+      expect(upgraded.id).toBe(legacy.id)
+      expect(upgraded.alreadyBound).toBe(false)
+      expect(upgraded.replacedKey).toBeNull()
+      expect(upgraded.device.tokenHash).toBe(tokenHash)
+      expect(upgraded.device.name).toBe("Phone")
+      expect(upgraded.device.platform).toBe("ios")
+      expect((yield* devices.lookupByKey(k1))?.id).toBe(legacy.id)
+      expect((yield* devices.getClient(legacy.id))?.key).toBe(Devices.encodePublicKey(k1))
+
+      // HTTP fallback via recordLegacyToken reuses the upgraded row without duplicating or flipping legacy back.
+      yield* TestClock.adjust(Duration.seconds(65))
+      const seen = yield* devices.recordLegacyToken(tokenHash, "OpenCode-iOS/2.0")
+      expect(seen.id).toBe(legacy.id)
+      const listed = yield* devices.list({ currentDeviceId: seen.id })
+      expect(listed.length).toBe(2)
+      const entry = listed.find((d) => d.id === legacy.id)!
+      expect(entry.legacy).toBeUndefined()
+      expect(entry.hasClientKey).toBe(true)
+      expect(entry.name).toBe("Phone")
+      expect(entry.platform).toBe("ios")
+      expect(entry.current).toBe(true)
+
+      // Idempotent retry and rotation.
+      const retry = yield* devices.bindClientKey({ deviceId: legacy.id, key: k1, allowRotate: true })
+      expect(retry.alreadyBound).toBe(true)
+      const rotated = yield* devices.bindClientKey({ deviceId: legacy.id, key: k2, allowRotate: true })
+      expect(rotated.replacedKey).toBe(Devices.encodePublicKey(k1))
+      expect(yield* devices.lookupByKey(k1)).toBeUndefined()
+      expect((yield* devices.lookupByKey(k2))?.id).toBe(legacy.id)
+
+      // Removing leaves a revoked tombstone (key cleared) and fires onRevoke with both id and tokenHash.
+      const hooks: Devices.RevocationEvent[] = []
+      devices.onRevoke((ev) => {
+        hooks.push(ev)
+      })
+      expect(yield* devices.remove(legacy.id)).toBe(true)
+      expect(hooks).toEqual([
+        { id: legacy.id, kind: "client", key: Devices.encodePublicKey(k2), tokenHash },
+      ])
+      expect(yield* devices.isLegacyTokenRevoked(tokenHash)).toBe(true)
+      expect(yield* devices.lookupByKey(k2)).toBeUndefined()
+      expect(yield* devices.getClient(legacy.id)).toBeUndefined()
+      expect((yield* devices.list()).some((d) => d.id === legacy.id)).toBe(false)
+      expect(yield* devices.remove(legacy.id)).toBe(false)
+
+      const tombstone = yield* db
+        .select()
+        .from(DeviceTable)
+        .where(eq(DeviceTable.id, legacy.id))
+        .get()
+        .pipe(Effect.orDie)
+      expect(tombstone?.key).toBeNull()
+      expect(tombstone?.token_hash).toBe(tokenHash)
+      expect(tombstone?.legacy).toBe(true)
+      expect(tombstone?.time_revoked).not.toBeNull()
+
+      // Cannot bind a key onto a revoked tombstone, and the freed key can be re-paired.
+      expect(
+        Exit.isFailure(
+          yield* devices.bindClientKey({ deviceId: legacy.id, key: k2, allowRotate: true }).pipe(Effect.exit),
+        ),
+      ).toBe(true)
+      const repaired = yield* devices.enrollP2pDevice({ key: k2, role: "client", name: "Re-paired" })
+      expect(repaired.alreadyEnrolled).toBe(false)
+      expect(repaired.id).not.toBe(legacy.id)
+    }).pipe(Effect.provide(buildMemoryLayers(dir.path)))
+  }),
+)
