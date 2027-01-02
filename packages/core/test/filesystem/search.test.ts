@@ -241,6 +241,95 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  it.live("bounds the home index scan", () =>
+    Effect.gen(function* () {
+      let observed: Ripgrep.FindInput | undefined
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(location({ directory: AbsolutePath.make(os.homedir()) })),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("cache/entry.txt", (input) => (observed = input))),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        yield* search.find({ query: "" })
+        expect(observed?.hidden).toBe(false)
+        expect(observed?.limit).toBe(20_000)
+        expect(observed?.exclude).toEqual(
+          [...Protected.names()].map((name) => `${name}/**`).concat("**/node_modules/**"),
+        )
+        expect(observed?.signal).toBeInstanceOf(AbortSignal)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect("keeps partial home results when the index scan times out", () =>
+    Effect.gen(function* () {
+      let signal: AbortSignal | undefined
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(location({ directory: AbsolutePath.make(os.homedir()) })),
+          ),
+        ),
+        Ripgrep.node.replace(
+          Layer.succeed(
+            Ripgrep.Service,
+            Ripgrep.Service.of({
+              find: (input) => {
+                signal = input.signal
+                return Effect.never
+              },
+              glob: () => Effect.succeed([]),
+              grep: () => Effect.succeed([]),
+            }),
+          ),
+        ),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const pending = yield* Effect.forkChild(search.find({ query: "" }))
+        yield* TestClock.adjust("20 seconds")
+        expect(yield* Fiber.join(pending)).toEqual([])
+        expect(signal?.aborted).toBe(true)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("uses ripgrep when the worktree root contains home", () =>
+    Effect.gen(function* () {
+      const directory = AbsolutePath.make(path.join(os.homedir(), "opencode-home-worktree-test"))
+      let observed: Ripgrep.FindInput | undefined
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(
+                { directory },
+                {
+                  projectDirectory: AbsolutePath.make(os.homedir()),
+                  vcs: { type: "git", store: AbsolutePath.make(path.join(os.homedir(), ".git")) },
+                },
+              ),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("remote.ts", (input) => (observed = input))),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "ts", type: "file" })
+        expect(observed?.cwd).toBe(directory)
+        expect(entries.map((entry) => entry.path)).toEqual([RelativePath.make("remote.ts")])
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("lists ripgrep entries for an empty query", () =>
     Effect.gen(function* () {
       const layer = AppNodeBuilder.build(FileSystemSearch.node, [
@@ -323,8 +412,10 @@ describe("FileSystemSearch", () => {
         yield* Effect.sleep("10 millis")
         expect(observed).toBeUndefined()
         yield* search.find({ query: "src", type: "directory" })
-        expect(observed?.limit).toBe(100_000)
-        expect(observed?.exclude).toEqual([...Protected.names()].map((name) => `${name}/**`))
+        expect(observed?.limit).toBe(20_000)
+        expect(observed?.exclude).toEqual(
+          [...Protected.names()].map((name) => `${name}/**`).concat("**/node_modules/**"),
+        )
         expect((yield* search.find({ query: "src", type: "directory" }))[0]?.path).toBe(
           RelativePath.make(`src${path.sep}`),
         )

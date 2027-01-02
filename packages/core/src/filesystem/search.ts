@@ -2,7 +2,7 @@ export * as FileSystemSearch from "./search.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import path from "path"
-import { Clock, Context, Deferred, Duration, Effect, Layer, Scope } from "effect"
+import { Clock, Context, Deferred, Duration, Effect, Layer, Option, Scope } from "effect"
 import { Fff } from "#fff"
 import fuzzysort from "fuzzysort"
 import { FileSystem } from "@opencode/schema/filesystem"
@@ -24,6 +24,13 @@ export interface Options {
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileSystem/Search") {}
 
 const REFRESH_INTERVAL = Duration.toMillis("10 seconds")
+// A home scan that just timed out is unlikely to finish on the retry. Wait
+// longer before trying again so an open home folder is not rescanned forever.
+const HOME_RETRY_INTERVAL = Duration.toMillis("5 minutes")
+// A home folder holds far more files than a project. Bound both the work and
+// the index it produces so opening one cannot walk the whole disk at full size.
+const HOME_SCAN_LIMIT = 20_000
+const HOME_SCAN_TIMEOUT = Duration.seconds(20)
 type Prepared = ReturnType<typeof fuzzysort.prepare>
 
 function emptyIndex() {
@@ -61,22 +68,29 @@ const ripgrepLayer = Layer.effect(
     const scope = yield* Scope.Scope
     const clock = yield* Clock.Clock
     const sep = environment.path.sep
-    const home = environment.local && Protected.isHome(location.directory)
+    const broad = environment.local && Protected.containsHome(location.directory)
     let index = emptyIndex()
     let initialized = false
     let settledAt = Number.NEGATIVE_INFINITY
+    let refreshInterval = REFRESH_INTERVAL
     let refreshing: Deferred.Deferred<void> | undefined
     const scan = Effect.gen(function* () {
       const next = emptyIndex()
       const previous = index
       if (!initialized) index = next
-      yield* ripgrep.find({
+      const controller = new AbortController()
+      const found = ripgrep.find({
         environment,
         cwd: location.directory,
         pattern: "*",
-        hidden: true,
-        limit: location.vcs && !home ? Number.MAX_SAFE_INTEGER : 100_000,
-        exclude: home ? [...Protected.names()].map((name) => `${name}/**`) : undefined,
+        // Hidden home entries are caches and tool state far more often than
+        // files worth picking. Keep them for real projects.
+        hidden: !broad,
+        limit: broad ? HOME_SCAN_LIMIT : location.vcs ? Number.MAX_SAFE_INTEGER : 100_000,
+        exclude: broad
+          ? [...Protected.names()].map((name) => `${name}/**`).concat("**/node_modules/**")
+          : undefined,
+        signal: controller.signal,
         onEntry: (entry) =>
           Effect.sync(() => {
             next.files.set(entry.path, previous.files.get(entry.path) ?? fuzzysort.prepare(entry.path))
@@ -88,12 +102,35 @@ const ripgrepLayer = Layer.effect(
             })
           }),
       })
-      index = next
+      const scanned = found.pipe(Effect.map(Option.some))
+      // Only a home-sized scan is bounded. A large project must keep the time it
+      // needs, or it would stay on its first partial index forever.
+      const bounded = broad
+        ? Effect.raceFirst(
+            scanned,
+            Effect.sleep(HOME_SCAN_TIMEOUT).pipe(
+              // Abort before the race interrupts the child, so a stuck rg stops
+              // on the signal instead of waiting for interruption alone.
+              Effect.tap(() => Effect.sync(() => controller.abort())),
+              Effect.as(Option.none()),
+            ),
+          )
+        : scanned
+      const outcome = yield* bounded.pipe(Effect.ensuring(Effect.sync(() => controller.abort())))
+      // A timeout keeps the partial index on the first scan so search still
+      // answers, and keeps the previous complete index on later ones.
+      if (!initialized || Option.isSome(outcome)) index = next
+      refreshInterval = Option.isNone(outcome) ? HOME_RETRY_INTERVAL : REFRESH_INTERVAL
+      if (Option.isNone(outcome))
+        yield* Effect.logWarning("file search scan timed out", {
+          directory: location.directory,
+          limit: broad ? HOME_SCAN_LIMIT : undefined,
+        })
       initialized = true
     }).pipe(Effect.orDie)
     const refresh = Effect.suspend(() => {
       if (refreshing) return initialized ? Effect.void : Deferred.await(refreshing)
-      if (initialized && clock.currentTimeMillisUnsafe() < settledAt + REFRESH_INTERVAL) return Effect.void
+      if (initialized && clock.currentTimeMillisUnsafe() < settledAt + refreshInterval) return Effect.void
 
       const attempt = Deferred.makeUnsafe<void>()
       refreshing = attempt
@@ -239,8 +276,12 @@ const layer = (options?: Options) =>
       if (!environment.local) return ripgrepLayer
       if (options?.fff === false || (options?.fff === undefined && process.platform === "win32") || !Fff.available())
         return ripgrepLayer
-      // Non-VCS locations can contain many repositories, so avoid eagerly content-indexing the entire aggregate tree.
-      return location.vcs && !Protected.isHome(location.directory) ? fffLayer : ripgrepLayer
+      // fff indexes and watches everything below its base path. A worktree
+      // rooted at home, or at an ancestor of home, would index the home tree,
+      // so only a location whose nearest worktree does not contain home may
+      // use fff. Non-VCS locations can contain many repositories, so avoid
+      // eagerly content-indexing the entire aggregate tree.
+      return location.vcs && !Protected.containsHome(location.project.directory) ? fffLayer : ripgrepLayer
     }),
   )
 
