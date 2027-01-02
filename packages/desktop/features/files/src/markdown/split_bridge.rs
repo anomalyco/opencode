@@ -366,7 +366,7 @@ fn toggle_svg_image(host: &mut dyn FilesHost, sid: &str, path: &str, next: bool)
             .map(|d| Arc::<[u8]>::from(d.text().as_bytes()));
         if let Some(bytes) = need_bytes {
             let (len, cache, seq) = (bytes.len() as u64, pane.image_cache(), pane.next_image_seq());
-            let img = image::FileImage::from_handle(cache.load(bytes), len, true, seq);
+            let img = image::FileImage::from_handle(cache.load(bytes), len, true, seq, None);
             if let Some(ws) = pane.sessions.get_mut(sid) { ws.install_image(path.to_owned(), img); }
         }
         return;

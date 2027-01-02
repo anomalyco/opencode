@@ -59,7 +59,7 @@ pub(super) fn restore_evicted_image(host: &mut dyn FilesHost, sid: &str, path: &
         let pane = host.files_mut();
         let cache = pane.image_cache();
         let seq = pane.next_image_seq();
-        let img = image::FileImage::from_handle(cache.load(bytes), len, true, seq);
+        let img = image::FileImage::from_handle(cache.load(bytes), len, true, seq, None);
         if let Some(ws) = pane.sessions.get_mut(sid) {
             ws.install_image(path.to_owned(), img);
             return true;

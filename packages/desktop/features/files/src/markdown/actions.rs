@@ -58,7 +58,7 @@ pub fn toggle_rendered(host: &mut dyn FilesHost, sid: &str, path: &str, tx: &mut
                 let pane = host.files_mut();
                 let cache = pane.image_cache();
                 let seq = pane.next_image_seq();
-                let img = crate::image::FileImage::from_handle(cache.load(bytes), len, true, seq);
+                let img = crate::image::FileImage::from_handle(cache.load(bytes), len, true, seq, None);
                 if let Some(ws) = pane.sessions.get_mut(sid) {
                     ws.install_image(path.to_owned(), img);
                 }

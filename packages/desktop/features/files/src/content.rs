@@ -108,7 +108,8 @@ pub(crate) enum Body {
     Binary(usize),
     /// A raster picture whose `Vec<u8> -> Arc<[u8]>` conversion, BLAKE3 hash, and decoder queue
     /// admission already ran off the UI thread (dropping this handle cancels any queued decode).
-    Image { len: usize, image: Option<rune::Image> },
+    /// PNG bytes are kept for fast clipboard copies that reuse the original encoding.
+    Image { len: usize, image: Option<rune::Image>, png: Option<Arc<[u8]>> },
     /// A PDF document's size and bounded bytes (`None` when larger than `pdf::MAX_PDF_BYTES`).
     Pdf { len: usize, data: Option<Arc<[u8]>> },
     /// The requested path resolved to a directory rather than a file.
@@ -149,8 +150,10 @@ impl Body {
             FilePayload::Binary(size) => Body::Binary(size),
             FilePayload::Image(bytes) => {
                 let len = bytes.len();
+                let bytes: Arc<[u8]> = bytes.into();
+                let png = opencode_ui::clipboard_image::is_png(&bytes).then(|| Arc::clone(&bytes));
                 let image = image_cache.map(|c| c.load(bytes));
-                Body::Image { len, image }
+                Body::Image { len, image, png }
             }
             FilePayload::Pdf(bytes) => {
                 let len = bytes.len();
