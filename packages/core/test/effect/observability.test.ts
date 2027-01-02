@@ -139,3 +139,30 @@ test("file logger flattens nested objects", async () => {
   expect(line).toContain("session.id=session-1")
   expect(line).not.toContain("request={")
 })
+
+test.skipIf(process.platform === "win32")("file logger keeps new and existing logs private to the owner", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-log-test-"))
+  await using _ = {
+    async [Symbol.asyncDispose]() {
+      await fs.rm(dir, { recursive: true, force: true })
+    },
+  }
+  const created = path.join(dir, "created", "opencode.log")
+  const existing = path.join(dir, "existing", "opencode.log")
+  await fs.mkdir(path.dirname(existing))
+  await fs.writeFile(existing, "earlier\n")
+  await fs.chmod(path.dirname(existing), 0o755)
+  await fs.chmod(existing, 0o644)
+
+  for (const file of [created, existing]) {
+    await Effect.logInfo("entry").pipe(
+      Effect.provide(Logger.layer([fileLogger(file, "run-a")]).pipe(Layer.provide(NodeFileSystem.layer), Layer.orDie)),
+      Effect.scoped,
+      Effect.runPromise,
+    )
+    expect((await fs.stat(path.dirname(file))).mode & 0o777).toBe(0o700)
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600)
+    expect(await Bun.file(file).text()).toContain("message=entry")
+  }
+  expect(await Bun.file(existing).text()).toStartWith("earlier\n")
+})
