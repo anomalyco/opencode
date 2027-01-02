@@ -35,25 +35,39 @@ export function joinLegacyVariant(data: Record<string, unknown>) {
   return { ...data, model: `${data.model}#${data.variant}` }
 }
 
-// Other coding agents accept unquoted colons, leading tags like `[Tag] text` and
-// leading YAML indicators like `` `cmd` text `` or `@scope text` in frontmatter
-// values. Retry values YAML rejects as block scalars so existing config files
-// keep working without rewriting valid YAML flow collections.
+// The rest of a quoted scalar after its opening quote, up to the closing one.
+const quotedRest = { '"': /^(?:[^"\\]|\\.)*"/, "'": /^(?:[^']|'')*'(?!')/ }
+
+// Other coding agents accept unquoted colons, leading tags like `[Tag] text`,
+// leading quoted words like `"Word" text` and leading YAML indicators like
+// `` `cmd` text `` or `@scope text` in frontmatter values. Retry values YAML
+// rejects as block scalars so existing config files keep working without
+// rewriting valid YAML flow collections.
 function sanitize(content: string) {
   const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)
   if (!match) return content
   const frontmatter = match[1]
   let flow: FlowState | undefined
+  let quote: FlowState["quote"]
   const result = frontmatter.split(/\r?\n/).flatMap((line) => {
     if (flow) {
       flow = scanFlow(line, flow).state
+      return [line]
+    }
+    if (quote) {
+      if (quotedRest[quote].test(line)) quote = undefined
       return [line]
     }
     if (line.trim().startsWith("#") || line.trim() === "" || /^\s+/.test(line)) return [line]
     const entry = line.match(/^([a-zA-Z_][a-zA-Z0-9_.-]*)\s*:\s*(.*)$/)
     if (!entry) return [line]
     const value = entry[2].trim()
-    if (value === "" || value.startsWith('"') || value.startsWith("'")) return [line]
+    if (value === "") return [line]
+    if (value[0] === '"' || value[0] === "'") {
+      const closed = value.slice(1).match(quotedRest[value[0]])
+      if (!closed) quote = value[0]
+      if (!closed || /^\s*(#|$)/.test(value.slice(1 + closed[0].length))) return [line]
+    }
     if (value.startsWith("[") || value.startsWith("{")) {
       const scan = scanFlow(value, { stack: [], quote: undefined })
       if (scan.status === "open") flow = scan.state
