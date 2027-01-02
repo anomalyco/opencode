@@ -1,5 +1,5 @@
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js"
-import { RGBA, TextAttributes, type MouseEvent } from "@opentui/core"
+import { RGBA, TextAttributes, type BoxRenderable, type MouseEvent } from "@opentui/core"
 import { useRenderer, type JSX } from "@opentui/solid"
 import type {
   SessionMessageAssistant,
@@ -23,6 +23,7 @@ import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
 import { createInlineMath, useInlineMath } from "../../ui/inline-math"
 import { useFindHighlight } from "./find-view"
+import { executionTimestamp, type ExecutionTime } from "./timestamp"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
 
@@ -85,13 +86,15 @@ export function ReasoningPart(props: {
           paddingLeft={!inMinimal() || expanded() ? 1 : 0}
         >
           <box onMouseUp={toggle}>
-            <ReasoningHeader
-              toggleable={inMinimal()}
-              open={!inMinimal() || expanded()}
-              done={isDone()}
-              title={inMinimal() && !expanded() ? summary().title : null}
-              duration={isDone() ? Locale.duration(duration()) : undefined}
-            />
+            <TimedRow time={ctx.config.session.timestamps ? props.part.time : undefined}>
+              <ReasoningHeader
+                toggleable={inMinimal()}
+                open={!inMinimal() || expanded()}
+                done={isDone()}
+                title={inMinimal() && !expanded() ? summary().title : null}
+                duration={isDone() ? Locale.duration(duration()) : undefined}
+              />
+            </TimedRow>
           </box>
         </box>
         <Show when={!inMinimal() || expanded()}>
@@ -280,6 +283,36 @@ export function SessionMedia(props: { match: (item: MediaItem) => boolean; paddi
   )
 }
 
+export function TimedRow(props: { time?: ExecutionTime; children: JSX.Element }) {
+  return (
+    <Show when={props.time} fallback={props.children}>
+      {(time) => {
+        const theme = useTheme()
+        const [width, setWidth] = createSignal(0)
+        return (
+          <box flexDirection="row">
+            <box maxWidth="100%" flexShrink={0}>
+              {props.children}
+            </box>
+            {/* Only consume space left by the actual label, including any spinner and status badges. */}
+            <box
+              flexBasis={0}
+              flexGrow={1}
+              onSizeChange={function (this: BoxRenderable) {
+                setWidth(this.width)
+              }}
+            >
+              <Show when={executionTimestamp(time(), width() - 3)}>
+                {(clock) => <text fg={theme.text.muted} wrapMode="none">{` · ${clock()}`}</text>}
+              </Show>
+            </box>
+          </box>
+        )
+      }}
+    </Show>
+  )
+}
+
 export function InlineToolRow(props: {
   icon: string
   iconColor?: RGBA
@@ -289,6 +322,7 @@ export function InlineToolRow(props: {
   denied?: boolean
   error?: string
   errorExpanded?: boolean
+  timestamp?: ExecutionTime
   complete: unknown
   pending: string
   failure?: string
@@ -299,8 +333,8 @@ export function InlineToolRow(props: {
   onMouseOut?: () => void
   onMouseUp?: (event: MouseEvent) => void
 }) {
-  return (
-    <box paddingLeft={3} onMouseOver={props.onMouseOver} onMouseOut={props.onMouseOut} onMouseUp={props.onMouseUp}>
+  const row = (
+    <TimedRow time={props.timestamp}>
       <Switch>
         <Match when={props.spinner}>
           <Show when={props.status} fallback={<Spinner color={props.color} children={props.children} />}>
@@ -350,6 +384,11 @@ export function InlineToolRow(props: {
           </Show>
         </Match>
       </Switch>
+    </TimedRow>
+  )
+  return (
+    <box paddingLeft={3} onMouseOver={props.onMouseOver} onMouseOut={props.onMouseOut} onMouseUp={props.onMouseUp}>
+      {row}
       <Show when={props.failed && props.errorExpanded}>
         <box paddingLeft={INLINE_TOOL_ICON_WIDTH}>
           <text fg={props.errorColor}>{props.error}</text>

@@ -14,6 +14,7 @@ import { InlineToolRow, ReasoningBody, reasoningContent, toolDisplay } from "./m
 import { use } from "./render-context"
 import { resolvePart } from "./rows"
 import { useRichMedia } from "../../config/flag"
+import { executionRange } from "./timestamp"
 
 export type ToolRef = { messageID: string; part: SessionMessageAssistantTool }
 
@@ -88,6 +89,9 @@ function GroupContent(props: GroupProps) {
         }),
   )
   const tools = createMemo(() => (props.node.kind !== "exploration" ? [] : toolRefs(refs(), props.message)))
+  const timestamp = createMemo(() =>
+    ctx.config.session.timestamps ? groupTimestamp(entries(), props.message) : undefined,
+  )
   const latest = createMemo((previous: string | null) => {
     const item = thoughts().at(-1)
     if (!item) return previous
@@ -143,6 +147,7 @@ function GroupContent(props: GroupProps) {
                 complete={completed()}
                 pending={label()}
                 spinner={!completed()}
+                timestamp={timestamp()}
                 onMouseOver={() => setHover(true)}
                 onMouseOut={() => setHover(false)}
                 onMouseUp={toggle}
@@ -174,6 +179,7 @@ function GroupContent(props: GroupProps) {
               complete={props.completed}
               pending={latest() ? `Thinking: ${latest()}` : "Thinking"}
               spinner={!props.completed}
+              timestamp={timestamp()}
               onMouseOver={() => setHover(true)}
               onMouseOut={() => setHover(false)}
               onMouseUp={toggle}
@@ -196,12 +202,16 @@ function GroupContent(props: GroupProps) {
 
 /** Low verbosity: one summary for a run of tools, thoughts and instruction loads. */
 function ActivityGroup(props: GroupProps) {
+  const ctx = use()
   const theme = useTheme()
   const disclosure = useDisclosure(props)
   const [hover, setHover] = createSignal(false)
   const entries = createMemo(() => descendants(props.node))
   const summary = createMemo(() =>
     summarizeActivity(props.node, props.message, props.pending, props.completed, props.running),
+  )
+  const timestamp = createMemo(() =>
+    ctx.config.session.timestamps ? groupTimestamp(entries(), props.message) : undefined,
   )
   const richMedia = useRichMedia()
   // A collapsed summary shows its tools' media; once expanded, each tool shows its own.
@@ -220,6 +230,7 @@ function ActivityGroup(props: GroupProps) {
           complete={true}
           pending={summary().label}
           spinner={!disclosure.expanded() && summary().active}
+          timestamp={timestamp()}
           onMouseOver={() => setHover(true)}
           onMouseOut={() => setHover(false)}
           onMouseUp={(event) => disclosure.toggle(event.currentTarget)}
@@ -299,6 +310,19 @@ function toolRefs(refs: readonly PartRef[], message: Renderers["message"]) {
     const part = resolvePart(item, ref.partID)
     return part?.type === "tool" ? [{ messageID: ref.messageID, part }] : []
   })
+}
+
+function groupTimestamp(entries: readonly SessionEntry[], message: Renderers["message"]) {
+  return executionRange(
+    entries.flatMap((entry) => {
+      if (entry.type !== "part") return []
+      const item = message(entry.ref.messageID)
+      if (item?.type !== "assistant") return []
+      const part = resolvePart(item, entry.ref.partID)
+      if (!part || (part.type !== "tool" && part.type !== "reasoning") || !part.time) return []
+      return [part.time]
+    }),
+  )
 }
 
 function descendants(node: Extract<SessionNode, { type: "group" }>) {

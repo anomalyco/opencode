@@ -150,6 +150,7 @@ import {
   ReasoningPart,
   SessionMedia,
   TextPart,
+  TimedRow,
   toolDisplay,
 } from "./message-parts"
 import { defaultVerbosity, type GroupKind, type SessionEntry } from "./grouping/session"
@@ -160,6 +161,7 @@ import { containsAnchor, createTimelineAnchors, groupID } from "./anchors"
 import { rowsAfter, rowsBefore, rowWeight } from "./mount-budget"
 import { findMatches, findParts, findPattern, sameFindMatch, type FindMatch } from "./find"
 import { FindBar, FindText, useFindHighlight } from "./find-view"
+import { executionTimestamp, footerLabel } from "./timestamp"
 export { InlineToolRow } from "./message-parts"
 export { toolDisplay } from "./message-parts"
 
@@ -319,6 +321,7 @@ export function Session(props: {
   const dimensions = useTerminalDimensions()
   const thinkingMode = createMemo<ThinkingMode>(() => config.session?.thinking ?? "hide")
   const showScrollbar = createMemo(() => config.session?.scrollbar ?? false)
+  const showTimestamps = createMemo(() => config.session?.timestamps ?? false)
   const markdownMode = createMemo(() => config.session?.markdown ?? "rendered")
   const diffWrapMode = createMemo(() => config.diffs?.wrap ?? "word")
   const groupExploration = createMemo(() => config.session?.grouping !== "none")
@@ -1563,6 +1566,20 @@ export function Session(props: {
       },
     },
     {
+      title: showTimestamps() ? "Hide timestamps" : "Show timestamps",
+      id: "session.toggle.timestamps",
+      group: "Session",
+      slash: { name: "timestamps", aliases: ["toggle-timestamps"] },
+      run: () => {
+        void configState
+          .update((draft) => {
+            draft.session = { ...draft.session, timestamps: !showTimestamps() }
+          })
+          .catch(toast.error)
+        dialog.clear()
+      },
+    },
+    {
       title: groupExploration() ? "Show tool calls individually" : "Group related tool calls",
       id: "session.toggle.exploration_grouping",
       group: "Session",
@@ -2648,6 +2665,7 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const data = useData()
   const local = useLocal()
   const theme = useTheme()
+  const agent = createMemo(() => Locale.titlecase(props.message.agent))
   const model = createMemo(
     () =>
       ctx
@@ -2660,6 +2678,18 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
   const duration = createMemo(() => SessionTurn.duration(messages(), props.message, turn()))
   const tokensPerSecond = createMemo(() => SessionTurn.tokensPerSecond(messages(), props.message, turn()))
   const interrupted = createMemo(() => props.message.error?.message === "Step interrupted")
+  const label = createMemo(() =>
+    footerLabel({
+      // Left padding and the optional scrollbar gutter, padding and bar.
+      width: ctx.width - 3 - (config.data.session.scrollbar ? 3 : 0),
+      agent: agent(),
+      model: ctx.terminal.width >= 28 ? model() : "",
+      duration: ctx.terminal.width < 28 || ctx.terminal.width >= 36 ? duration() : undefined,
+      tps: config.data.session.tps ? tokensPerSecond() : undefined,
+      interrupted: interrupted(),
+      timestamp: config.data.session.timestamps ? (props.message.time.completed ?? props.message.time.created) : undefined,
+    }),
+  )
   const freeLimit = createMemo(() => props.message.error?.type === "provider.free-limit")
   const limitNotice = useLimitNotice(() => props.message)
   return (
@@ -2682,20 +2712,9 @@ function AssistantFooter(props: { message: SessionMessageAssistant }) {
       <box paddingLeft={3} marginTop={props.message.retry || (props.message.error && !interrupted()) ? 1 : 0}>
         <text>
           <span style={{ fg: props.message.error ? theme.text.muted : local.agent.color(props.message.agent) }}>
-            {Locale.titlecase(props.message.agent)}
+            {agent()}
           </span>
-          <Show when={ctx.terminal.width >= 28}>
-            <span style={{ fg: theme.text.muted }}> · {model()}</span>
-          </Show>
-          <Show when={duration() && (ctx.terminal.width < 28 || ctx.terminal.width >= 36)}>
-            <span style={{ fg: theme.text.muted }}> · {Locale.duration(duration())}</span>
-          </Show>
-          <Show when={config.data.session.tps && tokensPerSecond()}>
-            {(value) => <span style={{ fg: theme.text.muted }}> · {value().toFixed(1)} tok/s</span>}
-          </Show>
-          <Show when={interrupted()}>
-            <span style={{ fg: theme.text.muted }}> · interrupted</span>
-          </Show>
+          <span style={{ fg: theme.text.muted }}>{label()}</span>
         </text>
       </box>
     </>
@@ -3040,6 +3059,7 @@ function ShellMessage(props: { message: Extract<SessionMessageInfo, { type: "she
       status={props.message.status === "running" ? "running" : "completed"}
       output={props.message.output?.output}
       error={error()}
+      time={props.message.time}
     />
   )
 }
@@ -3181,6 +3201,18 @@ function UserMessage(props: { message: SessionMessageUser }) {
                 }}
               </For>
             </box>
+          </Show>
+          <Show
+            when={
+              ctx.config.session.timestamps &&
+              executionTimestamp(props.message.time, ctx.width - 12 - (ctx.config.session.scrollbar ? 3 : 0))
+            }
+          >
+            {(clock) => (
+              <text fg={theme.text.muted} paddingTop={1}>
+                Sent · {clock()}
+              </text>
+            )}
           </Show>
         </box>
       </box>
@@ -3538,6 +3570,7 @@ function InlineTool(props: {
   onErrorClick?: () => void
 }) {
   const theme = useTheme()
+  const ctx = use()
   const renderer = useRenderer()
   const [hover, setHover] = createSignal(false)
   const [errorExpanded, setErrorExpanded] = createSignal(false)
@@ -3574,6 +3607,7 @@ function InlineTool(props: {
       denied={Boolean(denied())}
       error={error()}
       errorExpanded={errorExpanded()}
+      timestamp={ctx.config.session.timestamps ? props.part.time : undefined}
       complete={props.complete}
       pending={props.pending}
       spinner={props.spinner}
@@ -3613,6 +3647,7 @@ type BlockToolProps = {
   children?: JSX.Element
   onClick?: () => void
   part?: SessionMessageAssistantTool
+  time?: SessionMessageAssistantTool["time"]
   spinner?: boolean
   error?: string
   errorColor?: RGBA
@@ -3628,6 +3663,15 @@ function BlockTool(props: BlockToolProps) {
     stripAnsi(props.error ?? (props.part?.state.status === "error" ? props.part.state.error.message : "")),
   )
   const permission = useToolPermission(() => props.part)
+  const time = () => (ctx.config.session.timestamps ? (props.time ?? props.part?.time) : undefined)
+  const timestamp = createMemo(() => {
+    const value = time()
+    if (!value || props.title) return
+    const path = props.path
+    const width = ctx.width - 5 - (ctx.config.session.scrollbar ? 3 : 0)
+    if (!path) return executionTimestamp(value, width)
+    return executionTimestamp(value, width - stringWidth(`${path.label} ${path.value} · `) - (props.spinner ? 2 : 0))
+  })
   return (
     <box
       border={["left"]}
@@ -3647,25 +3691,28 @@ function BlockTool(props: BlockToolProps) {
         props.onClick?.()
       }}
     >
+      <Show when={!props.path && !props.title && timestamp()}>
+        {(value) => <text fg={theme.text.muted}>{value()}</text>}
+      </Show>
       <Show
         when={props.path}
         fallback={
           <Show when={props.title}>
             {(title) => (
-              <Show
-                when={props.spinner}
-                fallback={
-                  <text
-                    fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
-                  >
-                    {title()}
-                  </text>
-                }
-              >
-                <Spinner color={permission() ? theme.text.feedback.warning.base : theme.text.muted}>
-                  {title().replace(/^# /, "")}
-                </Spinner>
-              </Show>
+              <TimedRow time={time()}>
+                <Show
+                  when={props.spinner}
+                  fallback={
+                    <text fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}>
+                      {title()}
+                    </text>
+                  }
+                >
+                  <Spinner color={permission() ? theme.text.feedback.warning.base : theme.text.muted}>
+                    {title().replace(/^# /, "")}
+                  </Spinner>
+                </Show>
+              </TimedRow>
             )}
           </Show>
         }
@@ -3692,6 +3739,7 @@ function BlockTool(props: BlockToolProps) {
               maxWidth={Math.max(2, ctx.width - 6 - stringWidth(path().label) - (props.spinner ? 2 : 0))}
               fg={permission() ? theme.text.feedback.warning.base : (props.headerColor ?? theme.text.muted)}
             />
+            <Show when={timestamp()}>{(value) => <text fg={theme.text.muted}>· {value()}</text>}</Show>
           </box>
         )}
       </Show>
@@ -3740,6 +3788,7 @@ function ShellDisplay(props: {
   background?: boolean
   output?: string
   error?: string
+  time?: SessionMessageAssistantTool["time"]
 }) {
   const theme = useTheme()
   const ctx = use()
@@ -3842,7 +3891,7 @@ function ShellDisplay(props: {
   }
 
   return (
-    <BlockTool part={props.part} error={props.error} onClick={expandable() ? toggle : undefined}>
+    <BlockTool part={props.part} time={props.time} error={props.error} onClick={expandable() ? toggle : undefined}>
       <box gap={1}>
         <Show
           when={props.command}
