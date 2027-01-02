@@ -4,9 +4,10 @@ import { Effect, Option, Schedule } from "effect"
 import { Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
 import { renderUnicodeCompact } from "@opencode/util/qr"
-import { Commands } from "../commands"
+import { Commands, Server, Standalone } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { RemoteTunnel } from "../../services/remote-tunnel"
+import { ServerConnection } from "../../services/server-connection"
 import { ServiceConfig } from "../../services/service-config"
 import { isLoopback, serverURLs } from "../../services/service-urls"
 import { ensureDeviceClient, reportDeviceError } from "./device/common"
@@ -65,6 +66,28 @@ export default Runtime.handler(
       if (Option.isSome(input.url)) return yield* Effect.fail(new Error("--name cannot be combined with --url"))
       const name = input.name.value
       return yield* addWorker(name).pipe(Effect.catch((error) => reportDeviceError(error, name)))
+    }
+    const standalone = Option.getOrElse(yield* Effect.serviceOption(Standalone), () => false)
+    if (standalone)
+      return yield* Effect.fail(
+        new Error("--standalone starts a server for this command only; pairing needs one that keeps running."),
+      )
+    const serverFlag = yield* Effect.serviceOption(Server).pipe(Effect.map(Option.flatten))
+    if (Option.isSome(serverFlag)) {
+      if (input.remote) return yield* Effect.fail(new Error("--remote cannot be combined with --server"))
+      const server = yield* ServerConnection.resolve()
+      const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
+      const urls = yield* serverURLs(client, input.url)
+      const pairing = yield* Effect.tryPromise({ try: () => client.server.pair(), catch: (cause) => cause })
+      process.stdout.write(
+        formatPairOutput({
+          urls,
+          code: pairing.code,
+          expiresIn: pairing.expires_in,
+          devices: Boolean(pairing.id),
+        }),
+      )
+      return
     }
     const config = yield* ServiceConfig.read()
     if (config.disabled === true)

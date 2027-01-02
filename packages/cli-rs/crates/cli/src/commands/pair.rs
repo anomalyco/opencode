@@ -11,7 +11,7 @@ use opencode_tui_ui::qr;
 use opencode_util::{bail, err, error};
 
 use super::Context;
-use super::client::block_on;
+use super::client::{block_on, connect};
 use super::service::Local;
 use super::stats::js_round;
 use crate::args::PairArgs;
@@ -31,6 +31,15 @@ pub fn run(context: &Context, args: &PairArgs) -> error::Result<()> {
             bail!("--name cannot be combined with --url");
         }
         return super::device::add(context, name);
+    }
+    if context.server.standalone {
+        bail!("--standalone starts a server for this command only; pairing needs one that keeps running.");
+    }
+    if context.server.server.is_some() {
+        if args.remote {
+            bail!("--remote cannot be combined with --server");
+        }
+        return block_on(pair_server(context, args))?;
     }
     let local = Local::from_env()?;
     let config = local.config().read()?;
@@ -53,6 +62,13 @@ pub fn run(context: &Context, args: &PairArgs) -> error::Result<()> {
         }
     }
     block_on(pair(&local, args))?
+}
+
+async fn pair_server(context: &Context, args: &PairArgs) -> error::Result<()> {
+    let connected = connect(context).await?;
+    let urls = server_urls(&connected.client, args.url.as_deref()).await?;
+    let pairing = connected.client.server_pair().await?;
+    print(&links(&urls, &pairing.code, pairing.expires_in, pairing.id.is_some()))
 }
 
 async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
@@ -302,5 +318,26 @@ mod tests {
             links(&[url.into()], "abc", 600, false).contains("  https://Bücher.example/auth/connect/abc\n\n  ████")
         );
         assert_eq!(ssh_hint(url), None);
+    }
+
+    #[test]
+    fn rejects_standalone_and_remote_with_server() {
+        use crate::args::ServerFlags;
+
+        let standalone =
+            Context { server: ServerFlags { standalone: true, server: None }, args: Vec::new(), resume_token: None };
+        let args = PairArgs { name: None, url: None, remote: false, yes: false };
+        assert_eq!(
+            run(&standalone, &args).unwrap_err().to_string(),
+            "--standalone starts a server for this command only; pairing needs one that keeps running."
+        );
+
+        let explicit = Context {
+            server: ServerFlags { standalone: false, server: Some("http://127.0.0.1:1".into()) },
+            args: Vec::new(),
+            resume_token: None,
+        };
+        let remote = PairArgs { name: None, url: None, remote: true, yes: false };
+        assert_eq!(run(&explicit, &remote).unwrap_err().to_string(), "--remote cannot be combined with --server");
     }
 }

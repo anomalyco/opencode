@@ -24,6 +24,9 @@ opencode-link join
 `join` installs the background login service by default (`systemd --user` on Linux, `launchd`
 LaunchAgent on macOS); pass `--no-install` to pair without installing a service.
 
+If you are upgrading from an earlier dev build of `opencode-worker`, run `opencode-worker uninstall`
+before installing `opencode-link` and pair again, since the service name and state directory changed.
+
 ## Commands
 
 ```sh
