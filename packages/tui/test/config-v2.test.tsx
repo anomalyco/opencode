@@ -43,6 +43,7 @@ test("validates the session tabs setting", () => {
   expect(decode({ prompt: { image_preview: true } })).toEqual({ prompt: { image_preview: true } })
   expect(decode({ session: { image_preview: true } })).toEqual({ session: { image_preview: true } })
   expect(decode({ session: { tps: false } })).toEqual({ session: { tps: false } })
+  expect(decode({ session: { timestamps: true } })).toEqual({ session: { timestamps: true } })
   expect(decode({ session: { new_location: "inherit" } })).toEqual({ session: { new_location: "inherit" } })
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
 })
@@ -73,6 +74,7 @@ test("resolves nested config and keybind defaults", () => {
   })
   expect(config.session.new_location).toBe("launch")
   expect(config.session.tps).toBe(true)
+  expect(config.session.timestamps).toBe(false)
   expect(config.cursor).toEqual({ style: "block", blinking: true })
   expect(resolve({ cursor: { style: "line" } }, { terminalSuspend: true }).cursor).toEqual({
     style: "line",
@@ -123,6 +125,12 @@ test("shows the TPS default in session settings", () => {
   const setting = settings.find((setting) => setting.path.join(".") === "session.tps")
   expect(setting?.category).toBe("Session")
   expect(setting?.default).toBe(true)
+})
+
+test("shows the timestamps default in session settings", () => {
+  const setting = settings.find((setting) => setting.path.join(".") === "session.timestamps")
+  expect(setting?.category).toBe("Session")
+  expect(setting?.default).toBe(false)
 })
 
 test("shows transcript verbosity in session settings", () => {
