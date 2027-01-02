@@ -296,7 +296,9 @@ where `--runtime-dir DIR` defaults to OpenCode's state directory,
 of letters, digits, `.`, `_`, or `-`. Registration defaults to a temporary directory only when no home
 directory can be found: macOS deletes regular files there that are unaccessed for three
 days, even while the daemon runs. Temporary cleaners skip sockets, so the
-socket stays in `/tmp`. On exit the daemon removes its registration and socket
+socket stays in `/tmp`. If its path is removed all the same, the daemon binds
+there again within about two seconds.
+On exit the daemon removes its registration and socket
 only if they are still its own, then its empty runtime directory. At startup
 it removes sibling runtime directories in `DIR` that are over ten
 minutes old, contain only registration files, and have either a lock it can

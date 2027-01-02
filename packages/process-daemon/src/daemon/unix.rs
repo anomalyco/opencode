@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
@@ -68,6 +68,26 @@ impl Runtime {
             },
             listener,
         ))
+    }
+
+    /// Listens at the registered path again once nothing is there any more: without
+    /// it, no client reaches the terminals. Whatever else is at the path stays.
+    pub fn restore_socket(&mut self) -> Result<Option<Listener>> {
+        let Cleanup {
+            directory,
+            registration,
+            socket,
+        } = &mut self.cleanup;
+        let missing = fs::symlink_metadata(&socket.path)
+            .is_err_and(|error| error.kind() == ErrorKind::NotFound);
+        if !missing || read_registration(directory)?.instance_id != registration.instance_id {
+            return Ok(None);
+        }
+        ensure_private_directory(socket.path.parent().context("socket has no directory")?)?;
+        let listener = Listener::bind(&socket.path)?;
+        fs::set_permissions(&socket.path, fs::Permissions::from_mode(0o600))?;
+        *socket = SocketFile::bound(socket.path.clone())?;
+        Ok(Some(listener))
     }
 
     /// Removes this daemon's runtime state after the server has joined its handlers.
