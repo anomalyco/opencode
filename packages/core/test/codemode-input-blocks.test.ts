@@ -90,6 +90,29 @@ describe("CodeModeInputBlocks.parse", () => {
     }
   })
 
+  test("extracts inputs after a regex statement following an if condition", () => {
+    for (const line of [
+      "if (ok) /`/.test(s)",
+      "if (ready(x)) /* check */ /`/.test(s)",
+      "if\n  (ok) /`/.test(s)",
+      "if (\n  ok\n) /`/.test(s)",
+    ]) {
+      const source = [line, "// @input: note <<EOF", "hello", "EOF", "return inputs.note"]
+      expect(CodeModeInputBlocks.parse(source.join("\n"))).toMatchObject({
+        ok: true,
+        code: [line, "", "", "", "return inputs.note"].join("\n"),
+        inputs: { note: "hello" },
+      })
+    }
+  })
+
+  test("keeps a template used as a divisor after a call or grouped expression", () => {
+    for (const value of ["size(n)", "obj.if(n)", "(n + 1)"]) {
+      const source = [value + " / `a/b", "// @input: note <<EOF", "hello", "EOF", "`.length"].join("\n")
+      expect(CodeModeInputBlocks.parse(source)).toMatchObject({ ok: true, code: source, inputs: undefined })
+    }
+  })
+
   test("still extracts blocks after code that only looks like it opens a template or comment", () => {
     for (const line of [
       "const r = /`/",

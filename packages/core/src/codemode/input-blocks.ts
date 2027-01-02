@@ -23,7 +23,7 @@ const REGEX_PREFIX =
 const REGEX_LITERAL = /\/(?:\\.|\[(?:\\.|[^\]\\])*\]|[^/\\[])+\//y
 
 // What the scanner is inside of, innermost last. A "brace" is a block, an object, or a template's `${`.
-type Scope = "brace" | "template" | "block-comment"
+type Scope = "brace" | "template" | "block-comment" | "if" | "paren"
 
 /**
  * Removes `// @input: <name> <<'TAG'` ... `TAG` blocks from a program and returns their text by name. A block's text runs
@@ -37,10 +37,11 @@ export function parse(source: string): Parsed {
   const openers: Array<{ readonly tag: string; readonly index: number }> = []
   const program: Array<string> = []
   const scopes: Array<Scope> = []
+  let previous = ""
   for (let index = 0; index < lines.length; index++) {
     const match = inCode(scopes) ? OPENER.exec(stripCR(lines[index])) : null
     if (!match) {
-      scanLine(lines[index], scopes)
+      previous = scanLine(lines[index], scopes, previous)
       program.push(lines[index])
       continue
     }
@@ -101,11 +102,11 @@ function trimCloser(line: string) {
 
 function inCode(scopes: ReadonlyArray<Scope>) {
   const scope = scopes.at(-1)
-  return scope === undefined || scope === "brace"
+  return scope !== "template" && scope !== "block-comment"
 }
 
 // Updates `scopes` past one line, so an opener inside a multi-line template literal or block comment stays plain text.
-function scanLine(line: string, scopes: Array<Scope>) {
+function scanLine(line: string, scopes: Array<Scope>, previous: string): string {
   let quote: "'" | '"' | undefined
   for (let i = 0; i < line.length; i++) {
     const ch = line[i]
@@ -132,13 +133,26 @@ function scanLine(line: string, scopes: Array<Scope>) {
       if (ch === quote) quote = undefined
       continue
     }
-    if (ch === "/" && line[i + 1] === "/") return
+    if (ch === "/" && line[i + 1] === "/") return previous
     if (ch === "/" && line[i + 1] === "*") {
       scopes.push("block-comment")
       i++
       continue
     }
-    if (ch === "/" && REGEX_PREFIX.test(line.slice(0, i).trimEnd().slice(-11))) {
+    if (/\s/.test(ch)) continue
+    // A regex can start the statement after if (...), but a slash after a call can be division.
+    const before = previous
+    previous = ch
+    if (ch === "i" && line[i + 1] === "f" && before !== "." && !/[\w$]/.test(line[i - 1] ?? "")) {
+      previous = "if"
+      i++
+      continue
+    }
+    if (ch === "(") scopes.push(before === "if" ? "if" : "paren")
+    if (ch === ")" && (scopes.at(-1) === "if" || scopes.at(-1) === "paren")) {
+      if (scopes.pop() === "if") previous = "condition"
+    }
+    if (ch === "/" && (before === "condition" || REGEX_PREFIX.test(line.slice(0, i).trimEnd().slice(-11)))) {
       REGEX_LITERAL.lastIndex = i
       if (REGEX_LITERAL.test(line)) i = REGEX_LITERAL.lastIndex - 1
       continue
@@ -151,4 +165,5 @@ function scanLine(line: string, scopes: Array<Scope>) {
     if (ch === "{") scopes.push("brace")
     if (ch === "}" && scopes.at(-1) === "brace") scopes.pop()
   }
+  return previous
 }
