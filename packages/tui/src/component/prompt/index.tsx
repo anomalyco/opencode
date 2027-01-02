@@ -100,6 +100,7 @@ import { directoryRecentValue } from "../../prompt/directory-completion"
 import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { truncateFilePath } from "../../ui/file-path"
 import { PromptMetadataRow } from "./metadata"
+import { SessionWebAction } from "../session-web"
 import { limitLabel, useUsageLimits } from "../usage"
 
 export type PromptProps = {
@@ -2221,6 +2222,9 @@ export function Prompt(props: PromptProps) {
               </Show>
             </Slot>
           </Slot>
+          <Show when={props.sessionID && !props.compact ? props.sessionID : undefined}>
+            {(sessionID) => <SessionWebAction sessionID={sessionID()} />}
+          </Show>
         </box>
       </box>
       <Autocomplete

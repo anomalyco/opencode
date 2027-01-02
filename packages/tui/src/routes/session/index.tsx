@@ -35,6 +35,7 @@ import {
   type Renderable,
 } from "@opentui/core"
 import { Prompt, type PromptRef } from "../../component/prompt"
+import { useOpenSessionInWeb } from "../../component/session-web"
 import {
   mediaHashFromUri,
   type PromptAttachment,
@@ -193,6 +194,7 @@ export function Session(props: {
 }) {
   const epilogue = useEpilogue()
   const clipboard = useClipboard()
+  const openSessionInWeb = useOpenSessionInWeb()
   const paths = useTuiPaths()
   const writeExport = async (file: string, content: string) => {
     await mkdir(path.dirname(file), { recursive: true })
@@ -1691,6 +1693,16 @@ export function Session(props: {
           .then(() => toast.show({ message: "Message copied to clipboard!", variant: "success" }))
           .catch(() => toast.show({ message: "Failed to copy to clipboard", variant: "error" }))
         dialog.clear()
+      },
+    },
+    {
+      title: "Open chat in web interface",
+      id: "session.web",
+      group: "Session",
+      slash: { name: "web-interface" },
+      run: () => {
+        dialog.clear()
+        void openSessionInWeb(currentSessionID())
       },
     },
     {
