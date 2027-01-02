@@ -55,6 +55,7 @@ pub struct PairIssued {
     pub code: String,
     pub expires_in: u64,
     pub urls: Vec<String>,
+    pub relays: Vec<String>,
     pub hostname: Option<String>,
     pub version: Option<String>,
 }
@@ -62,6 +63,7 @@ pub struct PairIssued {
 #[derive(Clone, Debug, Default)]
 pub struct ServerPairInfo {
     pub urls: Vec<String>,
+    pub relays: Vec<String>,
     pub hostname: Option<String>,
     pub version: Option<String>,
 }
@@ -207,27 +209,35 @@ pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIs
         code,
         expires_in,
         urls: info.urls,
+        relays: info.relays,
         hostname: info.hostname,
         version: info.version,
     })
 }
 
 pub fn parse_server_pair_info(value: &Value) -> ServerPairInfo {
-    let urls = value
-        .get("urls")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
+    let string_list = |v: Option<&Value>| -> Vec<String> {
+        v.and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let urls = string_list(value.get("urls"));
+    let relays = string_list(
+        value
+            .get("experimental")
+            .and_then(|v| v.get("devices"))
+            .and_then(|v| v.get("relays")),
+    );
     let hostname = non_empty_str(value.get("hostname"));
     let version = non_empty_str(value.get("version"));
-    ServerPairInfo { urls, hostname, version }
+    ServerPairInfo { urls, relays, hostname, version }
 }
 
 pub fn parse_pair_status(value: &Value) -> PairPollOutcome {

@@ -822,6 +822,7 @@ machine.step = function (s, e) {
                 p2p: e.p2p === true,
                 address: primary,
                 urls: orderedUrls,
+                relays: Array.isArray(e.relays) ? e.relays : [],
                 links,
                 hostname: typeof e.hostname === "string" && e.hostname.length > 0 ? e.hostname : null,
                 code: e.code,

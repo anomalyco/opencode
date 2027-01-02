@@ -336,7 +336,11 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
             return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::Redeem(msg) });
         }
     };
-    let relays = super::p2p_identity::default_relays();
+    let relays = if link.relays.is_empty() {
+        super::p2p_identity::default_relays()
+    } else {
+        link.relays.clone()
+    };
     let hostname = super::p2p_identity::local_hostname();
     let platform = super::p2p_identity::local_platform();
     let code = link.code.clone();
@@ -474,7 +478,7 @@ pub(super) async fn pair(
         // link and never reuse a token redeemed at a different endpoint.
         match last.filter(|(c, p)| c == value && p.url == url) {
             Some((code, paired)) => PairPlan::Reuse(code, paired),
-            None => PairPlan::Redeem(Link { code: value.to_owned(), urls: vec![url], name: None }),
+            None => PairPlan::Redeem(Link { code: value.to_owned(), urls: vec![url], relays: Vec::new(), name: None }),
         }
     } else {
         match prepare_pair(value, last) {

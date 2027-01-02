@@ -227,7 +227,7 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             match result {
                 Ok(issued) => {
-                    let payload = qr_payload(&issued.code, &issued.urls, issued.hostname.as_deref());
+                    let payload = qr_payload(&issued.code, &issued.urls, issued.hostname.as_deref(), &issued.relays);
                     let qr = build_qr_icon(&payload);
                     let has_id = issued.id.as_ref().is_some_and(|s| !s.is_empty());
                     let poll = if has_id {
