@@ -1311,6 +1311,9 @@ const layer = Layer.effect(
             : []
           const objectIds = [...new Set([...loose.map((item) => item.oid), ...combined.flatMap((item) => item.oids)])]
           if (!objectIds.length) return
+          const names = yield* objectNames(repository, objectIds).pipe(
+            Effect.orElseSucceed(() => new Map<string, string>()),
+          )
           const newPacks = (yield* repositoryOperation(
             "pack",
             repository,
@@ -1322,9 +1325,14 @@ const layer = Layer.effect(
               "pack-objects",
               "-q",
               "--non-empty",
+              // Refer to a delta's base by its distance in the pack, a few bytes instead of a full object id.
+              "--delta-base-offset",
+              // Two objects that were both whole in one old pack are otherwise never compared again.
+              "--no-reuse-delta",
+              "--window=16",
               path.join(packDirectory, "pack"),
             ],
-            { stdin: objectIds.join("\n") + "\n" },
+            { stdin: objectIds.map((oid) => `${oid} ${names.get(oid) ?? ""}\n`).join("") },
           )).text
             .split("\n")
             .map((line) => line.trim())
@@ -1365,6 +1373,36 @@ const layer = Layer.effect(
               )
             }),
           )
+        }),
+      )
+    })
+
+    /**
+     * pack-objects looks for similar objects by file name. Given bare ids it rarely compares two versions of the same
+     * file and stores both whole. Names are only a hint, so a missing one costs space but never an object.
+     */
+    const objectNames = Effect.fnUntraced(function* (repository: Repository, objectIds: string[]) {
+      const types = yield* repositoryOperation(
+        "pack",
+        repository,
+        ["cat-file", "--buffer", "--batch-check=%(objecttype) %(objectname)"],
+        { stdin: objectIds.join("\n") + "\n" },
+      )
+      const trees = types.text.split("\n").flatMap((line) => (line.startsWith("tree ") ? [line.slice(5)] : []))
+      if (!trees.length) return new Map<string, string>()
+      // rev-list prints each object once, however many trees share it. Missing objects belong to the source repository.
+      // Its paths start at whichever listed tree holds the object first, which can be a subfolder. The file name alone
+      // is the same in every snapshot.
+      const objects = yield* repositoryOperation(
+        "pack",
+        repository,
+        ["rev-list", "--objects", "--missing=allow-any", "--stdin"],
+        { stdin: trees.join("\n") + "\n", maxOutputBytes: 64 * 1024 * 1024 },
+      )
+      return new Map(
+        objects.text.split("\n").flatMap((line): [string, string][] => {
+          const space = line.indexOf(" ")
+          return space > 0 ? [[line.slice(0, space), path.posix.basename(line.slice(space + 1))]] : []
         }),
       )
     })
