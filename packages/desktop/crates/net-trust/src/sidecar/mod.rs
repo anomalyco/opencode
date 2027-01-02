@@ -268,6 +268,8 @@ pub fn url_host(url: &str) -> String {
 
 mod fs;
 pub use fs::*;
+mod offline;
+pub use offline::*;
 
 /// HTTP statuses that mean a proxy, filter, or server refused the download.
 pub fn blocked_http_status(code: u16) -> bool {

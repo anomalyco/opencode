@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use net_trust::sidecar::SidecarTrust as Trust;
 #[cfg(not(target_arch = "wasm32"))]
-use net_trust::sidecar::{CheckedFetchError, is_loopback_or_local_url, resolve_relative_url};
+use net_trust::sidecar::{CheckedFetchError, Prefer, beside_index, bundled_index, is_loopback_or_local_url, mirror, pick, resolve_relative_url};
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
 
@@ -28,7 +28,8 @@ const MAX_HISTORY_LOOKBACK: u64 = 16;
 const HISTORY_DEADLINE: Duration = Duration::from_secs(10);
 
 /// The index's URL: `https://`, `http://` (loopback only, unless the trust rule is a publisher or
-/// hashes), or `file:`. Set when the app is built (`OPENCODE_OFFICE_ENGINE_SOURCE`).
+/// hashes), or `file:`. Set when the app is built (`OPENCODE_OFFICE_ENGINE_SOURCE`); the same
+/// variable set when the app runs names a mirror (`net_trust::sidecar::mirror`).
 pub const SOURCE: &str = match option_env!("OPENCODE_OFFICE_ENGINE_SOURCE") {
     Some(s) => s,
     None => DEV_SOURCE,
@@ -128,26 +129,46 @@ pub(crate) struct Release {
     pub trust: Trust,
 }
 
+/// The offline package's folder for this engine (`net_trust::sidecar::bundled_index`).
+#[cfg(not(target_arch = "wasm32"))]
+const BUNDLED: &str = "office";
+
+/// The engine source and trust rule in force: a mirror or the build's source, and the build's trust
+/// rule. Only debug builds take the rule from the environment: a mirror's archives have to pass it.
+#[cfg(not(target_arch = "wasm32"))]
 fn inputs() -> (String, String) {
-    #[cfg(not(target_arch = "wasm32"))]
-    let runtime = net_trust::sidecar::debug_env_string;
-    #[cfg(target_arch = "wasm32")]
-    let runtime = |_: &str| None::<String>;
     (
-        runtime("OPENCODE_OFFICE_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
-        runtime("OPENCODE_OFFICE_ENGINE_TRUST").unwrap_or_else(|| TRUST.to_owned()),
+        mirror("OPENCODE_OFFICE_ENGINE_SOURCE").unwrap_or_else(|| SOURCE.to_owned()),
+        net_trust::sidecar::debug_env_string("OPENCODE_OFFICE_ENGINE_TRUST").unwrap_or_else(|| TRUST.to_owned()),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn inputs() -> (String, String) {
+    (SOURCE.to_owned(), TRUST.to_owned())
+}
+
+/// The offline package's index, unless a mirror takes its place.
+#[cfg(not(target_arch = "wasm32"))]
+fn bundled() -> Option<String> {
+    if mirror("OPENCODE_OFFICE_ENGINE_SOURCE").is_some() { None } else { bundled_index(BUNDLED) }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn bundled() -> Option<String> {
+    None
 }
 
 /// Whether this build has both a source and a trust rule to download an office engine.
 pub fn configured() -> bool {
     let (source, trust) = inputs();
-    TARGET != "unsupported" && !source.trim().is_empty() && !trust.trim().is_empty()
+    TARGET != "unsupported" && !trust.trim().is_empty() && (!source.trim().is_empty() || bundled().is_some())
 }
 
-/// The configured source URL (for diagnostics and `--office-check`).
+/// The source read first: the offline package's index or the configured URL (for diagnostics
+/// and `--office-check`).
 pub fn source_url() -> String {
-    inputs().0
+    bundled().unwrap_or_else(|| inputs().0)
 }
 
 /// Parsed manifest envelope: either the `opencode.ai/update` 3-segment JSON envelope or the
@@ -173,11 +194,15 @@ fn parse_envelope(index: &Value) -> Option<Envelope<'_>> {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn latest() -> Result<Release, Fault> {
     let (source, trust) = inputs();
-    let source = source.trim();
+    pick(bundled().as_deref(), source.trim(), Prefer::Bundled, |index| latest_from(index, &trust))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn latest_from(source: &str, trust: &str) -> Result<Release, Fault> {
     if source.is_empty() || trust.trim().is_empty() {
         return Err(Fault::NotPublished);
     }
-    let trust = Trust::parse(&trust).ok_or(Fault::Untrusted(Distrust::Rule))?;
+    let trust = Trust::parse(trust).ok_or(Fault::Untrusted(Distrust::Rule))?;
     if !trust.allows_url(source) {
         return Err(Fault::Untrusted(Distrust::Rule));
     }
@@ -243,7 +268,7 @@ fn parse_release(release: &Value, version: Version, source: &str, trust: &Trust)
         return Err(Fault::Corrupt);
     }
     let sha256 = trust.validate_sha256(sha256).ok_or(Fault::Untrusted(Distrust::Rule))?;
-    let resolved = resolve_relative_url(source, url);
+    let resolved = beside_index(source, url).unwrap_or_else(|| resolve_relative_url(source, url));
     // Never let a remote index redirect an archive download to a local file:/UNC or loopback URL.
     if (resolved.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:"))
         && !source.get(..5).is_some_and(|s| s.eq_ignore_ascii_case("file:")))

@@ -6,6 +6,24 @@ Talks over a local Unix socket to the out-of-process `OpenCode Browser Engine` C
 
 On Windows a development build reads `http://127.0.0.1:47981/index.json`: build the engine with `pwsh apps/browser-engine/scripts/package-windows.ps1` and serve it with `bun apps/browser-engine/scripts/serve.ts`. A release build never reads it: without a source it says the browser isn't published. `OPENCODE_BROWSER_ENGINE_BIN` or `OPENCODE_BROWSER_ENGINE_APP` runs an engine from anywhere instead, in a debug build only; a release build ignores them, as it ignores `OPENCODE_BROWSER_SOCKET`.
 
+Offline and air-gapped networks: the browser and Office engines can come from files instead of the internet. Only where they come from changes: every archive still has to pass the build's trust rule. On a machine with internet, from the sources of the app you ship:
+
+```sh
+node scripts/offline-engines.mjs fetch --target linux-x64 --dest /tmp/engines --channel latest
+```
+
+Targets: `linux-x64`, `linux-arm64`, `macos-arm64`, `macos-x64`, `windows-x64`, `windows-arm64`. The channel is the one the app is built for (`latest` or `dev`). Node reads `HTTPS_PROXY` only with `NODE_USE_ENV_PROXY=1` (Node 24+). Then use one of:
+
+- **Offline package:** set `OPENCODE_OFFLINE_ENGINES_DIR=/tmp/engines` when packaging (`apps/desktop/scripts/package-linux.sh`, `apps/desktop/scripts/build-app.sh`, `apps/installer/scripts/package.ps1`). The app installs an engine from the package first and looks for updates online, falling back to the package.
+- **Mirror:** when the app runs, set `OPENCODE_BROWSER_ENGINE_SOURCE` and `OPENCODE_OFFICE_ENGINE_SOURCE` to the absolute path of `/tmp/engines/browser` and `/tmp/engines/office` (or their `index.json`), or to an `https://` or `file:///` URL. A mirror is the only source read. An archive next to a local index is used by its file name; a web mirror needs the URLs in the index changed to its own.
+
+Per platform:
+
+- **Linux** engines are unsigned, so the app only takes archives whose hashes it was built with. For your own build, load the fetched ones before `cargo build`: `set -a; . /tmp/engines/trust.env; set +a`. `package-linux.sh` refuses a binary built without them.
+- **Windows** checks the engines' signatures against its root certificates, and fetches a missing root online. Without internet, install Microsoft Identity Verification Root Certificate Authority 2020 first (for example by Group Policy), or the engine is refused as unsigned.
+
+The app's own updater installs the regular package, without these engines: update an offline machine with a new offline package. The Office viewer's Chinese, Japanese and Korean fonts are a separate download and aren't included.
+
 Privacy: a build with a source and no installed engine makes one request to the engine index (a few KB, no download) after its first frame, and one an hour while the index lists no engine for its platform; with an engine installed it makes none until a page opens.
 
 Each install records the rule that accepted it (`<version>/trust`), and an engine starts only when the build's rule accepts that record, so a release build never runs an engine a development build took from the stand-in.

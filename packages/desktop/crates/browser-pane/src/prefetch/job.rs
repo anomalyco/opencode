@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use net_trust::sidecar::Prefer;
 use rune::time::Instant;
 
 use super::{Mode, Prefetch, log};
@@ -64,7 +65,7 @@ impl Job {
                 continue;
             }
             rune::marks::mark("browser.engine.probe.index");
-            let release = match source::latest() {
+            let release = match source::latest(if mode == Mode::Update { Prefer::Published } else { Prefer::Bundled }) {
                 Err(_) if installed.is_some() && mode != Mode::Update => {
                     self.ctl.end(EngineStatus::Installed);
                     break;
