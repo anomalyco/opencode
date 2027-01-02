@@ -1,4 +1,5 @@
 import { describe, expect } from "bun:test"
+import fs from "fs/promises"
 import { Cause, Context, Deferred, Effect, Exit, Fiber, Layer, Option, Scope, Tracer } from "effect"
 import { TestClock } from "effect/testing"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
@@ -105,6 +106,27 @@ describe("location services", () => {
       expect(yield* privates.has(ref, "a")).toBe(false)
       expect(yield* privates.has(ref, "b")).toBe(false)
       expect(yield* locations.keys).toEqual([])
+    }),
+  )
+
+  it.live("skips a Location whose directory disappears before reload", () =>
+    Effect.gen(function* () {
+      const missing = yield* locationAt()
+      const healthy = yield* locationAt()
+      const fixture = host()
+      const locations = Context.get(yield* Layer.build(fixture.layer), LocationServiceMap.Service)
+      yield* boot(locations.get(missing))
+      yield* boot(locations.get(healthy))
+      expect(fixture.state).toEqual({ opened: 2, closed: 0 })
+
+      yield* Effect.tryPromise(() => fs.rm(missing.directory, { recursive: true, force: true }))
+      yield* locations.reload
+
+      // The missing Location's instance is acquired, fails its filesystem probe, and shuts down again.
+      expect(fixture.state).toEqual({ opened: 4, closed: 3 })
+      expect(yield* locations.has(missing)).toBe(false)
+      expect(yield* locations.has(healthy)).toBe(true)
+      expect(yield* locations.keys).toEqual([LocationServiceMap.canonical(healthy)])
     }),
   )
 
