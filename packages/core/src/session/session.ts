@@ -39,6 +39,18 @@ export const requireOpen = (session: SessionSchema.Info) =>
     ? Effect.fail(new ClosedError({ sessionID: session.id }))
     : Effect.succeed(session)
 
+const samePermissions = (left: Permission.Ruleset | undefined, right: Permission.Ruleset | undefined) =>
+  left === right ||
+  (left !== undefined &&
+    right !== undefined &&
+    left.length === right.length &&
+    left.every(
+      (rule, index) =>
+        rule.action === right[index]?.action &&
+        rule.resource === right[index]?.resource &&
+        rule.effect === right[index]?.effect,
+    ))
+
 type PromptRequest = SessionPrompt.Input & {
   id?: SessionMessage.ID
   resume?: boolean
@@ -103,9 +115,22 @@ export const make = Effect.fn("Session.make")(function* () {
     sessionID: SessionSchema.ID,
     input: { permissions: Permission.Ruleset },
   ) {
-    yield* get(sessionID)
+    const session = yield* get(sessionID)
     yield* bus.publish(SessionEvent.Permissions, { sessionID, permissions: input.permissions })
-  })
+    if (samePermissions(session.permissions, input.permissions)) return
+    const seen = new Set<SessionSchema.ID>([sessionID])
+    let children = yield* store.list({ parentID: sessionID })
+    while (children.length > 0) {
+      const next: SessionSchema.Info[] = []
+      for (const child of children) {
+        if (seen.has(child.id) || !samePermissions(child.permissions, session.permissions)) continue
+        seen.add(child.id)
+        yield* bus.publish(SessionEvent.Permissions, { sessionID: child.id, permissions: input.permissions })
+        next.push(...(yield* store.list({ parentID: child.id })))
+      }
+      children = next
+    }
+  }, Effect.uninterruptible)
   const switchAgent = Effect.fn("Session.switchAgent")(function* (
     sessionID: SessionSchema.ID,
     input: { agent: Agent.ID },
