@@ -1499,6 +1499,7 @@ declare module "opencode:plugin" {
       model_speeds?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
+      subagent_action?: boolean
       devices?: boolean
       home_memory?: boolean
       project_overlay?: boolean

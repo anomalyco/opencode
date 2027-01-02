@@ -3,10 +3,12 @@ export * as SubagentTool from "./subagent.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { Tool } from "@opencode/schema/tool"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
+import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
@@ -17,22 +19,24 @@ import { SubagentJob } from "../../session/subagent-job.js"
 
 export const name = "subagent"
 
-export const backgroundResult = (sessionID: SessionSchema.ID) => ({
+export const backgroundResult = (sessionID: SessionSchema.ID, explicit = false) => ({
   sessionID,
   status: "running" as const,
   output: [
     `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle.`,
     "DO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.",
     "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
-    "To send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
+    explicit
+      ? 'To send it follow-ups or change its instructions while it runs, call subagent again with action "continue" and this sessionID.'
+      : "To send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
   ].join("\n"),
 })
 
+const agentDescription =
+  "The type of specialized agent to use for this task. If the user asks for a subagent by a name that is not one of the available subagents, they most likely mean a model: pick a suitable agent and pass the name through the model parameter instead."
+
 export const Input = Schema.Struct({
-  agent: Schema.String.annotate({
-    description:
-      "The type of specialized agent to use for this task. If the user asks for a subagent by a name that is not one of the available subagents, they most likely mean a model: pick a suitable agent and pass the name through the model parameter instead.",
-  }),
+  agent: Schema.String.annotate({ description: agentDescription }),
   description: Schema.String.annotate({ description: "A short 3-5 word label for the task, displayed to the user" }),
   prompt: Schema.String.annotate({ description: "The task for the subagent to perform" }),
   model: Schema.optionalKey(Schema.String).annotate({
@@ -44,18 +48,46 @@ export const Input = Schema.Struct({
   }),
 })
 
+// Flat object with a required enum rather than a top-level union, since several providers reject root anyOf/oneOf.
+// Place action and sessionID before prompt; ToolState sorts keys alphabetically, which still keeps action first.
+export const ActionInput = Schema.Struct({
+  action: Schema.Literals(["start", "continue"]).annotate({
+    description:
+      'Use "start" to spawn a new child session (omit sessionID). Use "continue" to send a follow-up to an existing child session (requires sessionID).',
+  }),
+  sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
+    description:
+      'Existing child session ID to continue, running or finished. Required when action is "continue"; omit when action is "start".',
+  }),
+  agent: Schema.String.annotate({
+    description: `${agentDescription} When continuing, pass the child's current agent to keep it or another subagent to switch.`,
+  }),
+  description: Schema.String.annotate({
+    description: "A short 3-5 word label for the task or follow-up, displayed to the user",
+  }),
+  prompt: Schema.String.annotate({ description: "The task or follow-up for the subagent to perform" }),
+  model: Input.fields.model,
+})
+
 export const Output = Schema.Struct({
   sessionID: SessionSchema.ID,
   status: Schema.Literal("running"),
   output: Schema.String,
 })
-export const description = [
-  "Spawns an agent in a child session to work on the specified task.",
-  'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
-  "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
-  "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-  "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
-].join("\n")
+export const description = (explicit = false) =>
+  [
+    explicit
+      ? "Starts a new agent in a child session, or continues an existing child session."
+      : "Spawns an agent in a child session to work on the specified task.",
+    'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
+    "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
+    explicit
+      ? 'Set action to "start" (and omit sessionID) to spawn a new child session with fresh context; include all relevant context and instructions. Do not use "start" to follow up on an existing child.'
+      : "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
+    explicit
+      ? 'Set action to "continue" with the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.'
+      : "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
+  ].join("\n")
 
 export const Plugin = {
   id: "opencode.tool.subagent",
@@ -64,6 +96,7 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
+    const flags = yield* Flag.Service
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
@@ -71,15 +104,26 @@ export const Plugin = {
     const resolveModel = (input: string) => resolveModelRef(models, input)
 
     yield* ctx.tool
-      .transform((editor) =>
-        editor.add({
+      .transform((editor) => {
+        // Capture per registration so an in-flight snapshot's executor matches the schema it advertised.
+        const explicit = flags.current().subagent_action.enabled
+        const base = {
           name,
           options: { codemode: false },
-          description,
-          input: Input,
+          description: description(explicit),
           output: Output,
-          execute: (input, context) =>
+          execute: (input: typeof Input.Type | typeof ActionInput.Type, context: Tool.Context) =>
             Effect.gen(function* () {
+              const action = "action" in input ? input.action : undefined
+              if (action === "continue" && input.sessionID === undefined)
+                return yield* new ToolFailure({
+                  message:
+                    'action "continue" requires sessionID. Pass the existing child\'s sessionID to continue it, or use action "start" to spawn a new subagent.',
+                })
+              if (action === "start" && input.sessionID !== undefined)
+                return yield* new ToolFailure({
+                  message: `action "start" does not accept sessionID. Use action "continue" to follow up on ${input.sessionID}, or omit sessionID to start a new subagent.`,
+                })
               const parent = yield* sessions
                 .get(context.sessionID)
                 .pipe(
@@ -132,7 +176,11 @@ export const Plugin = {
                   CodeModeAgents.isStopping(existing.id))
               )
                 return yield* new ToolFailure({
-                  message: `Session ${existing.id} is a closed Code Mode agent() child and can't be continued. Start a new subagent instead (omit sessionID).`,
+                  message: `Session ${existing.id} is a closed Code Mode agent() child and can't be continued. ${
+                    explicit
+                      ? 'Start a new subagent instead with action "start" and omit sessionID.'
+                      : "Start a new subagent instead (omit sessionID)."
+                  }`,
                 })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
@@ -208,7 +256,7 @@ export const Plugin = {
                 description: input.description,
               }
               yield* subagents.start(recovery)
-              return backgroundResult(child.id)
+              return backgroundResult(child.id, explicit)
             }).pipe(
               Effect.map((output) => ({
                 output,
@@ -216,8 +264,10 @@ export const Plugin = {
                 metadata: { sessionID: output.sessionID, status: output.status },
               })),
             ),
-        }),
-      )
+        }
+        if (explicit) return editor.add({ ...base, input: ActionInput })
+        editor.add({ ...base, input: Input })
+      })
       .pipe(Effect.orDie)
 
     yield* ctx.tool.hook("execute.before", (event) =>

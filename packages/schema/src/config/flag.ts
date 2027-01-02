@@ -26,6 +26,8 @@ export const registry = {
     "Keep Code Mode top-level declarations alive across execute calls within a session, persisted to SQLite with lazy unloading of cold bindings. Requires full_codemode.",
   codemode_agents:
     "Let Code Mode scripts start subagents with agent() and agent.start(), optionally returning a value checked against a schema, so one script can fan work out, verify it and combine the results.",
+  subagent_action:
+    'Require an explicit action ("start" or "continue") on the subagent tool so omitting sessionID cannot spawn a duplicate child.',
   devices:
     "Pair workers and clients with pairing tokens over P2P, manage paired devices under /api/experimental/device, and let tool paths name a worker device, as in gpu:/work/train.py.",
   home_memory:

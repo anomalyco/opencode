@@ -238,10 +238,10 @@ test("subagent wording describes one report when the child goes idle", () => {
     'The subagent is working in the background (sessionID: ses_wording_child). You will receive a <background-result kind="subagent"> message when it goes idle.',
   )
   expect(result.output).not.toContain("later round of work")
-  expect(SubagentTool.description).toContain(
+  expect(SubagentTool.description()).toContain(
     'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
   )
-  expect(SubagentTool.description).not.toContain("each time the child goes idle")
+  expect(SubagentTool.description()).not.toContain("each time the child goes idle")
 })
 
 describe("SubagentTool", () => {
@@ -361,6 +361,68 @@ describe("SubagentTool", () => {
         }),
       ),
     ),
+  )
+
+  productionIt.live("requires an explicit action matching sessionID when subagent_action is enabled", () =>
+    Effect.gen(function* () {
+      const dir = yield* tmpdirScoped()
+      yield* Effect.promise(() =>
+        Bun.write(path.join(dir.path, "opencode.json"), JSON.stringify({ experimental: { subagent_action: true } })),
+      )
+      const sessions = yield* Session.Service
+      const parent = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make(dir.path) }),
+        model: parentModel,
+      })
+      yield* withSubagent(parent.location)
+      const locations = yield* LocationServiceMap.Service
+      const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+      const call = (id: string, input: Record<string, unknown>) =>
+        executeTool(registry, {
+          sessionID: parent.id,
+          ...toolIdentity,
+          call: {
+            type: "tool-call",
+            id,
+            name: SubagentTool.name,
+            input: { agent: "reviewer", description: "review", prompt: "review this", ...input },
+          },
+        })
+
+      const def = (yield* registry.snapshot()).definitions.find((tool) => tool.name === SubagentTool.name)
+      expect(def?.inputSchema).toMatchObject({
+        type: "object",
+        required: ["action", "agent", "description", "prompt"],
+        properties: { action: { type: "string", enum: ["start", "continue"] } },
+      })
+
+      const errorOf = (id: string, input: Record<string, unknown>, text: string) =>
+        call(id, input).pipe(
+          Effect.map((result) =>
+            expect(result).toMatchObject({ status: "error", error: { message: expect.stringContaining(text) } }),
+          ),
+        )
+      const missingID = 'action "continue" requires sessionID'
+      yield* errorOf("missing-action", {}, "action: Missing key")
+      yield* errorOf("continue-none", { action: "continue", agent: "missing" }, missingID)
+      yield* errorOf("continue-empty", { action: "continue", sessionID: "" }, missingID)
+      yield* errorOf("continue-null", { action: "continue", sessionID: null }, missingID)
+      yield* errorOf("continue-typo", { action: "continue", session_id: Session.ID.create() }, missingID)
+      expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(0)
+
+      const started = yield* call("start", { action: "start", sessionID: "", model: "" })
+      const childID = outputSessionID(started.metadata)
+      expect(started).toMatchObject({
+        status: "completed",
+        output: { output: expect.stringContaining('action "continue" and this sessionID') },
+      })
+      yield* errorOf("start-id", { action: "start", sessionID: childID }, 'action "start" does not accept sessionID')
+
+      const continued = yield* call("continue", { action: "continue", sessionID: childID, prompt: "follow up" })
+      expect(outputSessionID(continued.metadata)).toBe(childID)
+      expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
+      expect((yield* sessions.inbox(childID)).filter((item) => item.type === "user")).toHaveLength(2)
+    }),
   )
 
   it.live("refuses subagents beyond the configured depth", () =>
