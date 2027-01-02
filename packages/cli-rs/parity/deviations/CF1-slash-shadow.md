@@ -1,7 +1,7 @@
 # CF1: a plugin's slash name never takes another command's
 
 **TypeScript.** A plugin's `slash.name` and `slash.aliases` are not checked. Slash completion lists every command
-that claims a name, so a plugin's `/plugins` or `/cd` appears beside the host's. On submit, `argumentSlash` takes
+that claims a name, so a plugin's `/plugins` or `/cd` appears beside the host's. On submit, `builtinSlash` takes
 the first match in keymap order, where the newest layer comes first, so a plugin's argument command with the
 alias `cd` takes `/cd …` and its directory completion from the host. An empty name completes as a bare `/`.
 

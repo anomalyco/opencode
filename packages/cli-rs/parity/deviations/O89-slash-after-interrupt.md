@@ -1,8 +1,8 @@
 # O89: a slash command waits for a pending interrupt
 
-**TypeScript.** A slash command runs at once, however it is chosen: submitted with arguments (`/btw <question>`,
-`argumentSlash` in `packages/tui/src/component/prompt/index.tsx`), picked from the autocomplete popup, or picked
-from the command palette. Its requests and a pending `session.interrupt` are separate fetches, so the server can
+**TypeScript.** A slash command runs at once, however it is chosen: submitted (`/btw <question>` or an exact
+argument-less command, `builtinSlash` in `packages/tui/src/component/prompt/index.tsx`), picked from the
+autocomplete popup, or picked from the command palette. Its requests and a pending `session.interrupt` are separate fetches, so the server can
 receive the command's request before the interrupt, as it can for a prompt.
 
 **Rust.** While the session has an interrupt request without an answer, the command runs once every pending

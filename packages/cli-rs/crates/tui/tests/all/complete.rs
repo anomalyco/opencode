@@ -11,7 +11,7 @@ use std::time::Duration;
 use opencode_api::transport::{BoxFuture, Request, Response, Transport};
 use opencode_store::Location;
 use opencode_store::location::Catalog;
-use opencode_tui::Deps;
+use opencode_tui::{Deps, Route};
 use opencode_tui_ui::path::Flavor;
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -185,6 +185,31 @@ fn slash_lists_commands_and_enter_runs_one_without_arguments() {
     setup.wait_for("Fix the parser");
     assert_eq!(setup.text(), "");
     assert!(setup.requests("POST", "/prompt").is_empty());
+}
+
+#[test]
+fn an_exact_builtin_slash_command_runs_with_the_autocomplete_closed() {
+    let setup = Setup::new();
+    setup.app.type_text("/new");
+    setup.wait_for("New session");
+    setup.app.press("escape");
+    setup.wait_gone("New session");
+    assert_eq!(setup.text(), "/new");
+    setup.app.press("return");
+    setup.wait("the new session view", || *setup.tui.route() == Route::Home);
+    assert!(setup.requests("POST", "/prompt").is_empty());
+}
+
+#[test]
+fn prompt_submit_keeps_the_dialog_a_builtin_slash_command_opens() {
+    let setup = Setup::new();
+    setup.app.type_text("/agents");
+    setup.wait_for("Switch agent");
+    setup.app.press("escape");
+    setup.wait_gone("Switch agent");
+    setup.dispatch("prompt.submit");
+    setup.wait_for("Search agents");
+    assert!(setup.tui.dialogs.is_open());
 }
 
 /// Commands absent from this fixture's session route. `/find` needs the `session-find`

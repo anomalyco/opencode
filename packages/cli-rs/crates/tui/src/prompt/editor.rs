@@ -1258,7 +1258,9 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             }),
             command("prompt.submit", "Submit prompt", "Prompt", |prompt, tui| {
                 if prompt.focused()
-                    && prompt.rc().is_some_and(|rc| super::submit::submit(&rc, SessionInboxDelivery::Steer))
+                    && prompt
+                        .rc()
+                        .is_some_and(|rc| super::submit::submit(&rc, SessionInboxDelivery::Steer).clears_dialogs())
                 {
                     tui.dialogs.clear();
                 }
@@ -1271,7 +1273,9 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
                         .autocomplete
                         .get()
                         .is_some_and(|complete| complete.visible().is_some() && !complete.complete_queueable())
-                    && prompt.rc().is_some_and(|rc| super::submit::submit(&rc, SessionInboxDelivery::Queue))
+                    && prompt
+                        .rc()
+                        .is_some_and(|rc| super::submit::submit(&rc, SessionInboxDelivery::Queue).clears_dialogs())
                 {
                     tui.dialogs.clear();
                 }
