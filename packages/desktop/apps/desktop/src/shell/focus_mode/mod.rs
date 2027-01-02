@@ -136,7 +136,7 @@ fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         clear_expanded_sync(s);
         return aim_closed;
     }
-    aim_closed | reel::poll(s, now, tx)
+    aim_closed | reel::poll(s, tx)
 }
 
 fn clear_expanded_sync(s: &App) {
@@ -277,7 +277,6 @@ pub(crate) fn dispatch(s: &mut App, ev: Event, tx: &mut Tx) -> bool {
 }
 
 fn apply_effects(s: &mut App, fx: state::Effects, mut tx: Option<&mut Tx>) {
-    let now = *s.clock;
     if fx.clear_rects
         && let Some(st) = s.kernel.slots.try_untracked(&FOCUS_MODE)
     {
@@ -292,14 +291,13 @@ fn apply_effects(s: &mut App, fx: state::Effects, mut tx: Option<&mut Tx>) {
     }
     if fx.entered {
         tone::on_enter(s, tx.as_deref_mut());
-        reel::on_enter(s, now, tx.as_deref_mut());
+        reel::on_enter(s, tx.as_deref_mut());
     } else if fx.exited {
         s.kernel.slots.get_mut(&FOCUS_MODE).page_tone = tone::PageTone::Unknown;
         tone::on_exit(s, tx.as_deref_mut());
-        reel::on_exit(s, tx.as_deref_mut());
+        reel::on_exit(s);
     }
     let expanded = s.kernel.slots.try_untracked(&FOCUS_MODE).and_then(FocusState::active).is_some_and(|a| a.phase == OverlayPhase::Expanded);
-    reel::set_expanded(s, expanded, tx.as_deref_mut());
     if fx.exited || !expanded {
         clear_expanded_sync(s);
     } else if fx.scroll_stream_bottom {
@@ -354,7 +352,7 @@ pub(crate) fn on_browser_pressed(s: &mut App) {
 /// Notifies Focus Mode when the user submits a prompt from the floating composer.
 pub(crate) fn on_prompt_sent(s: &mut App, tx: &mut Tx) {
     if is_active_untracked(s) {
-        reel::on_prompt_sent(s, tx);
+        reel::on_prompt_sent(s);
         dispatch(s, Event::PromptSent, tx);
     }
 }

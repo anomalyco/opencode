@@ -10,7 +10,7 @@ use rune::{El, Spring, SpringPair, Transition, Tx, Vec2, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use session_view::TimelineHost as _;
 
-use super::reel::{DRUM_DETAIL_KEY, DRUM_VERB_KEY, ReelCue, ReelTone, set_hover};
+use super::reel::{DRUM_DETAIL_KEY, DRUM_VERB_KEY, ReelCue, ReelTone};
 use super::state::Event;
 use crate::App;
 
@@ -215,7 +215,6 @@ pub(super) fn render_pill(s: &App, p: &Pal, cue: &ReelCue, card_w: f32) -> El {
         .focus_default(p)
         .hover(p.hover)
         .transition(pill_transition(quiet))
-        .on_hover_change(|app: &mut App, inside: bool, tx: &mut Tx| { set_hover(app, inside, tx); })
         .on_press(|app: &mut App, tx: &mut Tx| { super::dispatch(app, Event::Expand, tx); })
         .child(inner);
 
