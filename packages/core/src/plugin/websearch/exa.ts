@@ -17,14 +17,13 @@ export const Plugin = WebSearchProvider.definePlugin({
   env: "EXA_API_KEY",
   execute: (input, credential, http) =>
     Effect.gen(function* () {
-      const url = new URL(endpoint)
-      if (credential?.type === "key") url.searchParams.set("exaApiKey", credential.key)
       const result = yield* WebSearchMcp.call(
         http,
-        url.toString(),
+        endpoint,
         "web_search_exa",
         { input: McpInput, output: WebSearchMcp.TextOutput },
         { query: input.query, numResults: 8 },
+        credential?.type === "key" ? { "x-api-key": credential.key } : {},
       )
       const content = result?.content.find((item) => item.text)
       return content ? parseResults(content.text) : []
