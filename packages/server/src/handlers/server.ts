@@ -66,7 +66,7 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             return yield* pairing.issue()
           }
           let hook: ServerPairing.PublishHook = {}
-          const issued = yield* pairing.issueWords({
+          const issued = yield* pairing.issueToken({
             publishHook: {
               onUsed: (dev, ctx) => hook.onUsed?.(dev, ctx),
               onClose: (reason, ctx) => hook.onClose?.(reason, ctx),
@@ -84,7 +84,6 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
             id: issued.id,
             code: issued.code,
             expires_in: issued.expires_in,
-            words: true,
           }
         }),
       )

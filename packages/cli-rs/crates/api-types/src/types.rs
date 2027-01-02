@@ -51,8 +51,6 @@ pub struct PairingCode {
     pub expires_in: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub words: Option<bool>,
 }
 
 /// Output of `Client::server_pair`.
@@ -13044,7 +13042,6 @@ DevicePairState {
     Paired => "paired",
     Cancelled => "cancelled",
     Expired => "expired",
-    GuessLimit => "guess_limit",
     Policy => "policy",
 }
 }

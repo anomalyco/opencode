@@ -504,7 +504,7 @@ pub static ROOT: Spec = Spec::new("opencode", "OpenCode command line interface")
         ]),
         Spec::new("reload", "Reload configuration").globals(SERVER_FLAGS),
         Spec::new("device", "Manage paired devices").globals(SERVER_FLAGS).commands(&[
-            Spec::new("add", "Add a worker device and print a four-word pairing code").params(&[
+            Spec::new("add", "Add a worker device and print a pairing code").params(&[
                 Param::Arg(arg("name", WORKER_NAME)),
             ]),
             Spec::new("list", "List paired devices"),

@@ -195,13 +195,34 @@ test "machine-v3 golden fixture (to_worker + from_worker)" {
     }
 }
 
-test "four-word pairing via p2p_pair" {
-    let a = parse_join_input("http://192.168.1.20:4096/auth/connect/Violin-Garden-Tiger-Lamp?foo=1#bar")?
-    assert a == JoinInput.Words { canonical: "violin-garden-tiger-lamp" }
-    let b = parse_join_input("violin garden tiger lamp")?
-    assert b == JoinInput.Words { canonical: "violin-garden-tiger-lamp" }
-    let c = parse_join_input("ocjoin_abc123")?
-    assert c == JoinInput.LegacyOcJoin
+test "token pairing input parsing via p2p_pair" {
+    let a = parse_join_input("https://host.example/auth/connect/ABEiM0RVZneImaq7zN3u_w?x=1")?
+    assert a == JoinInput.Token { canonical: "ABEiM0RVZneImaq7zN3u_w" }
+    let b = parse_join_input("https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w")?
+    assert b == JoinInput.Token { canonical: "ABEiM0RVZneImaq7zN3u_w" }
+    let c = parse_join_input("  -_79_Pv6-fj39vX08_Lx8g\r\n")?
+    assert c == JoinInput.Token { canonical: "-_79_Pv6-fj39vX08_Lx8g" }
+    // Case-sensitive: never lowercased
+    let d = parse_join_input("abeiM0RVZneImaq7zN3u_w")?
+    assert d == JoinInput.Token { canonical: "abeiM0RVZneImaq7zN3u_w" }
+    assert d != a
+    let e = parse_join_input("  ocjoin_abc123 ")?
+    assert e == JoinInput.LegacyOcJoin
+
+    let bad_inputs = [
+        "",
+        "ABEiM0RVZneImaq7zN3u_",
+        "ABEiM0RVZneImaq7zN3u_w==",
+        "AAAAAAAAAAAAAAAAAAAAAB",
+        "https://ABEiM0RVZneImaq7zN3u_w",
+        "violin-garden-tiger-lamp",
+    ]
+    for i: u64 in 0u64..bad_inputs.len() {
+        let r: Result<JoinInput, p2p_pair.PairErr> = try { .Ok(parse_join_input(bad_inputs[i])?) } catch { err => .Err(err) }
+        assert r is .Err(_)
+    }
+    let non_ascii: Result<JoinInput, p2p_pair.PairErr> = try { .Ok(parse_join_input("AAAAAAAAAAAAAAAAAAAAAé")?) } catch { err => .Err(err) }
+    assert non_ascii == .Err(p2p_pair.PairErr.NonAscii)
 }
 test "link-v1-transcript responder (serve) golden fixture" {
     provide { std.sys.Host } {

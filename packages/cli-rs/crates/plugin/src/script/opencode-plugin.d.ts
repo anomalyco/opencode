@@ -1779,7 +1779,7 @@ declare module "opencode:plugin" {
 
   export type DeviceKind = "worker" | "client" | "legacy"
 
-  export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "guess_limit" | "policy"
+  export type DevicePairState = "pending" | "paired" | "cancelled" | "expired" | "policy"
 
   export type DevicePairStatus = {
     id: string
@@ -2858,7 +2858,6 @@ declare module "opencode:plugin" {
     code: string
     expires_in: number
     id?: string | null
-    words?: boolean | null
   }
 
   export type PairingSession = {

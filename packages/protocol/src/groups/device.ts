@@ -152,7 +152,7 @@ export const DeviceEndpoints = [
     deviceAnnotations(
       "add",
       "Create pre-named worker pairing code",
-      "Create a short-lived, single-use four-word pairing code reserved for a worker with the given name.",
+      "Create a short-lived, single-use 22-character pairing token reserved for a worker with the given name.",
     ),
   ),
   HttpApiEndpoint.post("device.self.worker.register", "/api/experimental/device/self/worker", {
@@ -207,7 +207,7 @@ export const DeviceEndpoints = [
     pairAnnotations(
       "status",
       "Get pairing invitation status",
-      "Check whether a pairing invitation is still pending or has settled (paired, cancelled, expired, guess_limit, or policy), with the paired device summary when paired.",
+      "Check whether a pairing invitation is still pending or has settled (paired, cancelled, expired, or policy), with the paired device summary when paired.",
     ),
   ),
   HttpApiEndpoint.post("device.file.ticket", "/api/experimental/device/file/ticket", {

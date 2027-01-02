@@ -1,12 +1,28 @@
 namespace worker_app
 
-test "cli parsing: join 4 words, link, --no-install, start, stop, --no-udp, --stun, stdio, version" {
-    let a = parse_cli(["join", "violin", "garden", "tiger", "lamp"])?
-    assert a.cmd == CliCmd.Join { input: .Some("violin-garden-tiger-lamp"), install: true, name: .None, relay: DEFAULT_RELAY_URL }
+test "cli parsing: join token, link, --no-install, start, stop, --no-udp, --stun, stdio, version" {
+    let a = parse_cli(["join", "ABEiM0RVZneImaq7zN3u_w"])?
+    assert a.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .None, relay: DEFAULT_RELAY_URL }
 
-    let b = parse_cli(["--state", "/tmp/w", "join", "http://127.0.0.1:4096/auth/connect/violin-garden-tiger-lamp", "--no-install", "--name", "gpu"])?
+    let a_dash = parse_cli(["join", "-_79_Pv6-fj39vX08_Lx8g", "--no-install"])?
+    assert a_dash.cmd == CliCmd.Join { input: .Some("-_79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL }
+
+    let a_dd = parse_cli(["join", "--no-install", "--", "--79_Pv6-fj39vX08_Lx8g"])?
+    assert a_dd.cmd == CliCmd.Join { input: .Some("--79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL }
+
+    let a_none = parse_cli(["join"])?
+    assert a_none.cmd == CliCmd.Join { input: .None, install: true, name: .None, relay: DEFAULT_RELAY_URL }
+
+    let bad_join: Result<ParsedCli, CliError> = try {
+        .Ok(parse_cli(["join", "violin", "garden", "tiger", "lamp"])?)
+    } catch {
+        err => .Err(err)
+    }
+    assert bad_join is .Err(_)
+
+    let b = parse_cli(["--state", "/tmp/w", "join", "https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w", "--no-install", "--name", "gpu"])?
     assert b.state == .Some("/tmp/w")
-    assert b.cmd == CliCmd.Join { input: .Some("http://127.0.0.1:4096/auth/connect/violin-garden-tiger-lamp"), install: false, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
+    assert b.cmd == CliCmd.Join { input: .Some("https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w"), install: false, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
 
     let c = parse_cli(["version", "--json"])?
     assert c.cmd == CliCmd.Version { json: true }
@@ -171,46 +187,67 @@ test "rotating worker.log cap and UTC timestamp formatting" {
     }
 }
 
-test "in-process end-to-end: p2p_pair SPAKE2 + opencode-link-v1 + worker_engine dispatch" {
+test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 + worker_engine dispatch" {
     provide { std.sys.Host, crypto.Unaudited } {
-        // 1. Run full four-word SPAKE2 pairing between Host and Joiner using blood-p2p's p2p_pair
-        let code = "violin-garden-tiger-lamp"
+        // 1. Run 1-RTT opencode-pair-token/1 pairing between TokenTable and TokenJoiner
+        assert PROTOCOL_PAIR == "opencode-pair-token/1"
+        let token = "ABEiM0RVZneImaq7zN3u_w"
         let host_seed: [u8; 32] = [1u8; 32]
         let worker_seed: [u8; 32] = [2u8; 32]
         let host_pub = crypto.Crypto.ed25519_public_key(host_seed)?
         let worker_pub = crypto.Crypto.ed25519_public_key(worker_seed)?
-        let lk = p2p_pair.mp_derive_lookup_key(code, 100u64, p2p_pair.mp_lookup_config_default())?
 
-        let host_sess = p2p_pair.mp_host_new(code, lk.pub_key, host_pub, 1000u64, p2p_pair.mp_pair_config_default())?
-        let (joiner, j_hello) = p2p_pair.mp_joiner_start(
-            code, lk.pub_key, worker_pub, host_pub, [4u8; 64], [3u8; 32], p2p_pair.mp_pair_config_default()
+        let table = p2p_pair.mp_token_table_new(4u64)
+        let (inserted_id, host_keys) = p2p_pair.mp_token_table_insert(mut table, token, 0u64, 1000u64)?
+        let joiner_keys = p2p_pair.mp_derive_token_keys(token)?
+        assert p2p_pair.mp_ct_eq(joiner_keys.lookup_pub, host_keys.lookup_pub)
+
+        let (joiner, req_frame) = p2p_pair.mp_token_joiner_start_keys(
+            joiner_keys,
+            worker_seed,
+            p2p_pair.EnrollReq {
+                ed25519_pub: worker_pub,
+                role: "worker",
+                name: "gpu",
+                platform: "linux/x64",
+            },
+            [4u8; 64],
         )?
-        let h_hello = p2p_pair.mp_host_accept_hello(mut host_sess, worker_pub, j_hello.view_of(), [6u8; 64], [5u8; 32], 1001u64)?
-        let j_conf = p2p_pair.mp_joiner_recv_hello(mut joiner, host_pub, h_hello.view_of())?
-        let h_conf = p2p_pair.mp_host_recv_confirm(mut host_sess, worker_pub, j_conf.view_of(), 1002u64)?
-        p2p_pair.mp_joiner_recv_confirm(mut joiner, host_pub, h_conf.view_of())?
-        let enr_req = p2p_pair.mp_joiner_send_enroll(mut joiner, p2p_pair.EnrollReq {
-            ed25519_pub: worker_pub,
-            role: "worker",
-            name: "gpu",
-            platform: "linux/x64",
-        })?
-        let got_req = p2p_pair.mp_host_recv_enroll(mut host_sess, worker_pub, enr_req.view_of(), 1003u64)?
+        let (claimed_id, got_req) = p2p_pair.mp_token_table_claim_and_verify(mut table, req_frame.view_of(), 1001u64)?
+        assert claimed_id == inserted_id
         assert got_req.role == "worker"
         assert got_req.name == "gpu"
-        let enr_resp = p2p_pair.mp_host_send_enroll_resp(mut host_sess, p2p_pair.EnrollResp {
-            server_pub: host_pub,
-            device_id: "gpu",
-            assigned_name: "gpu",
-            relay_urls: [DEFAULT_RELAY_URL],
-            server_name: "home",
-            ext: [],
-        }, 1004u64)?
-        let got_resp = p2p_pair.mp_joiner_recv_enroll_resp(mut joiner, host_pub, enr_resp.view_of())?
+        assert p2p_pair.mp_ct_eq(got_req.ed25519_pub, worker_pub)
+
+        // Replay of the same TokenReq must be rejected once claimed
+        let replay: Result<(p2p_pair.TokenPairId, p2p_pair.EnrollReq), p2p_pair.PairErr> = try {
+            .Ok(p2p_pair.mp_token_table_claim_and_verify(mut table, req_frame.view_of(), 1002u64)?)
+        } catch {
+            err => .Err(err)
+        }
+        assert replay is .Err(p2p_pair.PairErr.AlreadyClaimed)
+
+        let resp_frame = p2p_pair.mp_token_table_finish_resp(
+            mut table,
+            claimed_id,
+            host_seed,
+            p2p_pair.EnrollResp {
+                server_pub: host_pub,
+                device_id: "gpu",
+                assigned_name: "gpu",
+                relay_urls: [DEFAULT_RELAY_URL],
+                server_name: "home",
+                ext: [],
+            },
+            [6u8; 64],
+            1003u64,
+        )?
+        let got_resp = p2p_pair.mp_token_joiner_finish(mut joiner, resp_frame.view_of())?
         assert got_resp.assigned_name == "gpu"
-        assert got_resp.server_pub == host_pub
-        lk.wipe()
-        host_sess.wipe()
+        assert p2p_pair.mp_ct_eq(got_resp.server_pub, host_pub)
+        host_keys.wipe()
+        joiner_keys.wipe()
+        table.wipe()
         joiner.wipe()
 
         // 2. Dispatch a real command through worker_app.dispatch_to_worker + worker_engine
@@ -511,8 +548,8 @@ test "cli parsing: pubkey, add-server, remove-server, serve, and join --install"
     let sv = parse_cli(["serve", "--no-udp"])?
     assert sv.cmd == CliCmd.Run { no_udp: true, stun: DEFAULT_STUN_ADDR }
 
-    let j1 = parse_cli(["join", "amber-falcon-river-stone", "--install", "--name", "gpu"])?
-    assert j1.cmd == CliCmd.Join { input: .Some("amber-falcon-river-stone"), install: true, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
+    let j1 = parse_cli(["join", "ABEiM0RVZneImaq7zN3u_w", "--install", "--name", "gpu"])?
+    assert j1.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
 
     let bad_add: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["add-server", "--name", "x"])?) } catch { e => .Err(e) }
     assert bad_add is .Err(_)
@@ -551,7 +588,7 @@ test "pre-handshake signaling reject hardening (PR #77826)" {
     assert parse_unauth_signal_reject(d_wrong_peer, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
 
     // Wrong protocol must be ignored
-    let d_wrong_proto = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-pair/1\",\"reason\":13}")?
+    let d_wrong_proto = std.json.decode<std.json.Value>("{\"type\":\"reject\",\"from\":\"${hex_a}\",\"protocol\":\"opencode-pair-token/1\",\"reason\":13}")?
     assert parse_unauth_signal_reject(d_wrong_proto, .Connecting, false, peer_a, PROTOCOL_LINK, "deadbeef") is .None
 
     // Wrong nonce/ufrag must be ignored

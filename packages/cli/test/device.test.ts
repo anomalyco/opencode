@@ -109,7 +109,7 @@ describe("device client", () => {
         })
       }
       if (method === "POST" && url.endsWith("/api/experimental/device/add")) {
-        return Response.json({ data: { id: "pair_1", code: "violin-garden-tiger-lamp", expires_in: 300 } })
+        return Response.json({ data: { id: "pair_1", code: "ABEiM0RVZneImaq7zN3u_w", expires_in: 300 } })
       }
       if (method === "DELETE" && url.endsWith("/api/experimental/device/dev_abc")) {
         return new Response(null, { status: 204 })
@@ -135,7 +135,7 @@ describe("device client", () => {
     })
 
     const added = await client.add({ name: "gpu" })
-    expect(added.code).toBe("violin-garden-tiger-lamp")
+    expect(added.code).toBe("ABEiM0RVZneImaq7zN3u_w")
 
     await client.remove({ id: "dev_abc" })
 

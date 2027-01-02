@@ -187,7 +187,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
   // The blood-p2p binding: targets with prebuilt `@anomaly/p2p-<os>-<arch>` binaries (darwin-arm64, darwin-x64,
   // linux-x64 glibc, linux-arm64 glibc, win32-x64) embed the native shared library, extract it to a private
   // SHA-256-verified cache file on first use (so dlopen gets a real OS path instead of /$bunfs), and bundle
-  // `@anomaly/p2p/bun` + `@anomaly/p2p/pair`. Targets without a native build (musl, win32-arm64) return `undefined`.
+  // `@anomaly/p2p/bun` + `@anomaly/p2p/pair-token`. Targets without a native build (musl, win32-arm64) return `undefined`.
   const p2pLibFilename =
     item.os === "win32" ? "blood_p2p.dll" : item.os === "darwin" ? "libblood_p2p.dylib" : "libblood_p2p.so"
   const p2pAsset = await (async () => {
@@ -214,7 +214,7 @@ import path from "node:path"
 import { privateDirectory, sha256, write } from "../util/private-executable.js"
 import p2pLibFile from ${JSON.stringify(p2pAsset.source)} with { type: "file" }
 import * as p2pBun from "@anomaly/p2p/bun"
-import * as p2pPair from "@anomaly/p2p/pair"
+import * as p2pPair from "@anomaly/p2p/pair-token"
 
 let extracted: Promise<string> | undefined
 async function extractP2pLib(): Promise<string> {
@@ -250,11 +250,6 @@ export async function loadBinding(): Promise<Binding | undefined> {
   const resolveLibPath = (explicit?: string) => explicit ?? (process.env.BLOOD_P2P_LIB || extractedPath)
   const rawBun = p2pBun as unknown as BunBinding
   const rawPair = p2pPair as unknown as PairBinding
-  class BoundPairTable extends p2pPair.PairTable {
-    constructor(maxActive?: number, libPath?: string) {
-      super(maxActive, resolveLibPath(libPath))
-    }
-  }
   const bun: BunBinding = {
     bind: (options) => rawBun.bind({ ...options, libPath: resolveLibPath(options.libPath) }),
     toCarrier: rawBun.toCarrier,
@@ -264,15 +259,16 @@ export async function loadBinding(): Promise<Binding | undefined> {
     DEFAULT_STUN_ADDR: rawBun.DEFAULT_STUN_ADDR,
   }
   const pair: PairBinding = {
-    PAIR_ALPN: rawPair.PAIR_ALPN,
-    encodePairCode: (entropy, libPath) => rawPair.encodePairCode(entropy, resolveLibPath(libPath)),
-    parsePairCode: (input, libPath) => rawPair.parsePairCode(input, resolveLibPath(libPath)),
-    hashPairCode: (code, libPath) => rawPair.hashPairCode(code, resolveLibPath(libPath)),
-    lookupBuckets: (unixSecs, bucketSecs, libPath) =>
-      rawPair.lookupBuckets(unixSecs, bucketSecs, resolveLibPath(libPath)),
-    deriveLookupKey: (code, bucket, options) =>
-      rawPair.deriveLookupKey(code, bucket, { ...options, libPath: resolveLibPath(options?.libPath) }),
-    PairTable: BoundPairTable as unknown as PairBinding["PairTable"],
+    TOKEN_PAIR_PROTOCOL: rawPair.TOKEN_PAIR_PROTOCOL,
+    PAIR_TOKEN_BYTES: rawPair.PAIR_TOKEN_BYTES,
+    PAIR_TOKEN_LENGTH: rawPair.PAIR_TOKEN_LENGTH,
+    TOKEN_PAIR_DEFAULT_TTL_MS: rawPair.TOKEN_PAIR_DEFAULT_TTL_MS,
+    TOKEN_PAIR_DEFAULT_MAX_ACTIVE: rawPair.TOKEN_PAIR_DEFAULT_MAX_ACTIVE,
+    encodePairToken: rawPair.encodePairToken,
+    generatePairToken: rawPair.generatePairToken,
+    parsePairToken: rawPair.parsePairToken,
+    deriveTokenLookupKey: rawPair.deriveTokenLookupKey,
+    TokenPairTable: rawPair.TokenPairTable,
   }
   return { bun, pair }
 }

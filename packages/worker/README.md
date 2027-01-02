@@ -6,12 +6,12 @@ Pure-Blood worker for [OpenCode](https://github.com/anomalyco/opencode) Devices,
 
 ## Install & pair
 
-Run `opencode pair` on your OpenCode server, then pass the link or four words to `opencode-worker join`:
+Run `opencode pair` on your OpenCode server, then pass the link or 22-character pairing token to `opencode-worker join`:
 
 ```sh
-opencode-worker join http://192.168.1.20:4096/auth/connect/violin-garden-tiger-lamp
-# or just the four words:
-opencode-worker join violin-garden-tiger-lamp
+opencode-worker join https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w
+# or just the pairing token (case-sensitive):
+opencode-worker join ABEiM0RVZneImaq7zN3u_w
 # or interactively (reads from stdin):
 opencode-worker join
 ```
@@ -22,7 +22,7 @@ LaunchAgent on macOS); pass `--no-install` to pair without installing a service.
 ## Commands
 
 ```sh
-opencode-worker join [<link>|<words...>] [--install|--no-install] [--name <name>] [--relay <url>]
+opencode-worker join [<link>|<token>] [--install|--no-install] [--name <name>] [--relay <url>]
 opencode-worker pubkey [--json]
 opencode-worker add-server --pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload]
 opencode-worker remove-server (--pub <64-hex> | --name <name>) [--reload|--no-reload]

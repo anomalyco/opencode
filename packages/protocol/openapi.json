@@ -16345,7 +16345,7 @@
             }
           }
         },
-        "description": "Create a short-lived, single-use four-word pairing code reserved for a worker with the given name. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "description": "Create a short-lived, single-use 22-character pairing token reserved for a worker with the given name. Behind the devices flag. Experimental: may change without compatibility guarantees.",
         "summary": "Create pre-named worker pairing code",
         "requestBody": {
           "content": {
@@ -16735,7 +16735,7 @@
             }
           }
         },
-        "description": "Check whether a pairing invitation is still pending or has settled (paired, cancelled, expired, guess_limit, or policy), with the paired device summary when paired. Behind the devices flag. Experimental: may change without compatibility guarantees.",
+        "description": "Check whether a pairing invitation is still pending or has settled (paired, cancelled, expired, or policy), with the paired device summary when paired. Behind the devices flag. Experimental: may change without compatibility guarantees.",
         "summary": "Get pairing invitation status"
       }
     },
@@ -23767,7 +23767,7 @@
       },
       "Device.PairState": {
         "type": "string",
-        "enum": ["pending", "paired", "cancelled", "expired", "guess_limit", "policy"]
+        "enum": ["pending", "paired", "cancelled", "expired", "policy"]
       },
       "Device.PairStatus": {
         "type": "object",
@@ -28085,16 +28085,6 @@
             "anyOf": [
               {
                 "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "words": {
-            "anyOf": [
-              {
-                "type": "boolean"
               },
               {
                 "type": "null"

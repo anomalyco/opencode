@@ -22,13 +22,6 @@ const NOT_ENABLED: &str = "Remote access was not enabled. To pair locally, run `
 
 pub const REMOTE_WARNING: &str = "This will expose your OpenCode server to the internet.\nTraffic is end-to-end encrypted, and access is limited to paired devices and your server password.\nTo pair locally instead, run `opencode pair` without the --remote flag.";
 
-pub(crate) fn is_four_word_code(code: &str) -> bool {
-    let mut parts = code.split('-');
-    let count =
-        parts.by_ref().filter(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_lowercase())).count();
-    count == 4 && code.bytes().filter(|&byte| byte == b'-').count() == 3
-}
-
 pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
     let local = Local::from_env()?;
     let config = local.config().read()?;
@@ -66,9 +59,9 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
         false => server_urls(&client, args.url.as_deref()).await?,
     };
     let pairing = client.server_pair().await?;
-    let words = pairing.words == Some(true) || is_four_word_code(&pairing.code);
-    print(&links(&urls, &pairing.code, pairing.expires_in, words))?;
-    if words || args.remote || args.url.is_some() {
+    let devices = pairing.id.is_some();
+    print(&links(&urls, &pairing.code, pairing.expires_in, devices))?;
+    if devices || args.remote || args.url.is_some() {
         return Ok(());
     }
     if let Some(hint) = ssh_hint(&endpoint.url) {
@@ -85,8 +78,8 @@ pub(crate) async fn server_urls(client: &Client, url: Option<&str>) -> error::Re
     }
 }
 
-/// The links, QR code, and (for four-word device codes) the four words below the QR, as TS prints them to stdout.
-fn links(urls: &[String], code: &str, expires_in: i64, words: bool) -> String {
+/// The links, QR code, and (for device pairing invitations) the pairing code below the QR, as TS prints them to stdout.
+fn links(urls: &[String], code: &str, expires_in: i64, devices: bool) -> String {
     let links: Vec<String> = urls
         .iter()
         .map(|url| {
@@ -97,12 +90,12 @@ fn links(urls: &[String], code: &str, expires_in: i64, words: bool) -> String {
         })
         .collect();
     // Prefer reachable non-loopback URLs in the QR code so scanning devices do not dial themselves.
-    // With four-word pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
+    // With device pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
     let remote: Vec<&String> = urls
         .iter()
         .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
         .collect();
-    let qr_urls: Vec<&String> = if words && remote.is_empty() { urls.iter().collect() } else { remote };
+    let qr_urls: Vec<&String> = if devices && remote.is_empty() { urls.iter().collect() } else { remote };
     let mut lines = vec![
         String::new(),
         format!(
@@ -126,7 +119,7 @@ fn links(urls: &[String], code: &str, expires_in: i64, words: bool) -> String {
                 .join("\n"),
         );
     }
-    if words {
+    if devices {
         lines.push(String::new());
         lines.push(format!("  {code}"));
     }
@@ -224,25 +217,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_word_code_detection() {
-        assert!(is_four_word_code("violin-garden-tiger-lamp"));
-        assert!(is_four_word_code("a-b-c-d"));
-        assert!(!is_four_word_code("PAIRCODE42"));
-        assert!(!is_four_word_code("XK7Q2M"));
-        assert!(!is_four_word_code("Violin-garden-tiger-lamp"));
-        assert!(!is_four_word_code("one-two-three"));
-        assert!(!is_four_word_code("one-two-three-four-five"));
-        assert!(!is_four_word_code("one--three-four"));
-        assert!(!is_four_word_code("one-two-three-4"));
-    }
-
-    #[test]
     fn links_follow_the_server_urls() {
         let text = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096/".into()], "abc", 600, false);
         assert_eq!(
             text,
             "\n  Open a link to connect. Links work once and expire in 10 minutes.\n\n  http://127.0.0.1:4096/auth/connect/abc\n  http://[::1]:4096/auth/connect/abc\n\n"
         );
+        // Legacy 22-char base64url codes (no invitation id) stay in legacy mode.
+        let legacy_token = links(&["http://127.0.0.1:4096".into()], "ABEiM0RVZneImaq7zN3u_w", 300, false);
+        assert!(!legacy_token.contains("████"));
+        assert!(!legacy_token.ends_with("\n\n  ABEiM0RVZneImaq7zN3u_w\n\n"));
         assert!(links(&[], "abc", 90, false).contains("expire in 2 minutes.\n\n  (no server URLs)\n"));
         let remote = links(&["https://x.example/base".into()], "abc", 600, false);
         assert!(remote.contains("  https://x.example/auth/connect/abc\n\n  ████"));
@@ -251,8 +235,8 @@ mod tests {
     }
 
     #[test]
-    fn four_word_links_always_include_qr_and_words() {
-        let code = "violin-garden-tiger-lamp";
+    fn device_links_always_include_qr_and_code() {
+        let code = "ABEiM0RVZneImaq7zN3u_w";
         let loopback = links(&["http://127.0.0.1:4096".into(), "http://[::1]:4096".into()], code, 300, true);
         let expected_loopback_qr = qr::render_unicode_compact(
             &serde_json::json!({ "code": code, "urls": ["http://127.0.0.1:4096", "http://[::1]:4096"] }).to_string(),

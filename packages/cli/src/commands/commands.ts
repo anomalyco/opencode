@@ -569,7 +569,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       globalFlags: ServerFlags,
       commands: [
         Spec.make("add", {
-          description: "Add a worker device and print a four-word pairing code",
+          description: "Add a worker device and print a pairing code",
           params: {
             name: Argument.String("name").pipe(Argument.withDescription("Name of the worker device")),
           },

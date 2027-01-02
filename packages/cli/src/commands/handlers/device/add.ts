@@ -12,7 +12,7 @@ const handler = Effect.fn("cli.device.add")(function* (
     try: (signal) => client.add({ name: input.name }, { signal }),
     catch: (cause) => cause,
   })
-  // Print only the four words (no QR, no /auth/connect link), suitable for pasting into `opencode-worker join`.
+  // Print only the pairing code (no QR, no /auth/connect link), suitable for pasting into `opencode-worker join`.
   process.stdout.write(invited.code + EOL)
 })
 

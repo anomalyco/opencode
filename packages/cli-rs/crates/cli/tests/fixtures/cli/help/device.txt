@@ -15,7 +15,7 @@
   [32m--server[0m [2mstring[0m                                                     Connect to a server URL instead of the background service
 
 [1mSUBCOMMANDS[0m
-  [36madd[0m       Add a worker device and print a four-word pairing code
+  [36madd[0m       Add a worker device and print a pairing code
   [36mlist[0m      List paired devices
   [36mremove[0m    Remove a paired device
   [36mupdate[0m    Update a worker device

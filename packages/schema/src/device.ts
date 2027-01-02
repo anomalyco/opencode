@@ -163,7 +163,6 @@ export const PairState = Schema.Literals([
   "paired",
   "cancelled",
   "expired",
-  "guess_limit",
   "policy",
 ]).annotate({ identifier: "Device.PairState" })
 export type PairState = typeof PairState.Type

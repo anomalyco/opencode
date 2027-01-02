@@ -73,12 +73,7 @@ export type ServerInfoOutput = {
 }
 export type ServerInfoOperation<E = never> = () => Effect.Effect<ServerInfoOutput, E>
 
-export type ServerPairOutput = {
-  readonly code: string
-  readonly expires_in: number
-  readonly id?: string | undefined
-  readonly words?: boolean | undefined
-}
+export type ServerPairOutput = { readonly code: string; readonly expires_in: number; readonly id?: string | undefined }
 export type ServerPairOperation<E = never> = () => Effect.Effect<ServerPairOutput, E>
 
 export type ServerConnectInput = { readonly code: string; readonly name?: string | undefined }
@@ -2923,7 +2918,7 @@ export type ExperimentalPairCancelOperation<E = never> = (
 export type ExperimentalPairStatusInput = { readonly id: string }
 export type ExperimentalPairStatusOutput = {
   readonly id: string
-  readonly status: "pending" | "paired" | "cancelled" | "expired" | "guess_limit" | "policy"
+  readonly status: "pending" | "paired" | "cancelled" | "expired" | "policy"
   readonly device?:
     | {
         readonly id: string

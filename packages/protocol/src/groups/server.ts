@@ -34,7 +34,6 @@ export const PairingCode = Schema.Struct({
   code: Schema.String,
   expires_in: Schema.Int,
   id: Schema.optional(Schema.String),
-  words: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "PairingCode" })
 export type PairingCode = typeof PairingCode.Type
 

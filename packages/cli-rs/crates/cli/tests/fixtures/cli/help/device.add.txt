@@ -1,5 +1,5 @@
 [1mDESCRIPTION[0m
-  Add a worker device and print a four-word pairing code
+  Add a worker device and print a pairing code
 
 [1mUSAGE[0m
   [36mopencode device add [flags] <name>[0m

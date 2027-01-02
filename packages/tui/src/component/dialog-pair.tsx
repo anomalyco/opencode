@@ -8,12 +8,6 @@ import { DialogHeader, DialogLayout, useDialog } from "../ui/dialog"
 import { Link } from "../ui/link"
 import { errorMessage } from "../util/error"
 
-const FOUR_WORD_CODE = /^[a-z]+-[a-z]+-[a-z]+-[a-z]+$/
-
-export function isFourWordCode(code: string) {
-  return FOUR_WORD_CODE.test(code)
-}
-
 function isLoopback(hostname: string) {
   const host = hostname.replace(/\.$/, "").toLowerCase()
   if (host === "localhost" || host === "::1" || host === "[::1]" || host.endsWith(".localhost")) return true
@@ -27,23 +21,23 @@ function isLoopback(hostname: string) {
 
 export function buildPairView(
   server: { readonly urls: ReadonlyArray<string> },
-  pairing: { readonly code: string; readonly expires_in: number; readonly words?: boolean },
+  pairing: { readonly code: string; readonly expires_in: number; readonly id?: string },
 ) {
-  const fourWords = pairing.words === true || isFourWordCode(pairing.code)
+  const devices = Boolean(pairing.id)
   const link = (url: string) => new URL(`/auth/connect/${pairing.code}`, url).href
   const local = server.urls[0] ? new URL(server.urls[0]) : undefined
   if (local) local.hostname = "localhost"
   const links = server.urls.map(link)
   const remote = server.urls.filter((url) => !isLoopback(new URL(url).hostname))
   const qrUrls = remote.length > 0 ? remote : server.urls
-  const qrPayload = fourWords
+  const qrPayload = devices
     ? qrUrls.length > 0
       ? JSON.stringify({ code: pairing.code, urls: qrUrls })
       : undefined
     : links[0]
   return {
     code: pairing.code,
-    fourWords,
+    devices,
     links,
     qrPayload,
     localhost: local ? link(local.href) : undefined,
@@ -80,7 +74,7 @@ export function DialogPair() {
           <text fg={theme.text.muted} wrapMode="word">
             Open a link to connect. Links work once and expire in {value.minutes} minutes.
           </text>
-          <Show when={!value.fourWords && value.localhost}>
+          <Show when={!value.devices && value.localhost}>
             {(url) => (
               <box>
                 <text fg={theme.text.muted}>This device</text>
@@ -100,7 +94,7 @@ export function DialogPair() {
               )}
             </For>
           </box>
-          <Show when={!value.fourWords && value.loopback}>
+          <Show when={!value.devices && value.loopback}>
             <text fg={theme.text.muted} wrapMode="word">
               Run `opencode service set hostname 0.0.0.0` to access the service remotely.
             </text>
@@ -116,7 +110,7 @@ export function DialogPair() {
           <Show when={value.qrPayload}>
             {(payload) => <text fg={theme.text.base}>{renderUnicodeCompact(payload(), { border: 1 })}</text>}
           </Show>
-          <Show when={value.fourWords}>
+          <Show when={value.devices}>
             <text fg={theme.text.base} attributes={TextAttributes.BOLD}>
               {value.code}
             </text>
