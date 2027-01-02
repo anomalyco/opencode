@@ -5,6 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
+import type { MessageOrigin } from "@opencode/schema/message-origin"
 import { Cause, Deferred, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
 import { and, eq } from "drizzle-orm"
 import { Agent } from "../../agent.js"
@@ -437,7 +438,11 @@ export const Plugin = {
         ],
       })
       // Wake it now, so it keeps running while the script waits, and across a suspend.
-      yield* sessions.prompt({ sessionID: child.id, text: frame(input.prompt, output !== undefined) })
+      yield* sessions.prompt({
+        sessionID: child.id,
+        text: frame(input.prompt, output !== undefined),
+        metadata: { origin: { type: "session", sessionID: parent.id } satisfies MessageOrigin.Session },
+      })
       return { childSessionID: child.id }
     })
 
@@ -446,9 +451,12 @@ export const Plugin = {
     const waitAgent = Effect.fn("CodeModeAgents.agent.wait")(function* (
       data: CodeModeAgents.AgentData,
       input: CodeModeAgents.AgentInput,
-      _execution: Execution,
+      execution: Execution,
     ): Effect.fn.Return<unknown, unknown> {
       const childID = SessionSchema.ID.make(data.childSessionID)
+      const originMetadata = {
+        origin: { type: "session", sessionID: execution.sessionID } satisfies MessageOrigin.Session,
+      }
       const output = input.output
       const retries = input.retries ?? 0
       const task = frame(input.prompt, output !== undefined)
@@ -482,7 +490,7 @@ export const Plugin = {
       const failed = (error: CodeModeAgents.CallError): Effect.Effect<unknown, unknown> =>
         Effect.gen(function* () {
           if (error.limit || (yield* taskPrompts()) > retries) return yield* error
-          yield* sessions.prompt({ sessionID: childID, text: task })
+          yield* sessions.prompt({ sessionID: childID, text: task, metadata: originMetadata })
           return yield* attempt()
         })
 
@@ -539,7 +547,7 @@ export const Plugin = {
           if (lastUser?.type === "user" && lastUser.text === REMINDER_PROMPT)
             return yield* failed(schemaMissError(childID))
           const beforeReminder = (yield* lastAssistant(childID))?.id ?? cursor.afterID
-          yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT })
+          yield* sessions.prompt({ sessionID: childID, text: REMINDER_PROMPT, metadata: originMetadata })
           const reminder = yield* Effect.result(resume())
           const reminderFailed = yield* lastAssistantAfter(childID, beforeReminder)
           if (reminderFailed?.error !== undefined) return yield* failedTurn(reminderFailed.error)
@@ -619,7 +627,12 @@ export const Plugin = {
           const drainTurn = (text: string): Effect.Effect<SessionMessage.Info | undefined, CodeModeAgents.CallError> =>
             Effect.gen(function* () {
               const before = yield* lastAssistant(child.id)
-              yield* sessions.prompt({ sessionID: child.id, text, resume: false })
+              yield* sessions.prompt({
+                sessionID: child.id,
+                text,
+                metadata: { origin: { type: "session", sessionID: parent.id } satisfies MessageOrigin.Session },
+                resume: false,
+              })
               yield* sessions
                 .resume(child.id)
                 .pipe(

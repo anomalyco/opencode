@@ -517,6 +517,7 @@ describe("Automation", () => {
           metadata: {
             source: "automation",
             automation: { trigger: "schedule", id: automation.id, name: "build", run: 1, dueAt: 300_000, late: false },
+            origin: { type: "automation", automationID: automation.id, run: 1 },
           },
         },
       })
@@ -2709,7 +2710,11 @@ describe("Automation", () => {
           payload: {
             text: "All checks passed",
             description: 'Automation "checks"',
-            metadata: { source: "automation", automation: { trigger: "schedule", id: automation.id, run: 3 } },
+            metadata: {
+              source: "automation",
+              automation: { trigger: "schedule", id: automation.id, run: 3 },
+              origin: { type: "automation", automationID: automation.id, run: 3 },
+            },
           },
         })
         expect(yield* automations.get(automation.id)).toMatchObject({
