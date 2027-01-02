@@ -183,6 +183,46 @@ describe("Claude history branches", () => {
     }),
   )
 
+  it.effect("a saved checkpoint on a prompt absorbed mid-turn branches from the checkpoint before it", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const records = SessionRecord.make(test.storage)
+      yield* TestSessions.reply(test.model, first)
+      yield* TestSessions.reply(test.model, TestSessions.followup("Absorbed question"))
+      const original = (yield* records.get("session-a"))!
+      const transcript = claude.transcripts.get(original.claudeSessionID)!
+      const absorbed = transcript.find((message) => message.uuid === original.history![2]!.claudeMessageID)!
+      Object.assign(absorbed, { isQueuedCommand: true })
+      yield* TestSessions.reply(test.model, [
+        ...TestSessions.followup("Absorbed question"),
+        { role: "assistant", content: [{ type: "text", text: "REVISED-MARKER" }] },
+        { role: "user", content: [{ type: "text", text: "Next question" }] },
+      ])
+      expect(claude.forks).toHaveLength(1)
+      expect(claude.forks[0]!.boundary).toBe(absorbed.uuid)
+      const copied = claude.transcripts.get(claude.forks[0]!.sessionID)!
+      const kept = transcript.findIndex((message) => message.uuid === original.history![1]!.claudeMessageID)
+      expect(claude.runs[1]!.args).toContain(`--resume=${claude.forks[0]!.sessionID}`)
+      expect(claude.runs[1]!.args).toContain(`--resume-session-at=${copied[kept]!.uuid}`)
+      const input = JSON.stringify(claude.runs[1]!.received.find((message) => message.type === "user").message.content)
+      expect(input).toContain("Absorbed question")
+      expect(input).toContain("Next question")
+      expect(input).not.toContain("COPPER-OTTER")
+      expect(JSON.stringify(yield* records.get("session-a"))).not.toContain(absorbed.uuid)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
   it.effect(
     "cancelling one generate branch leaves another and the primary session usable, and deletes both temporary branches",
     () =>
