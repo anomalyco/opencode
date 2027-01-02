@@ -189,6 +189,9 @@ export function resolveZedDbPath() {
     process.env.OPENCODE_ZED_DB,
     path.join(os.homedir(), "Library", "Application Support", "Zed", "db", "0-stable", "db.sqlite"),
     path.join(os.homedir(), ".local", "share", "zed", "db", "0-stable", "db.sqlite"),
+    process.platform === "win32" && process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Zed", "db", "0-stable", "db.sqlite")
+      : undefined,
   ].filter((item): item is string => Boolean(item))
 
   return candidates.find((item) => isFile(item))
