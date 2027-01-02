@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import path from "node:path"
-import { Global } from "@opencode/util/global"
 import { OPENCODE_VERSION } from "../src/version"
 import { renderHelp } from "./fixture/help"
+import { tmpdir } from "./fixture/tmpdir"
 import type { FormFields } from "@opencode/client"
 
 const consoleForm = [
@@ -304,10 +304,12 @@ describe.concurrent("auth command", () => {
   })
 
   test("removes a selected stored credential once the global config Location's plugins are loaded", async () => {
+    // The server removes credentials in the OPENCODE_CONFIG_DIR Location, so logout has to wait on that one.
+    await using config = await tmpdir()
     const removed: string[] = []
     const steps: string[] = []
     using server = authServer((request, url) => {
-      if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === Global.Path.config) {
+      if (url.pathname === "/api/plugin" && url.searchParams.get("location[directory]") === config.path) {
         // A cold Location lists no plugins until its first activation.
         const loaded = steps.includes("plugins: none")
         steps.push(loaded ? "plugins: loaded" : "plugins: none")
@@ -339,7 +341,9 @@ describe.concurrent("auth command", () => {
       return new Response("Not found", { status: 404 })
     })
 
-    const result = await cli(["auth", "logout", "anthropic", "cred_test", "--server", server.url.toString()])
+    const result = await cli(["auth", "logout", "anthropic", "cred_test", "--server", server.url.toString()], {
+      OPENCODE_CONFIG_DIR: config.path,
+    })
     expect({ exitCode: result.exitCode, stderr: result.stderr }).toEqual({ exitCode: 0, stderr: "" })
     expect(result.stdout).toContain("Removed account from Anthropic")
     expect(removed).toEqual(["cred_test"])
@@ -473,9 +477,10 @@ function located<T>(data: T) {
   }
 }
 
-async function cli(args: string[]) {
+async function cli(args: string[], env?: Record<string, string>) {
   const child = Bun.spawn([process.execPath, "run", "src/index.ts", ...args], {
     cwd: path.join(import.meta.dir, ".."),
+    env: { ...process.env, ...env },
     stdout: "pipe",
     stderr: "pipe",
   })
