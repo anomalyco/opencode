@@ -721,6 +721,102 @@ describe("SubagentTool", () => {
     ),
   )
 
+  // Children never finish, so they are still running when the revert commits.
+  const revertScenario = (commit: "explicit" | "prompt") =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((dir) =>
+        Effect.gen(function* () {
+          const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
+          const sessions = yield* Session.Service
+          const parent = yield* sessions.create({ location, model: parentModel })
+          yield* withSubagent(parent.location)
+          const locations = yield* LocationServiceMap.Service
+          const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const jobs = yield* Job.Service
+          const llm = yield* TestLLM.Test
+          // The parent's next model call launches this subagent, then its follow-up call ends the turn.
+          let launch: string | undefined
+          yield* llm.serve((request) => {
+            if (JSON.stringify(request).includes("You are a subagent spawned")) return TestLLM.hangAfter()
+            const call = launch
+            launch = undefined
+            return call === undefined
+              ? TestLLM.text(childText, "completion")
+              : TestLLM.toolCall(call, SubagentTool.name, { agent: "reviewer", description: "review", prompt: call })
+          })
+          const running = (id: Session.ID) =>
+            Effect.gen(function* () {
+              return (yield* sessions.active).has(id) || (yield* jobs.get(id))?.status === "running"
+            })
+          const waitRunning = (id: Session.ID) =>
+            Effect.gen(function* () {
+              while (!(yield* running(id))) yield* Effect.sleep("5 millis")
+            }).pipe(Effect.timeout("2 seconds"))
+          const turn = (call: string, id?: SessionMessage.ID) =>
+            Effect.gen(function* () {
+              launch = call
+              yield* sessions.prompt({ sessionID: parent.id, text: `run ${call}`, ...(id === undefined ? {} : { id }) })
+              yield* sessions.wait(parent.id)
+              const part = (yield* sessions.context(parent.id))
+                .flatMap((message) => (message.type === "assistant" ? message.content : []))
+                .find((item) => item.type === "tool" && item.id === call)
+              if (part?.type !== "tool" || part.state.status !== "completed")
+                throw new Error(`subagent call did not complete: ${JSON.stringify(part)}`)
+              const childID = outputSessionID(part.state.metadata)
+              yield* waitRunning(childID)
+              return childID
+            })
+
+          // The reverted turn's prompt carries an ID made before the kept turn ran, as a queued prompt or a client
+          // with a lagging clock produces, so ordering by ID or time would wrongly take the kept turn's child too.
+          const boundary = SessionMessage.ID.create()
+          yield* Effect.sleep("5 millis")
+          // Started by no message in the parent, as a command-launched subagent is.
+          const unowned = outputSessionID(
+            (yield* executeTool(registry, {
+              sessionID: parent.id,
+              ...toolIdentity,
+              call: {
+                type: "tool-call",
+                id: "call-unowned",
+                name: SubagentTool.name,
+                input: { agent: "reviewer", description: "review", prompt: "unowned" },
+              },
+            }).pipe(Effect.timeout("2 seconds"))).metadata,
+          )
+          yield* waitRunning(unowned)
+          const kept = yield* turn("call-kept")
+          const reverted = yield* turn("call-reverted", boundary)
+
+          yield* sessions.revert.stage({ sessionID: parent.id, messageID: boundary })
+          if (commit === "explicit") yield* sessions.revert.commit(parent.id)
+          else yield* sessions.prompt({ sessionID: parent.id, text: "something else" })
+          yield* Effect.gen(function* () {
+            while (yield* running(reverted)) yield* Effect.sleep("10 millis")
+          }).pipe(Effect.timeout("3 seconds"))
+          yield* sessions.wait(parent.id)
+
+          expect(yield* running(kept)).toBe(true)
+          expect(yield* running(unowned)).toBe(true)
+          const notices = (yield* sessions.context(parent.id)).filter(
+            (message) => message.type === "synthetic" && message.metadata?.source === "subagent",
+          )
+          expect(notices).toEqual([])
+          yield* jobs.cancel(kept, { quiet: true })
+          yield* jobs.cancel(unowned, { quiet: true })
+        }),
+      ),
+    )
+
+  completionIt.live("committing a revert stops running children whose launching turn it removes", () =>
+    revertScenario("explicit"),
+  )
+
+  completionIt.live(
+    "a prompt that commits a staged revert stops running children whose launching turn it removes",
+    () => revertScenario("prompt"),
+  )
+
   it.live("rejects unrelated children and switches agents on continuation", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>

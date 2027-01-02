@@ -1,6 +1,6 @@
 export * as SessionRevert from "./revert.js"
 
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, eq, gt, gte } from "drizzle-orm"
 import { Effect } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -87,12 +87,52 @@ export const clear = Effect.fn("SessionRevert.clear")(function* (session: Sessio
   }).pipe(instances.provide(session))
 })
 
-export const commit = Effect.fn("SessionRevert.commit")(function* (bus: Bus.Interface, session: SessionSchema.Info) {
-  if (!session.revert) return
+/**
+ * Deletes the staged turns. Returns the child sessions their subagent tool calls started or continued, read before the
+ * rows go, so the caller can stop children that would otherwise report into history that no longer explains them.
+ */
+export const commit = Effect.fn("SessionRevert.commit")(function* (
+  bus: Bus.Interface,
+  db: Database.Interface["db"],
+  session: SessionSchema.Info,
+) {
+  if (!session.revert) return []
+  const boundary = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, session.id), eq(SessionMessageTable.id, session.revert.messageID)))
+    .get()
+    .pipe(Effect.orDie)
+  const rows = boundary
+    ? yield* db
+        .select()
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, session.id),
+            eq(SessionMessageTable.type, "assistant"),
+            gte(SessionMessageTable.seq, boundary.seq),
+          ),
+        )
+        .all()
+        .pipe(Effect.orDie)
+    : []
+  const children = new Set(
+    (yield* SessionHistory.withParts(db, rows)).flatMap((row) => {
+      const message = SessionHistory.decodeMessageRowSync(row)
+      if (message.type !== "assistant") return []
+      return message.content.flatMap((item) => {
+        if (item.type !== "tool" || item.name !== "subagent" || item.state.status === "streaming") return []
+        const child = item.state.metadata?.sessionID
+        return typeof child === "string" ? [SessionSchema.ID.make(child)] : []
+      })
+    }),
+  )
   yield* bus.publish(SessionEvent.RevertEvent.Committed, {
     sessionID: session.id,
     to: session.revert.messageID,
   })
+  return [...children]
 })
 
 const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["db"], input: BoundaryInput) {
