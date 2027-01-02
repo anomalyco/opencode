@@ -26,6 +26,10 @@ test "cli parsing: join token, link, --no-install, start, stop, --no-udp, --stun
 
     let c = parse_cli(["version", "--json"])?
     assert c.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["--version", "--json"])?.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["-V", "--json"])?.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["--json", "--version"])?.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["--version"])?.cmd == CliCmd.Version { json: false }
 
     let bad_stdio: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["stdio"])?) } catch { err => .Err(err) }
     assert bad_stdio is .Err(_)
@@ -702,6 +706,147 @@ test "StreamDriver: failed bulk-write discards trailing bytes, rejects bad contr
 
         drv.ctrl_tx_bytes = MAX_CTRL_TX_BYTES
         assert !drv.queue_control(worker_proto.FromWorker.Started { id: "p2", pid: 2u32 }, 16384u64)
+    }
+}
+
+test "StreamDriver: incremental attach replay stays below watermark and drains > 32 MiB encoded" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-attach-wm-")?
+        let ring_dir = std.path.join(td.path(), "ring")
+        let pm = worker_engine.ProcessManager.with_output_dir(ring_dir.clone())
+        let drv = StreamDriver.new()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+        defer worker_engine.ProcessManager.shutdown_all(move pm)
+        defer StreamDriver.close(move drv)
+
+        // 25 MiB raw -> ~33.3 MiB base64 (> MAX_CTRL_TX_BYTES = 32 MiB).
+        let disk = worker_engine.DiskOutput.with_default_limit(std.path.join(ring_dir, "proc-0"))
+        let block = Vec.with_capacity<u8>(65536u64)
+        for _ in 0u64..65536u64 { block.push(66u8) }
+        for _ in 0u64..400u64 {
+            let _ = disk.append(worker_proto.OutputStream.Stdout, block.view_of())
+        }
+        let total_raw = disk.end_offset()
+        assert total_raw == 25u64 * 1024u64 * 1024u64
+        pm.procs.push(worker_engine.ManagedProcess {
+            id: "huge",
+            pid: 99u32,
+            child: Option.None,
+            stdin_open: false,
+            stdin_queue: Vec.new<worker_engine.PendingStdin>(),
+            stdin_queued_bytes: 0u64,
+            signaled: false,
+            exited: true,
+            exit_code: .Some(0i32),
+            exit_signal: .None,
+            total_bytes: total_raw,
+            buffered_bytes: 0u64,
+            chunks: Vec.new<worker_engine.OutputChunk>(),
+            disk_output: Option.Some(move disk),
+            attached: false,
+            replay_cursor: .None,
+            output_file_path: .None,
+            output_file_fd: Option.None,
+            output_lines: 0u64,
+            output_error: .None,
+        })
+
+        let attach_raw = std.bytes.of_str("{\"type\":\"attach\",\"id\":\"huge\",\"from\":0}")
+        let attach_frame = worker_proto.encode_length_prefixed(attach_raw.view_of(), worker_proto.LINK_MAX_MESSAGE)?
+        assert drv.on_control_bytes(mut pm, attach_frame.view_of(), 65497u64) == ControlStep.Ok
+        assert pm.has_pending_replay()
+
+        // Repeatedly pumping without draining must stall at the 4 MiB watermark, never hitting 32 MiB.
+        for _ in 0u64..10u64 {
+            assert drv.pump_replays(mut pm, 65497u64)
+            assert drv.ctrl_tx_bytes <= CTRL_REPLAY_WATERMARK_BYTES + 65536u64
+        }
+        assert pm.has_pending_replay()
+
+        // Draining ctrl_tx lets the full > 32 MiB encoded stream finish cleanly.
+        let total_wire: u64 = 0u64
+        for _ in 0u64..200u64 {
+            while drv.ctrl_tx_head < drv.ctrl_tx.len() {
+                let n = drv.ctrl_tx[drv.ctrl_tx_head].len()
+                total_wire += n
+                drv.ctrl_tx_head += 1u64
+                drv.ctrl_tx_bytes = drv.ctrl_tx_bytes.saturating_sub(n)
+            }
+            drv.compact_ctrl_tx()
+            if !pm.has_pending_replay() { break }
+            assert drv.pump_replays(mut pm, 65497u64)
+            assert drv.ctrl_tx_bytes <= CTRL_REPLAY_WATERMARK_BYTES + 65536u64
+        }
+        assert !pm.has_pending_replay()
+        assert total_wire > MAX_CTRL_TX_BYTES
+    }
+}
+
+test "service install: error paths, atomic copy_service_binary, and unchanged reload check" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-svc-")?
+        let base = td.path().clone()
+        let flavor = std.path.host_flavor()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+
+        let src_a = std.path.join_in(flavor, base, "src-a")
+        let src_b = std.path.join_in(flavor, base, "src-b")
+        let dst = std.path.join_in(flavor, base, "dst")
+        let missing = std.path.join_in(flavor, base, "missing")
+        std.sys.Fs.write(src_a, std.bytes.of_str("binary-v1"))?
+        std.sys.Fs.write(src_b, std.bytes.of_str("binary-v2-longer"))?
+
+        let staged = "${dst}.new.${std.sys.Process.pid()}"
+        assert stage_service_binary(src_a, staged)
+        assert publish_staged_binary(staged, dst)
+        assert !std.sys.Fs.exists(staged)?
+        assert files_equal_bytes(src_a, dst)
+        assert files_equal_bytes(dst, dst)
+        assert !files_equal_bytes(src_b, dst)
+        assert !files_equal_bytes(missing, dst)
+
+        // Failed staging must preserve existing dst and leave no staging file behind.
+        assert !stage_service_binary(missing, staged)
+        assert files_equal_bytes(src_a, dst)
+        assert !std.sys.Fs.exists(staged)?
+
+        // Unchanged reload predicate requires all three: installed, running, matching bytes.
+        assert should_reload_instead_of_reinstall(ServiceState { installed: true, running: true }, src_a, dst)
+        assert !should_reload_instead_of_reinstall(ServiceState { installed: false, running: true }, src_a, dst)
+        assert !should_reload_instead_of_reinstall(ServiceState { installed: true, running: false }, src_a, dst)
+        assert !should_reload_instead_of_reinstall(ServiceState { installed: true, running: true }, src_b, dst)
+
+        // install_service returns Err on missing binary (before touching any user service file).
+        let state1 = std.path.join_in(flavor, base, "state1")
+        assert install_service(state1, missing) is .Err(_)
+
+        // install_service returns Err when <state>/bin cannot be created (blocked by a file).
+        let state2 = std.path.join_in(flavor, base, "state2")
+        std.sys.Fs.make_dir_all(state2)?
+        std.sys.Fs.write(std.path.join_in(flavor, state2, "bin"), std.bytes.of_str("blocker"))?
+        assert install_service(state2, src_a) is .Err(_)
+    }
+}
+
+test "effective_stun_addr and classify_direct_close pre-auth vs authed" {
+    provide { std.sys.Host } {
+        let def = P2pRunOptions { enable_udp: true, stun_addr: DEFAULT_STUN_ADDR }
+        assert effective_stun_addr(def, DEFAULT_RELAY_URL) == DEFAULT_STUN_ADDR
+        assert effective_stun_addr(def, "wss://relay.internal/ws") == ""
+        let custom = P2pRunOptions { enable_udp: true, stun_addr: "stun.internal:3478" }
+        assert effective_stun_addr(custom, "wss://relay.internal/ws") == "stun.internal:3478"
+
+        let logger = WorkerLogger.stderr()
+        let rev = http.WsClosed.Clean(http.WsClose.try_new(DIRECT_CLOSE_REVOKED, "revoked")?)
+        let wr = http.WsClosed.Clean(http.WsClose.try_new(DIRECT_CLOSE_WRONG_ROLE, "wrong-role")?)
+        assert classify_direct_close(rev, false, "m1", logger) == DirectStepOutcome.Disconnected
+        assert classify_direct_close(wr, false, "m1", logger) == DirectStepOutcome.Disconnected
+        assert classify_direct_close(rev, true, "m1", logger) == DirectStepOutcome.Revoked { reason: "removed" }
+        assert classify_direct_close(wr, true, "m1", logger) == DirectStepOutcome.Revoked { reason: "wrong-role" }
     }
 }
 

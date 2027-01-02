@@ -123,7 +123,10 @@ pub fn main() fails { std.sys.IoError } {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
-                    install_service(dir, resolve_current_exe())
+                    if install_service(dir, resolve_current_exe()) is .Err(msg) {
+                        std.sys.Stdio.eprintln("error: ${msg}")
+                        std.sys.Process.exit(1u8)
+                    }
                 }
                 .Uninstall => {
                     let dir_opt: Option<str> = try {
@@ -217,7 +220,10 @@ pub fn main() fails { std.sys.IoError } {
                                 worker_engine.clear_refused(dir)
                                 std.sys.Stdio.eprintln("Paired as ${assigned}.")
                                 if install {
-                                    install_service(dir, resolve_current_exe())
+                                    if install_or_reload_service(dir, resolve_current_exe()) is .Err(msg) {
+                                        std.sys.Stdio.eprintln("error: ${msg}")
+                                        std.sys.Process.exit(1u8)
+                                    }
                                 } else {
                                     let _ = signal_reload_daemon(dir)
                                 }
@@ -258,7 +264,7 @@ pub fn main() fails { std.sys.IoError } {
                         }
                         return ()
                     }
-                    let logger = WorkerLogger.both(dir) catch {
+                    let logger = WorkerLogger.open_with_cap(dir, MAX_LOG_BYTES, !stderr_is_worker_log()) catch {
                         std.sys.IoError { .. } => WorkerLogger.stderr()
                     }
                     // Open signal watcher BEFORE writing worker.pid and spawning PoolTasks threads so SIGHUP
