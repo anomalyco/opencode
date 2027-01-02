@@ -827,20 +827,13 @@ it.effect("summary compaction past the ceiling keeps the conversation unchanged 
   Effect.gen(function* () {
     requests = []
     const session = yield* insertSession(Session.ID.make("ses_compaction_near_window"))
-    // About 182k estimated tokens: past the 170k ceiling, within the 184k left after reserving room for the summary.
-    const messages = ["first", "second"].map((label) =>
-      SessionMessage.User.make({
-        id: SessionMessage.ID.create(),
-        type: "user",
-        text: `${label} ${"x".repeat(318_500)}`,
-        time: { created: DateTime.makeUnsafe(0) },
-      }),
-    )
+    // 182.1k measured tokens: past the 170k ceiling, within the 184k left after reserving room for the summary.
+    const messages = [textUser("first"), measured("second", 182_000)]
 
     expect(yield* compactManually(session, messages)).toEqual({ status: "completed" })
     expect(requests).toHaveLength(1)
     expect(requests[0].messages).toHaveLength(3)
-    expect(requests[0].messages[0].content).toEqual([{ type: "text", text: messages[0].text }])
+    expect(requests[0].messages[0].content).toEqual([{ type: "text", text: "first" }])
     expect(requests[0].maxTokens).toBeLessThan(20_000)
   }),
 )
@@ -853,10 +846,10 @@ it.effect(
       const compaction = yield* SessionCompaction.Service
       yield* compaction.transform((editor) => editor.configure({ keep: 32_000 }))
       const session = yield* insertSession(Session.ID.make("ses_compaction_older_fallback"))
-      // About 190k estimated tokens in total, past the 184k left for the summary. The 160k before the retained
-      // 30k latest exchange fits the 170k ceiling.
+      // About 170k estimated tokens in total (195.5k with the 15% estimate margin), past the 170k ceiling. The 140k
+      // (161k padded) before the retained 30k latest exchange fits the 170k ceiling.
       const messages = [
-        ["older", 560_000],
+        ["older", 490_000],
         ["latest", 105_000],
       ].map(([label, size]) =>
         SessionMessage.User.make({
@@ -1552,14 +1545,16 @@ it.effect("a model switch waits for the new model's first response before summar
     const compaction = yield* SessionCompaction.Service
     const session = yield* insertSession(Session.ID.make("ses_precompute_switch"))
     const history = precomputeHistory()
+    const other = { ...resolved.ref, id: Model.ID.make("other") }
     const switched = (messages: readonly SessionMessage.Info[]) => ({
       ...loaded(session, messages),
-      model: { ...resolved, ref: { ...resolved.ref, id: Model.ID.make("other") } },
+      model: { ...resolved, ref: other },
     })
 
     // The latest response came from the previous model, so the new one has no cached prefix to summarize from.
-    yield* compaction.precompute(Effect.succeed(switched(history.near)))
-    expect(yield* compaction.compact({ reason: "auto", context: switched(history.due) })).toEqual({
+    yield* compaction.precompute(Effect.succeed(switched(history.near)), { measured: 0, estimated: 156_000 })
+    const due = [...history.due.slice(0, -1), { ...measured("Third answer", 182_000), model: other }]
+    expect(yield* compaction.compact({ reason: "auto", context: switched(due) })).toEqual({
       status: "completed",
     })
     expect(requests).toHaveLength(1)
@@ -1652,9 +1647,11 @@ it.effect("a background summary is swapped in for a different model", () =>
     const history = precomputeHistory()
 
     yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+    const other = { ...resolved.ref, id: Model.ID.make("other") }
+    const due = [...history.due.slice(0, -1), { ...measured("Third answer", 182_000), model: other }]
     const switched = {
-      ...loaded(session, history.due),
-      model: { ...resolved, ref: { ...resolved.ref, id: Model.ID.make("other") } },
+      ...loaded(session, due),
+      model: { ...resolved, ref: other },
     }
     expect(yield* compaction.compact({ reason: "auto", context: switched })).toEqual({ status: "completed" })
 

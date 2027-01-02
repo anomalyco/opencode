@@ -589,14 +589,13 @@ export const layer = Layer.effect(
 
       const overhead = Token.estimate(prompt, scale) + Token.estimate(NUDGE, scale)
       // Automatic compaction starts past the ceiling, so the whole conversation is sent unchanged while the window can
-      // still fit the summary. Below that, the history before the tail is sent instead, as before: unchanged when it fits,
-      // which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges to make room
-      // for the tail would leave them in neither the summary nor the tail. Where 15% of the window is under
-      // `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
+      // still fit the summary and a measured anchor suggests a warm cache. Without an anchor (including after an
+      // overflow), stay within `budget`. Below that, the history before the tail is sent instead, as before: unchanged
+      // when it fits, which still reuses the cache for that shorter prefix, and as text otherwise. Dropping exchanges
+      // to make room for the tail would leave them in neither the summary nor the tail. Where 15% of the window is
+      // under `RESERVE_MIN`, the ceiling equals `summaryRoom`, so automatic compaction always takes this fallback.
       const fit =
-        trigger.reason === "overflow"
-          ? budget
-          : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
+        measured === undefined ? budget : Math.max(budget, summaryRoom(context.model.limit, prepared.request.maxTokens))
       const result = yield* deliver(
         trigger,
         prepared,
@@ -709,13 +708,15 @@ export const layer = Layer.effect(
       let asText = shrink.text ?? false
       let fit = shrink.fit
 
+      const pad = (estimated: number) => Math.ceil(estimated * (1 + SessionModelRequest.ESTIMATE_ERROR))
       while (true) {
         const measured = rejections === 0 ? shrink.measured : undefined
         const unchanged = asText
           ? undefined
-          : (measured ? total(measured) : estimateRequest(prepared.request, scale)) <= fit
+          : (measured ? measured.measured + pad(measured.estimated) : pad(estimateRequest(prepared.request, scale))) <=
+              fit
             ? prepared.request
-            : estimateRequest(shrink.history, scale) <= target
+            : pad(estimateRequest(shrink.history, scale)) <= target
               ? shrink.history
               : undefined
         const request =
@@ -1375,26 +1376,22 @@ export const inputWindow = (limit: SessionContext.Loaded["model"]["limit"]) =>
   limit.input && limit.context ? Math.min(limit.input, limit.context) : limit.input || limit.context
 
 /**
- * Another provider's count may describe a native window this model cannot replay. History then holds the original
- * messages that window stood for, which the count leaves out, so only the current provider's counts are trusted.
+ * Another model's count may use a different tokenizer or describe a native window this model cannot replay. History
+ * then holds the original messages that window stood for, which the count leaves out, so only the current model's
+ * counts are trusted.
  */
 const hasMeasuredPrompt = (message: SessionMessage.Info, model: SessionContext.Loaded["model"]["ref"]) =>
   message.type === "assistant" &&
   message.model.providerID === model.providerID &&
+  message.model.id === model.id &&
   !message.error &&
   message.tokens !== undefined &&
   promptTokens(message.tokens) > 0
 
-/** The prompt size, only while the model, variant and agent that were measured still match; they shape the request. */
+/** The prompt size, only while the model and agent that were measured still match; they shape the request. */
 const measuredPrompt = (context: SessionContext.Loaded) => {
   const anchor = context.messages.findLast((message) => hasMeasuredPrompt(message, context.model.ref))
-  if (
-    anchor?.type !== "assistant" ||
-    anchor.model.id !== context.model.ref.id ||
-    anchor.model.variant !== context.model.ref.variant ||
-    anchor.agent !== context.agent.id
-  )
-    return undefined
+  if (anchor?.type !== "assistant" || anchor.agent !== context.agent.id) return undefined
   return estimatePrompt(context)
 }
 
