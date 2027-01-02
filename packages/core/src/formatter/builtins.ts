@@ -1,5 +1,6 @@
-import { Effect } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { ChildProcess } from "effect/process"
+import path from "path"
 import { isRecord } from "@opencode/util/record"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Npm } from "@opencode/util/npm"
@@ -11,7 +12,17 @@ export interface Info {
   readonly environment?: Record<string, string>
   readonly extensions: readonly string[]
   readonly enabled: Effect.Effect<string[] | false>
+  /** Extra arguments that depend on the file, resolved on every run because `enabled` is cached. */
+  readonly fileArgs?: (file: string) => Effect.Effect<string[]>
 }
+
+const decodeCargoMetadata = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      packages: Schema.Array(Schema.Struct({ manifest_path: Schema.String, edition: Schema.String })),
+    }),
+  ),
+)
 
 // Prettier and Biome format the same web languages.
 const WEB_EXTENSIONS = [
@@ -194,7 +205,32 @@ export function make(input: {
   const gleam = executable("gleam", [".gleam"], ["format", "$FILE"], findExecutable)
   const shfmt = executable("shfmt", [".sh", ".bash"], ["-w", "$FILE"], findExecutable)
   const nixfmt = executable("nixfmt", [".nix"], ["$FILE"], findExecutable)
-  const rustfmt = executable("rustfmt", [".rs"], ["$FILE"], findExecutable)
+  const rustfmt: Info = {
+    // Without skip_children, rustfmt also formats every module the file declares.
+    ...executable("rustfmt", [".rs"], ["--config", "skip_children=true", "$FILE"], findExecutable),
+    // rustfmt doesn't read Cargo.toml and assumes Rust 2015. Cargo also resolves editions inherited from a workspace.
+    fileArgs: Effect.fnUntraced(function* (file) {
+      const cargo = findExecutable("cargo")
+      if (!cargo) return []
+      const manifest = (yield* input.fs
+        .up({ targets: ["Cargo.toml"], start: path.dirname(file), mode: "first" })
+        .pipe(Effect.orElseSucceed(() => [])))[0]
+      if (!manifest) return []
+      const output = yield* commandOutput([
+        cargo,
+        "metadata",
+        "--no-deps",
+        "--format-version",
+        "1",
+        "--manifest-path",
+        manifest,
+      ])
+      if (output._tag === "None" || output.value.exitCode !== 0) return []
+      const metadata = decodeCargoMetadata(output.value.stdout.toString("utf8"))
+      const edition = Option.getOrUndefined(metadata)?.packages.find((item) => item.manifest_path === manifest)?.edition
+      return edition ? ["--edition", edition] : []
+    }),
+  }
 
   const pint: Info = {
     name: "pint",
