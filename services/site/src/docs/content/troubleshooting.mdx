@@ -90,6 +90,42 @@ Pass a JSON request body with `--data` or `-d`, and add headers with `--header` 
   Running `opencode api` may start the background service when no compatible healthy service is available.
 </Callout>
 
+## Sessions missing from the list
+
+Sessions are stored in the local database and survive closing the app, restarting the service, or
+updating OpenCode. When a session is missing from the sidebar or the session list, it is almost always
+filtered out of view rather than deleted.
+
+The lists show a bounded, recent-first subset:
+
+- The desktop sidebar lists recent sessions newest first and reaches back about a week by default.
+  Sessions that are pinned, open, running, or waiting for you always stay in the list. **Show more** at
+  the bottom of a group reveals older rows.
+- The TUI session list (`/sessions`, or **Ctrl+X** then **L**) returns the newest sessions for the
+  current project.
+
+To reach an older session:
+
+- Search instead of scrolling. The desktop app searches every session from its search control, and
+  **Ctrl+O** lists recent sessions and projects together.
+- Turn on the archived-sessions option to include sessions you archived. Archiving hides a session
+  without deleting it.
+- List sessions from the CLI. This returns the current project's top-level sessions, newest first, and
+  widens with `--max-count`, so run it in the directory where the work happened:
+
+  ```bash
+  opencode session list --max-count 200
+  opencode session list --format json
+  ```
+
+  Open a session directly with the `id` from the JSON output.
+
+Only these actually change what the lists show:
+
+- **Archive** hides a session from the lists; turning archived sessions back on restores it.
+- **Delete**, or `opencode session delete <id>`, removes the session and its child sessions for good.
+  There is no trash to restore from.
+
 ## Read logs
 
 Installed builds write logs to:
