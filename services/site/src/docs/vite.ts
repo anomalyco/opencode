@@ -47,7 +47,7 @@ export function docs(): Plugin {
     enforce: "pre",
     resolveId(id, importer) {
       if (id === pages) return `\0${pages}`
-      if (id.endsWith("/config.mjs") && importer && setOf(importer)?.id === "v1") return v1Config
+      if (id.endsWith("/config.mjs") && importer && setOf(path.normalize(importer))?.id === "v1") return v1Config
     },
     load(id) {
       if (id === v1Config) return `export default ${JSON.stringify(v1ConfigValues)}`
@@ -57,7 +57,8 @@ export function docs(): Plugin {
     },
     async transform(source, id) {
       if (!id.endsWith(".mdx")) return
-      const code = await compileMdx(source, id, setOf(id) ?? latestDocs)
+      const file = path.normalize(id)
+      const code = await compileMdx(source, file, setOf(file) ?? latestDocs)
       const result = await transformAsync(code, {
         filename: id,
         presets: [
