@@ -1320,3 +1320,30 @@ describeNative("LocationWatcher", () => {
     }),
   )
 })
+
+describe("Watcher.nativeLayer", () => {
+  it.live("skips file and entries watches on filesystem roots", () =>
+    Effect.gen(function* () {
+      const native = yield* Watcher.Native
+      const driveRoot = path.parse(path.resolve(".")).root
+      const entries = yield* native.subscribe({
+        type: "entries",
+        target: driveRoot,
+        ignore: [],
+        names: ["opencode.json"],
+        publish: () => {},
+      })
+      if (entries) yield* Effect.promise(() => entries.unsubscribe())
+      const file = yield* native.subscribe({
+        type: "file",
+        target: path.join(driveRoot, "opencode.json"),
+        ignore: [],
+        names: [],
+        publish: () => {},
+      })
+      if (file) yield* Effect.promise(() => file.unsubscribe())
+      expect(entries).toBeUndefined()
+      expect(file).toBeUndefined()
+    }).pipe(Effect.provide(Watcher.nativeLayer)),
+  )
+})

@@ -468,6 +468,8 @@ export const nativeLayer = Layer.effect(
       subscribe: (input) => {
         if (input.type === "file" || input.type === "entries") {
           const directory = input.type === "file" ? path.dirname(input.target) : input.target
+          // Skip `fs.watch` on filesystem roots (`C:\`, `E:\`, `/`).
+          if (path.dirname(directory) === directory) return Effect.undefined
           const names = new Set(input.type === "file" ? [path.basename(input.target)] : input.names)
           return Effect.try({
             try: () =>

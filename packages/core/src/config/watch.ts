@@ -70,11 +70,14 @@ export function plan(sources: ConfigDiscovery.Sources, targets: readonly string[
         type: "directory" as const,
         ignore: FSUtil.ignoreGlobs,
       })),
-      ...Array.from(parents, ([parent, files]) => ({
-        path: parent,
-        type: "entries" as const,
-        names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
-      })),
+      // Skip filesystem roots (`C:\`, `E:\`, `/`) so `fs.watch` never attaches to an entire drive.
+      ...Array.from(parents)
+        .filter(([parent]) => path.dirname(parent) !== parent)
+        .map(([parent, files]) => ({
+          path: parent,
+          type: "entries" as const,
+          names: [...new Set(files.map((file) => path.basename(file)))].toSorted(),
+        })),
     ].map((target) => [JSON.stringify(target), target satisfies Watcher.WatchInput]),
   )
 }
