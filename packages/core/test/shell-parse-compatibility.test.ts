@@ -343,13 +343,12 @@ describe("portable shell parser compatibility", () => {
       {},
       {
         commands: [
-          { resource: "sl /outside", save: "sl *" },
           {
             resource: "Microsoft.PowerShell.Management\\Set-Location /outside",
             save: "Microsoft.PowerShell.Management\\Set-Location *",
           },
         ],
-        directories: [],
+        directories: ["/outside"],
       },
     ],
   ]
@@ -549,12 +548,19 @@ describe("directory command set", () => {
         "/workspace",
       ),
     )
-    expect(result).toEqual({
-      commands: [
-        { resource: "sl .", save: "sl *" },
-        { resource: "pop-location", save: "pop-location *" },
-      ],
-      directories: ["/outside", "/elsewhere", "/stack"],
-    })
+    expect(result).toEqual(
+      shell === "pwsh"
+        ? {
+            commands: [{ resource: "pop-location", save: "pop-location *" }],
+            directories: ["/outside", "/elsewhere", "/stack", "."],
+          }
+        : {
+            commands: [
+              { resource: "sl .", save: "sl *" },
+              { resource: "pop-location", save: "pop-location *" },
+            ],
+            directories: ["/outside", "/elsewhere", "/stack"],
+          },
+    )
   })
 })

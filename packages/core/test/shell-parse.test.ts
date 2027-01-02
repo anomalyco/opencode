@@ -244,9 +244,9 @@ describe("ShellParse", () => {
 
   test("extracts PowerShell directory parameters", async () => {
     const result = await Effect.runPromise(
-      ShellParse.scan("Set-Location -LiteralPath '..\\outside'; Get-ChildItem", "pwsh", "C:\\workspace"),
+      ShellParse.scan("Set-Location -LiteralPath '..\\outside'; sl '..\\other'; Get-ChildItem", "pwsh", "C:\\workspace"),
     )
-    expect(result.directories).toEqual(["..\\outside"])
+    expect(result.directories).toEqual(["..\\outside", "..\\other"])
   })
 
   test("expands deterministic directory variables", async () => {
@@ -260,7 +260,7 @@ describe("ShellParse", () => {
       ShellParse.scan('Set-Location "$PWD/src"; Set-Location $PSHOME', "/usr/local/bin/pwsh", "/workspace"),
     )
     expect(powershell.directories).toEqual(["/workspace/src", "/usr/local/bin"])
-  })
+})
 
   test("does not leak host home or host path rules when home is null", async () => {
     const posix = await Effect.runPromise(
