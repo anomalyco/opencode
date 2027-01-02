@@ -693,6 +693,10 @@ fn on_toggle_add_menu(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx)
         host.side_mut().menu = SideMenu::Closed;
         return;
     }
+    host.wake_panel_launchers();
+    if crate::menus::run_primary_launcher(host, pane, tx) {
+        return;
+    }
     open_add_menu_with(host, pane, tx.focus_visible().then_some(0), tx);
 }
 

@@ -160,6 +160,22 @@ pub(crate) fn add_menu_entries(reg: &ResolvedRegion) -> Vec<(&'static str, Panel
     }
 }
 
+/// Runs the first `primary` launcher in `pane`, as picking its `+` menu row does. Returns `false`
+/// when there is none, so the caller opens the menu.
+pub(crate) fn run_primary_launcher(host: &mut dyn PanelsHost, pane: SessionPane, tx: &mut Tx) -> bool {
+    let Some((id, launch)) = resolve_side_region(host)
+        .and_then(|reg| reg.launchers.iter().find(|(_, d, _)| d.primary).map(|(_, d, launch)| (d.id, *launch)))
+    else {
+        return false;
+    };
+    let side = host.side_mut();
+    side.focus.press();
+    side.active_pane_focus = pane;
+    host.set_composer_focused(false);
+    on_add_menu_pick(host, launch, id, pane, tx);
+    true
+}
+
 /// Keyboard navigation for `SideMenu::Add` (runs directly on the focused `side-add-menu` surface
 /// ahead of background buttons/trees/inputs, and as a fallback in `panels_key`).
 pub(crate) fn add_menu_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
