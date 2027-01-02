@@ -78,12 +78,12 @@ describe("device client", () => {
 
       if (method === "GET" && url.endsWith("/api/experimental/device")) {
         return Response.json({
-          current: "dev_abc",
           data: [
             {
               id: "gpu",
               capabilities: ["worker"],
               platform: "linux/x64",
+              current: false,
               runningProcesses: 2,
               status: {
                 type: "online",
@@ -95,7 +95,9 @@ describe("device client", () => {
               id: "dev_abc",
               capabilities: ["client", "worker"],
               platform: "darwin/arm64",
-              lastSeenAt: 1_700_000_000_000,
+              current: true,
+              lastSeen: 1_700_000_000_000,
+              status: { type: "offline" },
             },
           ],
         })
@@ -145,6 +147,7 @@ describe("device output formatting", () => {
           id: "gpu",
           capabilities: ["worker"],
           platform: "linux/x64",
+          current: false,
           runningProcesses: 2,
           status: {
             type: "online",
@@ -155,7 +158,8 @@ describe("device output formatting", () => {
         {
           id: "laptop",
           capabilities: ["worker"],
-          lastSeenAt: now - 2 * 3_600_000,
+          current: false,
+          lastSeen: now - 2 * 3_600_000,
           status: { type: "offline" },
         },
         {
@@ -163,23 +167,29 @@ describe("device output formatting", () => {
           capabilities: ["client"],
           current: true,
           platform: "darwin/arm64",
-          lastSeenAt: now - 5 * 60_000,
+          lastSeen: now - 5 * 60_000,
+          status: { type: "offline" },
         },
         {
           id: "dev_phone",
           name: "iPhone",
           capabilities: ["client"],
-          lastSeenAt: now - 20_000,
+          current: false,
+          lastSeen: now - 20_000,
+          status: { type: "offline" },
         },
         {
           id: "old_abcdef",
           capabilities: ["client"],
           legacy: true,
-          lastSeenAt: now - 3 * 86_400_000,
+          current: false,
+          lastSeen: now - 3 * 86_400_000,
+          status: { type: "offline" },
         },
         {
           id: "pro",
           capabilities: ["worker"],
+          current: false,
           status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } },
         },
       ],
@@ -188,12 +198,12 @@ describe("device output formatting", () => {
 
     expect(formatted).toBe(
       [
-        "gpu         gpu     worker        online              linux/x64  v0.3.0  p2p direct 12ms  2 running processes",
-        "laptop      laptop  worker        offline             last seen 2h ago",
-        "dev_9a8b7c  Client  client        last seen 5m ago    darwin/arm64  (current)",
-        "dev_phone   iPhone  client        last seen just now",
-        "old_abcdef  Client  older client  last seen 3d ago",
-        "pro         pro     worker        incompatible        worker speaks protocol 2, this server needs 3; update opencode-link on that device",
+        "gpu         gpu     worker        online        linux/x64  v0.3.0  p2p direct 12ms  2 running processes",
+        "laptop      laptop  worker        offline       last seen 2h ago",
+        "dev_9a8b7c  Client  client        offline       darwin/arm64  last seen 5m ago  (current)",
+        "dev_phone   iPhone  client        offline       last seen just now",
+        "old_abcdef  Client  older client  offline       last seen 3d ago",
+        "pro         pro     worker        incompatible  worker speaks protocol 2, this server needs 3; update opencode-link on that device",
       ].join(EOL),
     )
   })
@@ -249,7 +259,7 @@ describe("device remove", () => {
     const ui = fakePrompt({ interactive: true, answer: true })
     const stdout: Array<string> = []
     const devices: ReadonlyArray<DeviceInfo> = [
-      { id: "gpu", capabilities: ["worker"], runningProcesses: 3, current: true },
+      { id: "gpu", capabilities: ["worker"], runningProcesses: 3, current: true, status: { type: "online" } },
     ]
     const res = await Effect.runPromise(
       runDeviceRemove(
@@ -280,7 +290,7 @@ describe("device remove", () => {
     const declined = await Effect.runPromise(
       runDeviceRemove(
         {
-          list: async () => [{ id: "dev_1", capabilities: ["client"] }],
+          list: async () => [{ id: "dev_1", capabilities: ["client"], current: false, status: { type: "offline" } }],
           remove: async ({ id }) => {
             removed.push(id)
           },
@@ -298,7 +308,7 @@ describe("device remove", () => {
     const cancelled = await Effect.runPromise(
       runDeviceRemove(
         {
-          list: async () => [{ id: "dev_1", capabilities: ["client"] }],
+          list: async () => [{ id: "dev_1", capabilities: ["client"], current: false, status: { type: "offline" } }],
           remove: async ({ id }) => {
             removed.push(id)
           },
@@ -320,7 +330,7 @@ describe("device remove", () => {
     const res = await Effect.runPromise(
       runDeviceRemove(
         {
-          list: async () => [{ id: "gpu", capabilities: ["worker"], runningProcesses: 1 }],
+          list: async () => [{ id: "gpu", capabilities: ["worker"], runningProcesses: 1, current: false, status: { type: "online" } }],
           remove: async ({ id }) => {
             removed.push(id)
           },
@@ -338,12 +348,16 @@ describe("device remove", () => {
   })
 
   test("removalWarnings returns empty for normal non-current device and warns for linked desktop workers", () => {
-    expect(removalWarnings({ id: "dev_1", capabilities: ["client"] })).toEqual([])
-    expect(removalWarnings({ id: "gpu", capabilities: ["worker"], runningProcesses: 0 })).toEqual([])
+    expect(removalWarnings({ id: "dev_1", capabilities: ["client"], current: false, status: { type: "offline" } })).toEqual([])
+    expect(
+      removalWarnings({ id: "gpu", capabilities: ["worker"], runningProcesses: 0, current: false, status: { type: "online" } }),
+    ).toEqual([])
     const linkedWarnings = removalWarnings({
       id: "dev_desk1",
       capabilities: ["client", "worker"],
       runningProcesses: 2,
+      current: false,
+      status: { type: "online" },
     })
     expect(linkedWarnings).toHaveLength(1)
     expect(linkedWarnings[0]).toContain("2 running processes")

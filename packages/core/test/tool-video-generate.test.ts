@@ -26,7 +26,7 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import type { DecisionRequest } from "@opencode/schema/generate"
 import { Effect, Layer, Schedule, Stream } from "effect"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { advance } from "./lib/clock"
 import { testEffect } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -331,8 +331,8 @@ describe("generate_video", () => {
         yield* configure(undefined, true)
         yield* videoModel("test", "director")
         const machines = yield* Machines.Service
-        const id = yield* machines.add("win")
-        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+        const id = yield* enrollWorker("win")
+        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
           os: "win32",
           home: "C:\\Users\\worker",
           shell: "pwsh",
@@ -425,7 +425,7 @@ describe("generate_video", () => {
       yield* configure(undefined, true)
       yield* videoModel("test", "director")
       const machines = yield* Machines.Service
-      const id = yield* machines.add("gpu")
+      const id = yield* enrollWorker("gpu")
       const overrides: { statSize?: number; readSize?: number } = {}
       const calls = new Map<number, string>()
       const worker = yield* makeWorker({

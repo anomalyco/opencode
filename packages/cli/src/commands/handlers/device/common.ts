@@ -1,3 +1,14 @@
+import {
+  isConflictError,
+  isDeviceNotFoundError,
+  isForbiddenError,
+  isInvalidRequestError,
+  isServiceUnavailableError,
+  OpenCode,
+  type DeviceInfo,
+  type DevicePairResult,
+  type DeviceStatus,
+} from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { Effect, Option } from "effect"
 import { EOL } from "node:os"
@@ -6,70 +17,14 @@ import { ServerConnection } from "../../../services/server-connection"
 import { ServiceConfig } from "../../../services/service-config"
 import { errorMessage } from "../../../util/error"
 
-export type DeviceCapability = "client" | "worker"
-
-export type DeviceConnection =
-  | { readonly type: "http" }
-  | {
-      readonly type: "p2p"
-      readonly route?: {
-        readonly path: "direct" | "relayed"
-        readonly rtt?: number
-      }
-    }
-
-export type DeviceRefusal =
-  | { readonly type: "protocol-mismatch"; readonly worker: number; readonly server: number }
-  | { readonly type: "protocol-error" }
-
-export type DeviceStatus =
-  | { readonly type: "unpaired" }
-  | { readonly type: "offline" }
-  | {
-      readonly type: "online"
-      readonly version?: string
-      readonly connection?: DeviceConnection
-    }
-  | { readonly type: "incompatible"; readonly reason: DeviceRefusal }
-
-export interface DeviceInfo {
-  readonly id: string
-  readonly name?: string
-  readonly capabilities: ReadonlyArray<DeviceCapability>
-  readonly legacy?: boolean
-  readonly platform?: string
-  readonly current?: boolean
-  readonly pairedAt?: number
-  readonly lastSeenAt?: number
-  readonly runningProcesses?: number
-  readonly status?: DeviceStatus
-}
-
-export interface DeviceAddResult {
-  readonly code: string
-  readonly id?: string
-  readonly name?: string
-  readonly expires?: number
-}
-
-
-export interface DeviceApiError {
-  readonly _tag: string
-  readonly message: string
-  readonly status?: number
-  readonly kind?: string
-  readonly resource?: string
-  readonly device?: string
-  readonly machine?: string
-  readonly service?: string
-}
+export type { DeviceInfo, DevicePairResult, DeviceStatus }
 
 export interface DeviceClient {
   readonly list: (options?: { readonly signal?: AbortSignal }) => Promise<ReadonlyArray<DeviceInfo>>
   readonly add: (
     input: { readonly name: string },
     options?: { readonly signal?: AbortSignal },
-  ) => Promise<DeviceAddResult>
+  ) => Promise<DevicePairResult>
   readonly remove: (input: { readonly id: string }, options?: { readonly signal?: AbortSignal }) => Promise<void>
 }
 
@@ -88,39 +43,17 @@ export const ensureDeviceClient = Effect.fn("cli.device.client")(function* () {
   return createDeviceClient(server.endpoint)
 })
 
-export function createDeviceClient(endpoint: Endpoint, fetcher: typeof fetch = fetch): DeviceClient {
-  const request = async (
-    method: string,
-    pathname: string,
-    options?: { readonly body?: unknown; readonly signal?: AbortSignal },
-  ): Promise<unknown> => {
-    const headers = new Headers(Service.headers(endpoint))
-    let body: string | undefined
-    if (options?.body !== undefined) {
-      headers.set("content-type", "application/json")
-      body = JSON.stringify(options.body)
-    }
-    const response = await fetcher(new URL(pathname, endpoint.url), {
-      method,
-      headers,
-      body,
-      signal: options?.signal,
-    })
-    if (response.status === 204) return undefined
-    const text = await response.text()
-    const parsed = parseJson(text)
-    if (!response.ok) throw decodeApiError(response.status, response.statusText, parsed, text)
-    return parsed
-  }
-
+export function createDeviceClient(endpoint: Endpoint, fetcher?: typeof fetch): DeviceClient {
+  const client = OpenCode.make({
+    baseUrl: endpoint.url,
+    headers: Service.headers(endpoint),
+    ...(fetcher ? { fetch: fetcher } : {}),
+  })
   return {
-    list: async (options) => decodeDeviceList(await request("GET", "/api/experimental/device", options)),
-    add: async (input, options) =>
-      decodeDeviceAdd(
-        await request("POST", "/api/experimental/pair", { body: { name: input.name, workerOnly: true }, ...options }),
-      ),
+    list: (options) => client.experimental.device.list(options),
+    add: (input, options) => client.experimental.pair.create({ name: input.name, workerOnly: true }, options),
     remove: async (input, options) => {
-      await request("DELETE", `/api/experimental/device/${encodeURIComponent(input.id)}`, options)
+      await client.experimental.device.remove({ id: input.id }, options)
     },
   }
 }
@@ -139,7 +72,7 @@ export function isWorkerDevice(device: Pick<DeviceInfo, "capabilities">): boolea
 }
 
 export function deviceDisplayName(device: Pick<DeviceInfo, "id" | "name" | "capabilities" | "legacy">) {
-  if (device.name !== undefined && device.name.trim().length > 0) return device.name
+  if (device.name != null && device.name.trim().length > 0) return device.name
   if (deviceRoleLabel(device) === "worker") return device.id
   return "Client"
 }
@@ -150,7 +83,7 @@ export function formatDeviceList(devices: ReadonlyArray<DeviceInfo>, now = Date.
     id: device.id,
     name: deviceDisplayName(device),
     role: deviceRoleLabel(device),
-    status: formatDeviceStatus(device, now),
+    status: device.status.type,
     details: formatDeviceDetails(device, now),
   }))
   const idWidth = Math.max(...rows.map((row) => row.id.length))
@@ -166,30 +99,16 @@ export function formatDeviceList(devices: ReadonlyArray<DeviceInfo>, now = Date.
     .join(EOL)
 }
 
-export function formatDeviceStatus(device: DeviceInfo, now = Date.now()) {
-  if (device.status) return device.status.type
-  if (device.lastSeenAt !== undefined) return `last seen ${formatRelativeTime(device.lastSeenAt, now)}`
-  if (device.pairedAt !== undefined) return `paired ${formatRelativeTime(device.pairedAt, now)}`
-  return "paired"
-}
-
 export function formatDeviceStatusDetails(status: DeviceStatus) {
   if (status.type === "online") {
     const connection = status.connection
-    const route =
-      connection && connection.type !== "http" ? connection.route : undefined
+    const route = connection && connection.type !== "http" ? connection.route : undefined
     const carrier = connection
-      ? [
-          connection.type,
-          route?.path,
-          route?.rtt !== undefined ? `${Math.round(route.rtt)}ms` : undefined,
-        ]
+      ? [connection.type, route?.path, route?.rtt !== undefined ? `${Math.round(route.rtt)}ms` : undefined]
           .filter((part) => part)
           .join(" ")
       : undefined
-    return [status.version ? `v${status.version}` : undefined, carrier]
-      .filter((part) => part !== undefined)
-      .join("  ")
+    return [status.version ? `v${status.version}` : undefined, carrier].filter((part) => part !== undefined).join("  ")
   }
   if (status.type !== "incompatible") return undefined
   const reason = status.reason
@@ -202,54 +121,46 @@ export function formatDeviceStatusDetails(status: DeviceStatus) {
 
 export function formatDeviceDetails(device: DeviceInfo, now = Date.now()) {
   const parts: Array<string> = []
-  if (device.status) {
-    const statusDetails = formatDeviceStatusDetails(device.status)
-    if (device.status.type === "online") {
-      if (device.platform) parts.push(device.platform)
-      if (statusDetails) parts.push(statusDetails)
-    } else if (statusDetails) {
-      parts.push(statusDetails)
-    } else if (device.platform) {
-      parts.push(device.platform)
-    }
-    if (device.status.type === "offline" && device.lastSeenAt !== undefined) {
-      parts.push(`last seen ${formatRelativeTime(device.lastSeenAt, now)}`)
-    }
-    if (device.status.type === "online" && (device.runningProcesses ?? 0) > 0) {
-      parts.push(plural(device.runningProcesses ?? 0, "running process", "running processes"))
-    }
+  const statusDetails = formatDeviceStatusDetails(device.status)
+  if (device.status.type === "online") {
+    if (device.platform) parts.push(device.platform)
+    if (statusDetails) parts.push(statusDetails)
+  } else if (statusDetails) {
+    parts.push(statusDetails)
   } else if (device.platform) {
     parts.push(device.platform)
+  }
+  if (device.status.type === "offline" && device.lastSeen != null) {
+    parts.push(`last seen ${formatRelativeTime(device.lastSeen, now)}`)
+  }
+  if (device.status.type === "online" && (device.runningProcesses ?? 0) > 0) {
+    parts.push(plural(device.runningProcesses ?? 0, "running process", "running processes"))
   }
   if (device.current) parts.push("(current)")
   return parts.length > 0 ? parts.join("  ") : undefined
 }
 
 export function formatDeviceError(error: unknown, id?: string) {
-  const api = asDeviceApiError(error)
-  if (api) {
-    if (api._tag === "ForbiddenError") {
-      if (/policy/i.test(api.message)) return api.message
-      return "Devices are experimental and disabled on this server. Turn them on with OPENCODE_FLAGS=devices or experimental.devices: true in your config."
-    }
-    if (api._tag === "InvalidRequestError" && api.kind === "invalid_name") {
-      const label = id === undefined ? "That name" : JSON.stringify(id)
-      return `${label} is not a valid device name. Use lowercase letters, digits, and hyphens, starting with a letter, 2 to 63 characters, and not "local".`
-    }
-    if (api._tag === "DeviceNotFoundError") {
-      return `No device ${JSON.stringify(id ?? api.device ?? api.machine)}.`
-    }
-    if (api._tag === "ConflictError") {
-      const target = id ?? api.resource
-      const label = target === undefined ? "This device" : `Device ${JSON.stringify(target)}`
-      const removeCmd = target === undefined ? "opencode link remove <id>" : `opencode link remove ${target}`
-      return `${label} is already paired. Run \`${removeCmd}\` first, then add it again.`
-    }
-    if (api._tag === "ServiceUnavailableError") return api.message
+  if (isForbiddenError(error)) {
+    if (/policy/i.test(error.message)) return error.message
+    return "Devices are experimental and disabled on this server. Turn them on with OPENCODE_FLAGS=devices or experimental.devices: true in your config."
   }
+  if (isInvalidRequestError(error) && error.kind === "invalid_name") {
+    const label = id === undefined ? "That name" : JSON.stringify(id)
+    return `${label} is not a valid device name. Use lowercase letters, digits, and hyphens, starting with a letter, 2 to 63 characters, and not "local".`
+  }
+  if (isDeviceNotFoundError(error)) {
+    return `No device ${JSON.stringify(id ?? error.device)}.`
+  }
+  if (isConflictError(error)) {
+    const target = id ?? error.resource
+    const label = target === undefined ? "This device" : `Device ${JSON.stringify(target)}`
+    const removeCmd = target === undefined ? "opencode link remove <id>" : `opencode link remove ${target}`
+    return `${label} is already paired. Run \`${removeCmd}\` first, then add it again.`
+  }
+  if (isServiceUnavailableError(error)) return error.message
   return errorMessage(error)
 }
-
 
 export function reportDeviceError(error: unknown, id?: string) {
   return Effect.sync(() => {
@@ -269,208 +180,3 @@ export function formatRelativeTime(timestampMs: number, now = Date.now()) {
   if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)}h ago`
   return `${Math.floor(diff / 86_400_000)}d ago`
 }
-
-// Boundary decoders for HTTP responses
-
-function parseJson(text: string): unknown {
-  if (!text) return undefined
-  try {
-    return JSON.parse(text)
-  } catch {
-    return undefined
-  }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
-function stringField(record: Record<string, unknown>, ...keys: ReadonlyArray<string>): string | undefined {
-  for (const key of keys) {
-    const value = record[key]
-    if (typeof value === "string") return value
-  }
-  return undefined
-}
-
-function numberField(record: Record<string, unknown>, ...keys: ReadonlyArray<string>): number | undefined {
-  for (const key of keys) {
-    const value = record[key]
-    if (typeof value === "number" && Number.isFinite(value)) return value
-  }
-  return undefined
-}
-
-function timestampField(record: Record<string, unknown>, ...keys: ReadonlyArray<string>): number | undefined {
-  for (const key of keys) {
-    const value = record[key]
-    if (typeof value === "number" && Number.isFinite(value)) return value
-    if (typeof value === "string" && value.length > 0) {
-      const parsed = Date.parse(value)
-      if (!Number.isNaN(parsed)) return parsed
-    }
-  }
-  return undefined
-}
-
-function asDeviceApiError(error: unknown): DeviceApiError | undefined {
-  if (!isRecord(error)) return undefined
-  if (typeof error._tag !== "string" || typeof error.message !== "string") return undefined
-  return {
-    _tag: error._tag,
-    message: error.message,
-    status: numberField(error, "status"),
-    kind: stringField(error, "kind"),
-    resource: stringField(error, "resource"),
-    device: stringField(error, "device"),
-    machine: stringField(error, "machine"),
-    service: stringField(error, "service"),
-  }
-}
-
-function decodeApiError(status: number, statusText: string, parsed: unknown, rawText: string): DeviceApiError {
-  const defaultTag =
-    status === 400
-      ? "InvalidRequestError"
-      : status === 403
-        ? "ForbiddenError"
-        : status === 404
-          ? "DeviceNotFoundError"
-          : status === 409
-            ? "ConflictError"
-            : status === 503
-              ? "ServiceUnavailableError"
-              : "HttpError"
-  if (isRecord(parsed)) {
-    return {
-      _tag: stringField(parsed, "_tag") ?? defaultTag,
-      message: stringField(parsed, "message") ?? (rawText.trim() || `HTTP ${status} ${statusText}`),
-      status,
-      kind: stringField(parsed, "kind"),
-      resource: stringField(parsed, "resource"),
-      device: stringField(parsed, "device"),
-      machine: stringField(parsed, "machine"),
-      service: stringField(parsed, "service"),
-    }
-  }
-  return {
-    _tag: defaultTag,
-    message: rawText.trim() || `HTTP ${status} ${statusText}`,
-    status,
-  }
-}
-
-function decodeConnection(raw: unknown): DeviceConnection | undefined {
-  if (!isRecord(raw)) return undefined
-  const type = stringField(raw, "type")
-  if (type === "http") return { type }
-  if (type === "p2p") {
-    const rawRoute = raw.route
-    if (isRecord(rawRoute)) {
-      const path = stringField(rawRoute, "path")
-      const rtt = numberField(rawRoute, "rtt")
-      if (path === "direct" || path === "relayed") {
-        return { type, route: { path, ...(rtt !== undefined ? { rtt } : {}) } }
-      }
-    }
-    return { type }
-  }
-  return undefined
-}
-
-function decodeStatus(raw: unknown): DeviceStatus | undefined {
-  if (!isRecord(raw)) return undefined
-  const type = stringField(raw, "type")
-  if (type === "unpaired" || type === "offline") return { type }
-  if (type === "online") {
-    const version = stringField(raw, "version")
-    const connection = decodeConnection(raw.connection)
-    return {
-      type,
-      ...(version !== undefined ? { version } : {}),
-      ...(connection !== undefined ? { connection } : {}),
-    }
-  }
-  if (type === "incompatible" && isRecord(raw.reason)) {
-    const reasonType = stringField(raw.reason, "type")
-    if (reasonType === "protocol-error") return { type, reason: { type: "protocol-error" } }
-    if (reasonType === "protocol-mismatch") {
-      const worker = numberField(raw.reason, "worker")
-      const server = numberField(raw.reason, "server")
-      if (worker !== undefined && server !== undefined) {
-        return { type, reason: { type: "protocol-mismatch", worker, server } }
-      }
-    }
-  }
-  return undefined
-}
-
-function decodeCapabilities(raw: unknown): ReadonlyArray<DeviceCapability> | undefined {
-  if (!Array.isArray(raw)) return undefined
-  return raw.filter((item): item is DeviceCapability => item === "client" || item === "worker")
-}
-
-function decodeDeviceInfo(raw: unknown, currentId?: string): DeviceInfo | undefined {
-  if (!isRecord(raw)) return undefined
-  const id = stringField(raw, "id")
-  if (!id) return undefined
-  const name = stringField(raw, "name")
-  const capabilities = decodeCapabilities(raw.capabilities) ?? []
-  const legacy = raw.legacy === true
-  const platform = stringField(raw, "platform")
-  const current = raw.current === true || (currentId !== undefined && currentId === id)
-  const pairedAt = timestampField(raw, "pairedAt", "paired_at", "createdAt", "created_at")
-  const lastSeenAt = timestampField(raw, "lastSeenAt", "last_seen_at", "lastSeen", "last_seen")
-  const runningProcesses = numberField(raw, "runningProcesses", "running_processes")
-  const status = decodeStatus(raw.status)
-  return {
-    id,
-    ...(name !== undefined ? { name } : {}),
-    capabilities,
-    ...(legacy ? { legacy: true } : {}),
-    ...(platform !== undefined ? { platform } : {}),
-    ...(current ? { current: true } : {}),
-    ...(pairedAt !== undefined ? { pairedAt } : {}),
-    ...(lastSeenAt !== undefined ? { lastSeenAt } : {}),
-    ...(runningProcesses !== undefined ? { runningProcesses } : {}),
-    ...(status !== undefined ? { status } : {}),
-  }
-}
-
-export function decodeDeviceList(payload: unknown): Array<DeviceInfo> {
-  if (Array.isArray(payload)) {
-    return payload.flatMap((item) => {
-      const decoded = decodeDeviceInfo(item)
-      return decoded ? [decoded] : []
-    })
-  }
-  if (!isRecord(payload)) return []
-  const container = isRecord(payload.data) ? payload.data : payload
-  const currentId = stringField(container, "current") ?? stringField(payload, "current")
-  const items = Array.isArray(container.data)
-    ? container.data
-    : Array.isArray(container.devices)
-      ? container.devices
-      : []
-  return items.flatMap((item) => {
-    const decoded = decodeDeviceInfo(item, currentId)
-    return decoded ? [decoded] : []
-  })
-}
-
-export function decodeDeviceAdd(payload: unknown): DeviceAddResult {
-  const container = isRecord(payload) && isRecord(payload.data) ? payload.data : payload
-  if (!isRecord(container)) throw new Error("Unexpected response from server when adding device")
-  const code = stringField(container, "code")
-  if (!code) throw new Error("Server response did not include a pairing code")
-  const id = stringField(container, "id")
-  const name = stringField(container, "name")
-  const expires = numberField(container, "expires")
-  return {
-    code,
-    ...(id !== undefined ? { id } : {}),
-    ...(name !== undefined ? { name } : {}),
-    ...(expires !== undefined ? { expires } : {}),
-  }
-}
-

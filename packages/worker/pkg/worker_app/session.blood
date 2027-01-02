@@ -103,7 +103,6 @@ pub fn build_hello(
             shell: .None,
             instance: instance.clone(),
             processes: pm.snapshot(),
-            links: [],
             version: .Some(worker_proto.WORKER_VERSION),
             capabilities: caps,
         }
@@ -135,23 +134,6 @@ pub fn dispatch_to_worker(
         }
         .Fs { req, call } => {
             out.push(worker_engine.execute_fs_reply(req, call, max_message))
-        }
-        .PeerAccept { req, .. }
-        | .PeerConnect { req, .. }
-        | .PeerClose { req, .. }
-        | .PeerReceive { req, .. }
-        | .PeerSend { req, .. }
-        | .PeerAllow { req, .. }
-        | .PeerForward { req, .. }
-        | .PeerRevoke { req, .. } => {
-            out.push(worker_proto.FromWorker.Peer { req, ok: false, message: .Some("peer channels not yet enabled") })
-        }
-        .Update { req, .. } => {
-            out.push(worker_proto.FromWorker.UpdateFailed {
-                req,
-                reason: "unsupported",
-                message: "remote self-update is not supported",
-            })
         }
         .HelloRefused { .. } => (),
     }

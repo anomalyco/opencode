@@ -23,7 +23,7 @@ import { Effect, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
-import { makeWorker } from "../fixture/machine-worker"
+import { enrollWorker, makeWorker } from "../fixture/machine-worker"
 import { organizationPolicy } from "../fixture/policy"
 import { PluginTestLayer } from "../plugin/fixture"
 
@@ -179,8 +179,8 @@ describe("ConfigPolicyPlugin.Plugin", () => {
       const machines = yield* Machines.Service
       const pair = (name: string, os: "darwin" | "linux", home: string) =>
         Effect.gen(function* () {
-          const id = yield* machines.add(name)
-          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, undefined, { os, home })
+          const id = yield* enrollWorker(name)
+          const worker = yield* makeWorker({ connect: (c) => machines.connect(id, c) }, { os, home })
           yield* worker.restore
           return worker
         })

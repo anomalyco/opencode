@@ -16,6 +16,7 @@ import { Location } from "@opencode/core/location"
 import { FileAccess } from "@opencode/core/file-access"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Environment } from "@opencode/core/environment/index"
+import { Devices } from "@opencode/core/device"
 import { Machines } from "@opencode/core/machine/machines"
 import { Model } from "@opencode/core/model"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -38,7 +39,7 @@ import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Tool } from "@opencode/core/tool"
 import { location, tempLocationLayer } from "./fixture/location"
-import { makeWorker } from "./fixture/machine-worker"
+import { enrollWorker, makeWorker } from "./fixture/machine-worker"
 import { withTempDir } from "./fixture/tmpdir"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { testEffect } from "./lib/effect"
@@ -83,6 +84,7 @@ const testLayer = AppNodeBuilder.build(
     Tool.node,
     PluginHooks.node,
     SessionInstructions.node,
+    Devices.node,
     Machines.node,
     Skill.node,
     Global.node,
@@ -400,8 +402,8 @@ describe("SessionInstructions", () => {
     Effect.gen(function* () {
       const locationService = yield* Location.Service
       const machines = yield* Machines.Service
-      const id = yield* machines.add("win")
-      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+      const id = yield* enrollWorker("win")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
         os: "win32",
         home: "C:\\Users\\worker",
         shell: "pwsh",
@@ -462,8 +464,8 @@ describe("SessionInstructions", () => {
     Effect.gen(function* () {
       const locationService = yield* Location.Service
       const machines = yield* Machines.Service
-      const id = yield* machines.add("win-case")
-      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+      const id = yield* enrollWorker("win-case")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
         os: "win32",
         home: "C:\\Users\\worker",
         shell: "pwsh",
@@ -522,8 +524,8 @@ describe("SessionInstructions", () => {
         yield* Effect.promise(() => fs.writeFile(path.resolve(dir, "sub", "file.txt"), "local\n"))
 
         const machines = yield* Machines.Service
-        const id = yield* machines.add("remote-cwd")
-        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+        const id = yield* enrollWorker("remote-cwd")
+        const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
           os: "linux",
           home: "/home/worker",
         })
@@ -555,8 +557,8 @@ describe("SessionInstructions", () => {
     Effect.gen(function* () {
       const locationService = yield* Location.Service
       const machines = yield* Machines.Service
-      const id = yield* machines.add("pro")
-      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+      const id = yield* enrollWorker("pro")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
         os: "linux",
         home: "/home/worker",
       })
@@ -601,8 +603,8 @@ describe("SessionInstructions", () => {
     Effect.gen(function* () {
       const locationService = yield* Location.Service
       const machines = yield* Machines.Service
-      const id = yield* machines.add("home-bound")
-      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+      const id = yield* enrollWorker("home-bound")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
         os: "linux",
         home: "/home/worker",
       })
@@ -643,8 +645,8 @@ describe("SessionInstructions", () => {
     Effect.gen(function* () {
       const locationService = yield* Location.Service
       const machines = yield* Machines.Service
-      const id = yield* machines.add("home-cwd-bound")
-      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, undefined, {
+      const id = yield* enrollWorker("home-cwd-bound")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) }, {
         os: "linux",
         home: "/home/worker",
       })

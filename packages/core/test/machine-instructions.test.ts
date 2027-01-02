@@ -35,10 +35,9 @@ const layer = (overrides: string, list: () => Machines.Info[], environment?: Env
         list: () => Effect.succeed(list()),
         caseInsensitive: () => undefined,
         runningProcesses: () => 0,
-        configureRelays: () => {},
         transferPolicy: () => ({
           relayed: () => false,
-          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+          chunkBytes: () => Machines.relayPolicy(false).chunkBytes,
           gateRead: (effect) => effect,
           gateWrite: (effect) => effect,
         }),
@@ -157,13 +156,16 @@ describe("MachineInstructions", () => {
   it.effect("lists the real machines and appends nothing when one connects or its connection is lost", () =>
     Effect.gen(function* () {
       const machines = yield* Machines.Service
-      const pro = yield* machines.add("pro")
-      const id = yield* machines.add("gpu")
+      const devices = yield* Devices.Service
+      const pro = Environment.ID.make("pro")
+      const id = Environment.ID.make("gpu")
+      const refusal = { type: "protocol-error" } as const
+      yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: pro })
+      yield* machines.refuse(pro, refusal)
       const waiting = yield* load.pipe(Effect.flatMap(readInitial))
       expect(waiting.text).toBe(
-        "These machines can't be used until someone acts on that machine or this server: gpu, pro.",
+        "These machines can't be used until someone acts on that machine or this server: pro.",
       )
-      const devices = yield* Devices.Service
       yield* devices.enrollP2pDevice({ role: "worker", key: randomBytes(32), fixedWorkerName: id })
       // The first usable machine restates the list, so the session learns how to name one in a path.
       const initialized = yield* readUpdate(yield* load, waiting)
@@ -181,14 +183,14 @@ describe("MachineInstructions", () => {
       yield* worker.restore
       expect(yield* machines.list()).toEqual([
         Machines.Info.make({ id, status: { type: "online", os: "linux", arch: "x64" } }),
-        Machines.Info.make({ id: pro, status: { type: "unpaired" } }),
+        Machines.Info.make({ id: pro, status: { type: "incompatible", reason: refusal } }),
       ])
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
 
       yield* worker.cut
       expect(yield* machines.list()).toEqual([
         Machines.Info.make({ id, status: { type: "offline" } }),
-        Machines.Info.make({ id: pro, status: { type: "unpaired" } }),
+        Machines.Info.make({ id: pro, status: { type: "incompatible", reason: refusal } }),
       ])
       expect(yield* readUpdate(yield* load, initialized)).toEqual(unchanged)
     }).pipe(

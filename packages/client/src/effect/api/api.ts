@@ -2834,7 +2834,6 @@ export type ExperimentalDeviceListOutput = ReadonlyArray<{
   readonly lastSeen?: number | null | undefined
   readonly current: boolean
   readonly status:
-    | { readonly type: "unpaired" }
     | { readonly type: "offline" }
     | {
         readonly type: "online"

@@ -58,13 +58,10 @@ const RESUME = Schedule.max([Schedule.spaced("500 millis"), Schedule.during("15 
 
 function toDeviceStatus(status: Machine.Status): Device.Status {
   if (status.type !== "online") return status
-  const connection: Device.Transport | undefined = status.connection
-    ? { type: "p2p", ...(status.connection.route !== undefined ? { route: status.connection.route } : {}) }
-    : undefined
   return {
     type: "online",
     ...(status.version !== undefined ? { version: status.version } : {}),
-    ...(connection !== undefined ? { connection } : {}),
+    ...(status.connection !== undefined ? { connection: status.connection } : {}),
   }
 }
 const READ_IN_FLIGHT = globalThis.navigator?.userAgent === "Cloudflare-Workers" ? 4 * 1024 * 1024 : undefined

@@ -281,7 +281,10 @@ export function carrier(
   const maxFrame = () => Math.min(Math.max(1, conn.maxFrameBytes ?? MAX_FRAME_BYTES), MAX_FRAME_BYTES)
 
   return {
-    describe,
+    describe: () => {
+      const info = describe()
+      return { type: "p2p", ...(info.route !== undefined ? { route: info.route } : {}) }
+    },
     send: (message) => {
       if (message.byteLength === 0) return Effect.void
       const frames = sliceFrames(message, maxFrame())

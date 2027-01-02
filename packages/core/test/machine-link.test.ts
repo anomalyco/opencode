@@ -141,9 +141,8 @@ async function readOneFrame(stream: Link.ByteStream) {
 
 const pairWorker = (name: string) =>
   Effect.gen(function* () {
-    const machines = yield* Machines.Service
     const devices = yield* Devices.Service
-    const id = yield* machines.add(name)
+    const id = Environment.ID.make(name)
     const key = Identity.fromSeed(new Uint8Array(randomBytes(32)))
     yield* devices.enrollP2pDevice({ role: "worker", key: key.publicKey, fixedWorkerName: id })
     return { id, key }

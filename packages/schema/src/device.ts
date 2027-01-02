@@ -33,8 +33,6 @@ export type Transport = typeof Transport.Type
 
 /** Live connection status for a device. */
 export const Status = Schema.Union([
-  /** Added, and no worker has joined it yet. */
-  Schema.Struct({ type: Schema.Literal("unpaired") }),
   /** Paired, and not currently connected. */
   Schema.Struct({ type: Schema.Literal("offline") }),
   /** Currently connected. Worker devices report version; clients may omit it. */

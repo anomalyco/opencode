@@ -652,7 +652,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
           name: "P2P Phone",
           platform: "ios",
         })
-        srv.streamTracker.register(enrolled.id, DeviceStreamTracker.fromStream(duplex))
+        srv.streamTracker.register(enrolled.id, { close: () => void duplex.destroy() })
         srv.rawServer.emit("connection", duplex)
 
         // Request 1: GET /api/info with NO Authorization header over keep-alive P2P Duplex.
@@ -922,7 +922,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
       name,
       platform: "darwin/arm64",
     })
-    srv.streamTracker.register(enrolled.id, DeviceStreamTracker.fromStream(duplex))
+    srv.streamTracker.register(enrolled.id, { close: () => void duplex.destroy() })
     srv.rawServer.emit("connection", duplex)
 
     const send = (method: string, path: string, body?: unknown) =>

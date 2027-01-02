@@ -650,10 +650,10 @@ describe("Shell worker-owned remote output files", () => {
   const fsCalls = (received: ReadonlyArray<Machine.ToWorker>, call: Machine.FileCall["call"]) =>
     received.filter((m): m is Machine.FileCall => m.type === "fs" && m.call === call)
 
-  const connectWorker = (name = "gpu", system?: Parameters<typeof makeWorker>[2]) =>
+  const connectWorker = (name = "gpu", system?: Parameters<typeof makeWorker>[1]) =>
     Effect.gen(function* () {
       const machine = Machine.make(Environment.ID.make(name))
-      const worker = yield* makeWorker(machine, undefined, system)
+      const worker = yield* makeWorker(machine, system)
       yield* worker.restore
       return { machine, worker }
     })

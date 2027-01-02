@@ -1344,7 +1344,6 @@ export type DeviceSummary = {
 }
 
 export type DeviceStatus =
-  | { type: "unpaired" }
   | { type: "offline" }
   | { type: "online"; version?: string; connection?: DeviceTransport }
   | { type: "incompatible"; reason: MachineRefusal }
