@@ -598,6 +598,31 @@ export function Session(props: {
       updateAwayFromBottom()
     },
   })
+  const latestPrompt = () =>
+    messagesBeforeRevert().findLast(
+      (message): message is SessionMessageUser => message.type === "user" && !!message.text.trim(),
+    )
+  let undoHistory: AbortController | undefined
+  onCleanup(() => undoHistory?.abort())
+  /**
+   * Only the newest pages are loaded, so the prompt to undo or the staged revert can be in an older one.
+   * Resolves to false if the session closed while loading.
+   */
+  const loadUndoHistory = async () => {
+    const needed = () => {
+      const reverted = session()?.revert?.messageID
+      return !latestPrompt() || (reverted !== undefined && !messageIndexes().has(reverted))
+    }
+    const request = new AbortController()
+    undoHistory = request
+    try {
+      while (!request.signal.aborted && needed() && hasMoreHistory(sessionID))
+        await data.session.message.loadMore(sessionID, { signal: request.signal, beforePublish: pinAbove })
+      return !request.signal.aborted
+    } finally {
+      undoHistory = undefined
+    }
+  }
   let revealingOlderRows = false
   const revealOlderRows = (scrollBy = 0) => {
     const current = hidden()
@@ -1491,25 +1516,25 @@ export function Session(props: {
       group: "Session",
       slash: { name: "undo" },
       run: () => {
-        const message = messagesBeforeRevert().findLast(
-          (message): message is SessionMessageUser => message.type === "user" && !!message.text.trim(),
-        )
-        if (!message) {
-          toast.show({ message: "Nothing to undo", variant: "error", duration: 3000 })
-          dialog.clear()
-          return
-        }
-        const undo = pendingDeliveries().has(message.id)
-          ? undoPending(message.id, message)
-          : (async () => {
-              const restored = await restorePrompt(message)
-              await client.api.session.interrupt({ sessionID })
-              await client.api.experimental.session.wait({ sessionID })
-              await client.api.session.revert.stage({ sessionID, messageID: message.id })
-              appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
-            })()
-        void undo.catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
         dialog.clear()
+        if (undoHistory) return
+        void (async () => {
+          if (!(await loadUndoHistory())) return
+          const message = latestPrompt()
+          if (!message) {
+            toast.show({ message: "Nothing to undo", variant: "error", duration: 3000 })
+            return
+          }
+          if (pendingDeliveries().has(message.id)) {
+            await undoPending(message.id, message)
+            return
+          }
+          const restored = await restorePrompt(message)
+          await client.api.session.interrupt({ sessionID })
+          await client.api.experimental.session.wait({ sessionID })
+          await client.api.session.revert.stage({ sessionID, messageID: message.id })
+          appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
+        })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
       },
     },
     {
