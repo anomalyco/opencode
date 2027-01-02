@@ -2855,6 +2855,8 @@ declare module "opencode:plugin" {
     message?: string
   }>
 
+  export type PermissionClientReplyReason = "user" | "auto"
+
   export type PermissionEffect = "allow" | "deny" | "ask"
 
   export type PermissionID = string
@@ -2863,9 +2865,12 @@ declare module "opencode:plugin" {
     sessionID: SessionID
     requestID: PermissionID
     reply: PermissionReply
+    reason?: PermissionReplyReason
   }>
 
   export type PermissionReply = "once" | "always" | "reject"
+
+  export type PermissionReplyReason = "user" | "auto" | "batch" | "saved" | "cancelled"
 
   export type PermissionRequest = {
     id: PermissionID
@@ -5811,6 +5816,7 @@ declare module "opencode:plugin" {
         requestID: string
         decision: PermissionReply
         message?: string | null
+        reason?: PermissionClientReplyReason | null
       }) => Promise<void>
       request: {
         list: (input?: {

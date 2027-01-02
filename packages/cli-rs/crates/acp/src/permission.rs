@@ -114,6 +114,7 @@ pub async fn respond(input: &Input, decision: &str) -> Result<(), Failure> {
                 _ => PermissionReply::Reject,
             },
             message: None,
+            reason: None,
         })
         .await;
     match result {

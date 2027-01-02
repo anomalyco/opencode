@@ -13,14 +13,14 @@ use rune::machine::{Attempt, Effects};
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reply {
     Idle { attempt: Attempt },
-    Responding { attempt: Attempt, session: String, decision: String },
+    Responding { attempt: Attempt, session: String, decision: String, auto: bool },
     /// Answered: it never comes back before `permission.replied` drops it.
     Replied,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event<'a> {
-    Decide { session: &'a str, decision: &'a str },
+    Decide { session: &'a str, decision: &'a str, auto: bool },
     Succeeded { attempt: Attempt },
     Failed { attempt: Attempt, error: &'a str },
     TimedOut { attempt: Attempt },
@@ -29,7 +29,7 @@ pub enum Event<'a> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Effect {
     /// Sends the reply and starts its timeout.
-    Send { attempt: Attempt, session: String, decision: String },
+    Send { attempt: Attempt, session: String, decision: String, auto: bool },
     /// Calls off a reply still in flight: Rune can't stop a write the worker has taken, so its
     /// answer is dropped when it comes. (Desktop also aborts after an answer, to clear the
     /// timeout; the attempt fences that timeout here.)
@@ -39,11 +39,11 @@ pub enum Effect {
 
 /// `transitionPermissionReply`.
 pub fn step(state: &mut Reply, event: Event<'_>) -> Effects<Effect> {
-    if let Event::Decide { session, decision } = event {
+    if let Event::Decide { session, decision, auto } = event {
         let Reply::Idle { attempt } = state else { return Effects::none() };
         let attempt = Attempt(attempt.0 + 1);
-        *state = Reply::Responding { attempt, session: session.to_owned(), decision: decision.to_owned() };
-        return Effects::one(Effect::Send { attempt, session: session.to_owned(), decision: decision.to_owned() });
+        *state = Reply::Responding { attempt, session: session.to_owned(), decision: decision.to_owned(), auto };
+        return Effects::one(Effect::Send { attempt, session: session.to_owned(), decision: decision.to_owned(), auto });
     }
     let Reply::Responding { attempt, .. } = *state else { return Effects::none() };
     let due = match event {

@@ -529,7 +529,12 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         sessionPermissions(input.sessionID, (permission) =>
           ownedPermission(permission, input.sessionID, input.requestID).pipe(
             Effect.andThen(() =>
-              permission.reply({ requestID: input.requestID, reply: input.decision, message: input.message }),
+              permission.reply({
+                requestID: input.requestID,
+                reply: input.decision,
+                message: input.message,
+                reason: input.reason,
+              }),
             ),
           ),
         ),

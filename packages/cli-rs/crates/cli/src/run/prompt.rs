@@ -637,6 +637,7 @@ impl Run {
                 request_id: PermissionID(text(&request["id"]).to_owned()),
                 decision: if approve { PermissionReply::Once } else { PermissionReply::Reject },
                 message: (!approve).then(|| PERMISSION_REJECTED_FEEDBACK.to_owned()),
+                reason: Some(PermissionClientReplyReason::Auto),
             })
             .await;
     }
@@ -1517,10 +1518,13 @@ mod tests {
         assert_eq!(
             sent,
             vec![
-                ("/api/session/ses_1/permission/per_normal/reply".into(), Some(json!({ "decision": "once" }))),
+                (
+                    "/api/session/ses_1/permission/per_normal/reply".into(),
+                    Some(json!({ "decision": "once", "reason": "auto" })),
+                ),
                 (
                     "/api/session/ses_1/permission/per_req/reply".into(),
-                    Some(json!({ "decision": "reject", "message": PERMISSION_REJECTED_FEEDBACK })),
+                    Some(json!({ "decision": "reject", "message": PERMISSION_REJECTED_FEEDBACK, "reason": "auto" })),
                 ),
             ]
         );

@@ -44,6 +44,12 @@ export type Request = typeof Request.Type
 export const Reply = Permission.Reply
 export type Reply = typeof Reply.Type
 
+export const ClientReplyReason = Permission.ClientReplyReason
+export type ClientReplyReason = typeof ClientReplyReason.Type
+
+export const ReplyReason = Permission.ReplyReason
+export type ReplyReason = typeof ReplyReason.Type
+
 export interface AssertInput extends Omit<Request, "id" | "message"> {
   readonly id?: ID
   readonly agent?: Agent.ID
@@ -69,6 +75,7 @@ export interface ReplyInput {
   readonly requestID: ID
   readonly reply: Reply
   readonly message?: string
+  readonly reason?: ReplyReason
 }
 
 export interface AskResult {
@@ -252,12 +259,13 @@ const layer = Layer.effect(
       })
 
     /** Publishes the reply of a claimed request. If that fails nobody was told, so the request can be answered again. */
-    const announce = (item: Pending, reply: Reply) =>
+    const announce = (item: Pending, reply: Reply, reason: ReplyReason) =>
       bus
         .publish(Permission.Event.Replied, {
           sessionID: item.request.sessionID,
           requestID: item.request.id,
           reply,
+          reason,
         })
         .pipe(
           Effect.onError(() => {
@@ -273,7 +281,7 @@ const layer = Layer.effect(
       closed = true
       const exits = yield* Effect.forEach(Array.from(pending.values()), (item) => {
         if (!claim(item)) return Effect.succeed(Exit.void)
-        return announce(item, "reject").pipe(
+        return announce(item, "reject", "cancelled").pipe(
           Effect.asVoid,
           Effect.ensuring(Deferred.fail(item.deferred, new CancelledError())),
           Effect.exit,
@@ -489,7 +497,7 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing || !claim(existing)) return yield* new NotFoundError({ requestID: input.requestID })
-          yield* announce(existing, input.reply)
+          yield* announce(existing, input.reply, input.reason ?? "user")
 
           if (input.reply === "reject") {
             // Feedback applies to the whole batch, so parallel asks don't end the step.
@@ -503,7 +511,7 @@ const layer = Layer.effect(
               if (item.request.sessionID !== existing.request.sessionID) continue
               if (item.request.source?.messageID !== messageID) continue
               if (!claim(item)) continue
-              yield* announce(item, "reject")
+              yield* announce(item, "reject", "batch")
               yield* Deferred.fail(item.deferred, declined())
             }
             return
@@ -531,7 +539,7 @@ const layer = Layer.effect(
             ).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
             // Evaluating takes time, in which it may have been settled.
             if (result?.effect !== "allow" || !claim(item)) continue
-            yield* announce(item, "always")
+            yield* announce(item, "always", "saved")
             yield* Deferred.succeed(item.deferred, undefined)
           }
         }),

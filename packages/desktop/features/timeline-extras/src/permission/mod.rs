@@ -161,12 +161,12 @@ pub fn dock_shown(host: &dyn PermissionHost) -> bool {
     host.dock_face().is_some()
 }
 
-/// The dock's Deny, Allow always or Allow once (`decide`).
-pub fn reply_permission(host: &mut dyn PermissionHost, id: &str, decision: &str) {
+/// The dock's Deny, Allow always or Allow once (`decide`). Set `auto` for client auto-accept replies.
+pub fn reply_permission(host: &mut dyn PermissionHost, id: &str, decision: &str, auto: bool) {
     let Some(session) = host.pending_session(id) else { return };
     if !host.answers_permission_at_once() && !host.writes_open() {
         // Says why nothing can be sent.
-        host.write(Write::Permission { session, request: id.to_owned(), decision: decision.to_owned() });
+        host.write(Write::Permission { session, request: id.to_owned(), decision: decision.to_owned(), auto });
         let r = host
             .permission_sent_mut()
             .0
@@ -183,7 +183,7 @@ pub fn reply_permission(host: &mut dyn PermissionHost, id: &str, decision: &str)
         .entry(id.to_owned())
         .or_insert(Request { kind: Kind::Permission(reply::Reply::Idle { attempt: Attempt(0) }), owed: 0 });
     let Kind::Permission(state) = &mut r.kind else { return };
-    let effects = reply::step(state, reply::Event::Decide { session: &session, decision });
+    let effects = reply::step(state, reply::Event::Decide { session: &session, decision, auto });
     permission_effects(host, id, effects);
 }
 
@@ -342,12 +342,12 @@ fn permission_step(host: &mut dyn PermissionHost, id: &str, event: reply::Event<
 fn permission_effects(host: &mut dyn PermissionHost, id: &str, effects: Effects<reply::Effect>) {
     for effect in effects {
         match effect {
-            reply::Effect::Send { attempt, session, decision } => {
+            reply::Effect::Send { attempt, session, decision, auto } => {
                 if host.answers_permission_at_once() {
                     permission_step(host, id, reply::Event::Succeeded { attempt });
                     continue;
                 }
-                if !host.write(Write::Permission { session, request: id.to_owned(), decision }) {
+                if !host.write(Write::Permission { session, request: id.to_owned(), decision, auto }) {
                     permission_step(host, id, reply::Event::Failed { attempt, error: opencode_i18n::t!("rune.send.disconnected") });
                     continue;
                 }

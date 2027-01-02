@@ -148,6 +148,9 @@ export const makePermissionGroup = <
         payload: Schema.Struct({
           decision: Permission.Reply,
           message: Schema.String.pipe(Schema.optional),
+          reason: Permission.ClientReplyReason.pipe(Schema.optional).annotateKey({
+            description: "Origin of the reply (`user` or `auto`). Defaults to `user` when omitted.",
+          }),
         }),
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, PermissionNotFoundError],

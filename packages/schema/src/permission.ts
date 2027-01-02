@@ -42,6 +42,16 @@ export interface Request extends Schema.Schema.Type<typeof Request> {}
 export const Reply = Schema.Literals(["once", "always", "reject"]).annotate({ identifier: "Permission.Reply" })
 export type Reply = typeof Reply.Type
 
+export const ClientReplyReason = Schema.Literals(["user", "auto"]).annotate({
+  identifier: "Permission.ClientReplyReason",
+})
+export type ClientReplyReason = typeof ClientReplyReason.Type
+
+export const ReplyReason = Schema.Literals(["user", "auto", "batch", "saved", "cancelled"]).annotate({
+  identifier: "Permission.ReplyReason",
+})
+export type ReplyReason = typeof ReplyReason.Type
+
 const Asked = ephemeral({ type: "permission.asked", schema: Request.fields })
 const Replied = ephemeral({
   type: "permission.replied",
@@ -49,6 +59,7 @@ const Replied = ephemeral({
     sessionID: SessionID,
     requestID: ID,
     reply: Reply,
+    reason: ReplyReason.pipe(optional),
   },
 })
 export const Event = { Asked, Replied, Definitions: inventory(Asked, Replied) }

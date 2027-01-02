@@ -405,6 +405,8 @@ export type RpcOutput = { output?: any }
 
 export type PermissionReply = "once" | "always" | "reject"
 
+export type PermissionReplyReason = "user" | "auto" | "batch" | "saved" | "cancelled"
+
 export type PtyID = string
 
 export type JobStatus = "running" | "completed" | "error" | "cancelled"
@@ -2279,7 +2281,7 @@ export type PermissionReplied = {
   metadata?: { [x: string]: any }
   type: "permission.replied"
   location?: LocationRef
-  data: { sessionID: SessionID; requestID: PermissionID; reply: PermissionReply }
+  data: { sessionID: SessionID; requestID: PermissionID; reply: PermissionReply; reason?: PermissionReplyReason }
 }
 
 export type PluginUpdated = {
@@ -5185,6 +5187,7 @@ export type PermissionReplyInput = {
   readonly requestID: string
   readonly decision: "once" | "always" | "reject"
   readonly message?: string | undefined
+  readonly reason?: ("user" | "auto") | undefined
 }
 
 export type PermissionReplyOutput = void

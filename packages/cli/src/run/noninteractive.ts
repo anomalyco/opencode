@@ -112,6 +112,7 @@ export async function runNonInteractivePrompt(input: Input) {
         sessionID: request.sessionID,
         requestID: request.id,
         decision: approve ? "once" : "reject",
+        reason: "auto",
         ...(approve ? {} : { message: PERMISSION_REJECTED_FEEDBACK }),
       })
       .catch(() => {})
