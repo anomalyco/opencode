@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test"
 import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
-import { and, eq, isNull } from "drizzle-orm"
+import { and, eq, isNull, sql } from "drizzle-orm"
 import { Context, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -246,6 +246,18 @@ describe.concurrent("Worktree", () => {
       expect(error).toBeInstanceOf(AppProcess.AppProcessError)
       expect(yield* worktree.list()).toEqual(before)
       expect(yield* Effect.promise(() => fs.stat(target).then(() => true, () => false))).toBe(false)
+    }),
+  )
+
+  it.live("creates a worktree when the stored start command is invalid", () =>
+    Effect.gen(function* () {
+      const input = yield* setup()
+      const worktree = yield* fixtureWorktree()
+      yield* input.db.run(sql`UPDATE project SET commands = '{"start":1}' WHERE id = ${input.projectID}`)
+
+      const created = yield* worktree.create({ name: "invalid-start" })
+
+      expect(yield* worktree.list()).toContainEqual(expect.objectContaining({ directory: created.directory }))
     }),
   )
 
