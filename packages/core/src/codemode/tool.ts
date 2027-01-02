@@ -114,7 +114,14 @@ export type Durable = {
     input: unknown,
     context: ToolContext,
   ) => Effect.Effect<Schema.Json, unknown>
-  readonly wait: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<Result, unknown>
+  readonly wait: (
+    name: string,
+    tool: Info,
+    data: Schema.Json,
+    context: ToolContext,
+    // Receives the progress the tool reports while waited on; dropped when absent.
+    progress?: ToolContext["progress"],
+  ) => Effect.Effect<Result, unknown>
   readonly cancel: (name: string, tool: Info, data: Schema.Json, context: ToolContext) => Effect.Effect<void, unknown>
 }
 
@@ -698,8 +705,8 @@ const nestedCall = <A, E>(parentID: CallID, effect: Effect.Effect<A, E>) =>
 const nestedPhases = (durable: Durable, context: ToolContext) => ({
   start: (name: string, tool: Info, input: unknown) =>
     nestedCall(context.id, durable.start(name, tool, input, context)),
-  wait: (name: string, tool: Info, data: Schema.Json) =>
-    nestedCall(context.id, durable.wait(name, tool, data, context)),
+  wait: (name: string, tool: Info, data: Schema.Json, progress?: ToolContext["progress"]) =>
+    nestedCall(context.id, durable.wait(name, tool, data, context, progress)),
   cancel: (name: string, tool: Info, data: Schema.Json) =>
     durable.cancel(name, tool, data, context).pipe(Effect.provideService(Parent, context.id)),
 })
@@ -823,8 +830,8 @@ export const create = (options: {
               items[index] = { ...items[index], status }
             }),
         )
-      // Durable phases run as nested calls of the execute call. The registry's runner sets their ID, progress and
-      // cancel itself, so only the execute call's context is passed on.
+      // Durable phases run as nested calls of the execute call. The registry's runner sets their ID and cancel
+      // itself, so only the execute call's context is passed on.
       const phases =
         options.durable === undefined ? undefined : nestedPhases(options.durable, { ...context, codemode: true })
       const collect = (index: number, executed: Result) => {
@@ -926,7 +933,18 @@ export const create = (options: {
                       Effect.gen(function* () {
                         const started = durableCalls.get(key)
                         const index = started?.index ?? (yield* nextIndex)
-                        const waited = yield* phases.wait(name, tool, data)
+                        // A shell's row names its shell so clients can follow the output. It keeps the ID once the
+                        // call ends, since the row stores no output and clients read the rest from the shell.
+                        const progress = (update: Metadata) => {
+                          const shellID = update.shellID
+                          if (name !== "shell" || typeof shellID !== "string") return Effect.void
+                          return record((items) => {
+                            const row = keys.get(key)
+                            if (row === undefined || row >= items.length) return
+                            items[row] = { ...items[row], metadata: { shellID } }
+                          })
+                        }
+                        const waited = yield* phases.wait(name, tool, data, progress)
                         settledCalls.set(key, { name, input: started?.input, index, result: waited })
                         return resultValue(waited)
                       }),

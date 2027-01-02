@@ -797,6 +797,8 @@ export const Plugin = {
       Effect.gen(function* () {
         const entry = running.get(data.shellID)
         const timeout = entry?.timeout ?? { value: data.timeout }
+      // Code Mode only listens for progress here, where an interrupt still reaches `cancel`.
+      if (context.codemode === true) yield* context.progress({ shellID: data.shellID })
         const settled = yield* (
           entry === undefined ? reconnect(data, context) : settle(data, entry, context, timeout)
         ).pipe(Effect.ensuring(release(data.shellID)))

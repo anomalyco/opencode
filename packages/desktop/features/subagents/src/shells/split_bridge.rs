@@ -166,9 +166,10 @@ fn set_pending_ui(h: &mut dyn SubagentsHost, next: PendingUi) { FRESH_PENDING_UI
 fn has_open_followable_shell(host: &dyn SubagentsHost, session: &str) -> bool {
     let Some(t) = host.transcript(session) else { return false };
     t.messages.iter().rev().any(|m| assistant_step(m).is_some_and(|a| a.parts.iter().any(|p| match p {
-        Part::Tool(tool) if tool.name == "shell" => {
-            let call = session_view::tools::Call::from_payload(&tool.id, &tool.name, &tool.status, &tool.payload);
-            session_view::tools::shell_follow(&call, |_| false).is_some() && host.is_shell_console_open(&call)
+        Part::Tool(tool) if session_view::tools::has_followable_shell(tool) => {
+            let mut any = false;
+            session_view::tools::each_open_shell(tool, |row| host.script_console_may_open(row), |call| host.is_shell_console_open(call), |_| any = true);
+            any
         }
         _ => false,
     })))

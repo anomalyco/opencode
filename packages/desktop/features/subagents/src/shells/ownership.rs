@@ -17,7 +17,7 @@ pub(super) fn activity(host: &dyn SubagentsHost, session: &str, call: &session_v
     let owner = *call.status == ToolStatus::Running && if note {
         listed
     } else {
-        host.running_sessions().contains(session) && host.transcript(session).is_some_and(|t| owns_call(t, call.id))
+        host.running_sessions().contains(session) && host.transcript(session).is_some_and(|t| owns_call(t, call.summary().source_call_id().unwrap_or(call.id)))
     };
     CallActivity::shell(owner, job_running(host, shell), handed_off, *call.status == ToolStatus::Error)
 }
