@@ -630,6 +630,112 @@ test("tool input deltas are accumulated without being published", async () => {
   })
 })
 
+test("flush publishes malformed tool input as text and still terminalizes the call", async () => {
+  const { published, publisher } = capture()
+  const raw = '{"path":'
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        StreamEvent.toolInputStart({ id: "call-leak", name: "read" }),
+        StreamEvent.toolInputDelta({ id: "call-leak", name: "read", text: raw }),
+        StreamEvent.toolInputEnd({ id: "call-leak", name: "read" }),
+        StreamEvent.toolInputError({ id: "call-leak", name: "read", raw }),
+      ],
+      publisher.publish,
+      { discard: true },
+    ),
+  )
+  await Effect.runPromise(publisher.flush())
+
+  // The raw input is published as a text part so the model sees its own prose.
+  expect(published.find((event) => event.type === "session.text.ended.1")?.data).toMatchObject({ text: raw })
+  // The call terminalizes as failed, so replay never sees a dangling streaming tool call.
+  expect(published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    id: "call-leak",
+    error: { type: "tool.input-json" },
+  })
+})
+
+test("flush handles malformed tool input edge cases", async () => {
+  // Empty raw input: still terminalizes, no text part published.
+  const emptyCase = capture()
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        StreamEvent.toolInputStart({ id: "call-empty", name: "read" }),
+        StreamEvent.toolInputError({ id: "call-empty", name: "read", raw: "" }),
+      ],
+      emptyCase.publisher.publish,
+      { discard: true },
+    ),
+  )
+  await Effect.runPromise(emptyCase.publisher.flush())
+  expect(emptyCase.published.some((event) => event.type === "session.text.ended.1")).toBe(false)
+  expect(emptyCase.published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    id: "call-empty",
+  })
+
+  // Large raw input: truncated to 2048 chars in the text part, full length in the error.
+  const largeCase = capture()
+  const largeRaw = "x".repeat(3000)
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        StreamEvent.toolInputStart({ id: "call-large", name: "read" }),
+        StreamEvent.toolInputError({ id: "call-large", name: "read", raw: largeRaw }),
+      ],
+      largeCase.publisher.publish,
+      { discard: true },
+    ),
+  )
+  await Effect.runPromise(largeCase.publisher.flush())
+  const largeText = largeCase.published.find((event) => event.type === "session.text.ended.1")?.data
+  expect((largeText as { text: string }).text).toHaveLength(2048)
+  expect(largeCase.published.find((event) => event.type === "session.tool.failed.2")?.data).toMatchObject({
+    error: { message: expect.stringContaining("first 2048 of 3000 characters") },
+  })
+
+  // Multiple malformed tools: each gets its own text part and terminalization.
+  const multiCase = capture()
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        StreamEvent.toolInputStart({ id: "call-a", name: "read" }),
+        StreamEvent.toolInputError({ id: "call-a", name: "read", raw: '{"a":' }),
+        StreamEvent.toolInputStart({ id: "call-b", name: "write" }),
+        StreamEvent.toolInputError({ id: "call-b", name: "write", raw: '{"b":' }),
+      ],
+      multiCase.publisher.publish,
+      { discard: true },
+    ),
+  )
+  await Effect.runPromise(multiCase.publisher.flush())
+  const textParts = multiCase.published.filter((event) => event.type === "session.text.ended.1")
+  expect(textParts).toHaveLength(2)
+  expect(textParts[0]?.data).toMatchObject({ text: '{"a":' })
+  expect(textParts[1]?.data).toMatchObject({ text: '{"b":' })
+  const failedCalls = multiCase.published.filter((event) => event.type === "session.tool.failed.2")
+  expect(failedCalls).toHaveLength(2)
+  expect(failedCalls.map((event) => (event.data as { id: string }).id)).toEqual(["call-a", "call-b"])
+
+  // Double flush: idempotent, no duplicate events.
+  const doubleCase = capture()
+  await Effect.runPromise(
+    Effect.forEach(
+      [
+        StreamEvent.toolInputStart({ id: "call-once", name: "read" }),
+        StreamEvent.toolInputError({ id: "call-once", name: "read", raw: '{"x":' }),
+      ],
+      doubleCase.publisher.publish,
+      { discard: true },
+    ),
+  )
+  await Effect.runPromise(doubleCase.publisher.flush())
+  const countAfterFirst = doubleCase.published.length
+  await Effect.runPromise(doubleCase.publisher.flush())
+  expect(doubleCase.published).toHaveLength(countAfterFirst)
+})
+
 test("provider-executed tool metadata is flattened using the route key", async () => {
   const { published, publisher } = capture("openai")
   await Effect.runPromise(

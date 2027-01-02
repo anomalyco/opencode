@@ -389,6 +389,13 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     // The finish reason distinguishes invalid JSON from arguments cut off by the output limit.
     for (const [id, tool] of tools) {
       if (!tool.malformed || tool.settled) continue
+      // Publish the raw input as text so the model sees its own prose, then terminalize
+      // the call: a streaming part with no terminal event replays as a dangling tool call.
+      if (tool.input?.text) {
+        yield* text.start(id)
+        yield* text.append(id, tool.input.text)
+        yield* text.end(id, undefined, tool.input.text)
+      }
       yield* failToolInput(id, tool, "malformed")
     }
   })
