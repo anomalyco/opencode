@@ -724,7 +724,17 @@ describe("PatchTool", () => {
             ].join("\n"),
           ),
         )
-        expect(settled).toMatchObject({ status: "completed" })
+        // Each file is reported once, with its net change, however many sections edit it (#78251).
+        const files = [
+          { file: "same.txt", additions: 1, deletions: 1 },
+          { file: "moved.txt", additions: 3, deletions: 3 },
+        ]
+        expect(settled).toMatchObject({
+          status: "completed",
+          content: [{ type: "text", text: "Success. Updated the following files:\nM same.txt\nM moved.txt" }],
+          metadata: { files },
+        })
+        expect(assertions).toMatchObject([{ resources: ["same.txt", "old.txt", "moved.txt"], metadata: { files } }])
         expect(yield* Effect.promise(() => fs.readFile(same, "utf8"))).toBe("after\n")
         expect(yield* exists(source)).toBe(false)
         expect(yield* Effect.promise(() => fs.readFile(destination, "utf8"))).toBe("A\nB\nC\n")
