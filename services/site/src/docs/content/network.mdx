@@ -92,6 +92,22 @@ Fix it in one of two ways:
 - Export the inspection certificate authority as a PEM file and trust it with `NODE_EXTRA_CA_CERTS`, as shown in
   [Certificates](#certificates).
 
+Corporate firewalls and proxies can also block requests without a certificate error, responding with `400` and an empty
+body or an HTML block page instead of OpenCode's JSON error body. In the OpenCode Console web app this can make an action
+fail, such as saving **Settings › Privacy**, even when the request itself is valid:
+
+```text
+HTTP/2 400
+content-length: 0
+```
+
+- An application error from OpenCode or the Console API normally returns a JSON body describing the failure. An empty
+  `400` body or a non-JSON page can come from a proxy or firewall in between.
+- Repeat the action on another network, such as a mobile hotspot, with the same account. If it succeeds, ask IT to allow
+  `opencode.ai` and `*.opencode.ai` or check the proxy logs for the blocked request.
+- `NODE_EXTRA_CA_CERTS` only applies to OpenCode's runtime, not browsers. Browser requests follow the browser's trust
+  store and network proxy policy.
+
 ## Client certificates
 
 Set `settings.tls` on a provider whose gateway requires mutual TLS. Its model requests present the certificate, and the
