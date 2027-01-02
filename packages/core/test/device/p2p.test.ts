@@ -8,7 +8,6 @@ import loadBinding, {
   CloseReason,
   MAX_FRAME_BYTES,
   SigAlg,
-  isPermanentMissingBindingError,
   type Binding,
   type BindOptions,
   type CloseReasonCode,
@@ -339,20 +338,6 @@ describe("p2p-binding", () => {
       expect(loaded).toBeUndefined()
     }
   })
-
-  test("identifies permanent missing-binding errors", () => {
-    const modNotFound = Object.assign(new Error("Cannot find module '@anomaly/p2p/bun'"), {
-      code: "MODULE_NOT_FOUND",
-    })
-    const dlopen = Object.assign(new Error("dlopen failed"), { code: "ERR_DLOPEN_FAILED" })
-    const bunFfi = new Error("Module bun:ffi is not available")
-    const transient = new Error("ECONNREFUSED")
-
-    expect(isPermanentMissingBindingError(modNotFound)).toBe(true)
-    expect(isPermanentMissingBindingError(dlopen)).toBe(true)
-    expect(isPermanentMissingBindingError(bunFfi)).toBe(true)
-    expect(isPermanentMissingBindingError(transient)).toBe(false)
-  })
 })
 
 describe("peerStreamToDuplex HTTP integration", () => {
@@ -606,7 +591,6 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           onEnroll: async () => ({
             ok: true,
             resp: enrolledResp,
-            publishUsed: { lookupSeed: new Uint8Array(32).fill(9), seq: 2, ttlSecs: 300 },
           }),
           onLink: (device) =>
             Effect.sync(() => {
@@ -673,7 +657,6 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         })
         expect(seenServerKeyLen).toBe(32)
         expect(pairSteps).toEqual(["claim:junk", "claim:0:1", "respond:0:1"])
-        expect(mockState.published).toEqual([{ seq: 2, status: "used", ttlSecs: 300 }])
 
         // 2c. opencode-pair-token/1 cancels the claimed slot and aborts with IdentityMismatch if EnrollReq.ed25519Pub != conn.remotePeerKey.
         spoofEnrollPub = true
@@ -852,7 +835,6 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
               assignedName: "Phone",
               relayUrls: [],
             },
-            publishUsed: { lookupSeed: new Uint8Array(32).fill(1), seq: 2, ttlSecs: 300 },
             commit: async () => {
               commits += 1
               return commitResult

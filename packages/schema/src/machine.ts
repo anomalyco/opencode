@@ -108,11 +108,12 @@ const isRelayAuthority = (authority: string) => {
 }
 
 const isRelayUrl = (value: string) => {
-  if (value.length === 0 || /[\x00-\x20\x7f\\]/.test(value)) return false
-  const prefix = ["wss://", "ws://"].find((p) => value.startsWith(p))
+  if (value.length === 0 || value.includes("#") || /[\x00-\x20\x7f\\]/.test(value)) return false
+  const lower = value.toLowerCase()
+  const prefix = ["wss://", "ws://"].find((p) => lower.startsWith(p))
   if (prefix === undefined) return false
   const rest = value.slice(prefix.length)
-  const end = rest.search(/[/?#]/)
+  const end = rest.search(/[/?]/)
   const authority = end < 0 ? rest : rest.slice(0, end)
   return isRelayAuthority(authority) && URL.canParse(value)
 }
@@ -121,8 +122,8 @@ const isRelayUrl = (value: string) => {
 export const RelayUrl = Schema.String.check(
   Schema.makeFilter(isRelayUrl, {
     // Provide portable metadata for httpapi-codegen's `checksPortable`; `isRelayUrl` enforces the full rule set.
-    ...Schema.isPattern(/^wss?:\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?#][^\\\x00-\x20\x7f]*)?$/).annotations,
-    expected: "a wss:// or ws:// relay URL",
+    ...Schema.isPattern(/^[wW][sS][sS]?:\/\/[^/?#\\@\x00-\x20\x7f]+(?:[/?][^#\\\x00-\x20\x7f]*)?$/).annotations,
+    expected: "a wss:// or ws:// relay URL without a fragment",
   }),
 )
 export type RelayUrl = typeof RelayUrl.Type

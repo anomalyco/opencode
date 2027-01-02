@@ -96,6 +96,8 @@ export const PairResult = Schema.Struct({
   expires: Schema.Int.annotate({ description: "When the pairing code expires, in milliseconds since the Unix epoch." }),
   /** Server's 32-byte Ed25519 public key encoded as 64-character lowercase hex, when available. */
   serverPub: Schema.optional(PublicKeyHex),
+  /** Whether the pairing invitation was published to the P2P relay. */
+  p2pPublished: Schema.optional(Schema.Boolean),
 }).annotate({ identifier: "Device.PairResult" })
 export type PairResult = typeof PairResult.Type
 const SignatureHex = Schema.String.check(Schema.isPattern(/^[0-9a-f]{128}$/))

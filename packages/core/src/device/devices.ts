@@ -179,8 +179,8 @@ export interface Interface {
   readonly recordLegacyToken: (tokenHash: string, userAgent?: string | null) => Effect.Effect<LegacyTokenDevice>
   /** Checks whether a legacy password-derived token hash has been revoked. */
   readonly isLegacyTokenRevoked: (tokenHash: string) => Effect.Effect<boolean>
-  /** Marks a legacy token (`old_*`) revoked in SQLite and fires revocation hooks. */
-  readonly revokeLegacyToken: (id: string) => Effect.Effect<boolean>
+  /** Updates a paired worker's `time_last_seen` timestamp (for connect/disconnect transitions). */
+  readonly touchWorkerLastSeen: (workerName: Environment.ID) => Effect.Effect<void>
   /** Returns the device list across workers, clients, and active legacy tokens (one row per capability). */
   readonly list: (options?: { readonly currentDeviceId?: string }) => Effect.Effect<ReadonlyArray<DeviceListItem>>
   /**
@@ -341,29 +341,6 @@ const layer = Layer.effect(
         { concurrency: "unbounded", discard: true },
       )
 
-    const revokeLegacyInternal = (id: string) =>
-      lock.withPermits(1)(
-        Effect.gen(function* () {
-          const row = yield* db
-            .select()
-            .from(DeviceTable)
-            .where(eq(DeviceTable.id, id))
-            .get()
-            .pipe(Effect.orDie)
-          if (!row || !hasLegacyToken(row) || row.time_revoked !== null) return undefined
-          const now = yield* Clock.currentTimeMillis
-          // Keep a revoked tombstone with key cleared so stateless HMAC legacy tokens stay rejected
-          // while freeing the Ed25519 key for future re-pairing.
-          yield* db
-            .update(DeviceTable)
-            .set({ key: null, legacy: true, time_revoked: now })
-            .where(eq(DeviceTable.id, id))
-            .run()
-            .pipe(Effect.orDie)
-          lastSeenPersisted.delete(row.id)
-          return row
-        }).pipe(Effect.uninterruptible),
-      )
 
     return Service.of({
       createTokenClient: Effect.fn("Devices.createTokenClient")(function* (input) {
@@ -444,7 +421,7 @@ const layer = Layer.effect(
                   return yield* new KeyAlreadyPaired({ existingId: existingWorkerId, existingRole: "worker" })
                 }
                 return {
-                  id: existingWorkerId,
+                  id: existing.id,
                   assignedName: existingWorkerId,
                   role: "worker",
                   alreadyEnrolled: true,
@@ -488,7 +465,7 @@ const layer = Layer.effect(
                     return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
                   }
                   return {
-                    id: workerName,
+                    id: updated.id,
                     assignedName: workerName,
                     role: "worker",
                     alreadyEnrolled: false,
@@ -516,7 +493,7 @@ const layer = Layer.effect(
                   return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
                 }
                 return {
-                  id: workerName,
+                  id: inserted.id,
                   assignedName: workerName,
                   role: "worker",
                   alreadyEnrolled: false,
@@ -547,7 +524,7 @@ const layer = Layer.effect(
                 return yield* new KeyAlreadyPaired({ existingId: workerName, existingRole: "worker" })
               }
               return {
-                id: workerName,
+                id: inserted.id,
                 assignedName: workerName,
                 role: "worker",
                 alreadyEnrolled: false,
@@ -847,15 +824,14 @@ const layer = Layer.effect(
         return row !== undefined && row.time_revoked !== null
       }),
 
-      revokeLegacyToken: Effect.fn("Devices.revokeLegacyToken")(function* (id) {
-        const revoked = yield* revokeLegacyInternal(id)
-        if (!revoked) return false
-        yield* fireRevocationHooks(
-          revoked.legacy
-            ? { id: revoked.id, kind: "legacy", tokenHash: revoked.token_hash ?? "" }
-            : { id: revoked.id, kind: "client", key: revoked.key, tokenHash: revoked.token_hash },
-        )
-        return true
+      touchWorkerLastSeen: Effect.fn("Devices.touchWorkerLastSeen")(function* (workerName: Environment.ID) {
+        const now = yield* Clock.currentTimeMillis
+        yield* db
+          .update(DeviceTable)
+          .set({ time_last_seen: now })
+          .where(and(eq(DeviceTable.capability, "worker"), eq(DeviceTable.worker_name, workerName)))
+          .run()
+          .pipe(Effect.orDie)
       }),
 
       list: Effect.fn("Devices.list")(function* (options) {

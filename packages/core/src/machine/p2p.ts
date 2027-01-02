@@ -7,6 +7,7 @@ import { Link } from "./link.js"
 import { Machines } from "./machines.js"
 import loadBinding, {
   CloseReason,
+  DEFAULT_RELAY_URL,
   MAX_FRAME_BYTES,
   SigAlg,
   TOKEN_PAIR_PROTOCOL,
@@ -312,11 +313,6 @@ export type EnrollCallbackResult =
   | {
       readonly ok: true
       readonly resp: EnrollResp
-      readonly publishUsed?: {
-        readonly lookupSeed: Uint8Array
-        readonly seq: number
-        readonly ttlSecs?: number
-      }
       /** Optional final commit invoked before `TokenResp` is written; returning `false` aborts without sending it. */
       readonly commit?: () => boolean | Promise<boolean>
       /** Optional rollback invoked if building or writing `TokenResp` fails (including after `commit` succeeded). */
@@ -345,8 +341,6 @@ export interface ListenOptions {
   readonly pairTable?: TokenPairTable
   /** Enrollment callback invoked once `TokenPairTable.claim` verifies the joiner's `TokenReq`. */
   readonly onEnroll?: (input: EnrollCallbackInput) => Promise<EnrollCallbackResult>
-  /** Optional notification after `TokenResp` has been written to the pairing stream. */
-  readonly onPairComplete?: (pairId: TokenPairId, resp: EnrollResp) => void | Promise<void>
   /** Hands each `opencode-http/1` `PeerHttpSocket` to `http.Server.emit("connection", socket)`. */
   readonly emitConnection?: (socket: PeerHttpSocket) => void
   /** Optional custom `opencode-link/1` handler (defaults to `Link.serve` + `Machines.connect`). */
@@ -547,14 +541,24 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
     timeoutMs = 2_500,
   ): Promise<PairPublished | undefined> => {
     if (endpointClosed || offline || !boundEndpoint) return undefined
-    if (!boundEndpoint.signal.authed) return undefined
+    const started = Date.now()
+    if (!boundEndpoint.signal.authed) {
+      if (!boundEndpoint.signal.ready) return undefined
+      try {
+        await withTimeout(boundEndpoint.signal.ready(timeoutMs), timeoutMs, "signal ready")
+      } catch {
+        return undefined
+      }
+      if (endpointClosed || offline || !boundEndpoint.signal.authed) return undefined
+    }
+    const remainingMs = Math.max(1, timeoutMs - (Date.now() - started))
     try {
       return await boundEndpoint.signal.pairPublish({
         lookupKey: lookupSeed,
         seq,
         status,
         ttlSecs,
-        timeoutMs,
+        timeoutMs: remainingMs,
       })
     } catch {
       return undefined
@@ -651,14 +655,6 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         throw err
       }
       stream.close()
-
-      if (result.publishUsed) {
-        const pub = result.publishUsed
-        void publishPairRecord(pub.lookupSeed, pub.seq, "used", pub.ttlSecs ?? 300)
-      }
-      if (options.onPairComplete) {
-        await Promise.resolve(options.onPairComplete(claimed.id, result.resp)).catch(() => {})
-      }
 
       // Allow `TokenResp` to flush and the peer to close cleanly before `finally` aborts and
       // evicts this pairing connection from `endpoint.conns`.
@@ -876,11 +872,14 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
     })()
   }
 
+  // Do not probe the default p2p.anoma.ly STUN server when only custom relays are configured.
+  const usesDefaultRelay = !Array.isArray(options.relays) || options.relays.includes(DEFAULT_RELAY_URL)
+  const stunAddr = options.stunAddr !== undefined ? options.stunAddr : usesDefaultRelay ? undefined : (false as const)
   const relayOpts = offline
     ? { relayUrl: false as const, stunAddr: false as const }
     : Array.isArray(options.relays)
-      ? { relayUrls: [...options.relays], ...(options.stunAddr !== undefined ? { stunAddr: options.stunAddr } : {}) }
-      : { ...(options.stunAddr !== undefined ? { stunAddr: options.stunAddr } : {}) }
+      ? { relayUrls: [...options.relays], ...(stunAddr !== undefined ? { stunAddr } : {}) }
+      : { ...(stunAddr !== undefined ? { stunAddr } : {}) }
 
   const closeEndpoint = async (reason: CloseReasonCode, lingerMs?: number) => {
     if (endpointClosed) return

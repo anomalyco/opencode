@@ -290,34 +290,8 @@ export interface Binding {
 }
 
 const bunPackage = "@anomaly/p2p/bun"
+const ffiPackage = "@anomaly/p2p/ffi"
 const pairPackage = "@anomaly/p2p/pair-token"
-
-const PERMANENT_MISSING_CODES = new Set([
-  "MODULE_NOT_FOUND",
-  "ERR_MODULE_NOT_FOUND",
-  "ERR_DLOPEN_FAILED",
-  "ERR_PACKAGE_PATH_NOT_EXPORTED",
-  "ERR_UNSUPPORTED_DIR_IMPORT",
-  "ENOENT",
-])
-
-/** Whether an error indicates the native `@anomaly/p2p` binding is permanently absent in this runtime. */
-export function isPermanentMissingBindingError(error: unknown): boolean {
-  if (!(error instanceof Error)) return false
-  const code = "code" in error && typeof error.code === "string" ? error.code : undefined
-  if (code !== undefined && PERMANENT_MISSING_CODES.has(code)) return true
-  const msg = error.message
-  return (
-    msg.includes("Cannot find module") ||
-    msg.includes("Cannot find package") ||
-    msg.includes("bun:ffi") ||
-    msg.includes("libblood_p2p") ||
-    msg.includes("import.meta.url") ||
-    msg.includes("ERR_DLOPEN_FAILED") ||
-    msg.includes("dlopen") ||
-    msg.includes("Bun is not defined")
-  )
-}
 
 function loadModule<T>(specifier: string, requireFn: NodeRequire): T {
   // Use createRequire only (Bun loads ESM via require natively); dynamic import(variable) fails Miniflare's
@@ -328,9 +302,9 @@ function loadModule<T>(specifier: string, requireFn: NodeRequire): T {
 let cached: Promise<Binding | undefined> | undefined
 
 /**
- * Lazily loads `@anomaly/p2p/bun` and `@anomaly/p2p/pair-token`.
- * Returns `undefined` cleanly on runtimes without Bun FFI (`workerd`, Node SEA, missing platform binaries)
- * without throwing or retrying.
+ * Lazily loads `@anomaly/p2p/bun` and `@anomaly/p2p/pair-token`, verifying the native shared library
+ * opens cleanly via `loadBloodP2p`. Returns `undefined` on runtimes without Bun FFI (`workerd`, Node SEA,
+ * missing or incompatible platform binaries) without throwing or retrying.
  */
 export async function loadBinding(): Promise<Binding | undefined> {
   if (cached !== undefined) return cached
@@ -339,9 +313,22 @@ export async function loadBinding(): Promise<Binding | undefined> {
     if (typeof import.meta.url !== "string" || import.meta.url.length === 0) return undefined
     try {
       const req = createRequire(import.meta.url)
-      const bun = loadModule<BunBinding>(bunPackage, req)
+      const rawBun = loadModule<BunBinding>(bunPackage, req)
+      const ffi = loadModule<{ readonly loadBloodP2p?: (libPath?: string) => unknown }>(ffiPackage, req)
       const pair = loadModule<PairBinding>(pairPackage, req)
-      if (typeof bun?.bind !== "function" || typeof pair?.TokenPairTable !== "function") return undefined
+      if (typeof rawBun?.bind !== "function" || typeof pair?.TokenPairTable !== "function") return undefined
+      const resolveLibPath = (explicit?: string) =>
+        explicit ?? (process.env.OPENCODE_P2P_LIB || process.env.BLOOD_P2P_LIB || undefined)
+      if (typeof ffi?.loadBloodP2p === "function") {
+        ffi.loadBloodP2p(resolveLibPath())
+      }
+      const bun: BunBinding = {
+        ...rawBun,
+        bind: (options) => {
+          const libPath = resolveLibPath(options.libPath)
+          return rawBun.bind(libPath !== undefined ? { ...options, libPath } : options)
+        },
+      }
       return { bun, pair }
     } catch {
       return undefined

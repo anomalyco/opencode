@@ -20,11 +20,17 @@ describe("machine-readable documents", () => {
     expect(response?.headers.get("Content-Type")).toBe("application/json")
     expect(response?.headers.get("Cache-Control")).toBe("public, max-age=3600")
     const document = await response?.json()
-    expect(document.applinks.details[0].components.map((component: { "/": string }) => component["/"])).toEqual([
-      "/pair",
-      "/pair/*",
-      "/link",
-      "/link/*",
+    expect(
+      document.applinks.details[0].components.map((component: { "/": string; exclude?: boolean }) =>
+        component.exclude ? { "/": component["/"], exclude: true } : { "/": component["/"] },
+      ),
+    ).toEqual([
+      { "/": "/pair" },
+      { "/": "/pair/*" },
+      { "/": "/link" },
+      { "/": "/link/install", exclude: true },
+      { "/": "/link/install.ps1", exclude: true },
+      { "/": "/link/*" },
     ])
   })
 

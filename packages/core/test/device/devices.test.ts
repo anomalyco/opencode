@@ -183,8 +183,9 @@ it.effect("enforces key uniqueness across clients and workers and supports idemp
         name: "gpu-1",
         platform: "linux",
       })
+      expect(workerEnrolled.id.startsWith("dev_")).toBe(true)
       expect(workerEnrolled).toEqual({
-        id: "gpu-1",
+        id: workerEnrolled.id,
         assignedName: "gpu-1",
         role: "worker",
         alreadyEnrolled: false,
@@ -197,7 +198,7 @@ it.effect("enforces key uniqueness across clients and workers and supports idemp
         name: "gpu-1",
       })
       expect(workerRetry).toEqual({
-        id: "gpu-1",
+        id: workerEnrolled.id,
         assignedName: "gpu-1",
         role: "worker",
         alreadyEnrolled: true,
@@ -323,7 +324,7 @@ it.effect("persists legacy tokens, deny-lists them, and reloads caches across re
       expect(hooks).toEqual([{ id: legacyId, kind: "legacy", tokenHash: revokedHash }])
 
       // Second revoke is idempotent (returns false).
-      expect(yield* devices.revokeLegacyToken(legacyId)).toBe(false)
+      expect(yield* devices.remove(legacyId)).toBe(false)
 
       // Revoked legacy token disappears from list.
       const afterRevoke = yield* devices.list()

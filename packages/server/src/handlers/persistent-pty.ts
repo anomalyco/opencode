@@ -17,7 +17,7 @@ import {
   PTY_CONNECT_TOKEN_HEADER,
   PTY_CONNECT_TOKEN_HEADER_VALUE,
 } from "@opencode/protocol/groups/persistent-pty"
-import { Cause, Effect, Option, Queue } from "effect"
+import { Cause, Deferred, Effect, Exit, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -335,17 +335,29 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             attachment.activate()
           })
 
+          const revoked = yield* Deferred.make<void>()
           const unregister =
             streamTracker && trackedPrincipal !== undefined
               ? streamTracker.register(trackedPrincipal, {
                   close: () => {
-                    Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                    Deferred.doneUnsafe(revoked, Exit.void)
                   },
                 })
               : undefined
-          yield* runPtySocket({
+          yield* Effect.gen(function* () {
+            if (streamTracker && trackedPrincipal !== undefined) {
+              const rejected = yield* validateTicketPrincipal(trackedPrincipal, {
+                auth,
+                devices,
+                policyDenied,
+                devicesEnabled: enabled,
+              })
+              if (rejected !== undefined) Deferred.doneUnsafe(revoked, Exit.void)
+            }
+            yield* runPtySocket({
             socket,
             outbox,
+            revoked,
             onOpen,
             onMessage: (message) => {
               if (!attachment) return Effect.void
@@ -366,6 +378,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
             detach: () => attachment?.detach(),
             // Clients ignore text messages they do not know, so this only keeps a proxy from dropping an idle terminal.
             keepalive: { frame: JSON.stringify({ type: "keepalive" }), interval: "20 seconds" },
+            })
           }).pipe(Effect.ensuring(Effect.sync(() => unregister?.())))
           return HttpServerResponse.empty()
         }),

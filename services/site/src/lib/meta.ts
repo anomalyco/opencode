@@ -64,6 +64,8 @@ const APPLE_APP_SITE_ASSOCIATION = JSON.stringify({
           { "/": "/pair", comment: "pairing links, payload in the fragment" },
           { "/": "/pair/*" },
           { "/": "/link", comment: "link pairing URLs, payload in the fragment" },
+          { "/": "/link/install", exclude: true },
+          { "/": "/link/install.ps1", exclude: true },
           { "/": "/link/*" },
         ],
       },
