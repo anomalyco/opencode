@@ -22,20 +22,35 @@ pub use view::view;
 const PAIR_POLL_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0F00_0000_0000);
 
 pub fn load(host: &mut dyn SettingsHost) {
-    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LoadRequested { server });
-    let now_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
-    if was_open && !now_open {
+    sync(host, true);
+}
+
+// Only rebuild the inventory when its sources change, not on every frame of a scroll.
+fn sync(host: &mut dyn SettingsHost, refresh: bool) -> bool {
+    let stamp = host.servers_inventory_stamp();
+    if !refresh && host.settings_pages().devices.inventory_stamp == Some(stamp) {
+        return false;
+    }
+    let reachable = super::servers::inventory::list(host)
+        .into_iter()
+        .filter(|server| super::servers::link_ready(host, server))
+        .map(|server| server.key)
+        .collect();
+    let state = &mut host.settings_pages_mut().devices;
+    state.inventory_stamp = Some(stamp);
+    let was_open = state.pair_server.is_some();
+    let effects = machine::step(state, Event::Inventory { reachable, refresh });
+    if was_open && state.pair_server.is_none() {
         host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
     }
     run_effects_no_tx(host, effects);
+    true
 }
 
 pub fn leave(host: &mut dyn SettingsHost) {
-    let was_open = !matches!(host.settings_pages().devices.pair, machine::PairPhase::Idle);
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LeftPage { server });
+    let state = &mut host.settings_pages_mut().devices;
+    let was_open = state.pair_server.is_some();
+    let effects = machine::step(state, Event::LeftPage);
     if was_open {
         host.on_overlay_closed(crate::DEVICE_PAIR_OVERLAY_ID);
     }
@@ -43,47 +58,33 @@ pub fn leave(host: &mut dyn SettingsHost) {
 }
 
 pub fn on_event(host: &mut dyn SettingsHost) {
-    if !host.settings_open() || host.settings_pages().page != super::Page::Link {
-        return;
-    }
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::RefreshRequested { server });
-    run_effects_no_tx(host, effects);
-}
-
-/// Follows Settings' server when adding, removing or disabling one moves it without a pick.
-fn follow(host: &mut dyn SettingsHost) -> bool {
-    let st = host.settings_pages();
-    if st.page != super::Page::Link || st.devices.active_server().is_none_or(|k| *k == st.server.key) {
-        return false;
-    }
-    let key = st.server.key.clone();
-    if !host.is_server_listed(&key) {
-        return false;
-    }
-    host.switch_server(&key);
-    load(host);
-    true
-}
-
-pub fn on_reconnected(host: &mut dyn SettingsHost, server: &ServerKey) {
-    let st = host.settings_pages();
-    if host.settings_open() && st.page == super::Page::Link && st.server.key == *server {
+    if host.settings_open() && host.settings_pages().page == super::Page::Link {
         load(host);
     }
 }
 
-pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
-    if host.settings_open() && follow(host) {
-        tx.instant();
-        return true;
+pub fn on_reconnected(host: &mut dyn SettingsHost, server: &ServerKey) {
+    if host.settings_open() && host.settings_pages().page == super::Page::Link
+        && super::servers::inventory::list(host).iter().any(|s| &s.key == server && super::servers::link_ready(host, s))
+    {
+        let effects = machine::step(&mut host.settings_pages_mut().devices, Event::LoadRequested { server: server.clone() });
+        run_effects_no_tx(host, effects);
     }
-    if !host.settings_open() || !host.settings_pages().devices.needs_poll() {
+}
+
+pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
+    if !host.settings_open() || host.settings_pages().page != super::Page::Link {
         return false;
     }
-    let server = host.settings_pages().server.key.clone();
-    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::PollTick { server, now });
-    let changed = !effects.is_empty();
+    let changed = sync(host, false);
+    if changed {
+        tx.instant();
+    }
+    if !host.settings_pages().devices.needs_poll() {
+        return changed;
+    }
+    let effects = machine::step(&mut host.settings_pages_mut().devices, Event::PollTick { now });
+    let changed = changed || !effects.is_empty();
     run_effects(host, effects, tx);
     changed
 }

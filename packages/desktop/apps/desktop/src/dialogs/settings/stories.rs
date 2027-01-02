@@ -153,7 +153,8 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
             },
         },
     ];
-    sp.devices.load = LoadPhase::Ready { server, devices };
+    sp.devices.loads.insert(server.clone(), LoadPhase::Ready { devices });
+    sp.devices.pair_server = matches!(scene, LinkScene::Pair).then(|| server.clone());
     sp.devices.pair = if matches!(scene, LinkScene::Pair) {
         let code = "k9Xm2pQ7vR4nL8wT3yB6cA".to_owned();
         let payload = qr_payload(&code, &["https://romulus.example.com".to_owned()], Some("romulus"));
@@ -169,7 +170,7 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
         PairPhase::Idle
     };
     sp.devices.remove = if matches!(scene, LinkScene::Remove) {
-        RemovePhase::Confirming { device: Box::new(hailmary) }
+        RemovePhase::Confirming { server, device: Box::new(hailmary) }
     } else {
         RemovePhase::Idle
     };
@@ -221,13 +222,20 @@ fn seed_devices(s: &mut App, scene: LinkScene) {
 fn seed_devices_multi(s: &mut App) {
     seed_link_servers(true);
     seed_link_page(s, LinkScene::Page);
+    use crate::settings::pages::devices::machine::LoadPhase;
+    let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
+    if let Some(remote) = opencode_servers::ServerConn::http_server("https://romulus.example.com")
+        && let Some(LoadPhase::Ready { devices }) = sp.devices.loads.get(&sp.server.key)
+    {
+        let devices = devices.iter().take(2).cloned().collect();
+        sp.devices.loads.insert(remote.key(), LoadPhase::Ready { devices });
+    }
 }
 
 fn seed_link_phase(s: &mut App, phase: &str) {
     use crate::settings::pages::devices::machine::{LoadPhase, PairPhase};
     if phase == "signed-out" {
-        seed_link_servers(true);
-        seed_link_page(s, LinkScene::Page);
+        seed_devices_multi(s);
         if let Some(key) = opencode_servers::ServerConn::http_server("https://staging.example.com").map(|c| c.key()) {
             s.kernel.slots.get_mut(&super::SETTINGS_PAGES).server.key = key;
         }
@@ -237,13 +245,14 @@ fn seed_link_phase(s: &mut App, phase: &str) {
     let sp = s.kernel.slots.get_mut(&super::SETTINGS_PAGES);
     let server = sp.server.key.clone();
     let pair = match phase {
-        "empty" => { sp.devices.load = LoadPhase::Ready { server, devices: Vec::new() }; return; }
-        "disabled" => { sp.devices.load = LoadPhase::Disabled { server }; return; }
-        "loading" => return sp.devices.load = LoadPhase::Idle,
-        "failed" => { sp.devices.load = LoadPhase::Error { server, message: "Connection refused".into() }; return; }
+        "empty" => { sp.devices.loads.insert(server, LoadPhase::Ready { devices: Vec::new() }); return; }
+        "disabled" => { sp.devices.loads.insert(server, LoadPhase::Disabled); return; }
+        "loading" => { sp.devices.loads.insert(server, LoadPhase::Loading); return; }
+        "failed" => { sp.devices.loads.insert(server, LoadPhase::Error { message: "Connection refused".into() }); return; }
         "ended" => PairPhase::Ended { reason: "Code expired.".into() },
         _ => PairPhase::Error { message: "The server took too long to respond.".into() },
     };
+    sp.devices.pair_server = Some(server);
     sp.devices.pair = pair;
     opencode_kernel::AppOverlays::on_overlay_opened(s, crate::settings::DEVICE_PAIR_OVERLAY_ID, None);
 }

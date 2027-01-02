@@ -18,7 +18,6 @@ use opencode_kit::json::lenient::{
 use opencode_kit::servers::ServerKey;
 use opencode_servers::ServerConn;
 use opencode_servers::health::{Health, Indicator, indicator, is_unauthorized};
-use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
@@ -254,58 +253,10 @@ pub(crate) fn add_button<H: SettingsHost + 'static>(_: &H, p: &Pal) -> El {
         .key("settings-add-server")
 }
 
-/// How a server's row sits on Settings › Link.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Fold {
-    /// The only server, or a disabled local one: nothing to pick.
-    Fixed,
-    Open,
-    Shut,
+pub(crate) fn link_ready(s: &dyn SettingsHost, server: &Server) -> bool {
+    !(server.key.is_sidecar() && s.local_server_disabled()) && server.availability.pages_connection().is_some()
 }
 
-/// One server's row on Settings › Link, and whether its linked devices show under it.
-pub(crate) struct Entry {
-    pub key: ServerKey,
-    pub open: bool,
-    /// Whether rows carry a disclosure chevron.
-    pub folds: bool,
-    pub header: El,
-}
-
-/// Every server's row for Settings › Link, kept for a single local server too so its status,
-/// address and `...` menu (Disable local server) stay reachable. With several, pressing a row
-/// makes it Settings' server, as the switcher does on other pages.
-pub(crate) fn entries<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Vec<Entry> {
-    let servers = inventory::list(s);
-    let selected = inventory::selected(s).key;
-    let disabled = s.local_server_disabled();
-    let multi = servers.len() > 1;
-    let pickable = |x: &Server| !(disabled && x.key.is_sidecar());
-    let choice = servers.iter().filter(|x| pickable(x)).count() > 1;
-    servers
-        .iter()
-        .map(|server| {
-            let open = server.key == selected;
-            let ready = server.availability.pages_connection().is_some();
-            let fold = match (choice && pickable(server), open) {
-                (false, _) => Fold::Fixed,
-                (true, true) => Fold::Open,
-                (true, false) => Fold::Shut,
-            };
-            let pick = (fold == Fold::Shut).then(|| {
-                let key = server.key.clone();
-                rune::TxHandler::new(move |s: &mut H, tx: &mut Tx| switcher::select(s, &key, tx))
-            });
-            let slot = Slot { fold, pick };
-            Entry { key: server.key.clone(), open, folds: choice, header: connection_row(s, p, server, multi && ready, slot) }
-        })
-        .collect()
-}
-
-struct Slot {
-    fold: Fold,
-    pick: Option<rune::TxHandler>,
-}
 /// Terminal shell row for the currently selected reachable server, rendered on Settings › Terminal.
 pub(crate) fn selected_shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> Option<(&'static str, El)> {
     let server = inventory::selected(s);
@@ -324,9 +275,8 @@ pub(crate) fn selected_shell_row<H: SettingsHost + PopupHost + 'static>(s: &H, p
 }
 
 
-fn status_badge(p: &Pal, key: &'static str, label: &'static str) -> El {
+fn status_badge(p: &Pal, label: &'static str) -> El {
     row()
-        .key(key)
         .h(18.0)
         .px(5.0)
         .center()
@@ -359,74 +309,38 @@ fn server_tile(p: &Pal, glyph: &'static rune::Icon, health: Option<&Health>) -> 
     }
 }
 
-fn chevron(p: &Pal, fold: Fold) -> Option<El> {
-    let glyph = match fold {
-        Fold::Fixed => return None,
-        Fold::Open => icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted),
-        Fold::Shut => icon(&ic::CHEVRON_RIGHT, 16.0).mirror_in_rtl().color(p.icon_muted).group_color(p.icon),
-    };
-    Some(el().size(16.0, 16.0).shrink_by(0.0).mx(-2.0).center().child(glyph))
-}
-
-fn pick_target(p: &Pal, target: El, name: &str, fold: Fold, pick: Option<rune::TxHandler>) -> El {
-    if fold == Fold::Fixed {
-        return target;
-    }
-    let target = target.key("settings-server-pick").role("button").label(name.to_owned()).expanded(fold == Fold::Open);
-    match pick {
-        Some(pick) => target.focus_inset(p).hover_group_focus().on_press(pick),
-        None => target,
-    }
-}
-
-/// A server's row: its lead, which picks the server, beside its own actions.
-#[inline(never)]
-fn header_row(p: &Pal, frame: El, name: &str, lead: El, actions: Vec<El>, slot: Slot) -> El {
-    let lead = row().grow(1.0).shrink().min_w(0.0).py(14.0).pl(16.0).gap(12.0).center_y().radius(8.0)
-        .children(chevron(p, slot.fold)).child(lead);
-    let frame = if slot.pick.is_some() { frame.radius(8.0).hover(p.hover) } else { frame };
-    frame.w_full().pr(12.0).gap(12.0).center_y()
-        .child(pick_target(p, lead, name, slot.fold, slot.pick))
+fn header_row(frame: El, lead: El, actions: Vec<El>) -> El {
+    frame.w_full().pl(16.0).pr(12.0).py(14.0).gap(12.0).center_y()
+        .child(lead)
         .child(row().gap(8.0).center_y().children(actions))
 }
 
-fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool, slot: Slot) -> El {
+pub(crate) fn connection_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_menu: bool) -> El {
     let shell_key = shell_menu.then(|| server.key.clone());
     let hidden = s.server_is_hidden(&server.key);
     let frame = with_prefixed_key("settings-server-row-", server.key.as_str(), |k| row().key(k));
     match &server.kind {
         Kind::Plugin(rec) => {
             if let Some(drawn) = s.plugin_server_row(p, server.key.as_str()) {
-                // The plugin owns the row's insides, so the chevron is its own target and a
-                // press on the row's empty space falls through to the frame.
                 let drawn = if hidden { drawn.opacity(0.6) } else { drawn };
-                let toggle = chevron(p, slot.fold).map(|c| {
-                    pick_target(p, row().size(24.0, 32.0).mx(-4.0).center().radius(6.0).child(c), &server.name, slot.fold, slot.pick.clone())
-                });
-                let frame = frame.w_full().px(16.0).py(14.0).min_h(60.0).gap(12.0).center_y()
-                    .children(toggle)
+                return frame.w_full().px(16.0).py(14.0).min_h(60.0).center_y()
                     .child(col().grow(1.0).shrink().min_w(0.0).child(drawn));
-                return match slot.pick {
-                    Some(pick) => frame.on_press(pick).focusable(false),
-                    None => frame,
-                };
             }
             let name = if rec.name.is_empty() { server.name.as_str() } else { rec.name.as_str() };
             let anchor = format!("settings-server-menu-{}", server.key.as_str());
             let open = s.popup().open_at(&anchor);
             let dots = server_dots::<H>(p, anchor, name, server.key.clone(), None, shell_key, open);
-            let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
+            let badge = hidden.then_some(t!("settings.servers.hidden"));
             let lead = server_lead(p, &ic::SERVER, server.health.as_ref(), name.to_owned(), server.address(), badge, hidden);
-            header_row(p, frame, name, lead, vec![dots], slot)
+            header_row(frame, lead, vec![dots])
         }
         Kind::Http(http) => {
-            let key = ServerConn::http_server(&http.url).map_or_else(|| ServerKey::new(&http.url), |c| c.key());
-            let health = s.server_health(&key);
+            let health = server.availability.health();
             let open = with_prefixed_key("settings-server-menu-", &http.url, |k| s.popup().open_at(k));
             let (lead, actions) = http_row_parts::<H>(p, http, health.as_ref(), shell_key, open, hidden);
-            header_row(p, frame, &http.label(), lead, actions, slot)
+            header_row(frame, lead, actions)
         }
-        Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden, slot),
+        Kind::Own { .. } => own_row::<H>(s, p, server, shell_key, hidden),
     }
 }
 /// Radio-style Terminal shell submenu (`packages/app/src/servers/registry/row-menu.tsx` `ShellSubmenu`).
@@ -563,7 +477,7 @@ fn server_dots<H: SettingsHost + PopupHost + 'static>(
     })
 }
 
-fn server_lead(p: &Pal, glyph: &'static rune::Icon, health: Option<&Health>, name: String, url: String, badge: Option<(&'static str, &'static str)>, dimmed: bool) -> El {
+fn server_lead(p: &Pal, glyph: &'static rune::Icon, health: Option<&Health>, name: String, url: String, badge: Option<&'static str>, dimmed: bool) -> El {
     let lead = row()
         .grow(1.0)
         .shrink()
@@ -583,7 +497,7 @@ fn server_lead(p: &Pal, glyph: &'static rune::Icon, health: Option<&Health>, nam
                         .center_y()
                         .min_w(0.0)
                         .child(text(name).font(BODY_MED.lh(16.0)).color(p.text).truncate().shrink().min_w(0.0))
-                        .children(badge.map(|(k, label)| status_badge(p, k, label))),
+                        .children(badge.map(|label| status_badge(p, label))),
                 )
                 .children((!url.is_empty()).then(|| text(url).font(META).color(p.muted).truncate())),
         );
@@ -591,38 +505,24 @@ fn server_lead(p: &Pal, glyph: &'static rune::Icon, health: Option<&Health>, nam
 }
 
 #[inline(never)]
-fn own_row_frame(p: &Pal, server: &Server, disabled: bool, hidden: bool, actions: Vec<El>, slot: Slot) -> El {
+fn own_row_frame(p: &Pal, server: &Server, disabled: bool, hidden: bool, actions: Vec<El>) -> El {
     let badge = if disabled {
-        Some(("settings-server-disabled-badge", t!("rune.settings.servers.disabled")))
+        Some(t!("rune.settings.servers.disabled"))
     } else if hidden {
-        Some(("settings-server-hidden-badge", t!("settings.servers.hidden")))
+        Some(t!("settings.servers.hidden"))
     } else {
         None
     };
     let local = server.connection.as_ref().is_none_or(|c| c.is_local_builtin());
     let glyph = if local { &ic::MONITOR } else { &ic::SERVER };
     let lead = server_lead(p, glyph, server.health.as_ref(), server.name.clone(), server.address(), badge, hidden || disabled);
-    header_row(p, row().key("settings-server-local"), &server.name, lead, actions, slot)
+    header_row(row().key("settings-server-local"), lead, actions)
 }
-#[allow(deprecated)]
-fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>, hidden: bool, slot: Slot) -> El {
+fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Server, shell_key: Option<ServerKey>, hidden: bool) -> El {
     let disabled = s.local_server_disabled();
-    let forced = s.local_server_forced_disabled();
     let open = s.popup().open_at("settings-server-menu");
     let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), &server.name, server.key.clone(), None, shell_key, open);
-    let enable = (disabled && s.can_toggle_local_server()).then(|| {
-        let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
-            .size(rune_kit::ButtonSize::Small)
-            .disabled(forced)
-            .on_press(|s: &mut H, tx: &mut Tx| s.set_disable_local_server(false, tx))
-            .build(&kit(p))
-            .key("settings-server-enable-local");
-        if forced {
-            btn = btn.help(t!("rune.settings.servers.localForcedDisabled"));
-        }
-        btn
-    });
-    own_row_frame(p, server, disabled, hidden, enable.into_iter().chain([dots]).collect(), slot)
+    own_row_frame(p, server, disabled, hidden, vec![dots])
 }
 
 fn open_edit_http(s: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
@@ -637,7 +537,7 @@ pub fn http_row<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpSer
 
 #[inline(never)]
 fn http_lead(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden: bool) -> El {
-    let badge = hidden.then_some(("settings-server-hidden-badge", t!("settings.servers.hidden")));
+    let badge = hidden.then_some(t!("settings.servers.hidden"));
     let address = if opencode_kit::client::parse_p2p_url(&server.url).is_some() {
         "P2P".to_owned()
     } else {

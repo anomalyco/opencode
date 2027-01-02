@@ -1,5 +1,4 @@
-//! Settings › Link view: one card per server. The selected server's card opens onto the
-//! computers and phones linked with it, with inline per-device removal confirmation.
+//! Settings › Link: one card per server with its own linked devices.
 
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
@@ -34,18 +33,18 @@ type Wire<'a> = &'a dyn Fn(Button, Act) -> Button;
 enum Act {
     Pair(ServerKey),
     Retry(ServerKey),
-    Ask(Box<DeviceInfo>),
+    Ask(ServerKey, Box<DeviceInfo>),
     Cancel,
-    Confirm(ServerKey),
+    Confirm,
 }
 
 fn run(s: &mut dyn SettingsHost, act: &Act, tx: &mut Tx) {
     let event = match act.clone() {
         Act::Pair(server) => Event::RequestPair { server },
-        Act::Retry(server) => Event::RefreshRequested { server },
-        Act::Ask(device) => Event::AskRemove(*device),
+        Act::Retry(server) => Event::LoadRequested { server },
+        Act::Ask(server, device) => Event::AskRemove { server, device: *device },
         Act::Cancel => Event::CancelRemove,
-        Act::Confirm(server) => Event::ConfirmRemove { server },
+        Act::Confirm => Event::ConfirmRemove,
     };
     super::dispatch(s, event, tx);
 }
@@ -210,19 +209,19 @@ fn confirm_bar(p: &Pal, wire: Wire, server: &ServerKey, d: &DeviceInfo) -> El {
     let words = rich(words, vec![Span::new(0, title.len()).color(p.text).weight(530.0)]).font(META.lh(18.0)).color(p.muted).wrap();
     let actions = row().gap(6.0).center_y()
         .child(wire(widgets::button(t!("common.cancel"), ButtonVariant::Ghost), Act::Cancel).build(&k))
-        .child(widgets::danger_surface(p, wire(widgets::button(t!("rune.settings.devices.remove"), ButtonVariant::Danger), Act::Confirm(server.clone())).build(&k)));
+        .child(widgets::danger_surface(p, wire(widgets::button(t!("rune.settings.devices.remove"), ButtonVariant::Danger), Act::Confirm).build(&k)));
     let bar = if crate::rows_wrap() {
         col().items_end().child(words.w_full()).child(actions)
     } else {
         row().center_y().child(words.grow(1.0).shrink().min_w(0.0)).child(actions)
     };
-    bar.key("device-unlink-confirm").role("alert").w_full().mb(12.0).pl(12.0).pr(8.0).py(8.0).gap(12.0).radius(6.0)
+    bar.key(format!("{}-device-unlink-confirm", server.as_str())).role("alert").w_full().mb(12.0).pl(12.0).pr(8.0).py(8.0).gap(12.0).radius(6.0)
         .fill(p.layer2).box_shadow(Pal::ring_in(p.border))
 }
 
 fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: &DeviceInfo, now_ms: i64) -> El {
-    let confirming = matches!(remove, RemovePhase::Confirming { device } if device.id == d.id);
-    let removing = matches!(remove, RemovePhase::Removing { device_id } if *device_id == d.id);
+    let confirming = matches!(remove, RemovePhase::Confirming { server: key, device } if key == server && device.id == d.id);
+    let removing = matches!(remove, RemovePhase::Removing { server: key, device_id } if key == server && *device_id == d.id);
     let offline = matches!(d.status, DeviceStatus::Offline | DeviceStatus::Unpaired);
     let badges = d.badges();
     let roles = match d.kind {
@@ -253,7 +252,7 @@ fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: 
 
     let trailing = (!confirming).then(|| {
         let label = if removing { t!("rune.settings.devices.removing") } else { t!("rune.settings.devices.remove") };
-        wire(widgets::button(label, ButtonVariant::GhostFaint).disabled(removing), Act::Ask(Box::new(d.clone())))
+        wire(widgets::button(label, ButtonVariant::GhostFaint).disabled(matches!(remove, RemovePhase::Removing { .. })), Act::Ask(server.clone(), Box::new(d.clone())))
             .build(&kit(p))
             .mr(-8.0)
     });
@@ -266,7 +265,7 @@ fn device_row(p: &Pal, wire: Wire, server: &ServerKey, remove: &RemovePhase, d: 
                 .child(meta.shrink().min_w(0.0)),
         ))
         .children(trailing);
-    with_prefixed_key("device-row-", &d.id, |k| col().key(k)).w_full()
+    col().key(format!("{}-device-row-{}", server.as_str(), d.id)).w_full()
         .child(main)
         .children(confirming.then(|| confirm_bar(p, wire, server, d)))
 }
@@ -281,11 +280,11 @@ fn notice(glyph: El, words: &str, ink: Color, action: Option<El>) -> El {
 fn pair_button(p: &Pal, wire: Wire, server: &ServerKey) -> El {
     wire(widgets::button(t!("rune.settings.devices.pair.button"), ButtonVariant::Neutral).icon(&ic::PLUS), Act::Pair(server.clone()))
         .build(&kit(p))
-        .key("settings-devices-pair")
+        .key(format!("{}-settings-devices-pair", server.as_str()))
 }
 
 fn empty(p: &Pal, wire: Wire, server: &ServerKey) -> El {
-    col().key("settings-devices-empty").w_full().py(28.0).gap(4.0).items_center()
+    col().key(format!("{}-settings-devices-empty", server.as_str())).w_full().py(28.0).gap(4.0).items_center()
         .child(servers::tile(p, &ic::OUTLINE_PAIR, p.icon_muted, None).mb(8.0))
         .child(text(t!("rune.settings.devices.empty")).font(BODY_MED).color(p.text))
         .child(text(t!("rune.settings.devices.emptyHint")).font(BODY).color(p.muted).align(rune::Align::Center).wrap().max_w(360.0))
@@ -299,34 +298,30 @@ fn nest(p: &Pal) -> Color {
 
 /// The open server's linked devices, under its row.
 #[inline(never)]
-fn devices(s: &dyn SettingsHost, p: &Pal, wire: Wire, inset: f32) -> El {
+fn devices(s: &dyn SettingsHost, p: &Pal, wire: Wire, server: &ServerKey) -> El {
     let st = &s.settings_pages().devices;
-    let server = &s.settings_pages().server.key;
-    let body = col().w_full().pl(16.0 + inset).pr(16.0);
+    let body = col().w_full().px(16.0);
     let warn = || icon(&ic::CIRCLE_EXCLAMATION, 16.0).color(p.danger);
-    // A list read from another server never shows under this one.
-    let stale = st.active_server().is_some_and(|k| k != server) && s.is_server_listed(server);
-    let load = if stale { &LoadPhase::Idle } else { &st.load };
-    match load {
-        LoadPhase::Idle | LoadPhase::Loading { .. } => body.child(
+    match st.loads.get(server).unwrap_or(&LoadPhase::Idle) {
+        LoadPhase::Idle | LoadPhase::Loading => body.child(
             notice(widgets::loader().size(14.0).build(&kit(p)), t!("rune.settings.devices.loading"), p.muted, None).role("status"),
         ),
-        LoadPhase::Disabled { .. } => body.child(notice(icon(&ic::INFO, 16.0).color(p.icon_muted), t!("rune.settings.devices.disabled"), p.muted, None)),
-        LoadPhase::PolicyDenied { message, .. } => body.child(notice(icon(&ic::LOCK, 16.0).color(p.icon_muted), message, p.muted, None)),
-        LoadPhase::Error { message, .. } => {
+        LoadPhase::Disabled => body.child(notice(icon(&ic::INFO, 16.0).color(p.icon_muted), t!("rune.settings.devices.disabled"), p.muted, None)),
+        LoadPhase::PolicyDenied { message } => body.child(notice(icon(&ic::LOCK, 16.0).color(p.icon_muted), message, p.muted, None)),
+        LoadPhase::Error { message } => {
             let retry = wire(widgets::button(t!("common.retry"), ButtonVariant::Neutral).icon(&ic::REFRESH), Act::Retry(server.clone())).build(&kit(p));
             body.child(notice(warn(), message, p.danger, Some(retry)))
         }
-        LoadPhase::Ready { devices, .. } if devices.is_empty() => body.pl(16.0).child(empty(p, wire, server)),
-        LoadPhase::Ready { devices, .. } => {
+        LoadPhase::Ready { devices } if devices.is_empty() => body.child(empty(p, wire, server)),
+        LoadPhase::Ready { devices } => {
             let now_ms = s.now_minute_ms();
-            let head = row().key("settings-devices-paired-header").w_full().pt(12.0).pb(4.0).gap(6.0).center_y()
+            let head = row().key(format!("{}-settings-devices-paired-header", server.as_str())).w_full().pt(12.0).pb(4.0).gap(6.0).center_y()
                 .child(text(t!("rune.settings.devices.pairedDevices")).role("heading").level(2).font(CAPTION).color(p.muted))
                 .child(text(devices.len().to_string()).font(META.features("\"tnum\"")).color(p.faint))
                 .child(spacer())
                 .child(pair_button(p, wire, server));
             let failed = match &st.remove {
-                RemovePhase::Error { message } => Some(notice(warn(), message, p.danger, None)),
+                RemovePhase::Error { server: key, message } if key == server => Some(notice(warn(), message, p.danger, None)),
                 _ => None,
             };
             let mut body = body.pb(4.0).child(head).children(failed);
@@ -343,20 +338,25 @@ fn devices(s: &dyn SettingsHost, p: &Pal, wire: Wire, inset: f32) -> El {
 
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let wire = |btn: Button, act: Act| btn.on_press(move |s: &mut H, tx: &mut Tx| run(s, &act, tx));
-    let ready = servers::inventory::selected(s).availability.pages_connection().is_some();
-    let entries = servers::entries(s, p);
-    let inset = if entries.first().is_some_and(|e| e.folds) && !crate::rows_wrap() { 24.0 } else { 0.0 };
-    let mut inner = Some(if ready { devices(s, p, &wire, inset) } else { servers::unavailable::block(s, p) });
-    let cards = entries.into_iter().map(|e| {
-        let card = with_prefixed_key("settings-server-card-", e.key.as_str(), |k| col().key(k))
+    let inventory = servers::inventory::list(s);
+    let multi = inventory.len() > 1;
+    let cards = inventory.iter().map(|server| {
+        let key = &server.key;
+        let ready = servers::link_ready(s, server);
+        let card = with_prefixed_key("settings-server-card-", key.as_str(), |k| col().key(k))
             .w_full().radius(8.0).fill(p.layer1).box_shadow(Pal::ring_in(p.border_muted))
-            .child(e.header);
-        match e.open.then(|| inner.take()).flatten() {
-            Some(inner) => card.child(col().key("settings-devices-paired-section").w_full().corners([0.0, 0.0, 8.0, 8.0]).fill(nest(p))
-                .border_sides([0.0, 0.5, 0.5, 0.5], p.border_muted)
-                .child(rule(0.5, p.border).w_full()).child(inner)),
-            None => card,
-        }
+            .child(servers::connection_row(s, p, server, multi && ready));
+        let inner = if ready {
+            Some(devices(s, p, &wire, key))
+        } else if key.is_sidecar() && s.local_server_disabled() {
+            None
+        } else {
+            servers::unavailable::inline(s, p, server)
+        };
+        card.children(inner.map(|body| col().key(format!("{}-settings-devices-paired-section", key.as_str()))
+            .w_full().corners([0.0, 0.0, 8.0, 8.0]).fill(nest(p))
+            .border_sides([0.0, 0.5, 0.5, 0.5], p.border_muted)
+            .child(rule(0.5, p.border).w_full()).child(body)))
     });
     let body = col().w_full().gap(32.0)
         .child(col().key("settings-server-list").w_full().gap(10.0).children(cards))

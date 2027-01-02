@@ -460,6 +460,16 @@ impl SettingsHost for App {
         self.active_session_id().and_then(|id| self.session(id).map(|i| i.directory.clone()))
     }
 
+    fn servers_inventory_stamp(&self) -> [u64; 5] {
+        [
+            crate::servers::version(),
+            crate::servers::health::version(),
+            crate::servers::runtime::version(),
+            crate::servers::local_server_version(),
+            crate::plugin_host::server_sources::version(),
+        ]
+    }
+
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         let contributed = crate::plugin_host::contributed_servers(self);
         let saved = crate::servers::list();

@@ -30,9 +30,9 @@ enum Act {
 type Wire<'a> = &'a dyn Fn(Act) -> TxHandler;
 
 fn run(s: &mut dyn SettingsHost, act: &Act, tx: &mut Tx) {
-    let server = s.settings_pages().server.key.clone();
+    let Some(server) = s.settings_pages().devices.pair_server.clone() else { return };
     let event = match act.clone() {
-        Act::Close => Event::CancelPair { server },
+        Act::Close => Event::CancelPair,
         Act::Dismiss => Event::DismissPair,
         Act::Again => Event::RequestPair { server },
         Act::Copy(field, text) => Event::CopyPairField { field, text },

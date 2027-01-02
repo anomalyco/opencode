@@ -1,7 +1,7 @@
 //! Explicit state machine for Settings › Devices: list loading, modal pairing lifecycle
 //! (with 2s status polling), and device removal confirmation.
 
-use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::servers::ServerKey;
@@ -31,11 +31,11 @@ pub enum PollState {
 pub enum LoadPhase {
     #[default]
     Idle,
-    Loading { server: ServerKey, seq: u64 },
-    Ready { server: ServerKey, devices: Vec<DeviceInfo> },
-    Disabled { server: ServerKey },
-    PolicyDenied { server: ServerKey, message: String },
-    Error { server: ServerKey, message: String },
+    Loading,
+    Ready { devices: Vec<DeviceInfo> },
+    Disabled,
+    PolicyDenied { message: String },
+    Error { message: String },
 }
 
 #[derive(Default)]
@@ -67,37 +67,48 @@ pub struct PairCodeData {
 pub enum RemovePhase {
     #[default]
     Idle,
-    Confirming { device: Box<DeviceInfo> },
-    Removing { device_id: String },
-    Error { message: String },
+    Confirming { server: ServerKey, device: Box<DeviceInfo> },
+    Removing { server: ServerKey, device_id: String },
+    Error { server: ServerKey, message: String },
+}
+
+impl RemovePhase {
+    fn server(&self) -> Option<&ServerKey> {
+        match self {
+            Self::Idle => None,
+            Self::Confirming { server, .. } | Self::Removing { server, .. } | Self::Error { server, .. } => Some(server),
+        }
+    }
 }
 
 #[derive(Default)]
 pub struct State {
-    pub load: LoadPhase,
+    pub loads: HashMap<ServerKey, LoadPhase>,
+    pub pair_server: Option<ServerKey>,
+    pub(super) inventory_stamp: Option<[u64; 5]>,
     pub pair: PairPhase,
     pub remove: RemovePhase,
-    latest_load_seq: u64,
+    latest_load_seq: HashMap<ServerKey, u64>,
     next_seq: u64,
     rev: u64,
 }
 
 pub enum Event {
     LoadRequested { server: ServerKey },
-    RefreshRequested { server: ServerKey },
+    Inventory { reachable: Vec<ServerKey>, refresh: bool },
     LoadFinished { server: ServerKey, seq: u64, outcome: DevicesLoadOutcome },
     RequestPair { server: ServerKey },
     PairSettled { server: ServerKey, seq: u64, result: Result<PairIssued, String>, now: f64 },
-    PollTick { server: ServerKey, now: f64 },
+    PollTick { now: f64 },
     PairPolled { server: ServerKey, id: String, outcome: PairPollOutcome, now: f64 },
     CopyPairField { field: CopiedField, text: String },
-    CancelPair { server: ServerKey },
+    CancelPair,
     DismissPair,
-    AskRemove(DeviceInfo),
+    AskRemove { server: ServerKey, device: DeviceInfo },
     CancelRemove,
-    ConfirmRemove { server: ServerKey },
+    ConfirmRemove,
     RemoveSettled { server: ServerKey, device_id: String, result: Result<(), String> },
-    LeftPage { server: ServerKey },
+    LeftPage,
 }
 
 pub enum Effect {
@@ -124,15 +135,23 @@ impl State {
         matches!(&self.pair, PairPhase::PairCode(d) if d.id.as_ref().is_some_and(|s| !s.is_empty()))
     }
 
-    pub fn active_server(&self) -> Option<&ServerKey> {
-        match &self.load {
-            LoadPhase::Idle => None,
-            LoadPhase::Loading { server, .. }
-            | LoadPhase::Ready { server, .. }
-            | LoadPhase::Disabled { server }
-            | LoadPhase::PolicyDenied { server, .. }
-            | LoadPhase::Error { server, .. } => Some(server),
+    fn fetch(&mut self, server: ServerKey, effects: &mut Vec<Effect>) {
+        let seq = self.bump();
+        self.latest_load_seq.insert(server.clone(), seq);
+        if !matches!(self.loads.get(&server), Some(LoadPhase::Ready { .. })) {
+            self.loads.insert(server.clone(), LoadPhase::Loading);
         }
+        effects.push(Effect::FetchDevices { server, seq });
+    }
+
+    fn close_pair(&mut self, effects: &mut Vec<Effect>) {
+        if let Some(server) = self.pair_server.take()
+            && let Some(id) = self.active_pair_id()
+        {
+            effects.push(Effect::CancelRemotePair { server, id });
+        }
+        effects.push(Effect::CancelPoll);
+        self.pair = PairPhase::Idle;
     }
 
     fn bump(&mut self) -> u64 {
@@ -155,59 +174,50 @@ impl State {
 pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
     let mut effects = Vec::new();
     match event {
-        Event::LoadRequested { server } => {
-            let switched = state.active_server() != Some(&server);
-            if switched {
-                if let Some(prev) = state.active_server().cloned()
-                    && let Some(id) = state.active_pair_id()
-                {
-                    effects.push(Effect::CancelRemotePair { server: prev, id });
-                }
-                effects.push(Effect::CancelPoll);
-                state.pair = PairPhase::Idle;
+        Event::Inventory { reachable, refresh } => {
+            let keep = |key: &ServerKey| reachable.contains(key);
+            state.loads.retain(|key, _| keep(key));
+            state.latest_load_seq.retain(|key, _| keep(key));
+            if state.pair_server.as_ref().is_some_and(|key| !keep(key)) {
+                state.close_pair(&mut effects);
+            }
+            if state.remove.server().is_some_and(|key| !keep(key)) {
                 state.remove = RemovePhase::Idle;
             }
-            let seq = state.bump();
-            state.latest_load_seq = seq;
-            if switched || !matches!(state.load, LoadPhase::Ready { .. }) {
-                state.load = LoadPhase::Loading { server: server.clone(), seq };
+            for server in reachable {
+                if refresh || !state.loads.contains_key(&server) {
+                    state.fetch(server, &mut effects);
+                }
             }
-            effects.push(Effect::FetchDevices { server, seq });
             state.touch();
         }
-        Event::RefreshRequested { server } => {
-            let seq = state.bump();
-            state.latest_load_seq = seq;
-            if !matches!(&state.load, LoadPhase::Ready { server: s, .. } if *s == server) {
-                state.load = LoadPhase::Loading { server: server.clone(), seq };
-            }
-            effects.push(Effect::FetchDevices { server, seq });
+        Event::LoadRequested { server } => {
+            state.fetch(server, &mut effects);
             state.touch();
         }
         Event::LoadFinished { server, seq, outcome } => {
-            if seq < state.latest_load_seq || state.active_server() != Some(&server) {
+            if state.latest_load_seq.get(&server) != Some(&seq) {
                 return effects;
             }
-            state.load = match outcome {
-                DevicesLoadOutcome::Loaded(devices) => LoadPhase::Ready { server, devices },
-                DevicesLoadOutcome::Disabled => LoadPhase::Disabled { server },
-                DevicesLoadOutcome::PolicyDenied(message) => LoadPhase::PolicyDenied { server, message },
-                DevicesLoadOutcome::Failed(message) => LoadPhase::Error { server, message },
+            let phase = match outcome {
+                DevicesLoadOutcome::Loaded(devices) => LoadPhase::Ready { devices },
+                DevicesLoadOutcome::Disabled => LoadPhase::Disabled,
+                DevicesLoadOutcome::PolicyDenied(message) => LoadPhase::PolicyDenied { message },
+                DevicesLoadOutcome::Failed(message) => LoadPhase::Error { message },
             };
+            state.loads.insert(server, phase);
             state.touch();
         }
         Event::RequestPair { server } => {
-            if let Some(id) = state.active_pair_id() {
-                effects.push(Effect::CancelRemotePair { server: server.clone(), id });
-            }
-            effects.push(Effect::CancelPoll);
+            state.close_pair(&mut effects);
+            state.pair_server = Some(server.clone());
             let seq = state.bump();
             state.pair = PairPhase::RequestingPair { seq };
             effects.push(Effect::FetchPair { server, seq });
             state.touch();
         }
         Event::PairSettled { server, seq, result, now } => {
-            if !matches!(state.pair, PairPhase::RequestingPair { seq: g } if g == seq) {
+            if state.pair_server.as_ref() != Some(&server) || !matches!(state.pair, PairPhase::RequestingPair { seq: g } if g == seq) {
                 if let Ok(issued) = result
                     && let Some(id) = issued.id.filter(|s| !s.is_empty())
                 {
@@ -242,10 +252,8 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
             }
             state.touch();
         }
-        Event::PollTick { server, now } => {
-            if state.active_server() != Some(&server) {
-                return effects;
-            }
+        Event::PollTick { now } => {
+            let Some(server) = state.pair_server.as_ref() else { return effects };
             if let PairPhase::PairCode(data) = &mut state.pair
                 && let Some(id) = data.id.as_ref().filter(|s| !s.is_empty()).cloned()
             {
@@ -257,14 +265,14 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                     }
                     PollState::Armed { due } if now >= due => {
                         data.poll = PollState::InFlight;
-                        effects.push(Effect::PollPair { server, id });
+                        effects.push(Effect::PollPair { server: server.clone(), id });
                     }
                     PollState::Armed { .. } | PollState::InFlight => {}
                 }
             }
         }
         Event::PairPolled { server, id, outcome, now } => {
-            if state.active_server() != Some(&server) {
+            if state.pair_server.as_ref() != Some(&server) {
                 return effects;
             }
             let matches_current = matches!(
@@ -285,9 +293,8 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 PairPollOutcome::Paired { .. } => {
                     effects.push(Effect::CancelPoll);
                     state.pair = PairPhase::Idle;
-                    let seq = state.bump();
-                    state.latest_load_seq = seq;
-                    effects.push(Effect::FetchDevices { server, seq });
+                    state.pair_server = None;
+                    state.fetch(server, &mut effects);
                     state.touch();
                 }
                 PairPollOutcome::Ended { reason } => {
@@ -304,64 +311,44 @@ pub fn step(state: &mut State, event: Event) -> Vec<Effect> {
                 state.touch();
             }
         }
-        Event::CancelPair { server } => {
-            if let Some(id) = state.active_pair_id() {
-                effects.push(Effect::CancelRemotePair { server, id });
-            }
-            effects.push(Effect::CancelPoll);
-            state.pair = PairPhase::Idle;
+        Event::CancelPair | Event::DismissPair => {
+            state.close_pair(&mut effects);
             state.touch();
         }
-        Event::DismissPair => {
-            effects.push(Effect::CancelPoll);
-            state.pair = PairPhase::Idle;
-            state.touch();
-        }
-        Event::AskRemove(device) => {
-            state.remove = RemovePhase::Confirming { device: Box::new(device) };
+        Event::AskRemove { server, device } => {
+            state.remove = RemovePhase::Confirming { server, device: Box::new(device) };
             state.touch();
         }
         Event::CancelRemove => {
             state.remove = RemovePhase::Idle;
             state.touch();
         }
-        Event::ConfirmRemove { server } => {
-            let device_id = match &state.remove {
-                RemovePhase::Confirming { device } => device.id.clone(),
-                _ => return effects,
-            };
-            state.remove = RemovePhase::Removing { device_id: device_id.clone() };
-            effects.push(Effect::DeleteDevice { server, id: device_id });
+        Event::ConfirmRemove => {
+            let RemovePhase::Confirming { server, device } = &state.remove else { return effects };
+            effects.push(Effect::DeleteDevice { server: server.clone(), id: device.id.clone() });
+            state.remove = RemovePhase::Removing { server: server.clone(), device_id: device.id.clone() };
             state.touch();
         }
         Event::RemoveSettled { server, device_id, result } => {
-            if state.active_server() != Some(&server) {
+            if !matches!(&state.remove, RemovePhase::Removing { server: key, device_id: id } if *key == server && *id == device_id) {
                 return effects;
             }
             match result {
                 Ok(()) => {
-                    if let LoadPhase::Ready { server: s, devices } = &mut state.load
-                        && *s == server
-                    {
+                    if let Some(LoadPhase::Ready { devices }) = state.loads.get_mut(&server) {
                         devices.retain(|d| d.id != device_id);
                     }
                     state.remove = RemovePhase::Idle;
-                    let seq = state.bump();
-                    state.latest_load_seq = seq;
-                    effects.push(Effect::FetchDevices { server, seq });
+                    state.fetch(server, &mut effects);
                 }
                 Err(message) => {
-                    state.remove = RemovePhase::Error { message };
+                    state.remove = RemovePhase::Error { server, message };
                 }
             }
             state.touch();
         }
-        Event::LeftPage { server } => {
-            if let Some(id) = state.active_pair_id() {
-                effects.push(Effect::CancelRemotePair { server, id });
-            }
-            effects.push(Effect::CancelPoll);
-            state.pair = PairPhase::Idle;
+        Event::LeftPage => {
+            state.close_pair(&mut effects);
             state.remove = RemovePhase::Idle;
             state.touch();
         }

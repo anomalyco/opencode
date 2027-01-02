@@ -376,6 +376,9 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
 
     // ── Servers ───────────────────────────────────────────────────────────────────────────────
 
+    fn servers_inventory_stamp(&self) -> [u64; 5] {
+        [0; 5]
+    }
     fn servers_inventory(&self) -> Vec<ServerEntry> {
         vec![pages::servers::inventory::fallback_own()]
     }

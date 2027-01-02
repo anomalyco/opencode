@@ -239,8 +239,7 @@ fn dismiss_overlay_impl(s: &mut App, tx: &mut Tx, which: SettingsOverlay) {
             }
         }
         SettingsOverlay::DevicePair => {
-            let server = s.kernel.slots.get(&SETTINGS_PAGES).server.key.clone();
-            pages::devices::dispatch(s, pages::devices::machine::Event::CancelPair { server }, tx);
+            pages::devices::dispatch(s, pages::devices::machine::Event::CancelPair, tx);
             if let Some(focus) = s.kernel.overlays.take_dismissed_focus(DEVICE_PAIR_OVERLAY_ID) {
                 tx.return_focus(focus, tx.focus_visible());
             }

@@ -74,9 +74,42 @@ fn card<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     crate::list(p, "settings-server-unavailable-list", vec![block(s, p)])
 }
 
-/// The unavailable/signed-out status alone, shown inside the server's own card on Settings ›
-/// Link. Actions that card's row and the page header already offer are left out.
-pub(crate) fn block<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+/// Link shows the recovery action next to the affected server, independent of the switcher.
+pub(crate) fn inline<H: SettingsHost + 'static>(s: &H, p: &Pal, server: &inventory::Server) -> Option<El> {
+    let name = server.name.as_str();
+    let (message, action) = match &server.availability {
+        Availability::Ready { .. } => return None,
+        Availability::Unauthorized { .. } => {
+            // HTTP rows already have Authenticate.
+            if matches!(server.kind, Kind::Http(_)) {
+                return None;
+            }
+            let key = server.key.clone();
+            let sign_in = widgets::button(t!("session.error.signedOut.signIn"), ButtonVariant::Neutral)
+                .on_press(move |s: &mut H, tx: &mut Tx| recover_unavailable_server(s, &key, None, tx))
+                .build(&kit(p));
+            (t!("session.error.signedOut").to_owned(), Some(sign_in))
+        }
+        Availability::Starting => (t!("rune.settings.server.starting.title", server = name), None),
+        Availability::Unreachable { reason, .. } => {
+            let message = match reason {
+                Reason::Incompatible => t!("session.error.incompatible").to_owned(),
+                Reason::Stopped => t!("rune.settings.server.stopped.title", server = name),
+                Reason::Offline => t!("settings.server.unreachable.title", server = name),
+            };
+            // The existing health retry probes the whole inventory.
+            let retry = widgets::button(t!("settings.server.unreachable.retry"), ButtonVariant::Neutral)
+                .disabled(s.settings_pages().server.retry.retrying())
+                .on_press(|s: &mut H, tx: &mut Tx| step(s, RetryEvent::Clicked, tx))
+                .build(&kit(p));
+            (message, Some(retry))
+        }
+    };
+    Some(row().role("status").w_full().px(16.0).py(12.0).gap(12.0).center_y()
+        .child(text(message).font(DESCRIPTION).color(p.muted).grow(1.0).shrink().min_w(0.0).wrap())
+        .children(action))
+}
+fn block<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let wire = |btn: Button, action: UnavailableAction| {
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_unavailable_action(s, &action, tx))
     };
@@ -91,7 +124,6 @@ fn card_inner(
 ) -> El {
     let server = inventory::selected(s);
     let local_disabled = server.key.is_sidecar() && s.local_server_disabled();
-    let on_link = s.settings_pages().page == crate::pages::Page::Link;
     let k = kit(p);
     let (glyph, heading, body, actions) = if local_disabled {
         let forced = s.local_server_forced_disabled();
@@ -114,7 +146,7 @@ fn card_inner(
             &ic::OUTLINE_HEXAGONAL_WARNING,
             t!("rune.settings.server.disabled.title").to_owned(),
             t!("rune.settings.server.disabled.description").to_owned(),
-            (!on_link).then(|| row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(add).child(enable)),
+            Some(row().key("settings-server-unavailable-actions").mt(12.0).gap(8.0).justify_center().child(add).child(enable)),
         )
     } else {
         let retrying = s.settings_pages().server.retry.retrying();
@@ -133,8 +165,6 @@ fn card_inner(
         let make_secondary = |http_url: Option<String>| -> Option<El> {
             let label = if http_url.is_some() {
                 t!("settings.server.unreachable.edit")
-            } else if on_link {
-                return None;
             } else {
                 t!("settings.server.switcher.manage")
             };
@@ -163,10 +193,8 @@ fn card_inner(
                 )
                 .build(&k)
                 .key("settings-server-sign-in");
-                // Settings › Link's own row for this server already offers Authenticate.
-                let on_row = on_link && http.is_some() && opencode_servers::health::is_unauthorized(server.health.as_ref());
                 let secondary = if http.is_some() {
-                    Some(make_retry(if on_row { ButtonVariant::Neutral } else { ButtonVariant::GhostMuted }))
+                    Some(make_retry(ButtonVariant::GhostMuted))
                 } else {
                     make_secondary(None)
                 };
@@ -180,7 +208,7 @@ fn card_inner(
                             .mt(12.0)
                             .gap(8.0)
                             .justify_center()
-                            .children((!on_row).then_some(sign_in))
+                            .child(sign_in)
                             .children(secondary),
                     ),
                 )
@@ -219,7 +247,7 @@ fn card_inner(
         .role("status")
         .w_full()
         .px(16.0)
-        .py(if on_link { 28.0 } else { 40.0 })
+        .py(40.0)
         .gap(8.0)
         .items_center()
         .child(icon(glyph, 16.0).color(p.icon_muted).mb(4.0))
