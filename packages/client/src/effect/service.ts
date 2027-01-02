@@ -1,10 +1,10 @@
 import { Effect, FileSystem, Option, Schedule, Schema } from "effect"
-import type { DiscoverOptions, EnsureOptions, StopOptions } from "../service.js"
+import type { DiscoverOptions, EnsureOptions, StatusOptions, StopOptions } from "../service.js"
 import { contenderPool, spawnServiceContender } from "../service-contender.js"
 import { defaultEnsureTiming, ensureTiming, type EnsureTiming } from "../service-timing.js"
 import { matchesVersion } from "../service-version.js"
 import { PtyHandoff } from "../pty-handoff.js"
-import { decide, fallback, headers, probeResult, same } from "../service-probe.js"
+import { classifyStatus, decide, fallback, headers, probeResult, same } from "../service-probe.js"
 
 export * from "../service.js"
 export { headers }
@@ -28,6 +28,13 @@ export const discover = Effect.fn("service.discover")(function* (options: Discov
   if (!found.compatible) return undefined
   if (!matchesVersion(found.version, options)) return undefined
   return found.endpoint
+})
+
+/** Inspect the registered local service, including live states that `discover` does not return. */
+export const status = Effect.fn("service.status")(function* (options: StatusOptions = {}) {
+  const timeout = options.requestTimeout ?? ensureTiming(options).requestTimeout
+  const registration = yield* registered(options.file, timeout)
+  return classifyStatus(registration)
 })
 
 /** Recognize an authenticated compatible service bound to an expected URL, including while it starts or fails. */
@@ -196,4 +203,4 @@ const terminate = Effect.fnUntraced(function* (info: Info, options: { readonly f
 })
 
 /** Effect-based local service lifecycle operations. */
-export const Service = { discover, incumbent, ensure, stop, headers, Info }
+export const Service = { discover, status, incumbent, ensure, stop, headers, Info }

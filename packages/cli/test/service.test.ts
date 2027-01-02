@@ -824,6 +824,64 @@ test.concurrent("a failed service stays registered and owns the selected port un
   }
 }, 30_000)
 
+test("service status reports live states with exit code 0", async () => {
+  await using root = await tmpdir()
+  const registration = path.join(root.path, "state", "opencode", ServiceConfig.filename())
+  await fs.mkdir(path.dirname(registration), { recursive: true })
+  const state = { mode: "ready" as "ready" | "waiting" | "failed" | "incompatible" | "hang" }
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname !== "/api/info") return new Response(null, { status: 404 })
+      if (state.mode === "incompatible") return new Response(null, { status: 404 })
+      if (state.mode === "hang") return new Promise<Response>(() => {})
+      const status = state.mode === "ready" ? 200 : state.mode === "waiting" ? 503 : 500
+      return Response.json({ version: "test", pid: process.pid }, { status })
+    },
+  })
+  const url = server.url.origin
+  const write = (pid: number) => fs.writeFile(registration, JSON.stringify({ version: "test", url, pid }))
+  const status = async () => {
+    const child = Bun.spawn([process.execPath, path.join(import.meta.dir, "../src/index.ts"), "service", "status"], {
+      env: isolatedEnv(root.path),
+      stdout: "pipe",
+      stderr: "pipe",
+    })
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    expect(stderr).toBe("")
+    expect(exitCode).toBe(0)
+    return stdout
+  }
+
+  await write(process.pid)
+  expect(await status()).toBe(url + "\n")
+  state.mode = "waiting"
+  expect(await status()).toBe(`starting (pid ${process.pid})\n`)
+  state.mode = "failed"
+  expect(await status()).toBe(`failed (pid ${process.pid})\n`)
+  state.mode = "incompatible"
+  expect(await status()).toBe(`failed (pid ${process.pid})\n`)
+  state.mode = "hang"
+  expect(await status()).toBe(`unresponsive (pid ${process.pid})\n`)
+  await write(2_147_483_647)
+  expect(await status()).toBe("stopped\n")
+  await fs.writeFile(registration, "{")
+  expect(await status()).toBe("stopped\n")
+  await fs.rm(registration)
+  expect(await status()).toBe("stopped\n")
+  const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+  const closedUrl = closed.url.origin
+  await closed.stop(true)
+  state.mode = "ready"
+  await fs.writeFile(registration, JSON.stringify({ version: "test", url: closedUrl, pid: process.pid }))
+  expect(await status()).toBe("stopped\n")
+}, 45_000)
+
 // The child writes and serves these over real files and sockets, so the waits check again after each event-loop turn.
 // A state that never comes hangs until the test timeout.
 const turn = () => new Promise((resolve) => setImmediate(resolve))

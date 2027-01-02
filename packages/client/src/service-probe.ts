@@ -1,6 +1,6 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
-import type { DiscoverOptions, Endpoint, Info } from "./service.js"
+import type { DiscoverOptions, Endpoint, Info, Status } from "./service.js"
 import { defaultEnsureTiming } from "./service-timing.js"
 import { matchesVersion } from "./service-version.js"
 
@@ -91,6 +91,31 @@ export async function probeResult(info: Info, timeout = defaultEnsureTiming.requ
     } satisfies LocalService,
     timedOut: false,
   }
+}
+
+/** Whether the registered process still exists. `EPERM` means it exists under another user. */
+export function isPidAlive(pid: number) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error instanceof Error && "code" in error && error.code === "EPERM"
+  }
+}
+
+/** Classify a registration and its probe result for `Service.status`. */
+export function classifyStatus(result: {
+  readonly info?: Info
+  readonly service?: LocalService
+  readonly timedOut: boolean
+}): Status {
+  const { info, service, timedOut } = result
+  if (service?.state === "ready" && service.compatible) return { state: "running", endpoint: service.endpoint }
+  if (service?.state === "waiting" && service.compatible) return { state: "starting", pid: service.info.pid }
+  if (timedOut && info !== undefined && isPidAlive(info.pid)) return { state: "unresponsive", pid: info.pid }
+  if (service !== undefined && (service.state === "failed" || !service.compatible))
+    return { state: "failed", pid: service.info.pid }
+  return { state: "stopped" }
 }
 
 /** Create HTTP authentication headers for a service endpoint. */

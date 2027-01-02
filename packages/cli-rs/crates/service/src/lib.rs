@@ -13,5 +13,7 @@ pub mod standalone;
 pub mod stop;
 pub mod ts_command;
 
+pub use discover::{Status, status};
+
 #[cfg(test)]
 mod testing;
