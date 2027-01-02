@@ -25,7 +25,8 @@ const watcher = lazy((): typeof ParcelWatcher | undefined => {
 function getBackend() {
   if (process.platform === "win32") return "windows"
   if (process.platform === "darwin") return "fs-events"
-  if (process.platform === "linux") return "inotify"
+  // The Android binding is built on inotify, same as Linux.
+  if (process.platform === "linux" || process.platform === "android") return "inotify"
 }
 
 export const hasNativeBinding = () => !!watcher()
