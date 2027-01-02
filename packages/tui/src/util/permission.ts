@@ -7,6 +7,7 @@ export type PermissionPresentation = {
   icon: string
   title: string
   lines: string[]
+  command?: string
   diff?: string
   patch?: string
   file?: string
@@ -68,6 +69,7 @@ export function permissionPresentation(
     return {
       icon: "#",
       title: "Shell command",
+      command: command || undefined,
       lines: command ? [`$ ${command}`] : resources.map((item) => `- ${item}`),
     }
   }

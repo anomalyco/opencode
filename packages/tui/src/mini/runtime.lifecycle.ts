@@ -10,6 +10,7 @@
 // back to the usual two-press exit sequence through RunFooter.requestExit().
 import path from "path"
 import {
+  addDefaultParsers,
   CliRenderEvents,
   buildKittyKeyboardFlags,
   createCliRenderer,
@@ -17,6 +18,7 @@ import {
   type ScrollbackWriter,
 } from "@opentui/core"
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
+import parsers from "../parsers-config"
 import { createSignal } from "solid-js"
 import { setTerminalTitle } from "../util/renderer"
 import { monoSnapshot } from "./mono"
@@ -39,6 +41,9 @@ import type {
 } from "./types"
 import { resolveMiniSettings } from "./runtime.boot"
 import { formatModelLabel } from "./variant.shared"
+
+// The mini highlights the shell command in the permission prompt; the other grammars stay unregistered.
+addDefaultParsers(parsers.parsers.filter((parser) => parser.filetype === "bash"))
 
 const FOOTER_HEIGHT = 4
 
