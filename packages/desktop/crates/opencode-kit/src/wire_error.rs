@@ -327,6 +327,7 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
             ErrorKind::ConnectionRefused | ErrorKind::AddrNotAvailable | ErrorKind::NetworkUnreachable | ErrorKind::HostUnreachable | ErrorKind::NetworkDown => {
                 WireKind::Unreachable(io.to_string())
             }
+            ErrorKind::PermissionDenied => WireKind::Status { status: 401, tag: None, message: Some(io.to_string()) },
             ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
             ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(io.to_string()),
             _ => WireKind::Other(io.to_string()),
@@ -350,6 +351,7 @@ pub(crate) fn transport(e: ureq::Error) -> WireKind {
 pub(crate) fn read_failure(e: std::io::Error) -> WireKind {
     use std::io::ErrorKind;
     match e.kind() {
+        ErrorKind::PermissionDenied => WireKind::Status { status: 401, tag: None, message: Some(e.to_string()) },
         ErrorKind::TimedOut | ErrorKind::WouldBlock => WireKind::TimedOut,
         ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::UnexpectedEof | ErrorKind::BrokenPipe => WireKind::Dropped(e.to_string()),
         _ => {

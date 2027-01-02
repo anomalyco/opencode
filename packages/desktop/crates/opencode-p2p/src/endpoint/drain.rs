@@ -47,6 +47,11 @@ impl Driver {
                 }
                 if rc == BP_ERR_CLOSED {
                     shared.mark_conn_closed(CloseReason::RemoteClose, true);
+                } else {
+                    let code = u16::try_from(rc.unsigned_abs()).unwrap_or(u16::MAX);
+                    self.lib.conn_reset_stream(self.engine, handle, sid, code, now_ns);
+                    shared.mark_reset(sid, code);
+                    sent_any = true;
                 }
                 break;
             }
@@ -133,7 +138,7 @@ impl Driver {
                         }
                         conn.connected = true;
                         if let (Some(reply), Some(life)) =
-                            (conn.connect_reply.take(), conn.life.as_ref())
+                            (conn.connect_reply.take(), conn.life.take())
                         {
                             let p2p_conn = P2pConn {
                                 conn_id: conn.conn_id,
@@ -141,7 +146,7 @@ impl Driver {
                                 closed: Arc::clone(&conn.closed),
                                 close_info: Arc::clone(&conn.close_info),
                                 active_streams: Arc::clone(&conn.active_streams),
-                                life: Arc::clone(life),
+                                life,
                             };
                             reply.send(Ok(p2p_conn)).ok();
                         }

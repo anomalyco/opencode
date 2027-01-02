@@ -5,8 +5,8 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use opencode_kit::client::{P2pServerConfig, Server, parse_p2p_url};
 use opencode_servers::ServerConn;
@@ -14,6 +14,7 @@ use opencode_servers::ServerConn;
 const IDENTITY_FILE: &str = "p2p-identity.key";
 
 static SEED: OnceLock<[u8; 32]> = OnceLock::new();
+static SEED_LOCK: Mutex<()> = Mutex::new(());
 
 fn identity_path() -> Result<PathBuf, String> {
     let dir = (super::adapter::server_env().data_dir)()
@@ -31,10 +32,13 @@ fn parse_seed_bytes(raw: &[u8]) -> Option<[u8; 32]> {
     opencode_p2p::hex_decode_exact::<32>(text).ok()
 }
 
-fn write_seed_new(path: &PathBuf, seed: &[u8; 32]) -> io::Result<()> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
+fn write_seed_atomic(path: &Path, seed: &[u8; 32]) -> io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let nonce = opencode_p2p::random_bytes::<8>()
+        .map(|b| opencode_p2p::hex_encode(&b))
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    let tmp = parent.join(format!("{IDENTITY_FILE}.tmp.{}.{nonce}", std::process::id()));
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -42,11 +46,19 @@ fn write_seed_new(path: &PathBuf, seed: &[u8; 32]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(path)?;
-    let hex = opencode_p2p::hex_encode(seed);
-    file.write_all(hex.as_bytes())?;
-    file.write_all(b"\n")?;
-    file.sync_all()
+    let write_res = (|| -> io::Result<()> {
+        let mut file = opts.open(&tmp)?;
+        let hex = opencode_p2p::hex_encode(seed);
+        file.write_all(hex.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    write_res
 }
 
 /// Loads or creates Desktop's persistent 32-byte Ed25519 P2P client seed (`0600` on Unix),
@@ -55,30 +67,35 @@ pub(crate) fn load_or_create_seed() -> Result<[u8; 32], String> {
     if let Some(seed) = SEED.get() {
         return Ok(*seed);
     }
-    let path = identity_path()?;
-    if let Ok(raw) = fs::read(&path)
-        && let Some(seed) = parse_seed_bytes(&raw)
-    {
-        let _ = SEED.set(seed);
-        return Ok(*SEED.get().unwrap_or(&seed));
+    let _guard = SEED_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(seed) = SEED.get() {
+        return Ok(*seed);
     }
-    let generated = opencode_p2p::random_bytes::<32>()
-        .map_err(|e| format!("failed to generate p2p identity seed: {e}"))?;
-    match write_seed_new(&path, &generated) {
-        Ok(()) => {
-            let _ = SEED.set(generated);
-            Ok(*SEED.get().unwrap_or(&generated))
-        }
-        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
-            let raw = fs::read(&path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let path = identity_path()?;
+    match fs::read(&path) {
+        Ok(raw) => {
             let seed = parse_seed_bytes(&raw)
                 .ok_or_else(|| format!("corrupt p2p identity file {}", path.display()))?;
             let _ = SEED.set(seed);
-            Ok(*SEED.get().unwrap_or(&seed))
+            return Ok(*SEED.get().unwrap_or(&seed));
         }
-        Err(err) => Err(format!("failed to persist {}: {err}", path.display())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("failed to read {}: {err}", path.display())),
     }
+    let generated = opencode_p2p::random_bytes::<32>()
+        .map_err(|e| format!("failed to generate p2p identity seed: {e}"))?;
+    write_seed_atomic(&path, &generated)
+        .map_err(|err| format!("failed to persist {}: {err}", path.display()))?;
+    let _ = SEED.set(generated);
+    Ok(*SEED.get().unwrap_or(&generated))
+}
+
+/// Disconnects any pooled `blood-p2p` connection for a removed `p2p://<64-hex>` server without
+/// creating a local identity if none has been loaded yet.
+pub(crate) fn disconnect_url(url: &str, relays: Option<&[String]>) {
+    let (Some(server_pub), Some(&seed)) = (parse_p2p_url(url), SEED.get()) else { return };
+    let relays = relays.filter(|r| !r.is_empty()).map(<[String]>::to_vec).unwrap_or_else(default_relays);
+    opencode_p2p::P2pClient::shared().disconnect(&opencode_p2p::P2pTarget::new(server_pub, relays, seed));
 }
 
 /// Default `blood-p2p` signaling/relay URLs (`OPENCODE_P2P_RELAY` env override or

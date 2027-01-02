@@ -36,9 +36,8 @@ impl StreamFailure {
             ),
             Self::ConnClosed { reason, .. } => {
                 let kind = match reason {
-                    CloseReason::Revoked
-                    | CloseReason::PolicyDenied
-                    | CloseReason::IdentityMismatch => ErrorKind::PermissionDenied,
+                    CloseReason::Revoked | CloseReason::PolicyDenied => ErrorKind::PermissionDenied,
+                    CloseReason::IdentityMismatch => ErrorKind::InvalidData,
                     _ => ErrorKind::ConnectionReset,
                 };
                 io::Error::new(kind, format!("p2p connection closed ({reason})"))
@@ -357,19 +356,24 @@ impl P2pStream {
 
     /// Abruptly resets the stream in both directions with `code`.
     pub fn reset(&self, code: u16) {
-        {
+        let waker = {
             let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
             if st.local_reset {
                 return;
             }
             st.local_reset = true;
             st.local_half_closed = true;
+            st.rx_error.get_or_insert(StreamFailure::Reset { stream_id: self.stream_id, code });
             st.rx_queue.clear();
             st.rx_offset = 0;
             st.tx_queue.clear();
             st.tx_queued_bytes = 0;
             st.fin_pending = false;
             self.shared.condvar.notify_all();
+            st.waker.clone()
+        };
+        if let Some(w) = waker {
+            w();
         }
         self.cmd_tx
             .send(DriverCmd::ResetStream {
@@ -398,11 +402,11 @@ impl P2pStream {
                 self.notify_rx_consumed(credit);
                 return Ok(Some(frame));
             }
-            if let Some(err) = &st.rx_error {
-                return Err(err.to_p2p_error());
-            }
             if st.remote_eof {
                 return Ok(None);
+            }
+            if let Some(err) = &st.rx_error {
+                return Err(err.to_p2p_error());
             }
             if st.cancelled {
                 return Err(P2pError::Io(io::Error::new(
@@ -572,11 +576,11 @@ impl Read for P2pStream {
                 }
                 return Ok(take);
             }
-            if let Some(err) = &st.rx_error {
-                return Err(err.to_io_error());
-            }
             if st.remote_eof {
                 return Ok(0);
+            }
+            if let Some(err) = &st.rx_error {
+                return Err(err.to_io_error());
             }
             if st.cancelled {
                 return Err(io::Error::new(ErrorKind::Interrupted, "p2p stream cancelled"));

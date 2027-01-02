@@ -384,14 +384,13 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
         opencode_kit::servers::probe::PROBE_RETRY_DELAY,
     )
     .await;
+    // The single-use pairing code is already spent once enrollment succeeds, so save the server
+    // even if the initial `/api/info` probe fails (falling back to `server_name`, link name, or
+    // `Server::label()`'s short key).
     let probe_hostname = match probe {
         opencode_kit::servers::ProbeResult::Healthy { hostname, .. } => hostname,
-        opencode_kit::servers::ProbeResult::Unauthorized => {
-            return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::Unauthorized });
-        }
-        opencode_kit::servers::ProbeResult::Unreachable => {
-            return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::ConnectionFailed });
-        }
+        opencode_kit::servers::ProbeResult::Unauthorized
+        | opencode_kit::servers::ProbeResult::Unreachable => None,
     };
     let server_name = enrolled
         .server_name

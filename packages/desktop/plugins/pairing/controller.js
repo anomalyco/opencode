@@ -431,6 +431,10 @@ function create(deps) {
                     dispatch({ type: "pair.cancelled", id, reason: "policy", message: errorMessage });
                     return;
                 }
+                if (statusCode === 404) {
+                    dispatch({ type: "pair.cancelled", id, reason: "cancelled", message: errorMessage });
+                    return;
+                }
                 if (!statusData || typeof statusData !== "object") {
                     return;
                 }
@@ -836,11 +840,16 @@ function create(deps) {
                     pairing.experimental && typeof pairing.experimental.id === "string"
                         ? pairing.experimental.id
                         : null;
+                const p2pPairing = Boolean(
+                    infoAfter.experimental &&
+                        infoAfter.experimental.devices &&
+                        infoAfter.experimental.devices.p2pPairing === true
+                );
                 dispatch({
                     type: "code.loaded",
                     attempt,
                     id: pairingId,
-                    p2p: Boolean(pairingId),
+                    p2p: p2pPairing,
                     code: pairing.code,
                     urls: Array.isArray(infoAfter.urls) ? infoAfter.urls : [],
                     hostname: typeof infoAfter.hostname === "string" ? infoAfter.hostname : null,

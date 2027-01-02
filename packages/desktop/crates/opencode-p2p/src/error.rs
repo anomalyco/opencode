@@ -237,8 +237,11 @@ impl P2pError {
     pub fn to_io_error(&self) -> io::Error {
         match self {
             Self::Timeout(msg) => io::Error::new(io::ErrorKind::TimedOut, *msg),
-            Self::Closed { reason: CloseReason::Revoked | CloseReason::PolicyDenied | CloseReason::IdentityMismatch, .. } => {
+            Self::Closed { reason: CloseReason::Revoked | CloseReason::PolicyDenied, .. } => {
                 io::Error::new(io::ErrorKind::PermissionDenied, self.to_string())
+            }
+            Self::Closed { reason: CloseReason::IdentityMismatch, .. } => {
+                io::Error::new(io::ErrorKind::InvalidData, self.to_string())
             }
             Self::Closed { .. } => io::Error::new(io::ErrorKind::ConnectionReset, self.to_string()),
             Self::StreamReset { .. } => io::Error::new(io::ErrorKind::ConnectionReset, self.to_string()),

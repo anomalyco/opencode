@@ -153,6 +153,7 @@ describe("link --server and --standalone without --name", () => {
             urls: ["https://remote.example"],
             paths: { tmp: os.tmpdir() },
             capabilities: { persistentPty: true },
+            experimental: { devices: { p2pPairing: true } },
           })
         }
         if (req.method === "POST" && url.pathname === "/api/pair") {

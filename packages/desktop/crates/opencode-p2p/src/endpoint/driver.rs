@@ -58,9 +58,8 @@ pub(super) struct Driver {
     stun_tx_id: Option<[u8; 12]>,
     pub(super) signal: SignalClient,
     unusable: Arc<AtomicBool>,
-    next_conn_id: u64,
     pub(super) conns: HashMap<u64, ActiveConn>,
-    by_peer_hex: HashMap<String, u64>,
+    by_peer_hex: HashMap<String, Vec<u64>>,
     pub(super) udp_routes: HashMap<SocketAddr, u64>,
     pub(super) poll_buf: Vec<u8>,
     pub(super) sdp_buf: Vec<u8>,
@@ -130,24 +129,13 @@ pub(super) fn run_driver(
     let seed = *identity.seed();
     let ifaces_v4 = stun::discover_local_v4();
     let ifaces_v6 = stun::discover_local_v6();
-    let mut stun_tx_id = None;
-    if let (Some(addr), Some(u4)) = (stun_addr.as_deref(), udp4.as_ref())
-        && let Some(target) = stun::resolve_stun_v4(addr)
-        && let Ok(tx) = random_bytes::<12>()
-    {
-        let req = stun::build_binding_request(&tx);
-        if u4.get().send_to(&req, target).is_ok() {
-            stun_tx_id = Some(tx);
-        }
-    }
-
     let signal = SignalClient::new(relays, identity, KEY_SIGNAL);
     let mut driver = Driver {
         lib,
         engine,
         seed,
-        poller,
-        cmd_tx,
+        poller: Arc::clone(&poller),
+        cmd_tx: cmd_tx.clone(),
         udp4,
         udp4_port,
         udp6,
@@ -155,10 +143,9 @@ pub(super) fn run_driver(
         ifaces_v4,
         ifaces_v6,
         srflx_v4: None,
-        stun_tx_id,
+        stun_tx_id: None,
         signal,
         unusable,
-        next_conn_id: 1,
         conns: HashMap::new(),
         by_peer_hex: HashMap::new(),
         udp_routes: HashMap::new(),
@@ -168,6 +155,15 @@ pub(super) fn run_driver(
     };
 
     boot_tx.send(Ok(())).ok();
+    if let Some(addr) = stun_addr.filter(|_| driver.udp4.is_some()) {
+        let _ = std::thread::Builder::new().name("opencode-p2p-stun".to_owned()).spawn(move || {
+            if let Some(target) = stun::resolve_stun_v4(&addr)
+                && cmd_tx.send(DriverCmd::StunResolved { target }).is_ok()
+            {
+                poller.notify().ok();
+            }
+        });
+    }
     let done = driver.run_loop(cmd_rx);
     driver.shutdown_all();
     if let Some(tx) = done {
@@ -250,8 +246,18 @@ impl Driver {
             DriverCmd::PairLookup { lookup_pub, reply } => {
                 self.signal.send_pair_lookup(lookup_pub, reply);
             }
-            DriverCmd::Dial { server_pub, protocol, endpoint_inner, reply } => {
-                self.dial_conn(server_pub, protocol, endpoint_inner, reply);
+            DriverCmd::StunResolved { target } => {
+                if self.srflx_v4.is_none()
+                    && self.stun_tx_id.is_none()
+                    && let Some(u4) = self.udp4.as_ref()
+                    && let Ok(tx) = random_bytes::<12>()
+                    && u4.get().send_to(&stun::build_binding_request(&tx), target).is_ok()
+                {
+                    self.stun_tx_id = Some(tx);
+                }
+            }
+            DriverCmd::Dial { conn_id, server_pub, protocol, endpoint_inner, reply } => {
+                self.dial_conn(conn_id, server_pub, protocol, endpoint_inner, reply);
             }
             DriverCmd::OpenStream { conn_id, conn_life, reply } => {
                 self.open_stream(conn_id, conn_life, reply);
@@ -309,6 +315,7 @@ impl Driver {
 
     fn dial_conn(
         &mut self,
+        conn_id: u64,
         server_pub: [u8; 32],
         protocol: String,
         endpoint_inner: Arc<EndpointInner>,
@@ -366,8 +373,6 @@ impl Driver {
             self.lib.conn_set_relay_ready(self.engine, handle, true, now_ns);
         }
 
-        let conn_id = self.next_conn_id;
-        self.next_conn_id = self.next_conn_id.wrapping_add(1);
         let peer_hex = hex_encode(&server_pub);
         let closed = Arc::new(AtomicBool::new(false));
         let close_info = Arc::new(Mutex::new(None));
@@ -394,7 +399,7 @@ impl Driver {
             streams: HashMap::new(),
         };
         self.conns.insert(conn_id, active);
-        self.by_peer_hex.insert(peer_hex, conn_id);
+        self.by_peer_hex.entry(peer_hex).or_default().push(conn_id);
         self.drain_conn(conn_id);
     }
 
@@ -515,8 +520,11 @@ impl Driver {
         conn.streams.clear();
         conn.active_streams.store(0, Ordering::Release);
         conn.life = None;
-        if self.by_peer_hex.get(&conn.peer_hex) == Some(&conn_id) {
-            self.by_peer_hex.remove(&conn.peer_hex);
+        if let Some(ids) = self.by_peer_hex.get_mut(&conn.peer_hex) {
+            ids.retain(|&id| id != conn_id);
+            if ids.is_empty() {
+                self.by_peer_hex.remove(&conn.peer_hex);
+            }
         }
         self.udp_routes.retain(|_, &mut cid| cid != conn_id);
         self.lib.conn_free(self.engine, conn.handle);
@@ -678,7 +686,10 @@ impl Driver {
                 }
             }
             SignalEvent::Answer { from_hex, sdp } => {
-                if let Some(&cid) = self.by_peer_hex.get(&from_hex)
+                let cid = self.by_peer_hex.get(&from_hex).and_then(|ids| {
+                    ids.iter().rev().copied().find(|id| self.conns.get(id).is_some_and(|c| !c.connected)).or_else(|| ids.last().copied())
+                });
+                if let Some(cid) = cid
                     && let Some(handle) = self.conns.get(&cid).map(|c| c.handle)
                 {
                     self.lib.conn_on_answer(self.engine, handle, sdp.as_bytes(), now_ns);
@@ -686,7 +697,7 @@ impl Driver {
                 }
             }
             SignalEvent::Offer { from_hex, sdp } | SignalEvent::IceRestart { from_hex, sdp } => {
-                if let Some(&cid) = self.by_peer_hex.get(&from_hex)
+                if let Some(cid) = self.by_peer_hex.get(&from_hex).and_then(|ids| ids.last().copied())
                     && let Some(handle) = self.conns.get(&cid).map(|c| c.handle)
                 {
                     loop {
@@ -708,7 +719,7 @@ impl Driver {
                 }
             }
             SignalEvent::Candidate { from_hex, candidate } => {
-                if let Some(&cid) = self.by_peer_hex.get(&from_hex)
+                if let Some(cid) = self.by_peer_hex.get(&from_hex).and_then(|ids| ids.last().copied())
                     && let Some(handle) = self.conns.get(&cid).map(|c| c.handle)
                 {
                     self.lib.conn_on_remote_candidate(
@@ -721,17 +732,18 @@ impl Driver {
                 }
             }
             SignalEvent::Reject { from_hex, reason, protocol } => {
-                if let Some(&cid) = self.by_peer_hex.get(&from_hex)
-                    && let Some(conn) = self.conns.get(&cid)
-                    && !conn.connected
-                    && protocol.as_deref().is_none_or(|p| p == conn.protocol)
-                {
+                let cid = self.by_peer_hex.get(&from_hex).and_then(|ids| {
+                    ids.iter().rev().copied().find(|id| {
+                        self.conns.get(id).is_some_and(|c| !c.connected && protocol.as_deref().is_none_or(|p| p == c.protocol))
+                    })
+                });
+                if let Some(cid) = cid {
                     self.close_conn(cid, Some(reason));
                 }
             }
             SignalEvent::RelayData { from_key, payload } => {
                 let from_hex = hex_encode(&from_key);
-                if let Some(&cid) = self.by_peer_hex.get(&from_hex)
+                if let Some(cid) = self.by_peer_hex.get(&from_hex).and_then(|ids| ids.last().copied())
                     && let Some(handle) = self.conns.get(&cid).map(|c| c.handle)
                 {
                     self.lib.conn_on_relay(self.engine, handle, &payload, now_ns);

@@ -4,6 +4,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use opencode_api::client::Client;
+use opencode_api::generated::ServerInfo;
 use opencode_local::service_config::Info;
 use opencode_service::delegate;
 use opencode_service::ts_command::TsCommand;
@@ -64,11 +65,24 @@ pub fn run(context: &Context, args: &PairArgs) -> error::Result<()> {
     block_on(pair(&local, args))?
 }
 
+fn p2p_pairing(info: &ServerInfo) -> bool {
+    info.experimental.as_ref().and_then(|exp| exp.devices.as_ref()).and_then(|d| d.p2p_pairing) == Some(true)
+}
+
+async fn server_target(client: &Client, url: Option<&str>) -> error::Result<(Vec<String>, bool)> {
+    let info = client.server_info().await?;
+    let devices = p2p_pairing(&info);
+    let urls = match url {
+        Some(url) => vec![url.to_owned()],
+        None => info.urls,
+    };
+    Ok((urls, devices))
+}
+
 async fn pair_server(context: &Context, args: &PairArgs) -> error::Result<()> {
     let connected = connect(context).await?;
-    let urls = server_urls(&connected.client, args.url.as_deref()).await?;
+    let (urls, devices) = server_target(&connected.client, args.url.as_deref()).await?;
     let pairing = connected.client.server_pair().await?;
-    let devices = pairing.experimental.as_ref().is_some_and(|exp| exp.id.is_some());
     print(&links(&urls, &pairing.code, pairing.expires_in, devices))
 }
 
@@ -80,12 +94,14 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     if args.remote {
         local.assert_remote_allowed(Some(&client)).await?;
     }
-    let urls = match args.remote {
-        true => vec![remote_url(local, &client).await?],
-        false => server_urls(&client, args.url.as_deref()).await?,
+    let (urls, devices) = match args.remote {
+        true => {
+            let (url, devices) = remote_target(local, &client).await?;
+            (vec![url], devices)
+        }
+        false => server_target(&client, args.url.as_deref()).await?,
     };
     let pairing = client.server_pair().await?;
-    let devices = pairing.experimental.as_ref().is_some_and(|exp| exp.id.is_some());
     print(&links(&urls, &pairing.code, pairing.expires_in, devices))?;
     if devices || args.remote || args.url.is_some() {
         return Ok(());
@@ -94,14 +110,6 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
         eprint!("{hint}");
     }
     Ok(())
-}
-
-/// `serverURLs`: the `--url` given, else the server's own URLs.
-pub(crate) async fn server_urls(client: &Client, url: Option<&str>) -> error::Result<Vec<String>> {
-    match url {
-        Some(url) => Ok(vec![url.to_owned()]),
-        None => Ok(client.server_info().await?.urls),
-    }
 }
 
 /// The links, QR code, and (for device pairing invitations) the pairing code below the QR, as TS prints them to stdout.
@@ -212,14 +220,16 @@ fn consent(local: &Local, config: &Info, yes: bool) -> error::Result<bool> {
 
 /// Tunnel attachment runs in the background. Poll `/api/info` until it is ready; get the route from this channel's
 /// service config.
-async fn remote_url(local: &Local, client: &Client) -> error::Result<String> {
-    let attempt = async || -> Option<String> {
+async fn remote_target(local: &Local, client: &Client) -> error::Result<(String, bool)> {
+    let attempt = async || -> Option<(String, bool)> {
         let route = local.config().read().ok()?.remote?.route;
         let hostname = delegate::tunnel_hostname(&local.paths, &route).ok()??;
         let info = client.server_info().await.ok()?;
-        info.urls.into_iter().find(|candidate| {
+        let devices = p2p_pairing(&info);
+        let url = info.urls.into_iter().find(|candidate| {
             opencode_api::js::parse_url(candidate).is_ok_and(|url| url.host_str() == Some(hostname.as_str()))
-        })
+        })?;
+        Some((url, devices))
     };
     let poll = async {
         loop {
