@@ -276,19 +276,8 @@ const putStream = <E1, E2>(
 ) =>
   Effect.gen(function* () {
     const target = yield* host.fileWrite.target(to.name, host.context)
-    const realpath = mode === "write" ? target.environment.files.realpath : undefined
-    // Follow an existing destination symlink so writeStream's atomic rename updates its target instead of replacing the link.
-    const resolved = realpath
-      ? yield* target.environment.files.stat(target.absolute).pipe(
-          Effect.flatMap((info) =>
-            info.type === "symlink" ? realpath(target.absolute) : Effect.succeed(target.absolute),
-          ),
-          Effect.catchTag("Environment.NotFound", () => Effect.succeed(target.absolute)),
-        )
-      : target.absolute
-    const destination =
-      resolved === target.absolute ? target : yield* host.access.resolve({ path: resolved, kind: "file", base: target })
-    if (destination !== target) yield* host.access.authorizeExternal([destination], host.context)
+    // writeStream's atomic rename has to land on the file a link leads to instead of replacing the link.
+    const destination = target.real ?? target
     const targets = destination === target ? [target] : [target, destination]
     return yield* Effect.gen(function* () {
       const content = yield* prepare(destination)
@@ -296,7 +285,7 @@ const putStream = <E1, E2>(
       if (existing?.type === "directory")
         return yield* new Environment.WrongKind({ path: target.absolute, actual: existing.type })
       const status = existing === undefined ? "added" : "modified"
-      yield* host.fileWrite.authorize(targets, host.context)
+      yield* host.fileWrite.authorize(target, host.context)
       if (typeof content === "number") return content
       const result =
         mode === "write"
@@ -348,7 +337,7 @@ const remove = (handle: WholeHandle) =>
     { tool: "delete", input: { path: handle.name } },
     call("unlink", handle.name, (host) =>
       Effect.gen(function* () {
-        const target = yield* host.fileWrite.target(handle.name, host.context)
+        const target = yield* host.fileWrite.target(handle.name, host.context, { links: "entry" })
         yield* Effect.gen(function* () {
           const info = yield* target.environment.files.stat(target.absolute)
           if (info.type === "directory")

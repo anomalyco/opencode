@@ -203,18 +203,28 @@ export const followed = (files: Environment.Files, absolute: string) =>
         ),
   )
 
+// A BunFile's target with its links followed again: the program may have changed them since `Bun.file` was approved.
+const current = (host: Host, target: FileAccess.Target, links: "follow" | "entry" = "follow") =>
+  Effect.gen(function* () {
+    if (!target.environment.files.readlink) return target
+    const next = yield* host.access.resolve({ path: target.absolute, base: target, kind: "file", links })
+    yield* FileAccess.authorizeLinked(host.permission, "external_directory", [next], host.context)
+    return next
+  })
+
 // As in Bun, `delete` removes a file, never a directory. It holds the file's mutation lock, as a patch that deletes
 // a file does.
 const remove = (handle: Handle) =>
   call("unlink", handle.name, (host) =>
     Effect.gen(function* () {
-      const info = yield* handle.target.environment.files.stat(handle.target.absolute)
+      const target = yield* current(host, handle.target, "entry")
+      const info = yield* target.environment.files.stat(target.absolute)
       if (info.type === "directory")
-        return yield* new Environment.WrongKind({ path: handle.target.absolute, actual: info.type })
-      yield* host.fileWrite.authorize(handle.target, host.context)
-      yield* handle.target.environment.files.remove(handle.target.absolute)
+        return yield* new Environment.WrongKind({ path: target.absolute, actual: info.type })
+      yield* host.fileWrite.authorize(target, host.context)
+      yield* target.environment.files.remove(target.absolute)
       // Removing a file builds no diff, so the change is recorded without counts.
-      yield* CodeModeDiffs.record({ file: handle.target.resource, status: "deleted" })
+      yield* CodeModeDiffs.record({ file: target.resource, status: "deleted" })
     }).pipe(host.fileMutation.withLock([handle.target])),
   )
 
@@ -246,7 +256,8 @@ const put = (
 ) =>
   call("open", typeof to === "string" ? to : to.name, (host) =>
     Effect.gen(function* () {
-      const target = typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : to.target
+      const target =
+        typeof to === "string" ? yield* host.fileWrite.target(to, host.context) : yield* current(host, to.target)
       return yield* Effect.gen(function* () {
         const type = yield* typeOf(target.environment.files, target.absolute)
         if (type === "directory") return yield* new Environment.WrongKind({ path: target.absolute, actual: type })
@@ -448,6 +459,7 @@ const glob = (host: Host, given: string, cwd: string, dot: boolean) =>
       kind: "directory",
     })
     yield* host.access.authorizeExternal([target], host.context)
+    yield* FileAccess.authorizeLinked(host.permission, "read", [target], host.context)
     yield* host.permission.assert(
       {
         action: "read",

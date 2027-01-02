@@ -46,7 +46,7 @@ export const requests = Effect.fnUntraced(function* <E>(
   const parsed = scanned.success
   // Directory arguments are relative to the command's working directory on the same machine.
   const directories = yield* Effect.forEach(parsed.directories, (directory) =>
-    access.resolve({ path: directory, base: input.target, kind: "directory" }),
+    access.resolve({ path: directory, base: input.target, kind: "directory", links: "ignore" }),
   )
   const external = FileAccess.externalDirectoryRequest([input.target, ...directories])
   const command =

@@ -151,6 +151,8 @@ export const track = Effect.fnUntraced(function* (input: {
                 ...Permission.invocation(auth.context),
               }
               const aliasOptions = { aliases: FileAccess.aliases([actual]) }
+              yield* FileAccess.authorizeLinked(auth.permission, "external_directory", [actual], auth.context)
+              yield* FileAccess.authorizeLinked(auth.permission, "edit", [actual], auth.context)
               yield* replaces
                 ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
                 : auth.permission.assertNotDenied(request, aliasOptions)
@@ -349,6 +351,7 @@ export const Plugin = {
               })
               if (target && sibling) {
                 yield* access.authorizeExternal([target, sibling], context)
+                yield* FileAccess.authorizeLinked(permission, "edit", [target], context)
                 yield* permission.assert(
                   {
                     action: "edit",

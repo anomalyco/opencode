@@ -99,18 +99,21 @@ export const Plugin = {
               }
               const prepared: Prepared[] = []
               const updates = new Map<string, { target: FileAccess.Target; content: string | null }>()
-              const resolveTarget = Effect.fnUntraced(function* (value: string) {
-                const target = yield* access.resolve({ path: value, kind: "file" })
-                if (!target.externalDirectory) return target
-                yield* access.authorizeExternal([target], context, {
-                  filepath: target.absolute,
-                  parentDir: target.externalDirectory.directory,
-                })
+              const resolveTarget = Effect.fnUntraced(function* (value: string, links: "follow" | "entry" = "follow") {
+                const target = yield* access.resolve({ path: value, kind: "file", links })
+                yield* access.authorizeExternal(
+                  [target],
+                  context,
+                  target.externalDirectory && {
+                    filepath: target.absolute,
+                    parentDir: target.externalDirectory.directory,
+                  },
+                )
                 return target
               })
               for (const hunk of hunks) {
                 yield* Effect.gen(function* () {
-                  const target = yield* resolveTarget(hunk.path)
+                  const target = yield* resolveTarget(hunk.path, hunk.type === "delete" ? "entry" : "follow")
                   const file = FileAccess.key(target)
                   if (hunk.type === "add") {
                     const previous = updates.get(file)

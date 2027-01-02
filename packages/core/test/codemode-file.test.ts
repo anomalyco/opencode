@@ -38,10 +38,13 @@ const context = {
 const allowAll = permissionService({ assert: () => Effect.void, assertNotDenied: () => Effect.void })
 const block = (input: Permission.AssertInput) =>
   Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources }))
-const deny = (blocked: ReadonlyArray<string>) => ({
-  assert: (input: Permission.AssertInput) => (blocked.includes(input.action) ? block(input) : Effect.void),
-  assertNotDenied: () => Effect.void,
+// These policies hold no asks, so what `assert` allows is what isn't denied.
+const policy = (assert: (input: Permission.AssertInput) => Effect.Effect<void, Permission.BlockedError>) => ({
+  assert,
+  assertNotDenied: assert,
 })
+const deny = (blocked: ReadonlyArray<string>) =>
+  policy((input) => (blocked.includes(input.action) ? block(input) : Effect.void))
 const writeAll = (dir: string, entries: Record<string, string | Uint8Array>) =>
   Promise.all(Object.entries(entries).map(([name, data]) => Bun.write(path.join(dir, name), data)))
 
@@ -207,6 +210,7 @@ describe("Code Mode file(path)", () => {
       [path.join(tmp.path, "gone.txt"), "dangling.txt"],
       [path.join(tmp.path, "big.txt"), "big-link.txt"],
       [path.join(tmp.path, "locked.txt"), "plan/escape.txt"],
+      [path.join(tmp.path, "locked.txt"), "plan/unlink.txt"],
       [path.join(outside.path, "ext.txt"), "ext-link.txt"],
     ]
     await Promise.all(links.map(([to, name]) => fs.symlink(to, path.join(tmp.path, name))))
@@ -249,13 +253,20 @@ describe("Code Mode file(path)", () => {
     await run(tmp.path, `await file("link.txt").delete(); return true`)
     expect([await isLink("link.txt"), await Bun.file(path.join(tmp.path, "target.txt")).text()]).toEqual([null, "SRC"])
 
-    const planOnly = {
-      assert: (input: Permission.AssertInput) =>
-        input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
-      assertNotDenied: () => Effect.void,
-    }
-    expect(await checkDenied(tmp.path, planOnly, [`file("plan/escape.txt").write(file("src.txt"))`])).toEqual([true])
-    expect(await checkDenied(tmp.path, deny(["external_directory"]), [`file("ext-link.txt").write(file("src.txt"))`])).toEqual([true])
+    const planOnly = policy((input) =>
+      input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
+    )
+    const mutations = (name: string) => [
+      ...["write", "append"].flatMap((op) => [`file("${name}").${op}(file("src.txt"))`, `file("${name}").${op}("x")`]),
+      `Bun.write("${name}", "x")`,
+      `Bun.file("${name}").then((f) => f.write("x"))`,
+    ]
+    const all = [true, true, true, true, true, true]
+    expect(await checkDenied(tmp.path, planOnly, mutations("plan/escape.txt"))).toEqual(all)
+    expect(await checkDenied(tmp.path, deny(["external_directory"]), mutations("ext-link.txt"))).toEqual(all)
+    // Deleting a link leaves the file behind it alone, so only the link's own rules apply.
+    await run(tmp.path, `await file("plan/unlink.txt").delete(); return true`, permissionService(planOnly), codeModeServices(tmp.path, planOnly))
+    expect(await isLink("plan/unlink.txt")).toBe(null)
     expect([await Bun.file(path.join(tmp.path, "locked.txt")).text(), await Bun.file(path.join(outside.path, "ext.txt")).text()]).toEqual(["keep", "ext"])
   })
 
@@ -609,8 +620,9 @@ describe("Code Mode file(path)", () => {
     }))
     expect(await run(tmp.path, `return await file("dst.txt").append(file("src.txt"))`, allowAll, services)).toBe(5)
     expect(await Bun.file(path.join(tmp.path, "dst.txt")).text()).toBe("012345")
-    // One stat in copy() to reject directories and detect status, plus one inside FileMutation.appendStream (not 5).
-    expect(dstStats).toHaveLength(2)
+    // One stat to follow links, one in copy() to reject directories and detect status, plus one inside
+    // FileMutation.appendStream (not 5).
+    expect(dstStats).toHaveLength(3)
   })
 
   test("fetch streams file() across redirects, cancels unconsumed streams, and keeps Bun.file()", async () => {

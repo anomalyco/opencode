@@ -464,7 +464,8 @@ export const Plugin = {
                   : undefined
               // An edit that cannot apply has nothing to approve: report a policy denial, but never ask.
               if (preview) yield* fileWrite.authorize(target, context, preview)
-              else
+              else {
+                yield* FileAccess.authorizeLinked(permission, "edit", [target], context)
                 yield* permission.assertNotDenied(
                   {
                     action: "edit",
@@ -474,34 +475,31 @@ export const Plugin = {
                   },
                   { aliases: FileAccess.aliases([target]) },
                 )
+              }
+              const readable = FileAccess.authorizeLinked(permission, "read", [target], context).pipe(
+                Effect.andThen(
+                  permission.allows(
+                    {
+                      action: "read",
+                      resources: [target.resource],
+                      save: ["*"],
+                      ...Permission.invocation(context),
+                    },
+                    { aliases: FileAccess.aliases([target]) },
+                  ),
+                ),
+                Effect.catchTag("Permission.BlockedError", () => Effect.succeed(false)),
+              )
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows(
-                  {
-                    action: "read",
-                    resources: [target.resource],
-                    save: ["*"],
-                    ...Permission.invocation(context),
-                  },
-                  { aliases: FileAccess.aliases([target]) },
-                )
-                const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
+                const hint = (yield* readable) ? missHint(source, input.oldString, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
                 })
               }
               if (replacements > 1 && input.replaceAll !== true) {
                 // Match snippets show file contents, so only when reading this file is already allowed.
-                const readable = yield* permission.allows(
-                  {
-                    action: "read",
-                    resources: [target.resource],
-                    save: ["*"],
-                    ...Permission.invocation(context),
-                  },
-                  { aliases: FileAccess.aliases([target]) },
-                )
-                const hint = readable ? matchHint(source, matches) : undefined
+                const hint = (yield* readable) ? matchHint(source, matches) : undefined
                 return yield* new ToolFailure({
                   message: `Found ${replacements} matches for oldString in ${input.path}, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.${hint ? `\n\n${hint}` : ""}`,
                 })

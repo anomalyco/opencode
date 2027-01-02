@@ -204,6 +204,11 @@ Shell resources remain raw command text and are not home-expanded.
   best effort, so prefer a narrow shell allowlist instead of patterns intended to recognize every dangerous command.
 </Callout>
 
+Rules match a path as written, including when it goes through a symlink. A deny
+rule also applies to the file or directory a symlink leads to, so a link can't be
+used to read or change something you denied. Shell commands are not checked this
+way.
+
 Relative mutation paths may leave the active Location while remaining inside
 its project worktree. Explicit external paths are canonicalized before matching,
 so authorize only trusted directory boundaries.

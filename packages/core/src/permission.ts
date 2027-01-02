@@ -56,6 +56,8 @@ export interface AssertOptions {
   readonly aliases?: Aliases
   /** Base directory for resolving relative `read`/`edit` resources when `aliases` is omitted. */
   readonly directory?: AbsolutePath
+  /** Judges the configured rules alone, without evaluate hooks or the refusal of unattended asks. For `assertNotDenied`. */
+  readonly rulesOnly?: boolean
 }
 
 /** The requester fields of a permission request made by a tool call. */
@@ -351,6 +353,7 @@ const layer = Layer.effect(
         return { effect: "deny" as const, policy: base }
       const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
+      if (assertOptions?.rulesOnly) return { effect: "allow" as const, policy: base }
       const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
       const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
       const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)

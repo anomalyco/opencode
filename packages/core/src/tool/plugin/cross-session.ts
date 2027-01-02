@@ -110,11 +110,11 @@ export const Plugin = {
                 kind: "directory",
                 base: { absolute: from.location.directory, environment: { id: environment.id } },
               })
-              if (target.externalDirectory) {
-                const worktrees = yield* ctx.worktree.list({ projectID: ctx.location.project.id })
-                if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
-                  yield* access.authorizeExternal([target], context)
-              }
+              const worktrees = target.externalDirectory
+                ? yield* ctx.worktree.list({ projectID: ctx.location.project.id })
+                : []
+              if (!worktrees.some((worktree) => FSUtil.contains(worktree.directory, directory)))
+                yield* access.authorizeExternal([target], context)
               yield* permission.assert({
                 action: "opencode_session_create",
                 resources: [directory],

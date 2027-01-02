@@ -27,6 +27,7 @@ export interface Interface {
   readonly target: (
     file: string,
     context: FileAccess.Invocation,
+    options?: Pick<FileAccess.ResolveInput, "links">,
   ) => Effect.Effect<FileAccess.Target, Environment.Failed | Permission.Error | SessionErrors.NotFoundError>
   /** Request edit approval for resolved targets, showing the changes when they are known. */
   readonly authorize: (
@@ -60,6 +61,7 @@ export const authorize = Effect.fn("FileWrite.authorize")(function* (
   preview?: Parameters<Interface["authorize"]>[2],
 ) {
   const targets = "resource" in target ? [target] : target
+  yield* FileAccess.authorizeLinked(permission, "edit", targets, context)
   yield* permission.assert(
     {
       action: "edit",
@@ -95,8 +97,12 @@ const layer = Layer.effect(
     const formatter = yield* Formatter.Service
     const permission = yield* Permission.Service
 
-    const target = Effect.fn("FileWrite.target")(function* (file: string, context: FileAccess.Invocation) {
-      const target = yield* access.resolve({ path: file, kind: "file" })
+    const target = Effect.fn("FileWrite.target")(function* (
+      file: string,
+      context: FileAccess.Invocation,
+      options?: Pick<FileAccess.ResolveInput, "links">,
+    ) {
+      const target = yield* access.resolve({ path: file, kind: "file", ...options })
       yield* access.authorizeExternal([target], context)
       return target
     })
