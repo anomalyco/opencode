@@ -173,7 +173,12 @@ macro_rules! load_sym {
     }};
 }
 
-static LOADED_LIB: OnceLock<Result<Arc<BloodP2pLib>, Vec<String>>> = OnceLock::new();
+enum LoadFailure {
+    Unavailable(Vec<String>),
+    AbiMismatch { expected: u32, got: u32 },
+}
+
+static LOADED_LIB: OnceLock<Result<Arc<BloodP2pLib>, LoadFailure>> = OnceLock::new();
 
 /// Returns whether a compatible `libblood_p2p` can be dynamically loaded on this machine.
 pub fn is_library_available() -> bool {
@@ -184,12 +189,20 @@ pub fn is_library_available() -> bool {
 pub(crate) fn load_lib() -> Result<Arc<BloodP2pLib>, P2pError> {
     let cached = LOADED_LIB.get_or_init(|| match load_lib_uncached() {
         Ok(lib) => Ok(Arc::new(lib)),
-        Err(P2pError::LibraryUnavailable { tried }) => Err(tried),
-        Err(other) => Err(vec![other.to_string()]),
+        Err(P2pError::AbiMismatch { expected, got }) => {
+            Err(LoadFailure::AbiMismatch { expected, got })
+        }
+        Err(P2pError::LibraryUnavailable { tried }) => Err(LoadFailure::Unavailable(tried)),
+        Err(other) => Err(LoadFailure::Unavailable(vec![other.to_string()])),
     });
     match cached {
         Ok(lib) => Ok(Arc::clone(lib)),
-        Err(tried) => Err(P2pError::LibraryUnavailable { tried: tried.clone() }),
+        Err(LoadFailure::AbiMismatch { expected, got }) => {
+            Err(P2pError::AbiMismatch { expected: *expected, got: *got })
+        }
+        Err(LoadFailure::Unavailable(tried)) => {
+            Err(P2pError::LibraryUnavailable { tried: tried.clone() })
+        }
     }
 }
 

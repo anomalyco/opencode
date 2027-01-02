@@ -8,6 +8,7 @@ import {
   type DeviceInfo,
   type DevicePairResult,
   type DeviceStatus,
+  type ServerInfo,
 } from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { Effect, Option } from "effect"
@@ -26,6 +27,7 @@ export interface DeviceClient {
     options?: { readonly signal?: AbortSignal },
   ) => Promise<DevicePairResult>
   readonly remove: (input: { readonly id: string }, options?: { readonly signal?: AbortSignal }) => Promise<void>
+  readonly info: (options?: { readonly signal?: AbortSignal }) => Promise<ServerInfo>
 }
 
 export const ensureDeviceClient = Effect.fn("cli.device.client")(function* () {
@@ -55,6 +57,7 @@ export function createDeviceClient(endpoint: Endpoint, fetcher?: typeof fetch): 
     remove: async (input, options) => {
       await client.experimental.device.remove({ id: input.id }, options)
     },
+    info: (options) => client.server.info(options),
   }
 }
 
@@ -68,9 +71,13 @@ export function isWorkerDevice(device: Pick<DeviceInfo, "capability">): boolean 
 }
 
 export function deviceDisplayName(device: Pick<DeviceInfo, "id" | "name" | "workerName" | "capability" | "legacy">) {
-  if (device.name != null && device.name.trim().length > 0) return device.name
-  if (deviceRoleLabel(device) === "worker") return device.workerName ?? device.id
-  return "Client"
+  const name = device.name != null && device.name.trim().length > 0 ? device.name : undefined
+  if (deviceRoleLabel(device) === "worker") {
+    const worker = device.workerName != null && device.workerName.trim().length > 0 ? device.workerName.trim() : undefined
+    if (worker && name && name.trim() !== worker) return `${name} (${worker})`
+    return worker ?? name ?? device.id
+  }
+  return name ?? "Client"
 }
 
 export function formatDeviceList(devices: ReadonlyArray<DeviceInfo>, now = Date.now()) {
@@ -149,6 +156,7 @@ export function formatDeviceError(error: unknown, id?: string) {
     return `No device ${JSON.stringify(id ?? error.device)}.`
   }
   if (isConflictError(error)) {
+    if (error.message.trim().length > 0) return error.message
     const target = id ?? error.resource
     const label = target === undefined ? "This device" : `Device ${JSON.stringify(target)}`
     const removeCmd = target === undefined ? "opencode link remove <id>" : `opencode link remove ${target}`

@@ -90,6 +90,26 @@ enum EndpointSlot {
 struct EndpointEntry {
     relays: Vec<String>,
     slot: EndpointSlot,
+    active_pairs: usize,
+}
+
+struct PairLease<'a> {
+    client: &'a P2pClient,
+    client_seed: [u8; 32],
+    endpoint: P2pEndpoint,
+}
+
+impl Drop for PairLease<'_> {
+    fn drop(&mut self) {
+        let mut st = self.client.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entries) = st.endpoints.get_mut(&self.client_seed)
+            && let Some(entry) = entries.iter_mut().find(|e| {
+                matches!(&e.slot, EndpointSlot::Ready(ep) if ep.same_endpoint(&self.endpoint))
+            })
+        {
+            entry.active_pairs = entry.active_pairs.saturating_sub(1);
+        }
+    }
 }
 
 enum EndpointBindResult {
@@ -155,8 +175,10 @@ impl P2pClient {
         platform: &str,
     ) -> Result<EnrolledServer, P2pError> {
         let normalized = normalize_relays(relays);
-        let (ep, existed) = self.get_or_bind_endpoint(*client_seed, normalized.clone())?;
+        let (ep, existed) = self.get_or_bind_endpoint(*client_seed, normalized.clone(), true)?;
+        let lease = PairLease { client: self, client_seed: *client_seed, endpoint: ep.clone() };
         let res = pair_on_endpoint(&ep, code, &normalized, role, name, platform);
+        drop(lease);
         if !ep.is_usable() {
             self.evict_unusable_endpoint(client_seed, &ep);
         } else if res.is_err() && !existed {
@@ -225,8 +247,18 @@ impl P2pClient {
         let conn = self.get_or_connect(target, timeout)?;
         match conn.open_stream() {
             Ok(stream) => Ok(stream),
-            Err(P2pError::Closed { .. }) => {
+            Err(P2pError::Closed { reason, retryable }) => {
                 self.invalidate_if_same(&target.conn_key(), &conn);
+                if !retryable
+                    || matches!(
+                        reason,
+                        CloseReason::Revoked
+                            | CloseReason::PolicyDenied
+                            | CloseReason::IdentityMismatch
+                    )
+                {
+                    return Err(P2pError::Closed { reason, retryable });
+                }
                 let rem = deadline.saturating_duration_since(Instant::now());
                 if rem.is_zero() {
                     return Err(P2pError::Timeout("p2p open_stream"));
@@ -335,6 +367,7 @@ impl P2pClient {
         &self,
         client_seed: [u8; 32],
         relays: Vec<String>,
+        for_pair: bool,
     ) -> Result<(P2pEndpoint, bool), P2pError> {
         loop {
             let mut dead_eps = Vec::new();
@@ -370,6 +403,9 @@ impl P2pClient {
                         match &entries[idx].slot {
                             EndpointSlot::Ready(ep) => {
                                 let ep = ep.clone();
+                                if for_pair {
+                                    entries[idx].active_pairs += 1;
+                                }
                                 drop(st);
                                 for dead in dead_eps {
                                     dead.shutdown_wait(Duration::from_millis(200));
@@ -386,6 +422,7 @@ impl P2pClient {
                         entries.push(EndpointEntry {
                             relays: relays.clone(),
                             slot: EndpointSlot::Binding(Arc::clone(&gate)),
+                            active_pairs: usize::from(for_pair),
                         });
                         drop(st);
                         for dead in dead_eps {
@@ -413,6 +450,22 @@ impl P2pClient {
                         EndpointBindResult::Ready(ep) if ep.is_usable() => {
                             let ep = ep.clone();
                             drop(res);
+                            if for_pair {
+                                let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                let leased = st
+                                    .endpoints
+                                    .get_mut(&client_seed)
+                                    .and_then(|entries| {
+                                        entries.iter_mut().find(|e| {
+                                            matches!(&e.slot, EndpointSlot::Ready(cur) if cur.same_endpoint(&ep))
+                                        })
+                                    })
+                                    .map(|entry| entry.active_pairs += 1)
+                                    .is_some();
+                                if !leased {
+                                    break;
+                                }
+                            }
                             ep.add_relays(&safe_relays);
                             return Ok((ep, true));
                         }
@@ -511,7 +564,8 @@ impl P2pClient {
                 && let Some(entries) = st.endpoints.get_mut(client_seed)
             {
                 if let Some(pos) = entries.iter().position(|e| {
-                    matches!(&e.slot, EndpointSlot::Ready(ep) if ep.same_endpoint(target_ep))
+                    e.active_pairs == 0
+                        && matches!(&e.slot, EndpointSlot::Ready(ep) if ep.same_endpoint(target_ep))
                 }) && let EndpointSlot::Ready(ep) = entries.swap_remove(pos).slot
                 {
                     found = Some(ep);
@@ -552,7 +606,7 @@ impl P2pClient {
             return Err(P2pError::Timeout("p2p connect"));
         }
         let relays = normalize_relays(&target.relays);
-        let (ep, _) = match self.get_or_bind_endpoint(target.client_seed, relays) {
+        let (ep, _) = match self.get_or_bind_endpoint(target.client_seed, relays, false) {
             Ok(pair) => pair,
             Err(err) => {
                 self.finish_dial_err(&key, &gate, DialResult::Failed(err.to_string()));
@@ -564,11 +618,20 @@ impl P2pClient {
             return Err(P2pError::Closed { reason: CloseReason::LocalClose, retryable: false });
         }
         let res = ep.connect(target.server_pub, HTTP_ALPN, rem);
-        if !ep.is_usable() {
+        let evicted = !ep.is_usable();
+        if evicted {
             self.evict_unusable_endpoint(&target.client_seed, &ep);
         }
 
         match res {
+            Ok(conn) if evicted || conn.is_closed() => {
+                let (reason, retryable) =
+                    conn.close_reason().unwrap_or((CloseReason::Shutdown, true));
+                conn.abort(CloseReason::Shutdown);
+                drop(conn);
+                self.finish_dial_err(&key, &gate, DialResult::Closed { reason, retryable });
+                Err(P2pError::Closed { reason, retryable })
+            }
             Ok(conn) => {
                 let stored = {
                     let mut st = self.state.lock().unwrap_or_else(PoisonError::into_inner);

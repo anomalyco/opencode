@@ -131,7 +131,7 @@ pub fn bare_server_address(value: &str) -> Option<String> {
 const MAX_RELAYS: usize = 16;
 
 /// Validates a `ws://` or `wss://` relay URL without credentials, whitespace, or fragment.
-fn relay_url(value: &str) -> Option<String> {
+pub fn relay_url(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty()
         || trimmed.len() > MAX_URI_LEN
@@ -193,7 +193,7 @@ pub fn pairing_link(value: &str) -> Option<Link> {
         let v: Value = serde_json::from_str(trimmed).ok()?;
         let code = v["code"].as_str()?;
         let urls = match v.get("urls") {
-            None => Vec::new(),
+            None | Some(Value::Null) => Vec::new(),
             Some(raw) => {
                 let list = raw.as_array()?;
                 if list.iter().any(|u| !u.is_string()) {
@@ -225,7 +225,7 @@ pub fn pairing_link(value: &str) -> Option<Link> {
             }
         }
         let name = match v.get("name") {
-            None => None,
+            None | Some(Value::Null) => None,
             Some(name) => Some(name.as_str()?.to_owned()),
         };
         return Some(Link { urls, relays, code: code.to_owned(), name });

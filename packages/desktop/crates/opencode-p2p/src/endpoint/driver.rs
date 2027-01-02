@@ -177,21 +177,14 @@ pub(super) fn run_driver(
         }
     };
 
-    let (udp4_raw, udp4_port) = match bind_udp4() {
-        Ok(pair) => pair,
-        Err(err) => {
-            lib.ep_free(ep);
-            boot_tx.send(Err(err)).ok();
-            return;
+    let (udp4, udp4_port, udp4_err) = match bind_udp4() {
+        Ok((s, port)) => {
+            match Polled::add(Arc::clone(&poller), s, |u| u, Event::readable(KEY_UDP4)) {
+                Ok(p) => (Some(p), port, None),
+                Err(err) => (None, 0, Some(P2pError::Io(err))),
+            }
         }
-    };
-    let udp4 = match Polled::add(Arc::clone(&poller), udp4_raw, |s| s, Event::readable(KEY_UDP4)) {
-        Ok(p) => Some(p),
-        Err(err) => {
-            lib.ep_free(ep);
-            boot_tx.send(Err(P2pError::Io(err))).ok();
-            return;
-        }
+        Err(err) => (None, 0, Some(err)),
     };
     let (udp6, udp6_port) = match bind_udp6() {
         Some((s, port)) => {
@@ -202,6 +195,15 @@ pub(super) fn run_driver(
         }
         None => (None, 0),
     };
+    if udp4.is_none()
+        && udp6.is_none()
+        && relays.is_empty()
+        && let Some(err) = udp4_err
+    {
+        lib.ep_free(ep);
+        boot_tx.send(Err(err)).ok();
+        return;
+    }
 
     let local_addrs_buf = encode_local_addrs(udp4_port, udp6_port);
     lib.ep_set_local_addrs(ep, &local_addrs_buf, &[], now_ns);
@@ -311,14 +313,23 @@ impl Driver {
             self.flush_all_tx();
             self.drain_ep();
             // Flush outbound WS actions just emitted by `bp_ep_poll` (and any immediate replies).
+            let mut ws_more = false;
             for _ in 0..4 {
-                if !self.pump_ws() {
+                let (had_events, more_reads) = self.pump_ws();
+                ws_more = more_reads;
+                if !had_events {
                     break;
                 }
                 self.drain_ep();
             }
 
-            let timeout = self.compute_wait_timeout();
+            // Never sleep in `poller.wait` while inbound WS frames remain buffered after hitting
+            // `MAX_READS_PER_POLL` or outbound frames were queued during the final `drain_ep()`.
+            let timeout = if ws_more || self.ws.has_unflushed_enqueue() {
+                Some(Duration::ZERO)
+            } else {
+                self.compute_wait_timeout()
+            };
             events.clear();
             match self.poller.wait(&mut events, timeout) {
                 Ok(_) => {
@@ -611,11 +622,11 @@ impl Driver {
         }
     }
 
-    fn pump_ws(&mut self) -> bool {
+    fn pump_ws(&mut self) -> (bool, bool) {
         self.ws_events.clear();
-        self.ws.poll(&self.poller, &mut self.ws_events);
+        let more_reads = self.ws.poll(&self.poller, &mut self.ws_events);
         if self.ws_events.is_empty() {
-            return false;
+            return (false, more_reads);
         }
         let now_ns = now_mono_ns();
         for ev in self.ws_events.drain(..) {
@@ -634,7 +645,7 @@ impl Driver {
                 }
             }
         }
-        true
+        (true, more_reads)
     }
 
     pub(super) fn close_conn(&mut self, conn_id: u64, abort_reason: Option<CloseReason>) {
@@ -654,8 +665,8 @@ impl Driver {
 
     pub(super) fn finalize_conn(&mut self, conn_id: u64, reason: CloseReason, retryable: bool, timed_out: bool) {
         let Some(conn) = self.conns.remove(&conn_id) else { return };
-        conn.closed.store(true, Ordering::Release);
         *conn.close_info.lock().unwrap_or_else(PoisonError::into_inner) = Some((reason, retryable));
+        conn.closed.store(true, Ordering::Release);
         for (_, reply) in conn.waiters {
             let err = if timed_out {
                 P2pError::Timeout("p2p connect")

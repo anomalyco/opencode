@@ -30,28 +30,33 @@ export function formatPairOutput(input: {
   readonly relays?: ReadonlyArray<string>
 }) {
   const devices = input.devices === true
-  const relays = customRelays(input.relays)
+  const relays = devices ? customRelays(input.relays) : undefined
   const links = input.urls.map((url) => new URL(`/auth/connect/${input.code}`, url).href)
   // Prefer reachable non-loopback URLs in the QR code so scanning devices do not dial themselves.
   // With device pairing (devices flag on), fall back to all URLs including loopback when none are non-loopback.
   const remote = input.urls.filter((url) => !isLoopback(new URL(url).hostname))
   const qrUrls = devices ? (remote.length > 0 ? remote : input.urls) : remote
+  const showQr = devices || qrUrls.length > 0
+  const qrPayload = showQr
+    ? JSON.stringify({
+        code: input.code,
+        ...(qrUrls.length > 0 ? { urls: qrUrls } : {}),
+        ...(relays ? { relays } : {}),
+      })
+    : undefined
   return (
     [
       "",
       `  Open a link to connect. Links work once and expire in ${Math.round(input.expiresIn / 60)} minutes.`,
       "",
       ...(links.length ? links.map((link) => `  ${link}`) : ["  (no server URLs)"]),
-      ...(qrUrls.length
+      ...(qrPayload
         ? [
             "",
             // renderUnicodeCompact separates rows with "\n" on every platform, so splitting on EOL ("\r\n" on Windows) indents only the first row.
-            renderUnicodeCompact(
-              JSON.stringify(relays ? { code: input.code, urls: qrUrls, relays } : { code: input.code, urls: qrUrls }),
-              {
-                border: 2,
-              },
-            )
+            renderUnicodeCompact(qrPayload, {
+              border: 2,
+            })
               .split("\n")
               .map((line) => "  " + line)
               .join(EOL),
@@ -63,14 +68,64 @@ export function formatPairOutput(input: {
   )
 }
 
+function shellQuote(value: string) {
+  if (/^[A-Za-z0-9_-]+$/.test(value)) return value
+  return `'${value.replaceAll("'", "'\\''")}'`
+}
+
+function validRelayUrl(raw: string) {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("#")) return undefined
+  if (!URL.canParse(trimmed)) return undefined
+  const parsed = new URL(trimmed)
+  if (parsed.protocol !== "ws:" && parsed.protocol !== "wss:") return undefined
+  if (parsed.username || parsed.password || !parsed.hostname) return undefined
+  return trimmed
+}
+
+function validRemoteServerUrl(raw: string) {
+  const trimmed = raw.trim().replace(/\/+$/, "")
+  if (!trimmed || /\s/.test(trimmed) || trimmed.includes("#") || trimmed.includes("?")) return undefined
+  if (!URL.canParse(trimmed)) return undefined
+  const parsed = new URL(trimmed)
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return undefined
+  if (parsed.username || parsed.password || !parsed.hostname || isLoopback(parsed.hostname)) return undefined
+  return trimmed
+}
+
+export function formatWorkerJoinHint(
+  code: string,
+  info: {
+    readonly urls: ReadonlyArray<string>
+    readonly experimental?: {
+      readonly devices?: { readonly p2pPairing?: boolean; readonly relays?: ReadonlyArray<string> }
+    }
+  },
+) {
+  const p2pPairing = info.experimental?.devices?.p2pPairing
+  if (p2pPairing === true) {
+    const relay = customRelays(info.experimental?.devices?.relays)?.map(validRelayUrl).find(Boolean)
+    if (relay) return `opencode-link join --relay ${shellQuote(relay)} -- ${shellQuote(code)}`
+    return undefined
+  }
+  if (p2pPairing === false) {
+    const server = info.urls.map(validRemoteServerUrl).find(Boolean)
+    if (server) return `opencode-link join --server ${shellQuote(server)} -- ${shellQuote(code)}`
+  }
+  return undefined
+}
+
 const addWorker = Effect.fn("cli.link.add")(function* (name: string) {
   const client = yield* ensureDeviceClient()
   const invited = yield* Effect.tryPromise({
     try: (signal) => client.add({ name }, { signal }),
     catch: (cause) => cause,
   })
-  // Print only the pairing code (no QR, no /auth/connect URL), suitable for pasting into `opencode-link join`.
+  // Print only the pairing code to stdout, suitable for pasting or scripting into `opencode-link join`.
   process.stdout.write(invited.code + EOL)
+  const info = yield* Effect.tryPromise((signal) => client.info({ signal })).pipe(Effect.option)
+  const hint = Option.isSome(info) ? formatWorkerJoinHint(invited.code, info.value) : undefined
+  if (hint) process.stderr.write(hint + EOL)
 })
 
 export default Runtime.handler(
@@ -154,7 +209,7 @@ export default Runtime.handler(
 export const remoteWarning = [
   "This will expose your OpenCode server to the internet.",
   "Traffic is end-to-end encrypted, and access is limited to paired devices and your server password.",
-  "To pair locally instead, run `opencode link` without the --remote flag.",
+  "To pair without enabling remote access, run `opencode link` without the --remote flag.",
 ].join(EOL)
 
 export interface RemoteConsentPrompt {
@@ -184,12 +239,12 @@ export const remoteConsent = Effect.fn("cli.pair.remote-consent")(function* (
   if (!input.yes) {
     const accepted = yield* Effect.promise(terminal.confirm)
     if (isCancel(accepted)) {
-      cancel("Remote access was not enabled. To pair locally, run `opencode link`.")
+      cancel("Remote access was not enabled. Run `opencode link` to pair without it.")
       process.exitCode = 130
       return false
     }
     if (accepted !== true) {
-      log.info("Remote access was not enabled. To pair locally, run `opencode link`.")
+      log.info("Remote access was not enabled. Run `opencode link` to pair without it.")
       return false
     }
   }

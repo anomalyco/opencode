@@ -99,7 +99,7 @@ impl StreamShared {
     pub(crate) fn push_rx(&self, data: Vec<u8>) {
         let waker = {
             let mut st = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if st.remote_eof || st.rx_error.is_some() || st.local_reset {
+            if st.remote_eof || st.rx_error.is_some() || st.local_reset || st.handle_dropped {
                 return;
             }
             if !data.is_empty() {
@@ -177,7 +177,7 @@ impl StreamShared {
                 let was_full = st.tx_queued_bytes >= MAX_TX_QUEUE_BYTES;
                 st.tx_queued_bytes = st.tx_queued_bytes.saturating_sub(frame.len());
                 self.condvar.notify_all();
-                if was_full && (st.tx_queued_bytes < MAX_TX_QUEUE_BYTES || st.tx_queue.is_empty()) {
+                if st.tx_queue.is_empty() || (was_full && st.tx_queued_bytes < MAX_TX_QUEUE_BYTES) {
                     wake = st.waker.clone();
                 }
             }
@@ -206,7 +206,7 @@ impl StreamShared {
             && (st.local_reset
                 || (st.tx_queue.is_empty()
                     && !st.fin_pending
-                    && (st.remote_eof || st.rx_error.is_some())))
+                    && (st.remote_eof || st.rx_error.is_some() || st.local_half_closed)))
     }
 }
 
@@ -497,7 +497,16 @@ impl P2pStream {
     fn wait_tx_drained(&self) -> io::Result<()> {
         let mut st = self.shared.inner.lock().unwrap_or_else(PoisonError::into_inner);
         if st.nonblocking {
-            return Ok(());
+            if st.tx_queue.is_empty() {
+                return Ok(());
+            }
+            if let Some(err) = &st.rx_error {
+                return Err(err.to_io_error());
+            }
+            if st.cancelled {
+                return Err(io::Error::new(ErrorKind::Interrupted, "p2p stream cancelled"));
+            }
+            return Err(ErrorKind::WouldBlock.into());
         }
         let deadline = st.write_timeout.map(|d| Instant::now() + d);
         while !st.tx_queue.is_empty() {
@@ -628,9 +637,14 @@ impl Drop for P2pStream {
             st.rx_offset = 0;
             if st.local_reset {
                 DropAction::Evict
-            } else if !st.remote_eof && st.rx_error.is_none() {
-                // Abandoned while remote is still sending: reset both directions so the peer stops
-                // transmitting and buffered RX/TX state is reclaimed immediately.
+            } else if !st.remote_eof
+                && st.rx_error.is_none()
+                && !st.local_half_closed
+                && st.tx_queue.is_empty()
+            {
+                // Abandoned while remote is still sending with no pending outbound frames (such as
+                // a queued WS Close frame) or graceful half-close: reset both directions so the
+                // peer stops transmitting and buffered RX/TX state is reclaimed immediately.
                 st.local_reset = true;
                 st.local_half_closed = true;
                 st.tx_queue.clear();

@@ -56,6 +56,7 @@ pub struct PairIssued {
     pub expires_in: u64,
     pub urls: Vec<String>,
     pub relays: Vec<String>,
+    pub p2p_pairing: bool,
     pub hostname: Option<String>,
     pub version: Option<String>,
 }
@@ -64,6 +65,7 @@ pub struct PairIssued {
 pub struct ServerPairInfo {
     pub urls: Vec<String>,
     pub relays: Vec<String>,
+    pub p2p_pairing: bool,
     pub hostname: Option<String>,
     pub version: Option<String>,
 }
@@ -210,6 +212,7 @@ pub fn parse_pair_response(value: &Value, info: ServerPairInfo) -> Option<PairIs
         expires_in,
         urls: info.urls,
         relays: info.relays,
+        p2p_pairing: info.p2p_pairing,
         hostname: info.hostname,
         version: info.version,
     })
@@ -229,15 +232,12 @@ pub fn parse_server_pair_info(value: &Value) -> ServerPairInfo {
             .unwrap_or_default()
     };
     let urls = string_list(value.get("urls"));
-    let relays = string_list(
-        value
-            .get("experimental")
-            .and_then(|v| v.get("devices"))
-            .and_then(|v| v.get("relays")),
-    );
+    let devices = value.get("experimental").and_then(|v| v.get("devices"));
+    let relays = string_list(devices.and_then(|v| v.get("relays")));
+    let p2p_pairing = devices.and_then(|v| v.get("p2pPairing")).and_then(Value::as_bool).unwrap_or(false);
     let hostname = non_empty_str(value.get("hostname"));
     let version = non_empty_str(value.get("version"));
-    ServerPairInfo { urls, relays, hostname, version }
+    ServerPairInfo { urls, relays, p2p_pairing, hostname, version }
 }
 
 pub fn parse_pair_status(value: &Value) -> PairPollOutcome {

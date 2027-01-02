@@ -66,7 +66,7 @@ fn step_redeem(url: &str, outcome: Result<SecretString, bool>, expired: &mut boo
 #[cfg(target_arch = "wasm32")]
 async fn redeem_in_turn(link: &Link) -> Redeemed {
     let mut expired = false;
-    for url in &link.urls {
+    for url in link.urls.iter().take(MAX_REDEEM_URLS) {
         let outcome = connect(url, &link.code).await;
         if let Some(redeemed) = step_redeem(url, outcome, &mut expired) {
             return redeemed;
@@ -78,7 +78,7 @@ async fn redeem_in_turn(link: &Link) -> Redeemed {
 #[cfg(not(target_arch = "wasm32"))]
 fn redeem_at_once(link: &Link) -> Redeemed {
     let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<SecretString, bool>)>();
-    for (i, url) in link.urls.iter().enumerate() {
+    for (i, url) in link.urls.iter().take(MAX_REDEEM_URLS).enumerate() {
         let (tx, url, code) = (tx.clone(), url.clone(), link.code.clone());
         std::thread::spawn(move || {
             tx.send((i, opencode_kit::async_task::block_on_fast(connect(&url, &code)))).ok();
@@ -131,6 +131,7 @@ fn redeem_at_once(link: &Link) -> Redeemed {
 }
 
 /// Maximum response body accepted from `/auth/connect/<code>` (matching `opencode_kit::pairing`).
+const MAX_REDEEM_URLS: usize = 16;
 const MAX_REDEEM_BYTES: u64 = 64 << 10;
 
 #[derive(serde::Deserialize)]
@@ -148,7 +149,7 @@ pub(super) fn is_loopback(base: &str) -> bool {
     };
     let host = host.strip_suffix('.').unwrap_or(host);
     host.eq_ignore_ascii_case("localhost")
-        || (host.len() > 10 && host[host.len() - 10..].eq_ignore_ascii_case(".localhost"))
+        || (host.len() > 10 && host.as_bytes()[host.len() - 10..].eq_ignore_ascii_case(b".localhost"))
         || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
             std::net::IpAddr::V4(v4) => v4.is_loopback(),
             std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),

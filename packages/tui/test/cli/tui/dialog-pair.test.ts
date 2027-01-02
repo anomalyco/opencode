@@ -45,15 +45,33 @@ describe("DialogPair.buildPairView", () => {
     )
   })
 
-  test("preserves legacy pairing view when p2pPairing is not true (even with experimental.id)", () => {
+  test("emits QR payload when urls is empty and p2pPairing is true", () => {
+    const code = "ABEiM0RVZneImaq7zN3u_w"
+    const view = buildPairView(
+      { urls: [], experimental: { devices: { p2pPairing: true, relays: ["wss://relay.example.com/ws"] } } },
+      { code, expires_in: 300, experimental: { id: "pair_1" } },
+    )
+    expect(view.qrPayload).toBe(JSON.stringify({ code, relays: ["wss://relay.example.com/ws"] }))
+  })
+
+  test("preserves legacy pairing view when p2pPairing is not true and skips loopback QR URLs", () => {
     const code = "ABEiM0RVZneImaq7zN3u_w"
     const legacy = buildPairView(
-      { urls: ["http://127.0.0.1:4096"], experimental: { devices: { p2pPairing: false } } },
+      {
+        urls: ["http://127.0.0.1:4096"],
+        experimental: { devices: { p2pPairing: false, relays: ["wss://relay.example.com/ws"] } },
+      },
       { code, expires_in: 300, experimental: { id: "pair_1" } },
     )
     expect(legacy.devices).toBe(false)
     expect(legacy.loopback).toBe(true)
     expect(legacy.localhost).toBe(`http://localhost:4096/auth/connect/${code}`)
-    expect(legacy.qrPayload).toBe(`http://127.0.0.1:4096/auth/connect/${code}`)
+    expect(legacy.qrPayload).toBeUndefined()
+
+    const mixed = buildPairView(
+      { urls: ["http://127.0.0.1:4096", "http://192.168.1.20:4096"], experimental: { devices: { p2pPairing: false } } },
+      { code, expires_in: 300, experimental: { id: "pair_2" } },
+    )
+    expect(mixed.qrPayload).toBe(`http://192.168.1.20:4096/auth/connect/${code}`)
   })
 })

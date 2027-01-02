@@ -154,6 +154,7 @@ fn seed_link_page(s: &mut App, scene: LinkScene) {
             id: Some("pair_demo123".into()),
             code,
             version: Some("0.0.0-dev-1650".into()),
+            join_target: None,
             qr: build_qr_icon(&payload),
             copied: None,
             poll: crate::settings::pages::devices::machine::PollState::Unarmed,

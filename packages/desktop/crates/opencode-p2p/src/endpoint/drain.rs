@@ -199,6 +199,7 @@ impl Driver {
             }
             EpAction::RelayStatus { state, err_code, url } => {
                 if state == RELAY_STATE_AUTHED {
+                    self.unusable.store(false, Ordering::Release);
                     self.relay_phase = RelayPhase::Authed;
                     for reply in self.ready_waiters.drain(..) {
                         reply.send(Ok(())).ok();
