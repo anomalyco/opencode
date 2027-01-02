@@ -40,6 +40,7 @@ import {
 import type { SessionSchema } from "../session/schema.js"
 import { toSessionError } from "../session/to-session-error.js"
 import { definition, normalizedName } from "../tool/runtime.js"
+import { redactToolInput } from "../tool/redact.js"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
 import { FileMutation } from "../file-mutation.js"
@@ -759,8 +760,11 @@ export const create = (options: {
       const files = yield* Ref.make<Array<CollectedFiles>>(
         restored?.files.map((item) => ({ index: item.index, files: item.files.slice() })) ?? [],
       )
-      // Changed only under the lock; each publish and the result take a copy.
-      const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
+      // Changed only under the lock; each publish and the result take a copy. Saved rows are display-only, so
+      // snapshots from before argument redaction are redacted here too.
+      const calls: Array<ExecuteCall> = (restored?.toolCalls ?? []).map((call) =>
+        call.input === undefined ? call : { ...call, input: redactRecord(call.tool, call.input) },
+      )
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
       const shown = { chars: 0 }
@@ -897,7 +901,7 @@ export const create = (options: {
                     // What the metadata drives, such as an MCP App view, reads the call's own input rather than the
                     // row's capped copy. Both count toward the rows' budget, since every update resends them; past
                     // it, the row keeps no metadata.
-                    const args = displayInput(input)
+                    const args = displayInput(name, input)
                     const size = JSON.stringify(metadata).length + JSON.stringify(args ?? {}).length
                     if (shown.chars + size > ROW_BUDGET_CHARS) return
                     shown.chars += size
@@ -1245,7 +1249,7 @@ function progressHooks(
         return
       }
       keys.set(call.key, items.length)
-      items.push(entry.input ? { ...entry, input: capInput(entry.input, shown) } : entry)
+      items.push(entry.input ? { ...entry, input: capInput(redactRecord(entry.tool, entry.input), shown) } : entry)
     })
   const settle = (call: { readonly key: string }, result: CodeMode.CallResult) => {
     const index = keys.get(call.key)
@@ -1258,7 +1262,7 @@ function progressHooks(
   }
   return {
     "tool.before": (call) => {
-      const input = displayInput(call.input)
+      const input = displayInput(call.name, call.input)
       return start(call, { tool: call.name, status: "running", ...(input ? { input } : {}) })
     },
     "tool.after": (call, result) => Effect.andThen(settled(call, result), settle(call, result)),
@@ -1578,11 +1582,16 @@ export function qualifiedName(registration: Info) {
 }
 
 // Tool inputs arrive as parsed JSON, so the JSON value cast is a boundary fact.
-function displayInput(input: unknown): Record<string, typeof Schema.Json.Type> | undefined {
+function displayInput(tool: string, input: unknown): Record<string, typeof Schema.Json.Type> | undefined {
   if (input === null || input === undefined) return
-  if (typeof input !== "object" || Array.isArray(input)) return { input: input as typeof Schema.Json.Type }
+  if (typeof input !== "object" || Array.isArray(input))
+    return { input: redactToolInput(tool, input) as typeof Schema.Json.Type }
   if (Object.keys(input).length === 0) return
-  return input as Record<string, typeof Schema.Json.Type>
+  return redactRecord(tool, input as Record<string, typeof Schema.Json.Type>)
+}
+
+function redactRecord(tool: string, input: Record<string, typeof Schema.Json.Type>) {
+  return redactToolInput(tool, input) as Record<string, typeof Schema.Json.Type>
 }
 
 // A call's metadata as its row keeps it. Edits leave out their diffs, which the execute call lists in its own `files`.
@@ -1676,7 +1685,7 @@ function ranCalls(calls: ReadonlyArray<ExecuteCall>) {
 }
 
 function callLine(call: ExecuteCall, limit: number) {
-  const input = JSON.stringify(call.input ?? {})
+  const input = JSON.stringify(redactRecord(call.tool, call.input ?? {}))
   return `${call.tool}(${input.length > limit ? `${TextBoundary.head(input, limit)}…` : input})`
 }
 // Compact JSON: indentation adds tokens on every later step without helping the model. Clients pretty-print it.
