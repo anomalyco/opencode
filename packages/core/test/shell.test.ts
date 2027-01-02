@@ -55,14 +55,35 @@ describe("shell", () => {
     expect(ShellSelect.args("/usr/bin/fish", "echo hi")).toEqual(["-c", "echo hi"])
     expect(ShellSelect.args("/bin/zsh", "echo hi")).toEqual(["+o", "nomatch", "-c", "echo hi"])
     expect(ShellSelect.args("/bin/bash", "echo hi")).toEqual(["-c", "echo hi"])
-    for (const shell of ["pwsh", "powershell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"])
-      expect(ShellSelect.args(shell, "Write-Output hi")).toEqual([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        "Write-Output hi",
-      ])
+    expect(ShellSelect.args("pwsh", "Write-Output hi")).toEqual([
+      "-NoLogo",
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Write-Output hi",
+    ])
+    for (const shell of ["powershell", "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"]) {
+      const result = ShellSelect.args(shell, "Write-Output hi")
+      expect(result.slice(0, 4)).toEqual(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"])
+      expect(result[4].startsWith("Write-Output hi\n")).toBe(true)
+      expect(result[4]).toContain("exit $LASTEXITCODE")
+    }
+  })
+
+  const ps51 = process.platform === "win32" ? which("powershell") : undefined
+  const ps51Exit = (command: string) => {
+    if (!ps51) throw new Error("powershell not found")
+    return Bun.spawnSync([ps51, ...ShellSelect.args(ps51, command)]).exitCode
+  }
+  test.skipIf(!ps51)("keeps native exit codes under Windows PowerShell", () => {
+    expect(ps51Exit('cmd /c "echo x 1>&2 & exit 0"')).toBe(0)
+    expect(ps51Exit('cmd /c "echo x 1>&2 & exit 0" 2>&1')).toBe(0)
+    expect(ps51Exit('cmd /c "echo x 1>&2 & exit 0" 2>&1 | Out-Null')).toBe(0)
+    expect(ps51Exit('cmd /c "exit 3"')).toBe(3)
+    expect(ps51Exit('cmd /c "echo x 1>&2 & exit 3" 2>&1')).toBe(3)
+    expect(ps51Exit("exit 7")).toBe(7)
+    expect(ps51Exit("Write-Output hi")).toBe(0)
+    expect(ps51Exit("Get-Item C:\\opencode-does-not-exist")).toBe(1)
   })
 
   const zsh = which("zsh")
