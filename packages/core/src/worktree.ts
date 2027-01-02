@@ -270,7 +270,21 @@ const layer = Layer.effect(
     const remove = Effect.fn("Worktree.remove")(function* (input: RemoveInput, current?: WorktreeStrategies.Interface) {
       const row = yield* project(input.projectID)
       if (!local) return yield* unavailable()
-      const worktreeDirectory = yield* canonical(fs, input.directory)
+      const worktreeDirectory = AbsolutePath.make(yield* fs.resolve(input.directory))
+      const kind = yield* fs.stat(worktreeDirectory).pipe(
+        Effect.map((info) => info.type),
+        Effect.catch((error) =>
+          error.reason._tag === "NotFound"
+            ? Effect.succeed(undefined)
+            : Effect.fail(new DirectoryUnavailableError({ directory: input.directory })),
+        ),
+      )
+      if (kind !== "Directory") {
+        // Git may already have removed the checkout. Forget only its owned row, never a replacement file.
+        if (kind === undefined && (yield* ops.find(input.projectID, worktreeDirectory))?.strategy === "git")
+          return yield* changed(input.projectID, yield* ops.remove(input.projectID, worktreeDirectory))
+        return yield* new DirectoryUnavailableError({ directory: input.directory })
+      }
       const stored = yield* ops.find(input.projectID, worktreeDirectory)
       if (!stored?.strategy) return yield* new InvalidDirectoryError({ directory: worktreeDirectory })
       // Without the project checkout, or a repository the strategy can still find, git can neither check the worktree
