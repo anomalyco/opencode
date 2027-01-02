@@ -136,6 +136,7 @@ Wait for every result first only when the next step needs all of them, such as d
 
 ## Patterns
 
+- **Filter with `tools.classify`, verify with `agent()`.** Use `tools.classify` in parallel to label, filter, or score large item sets cheaply, then run `agent()` only on survivors above a calibrated probability threshold.
 - **Fan out, then verify.** Finders return candidates; independent agents try to disprove each one; keep what survives. Verifiers that try to refute catch more than ones that confirm.
 - **Different lenses.** For one claim, ask a few agents to check it from different angles (correctness, security, does it reproduce) and take the majority.
 - **Several attempts, then judge.** Have a few agents solve the same problem different ways, then score them with an agent and keep the best.
