@@ -16101,49 +16101,6 @@
         "summary": "View local artifact"
       }
     },
-    "/api/experimental/device/link": {
-      "get": {
-        "tags": ["experimental"],
-        "operationId": "experimental.device.link",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Success",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "boolean"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Upgrade to a WebSocket that carries a worker device's link to this server: binary messages only, each at most 65,535 bytes. It takes no server password. The link's own handshake, which starts with the worker's first message, is the only way in: it admits a key this server has paired, and closes the socket on anything else without saying why. Behind the devices flag; without it the route does not exist. Experimental: may change without compatibility guarantees.",
-        "summary": "Connect a worker device over WebSocket",
-        "x-websocket": true
-      }
-    },
     "/api/experimental/device": {
       "get": {
         "tags": ["experimental"],
@@ -23960,17 +23917,6 @@
                 },
                 "required": ["path"],
                 "additionalProperties": false
-              }
-            },
-            "required": ["type"],
-            "additionalProperties": false
-          },
-          {
-            "type": "object",
-            "properties": {
-              "type": {
-                "type": "string",
-                "enum": ["websocket"]
               }
             },
             "required": ["type"],

@@ -488,10 +488,7 @@ export type ArtifactTime = { created: number; updated: number }
 
 export type DeviceCapability = "client" | "worker"
 
-export type DeviceTransport =
-  | { type: "p2p"; route?: { path: "direct" | "relayed"; rtt?: number } }
-  | { type: "websocket" }
-  | { type: "http" }
+export type DeviceTransport = { type: "p2p"; route?: { path: "direct" | "relayed"; rtt?: number } } | { type: "http" }
 
 export type MachineRefusal = { type: "protocol-mismatch"; worker: number; server: number } | { type: "protocol-error" }
 

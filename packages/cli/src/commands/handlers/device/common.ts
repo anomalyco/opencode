@@ -9,7 +9,6 @@ import { errorMessage } from "../../../util/error"
 export type DeviceCapability = "client" | "worker"
 
 export type DeviceConnection =
-  | { readonly type: "websocket" }
   | { readonly type: "http" }
   | {
       readonly type: "p2p"
@@ -178,7 +177,7 @@ export function formatDeviceStatusDetails(status: DeviceStatus) {
   if (status.type === "online") {
     const connection = status.connection
     const route =
-      connection && connection.type !== "websocket" && connection.type !== "http" ? connection.route : undefined
+      connection && connection.type !== "http" ? connection.route : undefined
     const carrier = connection
       ? [
           connection.type,
@@ -364,7 +363,7 @@ function decodeApiError(status: number, statusText: string, parsed: unknown, raw
 function decodeConnection(raw: unknown): DeviceConnection | undefined {
   if (!isRecord(raw)) return undefined
   const type = stringField(raw, "type")
-  if (type === "websocket" || type === "http") return { type }
+  if (type === "http") return { type }
   if (type === "p2p") {
     const rawRoute = raw.route
     if (isRecord(rawRoute)) {

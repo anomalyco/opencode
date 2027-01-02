@@ -1,10 +1,9 @@
 /// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS),
-/// background daemon start/stop (`worker.pid`), reload signaling (`SIGHUP` gated by `worker.reload`),
+/// background daemon start/stop (`worker.pid`), reload signaling (`SIGHUP`),
 /// executable resolution, and status.
 namespace worker_app
 
 pub const PID_FILE: str = "worker.pid"
-pub const RELOAD_MARKER_FILE: str = "worker.reload"
 pub const LAUNCHD_LABEL: str = "ai.opencode.link"
 
 /// Resolves the running executable path (`std.sys.Process.self_path`, `/proc/self/exe` on Linux,
@@ -45,24 +44,6 @@ pub fn write_pid_file(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std
     std.sys.Fs.write(path, std.bytes.of_str("${pid}\n"))?
 }
 
-/// Records that the daemon running under `pid` handles `SIGHUP` live reloads, so newer CLI
-/// invocations never send `SIGHUP` to older worker binaries that would terminate on it.
-pub fn write_reload_marker(state_dir: str, pid: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
-    std.sys.Fs.make_dir_all(state_dir)?
-    let path = std.path.join(state_dir, RELOAD_MARKER_FILE)
-    std.sys.Fs.write(path, std.bytes.of_str("${pid} sighup\n"))?
-}
-
-/// Returns `true` iff `<state_dir>/worker.reload` explicitly confirms `pid` supports `SIGHUP` reload.
-pub fn daemon_supports_sighup(state_dir: str, pid: u32) -> bool needs { std.sys.Fs } {
-    let path = std.path.join(state_dir, RELOAD_MARKER_FILE)
-    let text = std.sys.Fs.read_text(path) catch {
-        std.sys.IoError { .. } => return false
-        std.Malformed { .. } => return false
-    }
-    text.trim() == "${pid} sighup"
-}
-
 pub fn read_pid_file(state_dir: str) -> Option<u32> needs { std.sys.Fs } {
     let path = std.path.join(state_dir, PID_FILE)
     let text = std.sys.Fs.read_text(path) catch {
@@ -83,15 +64,6 @@ pub fn remove_pid_file_if_mine(state_dir: str, my_pid: u32) needs { std.sys.Fs }
         let path = std.path.join(state_dir, PID_FILE)
         let _ = try {
             std.sys.Fs.remove(path)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false
-        }
-    }
-    if daemon_supports_sighup(state_dir, my_pid) {
-        let rpath = std.path.join(state_dir, RELOAD_MARKER_FILE)
-        let _ = try {
-            std.sys.Fs.remove(rpath)?
             true
         } catch {
             std.sys.IoError { .. } => false
@@ -126,13 +98,11 @@ pub fn running_under_service_manager() -> bool needs { std.sys.Env } {
     false
 }
 
-/// Sends `SIGHUP` to a running `opencode-link` daemon for `state_dir` ONLY if its
-/// `worker.reload` marker confirms it supports `SIGHUP` reload.
-/// Returns `true` if `SIGHUP` was delivered; returns `false` if no reload-capable daemon is running.
+/// Sends `SIGHUP` to a running `opencode-link` daemon for `state_dir`.
+/// Returns `true` if `SIGHUP` was delivered; returns `false` if no daemon is running.
 pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
     if !is_worker_locked(state_dir) { return false }
     let .Some(pid) = read_pid_file(state_dir) else { return false }
-    if !daemon_supports_sighup(state_dir, pid) { return false }
     try {
         std.sys.Process.kill(pid.to_u64(), std.os.SIGHUP)?
         true

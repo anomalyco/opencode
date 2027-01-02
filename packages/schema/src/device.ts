@@ -27,7 +27,6 @@ export const Transport = Schema.Union([
       }),
     ),
   }),
-  Schema.Struct({ type: Schema.Literal("websocket") }),
   Schema.Struct({ type: Schema.Literal("http") }),
 ]).annotate({ identifier: "Device.Transport" })
 export type Transport = typeof Transport.Type

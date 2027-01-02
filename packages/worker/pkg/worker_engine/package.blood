@@ -1,5 +1,5 @@
 /// Process execution, disk-backed output buffers, filesystem operations, and persistent
-/// state directory management (`identity.key`, `home.json`, locks) for the OpenCode worker.
+/// state directory management (`identity.key`, `servers.json`, locks) for the OpenCode worker.
 Package {
     name: "worker_engine"
     caps: [.Fs, .Env, .Process, .Clock, .Random]

@@ -39,10 +39,8 @@ export type Signal = typeof Signal.Type
 
 export const NonNegativeInt = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))
 
-/** Lowest wire protocol version this home speaks (wire-v3 framed JSON). */
-export const PROTOCOL_MIN = 3
-/** Highest wire protocol version this home speaks (wire-v4 mux-v1). */
-export const PROTOCOL_MAX = 4
+/** Wire protocol version this home speaks (length-prefixed JSON control stream + native bulk streams). */
+export const PROTOCOL = 4
 /** The worker version this home recommends to a worker it refuses, and updates a machine to when none is named. */
 export const WORKER_VERSION = "0.2.0"
 
@@ -85,7 +83,7 @@ const listed = { id: ProcessID, pid: NonNegativeInt, bytes: NonNegativeInt }
 export const Hello = Schema.Struct({
   type: Schema.Literal("hello"),
   /** The version of the messages after the handshake: a home that does not know a worker's version ends the connection. */
-  protocol: Schema.Literals([3, 4]),
+  protocol: Schema.Literal(4),
   /** Node's name for the worker's OS: `win32` gives the machine Windows path rules. */
   os: Schema.String,
   arch: Schema.String,

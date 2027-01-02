@@ -54,7 +54,7 @@ export default defineCli({
               role: "worker",
               kind: "worker",
               current: false,
-              status: { type: "online", os: "darwin", arch: "arm64", connection: { type: "websocket" } },
+              status: { type: "online", os: "darwin", arch: "arm64", connection: { type: "blood-p2p" } },
             },
             {
               id: "dev_1",

@@ -90,6 +90,7 @@ export interface PeerConn {
   readonly isInitiator: boolean
   readonly rawDataChannel?: boolean
   readonly mode: PathMode
+  readonly maxFrameBytes?: number
   readonly rttMs: number
   readonly closed: boolean
   readonly closeReason: CloseReasonCode | null

@@ -768,25 +768,117 @@ pub fn p2p_pair_join(
     fail P2pWorkerError.PairingFailed { message: "pairing timed out" }
 }
 
-priv fn send_raw_frames(
-    frames: Vec<Vec<u8>>,
-    mut conn: p2p_conn.P2pConn,
-    sid: u16,
+priv fn link_max_frame(conn: p2p_conn.P2pConn) -> u64 {
+    let lim = p2p_conn.mn_relay_max_payload(conn)
+    if lim == 0u64 || lim > worker_proto.P2P_MAX_FRAME {
+        worker_proto.P2P_MAX_FRAME
+    } else {
+        lim
+    }
+}
+
+priv fn link_bulk_chunk(conn: p2p_conn.P2pConn, mode: p2p_core.PathMode) -> u64 {
+    let mf = link_max_frame(conn)
+    if mode is .Relay && mf > worker_proto.P2P_RELAY_BULK_CHUNK {
+        worker_proto.P2P_RELAY_BULK_CHUNK
+    } else {
+        mf
+    }
+}
+
+priv fn dispatch_ok(
+    acts: Vec<p2p_conn.P2pAction>,
     mut ws: http.WsConn,
     udp_opt: Option<WorkerUdp>,
     peer_pub: [u8; 32],
-    protocol: str,
     mut evs: Vec<p2p_conn.ConnEvent>,
 ) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
-    for fi: u64 in 0u64..frames.len() {
-        let (_, acts) = p2p_conn.mn_send(mut conn, sid, frames[fi].view_of(), now_mono_ns())
-        let sent_res: Result<(), P2pWorkerError> = try {
-            dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
-            .Ok(())
-        } catch {
-            e => .Err(e)
+    let res: Result<(), P2pWorkerError> = try {
+        dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, PROTOCOL_LINK, mut evs)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(_)
+}
+
+/// Flushes pending resets, control frames (prioritized), and bulk stream frames into `link.conn`,
+/// honoring `SendResult.WouldBlock` / `SendResult.Full` backpressure without dropping frames.
+priv fn flush_stream_driver(
+    mut link: ServerLink,
+    peer_pub: [u8; 32],
+) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+    if !link.drv.resets.is_empty() {
+        let resets = std.mem.take(mut link.drv.resets)
+        for ri: u64 in 0u64..resets.len() {
+            let r = resets[ri]
+            let acts = p2p_conn.mn_reset_stream(mut link.conn, r.stream_id, r.code, now_mono_ns())
+            if !dispatch_ok(acts, mut link.ws, link.udp_opt, peer_pub, mut link.evs) {
+                return false
+            }
         }
-        if sent_res is .Err(_) { return false }
+    }
+
+    if link.control_sid is .Some(csid) {
+        while link.drv.ctrl_tx_head < link.drv.ctrl_tx.len() {
+            let (status, acts) = p2p_conn.mn_send(
+                mut link.conn,
+                csid,
+                link.drv.ctrl_tx[link.drv.ctrl_tx_head].view_of(),
+                now_mono_ns(),
+            )
+            if !dispatch_ok(acts, mut link.ws, link.udp_opt, peer_pub, mut link.evs) {
+                return false
+            }
+            match status {
+                .Sent => link.drv.ctrl_tx_head += 1u64,
+                .WouldBlock | .Full => break,
+                .Closed | .InvalidFormat => return false,
+            }
+        }
+        if link.drv.ctrl_tx_head >= link.drv.ctrl_tx.len() && !link.drv.ctrl_tx.is_empty() {
+            link.drv.ctrl_tx.clear()
+            link.drv.ctrl_tx_head = 0u64
+        }
+    }
+
+    if !link.drv.bulk_tx.is_empty() {
+        let boxes = std.mem.take(mut link.drv.bulk_tx)
+        let kept = Vec.with_capacity<StreamOutbox>(boxes.len())
+        let failed_sids = Vec.new<u16>()
+        for ob in move boxes {
+            let StreamOutbox { stream_id, frames, head, close_after } = move ob
+            let cur = head
+            let dead = false
+            while cur < frames.len() {
+                let (status, acts) = p2p_conn.mn_send(mut link.conn, stream_id, frames[cur].view_of(), now_mono_ns())
+                if !dispatch_ok(acts, mut link.ws, link.udp_opt, peer_pub, mut link.evs) {
+                    return false
+                }
+                match status {
+                    .Sent => cur += 1u64,
+                    .WouldBlock | .Full => break,
+                    .Closed | .InvalidFormat => {
+                        dead = true
+                        break
+                    }
+                }
+            }
+            if dead {
+                failed_sids.push(stream_id)
+            } else if cur < frames.len() {
+                kept.push(StreamOutbox { stream_id, frames, head: cur, close_after })
+            } else if close_after {
+                let acts = p2p_conn.mn_close_stream(mut link.conn, stream_id, now_mono_ns())
+                if !dispatch_ok(acts, mut link.ws, link.udp_opt, peer_pub, mut link.evs) {
+                    return false
+                }
+            }
+        }
+        link.drv.bulk_tx = kept
+        for fi: u64 in 0u64..failed_sids.len() {
+            link.drv.on_bulk_reset(failed_sids[fi])
+        }
     }
     true
 }
@@ -822,15 +914,11 @@ priv struct ServerLink {
     conn: p2p_conn.P2pConn,
     offer_ufrag: str,
     udp_opt: Option<WorkerUdp>,
-    drv: MuxDriver,
+    drv: StreamDriver,
     evs: Vec<p2p_conn.ConnEvent>,
     rx_udp: std.bytes.Bytes,
-    out_frames: Vec<Vec<u8>>,
-    stream_id: Option<u16>,
-    dial_st: Option<worker_proto.DialState>,
-    aw_st: Option<worker_proto.AwaitingWelcome>,
-    sess_st: Option<worker_proto.FramedSession>,
-    stage: u8, // 0=connecting, 1=sent_msg1, 2=sent_msg3, 3=live
+    control_sid: Option<u16>,
+    live: bool,
     dtls_authed: bool,
     relay_reject_revoked: bool,
     current_path: p2p_core.PathMode,
@@ -840,7 +928,7 @@ priv fn ServerLink.close_abort(move link: ServerLink) needs { std.sys.Fs, std.sy
     let ServerLink { ws, udp_opt, drv, .. } = move link
     ws.abort()
     close_worker_udp_opt(move udp_opt)
-    MuxDriver.close(move drv)
+    StreamDriver.close(move drv)
 }
 
 priv fn ServerLink.close_graceful(
@@ -851,7 +939,7 @@ priv fn ServerLink.close_graceful(
     close_p2p_conn_best_effort(mut conn, p2p_conn.CloseReason.LocalClose, mut ws, udp_opt, peer_pub, PROTOCOL_LINK, mut evs)
     ws.abort()
     close_worker_udp_opt(move udp_opt)
-    MuxDriver.close(move drv)
+    StreamDriver.close(move drv)
 }
 
 priv fn ServerLink.from_ws(
@@ -867,7 +955,7 @@ priv fn ServerLink.from_ws(
         return Option.None
     }
     let udp_opt = init_udp_and_candidates(mut conn, opts, logger)
-    let drv = MuxDriver.new(true)
+    let drv = StreamDriver.new()
     let evs = Vec.new<p2p_conn.ConnEvent>()
     let boot_res: Result<(), P2pWorkerError> = try {
         let (_, offer_acts) = p2p_conn.mn_create_offer(mut conn, now_mono_ns())
@@ -880,7 +968,7 @@ priv fn ServerLink.from_ws(
     if boot_res is .Err(_) {
         ws.abort()
         close_worker_udp_opt(move udp_opt)
-        MuxDriver.close(move drv)
+        StreamDriver.close(move drv)
         return Option.None
     }
 
@@ -892,12 +980,8 @@ priv fn ServerLink.from_ws(
         drv,
         evs,
         rx_udp: std.bytes.Bytes.with_capacity(2048u64),
-        out_frames: Vec.new<Vec<u8>>(),
-        stream_id: .None,
-        dial_st: .None,
-        aw_st: .None,
-        sess_st: .None,
-        stage: 0u8,
+        control_sid: .None,
+        live: false,
         dtls_authed: false,
         relay_reject_revoked: false,
         current_path: .None,
@@ -914,7 +998,6 @@ priv enum StepOutcome {
 priv fn step_server_link(
     mut link: ServerLink,
     saved: worker_engine.SavedHome,
-    identity_seed: [u8; 32],
     mut pm: worker_engine.ProcessManager,
     instance: str,
     logger: WorkerLogger,
@@ -929,51 +1012,17 @@ priv fn step_server_link(
             .Connected { mode, .. } => {
                 link.dtls_authed = true
                 link.current_path = mode
-                logger.log("Transport connected (${path_mode_label(mode)}) for ${saved.machine}")
-                if link.stage == 0u8 {
-                    if p2p_conn.mn_open_stream(mut link.conn) is .Ok(sid) {
-                        link.stream_id = .Some(sid)
-                        let .Some(noise_s) = random_32() else {
-                            logger.log("OS RNG failed while starting link handshake for ${saved.machine}")
-                            return .Disconnected
-                        }
-                        let .Some(noise_e) = random_32() else {
-                            for i: u64 in 0u64..32u64 { noise_s[i] = 0u8 }
-                            logger.log("OS RNG failed while starting link handshake for ${saved.machine}")
-                            return .Disconnected
-                        }
-                        let started: Result<(worker_proto.DialState, Vec<u8>), worker_proto.HandshakeError> = try {
-                            .Ok(worker_proto.link_dial_start(
-                                saved.home_pub,
-                                identity_seed,
-                                .None,
-                                noise_s,
-                                noise_e,
-                                worker_proto.FRAME_REKEY_INTERVAL,
-                                worker_proto.FRAME_MAX_PIECE_P2P,
-                            )?)
-                        } catch {
-                            e => .Err(e)
-                        }
-                        for i: u64 in 0u64..32u64 {
-                            noise_s[i] = 0u8
-                            noise_e[i] = 0u8
-                        }
-                        if started is .Ok((ds, msg1)) {
-                            link.dial_st = .Some(ds)
-                            let (_, acts) = p2p_conn.mn_send(mut link.conn, sid, msg1.view_of(), now_mono_ns())
-                            let sent: Result<(), P2pWorkerError> = try {
-                                dispatch_p2p_actions(acts, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs)?
-                                .Ok(())
-                            } catch {
-                                e => .Err(e)
-                            }
-                            if sent is .Err(_) { return .Disconnected }
-                            link.stage = 1u8
-                        } else {
-                            return .Disconnected
-                        }
+                if !link.live {
+                    let .Ok(sid) = p2p_conn.mn_open_stream(mut link.conn) else {
+                        return .Disconnected
                     }
+                    link.control_sid = .Some(sid)
+                    let hello_msg = build_hello(pm, instance, worker_proto.WIRE_PROTOCOL)
+                    if !link.drv.queue_control(hello_msg, link_max_frame(link.conn)) {
+                        return .Disconnected
+                    }
+                    link.live = true
+                    logger.log("Connected to home as ${saved.machine} (blood-p2p, ${path_mode_label(mode)}, v4)")
                 }
             }
             .PathChanged { mode, rtt_ms } => {
@@ -982,79 +1031,35 @@ priv fn step_server_link(
                 link.current_path = mode
                 logger.log("Path changed (${saved.machine}): ${prev} -> ${next} (rtt=${rtt_ms}ms)")
             }
-            .Frame { bytes, .. } => {
-                let .Some(sid) = link.stream_id else { continue }
-                if link.stage == 1u8 {
-                    if std.mem.take(mut link.dial_st) is .Some(ds) {
-                        let step2: Result<(worker_proto.AwaitingWelcome, Vec<u8>), worker_proto.HandshakeError> = try {
-                            .Ok(worker_proto.link_dial_read_msg2(move ds, bytes.view_of())?)
-                        } catch {
-                            e => .Err(e)
-                        }
-                        if step2 is .Ok((aw, msg3)) {
-                            link.aw_st = .Some(aw)
-                            let (_, acts) = p2p_conn.mn_send(mut link.conn, sid, msg3.view_of(), now_mono_ns())
-                            let sent: Result<(), P2pWorkerError> = try {
-                                dispatch_p2p_actions(acts, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs)?
-                                .Ok(())
-                            } catch {
-                                e => .Err(e)
-                            }
-                            if sent is .Err(_) { return .Disconnected }
-                            link.stage = 2u8
-                        } else {
+            .Frame { stream_id, bytes } => {
+                if !link.live { continue }
+                let mf = link_max_frame(link.conn)
+                if link.control_sid == .Some(stream_id) {
+                    match link.drv.on_control_bytes(mut pm, bytes.view_of(), mf) {
+                        .Ok => (),
+                        .Refused { reason } => {
+                            logger.log("Home refused hello for ${saved.machine}: ${reason}")
                             return .Disconnected
                         }
+                        .BadFrame => return .Disconnected,
                     }
-                } else if link.stage == 2u8 {
-                    if std.mem.take(mut link.aw_st) is .Some(aw) {
-                        let s_res: Result<worker_proto.FramedSession, worker_proto.HandshakeError> = try {
-                            .Ok(worker_proto.link_read_welcome(move aw, bytes.view_of())?)
-                        } catch {
-                            e => .Err(e)
-                        }
-                        if s_res is .Ok(sess) {
-                            logger.log("Connected to home as ${sess.machine} (blood-p2p, ${path_mode_label(link.current_path)}, v4 mux-v1)")
-                            let hello_msg = build_hello(pm, instance, worker_proto.WIRE_PROTOCOL_V4)
-                            link.out_frames.clear()
-                            let q_ok: bool = try {
-                                // `hello` is always sent as a framed message before switching to wire-v4 mux-v1.
-                                let hello_raw = worker_proto.encode_from_worker(hello_msg)
-                                let hello_frames = sess.encode(hello_raw.view_of())?
-                                for hi: u64 in 0u64..hello_frames.len() {
-                                    link.out_frames.push(hello_frames[hi].clone())
-                                }
-                                link.drv.flush_mux(mut sess, mut link.out_frames)?
-                                true
-                            } catch {
-                                worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
-                                worker_proto.MuxError.BadFrame | worker_proto.MuxError.TooLong | worker_proto.MuxError.FlowControl | worker_proto.MuxError.GoingAway => false,
-                            }
-                            if !q_ok || !send_raw_frames(link.out_frames, mut link.conn, sid, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs) {
-                                return .Disconnected
-                            }
-                            link.sess_st = .Some(sess)
-                            link.stage = 3u8
-                        } else {
-                            return .Disconnected
-                        }
-                    }
-                } else if link.stage == 3u8 {
-                    if std.mem.take(mut link.sess_st) is .Some(sess) {
-                        link.out_frames.clear()
-                        let step_ok: bool = try {
-                            link.drv.on_encrypted_frame(mut sess, mut pm, bytes.view_of(), mut link.out_frames)?
-                            true
-                        } catch {
-                            worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
-                            worker_proto.MuxError.BadFrame | worker_proto.MuxError.TooLong | worker_proto.MuxError.FlowControl | worker_proto.MuxError.GoingAway => false,
-                        }
-                        if !step_ok || !send_raw_frames(link.out_frames, mut link.conn, sid, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs) {
-                            return .Disconnected
-                        }
-                        link.sess_st = .Some(sess)
-                    }
+                } else {
+                    link.drv.on_bulk_bytes(stream_id, bytes.view_of(), mf)
                 }
+            }
+            .StreamHalfClosed { stream_id } => {
+                if link.control_sid == .Some(stream_id) {
+                    return .Disconnected
+                }
+                if link.live {
+                    link.drv.on_bulk_half_closed(stream_id, link_max_frame(link.conn))
+                }
+            }
+            .StreamReset { stream_id, .. } => {
+                if link.control_sid == .Some(stream_id) {
+                    return .Disconnected
+                }
+                link.drv.on_bulk_reset(stream_id)
             }
             .Closed { reason, .. } => {
                 // Honour Revoked / WrongRole after DTLS peer auth, or from a relay-authenticated
@@ -1079,27 +1084,18 @@ priv fn step_server_link(
     }
     link.evs.clear()
 
-    // Poll running child processes + pump active bulk-read channels when live
-    if link.stage == 3u8 {
+    // Poll running child processes, pump non-backpressured bulk-read streams, and flush pending TX.
+    if link.live {
+        let mf = link_max_frame(link.conn)
         let pevs = pm.poll(proc_poll_ns)
-        if link.stream_id is .Some(sid) {
-            if std.mem.take(mut link.sess_st) is .Some(sess) {
-                link.out_frames.clear()
-                let pump_ok: bool = try {
-                    for pi: u64 in 0u64..pevs.len() {
-                        link.drv.queue_from_worker(mut sess, pevs[pi], mut link.out_frames)?
-                    }
-                    link.drv.pump_bulk_reads(mut sess, mut link.out_frames)?
-                    true
-                } catch {
-                    worker_proto.FrameError.Closed | worker_proto.FrameError.TooLong | worker_proto.FrameError.BadFrame | worker_proto.FrameError.Decrypt | worker_proto.FrameError.Encrypt => false,
-                    worker_proto.MuxError.BadFrame | worker_proto.MuxError.TooLong | worker_proto.MuxError.FlowControl | worker_proto.MuxError.GoingAway => false,
-                }
-                if !pump_ok || (!link.out_frames.is_empty() && !send_raw_frames(link.out_frames, mut link.conn, sid, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs)) {
-                    return .Disconnected
-                }
-                link.sess_st = .Some(sess)
+        for pi: u64 in 0u64..pevs.len() {
+            if !link.drv.queue_control(pevs[pi], mf) {
+                return .Disconnected
             }
+        }
+        link.drv.pump_bulk_reads(link_bulk_chunk(link.conn, link.current_path))
+        if !flush_stream_driver(mut link, saved.home_pub) {
+            return .Disconnected
         }
     }
 
@@ -1113,16 +1109,13 @@ priv fn step_server_link(
     if drain_res is .Err(_) { return .Disconnected }
 
     let t_acts = p2p_conn.mn_on_timer(mut link.conn, now_mono_ns())
-    let timer_res: Result<(), P2pWorkerError> = try {
-        dispatch_p2p_actions(t_acts, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs)?
-        .Ok(())
-    } catch {
-        e => .Err(e)
+    if !dispatch_ok(t_acts, mut link.ws, link.udp_opt, saved.home_pub, mut link.evs) {
+        return .Disconnected
     }
-    if timer_res is .Err(_) { return .Disconnected }
 
+    let poll_ms = if link.live && link.drv.has_ready_readers() { 1u64 } else { ws_slice_ms }
     let ws_res: Result<Option<http.WsEvent>, P2pWorkerError> = try {
-        .Ok(ws_poll_event(mut link.ws, ws_slice_ms)?)
+        .Ok(ws_poll_event(mut link.ws, poll_ms)?)
     } catch {
         e => .Err(e)
     }
@@ -1133,13 +1126,9 @@ priv fn step_server_link(
                 .Binary(raw) => {
                     if relay_bin_matches_peer(raw.view_of(), saved.home_pub) {
                         let r_acts = p2p_conn.mn_on_relay_data(mut link.conn, raw.view_of()[33..raw.len()], now_mono_ns())
-                        let r_res: Result<(), P2pWorkerError> = try {
-                            dispatch_p2p_actions(r_acts, mut link.ws, link.udp_opt, saved.home_pub, PROTOCOL_LINK, mut link.evs)?
-                            .Ok(())
-                        } catch {
-                            err => .Err(err)
+                        if !dispatch_ok(r_acts, mut link.ws, link.udp_opt, saved.home_pub, mut link.evs) {
+                            return .Disconnected
                         }
-                        if r_res is .Err(_) { return .Disconnected }
                     }
                 }
                 .Text(txt) => {
@@ -1162,8 +1151,7 @@ priv fn step_server_link(
     }
     .Alive
 }
-
-/// Runs one `opencode-link/1` worker session over `blood-p2p` (Noise XX + framed v3 / mux-v1 RPC loop)
+/// Runs one `opencode-link/1` worker session directly over `blood-p2p` streams
 /// with dual-stack UDP + STUN ICE direct path upgrade and rotating log output.
 pub fn p2p_run_link_once(
     saved: worker_engine.SavedHome,
@@ -1193,7 +1181,7 @@ pub fn p2p_run_link_once(
         if poll_daemon_signals(sig_opt) is .Stop {
             return .Interrupted
         }
-        match step_server_link(mut link, saved, identity_seed, mut pm, instance, logger, 25u64, 5000000u64) {
+        match step_server_link(mut link, saved, mut pm, instance, logger, 25u64, 5000000u64) {
             .Alive => (),
             .Disconnected => return .Disconnected,
             .Revoked { reason } => return .Revoked { reason },
@@ -1280,7 +1268,7 @@ priv fn ServerLink.from_ws_and_udp(
     if cands.len > 0u64 {
         register_local_candidates(mut conn, cands, now_mono_ns())
     }
-    let drv = MuxDriver.new(true)
+    let drv = StreamDriver.new()
     let evs = Vec.new<p2p_conn.ConnEvent>()
     let boot_res: Result<(), P2pWorkerError> = try {
         let (_, offer_acts) = p2p_conn.mn_create_offer(mut conn, now_mono_ns())
@@ -1293,7 +1281,7 @@ priv fn ServerLink.from_ws_and_udp(
     if boot_res is .Err(_) {
         ws.abort()
         close_worker_udp_opt(move udp_opt)
-        MuxDriver.close(move drv)
+        StreamDriver.close(move drv)
         return Option.None
     }
 
@@ -1305,12 +1293,8 @@ priv fn ServerLink.from_ws_and_udp(
         drv,
         evs,
         rx_udp: std.bytes.Bytes.with_capacity(2048u64),
-        out_frames: Vec.new<Vec<u8>>(),
-        stream_id: .None,
-        dial_st: .None,
-        aw_st: .None,
-        sess_st: .None,
-        stage: 0u8,
+        control_sid: .None,
+        live: false,
         dtls_authed: false,
         relay_reject_revoked: false,
         current_path: .None,
@@ -1731,11 +1715,10 @@ pub fn p2p_run_daemon(
                     .Live { link } => {
                         all_revoked = false
                         any_active = true
-                        let was_live = link.stage == 3u8
+                        let was_live = link.live
                         let outcome = step_server_link(
                             mut link,
                             server,
-                            identity_seed,
                             mut pm,
                             instance,
                             logger,
@@ -1744,7 +1727,7 @@ pub fn p2p_run_daemon(
                         )
                         match outcome {
                             .Alive => {
-                                let next_bo = if link.stage == 3u8 && !was_live { 1000u64 } else { backoff_ms }
+                                let next_bo = if link.live && !was_live { 1000u64 } else { backoff_ms }
                                 stepped.push(ServerSlot { server, relay_url, pm, phase: SlotPhase.Live { link }, backoff_ms: next_bo })
                             }
                             .Disconnected => {

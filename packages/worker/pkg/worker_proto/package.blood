@@ -1,7 +1,6 @@
 /// Pure sans-IO protocol library for the OpenCode worker:
-/// Noise XX (`Noise_XX_25519_AESGCM_SHA256`), `opencode-link-v1` authenticated handshake,
-/// v3 framed Noise transport, v4 `mux-v1` binary channel multiplexer, JSON wire codecs,
-/// and 128-bit pairing token / legacy `ocjoin_` pairing helpers.
+/// `opencode-link/1` 4-byte-BE length-prefixed stream framing, bulk stream JSON codecs,
+/// wire v4 JSON message codecs, and 128-bit pairing token helpers.
 Package {
     name: "worker_proto"
     caps: []

@@ -83,8 +83,7 @@ pub fn proposed_device_name(override_name: Option<str>) -> str needs { std.sys.F
 /// Takes ONLY the 32-byte public key — never accepts or exposes secret seed bytes.
 pub fn format_pubkey_json(pub_key: [u8; 32], hostname: str, platform: str, version: str) -> str {
     let hex = std.enc.hex_32(pub_key)
-    let b64 = std.enc.base64_str(pub_key, std.enc.Base64.UrlNoPad)
-    "{\"pubkey\":${json_quote(hex)},\"pubkey_b64url\":${json_quote(b64)},\"hostname\":${json_quote(hostname)},\"platform\":${json_quote(platform)},\"version\":${json_quote(version)}}\n"
+    "{\"pubkey\":${json_quote(hex)},\"hostname\":${json_quote(hostname)},\"platform\":${json_quote(platform)},\"version\":${json_quote(version)}}\n"
 }
 
 pub fn build_hello(
@@ -147,7 +146,14 @@ pub fn dispatch_to_worker(
         | .PeerRevoke { req, .. } => {
             out.push(worker_proto.FromWorker.Peer { req, ok: false, message: .Some("peer channels not yet enabled") })
         }
-        .Update { .. } | .HelloRefused { .. } => (),
+        .Update { req, .. } => {
+            out.push(worker_proto.FromWorker.UpdateFailed {
+                req,
+                reason: "unsupported",
+                message: "remote self-update is not supported",
+            })
+        }
+        .HelloRefused { .. } => (),
     }
     out
 }

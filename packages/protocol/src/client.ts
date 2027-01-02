@@ -110,7 +110,6 @@ export const promiseOmitEndpoints = new Set([
   "pty.connect",
   "persistentPty.connect",
   "mcp.client",
-  "device.link",
   "browser.tunnel",
   "generate.textLegacy",
 ])
@@ -124,7 +123,6 @@ export const effectOmitEndpoints = new Set([
   "pty.connect",
   "persistentPty.connect",
   "mcp.client",
-  "device.link",
   "browser.tunnel",
   "generate.textLegacy",
 ])

@@ -457,8 +457,8 @@ describe("peerStreamToDuplex HTTP integration", () => {
   })
 })
 
-describe("P2p.carrier MAX_FRAME_BYTES enforcement", () => {
-  it.effect("sends frames <= MAX_FRAME_BYTES and drops frames exceeding MAX_FRAME_BYTES", () =>
+describe("P2p.carrier MAX_FRAME_BYTES chunking", () => {
+  it.effect("sends frames <= MAX_FRAME_BYTES directly and slices larger writes into <= MAX_FRAME_BYTES chunks", () =>
     Effect.gen(function* () {
       const [serverStream, clientStream] = MemoryPeerStream.pair(5)
       const conn = new MockPeerConn(new Uint8Array(32).fill(1), P2p.PROTOCOL_LINK)
@@ -473,10 +473,15 @@ describe("P2p.carrier MAX_FRAME_BYTES enforcement", () => {
       const received = yield* Effect.promise(() => clientStream.read())
       expect(received?.byteLength).toBe(MAX_FRAME_BYTES)
 
-      // Oversized frame (> 65,497 B) invokes drop cleanly without throwing.
-      const tooBig = new Uint8Array(MAX_FRAME_BYTES + 1)
-      yield* c.send(tooBig)
-      expect(dropped).toBe(true)
+      const large = new Uint8Array(MAX_FRAME_BYTES + 10).fill(0xcd)
+      large[MAX_FRAME_BYTES + 9] = 0xef
+      yield* c.send(large)
+      expect(dropped).toBe(false)
+      const part1 = yield* Effect.promise(() => clientStream.read())
+      const part2 = yield* Effect.promise(() => clientStream.read())
+      expect(part1?.byteLength).toBe(MAX_FRAME_BYTES)
+      expect(part2?.byteLength).toBe(10)
+      expect(part2?.[9]).toBe(0xef)
     }),
   )
 })

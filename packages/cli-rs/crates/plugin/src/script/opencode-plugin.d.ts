@@ -1823,8 +1823,6 @@ declare module "opencode:plugin" {
       rtt?: number | "Infinity" | "-Infinity" | "NaN"
     }
   } | {
-    type: "websocket"
-  } | {
     type: "http"
   }
 

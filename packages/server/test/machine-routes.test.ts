@@ -6,7 +6,6 @@ import { Machine } from "@opencode/core/machine/index"
 import { Devices } from "@opencode/core/device"
 import { Link } from "@opencode/core/machine/link"
 import { Machines } from "@opencode/core/machine/machines"
-import { DEVICE_LINK_PATH } from "@opencode/protocol/groups/device"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Effect, Exit, Layer, Option, Queue, Scope, Stream } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
@@ -53,14 +52,11 @@ const start = Effect.fnUntraced(function* (devicesFlag: boolean) {
     .serve(router.asHttpEffect())
     .pipe(Effect.provide(NodeHttpServer.layerHttpServices), Effect.provideService(Scope.Scope, serverScope))
 
-  const link = new URL(DEVICE_LINK_PATH, base)
-  link.protocol = "ws:"
   const machines = Context.get(context, Machines.Service)
   const devices = Context.get(context, Devices.Service)
   const identity = Context.get(context, Identity.Service)
   return {
     base,
-    link,
     machines,
     invite: (name: string) =>
       Effect.gen(function* () {
@@ -73,30 +69,31 @@ const start = Effect.fnUntraced(function* (devicesFlag: boolean) {
   }
 })
 
-const dialSocket = Effect.fnUntraced(function* (url: URL) {
-  const messages = yield* Queue.unbounded<Uint8Array, Cause.Done>()
-  const opened = Promise.withResolvers<boolean>()
-  const socket = yield* Effect.acquireRelease(
-    Effect.sync(() => {
-      const socket = Object.assign(new WebSocket(url), { binaryType: "arraybuffer" })
-      socket.addEventListener("open", () => opened.resolve(true))
-      socket.addEventListener("message", (event) => {
-        if (event.data instanceof ArrayBuffer) Queue.offerUnsafe(messages, new Uint8Array(event.data))
-      })
-      socket.addEventListener("close", () => {
-        Queue.endUnsafe(messages)
-        opened.resolve(false)
-      })
-      return socket
-    }),
-    (socket) => Effect.sync(() => socket.close()),
-  )
-  expect(yield* Effect.promise(() => opened.promise)).toBe(true)
-  return {
-    receive: Queue.take(messages).pipe(Effect.mapError(() => new Link.Closed())),
-    send: (message: Uint8Array) => Effect.sync(() => socket.send(new Uint8Array(message))),
-    close: () => socket.close(),
+const connectWorker = Effect.fnUntraced(function* (machines: Machines.Interface, identity: Identity.Key) {
+  const toHome = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+  const toWorker = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+  const close = () => {
+    Queue.endUnsafe(toHome)
+    Queue.endUnsafe(toWorker)
   }
+  yield* Effect.addFinalizer(() => Effect.sync(close))
+  const homeCarrier: Link.Carrier = {
+    send: (bytes) => Queue.offer(toWorker, new Uint8Array(bytes)).pipe(Effect.asVoid),
+    receive: Queue.take(toHome).pipe(Effect.mapError(() => new Link.Closed())),
+  }
+  const workerCarrier: Link.Carrier = {
+    send: (bytes) => Queue.offer(toHome, new Uint8Array(bytes)).pipe(Effect.asVoid),
+    receive: Queue.take(toWorker).pipe(Effect.mapError(() => new Link.Closed())),
+  }
+  yield* Effect.forkScoped(
+    Effect.gen(function* () {
+      const served = yield* Link.serve(homeCarrier, { peerKey: identity.publicKey })
+      yield* machines.connect(served.machine, served.connection)
+    }).pipe(Effect.provideService(Machines.Service, machines), Effect.ignore),
+    { startImmediately: true },
+  )
+  const linked = yield* Link.connect(workerCarrier)
+  return { linked, close }
 })
 
 it.live("rejects every device management route with 403 ForbiddenError while devices are off", () =>
@@ -124,14 +121,10 @@ it.live("refuses Windows network shares and device paths with 400 before asking 
   Effect.gen(function* () {
     const server = yield* start(true)
     const invite = yield* server.invite("win")
-    const socket = yield* dialSocket(server.link)
-    const linked = yield* Link.connect(socket, {
-      home: invite.home,
-      identity: invite.identity,
-    })
+    const { linked } = yield* connectWorker(server.machines, invite.identity)
     linked.send({
       type: "hello",
-      protocol: 3,
+      protocol: 4,
       os: "win32",
       arch: "x64",
       home: "C:\\Users\\worker",
@@ -174,14 +167,10 @@ it.live("a file ticket reads its one path without credentials and authenticates 
     const server = yield* start(true)
     const invite = yield* server.invite("gpu")
     yield* server.machines.add("laptop")
-    const socket = yield* dialSocket(server.link)
-    const linked = yield* Link.connect(socket, {
-      home: invite.home,
-      identity: invite.identity,
-    })
+    const { linked } = yield* connectWorker(server.machines, invite.identity)
     linked.send({
       type: "hello",
-      protocol: 3,
+      protocol: 4,
       os: "linux",
       arch: "x64",
       home: "/home/worker",

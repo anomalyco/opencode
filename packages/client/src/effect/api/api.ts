@@ -2841,7 +2841,6 @@ export type ExperimentalDeviceListOutput = ReadonlyArray<{
         readonly version?: string
         readonly connection?:
           | { readonly type: "p2p"; readonly route?: { readonly path: "direct" | "relayed"; readonly rtt?: number } }
-          | { readonly type: "websocket" }
           | { readonly type: "http" }
       }
     | {

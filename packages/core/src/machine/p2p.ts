@@ -254,7 +254,7 @@ export function peerStreamToDuplex(
 
 /**
  * Adapts a `blood-p2p` `PeerStream` into OpenCode's `Link.Carrier` using `@anomaly/p2p/bun`'s `toCarrier`,
- * enforcing the `MAX_FRAME_BYTES` (`65,497` B) carrier frame cap.
+ * slicing outbound writes into chunks of at most `min(conn.maxFrameBytes, MAX_FRAME_BYTES)` (`65,497` B).
  */
 export function carrier(
   stream: PeerStream,
@@ -278,16 +278,18 @@ export function carrier(
           describe,
         }
 
+  const maxFrame = () => Math.min(Math.max(1, conn.maxFrameBytes ?? MAX_FRAME_BYTES), MAX_FRAME_BYTES)
+
   return {
     describe,
     send: (message) => {
-      if (message.byteLength > MAX_FRAME_BYTES) {
-        return Effect.logWarning("blood-p2p link frame exceeds MAX_FRAME_BYTES", {
-          bytes: message.byteLength,
-          max: MAX_FRAME_BYTES,
-        }).pipe(Effect.andThen(Effect.sync(drop)))
-      }
-      return Effect.tryPromise(() => raw.send(message)).pipe(
+      if (message.byteLength === 0) return Effect.void
+      const frames = sliceFrames(message, maxFrame())
+      return Effect.tryPromise(async () => {
+        for (const frame of frames) {
+          await raw.send(frame)
+        }
+      }).pipe(
         Effect.timeout(LINK_STALL),
         Effect.catchCause(() => Effect.sync(drop)),
       )
@@ -705,19 +707,37 @@ export const listen = Effect.fn("P2p.listen")(function* (options: ListenOptions 
         return
       }
       const machinesService = machines.value
+      let helloRefused = false
       const admitted = yield* linkHandshakes
-        .withPermitsIfAvailable(1)(Link.serve(linkCarrier, {}, { helloRefused: () => stream.close() }))
-        .pipe(Effect.provideService(Machines.Service, machinesService))
+        .withPermitsIfAvailable(1)(
+          Link.serve(linkCarrier, {
+            peerKey: conn.remotePeerKey,
+            openStream: () => conn.openStream(),
+            maxFrameBytes: () => Math.min(Math.max(1, conn.maxFrameBytes ?? MAX_FRAME_BYTES), MAX_FRAME_BYTES),
+            helloRefused: () => {
+              helloRefused = true
+              stream.close()
+            },
+          }),
+        )
+        .pipe(
+          Effect.provideService(Machines.Service, machinesService),
+          Effect.onError(() =>
+            helloRefused
+              ? Effect.promise(() =>
+                  conn.closed ? Promise.resolve() : conn.abort(CloseReason.LocalClose, { lingerMs: 100 }).catch(() => {}),
+                )
+              : Effect.sync(drop),
+          ),
+        )
       if (admitted._tag !== "Some") {
         yield* Effect.promise(() => conn.abort(CloseReason.Busy).catch(() => {}))
         return
       }
-      // Verify the Noise XX worker key matches the pinned Ed25519 transport peer key.
-      if (admitted.value.connection.key !== undefined && admitted.value.connection.key !== device.key) {
-        yield* Effect.promise(() => conn.abort(CloseReason.IdentityMismatch).catch(() => {}))
-        return
-      }
       yield* machinesService.connect(admitted.value.machine, admitted.value.connection)
+      if (!conn.closed) {
+        yield* Effect.promise(() => conn.abort(CloseReason.LocalClose, { lingerMs: 100 }).catch(() => {}))
+      }
     }).pipe(Effect.scoped, Effect.provide(services), Effect.ignore)
 
     void Effect.runPromise(program)

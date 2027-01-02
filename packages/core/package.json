@@ -86,10 +86,6 @@
       "bun": "./src/config/host.bun.ts",
       "default": "./src/config/host.ts"
     },
-    "#x25519": {
-      "workerd": "./src/machine/x25519.workerd.ts",
-      "default": "./src/machine/x25519.ts"
-    },
     "#zstd": {
       "bun": "./src/codemode/zstd.bun.ts",
       "default": "./src/codemode/zstd.ts"

@@ -10,17 +10,14 @@ import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { Duration, Effect, Exit, PlatformError, Redacted, Scope, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import type {
-  DialWebSocketInput,
   Driver,
   DriverOptions,
   EnvironmentFilesImpl,
   FromStdioInput,
-  FromWebSocketInput,
   HostIdentity,
   MakeDriverInput,
   MemoryDriver,
   PromiseWorkspaceProvider,
-  WebSocketLike,
 } from "./promise-types"
 
 interface DriverEntry {
@@ -428,35 +425,6 @@ const wrapScopedDriver = (
   return promise.then((coreDriver) =>
     registerDriver(coreDriver, () => Effect.runPromise(Scope.close(scope, Exit.void))),
   )
-}
-
-export const connectWebSocket = (input: FromWebSocketInput): Promise<Driver> => {
-  const scope = Scope.makeUnsafe()
-  return wrapScopedDriver(
-    scope,
-    WorkerClient.fromWebSocket(input.socket).pipe(
-      Effect.flatMap((carrier) =>
-        WorkerClient.dial(input.id, carrier, {
-          peerKey: input.peerKey,
-          hostIdentity: toEffectSigner(input.hostIdentity),
-        }),
-      ),
-    ),
-  )
-}
-
-const openWebSocket = (url: string, headers: Readonly<Record<string, string>> | undefined): WebSocketLike =>
-  // Bun and Node accept `{ headers }` as the second WebSocket constructor argument; DOM lib types only declare protocols.
-  headers ? new WebSocket(url, { headers } as never) : new WebSocket(url)
-
-export const dialWebSocketConnection = async (input: DialWebSocketInput): Promise<Driver> => {
-  const socket = openWebSocket(input.url, input.headers)
-  return connectWebSocket({
-    id: input.id,
-    socket,
-    peerKey: input.peerKey,
-    hostIdentity: input.hostIdentity,
-  })
 }
 
 export const connectStdio = (input: FromStdioInput): Promise<Driver> => {

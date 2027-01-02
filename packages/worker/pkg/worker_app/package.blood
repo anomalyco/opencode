@@ -1,5 +1,5 @@
 /// OpenCode worker CLI and runtime: `blood-p2p` transport + `opencode-pair-token/1`
-/// pairing, WebSocket fallback/serve, `stdio` mode, link session driver, and OS service management.
+/// pairing, native stream session driver, and OS service management.
 Package {
     name: "worker_app"
     entry: "worker_app.main"

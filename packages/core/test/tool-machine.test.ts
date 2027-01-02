@@ -943,7 +943,7 @@ describe("MachineTools", () => {
       dir: "opencode-machine-direct-copy",
       payloadBytes: 150_000,
       firstDescribe: () => ({ type: "blood-p2p", route: { path: "direct", rtt: 12 } }),
-      secondDescribe: () => ({ type: "websocket" }),
+      secondDescribe: () => ({ type: "blood-p2p" }),
       expectedChunks: [150_000],
     }),
   )

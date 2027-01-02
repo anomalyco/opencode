@@ -19,26 +19,16 @@ export interface CreateOptions extends WorkerdProfile.Options {
   readonly instances?: OpenCode.CreateOptions["instances"]
 }
 
-/**
- * The Durable Object's WebSocket Hibernation methods, for an object created with `state`: forward its
- * `webSocketMessage`, `webSocketClose` and `webSocketError` to these, in order and without awaiting anything first.
- *
- * With `state`, create at most one live instance per `ctx`, for example once inside `ctx.blockConcurrencyWhile` in the
- * Durable Object's constructor: a second leaves the machine links the first holds alone.
- */
-export type Hibernation = WorkerdProfile.Hibernation
-
-export type Interface = OpenCode.Interface &
-  Hibernation & {
-    /**
-     * Serves a request from outside the Durable Object, as `ServerWorkerd.create`'s handler does: `/api/*` and the
-     * `/api/event` stream behind `password` and the cross-site and CORS checks, and machine-link WebSocket upgrades.
-     * Return it from the Durable Object's `fetch()` method.
-     */
-    readonly fetch: (request: Request) => Promise<Response>
-    /** Suspends any workspaces past their idle threshold; call from the Durable Object's `alarm()` method. */
-    readonly alarm: () => Promise<void>
-  }
+export type Interface = OpenCode.Interface & {
+  /**
+   * Serves a request from outside the Durable Object, as `ServerWorkerd.create`'s handler does: `/api/*` and the
+   * `/api/event` stream behind `password` and the cross-site and CORS checks.
+   * Return it from the Durable Object's `fetch()` method.
+   */
+  readonly fetch: (request: Request) => Promise<Response>
+  /** Suspends any workspaces past their idle threshold; call from the Durable Object's `alarm()` method. */
+  readonly alarm: () => Promise<void>
+}
 
 /**
  * Boots the embedded opencode SDK on the workerd runtime profile: the full
@@ -73,9 +63,6 @@ export const create = async (options: CreateOptions): Promise<Interface> => {
   )
   return {
     ...created.sdk,
-    webSocketMessage: created.host.served.webSocketMessage,
-    webSocketClose: created.host.served.webSocketClose,
-    webSocketError: created.host.served.webSocketError,
     fetch: created.host.handler,
     alarm: async () => {
       await created.host.runtime.runPromise(created.host.workspace.suspendIdle())

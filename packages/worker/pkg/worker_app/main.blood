@@ -138,9 +138,6 @@ pub fn main() fails { std.sys.IoError } {
                         std.sys.Stdio.eprintln("Server not found.")
                     }
                 }
-                .Stdio => {
-                    run_stdio()
-                }
                 .Status => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
@@ -244,9 +241,6 @@ pub fn main() fails { std.sys.IoError } {
                                 let _ = try { worker_engine.upsert_server(dir, saved)? } catch {
                                     _ => { std.sys.Stdio.eprintln("error: failed to save servers.json"); std.sys.Process.exit(1u8); return () }
                                 }
-                                let _ = try { worker_engine.save_home(dir, saved)? } catch {
-                                    _ => { std.sys.Stdio.eprintln("error: failed to save home.json"); std.sys.Process.exit(1u8); return () }
-                                }
                                 worker_engine.clear_refused(dir)
                                 std.sys.Stdio.eprintln("Paired as ${assigned}.")
                                 if install {
@@ -291,21 +285,11 @@ pub fn main() fails { std.sys.IoError } {
                         }
                         return ()
                     }
-                    let my_pid = std.sys.Process.pid()
-                    let pid_wr: Result<(), std.sys.IoError> = try {
-                        write_pid_file(dir, my_pid)?
-                        write_reload_marker(dir, my_pid)?
-                        .Ok(())
-                    } catch {
-                        e => .Err(e)
-                    }
-                    if pid_wr is .Err(_) {
-                        std.sys.Stdio.eprintln("warning: failed to write ${PID_FILE}")
-                    }
                     let logger = WorkerLogger.both(dir) catch {
                         std.sys.IoError { .. } => WorkerLogger.stderr()
                     }
-                    // Open signal watcher BEFORE spawning PoolTasks threads so Linux threads inherit the blocked mask.
+                    // Open signal watcher BEFORE writing worker.pid and spawning PoolTasks threads so SIGHUP
+                    // cannot arrive before it is blocked/handled and Linux threads inherit the blocked mask.
                     let sig_res: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
                         .Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?)
                     } catch {
@@ -314,6 +298,16 @@ pub fn main() fails { std.sys.IoError } {
                     let sig_opt: Option<std.sys.SignalWatcher> = match move sig_res {
                         .Ok(w) => Option.Some(move w),
                         .Err(_) => Option.None,
+                    }
+                    let my_pid = std.sys.Process.pid()
+                    let pid_wr: Result<(), std.sys.IoError> = try {
+                        write_pid_file(dir, my_pid)?
+                        .Ok(())
+                    } catch {
+                        e => .Err(e)
+                    }
+                    if pid_wr is .Err(_) {
+                        std.sys.Stdio.eprintln("warning: failed to write ${PID_FILE}")
                     }
                     let inst_b = std.sys.Random.bytes(8u64) catch {
                         std.os.Errno { .. } => [0u8; 8].to_vec()

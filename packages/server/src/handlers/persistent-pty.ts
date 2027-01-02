@@ -38,7 +38,6 @@ import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { makeDevice } from "./device"
 import { makeJob } from "./job"
-import { makeDeviceLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
@@ -77,7 +76,6 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
     const device = yield* makeDevice
-    const deviceLink = yield* makeDeviceLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
 
@@ -94,7 +92,6 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handleRaw("browser.tunnel", (ctx) => browserTunnel.connect(ctx.request))
       .handle("job.list", (ctx) => job.list(ctx.query))
       .handle("job.cancel", (ctx) => job.cancel(ctx.params.id, ctx.query))
-      .handleRaw("device.link", (ctx) => deviceLink(ctx.request))
       .handle("device.list", (ctx) => device.list(ctx.request))
       .handle("device.remove", (ctx) => device.remove(ctx.params.id))
       .handle("device.self.key", (ctx) => device.registerSelfKey(ctx.payload, ctx.request))

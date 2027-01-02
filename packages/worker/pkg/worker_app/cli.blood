@@ -38,7 +38,6 @@ pub enum CliCmd {
     Status,
     Install,
     Uninstall,
-    Stdio,
     Version { json: bool },
     Help,
 }
@@ -146,7 +145,6 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
     if sub == "help" { return ParsedCli { state, cmd: CliCmd.Help } }
     if sub == "version" { return ParsedCli { state, cmd: CliCmd.Version { json } } }
     if sub == "pubkey" { return ParsedCli { state, cmd: CliCmd.Pubkey { json } } }
-    if sub == "stdio" { return ParsedCli { state, cmd: CliCmd.Stdio } }
     if sub == "run" || sub == "serve" { return ParsedCli { state, cmd: CliCmd.Run { no_udp, stun } } }
     if sub == "start" { return ParsedCli { state, cmd: CliCmd.Start { no_udp, stun } } }
     if sub == "stop" { return ParsedCli { state, cmd: CliCmd.Stop } }
@@ -206,5 +204,5 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
 }
 
 pub fn help_text() -> str {
-    "opencode-link ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-link [--state <dir>] <command>\n\nCommands:\n  join [<code>] [--install|--no-install] [--name <name>] [--relay <url>]\n  pubkey      Print public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name>) [--reload|--no-reload]\n  run|serve   Run daemon in foreground [--no-udp] [--stun <host:port>]\n  start       Start daemon in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background daemon\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  stdio       Run one session over stdin/stdout (length-prefixed JSON)\n  version     Print version (--json)\n"
+    "opencode-link ${worker_proto.WORKER_VERSION} (pure Blood + blood-p2p)\n\nUsage:\n  opencode-link [--state <dir>] <command>\n\nCommands:\n  join [<code>] [--install|--no-install] [--name <name>] [--relay <url>]\n  pubkey      Print public identity key (--json; never prints secret key)\n  add-server  Add or update a server (--pub <64-hex> --relay <url> --name <name> [--device-id <id>] [--reload|--no-reload])\n  remove-server Remove a server (--pub <64-hex> | --name <name>) [--reload|--no-reload]\n  run|serve   Run daemon in foreground [--no-udp] [--stun <host:port>]\n  start       Start daemon in background [--no-udp] [--stun <host:port>]\n  stop        Stop running background daemon\n  status      Show pairing and service status\n  install     Install login background service\n  uninstall   Remove login background service\n  version     Print version (--json)\n"
 }

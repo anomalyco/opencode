@@ -8,6 +8,7 @@ import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel
 import { Identity } from "@opencode/core/machine/identity"
 import { Machine } from "@opencode/core/machine/index"
 import { Link } from "@opencode/core/machine/link"
+import { Machines } from "@opencode/core/machine/machines"
 import { CloseReason, type CloseReasonCode, P2p } from "@opencode/core/machine/p2p"
 import {
   DEFAULT_RELAY_URL,
@@ -994,43 +995,36 @@ describe("Devices Phase 1 real Effect server integration", () => {
         name: "Dax MacBook",
       })
       expect(reg.status).toBe(200)
-      const { serverPub } = (JSON.parse(reg.body) as { data: { workerId: string; serverPub: string } }).data
-
-      // Connect the linked worker over /api/experimental/device/link.
-      const wsUrl = new URL("/api/experimental/device/link", srv.base)
-      wsUrl.protocol = "ws:"
-      const messages = yield* Queue.unbounded<Uint8Array, Cause.Done>()
-      const opened = Promise.withResolvers<boolean>()
-      const ws = yield* Effect.acquireRelease(
+      // Connect the linked worker directly over an authenticated Link stream.
+      const machines = Context.get(srv.context, Machines.Service)
+      const toHome = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      const toWorker = yield* Queue.unbounded<Uint8Array, Cause.Done>()
+      yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          const socket = Object.assign(new WebSocket(wsUrl), { binaryType: "arraybuffer" })
-          socket.addEventListener("open", () => opened.resolve(true))
-          socket.addEventListener("message", (event) => {
-            if (event.data instanceof ArrayBuffer) Queue.offerUnsafe(messages, new Uint8Array(event.data))
-          })
-          socket.addEventListener("close", () => {
-            Queue.endUnsafe(messages)
-            opened.resolve(false)
-          })
-          return socket
+          Queue.endUnsafe(toHome)
+          Queue.endUnsafe(toWorker)
         }),
-        (socket) => Effect.sync(() => socket.close()),
       )
-      expect(yield* Effect.promise(() => opened.promise)).toBe(true)
-
-      const linked = yield* Link.connect(
-        {
-          receive: Queue.take(messages).pipe(Effect.mapError(() => new Link.Closed())),
-          send: (message: Uint8Array) => Effect.sync(() => ws.send(new Uint8Array(message))),
-        },
-        {
-          home: new Uint8Array(Buffer.from(serverPub, "hex")),
-          identity: workerIdentity,
-        },
+      yield* Effect.forkScoped(
+        Effect.gen(function* () {
+          const served = yield* Link.serve(
+            {
+              send: (bytes) => Queue.offer(toWorker, new Uint8Array(bytes)).pipe(Effect.asVoid),
+              receive: Queue.take(toHome).pipe(Effect.mapError(() => new Link.Closed())),
+            },
+            { peerKey: workerIdentity.publicKey },
+          )
+          yield* machines.connect(served.machine, served.connection)
+        }).pipe(Effect.provideService(Machines.Service, machines), Effect.ignore),
+        { startImmediately: true },
       )
+      const linked = yield* Link.connect({
+        send: (bytes) => Queue.offer(toHome, new Uint8Array(bytes)).pipe(Effect.asVoid),
+        receive: Queue.take(toWorker).pipe(Effect.mapError(() => new Link.Closed())),
+      })
       linked.send({
         type: "hello",
-        protocol: 3,
+        protocol: 4,
         os: "darwin",
         arch: "arm64",
         home: "/Users/dax",
@@ -1200,7 +1194,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
         },
       }
 
-      const makePairConn = (remoteKey: Uint8Array, serverStream: PeerStream) => {
+      const makePairConn = (remoteKey: Uint8Array, serverStream: PeerStream, protocol = P2p.PROTOCOL_PAIR) => {
         let closed = false
         let closeReason: CloseReasonCode | null = null
         let delivered = false
@@ -1217,7 +1211,7 @@ describe("Devices Phase 1 real Effect server integration", () => {
           remoteId: Buffer.from(remoteKey).toString("hex"),
           remoteKey,
           remotePeerKey: remoteKey,
-          protocol: P2p.PROTOCOL_PAIR,
+          protocol,
           isInitiator: false,
           mode: "direct-lan",
           rttMs: 1,
@@ -1326,8 +1320,8 @@ describe("Devices Phase 1 real Effect server integration", () => {
       expect(winner).toBeDefined()
       expect((yield* srv.devices.list()).length).toBe(1)
 
-      // H8: Connect a real worker WS link, track device/legacy/password streams, hold a pending invite & tunnel ticket,
-      // then flip devices: false and verify teardown, followed by devices: true re-binding cleanly.
+      // H8: Connect a worker over opencode-link/1, track device/legacy/password streams, hold a pending invite & tunnel
+      // ticket, then flip devices: false and verify teardown, followed by devices: true re-binding cleanly.
       const desktop = yield* attachDesktopP2p(srv)
       const workerIdentity = Identity.fromSeed(new Uint8Array(randomBytes(32)))
       const reg = yield* desktop.send("POST", "/api/experimental/device/self/worker", {
@@ -1335,37 +1329,35 @@ describe("Devices Phase 1 real Effect server integration", () => {
         name: "h8-worker",
       })
       expect(reg.status).toBe(200)
-      const { serverPub } = (JSON.parse(reg.body) as { data: { workerId: string; serverPub: string } }).data
 
-      const wsUrl = new URL("/api/experimental/device/link", srv.base)
-      wsUrl.protocol = "ws:"
-      const messages = yield* Queue.unbounded<Uint8Array, Cause.Done>()
-      const wsOpened = Promise.withResolvers<boolean>()
-      const wsClosed = Promise.withResolvers<void>()
-      const ws = yield* Effect.acquireRelease(
-        Effect.sync(() => {
-          const socket = Object.assign(new WebSocket(wsUrl), { binaryType: "arraybuffer" })
-          socket.addEventListener("open", () => wsOpened.resolve(true))
-          socket.addEventListener("message", (event) => {
-            if (event.data instanceof ArrayBuffer) Queue.offerUnsafe(messages, new Uint8Array(event.data))
-          })
-          socket.addEventListener("close", () => {
-            Queue.endUnsafe(messages)
-            wsOpened.resolve(false)
-            wsClosed.resolve()
-          })
-          return socket
+      const [wServer, wClient] = MemoryPeerStream.pair(4)
+      const wLink = makePairConn(workerIdentity.publicKey, wServer, P2p.PROTOCOL_LINK)
+      bindOptions!.onConnection!(wLink.conn)
+      const helloJson = new TextEncoder().encode(
+        JSON.stringify({
+          type: "hello",
+          protocol: 4,
+          os: "linux",
+          arch: "x64",
+          home: "/home/worker",
+          instance: "h8-inst",
+          processes: [],
+          version: "0.2.0",
         }),
-        (socket) => Effect.sync(() => socket.close()),
       )
-      expect(yield* Effect.promise(() => wsOpened.promise)).toBe(true)
-      yield* Link.connect(
-        {
-          receive: Queue.take(messages).pipe(Effect.mapError(() => new Link.Closed())),
-          send: (message: Uint8Array) => Effect.sync(() => ws.send(new Uint8Array(message))),
-        },
-        { home: Devices.decodePublicKey(serverPub)!, identity: workerIdentity },
-      )
+      const helloFrame = new Uint8Array(4 + helloJson.byteLength)
+      new DataView(helloFrame.buffer).setUint32(0, helloJson.byteLength, false)
+      helloFrame.set(helloJson, 4)
+      yield* Effect.promise(() => wClient.write(helloFrame))
+      yield* Effect.addFinalizer(() => Effect.sync(() => wClient.close()))
+      // Wait until the worker link is registered online.
+      for (let i = 0; i < 40; i++) {
+        const list = JSON.parse((yield* desktop.send("GET", "/api/experimental/device")).body) as {
+          data: Array<{ id: string; status: { type: string; version?: string } }>
+        }
+        if (list.data.find((d) => d.id === desktop.id)?.status.version === "0.2.0") break
+        yield* Effect.sleep("25 millis")
+      }
 
       const pendingInv = yield* issueViaHttp()
       const pendingTunnel = yield* browserTunnel.issueTicket({
@@ -1384,7 +1376,8 @@ describe("Devices Phase 1 real Effect server integration", () => {
       onCloseSignal = Promise.withResolvers<void>()
       flagEnabled = false
       yield* bus.publish(ConfigEvent.Updated, {})
-      yield* Effect.promise(() => Promise.all([onCloseSignal.promise, wsClosed.promise]))
+      const [, wCloseReason] = yield* Effect.promise(() => Promise.all([onCloseSignal.promise, wLink.done]))
+      expect(wCloseReason).toBe(CloseReason.Shutdown)
 
       expect(closedReasons).toEqual([CloseReason.Shutdown])
       expect(yield* srv.pairing.status(pendingInv.id)).toEqual({ state: "cancelled" })
