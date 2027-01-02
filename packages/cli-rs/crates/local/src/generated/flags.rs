@@ -20,6 +20,7 @@ pub const FLAGS: &[&str] = &[
     "bifrost",
     "rich_media",
     "mcp_apps",
+    "vercel_signin",
     "sidebar_multi_select",
     "side_threads",
     "remote_gui_plugins",

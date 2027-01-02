@@ -1507,6 +1507,7 @@ declare module "opencode:plugin" {
       bifrost?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      vercel_signin?: boolean
       sidebar_multi_select?: boolean
       side_threads?: boolean
       remote_gui_plugins?: boolean
