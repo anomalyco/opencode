@@ -7,7 +7,7 @@
 //! A render reads `&App`. A node whose props ask for another state than the engine holds (a
 //! diff's layout, the file it previews) hands the change to the next frame (`App::later`).
 //! [`app_control`] is the one module here that isn't a view: the host's own MCP tools (the
-//! ⌥⇧⌘K knobs and Settings), which need no plugin.
+//! `focus_tab`, ⌥⇧⌘K knobs, and Settings), which need no plugin.
 
 pub mod app_control;
 pub mod browser;
