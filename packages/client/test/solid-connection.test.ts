@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test"
 import { createRoot } from "solid-js"
 import { createClientConnection } from "../src/solid"
-import { OpenCode, type OpenCodeEvent } from "../src/promise"
+import { OpenCode, type OpenCodeClient, type OpenCodeEvent } from "../src/promise"
 import { turn, until } from "./fixture/turn"
 
 const connected = { id: "evt_connected", created: 1, type: "server.connected", data: {} }
@@ -47,7 +47,11 @@ function server() {
   return { api, streams }
 }
 
-function setup(input: ReturnType<typeof server>, idleTimeout: number) {
+function setup(
+  input: ReturnType<typeof server>,
+  idleTimeout: number,
+  reconnect?: (signal: AbortSignal) => Promise<OpenCodeClient>,
+) {
   const events: OpenCodeEvent[] = []
   return createRoot((dispose) => ({
     events,
@@ -56,6 +60,7 @@ function setup(input: ReturnType<typeof server>, idleTimeout: number) {
       idleTimeout,
       flushInterval: 0,
       reconnectDelay: 5,
+      reconnect,
       onEvent: (event) => events.push(event),
     }),
   }))
@@ -177,6 +182,37 @@ test.each([
     expect(ctx.connection.error()).toBe(message)
     jest.advanceTimersByTime(5)
     await until(() => fake.streams.length === 2)
+  } finally {
+    ctx.dispose()
+  }
+})
+
+test("an ECONNRESET disconnect resolves the owner and opens a new stream", async () => {
+  const fake = server()
+  let reconnects = 0
+  const ctx = setup(fake, 10_000, async () => {
+    reconnects += 1
+    return fake.api
+  })
+  try {
+    await until(() => fake.streams.length === 1)
+    fake.streams[0].write(`data: ${JSON.stringify(connected)}\n\n`)
+    await until(() => ctx.connection.status() === "connected")
+
+    fake.streams[0].error(Object.assign(new Error("ECONNRESET"), { code: "ECONNRESET" }))
+    await until(() => disconnects(ctx) === 1)
+    await until(() => reconnects === 1)
+    await until(() => fake.streams.length === 2)
+
+    expect(ctx.connection.internal.history().map((item) => item.data)).toContainEqual({
+      status: "disconnected",
+      attempt: 1,
+      error: "Transport: ECONNRESET",
+    })
+    fake.streams[1].write(`data: ${JSON.stringify({ ...connected, id: "evt_connected_reset" })}\n\n`)
+    await until(() => ctx.connection.status() === "connected")
+    expect(ctx.connection.error()).toBeUndefined()
+    expect(fake.streams[1].headers.get("last-event-id")).toBeNull()
   } finally {
     ctx.dispose()
   }

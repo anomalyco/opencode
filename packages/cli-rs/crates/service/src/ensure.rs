@@ -180,7 +180,13 @@ impl Run<'_> {
         if let Some(failure) = self.pool.reap() {
             return Err(Error(failure));
         }
-        if self.pool.should_recruit(info.is_some(), Instant::now()) {
+        let registered = registered_for_recruitment(info.as_ref());
+        if let (Some(info), false) = (&info, registered) {
+            stop::terminate(info, &self.options.file, self.options.timing.stop)
+                .await
+                .map_err(|error| Error(error.to_string()))?;
+        }
+        if self.pool.should_recruit(registered, Instant::now()) {
             self.announce();
             let contender = Contender::spawn(&self.options.command, &self.environment())
                 .map_err(|error| Error(spawn_error(&self.options.command, &error)))?;
@@ -190,10 +196,9 @@ impl Run<'_> {
         Ok(None)
     }
 
-    // A registered service that keeps timing out. TS stops it and starts another; the Rust client
-    // does that only for a process it started itself or one that no longer runs (a stale
-    // registration: on Windows a killed service's closed port times out rather than refuses), and
-    // otherwise gives up (docs/architecture.md).
+    // A registered service that keeps timing out. TS uses a continuous silence window; the Rust
+    // client gives up on a live process it does not own. It replaces only a contender it owns or
+    // a stale process that no longer runs (docs/architecture.md).
     async fn unresponsive(&mut self, info: &Registration) -> Result<(), Error> {
         let count = match &self.timeouts {
             Some((previous, count)) if previous.same(info) => count + 1,
@@ -276,10 +281,30 @@ async fn started_elsewhere(
     ready.or(owned).map(|index| answered.swap_remove(index))
 }
 
+fn registered_for_recruitment(info: Option<&Registration>) -> bool {
+    info.is_some_and(|info| stop::running(info.pid))
+}
+
 fn spawn_error(command: &[OsString], error: &std::io::Error) -> String {
     let program = command.first().map(|program| program.to_string_lossy().into_owned()).unwrap_or_default();
     format!(
         "Failed to start server: {program}: {error}. Install opencode or set {} to the TypeScript opencode binary.",
         TsCommand::VAR
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn registration(pid: u32) -> Registration {
+        Registration { id: None, version: Some("test".into()), url: "http://127.0.0.1:1".into(), pid, password: None }
+    }
+
+    #[test]
+    fn gone_registration_is_not_registered_for_recruitment() {
+        assert!(!registered_for_recruitment(None));
+        assert!(registered_for_recruitment(Some(&registration(std::process::id()))));
+        assert!(!registered_for_recruitment(Some(&registration(u32::MAX))));
+    }
 }
