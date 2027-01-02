@@ -823,3 +823,199 @@ test "stream retries StepStart-only errors and generate retries mid-stream error
         assert http.ClientStubCtrl.open_body_count() == 0u64
     }
 }
+
+priv fn aict_encode_body(model: Model, messages: Vec<Message>, options: TextOptions) -> str fails { Error } {
+    let req = ai.codec.encode_request(model, messages, options)?
+    match req.body {
+        .Json { data } => data.clone(),
+        .Empty | .Bytes { .. } | .Text { .. } => "",
+    }
+}
+
+test "Model.with_compatibility overrides OpenAI Chat preset defaults in ai.codec.encode_request" {
+    let msgs: Vec<Message> = [
+        Message.user("hi"),
+        Message { role: .Assistant, parts: [.Reasoning { text: "plan" }, .Text { text: "ok" }] },
+        Message.user("next"),
+    ]
+    let opts = TextOptions {
+        system: "be brief",
+        tools: [Tool { name: "ping", description: "ping", parameters_json: "{\"type\":\"object\"}" }],
+        max_tokens: .Some(64u64),
+    }
+
+    // OpenAI Chat defaults: max_completion_tokens, strict:false, stream_options, system, reasoning_content.
+    let oai_def = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat)).model("test-model"),
+        msgs,
+        opts,
+    )?
+    assert oai_def.contains("\"max_completion_tokens\":64")
+    assert !oai_def.contains("\"max_tokens\"")
+    assert oai_def.contains("\"strict\":false")
+    assert oai_def.contains("\"stream_options\":{\"include_usage\":true}")
+    assert oai_def.contains("\"role\":\"system\"")
+    assert oai_def.contains("\"reasoning_content\":\"plan\"")
+
+    // Flip every field away from OpenAI Chat's defaults and set a custom reasoning_field.
+    let oai_ov = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat))
+            .model("test-model")
+            .with_compatibility(Compatibility {
+                use_max_tokens: .Some(true),
+                emit_strict: .Some(false),
+                include_stream_usage: .Some(false),
+                send_developer_role: .Some(true),
+                reasoning_field: .Some("thought"),
+            }),
+        msgs,
+        opts,
+    )?
+    assert oai_ov.contains("\"max_tokens\":64")
+    assert !oai_ov.contains("\"max_completion_tokens\"")
+    assert !oai_ov.contains("\"strict\"")
+    assert !oai_ov.contains("\"stream_options\"")
+    assert oai_ov.contains("\"role\":\"developer\"")
+    assert !oai_ov.contains("\"role\":\"system\"")
+    assert oai_ov.contains("\"thought\":\"plan\"")
+    assert !oai_ov.contains("\"reasoning_content\"")
+
+    // Override deepseek (preset use_max_tokens: true) back to false.
+    let ds_def = aict_encode_body(deepseek(auth: .Keyless).model("test-model"), msgs, opts)?
+    assert ds_def.contains("\"max_tokens\":64")
+    let ds_ov = aict_encode_body(
+        deepseek(auth: .Keyless)
+            .model("test-model")
+            .with_compatibility(Compatibility {
+                use_max_tokens: .Some(false),
+                send_developer_role: .Some(false),
+            }),
+        msgs,
+        opts,
+    )?
+    assert ds_ov.contains("\"max_completion_tokens\":64")
+    assert !ds_ov.contains("\"max_tokens\"")
+    assert ds_ov.contains("\"role\":\"system\"")
+
+    // Override groq (preset emit_strict: false, reasoning_field: "reasoning") to emit strict while
+    // preserving its preset reasoning_field for both .None and .Some("").
+    let gr_def = aict_encode_body(groq(auth: .Keyless).model("test-model"), msgs, opts)?
+    assert !gr_def.contains("\"strict\"")
+    assert gr_def.contains("\"reasoning\":\"plan\"")
+    let gr_ov = aict_encode_body(
+        groq(auth: .Keyless)
+            .model("test-model")
+            .with_compatibility(Compatibility {
+                emit_strict: .Some(true),
+                include_stream_usage: .Some(true),
+                reasoning_field: .Some(""),
+            }),
+        msgs,
+        opts,
+    )?
+    assert gr_ov.contains("\"strict\":false")
+    assert gr_ov.contains("\"stream_options\":{\"include_usage\":true}")
+    assert gr_ov.contains("\"reasoning\":\"plan\"")
+
+    // Compatible and cloud OpenAI Chat providers also honor Model.with_compatibility.
+    let compat_ov = aict_encode_body(
+        openai_compatible("https://example.test/v1", CompatibleOptions { auth: .Keyless })
+            .model("test-model")
+            .with_compatibility(Compatibility {
+                use_max_tokens: .Some(true),
+                emit_strict: .Some(false),
+                include_stream_usage: .Some(false),
+                send_developer_role: .Some(true),
+                reasoning_field: .Some("reasoning_text"),
+            }),
+        msgs,
+        opts,
+    )?
+    assert compat_ov.contains("\"max_tokens\":64")
+    assert !compat_ov.contains("\"strict\"")
+    assert !compat_ov.contains("\"stream_options\"")
+    assert compat_ov.contains("\"role\":\"developer\"")
+    assert compat_ov.contains("\"reasoning_text\":\"plan\"")
+
+    let cf_ov = aict_encode_body(
+        cloudflare_workers_ai(account_id: "acct", auth: .Keyless)
+            .model("test-model")
+            .with_compatibility(Compatibility { use_max_tokens: .Some(false) }),
+        msgs,
+        opts,
+    )?
+    assert cf_ov.contains("\"max_completion_tokens\":64")
+    assert !cf_ov.contains("\"max_tokens\"")
+
+    // Explicit reasoning_field override wins over a replayed part's observed field, while preset
+    // defaults continue to preserve the observed field.
+    let replay_msgs: Vec<Message> = [
+        Message.user("hi"),
+        Message { role: .Assistant, parts: [.Reasoning { text: "plan", field: "reasoning" }, .Text { text: "ok" }] },
+        Message.user("next"),
+    ]
+    let replay_def = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat)).model("test-model"),
+        replay_msgs,
+        opts,
+    )?
+    assert replay_def.contains("\"reasoning\":\"plan\"")
+    assert !replay_def.contains("\"reasoning_content\"")
+    let replay_rc = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat))
+            .model("test-model")
+            .with_compatibility(Compatibility { reasoning_field: .Some("reasoning_content") }),
+        replay_msgs,
+        opts,
+    )?
+    assert replay_rc.contains("\"reasoning_content\":\"plan\"")
+    assert !replay_rc.contains("\"reasoning\":\"plan\"")
+    let replay_custom = aict_encode_body(
+        openai(auth: .Keyless, protocol: .Some(.OpenAiChat))
+            .model("test-model")
+            .with_compatibility(Compatibility { reasoning_field: .Some("thought") }),
+        replay_msgs,
+        opts,
+    )?
+    assert replay_custom.contains("\"thought\":\"plan\"")
+    assert !replay_custom.contains("\"reasoning\":\"plan\"")
+
+    // Reserved OpenAI Chat assistant-message fields fail with InvalidRequest.
+    let reserved: [str; 4] = ["role", "content", "refusal", "tool_calls"]
+    for name in reserved {
+        let bad = openai(auth: .Keyless, protocol: .Some(.OpenAiChat))
+            .model("test-model")
+            .with_compatibility(Compatibility { reasoning_field: .Some(name.clone()) })
+        let res: Result<http.ClientRequest, Error> = try ai.codec.encode_request(bad, msgs, opts)
+        assert res is .Err(Error { kind: .InvalidRequest, .. })
+    }
+}
+
+test "Provider.default_base_url and Provider.default_env_key return static preset metadata" {
+    assert Provider.default_base_url("openai") == .Some("https://api.openai.com/v1")
+    assert Provider.default_base_url("anthropic") == .Some("https://api.anthropic.com/v1")
+    assert Provider.default_base_url("anthropic", .Some(.OpenAiChat)) is .None
+    assert Provider.default_base_url("minimax") == .Some("https://api.minimax.io/anthropic/v1")
+    assert Provider.default_base_url("minimax", .Some(.OpenAiChat)) == .Some("https://api.minimax.io/v1")
+    assert Provider.default_base_url("cohere") == .Some("https://api.cohere.com/v2")
+    assert Provider.default_base_url("cohere", .Some(.Cohere)) == .Some("https://api.cohere.com/v2")
+    assert Provider.default_base_url("cohere", .Some(.OpenAiChat)) == .Some("https://api.cohere.ai/compatibility/v1")
+    assert Provider.default_base_url("google", .Some(.GoogleInteractions)) == .Some("https://generativelanguage.googleapis.com/v1beta")
+    assert Provider.default_base_url("mistral", .Some(.MistralChat)) == .Some("https://api.mistral.ai/v1")
+    assert Provider.default_base_url("openai", .Some(.MistralChat)) is .None
+    assert Provider.default_base_url("opencode", .Some(.Anthropic)) == .Some("https://opencode.ai/inference/anthropic/v1")
+    assert Provider.default_base_url("moonshot") == .Some("https://api.moonshot.ai/v1")
+    assert Provider.default_base_url("deepgram") == .Some("https://api.deepgram.com")
+    assert Provider.default_base_url("azure") is .None
+    assert Provider.default_base_url("openai-compatible") is .None
+    assert Provider.default_base_url("unknown-provider") is .None
+
+    assert Provider.default_env_key("openai") == .Some("OPENAI_API_KEY")
+    assert Provider.default_env_key("anthropic") == .Some("ANTHROPIC_API_KEY")
+    assert Provider.default_env_key("google") == .Some("GOOGLE_GENERATIVE_AI_API_KEY")
+    assert Provider.default_env_key("moonshot") == .Some("MOONSHOT_API_KEY")
+    assert Provider.default_env_key("deepgram") == .Some("DEEPGRAM_API_KEY")
+    assert Provider.default_env_key("azure") is .None
+    assert Provider.default_env_key("openai-compatible") is .None
+    assert Provider.default_env_key("unknown-provider") is .None
+}

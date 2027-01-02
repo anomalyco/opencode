@@ -20,6 +20,7 @@ Public contract for the `ai` Blood library (`namespace ai`, pinned to Blood `0.0
 - `pub enum TextProtocol`: `OpenAiResponses`, `OpenAiChat`, `Anthropic`, `Google`, `GoogleInteractions`, `BedrockConverse`, `Cohere`, `MistralChat`.
 - `pub enum Auth`: `Unset` (default on all provider option structs, including `CompatibleOptions`), `Keyless`, `ApiKey { key: std.Redacted<str> }`, `Bearer { token: std.Redacted<str> }`, `Aws { access_key_id: std.Redacted<str>, secret_access_key: std.Redacted<str>, session_token: Option<std.Redacted<str>> = .None }`. `Provider.with_env` populates credentials only when `auth` is `.Unset`. Building a request with `.Unset` or an empty explicit credential (`ApiKey`, `Bearer`, or AWS `access_key_id`/`secret_access_key`) fails immediately with `ErrorKind.Authentication` before any HTTP call; pass `auth: .Keyless` for unauthenticated endpoints.
 - `pub struct Provider`, `pub struct Model` (opaque fields).
+- `pub struct Compatibility` (all fields `Option`, defaulting to `.None` to keep the provider preset's default): `use_max_tokens: Option<bool>`, `emit_strict: Option<bool>`, `include_stream_usage: Option<bool>`, `send_developer_role: Option<bool>`, `reasoning_field: Option<str>` (empty string ignored; reserved OpenAI Chat fields `role`, `content`, `refusal`, and `tool_calls` fail with `ErrorKind.InvalidRequest`).
 - `pub struct Header { pub name: str, pub value: str }` (`src/transport.blood`).
 - `pub struct QueryParam { pub name: str, pub value: str }` (`src/sigv4.blood`).
 - Option structs: `ProviderOptions`, `CompatibleOptions`, `AlibabaOptions`, `BedrockOptions`, `AzureOptions`, `CloudflareAiGatewayOptions`, `CloudflareWorkersAiOptions`, `VertexOptions`.
@@ -27,6 +28,8 @@ Public contract for the `ai` Blood library (`namespace ai`, pinned to Blood `0.0
 ### Provider and Model Methods
 
 - `Provider.ids() -> Vec<str>`
+- `Provider.default_base_url(id: str, protocol: Option<TextProtocol> = .None) -> Option<str>` (pure; static text and media-only presets, including `moonshot` alias and `cohere` native v2 default)
+- `Provider.default_env_key(id: str) -> Option<str>` (pure; primary env var name for static text and media-only presets, including `moonshot` alias)
 - `Provider.new(id: str, move auth: Auth, options: ProviderOptions = ProviderOptions {}) -> Provider fails { Error }`
 - `Provider.from_env(id: str, options: ProviderOptions = ProviderOptions {}) -> Provider needs { std.sys.Env } fails { Error }`
 - `Provider.with_env(move provider: Provider) -> Provider needs { std.sys.Env } fails { Error }`
@@ -40,6 +43,7 @@ Public contract for the `ai` Blood library (`namespace ai`, pinned to Blood `0.0
 - `Provider.decision(provider: Provider, id: str, api: Option<DecisionProtocol> = .None) -> Model fails { Error }`
 - `Model.id(model: Model) -> str`
 - `Model.provider_id(model: Model) -> str`
+- `Model.with_compatibility(move model: Model, compatibility: Compatibility) -> Model`
 
 ### Named Provider Constructors
 

@@ -199,6 +199,7 @@ priv struct Request {
     /// headers ASCII case-insensitively in `build_post`.
     pub headers: Vec<Header> = [],
     pub anthropic: AnthropicRequestOptions = AnthropicRequestOptions {},
+    pub compatibility: Compatibility = Compatibility {},
 }
 
 @derive(Copy, Eq, Show)

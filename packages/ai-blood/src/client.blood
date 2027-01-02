@@ -306,6 +306,7 @@ priv fn aic_build_request(model: Model, messages: Vec<Message>, options: TextOpt
         cached_content: options.cached_content.clone(),
         headers: aipr_clone_headers(options.headers),
         anthropic: options.anthropic.clone(),
+        compatibility: model.compatibility.clone(),
     }
 }
 
