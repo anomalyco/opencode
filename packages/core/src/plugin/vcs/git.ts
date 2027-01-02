@@ -425,6 +425,7 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   ) {
     const result = yield* run(
       [
+        "--literal-pathspecs",
         "diff",
         ...(mode.noIndex ? ["--no-index"] : []),
         "--patch",

@@ -862,6 +862,26 @@ describe.concurrent("Vcs", () => {
     ),
   )
 
+  it.live("keeps pathspec characters literal in a per-file patch", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        // The extra " b/" makes the binary patch header ambiguous, forcing a per-file diff.
+        const names = ["d b/file[1].bin", "d b/file1.bin"]
+        yield* Effect.promise(async () => {
+          await fs.mkdir(path.join(directory, "d b"))
+          for (const name of names) await fs.writeFile(path.join(directory, name), "\0before")
+          await commitAll(directory, "initial")
+          for (const name of names) await fs.writeFile(path.join(directory, name), "\0after")
+        })
+        const vcs = yield* Vcs.Service
+        const diff = yield* vcs.diff("working")
+        const patch = diff.find((item) => item.file === names[0])?.patch
+        expect(patch).toContain(names[0])
+        expect(patch).not.toContain(names[1])
+      }),
+    ),
+  )
+
   it.live("keeps default patch path prefixes when Git config changes them", () =>
     withGit((directory) =>
       Effect.gen(function* () {
