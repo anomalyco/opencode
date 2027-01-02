@@ -40,6 +40,16 @@ describe("FSUtil", () => {
     )
   }
 
+  it.effect("keeps the absolute path when Windows cannot canonicalize a WinFsp volume", () =>
+    Effect.gen(function* () {
+      const fs = yield* FSUtil.Service
+      const exit = yield* fs.resolve("O:/work").pipe(Effect.exit)
+      expect(exit._tag).toBe(process.platform === "win32" ? "Success" : "Failure")
+      if (exit._tag === "Success") expect(exit.value).toBe("O:\\work")
+      expect((yield* fs.readFileStringSafe("O:/work/AGENTS.md").pipe(Effect.exit))._tag).toBe("Failure")
+    }).pipe(Effect.provide(denied("Unknown", "EUNKNOWN"))),
+  )
+
   it.effect("keeps other realPath failures fatal", () =>
     Effect.gen(function* () {
       const fs = yield* FSUtil.Service

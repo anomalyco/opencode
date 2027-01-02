@@ -54,7 +54,15 @@ export namespace FSUtil {
   export const layer = Layer.effect(
     Service,
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem
+      const filesystem = yield* FileSystem.FileSystem
+      // WinFsp volumes are readable but cannot report a final path, so realPath always fails on them.
+      const fs = {
+        ...filesystem,
+        realPath: (input: string) =>
+          filesystem
+            .realPath(input)
+            .pipe(Effect.catchIf(isUnresolvableVolume, () => Effect.succeed(path.resolve(windowsPath(input))))),
+      }
 
       const existsSafe = Effect.fn("FileSystem.existsSafe")(function* (path: string) {
         return yield* fs.exists(path).pipe(Effect.orElseSucceed(() => false))
@@ -215,10 +223,17 @@ export namespace FSUtil {
 
   /** Permission denial, including macOS sandbox and privacy denials that surface as Unknown with an EPERM cause. */
   export function isAccessDenied(error: PlatformError) {
-    if (error.reason._tag === "PermissionDenied") return true
+    return error.reason._tag === "PermissionDenied" || isUnknownError(error, "EPERM")
+  }
+
+  function isUnresolvableVolume(error: PlatformError) {
+    return process.platform === "win32" && (isUnknownError(error, "EUNKNOWN") || isUnknownError(error, "UNKNOWN"))
+  }
+
+  function isUnknownError(error: PlatformError, code: string) {
     const cause = error.reason.cause
     return (
-      error.reason._tag === "Unknown" && cause instanceof globalThis.Error && "code" in cause && cause.code === "EPERM"
+      error.reason._tag === "Unknown" && cause instanceof globalThis.Error && "code" in cause && cause.code === code
     )
   }
 
@@ -243,6 +258,7 @@ export namespace FSUtil {
       return normalizePath(realpathSync(resolved))
     } catch (e: any) {
       if (["ENOENT", "ENOTDIR", "EPERM", "EACCES"].includes(e?.code)) return normalizePath(resolved)
+      if (process.platform === "win32" && ["EUNKNOWN", "UNKNOWN"].includes(e?.code)) return resolved
       throw e
     }
   }
