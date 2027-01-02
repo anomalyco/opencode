@@ -86,30 +86,130 @@ case "$os" in
         ;;
 esac
 
+fetch() {
+    curl -fsSLg --proto '=https' --proto-redir '=https' --connect-timeout 10 "$@"
+}
+
+sha256_file() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | awk '{print tolower($1)}'
+    elif command -v shasum >/dev/null 2>&1; then
+        shasum -a 256 "$1" | awk '{print tolower($1)}'
+    elif command -v openssl >/dev/null 2>&1; then
+        openssl dgst -sha256 "$1" | awk '{print tolower($NF)}'
+    else
+        return 1
+    fi
+}
+
+valid_sha256() {
+    case "$1" in
+        ''|*[!0123456789abcdef]*) return 1 ;;
+    esac
+    [ "${#1}" -eq 64 ]
+}
+
+valid_size() {
+    case "$1" in
+        ''|0|0*|*[!0123456789]*) return 1 ;;
+    esac
+    return 0
+}
+
+# Extracts "<sha256> <size>" for <artifact> from opencode.ai/update/api/<channel>/link/opencode JSON.
+parse_update_artifact() {
+    _flat=$(printf '%s' "$1" | tr -d '\r\n')
+    _entry=$(printf '%s\n' "$_flat" | sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*{\\([^}]*\\)}.*/\\1/p" | head -n 1)
+    [ -n "$_entry" ] || return 1
+    _sha=$(printf '%s,\n' "$_entry" | sed -n 's/.*"sha256"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{64\}\)"[[:space:]]*,.*/\1/p' | tr 'A-F' 'a-f')
+    _size=$(printf '%s,\n' "$_entry" | sed -n 's/.*"size"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*,.*/\1/p')
+    valid_sha256 "$_sha" && valid_size "$_size" || return 1
+    printf '%s %s\n' "$_sha" "$_size"
+}
+
+# Extracts "<sha256> <size>" for <artifact> from GitHub Releases API JSON (releases/tags/v<version>).
+# Collects only brace-depth-2 fields so nested objects (such as "uploader") do not truncate an asset.
+parse_github_release_artifact() {
+    _entry=$(printf '%s' "$1" | tr -d '\r\n' | awk -v target="$2" '
+        {
+            n = length($0); depth = 0; in_str = 0; esc = 0; buf = ""
+            for (i = 1; i <= n; i++) {
+                c = substr($0, i, 1)
+                if (in_str) {
+                    if (depth == 2) buf = buf c
+                    if (esc) esc = 0
+                    else if (c == "\\") esc = 1
+                    else if (c == "\"") in_str = 0
+                    continue
+                }
+                if (c == "\"") {
+                    in_str = 1
+                    if (depth == 2) buf = buf c
+                } else if (c == "{") {
+                    depth++
+                    if (depth == 2) buf = ""
+                } else if (c == "}") {
+                    if (depth == 2 && index(buf, "\"name\"") > 0 && buf ~ ("\"name\"[[:space:]]*:[[:space:]]*\"" target "\"")) {
+                        print buf
+                        exit
+                    }
+                    depth--
+                } else if (depth == 2) {
+                    buf = buf c
+                }
+            }
+        }
+    ')
+    [ -n "$_entry" ] || return 1
+    _sha=$(printf '%s,\n' "$_entry" | sed -n 's/.*"digest"[[:space:]]*:[[:space:]]*"sha256:\([0-9a-fA-F]\{64\}\)"[[:space:]]*,.*/\1/p' | tr 'A-F' 'a-f')
+    _size=$(printf '%s,\n' "$_entry" | sed -n 's/.*"size"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\)[[:space:]]*,.*/\1/p')
+    valid_sha256 "$_sha" && valid_size "$_size" || return 1
+    printf '%s %s\n' "$_sha" "$_size"
+}
+
 INSTALL_DIR="${OPENCODE_LINK_INSTALL_DIR:-$HOME/.local/bin}"
 BIN_PATH="$INSTALL_DIR/opencode-link"
+ARTIFACT="opencode-link-${os}-${arch}"
 
+channel="${CHANNEL:-latest}"
+case "$channel" in
+    latest|dev|beta|canary)
+        ;;
+    *)
+        err "Invalid CHANNEL: $channel"
+        exit 1
+        ;;
+esac
+
+metadata=""
+meta_version=""
 requested_version="${OPENCODE_LINK_VERSION:-${VERSION:-}}"
 if [ -n "$requested_version" ]; then
     specific_version="${requested_version#v}"
 else
-    channel="${CHANNEL:-latest}"
-    case "$channel" in
-        latest|dev|beta|canary)
-            ;;
-        *)
-            err "Invalid CHANNEL: $channel"
-            exit 1
-            ;;
-    esac
     # Never send CLI arguments or pairing codes over HTTP.
-    metadata=$(curl -fsSL --connect-timeout 10 "https://opencode.ai/update/api/${channel}/link/opencode" || true)
-    specific_version=$(printf '%s\n' "$metadata" | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
-    specific_version="${specific_version#v}"
+    metadata=$(fetch "https://opencode.ai/update/api/${channel}/link/opencode" || true)
+    meta_version=$(printf '%s' "$metadata" | tr -d '\r\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+    meta_version="${meta_version#v}"
+    specific_version="$meta_version"
     if [ -z "$specific_version" ]; then
         err "Failed to resolve opencode-link version from opencode.ai (channel: $channel)."
         exit 1
     fi
+fi
+
+# Match the release version grammar in .github/workflows/_build-worker.yml before building URLs.
+NL='
+'
+case "$specific_version" in
+    *"$NL"*)
+        err "Invalid opencode-link version: $specific_version"
+        exit 1
+        ;;
+esac
+if ! printf '%s\n' "$specific_version" | LC_ALL=C grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+    err "Invalid opencode-link version: $specific_version"
+    exit 1
 fi
 
 need_download=true
@@ -124,16 +224,60 @@ if [ -x "$BIN_PATH" ]; then
 fi
 
 if [ "$need_download" = "true" ]; then
+    if ! command -v sha256sum >/dev/null 2>&1 && ! command -v shasum >/dev/null 2>&1 && ! command -v openssl >/dev/null 2>&1; then
+        err "A SHA-256 tool (sha256sum, shasum, or openssl) is required to verify opencode-link."
+        exit 1
+    fi
+
+    if [ -z "$metadata" ]; then
+        metadata=$(fetch "https://opencode.ai/update/api/${channel}/link/opencode" || true)
+        meta_version=$(printf '%s' "$metadata" | tr -d '\r\n' | sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+        meta_version="${meta_version#v}"
+    fi
+
+    expected=""
+    if [ -n "$metadata" ] && [ "$meta_version" = "$specific_version" ]; then
+        expected=$(parse_update_artifact "$metadata" "$ARTIFACT" || true)
+    elif [ -n "$requested_version" ]; then
+        # opencode.ai/update/api only exposes the active release per channel; fall back to the
+        # immutable GitHub release metadata for older tagged versions.
+        gh_meta=$(fetch -H "Accept: application/vnd.github+json" "https://api.github.com/repos/anomalyco/opencode/releases/tags/v${specific_version}" || true)
+        if [ -n "$gh_meta" ]; then
+            expected=$(parse_github_release_artifact "$gh_meta" "$ARTIFACT" || true)
+        fi
+    fi
+
+    if [ -z "$expected" ]; then
+        err "Could not find published SHA-256 and size metadata for ${ARTIFACT} ${specific_version} (refusing unverified install)."
+        exit 1
+    fi
+    expected_sha=${expected%% *}
+    expected_size=${expected#* }
+
     mkdir -p "$INSTALL_DIR"
-    download_url="https://opencode.ai/files/bin/${specific_version}/opencode-link-${os}-${arch}"
-    tmp_file="${BIN_PATH}.tmp.$$"
-    trap 'rm -f "$tmp_file"' EXIT INT TERM
+    download_url="https://opencode.ai/files/bin/${specific_version}/${ARTIFACT}"
+    tmp_file=$(mktemp "${INSTALL_DIR}/.opencode-link.tmp.XXXXXX")
+    trap 'rm -f "$tmp_file"' EXIT
+    trap 'rm -f "$tmp_file"; exit 1' INT TERM
 
     printf '%bInstalling%b opencode-link %b%s (%s-%s)...%b\n' "$MUTED" "$NC" "$ORANGE" "$specific_version" "$os" "$arch" "$NC" >&2
-    if ! curl -fsSL --connect-timeout 10 "$download_url" > "$tmp_file"; then
+    if ! fetch "$download_url" > "$tmp_file"; then
         err "Failed to download ${download_url}"
         exit 1
     fi
+
+    actual_size=$(wc -c < "$tmp_file" | tr -d '[:space:]')
+    if [ "$actual_size" != "$expected_size" ]; then
+        err "Size mismatch for ${ARTIFACT} ${specific_version}: expected ${expected_size} bytes, got ${actual_size} bytes."
+        exit 1
+    fi
+
+    actual_sha=$(sha256_file "$tmp_file" || true)
+    if ! valid_sha256 "$actual_sha" || [ "$actual_sha" != "$expected_sha" ]; then
+        err "SHA-256 mismatch for ${ARTIFACT} ${specific_version}: expected ${expected_sha}, got ${actual_sha:-<error>}."
+        exit 1
+    fi
+
     chmod 0755 "$tmp_file"
     mv "$tmp_file" "$BIN_PATH"
     trap - EXIT INT TERM
