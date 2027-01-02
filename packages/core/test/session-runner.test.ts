@@ -7667,7 +7667,11 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests).toHaveLength(2)
       expect(s.requests[1]?.messages.at(-2)).toMatchObject({
         role: "assistant",
-        content: [expect.objectContaining({ text: "Partial" })],
+        content: [
+          { type, text: "Partial" },
+          // Protocols that drop reasoning-only assistant messages keep this one because of its text.
+          ...(type === "reasoning" ? [{ type: "text", text: expect.stringContaining("output token limit") }] : []),
+        ],
       })
       expect(s.requests[1]?.messages.at(-1)).toMatchObject({
         role: "user",

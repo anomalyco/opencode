@@ -248,6 +248,8 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
 const ranTool = (item: SessionMessage.AssistantContent) =>
   item.type === "tool" && (item.time.ran !== undefined || item.state.status === "completed")
 
+const OUTPUT_LIMIT_NOTE = "[Response cut off at the output token limit before any answer or tool call.]"
+
 const assistant = (
   message: SessionMessage.Assistant,
   model: Model.Ref,
@@ -335,7 +337,20 @@ const assistant = (
     .filter((message) => message !== undefined)
     .map(Message.tool)
   if (meaningful.length === 0) return results
-  return [Message.make({ id: message.id, role: "assistant", content: meaningful }), ...results]
+  // OpenAI Chat drops assistant messages without text or tool calls because strict providers reject them. A response
+  // cut off while still thinking needs some text, or its continuation starts without that reasoning.
+  const cutWhileThinking =
+    message.finish === "length" &&
+    meaningful.some((part) => part.type === "reasoning") &&
+    meaningful.every((part) => part.type === "reasoning" || (part.type === "text" && part.text.trim() === ""))
+  return [
+    Message.make({
+      id: message.id,
+      role: "assistant",
+      content: cutWhileThinking ? [...meaningful, { type: "text", text: OUTPUT_LIMIT_NOTE }] : meaningful,
+    }),
+    ...results,
+  ]
 }
 
 const EFFORT_VARIANTS = new Set<string>(ReasoningEfforts)
