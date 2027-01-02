@@ -28,6 +28,20 @@ export const backgroundResult = (sessionID: SessionSchema.ID) => ({
   ].join("\n"),
 })
 
+// Some constrained decoders emit only "ses" for Session.ID's prefix pattern.
+// Expose a string to the model and validate the ID when decoding the call.
+const continuation = Schema.String.annotate({
+  description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
+}).pipe(
+  Schema.decodeTo(
+    SessionSchema.ID.check(
+      Schema.makeFilter((id) => id !== "ses" && id !== "ses_", {
+        message: "Pass the full sessionID returned by subagent",
+      }),
+    ),
+  ),
+)
+
 export const Input = Schema.Struct({
   agent: Schema.String.annotate({
     description:
@@ -39,9 +53,7 @@ export const Input = Schema.Struct({
     description:
       'NEVER set this unless the user explicitly asks for a particular model or variant. It must be a chat model; image and decision models can\'t run subagents. The value is written as "providerID/modelID", or "providerID/modelID#variant" to include a variant. Do not guess the ID: look the model up with the models tool, filtering to your own provider first.',
   }),
-  sessionID: Schema.optionalKey(SessionSchema.ID).annotate({
-    description: "Send a follow-up to an existing subagent, running or finished. Omit to start a new one.",
-  }),
+  sessionID: Schema.optionalKey(continuation),
 })
 
 export const Output = Schema.Struct({
