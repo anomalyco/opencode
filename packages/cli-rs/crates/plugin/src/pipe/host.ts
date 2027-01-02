@@ -27,6 +27,10 @@ process.stdout.write = ((chunk: unknown, encoding?: unknown, callback?: unknown)
 // Serve virtual runtime modules even from nested packages. Confined plugins may otherwise import only within
 // their approved real-path root.
 const confined = new Set<string>()
+// Pending JSX component-getter transform requests answered directly in the stdin loop.
+const transforms = new Map<number, (source: string | undefined) => void>()
+let transformKey = 0
+const TRANSFORM_CAP = 256 << 10
 // Bun.resolveSync reenters onResolve; the nested call must use Bun's resolver.
 let resolving = false
 const OUTSIDE = "is outside the plugin's approved files"
@@ -40,6 +44,17 @@ runtime({
       const ids = new Set([name, RUNTIME + encodeURIComponent(name), RUNTIME + name])
       for (const id of ids) build.module(id, () => ({ exports, loader: "object" }))
     }
+    build.onLoad({ filter: /\.[jt]sx$/ }, async (args) => {
+      const loader = args.path.endsWith(".jsx") ? "jsx" : "tsx"
+      const source = readFileSync(args.path, "utf8")
+      if (source.length > TRANSFORM_CAP || !source.includes("<")) return { contents: source, loader }
+      const key = ++transformKey
+      const next = await new Promise<string | undefined>((resolve) => {
+        transforms.set(key, resolve)
+        send({ type: "transform", key, source, tsx: loader === "tsx" })
+      })
+      return { contents: next ?? source, loader }
+    })
     build.onResolve({ filter: /.*/ }, (args) => {
       const importer = args.importer?.split("?")[0]
       const layer = args.path in modules || args.path.startsWith(RUNTIME)
@@ -1324,6 +1339,12 @@ try {
       if (kind !== CONTROL) continue
       const message = JSON.parse(body.toString())
       if (TRACE) trace(`down ${body.toString()}`)
+      if (message.type === "transformed") {
+        const resolve = transforms.get(message.key)
+        transforms.delete(message.key)
+        resolve?.(message.source ?? undefined)
+        continue
+      }
       if (message.type === "hello") {
         last = message.after ?? 0
         themeMode = message.theme_mode ?? themeMode

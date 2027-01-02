@@ -2052,3 +2052,66 @@ fn keys_typed_as_a_dialog_opens_wait_for_the_focus_its_first_tree_asks_for() {
     let ahead = || calls(&log).into_iter().filter_map(|call| call.get("ahead").cloned()).collect::<Vec<_>>();
     pipe.until("the field heard the keys", || ahead().last() == Some(&json!("ab")));
 }
+
+#[test]
+fn show_evaluates_only_the_selected_branch_in_a_tsx_dialog() {
+    let Some(config) = config() else { return };
+    let root = opencode_util::temp::tempdir().unwrap();
+    let config_dir = root.path().join("config");
+    let plugin = config_dir.join("plugins/show-lazy");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("tui.tsx"),
+        r#"/** @jsxImportSource @opentui/solid */
+import { Plugin } from "@opencode/plugin/tui"
+import { Show, createSignal } from "solid-js"
+
+type LoadResult =
+  | { status: "loading" }
+  | { status: "ready"; output: { found: boolean } }
+
+export default Plugin.define({
+  id: "test.show-lazy",
+  setup(context) {
+    const [result, setResult] = createSignal<LoadResult>({ status: "loading" })
+    context.keymap.layer(() => ({
+      mode: "global",
+      commands: [
+        {
+          id: "show.open",
+          title: "Open show dialog",
+          run: () => {
+            context.ui.dialog.show(() => (
+              <Show when={result().status !== "loading"} fallback={<text>Loading branch</text>}>
+                {(() => {
+                  const r = result() as Extract<LoadResult, { status: "ready" }>
+                  return <text>{r.output.found ? "Ready found" : "Ready missing"}</text>
+                })()}
+              </Show>
+            ))
+          },
+        },
+        {
+          id: "show.resolve",
+          title: "Resolve show dialog",
+          run: () => setResult({ status: "ready", output: { found: true } }),
+        },
+      ],
+    }))
+  },
+})
+"#,
+    )
+    .unwrap();
+    let harness = support::mount(80, 30, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
+    let external = External { config_dir, cwd: root.path().to_path_buf() };
+    external_with(&harness.tui, external, Some(config));
+    let pipe = Pipe { harness, root };
+    pipe.active("test.show-lazy");
+    pipe.harness.tui.keymap.dispatch("show.open", None);
+    pipe.until("the fallback renders without crashing", || pipe.harness.app.text().contains("Loading branch"));
+    assert!(toasts(&pipe).is_empty());
+    pipe.harness.tui.keymap.dispatch("show.resolve", None);
+    pipe.until("the ready branch renders once the signal updates", || pipe.harness.app.text().contains("Ready found"));
+    assert!(toasts(&pipe).is_empty());
+}

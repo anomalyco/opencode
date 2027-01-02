@@ -5,6 +5,7 @@
 
 pub mod child;
 mod guest;
+mod jsx;
 pub mod proto;
 pub(crate) mod tree;
 pub mod wire;
@@ -1932,6 +1933,19 @@ impl Scripts {
                     opencode_plugin_abi::Level::Error => log::Level::Error,
                 };
                 log::log!(level, "plugin {}: {message}", id.as_deref().unwrap_or("(js host)"));
+            }
+            Up::Transform { key, source, tsx } => {
+                let source = match jsx::transform(&source, tsx) {
+                    std::borrow::Cow::Owned(next) => Some(next),
+                    std::borrow::Cow::Borrowed(_) => None,
+                };
+                let message = Down::Transformed { key, source };
+                let reply = if json_len(&message) <= self.config.limits.queued {
+                    message
+                } else {
+                    Down::Transformed { key, source: None }
+                };
+                self.send(reply, None);
             }
             Up::Tree(tree) => match self.guest(&tree.id) {
                 Some(guest) => guest.tree(tree),
