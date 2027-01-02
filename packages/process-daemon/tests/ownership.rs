@@ -310,6 +310,38 @@ fn shutdown_ends_an_idle_subscription() {
 }
 
 #[test]
+fn a_refused_subscription_gets_the_reason() {
+    let daemon = Daemon::start();
+    let (_owner, response) = daemon.own(None);
+    assert!(matches!(response, Response::Owned));
+    let terminal = daemon.terminal("exec cat");
+    let subscribe = |id, attachment: &str| {
+        let mut stream = daemon.connect();
+        let request = Request::Subscribe {
+            id,
+            offset: 0,
+            attachment_id: attachment.into(),
+            role: AttachmentRole::Controller,
+            takeover: false,
+        };
+        let response = daemon.send(&mut stream, request);
+        (stream, response)
+    };
+    let (_first, response) = subscribe(terminal.id, "first");
+    assert!(matches!(response, Response::Attached { .. }));
+    for (id, reason) in [
+        (terminal.id, "terminal already has controller first"),
+        (terminal.id + 1, "not found"),
+    ] {
+        let (_, response) = subscribe(id, "second");
+        assert!(
+            matches!(&response, Response::Error { message } if message.contains(reason)),
+            "{response:?}"
+        );
+    }
+}
+
+#[test]
 fn rename_is_served() {
     use opencode_pty::protocol::{SubscriptionEvent, read_subscription_event};
 
