@@ -121,6 +121,78 @@ describe("Google Vertex providers", () => {
     }
   })
 
+  test("reports an unreachable ADC token endpoint as a retryable network error", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "vertex-adc-"))
+    try {
+      await Bun.write(
+        join(directory, "application_default_credentials.json"),
+        JSON.stringify({
+          type: "authorized_user",
+          client_id: "fixture-client",
+          client_secret: "fixture-secret",
+          refresh_token: "fixture-refresh-token",
+        }),
+      )
+      // A proxy on a closed port makes the token refresh fail to connect, as a network outage would.
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "-e",
+          `import { ai } from ${JSON.stringify(join(import.meta.dir, "../../src/index.ts"))};
+           import { GoogleVertex } from ${JSON.stringify(join(import.meta.dir, "../../src/providers/google-vertex.ts"))};
+           const model = GoogleVertex.googleVertex({ project: "fixture-project", location: "global" }).model("gemini-3.5-flash");
+           const reason = await ai.generate({ model, prompt: "Hello" }).catch((error) => error.reason);
+           console.log(JSON.stringify({ tag: reason._tag, retryable: reason.isRetryable }));`,
+        ],
+        {
+          env: {
+            ...process.env,
+            HOME: directory,
+            APPDATA: directory,
+            CLOUDSDK_CONFIG: directory,
+            GOOGLE_APPLICATION_CREDENTIALS: undefined,
+            google_application_credentials: undefined,
+            METADATA_SERVER_DETECTION: "none",
+            HTTPS_PROXY: "http://127.0.0.1:9",
+            https_proxy: "http://127.0.0.1:9",
+            NO_PROXY: undefined,
+            no_proxy: undefined,
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        },
+      )
+      const stdout = await new Response(child.stdout).text()
+      expect({ exitCode: await child.exited, stderr: await new Response(child.stderr).text() }).toEqual({
+        exitCode: 0,
+        stderr: "",
+      })
+      expect(JSON.parse(stdout)).toEqual({ tag: "Network", retryable: true })
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("classifies ETIMEOUT and wrappers with own code: undefined as retryable network errors", async () => {
+    const { networkError } = await import("../../src/route/executor-service.js")
+    const dns = networkError(
+      Object.assign(new Error("queryA ETIMEOUT oauth2.googleapis.com"), { code: "ETIMEOUT" }),
+      "request",
+    )
+    expect(dns?.reason._tag).toBe("Network")
+    expect(dns?.reason.isRetryable).toBe(true)
+
+    const wrapped = networkError(
+      Object.assign(new Error("request failed"), {
+        code: undefined,
+        cause: Object.assign(new Error("connect ECONNRESET"), { code: "ECONNRESET" }),
+      }),
+      "request",
+    )
+    expect(wrapped?.reason._tag).toBe("Network")
+    expect(wrapped?.reason.isRetryable).toBe(true)
+  })
+
   it.effect("sends Gemini requests to the global Vertex endpoint", () =>
     Effect.gen(function* () {
       const response = yield* generateResponse(
@@ -665,14 +737,12 @@ describe("Google Vertex providers", () => {
       const oauth = GoogleVertex.googleVertex({ accessToken: "t1", project: "p", location: "us-central1" }).model(
         "gemini-2.5-flash",
       )
-      yield* ai.generate(ai.request({ model: express, prompt: "Hi", apiKey: "k2" })).pipe(
-        Effect.provide(capture),
-        Effect.ignore,
-      )
-      yield* ai.generate(ai.request({ model: oauth, prompt: "Hi", apiKey: "k2" })).pipe(
-        Effect.provide(capture),
-        Effect.ignore,
-      )
+      yield* ai
+        .generate(ai.request({ model: express, prompt: "Hi", apiKey: "k2" }))
+        .pipe(Effect.provide(capture), Effect.ignore)
+      yield* ai
+        .generate(ai.request({ model: oauth, prompt: "Hi", apiKey: "k2" }))
+        .pipe(Effect.provide(capture), Effect.ignore)
 
       expect(seen).toHaveLength(2)
       seen.forEach((headers) => {

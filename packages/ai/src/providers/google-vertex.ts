@@ -24,6 +24,7 @@ import { GoogleADC } from "../protocols/utils/google-adc.js"
 import { Provider } from "../provider.js"
 import { Secret, type ApiKeyInput } from "../secret.js"
 import { Auth } from "../route/auth.js"
+import { causeChain, networkError } from "../route/executor-service.js"
 import { Protocol } from "../route/protocol.js"
 import { HttpTransport } from "../route/transport/http.js"
 import { AIError, ProviderID, type TextRequest } from "../schema/index.js"
@@ -107,7 +108,14 @@ const adc = (project: Lazy<string | undefined>) => {
             if (!token.token) throw new Error("Google ADC returned an empty access token")
             return token.token
           },
-          catch: (cause) => adcError(cause instanceof Error ? cause.message : String(cause), cause),
+          // A connection, DNS, or timeout failure reaching the token endpoint is retryable, not a credential problem.
+          catch: (cause) => {
+            const message = cause instanceof Error ? cause.message : String(cause)
+            if (isTimeoutError(cause)) {
+              return new AIError({ reason: new AIError.Timeout({ message, cause, operation: "request" }) })
+            }
+            return networkError(cause, "request") ?? adcError(message, cause)
+          },
         }),
       ),
       Effect.map((token) =>
@@ -118,6 +126,15 @@ const adc = (project: Lazy<string | undefined>) => {
     ),
   )
 }
+
+const isTimeoutError = (error: unknown) =>
+  causeChain(error).some((item) => {
+    if (!ProviderShared.isRecord(item)) return false
+    if (item.name === "TimeoutError" || item.code === "TimeoutError") return true
+    // On Node.js a timed-out token request rejects with a plain AbortError. Only its signal says it was a timeout.
+    const signal = ProviderShared.isRecord(item.config) ? item.config.signal : undefined
+    return signal instanceof AbortSignal && signal.aborted && signal.reason?.name === "TimeoutError"
+  })
 
 const adcError = (detail: string, cause: unknown) =>
   new AIError({
