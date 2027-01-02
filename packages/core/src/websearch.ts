@@ -128,12 +128,24 @@ const layer = Layer.effect(
       return provider ? Effect.succeed(provider) : Effect.fail(new ProviderNotFoundError({ providerID }))
     }
 
+    const priority = (selection: Selection | undefined) => {
+      if (typeof selection !== "string" || selection === "random") return
+      const ids = selection
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean)
+        .map((id) => ID.make(id))
+      return ids.length > 1 ? ids : undefined
+    }
+
     const selection = Effect.fn("WebSearch.selection")(function* () {
       const data = state.get()
+      const ordered = priority(data.selection)
       if (
         data.selection === false ||
         data.selection === "random" ||
-        (data.selection && data.providers.has(data.selection))
+        (data.selection &&
+          (data.providers.has(data.selection) || ordered?.some((id) => data.providers.has(id))))
       )
         return data.selection
       const stored = yield* kv.get(ProviderKey)
@@ -157,6 +169,16 @@ const layer = Layer.effect(
       return provider
     }
 
+    const orderedProvider = (order: readonly ID[], now: number, attempted?: Set<ID>) => {
+      const providers = state.get().providers
+      cooldowns.forEach((cooldown, id) => {
+        if (cooldown.until <= now || !providers.has(id)) cooldowns.delete(id)
+      })
+      return order
+        .map((id) => providers.get(id))
+        .find((provider) => provider && !cooldowns.has(provider.id) && !attempted?.has(provider.id))
+    }
+
     const defaultProvider = Effect.fn("WebSearch.default")(function* (choice: Selection | undefined) {
       if (choice === false) return yield* new DisabledError()
       if (choice === "random") {
@@ -167,6 +189,8 @@ const layer = Layer.effect(
           state.get().providers.values().next().value
         )
       }
+      const ordered = priority(choice)
+      if (ordered) return ordered.map((id) => state.get().providers.get(id)).find(Boolean)
       return choice ? state.get().providers.get(choice) : undefined
     })
 
@@ -189,9 +213,13 @@ const layer = Layer.effect(
       }),
       query: Effect.fn("WebSearch.query")(function* (input, options) {
         const choice = input.providerID ? undefined : yield* selection()
+        const order = input.providerID ? undefined : priority(choice)
         let provider = input.providerID
           ? yield* requireProvider(state.get().providers, input.providerID)
-          : yield* defaultProvider(choice)
+          : order
+            ? (orderedProvider(order, yield* Clock.currentTimeMillis) ??
+              order.map((id) => state.get().providers.get(id)).find(Boolean))
+            : yield* defaultProvider(choice)
         if (!provider) return yield* new ProviderRequiredError()
         // Keep the cell for this query so deletion/movement cannot reinsert an in-flight session's entry.
         const affinity = preferred.get(options?.sessionID) ?? { provider: undefined }
@@ -199,10 +227,11 @@ const layer = Layer.effect(
           preferred.set(options?.sessionID, affinity)
           provider = randomProvider(yield* Clock.currentTimeMillis, affinity) ?? provider
         }
+        const fallback = choice === "random" || order !== undefined
         const attempted = new Set<ID>()
         while (true) {
           if (options?.onProvider) yield* options.onProvider({ id: provider.id, name: provider.name })
-          let cooldown = choice === "random" ? cooldowns.get(provider.id) : undefined
+          let cooldown = fallback ? cooldowns.get(provider.id) : undefined
           if (!cooldown || cooldown.until <= (yield* Clock.currentTimeMillis)) {
             attempted.add(provider.id)
             const result = yield* provider
@@ -212,12 +241,22 @@ const layer = Layer.effect(
             const cause = result.failure
             const error = new RequestError({ providerID: provider.id, cause })
             const now = yield* Clock.currentTimeMillis
-            const until = choice === "random" ? failoverUntil(cause, now) : undefined
+            const until =
+              choice === "random"
+                ? failoverUntil(cause, now)
+                : order
+                  ? (failoverUntil(cause, now) ?? now + QUOTA_COOLDOWN)
+                  : undefined
             if (until === undefined) return yield* error
             cooldown = { until, error }
             cooldowns.set(provider.id, cooldown)
           }
-          provider = randomProvider(yield* Clock.currentTimeMillis, affinity, attempted)
+          provider =
+            choice === "random"
+              ? randomProvider(yield* Clock.currentTimeMillis, affinity, attempted)
+              : order
+                ? orderedProvider(order, yield* Clock.currentTimeMillis, attempted)
+                : undefined
           if (!provider) return yield* cooldown.error
         }
       }),
