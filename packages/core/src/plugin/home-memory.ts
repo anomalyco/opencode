@@ -11,6 +11,7 @@ import path from "path"
 import { Environment } from "../environment/index.js"
 import { Flag } from "../flag.js"
 import { Reference } from "../reference.js"
+import { HomeMemoryTriage } from "./home-memory-triage.js"
 
 const STATE = "state/global"
 const DAY = 24 * 60 * 60 * 1000
@@ -18,7 +19,7 @@ const MESSAGE_LIMIT = 4_000
 const MESSAGE_HEAD_LIMIT = 1_500
 const MESSAGE_TAIL_LIMIT = 2_500
 const SESSION_LIMIT = 40_000
-const TOTAL_LIMIT = 200_000
+export const TOTAL_LIMIT = 200_000
 export const MAINTENANCE_METADATA_KEY = "homeMemoryMaintenance"
 
 const State = Schema.Struct({
@@ -110,6 +111,7 @@ export const Plugin = define({
       skills,
       home: AbsolutePath.make(global.home),
       lock: lockFor(directory),
+      triage: HomeMemoryTriage.make(ctx),
     }).pipe(
       Effect.catchCauseIf(
         (cause) => !Cause.hasInterrupts(cause),
@@ -143,6 +145,7 @@ export function runMaintenance(deps: {
   readonly skills: string
   readonly home: AbsolutePath
   readonly lock?: Semaphore.Semaphore
+  readonly triage?: HomeMemoryTriage.Scorer
 }) {
   const prepareMaintenanceSession = Effect.fnUntraced(function* (pending: SessionID | undefined) {
     if (pending) {
@@ -175,14 +178,35 @@ export function runMaintenance(deps: {
     )
     const sections = yield* Effect.forEach(recent, (session) =>
       deps.session.context({ sessionID: session.id }).pipe(
-        Effect.map((messages) => transcript(session.title ?? session.id, session.location.directory, messages)),
-        Effect.orElseSucceed(() => ""),
+        Effect.map((messages) => {
+          const title = session.title ?? session.id
+          const directory = session.location.directory
+          const section = transcript(title, directory, messages)
+          return section.length > 0 ? { title, directory, section } : undefined
+        }),
+        Effect.orElseSucceed(() => undefined),
       ),
     )
-    return sections
-      .filter((section) => section.length > 0)
-      .reduce((all, section) => (all.length + section.length > TOTAL_LIMIT ? all : `${all}${section}\n\n`), "")
-      .trim()
+    const candidates: readonly HomeMemoryTriage.Candidate[] = sections.flatMap((item, index) =>
+      item ? [{ index, title: item.title, directory: item.directory, section: item.section }] : [],
+    )
+    if (candidates.length === 0) return ""
+    const score = deps.triage ? yield* deps.triage() : Option.none()
+    if (Option.isNone(score)) {
+      return candidates
+        .reduce(
+          (all, candidate) =>
+            all.length + candidate.section.length > TOTAL_LIMIT ? all : `${all}${candidate.section}\n\n`,
+          "",
+        )
+        .trim()
+    }
+    const scored = yield* Effect.forEach(
+      candidates,
+      (candidate) => score.value(candidate).pipe(Effect.map((verdict) => ({ ...candidate, ...verdict }))),
+      { concurrency: 6 },
+    )
+    return HomeMemoryTriage.packSections(scored, TOTAL_LIMIT)
   })
 
   const body = Effect.gen(function* () {
