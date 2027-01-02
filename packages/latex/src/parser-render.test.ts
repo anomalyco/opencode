@@ -20,4 +20,12 @@ describe("parser rendering regressions", () => {
       renderLatexToString(String.raw`\begin{aligned}{}&=x\\{}&=y\end{aligned}`, { strict: true }),
     )
   })
+
+  test("reads a bracket as row spacing only when it is attached to the row break", () => {
+    const render = (rowBreak: string) =>
+      renderLatexToString(String.raw`\begin{aligned}x &= 1 ${rowBreak}[A, B] &= C\end{aligned}`, { strict: true })
+    expect(render("\\\\\n")).toBe("    x  = 1\n\n[A,B]  = C")
+    expect(render("\\\\ ")).toBe(render("\\\\\n"))
+    expect(render("\\\\[2pt]")).toBe(render("\\\\\n"))
+  })
 })

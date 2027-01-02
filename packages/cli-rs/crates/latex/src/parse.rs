@@ -588,8 +588,8 @@ impl Parser {
         Ok(row(body))
     }
 
+    /// Whitespace before the bracket makes it row content, as in amsmath and KaTeX.
     fn skip_optional_bracket(&mut self) {
-        self.skip_whitespace();
         if self.peek() != Some('[') {
             return;
         }

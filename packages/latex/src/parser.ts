@@ -430,8 +430,8 @@ class Parser {
     return body
   }
 
+  // Whitespace before the bracket makes it row content, as in amsmath and KaTeX.
   private consumeOptionalBracket(): void {
-    this.skipMathWhitespace()
     if (this.peek() !== "[") return
     let depth = 0
     while (!this.done()) {
