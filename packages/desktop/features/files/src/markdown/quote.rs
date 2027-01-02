@@ -12,6 +12,7 @@ use super::index::VirtualDoc;
 use super::virtualize::format_plain_range;
 use crate::{FilesHost, MarkdownSelection};
 
+const COPY_MD_MENU_ID: &str = "md-copy-markdown";
 const QUOTE_MENU_ID: &str = "md-quote";
 /// Raw source byte cap for materializing a selection spanning unmounted virtualized rows.
 const MAX_VIRTUAL_SOURCE_BYTES: usize = 200_000;
@@ -32,10 +33,28 @@ pub(super) fn attach<H: super::MarkdownHost>(scroll: El, sid: &str, path: &str, 
                 if ctx.text().trim().is_empty() || !selection_in_scope(ctx, &scope_b) { return menu; }
                 let Some(h) = super::as_host(s) else { return menu };
                 let enabled = h.can_quote_markdown_selection(&sid_b, &path_b, ctx.text());
-                menu.item(PopupItem::new(QUOTE_MENU_ID, opencode_i18n::t!("rune.message.quote")).enabled(enabled))
+                menu.item(PopupItem::new(COPY_MD_MENU_ID, opencode_i18n::t!("rune.message.copyMarkdown")))
+                    .item(PopupItem::new(QUOTE_MENU_ID, opencode_i18n::t!("rune.message.quote")).enabled(enabled))
             },
             move |s: &mut H, id: &str, ctx: &SelectionMenuContext, tx: &mut Tx| {
-                if id == QUOTE_MENU_ID && !ctx.text().trim().is_empty() && selection_in_scope(ctx, &scope_p)
+                if ctx.text().trim().is_empty() || !selection_in_scope(ctx, &scope_p) { return; }
+                if id == COPY_MD_MENU_ID
+                    && let Some(h) = super::as_host(s)
+                {
+                    let copied = h
+                        .files()
+                        .sessions
+                        .get(&sid_p)
+                        .and_then(|ws| ws.docs.get(&path_p))
+                        .map(|d| {
+                            let body = crate::frontmatter::split(d.text()).body;
+                            opencode_kit::markdown_selection::extract(body.as_ref(), ctx.text())
+                        })
+                        .unwrap_or_else(|| ctx.text().to_owned());
+                    tx.copy(copied);
+                    return;
+                }
+                if id == QUOTE_MENU_ID
                     && let Some(h) = super::as_host_mut(s)
                 {
                     h.quote_markdown_selection(&sid_p, &path_p, ctx.text(), tx);

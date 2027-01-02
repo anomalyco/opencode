@@ -16,6 +16,7 @@ pub mod integration;
 pub mod json;
 pub mod local_service;
 pub mod machine_path;
+pub mod markdown_selection;
 pub mod mention;
 pub mod model;
 pub mod pairing;
