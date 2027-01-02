@@ -312,6 +312,16 @@ export const settings: Setting[] = [
     keywords: ["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
   },
   {
+    title: "Prompt history",
+    category: "Input",
+    path: ["prompt", "history_scope"],
+    description: "Prompts recalled with Up and Down: from every session, the open session, or the current project directory",
+    default: "global",
+    values: ["global", "session", "directory"],
+    labels: ["every session", "this session", "this project"],
+    keywords: ["prompt history", "history", "recall", "up", "down", "scope"],
+  },
+  {
     title: "Leader timeout",
     category: "Input",
     path: ["leader", "timeout"],

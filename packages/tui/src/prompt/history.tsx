@@ -237,26 +237,62 @@ export async function prunePromptMedia(state: string) {
   )
 }
 
+// Where an entry was sent: its session and the project directory of that session's location. Home composer drafts
+// and entries written before this was recorded have none.
+export type PromptHistoryEntry = PromptInfo & { sessionID?: string; directory?: string }
+
+export type PromptHistoryScope = "global" | "session" | "directory"
+
+// Per scope: the newest entries of each session, each directory and the unscoped ones.
 export const MAX_HISTORY_ENTRIES = 50
+// All scopes together, so one busy session or project cannot evict another's prompts.
+export const MAX_STORED_HISTORY_ENTRIES = 200
 
 export function parsePromptHistory(text: string) {
-  return text
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      try {
-        return parsePromptInfo(JSON.parse(line))
-      } catch {
-        return undefined
-      }
-    })
-    .filter((line): line is PromptInfo => line !== undefined)
-    .slice(-MAX_HISTORY_ENTRIES)
+  return trimPromptHistory(
+    text
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return parsePromptInfo(JSON.parse(line))
+        } catch {
+          return undefined
+        }
+      })
+      .filter((line): line is PromptHistoryEntry => line !== undefined),
+  )
 }
 
-export function isDuplicateEntry(previous: PromptInfo | undefined, next: PromptInfo): boolean {
+function trimPromptHistory(entries: PromptHistoryEntry[]) {
+  const sessions = new Map<string | undefined, number>()
+  const directories = new Map<string | undefined, number>()
+  return entries
+    .toReversed()
+    .filter((entry) => {
+      const session = (sessions.get(entry.sessionID) ?? 0) + 1
+      sessions.set(entry.sessionID, session)
+      const directory = (directories.get(entry.directory) ?? 0) + 1
+      directories.set(entry.directory, directory)
+      return session <= MAX_HISTORY_ENTRIES && directory <= MAX_HISTORY_ENTRIES
+    })
+    .slice(0, MAX_STORED_HISTORY_ENTRIES)
+    .toReversed()
+}
+
+export function isDuplicateEntry(previous: PromptHistoryEntry | undefined, next: PromptHistoryEntry): boolean {
   if (!previous) return false
-  return JSON.stringify(previous) === JSON.stringify(next)
+  return Bun.deepEquals(previous, next)
+}
+
+// Stops at the first difference: recall compares neighbouring entries on each Up/Down. Metadata is ignored so a prompt
+// sent from two sessions is recalled once.
+export function isSamePrompt(previous: PromptHistoryEntry, next: PromptHistoryEntry): boolean {
+  const strip = (entry: PromptHistoryEntry) => {
+    const { sessionID: _session, directory: _directory, ...prompt } = entry
+    return prompt
+  }
+  return Bun.deepEquals(strip(previous), strip(next))
 }
 
 export function parsePromptInfo(value: unknown): PromptInfo | undefined {
@@ -290,12 +326,12 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
       loaded.resolve()
     })
 
-    const [store, setStore] = createStore({ history: [] as PromptInfo[] })
+    const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
     let pending = Promise.resolve()
 
     // Use the same file key and lock directory as the Rust TUI. Trim what the file holds now, never this terminal's
     // cached list, so a full history keeps what other terminals saved since this one loaded. Returns whether it rewrote.
-    function persist(entry: PromptInfo) {
+    function persist(entry: PromptHistoryEntry) {
       const result = pending.then(() =>
         Flock.withLock(
           historyPath,
@@ -305,11 +341,11 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
               throw error
             })
             const entries = parsePromptHistory(text)
-            if (entries.length < MAX_HISTORY_ENTRIES) {
+            const kept = trimPromptHistory([...entries, entry])
+            if (kept.length > entries.length) {
               await appendText(historyPath, JSON.stringify(entry) + "\n")
               return false
             }
-            const kept = [...entries, entry].slice(-MAX_HISTORY_ENTRIES)
             await writeText(historyPath, kept.map((line) => JSON.stringify(line)).join("\n") + "\n")
             return true
           },
@@ -326,17 +362,29 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     return {
       /** Settles once the entries are read and the kept videos none of them name are pruned. */
       loaded: loaded.promise,
-      get entries() {
-        return store.history
+      // Recall skips an entry repeating the one before it, whatever session or directory each was sent from.
+      entries(scope: PromptHistoryScope, sessionID?: string, directory?: string) {
+        const scoped =
+          scope === "session"
+            ? store.history.filter((entry) => sessionID !== undefined && entry.sessionID === sessionID)
+            : scope === "directory"
+              ? store.history.filter((entry) => directory !== undefined && entry.directory === directory)
+              : store.history
+        return scoped.filter((entry, index) => index === 0 || !isSamePrompt(scoped[index - 1]!, entry))
       },
       /** Returns once the entry is written, and the kept videos it no longer names are pruned. */
-      append(item: PromptInfo) {
-        const entry = structuredClone(persistablePrompt(unwrap(item), paths.state, promptServer(client?.url)))
+      append(sessionID: string | undefined, directory: string | undefined, item: PromptInfo) {
+        const entry: PromptHistoryEntry = {
+          ...structuredClone(persistablePrompt(unwrap(item), paths.state, promptServer(client?.url))),
+          sessionID,
+          directory,
+        }
         if (isDuplicateEntry(store.history.at(-1), entry)) return Promise.resolve()
         setStore(
           produce((draft) => {
             draft.history.push(entry)
-            if (draft.history.length > MAX_HISTORY_ENTRIES) draft.history = draft.history.slice(-MAX_HISTORY_ENTRIES)
+            const retained = trimPromptHistory(draft.history)
+            if (retained.length !== draft.history.length) draft.history = retained
           }),
         )
 
@@ -352,24 +400,46 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
 
 export { PromptHistoryProvider }
 
-export function usePromptHistory(currentDraft = emptyPrompt) {
+export type PromptHistoryRecall = {
+  scope: PromptHistoryScope
+  sessionID?: string
+  directory?: string
+}
+
+export function usePromptHistory(
+  recall: () => PromptHistoryRecall = () => ({ scope: "global" }),
+  currentDraft = emptyPrompt,
+) {
   const history = useHistoryEntries()
   let index = 0
   let draft: PromptInfo | undefined
+  let walked: string | undefined
   function reset() {
     index = 0
     draft = undefined
   }
+  function entries(target: PromptHistoryRecall) {
+    return history.entries(target.scope, target.sessionID, target.directory)
+  }
   return {
     move(direction: 1 | -1, input: string) {
-      const next = index + direction
-      if (next < -history.entries.length || next > 0) return
-      if (index < 0 && input && history.entries.at(index)?.text !== input) return
+      const walkedTarget: PromptHistoryRecall = walked ? JSON.parse(walked) : { scope: "global" }
+      if (index < 0 && input && entries(walkedTarget).at(index)?.text !== input) return
+      const target = recall()
+      const key = JSON.stringify(target)
+      // `index` counts back through the scope it walked. Mid-recall in another scope, Up restarts at its newest entry and
+      // Down returns to the draft.
+      const next = key !== walked && index < 0 ? Math.min(direction, 0) : index + direction
+      const list = entries(target)
+      if (next < -list.length || next > 0) return
       if (index === 0) draft = structuredClone({ ...currentDraft(), text: input })
+      walked = key
       index = next
       if (next !== 0) {
-        const entry = history.entries.at(next)
-        return entry ? { ...emptyPrompt(), ...structuredClone(unwrap(entry)) } : undefined
+        const entry = list.at(next)
+        if (!entry) return
+        const { sessionID: _session, directory: _directory, ...prompt } = structuredClone(unwrap(entry))
+        return { ...emptyPrompt(), ...prompt }
       }
       const restored = draft
       draft = undefined
@@ -377,9 +447,10 @@ export function usePromptHistory(currentDraft = emptyPrompt) {
     },
     reset,
     loaded: history.loaded,
-    append(item: PromptInfo) {
+    // A home submit records the prompt under the session it creates and that session's project directory.
+    append(sessionID: string | undefined, directory: string | undefined, item: PromptInfo) {
       reset()
-      return history.append(item)
+      return history.append(sessionID, directory, item)
     },
   }
 }

@@ -168,6 +168,7 @@ literals!(DiffSource { Working = "working", Branch = "branch", Committed = "comm
 literals!(DiffWrap { Word = "word", None = "none" });
 literals!(DiffView { Auto = "auto", Split = "split", Unified = "unified" });
 literals!(TerminalCopy { Manual = "manual", Select = "select", Primary = "primary", Both = "both" });
+literals!(PromptHistoryScope { Global = "global", Session = "session", Directory = "directory" });
 
 impl TerminalCopy {
     /// Platform default when `terminal.copy` is unset (`copyMode({})` in TypeScript).
@@ -227,7 +228,7 @@ section!(AttentionSounds {
 section!(Attention { notifications: bool, sound: bool, volume: Volume, sound_pack: String, sounds: AttentionSounds });
 section!(Diffs { source: DiffSource, wrap: DiffWrap, tree: bool, single: bool, fullscreen: bool, view: DiffView });
 section!(Terminal { title: bool, copy: TerminalCopy, spinner: SpinnerStyle });
-section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool, hints: bool });
+section!(Prompt { editor: bool, paste: PromptPaste, image_preview: bool, hints: bool, history_scope: PromptHistoryScope });
 section!(Session {
     sidebar: Sidebar,
     scrollbar: bool,
@@ -687,6 +688,7 @@ pub struct Resolved {
     pub new_location: NewLocation,
     pub permissions: Permissions,
     pub tps: bool,
+    pub history_scope: PromptHistoryScope,
     pub tabs: ResolvedTabs,
     /// Inside herdr (`HERDR_ENV=1`) or a Herdr.app pane (`HC_TERMINAL_ID`) when resolved, so
     /// [`Resolved::with_info`] resolves a reload the same way.
@@ -718,6 +720,7 @@ impl Resolved {
         let attention = info.attention.clone().unwrap_or_default();
         let cursor = info.cursor.clone().unwrap_or_default();
         let session = info.session.clone().unwrap_or_default();
+        let prompt = info.prompt.clone().unwrap_or_default();
         let tabs = info.tabs.clone().unwrap_or_default();
         let mode = tabs.mode.unwrap_or(match tabs.enabled {
             None => TabsMode::Auto,
@@ -741,6 +744,7 @@ impl Resolved {
             new_location: session.new_location.unwrap_or(NewLocation::Launch),
             permissions: session.permissions.unwrap_or(Permissions::Prompt),
             tps: session.tps.unwrap_or(true),
+            history_scope: prompt.history_scope.unwrap_or(PromptHistoryScope::Global),
             tabs: ResolvedTabs {
                 mode,
                 enabled: mode == TabsMode::On || (mode == TabsMode::Auto && !herdr),

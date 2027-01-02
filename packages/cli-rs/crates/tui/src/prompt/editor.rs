@@ -733,7 +733,9 @@ impl Inner {
         let text = prompt.get("text").and_then(Value::as_str).unwrap_or_default();
         if text.trim().chars().count() >= CLEAR_RETENTION_CHARS || rich {
             let server = super::media::prompt_server(tui.data.client().base_url());
-            tui.prompt.history.append(&tui.app, prompt, server);
+            let directory = super::history::history_directory(self, tui);
+            tui.prompt.history
+                .append(&tui.app, self.session.as_ref(), Some(directory.as_str()), prompt, server);
         }
         self.reset();
     }
@@ -1358,13 +1360,10 @@ fn install_layers(tui: &Tui, inner: &Rc<Inner>) {
             .bindings(["prompt.clear"]),
         // History moves the cursor first, then steps (`prompt.history.*`).
         KeymapLayer::new(vec![
-            TuiCommand::new(
-                "prompt.history.previous",
-                run(|prompt, tui| history::previous(prompt, &tui.prompt.history)),
-            )
-            .title("Previous prompt history")
-            .group("Prompt"),
-            TuiCommand::new("prompt.history.next", run(|prompt, tui| history::next(prompt, &tui.prompt.history)))
+            TuiCommand::new("prompt.history.previous", run(history::previous))
+                .title("Previous prompt history")
+                .group("Prompt"),
+            TuiCommand::new("prompt.history.next", run(history::next))
                 .title("Next prompt history")
                 .group("Prompt"),
         ])

@@ -81,9 +81,9 @@ test("a full history keeps prompts another terminal saved after this one loaded"
   const b = await renderHistory(tmp.path)
   try {
     await Promise.all([a.history.loaded, b.history.loaded])
-    await a.history.append({ ...entry(), text: "a-one" })
-    await a.history.append({ ...entry(), text: "a-two" })
-    await b.history.append({ ...entry(), text: "b-one" })
+    await a.history.append(undefined, undefined, { ...entry(), text: "a-one" })
+    await a.history.append(undefined, undefined, { ...entry(), text: "a-two" })
+    await b.history.append(undefined, undefined, { ...entry(), text: "b-one" })
 
     const text = await Bun.file(path.join(tmp.path, "state", "prompt-history.jsonl")).text()
     const saved = text
@@ -102,7 +102,7 @@ test("down rejects at the newest history item with an empty prompt", async () =>
   await using tmp = await tmpdir()
   const setup = await renderHistory(tmp.path)
   try {
-    setup.history.append({ text: "previous", files: [], agents: [], pasted: [] })
+    setup.history.append(undefined, undefined, { text: "previous", files: [], agents: [], pasted: [] })
 
     expect(setup.history.move(1, "")).toBeUndefined()
     expect(setup.history.move(-1, "")?.text).toBe("previous")
@@ -116,9 +116,9 @@ test("shares prompt history across sessions and the home composer", async () => 
   await using tmp = await tmpdir()
   const setup = await renderHistory(tmp.path)
   try {
-    setup.history.append({ text: "a-one", files: [], agents: [], pasted: [] })
-    setup.history.append({ text: "b-one", files: [], agents: [], pasted: [] })
-    setup.history.append({ text: "a-two", files: [], agents: [], pasted: [] })
+    setup.history.append(undefined, undefined, { text: "a-one", files: [], agents: [], pasted: [] })
+    setup.history.append(undefined, undefined, { text: "b-one", files: [], agents: [], pasted: [] })
+    setup.history.append(undefined, undefined, { text: "a-two", files: [], agents: [], pasted: [] })
 
     expect(setup.history.move(-1, "")?.text).toBe("a-two")
     expect(setup.history.move(-1, "a-two")?.text).toBe("b-one")
@@ -141,11 +141,67 @@ test("keeps legacy unscoped history on the home composer", async () => {
   }
 })
 
+test("scoped recall filters by session or project directory while global recalls every entry", async () => {
+  await using tmp = await tmpdir()
+  const seeded = [
+    { ...entry(), text: "a-one", sessionID: "ses_a", directory: "/proj/a" },
+    { ...entry(), text: "a-one", sessionID: "ses_c", directory: "/proj/a" },
+    { ...entry(), text: "b-one", sessionID: "ses_b", directory: "/proj/b" },
+    { ...entry(), text: "a-two", sessionID: "ses_c", directory: "/proj/a" },
+    { ...entry(), text: "legacy" },
+  ]
+    .map((line) => JSON.stringify(line))
+    .join("\n")
+  // Separate state directories: loading rewrites the file, so a second provider must not read it mid-write.
+  const session = await renderHistory(path.join(tmp.path, "session"), seeded, () => ({
+    scope: "session",
+    sessionID: "ses_a",
+    directory: "/proj/a",
+  }))
+  const directory = await renderHistory(path.join(tmp.path, "directory"), seeded, () => ({
+    scope: "directory",
+    sessionID: "ses_a",
+    directory: "/proj/a",
+  }))
+  const global = await renderHistory(path.join(tmp.path, "global"), seeded, () => ({
+    scope: "global",
+    sessionID: "ses_a",
+    directory: "/proj/a",
+  }))
+  try {
+    await Promise.all([session.history.loaded, directory.history.loaded, global.history.loaded])
+    expect(session.history.move(-1, "")?.text).toBe("a-one")
+    expect(session.history.move(-1, "a-one")).toBeUndefined()
+    expect(session.history.move(1, "a-one")?.text).toBe("")
+
+    expect(directory.history.move(-1, "")?.text).toBe("a-two")
+    expect(directory.history.move(-1, "a-two")?.text).toBe("a-one")
+    expect(directory.history.move(-1, "a-one")).toBeUndefined()
+
+    expect(global.history.move(-1, "")?.text).toBe("legacy")
+    expect(global.history.move(-1, "legacy")?.text).toBe("a-two")
+    expect(global.history.move(-1, "a-two")?.text).toBe("b-one")
+    // The prompt sent from two different sessions is recalled once.
+    expect(global.history.move(-1, "b-one")?.text).toBe("a-one")
+    expect(global.history.move(-1, "a-one")).toBeUndefined()
+
+    // Recalled entries keep no session or directory metadata.
+    global.history.reset()
+    const recalled = global.history.move(-1, "")
+    expect(recalled).toEqual({ ...entry(), text: "legacy", skills: [] })
+    expect("sessionID" in recalled!).toBe(false)
+  } finally {
+    session.app.renderer.destroy()
+    directory.app.renderer.destroy()
+    global.app.renderer.destroy()
+  }
+})
+
 test("reset clears browsing position and live draft, and move returns a deep copy", async () => {
   await using tmp = await tmpdir()
   const setup = await renderHistory(tmp.path)
   try {
-    setup.history.append({
+    setup.history.append(undefined, undefined, {
       text: "[Pasted ~3 lines] ",
       files: [],
       agents: [],
@@ -168,14 +224,14 @@ test("reset clears browsing position and live draft, and move returns a deep cop
   }
 })
 
-async function renderHistory(root: string, persisted?: string) {
+async function renderHistory(root: string, persisted?: string, recall?: () => { scope: "global" | "session" | "directory"; sessionID?: string; directory?: string }) {
   const state = path.join(root, "state")
   await mkdir(state, { recursive: true })
   if (persisted) await Bun.write(path.join(state, "prompt-history.jsonl"), persisted)
   let history: ReturnType<typeof usePromptHistory>
 
   function Consumer() {
-    history = usePromptHistory()
+    history = recall ? usePromptHistory(recall) : usePromptHistory()
     return <box />
   }
 
@@ -250,7 +306,7 @@ test("history and the stash save each entry for the client's server, and prune o
         await pruned()
         for (const [toStash, data] of prompts) {
           const prompt = entry({ uri: `data:video/mp4;base64,${data}` }, { uri: "file:///srv/a" })
-          await (toStash ? stash!.push({ prompt }) : history!.append(prompt))
+          await (toStash ? stash!.push({ prompt }) : history!.append(undefined, undefined, prompt))
           const last = JSON.parse((await read(toStash ? "stash" : "history")).trimEnd().split("\n").at(-1)!)
           expect(toStash ? last.prompt : last).toEqual(persistablePrompt(prompt, state, SERVER))
           await pruned()

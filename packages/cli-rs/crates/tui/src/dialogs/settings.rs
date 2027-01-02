@@ -411,6 +411,16 @@ pub const SETTINGS: &[Setting] = &[
         true,
         &["footer hints", "keybind hints", "tab agents", "ctrl+p commands", "prompt"],
     ),
+    choice(
+        "Prompt history",
+        "Input",
+        &["prompt", "history_scope"],
+        "Prompts recalled with Up and Down: from every session, the open session, or the current project directory",
+        S("global"),
+        &[S("global"), S("session"), S("directory")],
+        &["every session", "this session", "this project"],
+        &["prompt history", "history", "recall", "up", "down", "scope"],
+    ),
     number(
         "Leader timeout",
         "Input",

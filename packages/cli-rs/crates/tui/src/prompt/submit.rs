@@ -234,7 +234,21 @@ fn run(tui: &Tui, prompt: &Rc<Inner>, delivery: SessionInboxDelivery) -> bool {
         return true;
     }
 
-    tui.prompt.history.append(&tui.app, entry.clone(), server.clone());
+    let directory = match &prompt.session {
+        Some(session) => {
+            let directory = tui
+                .data
+                .read(|state| state.session(session).map(|info| info.location.directory.0.clone()))
+                .unwrap_or_else(|| prompt.location(tui).directory);
+            super::history::project_directory(tui, &directory)
+        }
+        None => {
+            let directory = prompt.staging.directory().unwrap_or_else(|| prompt.location(tui).directory);
+            super::history::project_directory(tui, &directory)
+        }
+    };
+    tui.prompt.history
+        .append(&tui.app, Some(&target), Some(directory.as_str()), entry.clone(), server.clone());
     prompt.history.reset();
     let failure = Failure {
         tui: tui.weak(),

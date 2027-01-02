@@ -416,7 +416,22 @@ export function Prompt(props: PromptProps) {
     ),
   )
 
-  const history = usePromptHistory(() => ({ ...unwrap(store.prompt), mode: store.mode }))
+  function historyDirectory(location: { directory: string; workspaceID?: string } | undefined) {
+    const target = location ?? currentLocation.ref ?? data.location.default()
+    return data.location.info(target)?.project.directory ?? target.directory
+  }
+  const history = usePromptHistory(
+    () => {
+      const sessionID = props.sessionID
+      const location = sessionID ? data.session.get(sessionID)?.location : currentLocation.ref ?? data.location.default()
+      return {
+        scope: sessionID ? config.prompt?.history_scope ?? "global" : "global",
+        sessionID,
+        directory: historyDirectory(location),
+      }
+    },
+    () => ({ ...unwrap(store.prompt), mode: store.mode }),
+  )
   let disposed = false
   let pasteQueue = Promise.resolve()
 
@@ -1505,7 +1520,11 @@ export function Prompt(props: PromptProps) {
       })
       return true
     }
-    history.append(entry)
+    history.append(
+      target,
+      historyDirectory(session?.location ?? data.session.get(target)?.location ?? currentLocation.ref ?? data.location.default()),
+      entry,
+    )
     // Files history or the stash kept as local paths are sent as the bytes read now, never as this machine's paths.
     const localServer = terminalEnvironment.localServer === true
     const server = richMedia() ? promptServer(client.url) : undefined
@@ -1737,10 +1756,14 @@ export function Prompt(props: PromptProps) {
       (store.prompt.files?.length ?? 0) > 0 ||
       (store.prompt.agents?.length ?? 0) > 0
     ) {
-      history.append({
-        ...store.prompt,
-        mode: store.mode,
-      })
+      history.append(
+        props.sessionID,
+        historyDirectory(props.sessionID ? data.session.get(props.sessionID)?.location : currentLocation.ref),
+        {
+          ...store.prompt,
+          mode: store.mode,
+        },
+      )
     }
     resetComposer()
   }

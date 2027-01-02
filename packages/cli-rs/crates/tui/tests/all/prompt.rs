@@ -300,8 +300,8 @@ fn history_steps_through_submitted_prompts_and_is_written_as_typescript_writes_i
     let history = setup.wait_history(2);
     assert_eq!(
         history,
-        "{\"text\":\"first\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\"}\n\
-         {\"text\":\"second\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\"}\n"
+        "{\"text\":\"first\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\",\"sessionID\":\"ses_a\",\"directory\":\"/project\"}\n\
+         {\"text\":\"second\",\"files\":[],\"agents\":[],\"skills\":[],\"pasted\":[],\"mode\":\"normal\",\"sessionID\":\"ses_a\",\"directory\":\"/project\"}\n"
     );
 
     setup.app.press("up");
@@ -465,7 +465,10 @@ fn shell_mode_runs_the_command_and_its_keys_leave_it() {
     assert!(setup.requests("POST", "/prompt").is_empty());
     setup.wait_for("Build");
     let history = setup.wait_history(1);
-    assert!(history.ends_with("\"mode\":\"shell\"}\n"), "{history}");
+    assert!(
+        history.ends_with("\"mode\":\"shell\",\"sessionID\":\"ses_a\",\"directory\":\"/project\"}\n"),
+        "{history}"
+    );
     // Up restores the entry in shell mode.
     setup.app.press("up");
     assert_eq!(setup.textarea().text(), "ls -la");

@@ -2,6 +2,7 @@
 //! them since #70886, older TUIs do not). Append on save below a limit, trim on load or past the limit, and base
 //! rewrites on the current file, never a cached copy. Keep unknown prompt fields.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,7 +14,10 @@ use serde_json::{Map, Value, json};
 use crate::jsonc;
 use crate::lock;
 
+/// Per scope: the newest entries of each session, each directory and the unscoped ones.
 pub const MAX_HISTORY_ENTRIES: usize = 50;
+/// All scopes together, so one busy session or project cannot evict another's prompts.
+pub const MAX_STORED_HISTORY_ENTRIES: usize = 200;
 /// The history kept on load, in line bytes: the newest entry always stays, older ones while they fit.
 pub const MAX_HISTORY_BYTES: usize = 16 << 20;
 pub const MAX_STASH_ENTRIES: usize = 50;
@@ -157,23 +161,76 @@ fn append_text(file: &Path, text: &str) -> io::Result<()> {
     fs::OpenOptions::new().create(true).append(true).open(file)?.write_all(text.as_bytes())
 }
 
+use crate::cli_config::PromptHistoryScope;
+
 /// `parsePromptHistory`.
-/// Parses from the end, so a file grown long since the last load parses only the entries it keeps.
+/// Parses from the end, stopping once the history is full.
 pub fn parse_history(text: &str) -> Vec<Value> {
     let mut bytes = 0;
+    let mut within_caps = caps();
     let mut entries: Vec<Value> = text
         .rsplit('\n')
         .filter_map(|line| Some((line.len(), parse_prompt(serde_json::from_str(line).ok()?)?)))
+        .filter(|(_, entry)| within_caps(entry))
         .take_while(|(size, _)| {
             let first = bytes == 0;
             bytes += size;
             first || bytes <= MAX_HISTORY_BYTES
         })
-        .take(MAX_HISTORY_ENTRIES)
+        .take(MAX_STORED_HISTORY_ENTRIES)
         .map(|(_, entry)| entry)
         .collect();
     entries.reverse();
     entries
+}
+
+fn metadata<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
+    entry.get(key).and_then(Value::as_str)
+}
+
+/// Whether each entry, visited newest first, is within `MAX_HISTORY_ENTRIES` of its session and of its directory.
+/// Unscoped entries (home drafts and older entries) form their own buckets. The per-scope cap keeps one busy session
+/// or project from filling the whole stored history.
+fn caps() -> impl FnMut(&Value) -> bool {
+    let mut sessions: HashMap<Option<String>, usize> = HashMap::new();
+    let mut directories: HashMap<Option<String>, usize> = HashMap::new();
+    move |entry| {
+        let session = sessions.entry(metadata(entry, "sessionID").map(str::to_owned)).or_insert(0);
+        *session += 1;
+        let directory = directories.entry(metadata(entry, "directory").map(str::to_owned)).or_insert(0);
+        *directory += 1;
+        *session <= MAX_HISTORY_ENTRIES && *directory <= MAX_HISTORY_ENTRIES
+    }
+}
+
+/// `trimPromptHistory`.
+fn trim_history(entries: Vec<Value>) -> Vec<Value> {
+    let mut within_caps = caps();
+    let mut kept: Vec<Value> = entries
+        .into_iter()
+        .rev()
+        .filter(|entry| within_caps(entry))
+        .take(MAX_STORED_HISTORY_ENTRIES)
+        .collect();
+    kept.reverse();
+    kept
+}
+
+/// `isSamePrompt`: two entries equal apart from the session and directory they were sent from.
+fn same_prompt(previous: &Value, next: &Value) -> bool {
+    match (previous.as_object(), next.as_object()) {
+        (Some(previous), Some(next)) => {
+            let fields = |fields: &Map<String, Value>| {
+                fields.keys().filter(|key| !matches!(key.as_str(), "sessionID" | "directory")).count()
+            };
+            fields(previous) == fields(next)
+                && previous.iter().all(|(key, value)| {
+                    matches!(key.as_str(), "sessionID" | "directory")
+                        || next.get(key).is_some_and(|other| jsonc::same(value, other))
+                })
+        }
+        _ => jsonc::same(previous, next),
+    }
 }
 
 /// `usePromptHistory`: the prompt history and its cursor, in memory. [`save_history`] writes an
@@ -192,8 +249,30 @@ impl History {
         Self { entries: entries.unwrap_or_else(|| parse_history(&crate::read_lossy(&file).unwrap_or_default())) }
     }
 
-    pub fn entries(&self) -> &[Value] {
-        &self.entries
+    /// `entries(scope, sessionID, directory)`: the entries the composer recalls for that scope, in order, less each
+    /// one repeating the one before it apart from where they were sent from, so a prompt sent again is recalled once.
+    pub fn entries(&self, scope: PromptHistoryScope, session_id: Option<&str>, directory: Option<&str>) -> Vec<&Value> {
+        let scoped: Vec<&Value> = match scope {
+            PromptHistoryScope::Global => self.entries.iter().collect(),
+            PromptHistoryScope::Session => self
+                .entries
+                .iter()
+                .filter(|entry| session_id.is_some() && metadata(entry, "sessionID") == session_id)
+                .collect(),
+            PromptHistoryScope::Directory => self
+                .entries
+                .iter()
+                .filter(|entry| directory.is_some() && metadata(entry, "directory") == directory)
+                .collect(),
+        };
+        let mut entries: Vec<&Value> = Vec::with_capacity(scoped.len());
+        for entry in scoped {
+            if entries.last().is_some_and(|previous| same_prompt(previous, entry)) {
+                continue;
+            }
+            entries.push(entry);
+        }
+        entries
     }
 
     /// Puts `next` in the place of the last entry equal to `entry`, or drops that entry when `next` repeats the one
@@ -214,7 +293,7 @@ impl History {
             return false;
         }
         self.entries.push(entry);
-        self.entries = last(std::mem::take(&mut self.entries), MAX_HISTORY_ENTRIES);
+        self.entries = trim_history(std::mem::take(&mut self.entries));
         true
     }
 }
@@ -533,11 +612,110 @@ mod tests {
         assert_eq!(fs::read_to_string(&file).unwrap(), "{\"text\":\"a\",\"pasted\":[]}\n");
         assert!(history.append(prompt("b")));
         assert!(!history.append(prompt("b")));
-        assert_eq!(history.entries(), [json!({"text": "a", "pasted": []}), prompt("b")]);
+        assert_eq!(
+            history.entries(PromptHistoryScope::Global, None, None),
+            [&json!({"text": "a", "pasted": []}), &prompt("b")]
+        );
         for index in 0..60 {
             history.append(prompt(&index.to_string()));
         }
-        assert_eq!(history.entries().len(), MAX_HISTORY_ENTRIES);
+        assert_eq!(
+            history.entries(PromptHistoryScope::Global, None, None).len(),
+            MAX_HISTORY_ENTRIES
+        );
+    }
+
+    fn sent(text: &str, session: &str, directory: &str) -> Value {
+        json!({"text": text, "pasted": [], "sessionID": session, "directory": directory})
+    }
+
+    fn texts<'a>(entries: impl IntoIterator<Item = &'a Value>) -> Vec<&'a str> {
+        entries.into_iter().filter_map(|entry| entry["text"].as_str()).collect()
+    }
+
+    #[test]
+    fn a_session_recalls_its_own_entries_a_directory_its_projects_and_global_every_one() {
+        let mut history = History::default();
+        history.append(sent("a-one", "ses_a", "/proj/a"));
+        history.append(sent("a-one", "ses_c", "/proj/a"));
+        history.append(sent("b-one", "ses_b", "/proj/b"));
+        history.append(sent("a-two", "ses_c", "/proj/a"));
+        history.append(prompt("home"));
+        let session = |id: &str| history.entries(PromptHistoryScope::Session, Some(id), None);
+        let directory = |dir: &str| history.entries(PromptHistoryScope::Directory, None, Some(dir));
+        assert_eq!(texts(session("ses_a")), ["a-one"]);
+        assert_eq!(texts(session("ses_b")), ["b-one"]);
+        assert_eq!(texts(directory("/proj/a")), ["a-one", "a-two"]);
+        assert_eq!(
+            texts(history.entries(PromptHistoryScope::Global, None, None)),
+            ["a-one", "b-one", "a-two", "home"]
+        );
+    }
+
+    #[test]
+    fn a_busy_session_or_project_does_not_evict_another_scope() {
+        let mut history = History::default();
+        history.append(sent("a-only", "ses_a", "/proj/a"));
+        for index in 0..MAX_HISTORY_ENTRIES + 5 {
+            history.append(sent(&format!("b-{index}"), "ses_b", "/proj/b"));
+        }
+        assert_eq!(
+            texts(history.entries(PromptHistoryScope::Session, Some("ses_a"), None)),
+            ["a-only"]
+        );
+        let busy = texts(history.entries(PromptHistoryScope::Session, Some("ses_b"), None));
+        assert_eq!((busy.len(), busy[0]), (MAX_HISTORY_ENTRIES, "b-5"));
+        assert_eq!(
+            texts(history.entries(PromptHistoryScope::Directory, None, Some("/proj/a"))),
+            ["a-only"]
+        );
+    }
+
+    #[test]
+    fn retention_keeps_each_scope_newest_within_the_stored_limit() {
+        let sessions = MAX_STORED_HISTORY_ENTRIES / MAX_HISTORY_ENTRIES + 1;
+        let text: String = (0..sessions)
+            .flat_map(|session| {
+                (0..=MAX_HISTORY_ENTRIES).map(move |index| {
+                    jsonc::stringify(&sent(
+                        &format!("{session}-{index}"),
+                        &format!("ses_{session}"),
+                        &format!("/proj/{session}"),
+                    ))
+                })
+            })
+            .map(|line| line + "\n")
+            .collect();
+        let result = parse_history(&text);
+        assert_eq!(result.len(), MAX_STORED_HISTORY_ENTRIES);
+        assert_eq!(result[0], sent("1-1", "ses_1", "/proj/1"));
+        let newest = sessions - 1;
+        assert_eq!(
+            result.last(),
+            Some(&sent(
+                &format!("{newest}-{MAX_HISTORY_ENTRIES}"),
+                &format!("ses_{newest}"),
+                &format!("/proj/{newest}")
+            ))
+        );
+        assert_eq!(
+            result
+                .iter()
+                .filter(|entry| entry["sessionID"] == "ses_1")
+                .count(),
+            MAX_HISTORY_ENTRIES
+        );
+    }
+
+    #[test]
+    fn a_save_skips_a_repeat_of_the_files_last_line() {
+        let state = opencode_util::temp::tempdir().unwrap();
+        let (a, b) = (sent("sent", "ses_a", "/proj/a"), sent("sent", "ses_b", "/proj/b"));
+        for entry in [&a, &a, &b, &a, &prompt("sent")] {
+            save_history(state.path(), entry).unwrap();
+        }
+        let saved = parse_history(&fs::read_to_string(state.path().join("prompt-history.jsonl")).unwrap());
+        assert_eq!(saved, [a.clone(), b, a, prompt("sent")]);
     }
 
     #[test]
