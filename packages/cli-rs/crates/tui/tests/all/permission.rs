@@ -107,6 +107,15 @@ fn enter_allows_once_and_the_prompt_returns() {
 }
 
 #[test]
+fn the_prompt_shows_why_the_permission_is_asked() {
+    let mut asked = request("per_1", "ses_root", "harness.guard", &["*"], &[]);
+    asked["message"] = json!("Changing package.json needs the user's approval.");
+    let harness = mount(Fixture { root: vec![asked], ..Fixture::default() }, Permissions::Prompt);
+    let screen = harness.wait_for("Permission required");
+    assert!(screen.contains("Changing package.json needs the user's approval."), "{screen}");
+}
+
+#[test]
 fn always_shows_the_saved_patterns_and_replies_always() {
     let harness = mount(
         Fixture {
