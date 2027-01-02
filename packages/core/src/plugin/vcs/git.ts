@@ -178,6 +178,9 @@ const cfg = [
   "core.longpaths=true",
   "-c",
   "core.quotepath=false",
+  // `git status --porcelain` always lists root-relative paths, so `git diff` has to as well.
+  "-c",
+  "diff.relative=false",
 ] as const
 
 const kind = (code: string): Kind => {
