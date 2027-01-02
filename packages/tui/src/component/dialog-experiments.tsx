@@ -42,6 +42,11 @@ export const experiments: Experiment[] = [
     description: "Search the open session's messages with /find or <leader>f",
   },
   {
+    id: "split-view",
+    title: "Split view",
+    description: "Browse project files in a folder pane beside the session with <leader>v or /split",
+  },
+  {
     id: "compaction_fold",
     title: "Fold compactions",
     description: "Show a finished compaction as one line that opens its summary",
