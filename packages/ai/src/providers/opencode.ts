@@ -51,7 +51,7 @@ export const opencode = Provider.make({
   catalog,
   apis: {
     language: [
-      OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
+      OpenAIChat.compatibleApi.with<OpenAINativeOptionsInput>({}),
       AnthropicMessages.api.with<AnthropicMessages.NativeOptionsInput>({ ...anthropic, metadataKey: "anthropic" }),
       OpenAIResponses.api.with<OpenAINativeOptionsInput>({
         metadataKey: "openai",

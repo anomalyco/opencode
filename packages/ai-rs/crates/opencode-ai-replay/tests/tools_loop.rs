@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt;
-use opencode_ai::providers::openai_compatible;
+use opencode_ai::providers::{cerebras, deepinfra, openai_compatible};
 use opencode_ai::schema::events::{
     StepStartEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
     ToolInputErrorEvent,
@@ -154,20 +154,17 @@ fn read_file_tool() -> Tool {
 #[tokio::test]
 async fn replays_deepinfra_tool_loop_end_to_end() {
     let (client, transport) = replay_client("deepinfra-chat/deepinfra-llama-3-3-70b-tool-loop");
-    let model = openai_compatible::OpenAiCompatible::with_id(
-        "deepinfra",
-        "https://api.deepinfra.com/v1/openai",
-    )
-    .api_key("fixture")
-    .model_with(
-        "meta-llama/Llama-3.3-70B-Instruct-Turbo",
-        opencode_ai::provider::ModelDefinition::default().compatibility(
-            Compatibility::new()
-                .max_tokens_field(MaxTokensField::MaxTokens)
-                .require_reasoning(true),
-        ),
-    )
-    .unwrap();
+    let model = deepinfra::DeepInfra::from_env()
+        .api_key("fixture")
+        .model_with(
+            "meta-llama/Llama-3.3-70B-Instruct-Turbo",
+            opencode_ai::provider::ModelDefinition::default().compatibility(
+                Compatibility::new()
+                    .max_tokens_field(MaxTokensField::MaxTokens)
+                    .require_reasoning(true),
+            ),
+        )
+        .unwrap();
 
     let weather = Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.")
         .output_schema::<WeatherOutput>()
@@ -203,10 +200,9 @@ async fn replays_deepinfra_tool_loop_end_to_end() {
 #[tokio::test]
 async fn replays_cerebras_tool_loop_end_to_end() {
     let (client, transport) = replay_client("cerebras-chat/cerebras-gpt-oss-120b-tool-loop");
-    let model =
-        openai_compatible::OpenAiCompatible::with_id("cerebras", "https://api.cerebras.ai/v1")
-            .api_key("fixture")
-            .model("gpt-oss-120b");
+    let model = cerebras::Cerebras::from_env()
+        .api_key("fixture")
+        .model("gpt-oss-120b");
 
     let weather = Tool::typed::<WeatherInput>("get_weather", "Get current weather for a city.")
         .output_schema::<WeatherOutput>()
