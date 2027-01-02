@@ -87,7 +87,10 @@ export namespace FSUtil {
             process.platform === "win32" && real.toLowerCase() === resolved.toLowerCase() ? resolved : real,
           ),
           Effect.catchIf(
-            (error) => error.reason._tag === "NotFound" || isAccessDenied(error),
+            (error) =>
+              error.reason._tag === "NotFound" ||
+              isAccessDenied(error) ||
+              (process.platform === "win32" && isUnknownError(error, "EUNKNOWN")),
             () => Effect.succeed(resolved),
           ),
           Effect.orDie,
@@ -215,10 +218,13 @@ export namespace FSUtil {
 
   /** Permission denial, including macOS sandbox and privacy denials that surface as Unknown with an EPERM cause. */
   export function isAccessDenied(error: PlatformError) {
-    if (error.reason._tag === "PermissionDenied") return true
+    return error.reason._tag === "PermissionDenied" || isUnknownError(error, "EPERM")
+  }
+
+  function isUnknownError(error: PlatformError, code: string) {
     const cause = error.reason.cause
     return (
-      error.reason._tag === "Unknown" && cause instanceof globalThis.Error && "code" in cause && cause.code === "EPERM"
+      error.reason._tag === "Unknown" && cause instanceof globalThis.Error && "code" in cause && cause.code === code
     )
   }
 
