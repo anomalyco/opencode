@@ -518,8 +518,7 @@ pub(super) fn apply_appearance_host(host: &mut dyn AppearanceHost) {
     opencode_ui::keymap::overrides::apply(&host.settings().keybinds);
     apply_reduce_motion_host(host);
     fonts::ensure_for_settings(host.settings(), None);
-    let terminal_font = host.settings().terminal_font;
-    host.set_terminal_font_knob(terminal_font);
+    host.sync_terminal_knobs();
     host.set_terminal_custom_font(&host.settings().terminal_font_name);
     language::apply_spellcheck_languages(&host.settings().spellcheck_languages);
 }
@@ -532,7 +531,7 @@ fn apply_terminal_font_with(host: &mut dyn AppearanceHost, i: usize, name: &str,
         s.terminal_font_name = name;
     });
     fonts::ensure_for_settings(host.settings(), tx);
-    host.set_terminal_font_knob(i);
+    host.sync_terminal_knobs();
 }
 
 pub(super) fn apply_terminal_font_host(host: &mut dyn AppearanceHost, i: usize, name: &str) {

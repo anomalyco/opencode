@@ -126,6 +126,11 @@ impl App {
             self.diag.knobs.set(&crate::terminal::TERM_FONT, self.settings.terminal_font as f32);
             crate::terminal::set_custom_font(&self.settings.terminal_font_name);
         }
+        if prev.terminal_font_size != self.settings.terminal_font_size
+            || prev.terminal_line_height != self.settings.terminal_line_height
+        {
+            crate::terminal::sync_metric_knobs(&mut self.diag.knobs, &self.settings);
+        }
         let fonts_changed = term_font_changed
             || prev.ui_font != self.settings.ui_font
             || prev.ui_font_name != self.settings.ui_font_name

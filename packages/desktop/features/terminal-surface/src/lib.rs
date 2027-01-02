@@ -92,11 +92,15 @@ pub const TERM_FONT: Knob = Knob::choice(
     "Desktop's bundled OpenMono with Nerd Fonts icons",
 ]);
 
-pub const TERM_SIZE: Knob = Knob::new("Font size", 11.0, 18.0, 14.0)
+pub const TERM_SIZE: Knob = Knob::new("Font size", 10.0, 22.0, 14.0)
     .step(0.5)
     .about("Terminal font size in points");
 
-pub const TERMINAL_KNOBS: &[Knob] = &[TERM_FONT, TERM_SIZE];
+pub const TERM_LINE_HEIGHT: Knob = Knob::new("Line height", 1.0, 2.0, 1.0)
+    .step(0.05)
+    .about("Terminal cell height multiplier");
+
+pub const TERMINAL_KNOBS: &[Knob] = &[TERM_FONT, TERM_SIZE, TERM_LINE_HEIGHT];
 
 /// Knob group registered by the host app in its `⌥⇧⌘K` tuning panel.
 pub const TERMINAL_GROUP: Group = Group::new("Terminal", "terminal", TERMINAL_KNOBS);

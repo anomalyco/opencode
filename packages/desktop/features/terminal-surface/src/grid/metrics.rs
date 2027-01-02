@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use rune::{Family, TextStyle};
 use rune_knobs::Knobs;
 
-use crate::{TERM_FONT, TERM_SIZE};
+use crate::{TERM_FONT, TERM_LINE_HEIGHT, TERM_SIZE};
 
 const METRIC_CACHE_CAP: usize = 16;
 
@@ -66,6 +66,16 @@ pub fn cell_metrics(choice: u8, style: TextStyle) -> (f32, f32) {
 pub fn cell_metrics_at(choice: u8, style: TextStyle, scale: f32) -> (f32, f32) {
     let (cw, ch, _) = measure(choice, style, scale);
     (cw, ch)
+}
+
+/// Scales a face's base cell height by [`TERM_LINE_HEIGHT`], snapped to whole device pixels.
+pub fn scale_cell_height(base_h: f32, knobs: &Knobs, scale: f32) -> f32 {
+    let factor = knobs.get(&TERM_LINE_HEIGHT).clamp(1.0, 2.0);
+    if (factor - 1.0).abs() <= f32::EPSILON {
+        return base_h;
+    }
+    let scale = if scale > 0.0 { scale } else { 1.0 };
+    (base_h * factor * scale).round().max(1.0) / scale
 }
 
 /// The spacing that sets the face's glyphs one cell apart: the cell less the face's advance.

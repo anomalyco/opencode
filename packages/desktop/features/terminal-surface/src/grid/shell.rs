@@ -8,7 +8,7 @@ use opencode_ui::style::{UI, UI_SMALL};
 use rune::{Direction, El, ImePurpose, TextStyle, col, el, spacer, text};
 use terminal::{ScrollbarSnapshot, TerminalSnapshot};
 
-use super::metrics::{cell_metrics_at, cell_tracking, terminal_font_style};
+use super::metrics::{cell_metrics_at, cell_tracking, scale_cell_height, terminal_font_style};
 use super::paint::{render_marks, render_preedit};
 use super::{PAD_X, PAD_Y, SCREEN_KEY, SCROLLBAR_W};
 use crate::{TerminalSurfaceHost, TerminalTab};
@@ -86,6 +86,7 @@ pub(super) fn compute_pane_layout(
     // view's, at the app's zoom.
     let scale = env_scale;
     let (cell_w, cell_h) = cell_metrics_at(font_choice, style, scale);
+    let cell_h = scale_cell_height(cell_h, host.knobs(), scale);
     let style = style
         .tracking(cell_tracking(font_choice, style, scale))
         .lh(cell_h);

@@ -570,6 +570,8 @@ pub(crate) fn screen_version_impl(app: &App, session: &str) -> u64 {
         rune::Tracked::untracked(&app.composer).focused,
         side.focus.is_focused(),
         side.active_pane_focus,
+        app.diag.knobs.get(&crate::terminal::TERM_SIZE).to_bits(),
+        app.diag.knobs.get(&crate::terminal::TERM_LINE_HEIGHT).to_bits(),
     )
         .hash(&mut h);
     crate::terminal::rename_stamp(app, &mut h);

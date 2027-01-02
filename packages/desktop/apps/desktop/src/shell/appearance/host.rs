@@ -146,7 +146,7 @@ pub(crate) trait AppearanceHost {
     fn motion_mut(&mut self) -> &mut Motion;
     fn reduced_motion(&self) -> bool;
     fn set_reduced_motion(&mut self, on: bool);
-    fn set_terminal_font_knob(&mut self, index: usize);
+    fn sync_terminal_knobs(&mut self);
     fn set_terminal_custom_font(&self, name: &str);
     fn open_theme_picker(&mut self, menu: Menu, anchor: &'static str, tx: &mut Tx);
 
