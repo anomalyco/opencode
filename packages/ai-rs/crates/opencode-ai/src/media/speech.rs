@@ -14,10 +14,13 @@ use crate::error::{AiError, Result};
 use crate::media::job::ProgressEvent;
 use crate::media::{MediaBody, MediaMode, SentBodyMeta, execute_media_http, merge_native_defaults};
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::native_options::SpeechNativeOptions;
-use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
+use crate::schema::options::{
+    HttpOptions, NativeMap, NativeMetadata, SpeechFormat, deep_merge_json,
+};
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
 
@@ -569,6 +572,16 @@ impl<'a> SpeechClient<'a> {
         resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
         let merged_http = resolved.model.http().merge(&resolved.http);
         resolved.http = merged_http.clone();
+        sanitize::object(&mut resolved.native_raw);
+        sanitize::http(&mut resolved.http);
+        sanitize::text(&mut resolved.text);
+        sanitize::wire(&mut resolved.format, SpeechFormat::as_str);
+        sanitize::optional(&mut resolved.language);
+        sanitize::optional(&mut resolved.instructions);
+        if let Some(SpeechVoice::Name(voice) | SpeechVoice::Id { id: voice }) = &mut resolved.voice
+        {
+            sanitize::text(voice);
+        }
 
         let body = protocol.encode_request(&resolved, mode)?;
         let meta = SentBodyMeta::from_body(&body);

@@ -22,10 +22,11 @@ use crate::media::protocol::{
     not_queued_error, queued_cancel, queued_result, queued_status, start_queued,
 };
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::native_options::VideoNativeOptions;
-use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::secret::Secret;
 
 /// Normalized video generation request.
@@ -515,6 +516,10 @@ impl<'a> VideoClient<'a> {
         }
         request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
         request.http = request.model.http().merge(&request.http);
+        sanitize::text(&mut request.prompt);
+        sanitize::wire(&mut request.resolution, Resolution::as_str);
+        sanitize::object(&mut request.native_raw);
+        sanitize::http(&mut request.http);
         let model = request.model.clone();
         let http = request.http.clone();
         let api_key = request.api_key.clone();

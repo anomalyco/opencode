@@ -42,6 +42,7 @@ pub mod providers;
 pub(crate) mod reasoning;
 pub(crate) mod response;
 pub mod retry;
+mod sanitize;
 /// Canonical plain-data schema types for messages, content parts, tools, requests, events, usage, media, and options.
 pub mod schema;
 /// Redacted credential wrapper (`Secret`) that masks values in `Debug`, `Display`, and `Serialize`.

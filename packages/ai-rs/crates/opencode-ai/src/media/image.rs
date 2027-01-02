@@ -24,10 +24,11 @@ use crate::media::protocol::{
     resolve_exchange, start_queued, submit_media_body,
 };
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::native_options::ImageNativeOptions;
-use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, deep_merge_json};
+use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata, Resolution, deep_merge_json};
 use crate::secret::Secret;
 
 /// Normalized image generation or editing request.
@@ -684,6 +685,10 @@ fn prepare_image_request(mut request: ImageRequest, protocol_id: &str) -> Result
     }
     request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     request.http = request.model.http().merge(&request.http);
+    sanitize::text(&mut request.prompt);
+    sanitize::wire(&mut request.resolution, Resolution::as_str);
+    sanitize::object(&mut request.native_raw);
+    sanitize::http(&mut request.http);
     Ok(request)
 }
 

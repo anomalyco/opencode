@@ -19,6 +19,7 @@ use crate::media::{
     MediaBody, MediaMode, MediaSender, SentBodyMeta, execute_media_http, merge_native_defaults,
 };
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::MediaAsset;
 use crate::schema::native_options::TranscriptionNativeOptions;
@@ -952,7 +953,8 @@ impl<'a> TranscriptionClient<'a> {
         run: &RunOptions,
     ) -> Result<(StartedJob, QueuedJob)> {
         let model = request.model.clone();
-        let http = request.model.http().merge(&request.http);
+        let mut http = request.model.http().merge(&request.http);
+        sanitize::http(&mut http);
         let api_key = request.api_key.clone();
         let started = self.submit_queued(protocol.clone(), request, run).await?;
         let job = QueuedJob {
@@ -1106,6 +1108,10 @@ fn prepare_request(
     }
     request.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     request.http = request.model.http().merge(&request.http);
+    sanitize::object(&mut request.native_raw);
+    sanitize::http(&mut request.http);
+    sanitize::optional(&mut request.language);
+    sanitize::optional(&mut request.prompt);
     Ok(request)
 }
 

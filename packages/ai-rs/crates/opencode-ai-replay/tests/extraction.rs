@@ -408,10 +408,13 @@ async fn sends_clairic_fields_and_decodes_typed_answers() {
 #[tokio::test]
 async fn passes_unknown_field_types_through_and_drops_extra_answers() {
     let client = mock_client(|req| {
+        let body = parse_req_body(&req);
         assert_eq!(
-            parse_req_body(&req)["fields"]["money"],
+            body["fields"]["money"],
             json!({ "type": "currency", "codes": ["EUR"] })
         );
+        // NULs are sent as spaces, so answer spans still index the caller's input.
+        assert_eq!(body["state"], "Ship by May 20 in EUR.");
         json_response(
             200,
             json!({
@@ -437,7 +440,7 @@ async fn passes_unknown_field_types_through_and_drops_extra_answers() {
     let response = client
         .extract(ExtractionRequest::new(
             model,
-            "Ship by May 20 in EUR.",
+            "Ship by May 20\0in EUR.",
             [
                 ("ship", ExtractionField::date()),
                 (

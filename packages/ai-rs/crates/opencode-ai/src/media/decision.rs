@@ -14,6 +14,7 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::native_options::DecisionNativeOptions;
@@ -541,7 +542,8 @@ pub(crate) async fn execute_decision(
         }
     };
 
-    let merged_http = request.model.http().merge(&request.http);
+    let mut merged_http = request.model.http().merge(&request.http);
+    sanitize::http(&mut merged_http);
     let timeouts = merged_http.timeout.unwrap_or_default();
 
     let mut resolved = request.clone();
@@ -557,13 +559,14 @@ pub(crate) async fn execute_decision(
         resolved.input = materialized;
     }
 
-    let base_url = resolved.model.require_base_url()?;
+    let base_url = request.model.require_base_url()?;
 
     let default_path = protocol.path(resolved.model.id());
     let path = resolved.model.resolve_path(&default_path);
 
     resolved.native_raw = merge_native_defaults(&resolved.model, &resolved.native_raw);
     resolved.http = merged_http.clone();
+    sanitize_request(&mut resolved);
 
     let body = protocol.encode_request(&resolved)?;
     let http_request = build_json_request(JsonRequestSpec {
@@ -604,6 +607,59 @@ pub(crate) async fn execute_decision(
     }
 
     Ok(response)
+}
+
+fn sanitize_request(request: &mut DecisionRequest) {
+    sanitize::object(&mut request.native_raw);
+    for part in &mut request.input {
+        match part {
+            DecisionPart::Text { text } => sanitize::text(text),
+            DecisionPart::Json { value } => sanitize::json(value),
+            DecisionPart::Media { filename, .. } => sanitize::optional(filename),
+        }
+    }
+    for question in &mut request.questions {
+        match question {
+            DecisionQuestion::Predicate {
+                instructions,
+                criteria,
+                name,
+            } => {
+                sanitize::text(name);
+                sanitize::text(instructions);
+                if let Some(criteria) = criteria {
+                    sanitize::optional(&mut criteria.when_true);
+                    sanitize::optional(&mut criteria.when_false);
+                }
+            }
+            DecisionQuestion::Choice {
+                instructions,
+                choices,
+                name,
+            } => {
+                sanitize::text(name);
+                sanitize::text(instructions);
+                for choice in choices {
+                    if let ChoiceValue::String(value) = &mut choice.value {
+                        sanitize::text(value);
+                    }
+                    sanitize::optional(&mut choice.description);
+                }
+            }
+            DecisionQuestion::Score {
+                instructions,
+                levels,
+                name,
+            } => {
+                sanitize::text(name);
+                sanitize::text(instructions);
+                for level in levels {
+                    sanitize::text(&mut level.label);
+                    sanitize::optional(&mut level.description);
+                }
+            }
+        }
+    }
 }
 
 fn validate_decision_request(request: &DecisionRequest) -> Result<()> {

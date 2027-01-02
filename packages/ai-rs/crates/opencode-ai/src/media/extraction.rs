@@ -13,6 +13,7 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::{JsonRequestSpec, build_json_request};
 use crate::provider::Model;
+use crate::sanitize;
 use crate::schema::events::Usage;
 use crate::schema::options::{HttpOptions, NativeMap, NativeMetadata};
 use crate::secret::Secret;
@@ -542,11 +543,22 @@ pub(crate) async fn execute_extraction(
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
-    let merged_http = request.model.http().merge(&request.http);
+    let mut merged_http = request.model.http().merge(&request.http);
+    sanitize::http(&mut merged_http);
 
     let mut resolved = request.clone();
     resolved.native_raw = merge_native_defaults(&request.model, &request.native_raw);
     resolved.http = merged_http.clone();
+    sanitize::object(&mut resolved.native_raw);
+    // Answers carry character offsets into the input, so replace NULs instead of stripping them.
+    resolved.input = resolved.input.replace('\0', " ");
+    sanitize::optional(&mut resolved.reference_date);
+    sanitize::keys(&mut resolved.fields);
+    for field in resolved.fields.values_mut() {
+        sanitize::text(&mut field.field_type);
+        sanitize::optional(&mut field.instructions);
+        sanitize::object(&mut field.extra);
+    }
 
     let body = protocol.encode_request(&resolved)?;
     let http_request = build_json_request(JsonRequestSpec {

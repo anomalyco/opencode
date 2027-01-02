@@ -1316,6 +1316,7 @@ fn prepare_request(request: &TextRequest, protocol: Option<&dyn LanguageProtocol
         deep_merge_json(&mut effective_native, resolved.native_raw);
     }
     resolved.native_raw = effective_native;
+    resolved.http = resolved.model.http().merge(&resolved.http);
     if resolved.model.capabilities().temperature == Some(false) {
         resolved.temperature = None;
     }
@@ -1325,6 +1326,8 @@ fn prepare_request(request: &TextRequest, protocol: Option<&dyn LanguageProtocol
     if resolved.model.capabilities().top_k == Some(false) {
         resolved.top_k = None;
     }
+    // Clean first so tool output made only of NULs gets the empty-output placeholder.
+    crate::sanitize::language(&mut resolved);
     resolved.messages = normalize_tool_history(resolved.messages);
     resolved = plan_tool_updates(resolved, protocol);
     dedupe_request_tools(&mut resolved);
