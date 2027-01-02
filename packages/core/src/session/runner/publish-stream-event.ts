@@ -391,7 +391,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       if (!tool.malformed || tool.settled) continue
       // Publish the raw input as text so the model sees its own prose, then terminalize
       // the call: a streaming part with no terminal event replays as a dangling tool call.
-      if (tool.input) {
+      if (tool.input?.text) {
         yield* text.start(id)
         yield* text.append(id, tool.input.text)
         yield* text.end(id, undefined, tool.input.text)
