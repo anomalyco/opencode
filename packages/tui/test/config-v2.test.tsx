@@ -47,6 +47,13 @@ test("validates the session tabs setting", () => {
   expect(() => decode({ session: { new_location: "current" } })).toThrow()
 })
 
+test("validates session interaction settings", () => {
+  expect(decodeInfo({ session: { interrupt_behavior: "stop" } })).toEqual({
+    session: { interrupt_behavior: "stop" },
+  })
+  expect(() => decodeInfo({ session: { interrupt_behavior: "pause" } })).toThrow()
+})
+
 test("resolves nested config and keybind defaults", () => {
   const config = resolve(
     {
@@ -73,6 +80,7 @@ test("resolves nested config and keybind defaults", () => {
   })
   expect(config.session.new_location).toBe("launch")
   expect(config.session.tps).toBe(true)
+  expect(config.session.interrupt_behavior).toBe("undo")
   expect(config.cursor).toEqual({ style: "block", blinking: true })
   expect(resolve({ cursor: { style: "line" } }, { terminalSuspend: true }).cursor).toEqual({
     style: "line",
@@ -81,6 +89,14 @@ test("resolves nested config and keybind defaults", () => {
   expect(resolve({ cursor: { blinking: false } }, { terminalSuspend: true }).cursor).toEqual({
     style: "block",
     blinking: false,
+  })
+})
+
+test("resolves session interaction overrides", () => {
+  expect(
+    resolve({ session: { interrupt_behavior: "stop" } }, { terminalSuspend: true }).session,
+  ).toMatchObject({
+    interrupt_behavior: "stop",
   })
 })
 
@@ -123,6 +139,14 @@ test("shows the TPS default in session settings", () => {
   const setting = settings.find((setting) => setting.path.join(".") === "session.tps")
   expect(setting?.category).toBe("Session")
   expect(setting?.default).toBe(true)
+})
+
+test("shows session interaction settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "session.interrupt_behavior")).toMatchObject({
+    category: "Session",
+    default: "undo",
+    values: ["undo", "stop"],
+  })
 })
 
 test("shows transcript verbosity in session settings", () => {
