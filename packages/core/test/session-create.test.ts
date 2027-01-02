@@ -423,6 +423,146 @@ describe("Session.create", () => {
     ),
   )
 
+  liveIt.live("reconciles prior git sessions and avoids duplicate projects when root commit changes", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const projects = yield* Project.Service
+        const ref = Location.Ref.make({ directory: AbsolutePath.make(directory) })
+
+        yield* Effect.promise(async () => {
+          await initGit(directory)
+          await $`git commit --allow-empty -qm root1`.cwd(directory).quiet()
+        })
+
+        const before = yield* session.create({ location: ref, title: "before rewrite" })
+
+        yield* Effect.promise(async () => {
+          await $`git checkout -q --orphan rewritten`.cwd(directory).quiet()
+          await $`git commit --allow-empty -qm root2`.cwd(directory).quiet()
+          await $`git branch -q -D main`.cwd(directory).nothrow().quiet()
+          await $`git branch -q -D master`.cwd(directory).nothrow().quiet()
+          await $`git branch -q -m main`.cwd(directory).quiet()
+        })
+
+        const after = yield* session.create({ location: ref, title: "after rewrite" })
+
+        expect(after.projectID).not.toBe(before.projectID)
+        expect((yield* projects.list()).map((item) => item.id)).toEqual([after.projectID])
+        expect((yield* session.get(before.id)).projectID).toBe(after.projectID)
+        expect((yield* session.list({ project: after.projectID })).data.map((item) => item.id)).toEqual(
+          expect.arrayContaining([before.id, after.id]),
+        )
+      }),
+    ),
+  )
+
+  liveIt.live("does not move another clone's sessions when one clone rewrites its root commit", () =>
+    withTmp((root) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const projects = yield* Project.Service
+        const first = AbsolutePath.make(path.join(root, "first"))
+        const second = AbsolutePath.make(path.join(root, "second"))
+
+        yield* Effect.promise(async () => {
+          await fs.mkdir(first)
+          await initGit(first)
+          await $`git commit --allow-empty -qm root1`.cwd(first).quiet()
+          await $`git clone --no-hardlinks ${first} ${second}`.quiet()
+          await $`git remote remove origin`.cwd(second).quiet()
+        })
+
+        const firstBefore = yield* session.create({ location: Location.Ref.make({ directory: first }), title: "first" })
+        const secondSession = yield* session.create({
+          location: Location.Ref.make({ directory: second }),
+          title: "second",
+        })
+        expect(secondSession.projectID).toBe(firstBefore.projectID)
+
+        yield* Effect.promise(async () => {
+          await $`git checkout -q --orphan rewritten`.cwd(first).quiet()
+          await $`git commit --allow-empty -qm root2`.cwd(first).quiet()
+          await $`git branch -q -D main`.cwd(first).nothrow().quiet()
+          await $`git branch -q -D master`.cwd(first).nothrow().quiet()
+          await $`git branch -q -m main`.cwd(first).quiet()
+        })
+
+        const firstAfter = yield* session.create({ location: Location.Ref.make({ directory: first }), title: "after" })
+
+        expect(firstAfter.projectID).not.toBe(firstBefore.projectID)
+        expect((yield* session.get(firstBefore.id)).projectID).toBe(firstAfter.projectID)
+        expect((yield* session.get(secondSession.id)).projectID).toBe(secondSession.projectID)
+        expect((yield* projects.list()).map((item) => item.id).toSorted()).toEqual(
+          [secondSession.projectID, firstAfter.projectID].toSorted(),
+        )
+      }),
+    ),
+  )
+
+  liveIt.live("repairs pre-existing split project rows even when current worktree row already exists", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const projects = yield* Project.Service
+        const { db } = yield* Database.Service
+        const dir = AbsolutePath.make(directory)
+        const ref = Location.Ref.make({ directory: dir })
+
+        yield* Effect.promise(async () => {
+          await initGit(directory)
+          await $`git commit --allow-empty -qm current-root`.cwd(directory).quiet()
+        })
+
+        // Current project is already persisted with its worktree row.
+        const current = yield* session.create({ location: ref, title: "current session" })
+        const staleSession = yield* session.create({ location: ref, title: "stale git session" })
+        const staleGit = Project.ID.make("331b385a4a9eb3fe50abae38c81be5dbad34705e")
+        const staleMarkerless = Project.ID.make("af52322af4063f8d335ce4e1e8ea901b9957a3cd")
+
+        // Simulate a database already split before this fix: two stale unarchived rows pointing at the same directory.
+        yield* db
+          .insert(ProjectTable)
+          .values([
+            { id: staleGit, worktree: dir, vcs: "git", icon_color: "purple", sandboxes: [] },
+            { id: staleMarkerless, worktree: dir, vcs: null, icon_color: "purple", sandboxes: [] },
+          ])
+          .run()
+          .pipe(Effect.orDie)
+        yield* db
+          .update(SessionTable)
+          .set({ project_id: staleGit })
+          .where(eq(SessionTable.id, staleSession.id))
+          .run()
+          .pipe(Effect.orDie)
+
+        const repaired = yield* projects.resolve(dir)
+        expect(repaired.id).toBe(current.projectID)
+        expect((yield* projects.list()).map((item) => item.id)).toEqual([current.projectID])
+        expect((yield* session.get(staleSession.id)).projectID).toBe(current.projectID)
+        expect((yield* session.list({ project: current.projectID })).data.map((item) => item.id)).toEqual(
+          expect.arrayContaining([current.id, staleSession.id]),
+        )
+
+        // Repeat resolve does not re-emit Worktree.Event.Resolved once repaired.
+        const beforeRepeat = (yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, current.projectID))
+          .all()
+          .pipe(Effect.orDie)).length
+        yield* projects.resolve(dir)
+        const afterRepeat = (yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, current.projectID))
+          .all()
+          .pipe(Effect.orDie)).length
+        expect(afterRepeat).toBe(beforeRepeat)
+      }),
+    ),
+  )
+
   it.effect("persists a missing title until one is generated or supplied", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
