@@ -22,6 +22,7 @@ import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
 import { SessionSide } from "./session/side.js"
+import { ShellSpellings } from "./shell/spellings.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -56,6 +57,8 @@ export interface AssertOptions {
   readonly aliases?: Aliases
   /** Base directory for resolving relative `read`/`edit` resources when `aliases` is omitted. */
   readonly directory?: AbsolutePath
+  /** The shell that runs these `shell` resources, so deny and ask rules also match their other spellings. */
+  readonly shell?: string
 }
 
 /** The requester fields of a permission request made by a tool call. */
@@ -211,6 +214,7 @@ interface Pending {
   readonly agent?: Agent.ID
   readonly save?: readonly string[]
   readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
+  readonly shell?: string
   readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
   /** Its tool stopped waiting, so a failed reply must not make it pending again. */
   over?: boolean
@@ -347,13 +351,22 @@ const layer = Layer.effect(
       // with them its cached prompt prefix.
       if (configuration.side && SessionSide.refused(input.action, input.resources))
         return { effect: "deny" as const, message: SessionSide.refusal, policy: base }
-      if (PermissionPolicy.evaluateAll(base, input.action, input.resources, evaluationOptions) === "deny")
-        return { effect: "deny" as const, policy: base }
-      const policy = ManagedPolicy.toolPolicy(statements, input, evaluationOptions)
+      const spelled =
+        input.action === "shell" && assertOptions?.shell !== undefined
+          ? ShellSpellings.judge(base, input.resources, assertOptions.shell, ManagedPolicy.restrictsShell(statements))
+          : undefined
+      const managedOptions = spelled ? { ...evaluationOptions, spellings: spelled.spellings } : evaluationOptions
+      const evaluate = (policy: PermissionPolicy.Policy, layer?: ShellSpellings.Layer) =>
+        spelled
+          ? spelled.evaluate(policy, layer)
+          : PermissionPolicy.evaluateAll(policy, input.action, input.resources, evaluationOptions)
+      if (evaluate(base) === "deny") return { effect: "deny" as const, policy: base }
+      const policy = ManagedPolicy.toolPolicy(statements, input, managedOptions)
       if (policy?.effect === "deny") return { effect: "deny" as const, message: policy.message, policy: base }
-      const saveDenied = ManagedPolicy.saveDenied(statements, input, evaluationOptions)
-      const effective = saveDenied ? base : PermissionPolicy.fallback(base, yield* savedPolicy())
-      const effect = PermissionPolicy.evaluateAll(effective, input.action, input.resources, evaluationOptions)
+      const saveDenied = ManagedPolicy.saveDenied(statements, input, managedOptions)
+      const approvals = saveDenied ? undefined : yield* savedPolicy()
+      const effective = approvals ? PermissionPolicy.fallback(base, approvals) : base
+      const effect = evaluate(effective, { approvals })
       const event = yield* hooks.trigger("permission", "evaluate", {
         sessionID: input.sessionID,
         agent: input.agent,
@@ -380,8 +393,7 @@ const layer = Layer.effect(
       // rather than inheriting the pre-hook `allow` from `effective`.
       const settled =
         effect === "ask" ? PermissionPolicy.override(effective, unattended) : PermissionPolicy.fromRules(unattended)
-      if (PermissionPolicy.evaluateAll(settled, input.action, input.resources, evaluationOptions) === "allow")
-        return { effect: "allow" as const, policy: effective }
+      if (evaluate(settled, { unattended }) === "allow") return { effect: "allow" as const, policy: effective }
       return {
         effect: "deny" as const,
         message: `Permission ${input.action} needs approval, and nobody is present to give it`,
@@ -423,11 +435,12 @@ const layer = Layer.effect(
       agent?: Agent.ID,
       save?: readonly string[],
       aliases?: PermissionPolicy.EvaluateOptions["aliases"],
+      shell?: string,
     ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
-          const item: Pending = { request, agent, save, aliases, deferred }
+          const item: Pending = { request, agent, save, aliases, shell, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
             return item
@@ -444,7 +457,7 @@ const layer = Layer.effect(
       if (closed) return { id: input.id ?? ID.create(), effect: "deny" as const }
       const result = yield* evaluateInput(input, assertOptions)
       const value = request(input, result)
-      if (result.effect === "ask") yield* create(value, input.agent, input.save, result.aliases)
+      if (result.effect === "ask") yield* create(value, input.agent, input.save, result.aliases, assertOptions?.shell)
       return { id: value.id, effect: result.effect }
     })
 
@@ -456,7 +469,13 @@ const layer = Layer.effect(
           Effect.gen(function* () {
             if (result.effect === "deny") return yield* blocked(input, result)
             if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent, input.save, result.aliases).pipe(
+            const item = yield* create(
+              request(input, result),
+              input.agent,
+              input.save,
+              result.aliases,
+              assertOptions?.shell,
+            ).pipe(
               // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
               Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
             )
@@ -526,7 +545,7 @@ const layer = Layer.effect(
             if (item.request.metadata?.required === true) continue
             const result = yield* evaluateInput(
               { ...item.request, save: item.save, agent: item.agent },
-              undefined,
+              { shell: item.shell },
               item.aliases,
             ).pipe(Effect.catchTag("Session.NotFoundError", () => Effect.undefined))
             // Evaluating takes time, in which it may have been settled.

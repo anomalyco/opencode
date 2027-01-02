@@ -151,6 +151,9 @@ broader `deny`, after which the agent's own rules decide.
 
 `git status` falls back to the agent's `shell` rule; every other command is blocked.
 
+A `deny` statement for a shell command also matches other spellings of it, such as
+`env git push` or `/usr/bin/git push`. See [Matching](/permissions#matching).
+
 ## Integrations
 
 An integration is anything you connect in `/connect`: the OpenCode Console

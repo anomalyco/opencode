@@ -553,6 +553,28 @@ describe("ShellTool scanner permissions", () => {
       }),
     ))
 
+  test("deny rules apply to other spellings of a command", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "touch *", effect: "deny" },
+            ]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "FOO=1 env touch marker", marker, [])
+        expect(result.exit).toMatchObject({
+          _tag: "Success",
+          value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
+        })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
   test("unanalyzable commands run under allow-all rules", () =>
     withScanner((registry, fixture) =>
       Effect.gen(function* () {

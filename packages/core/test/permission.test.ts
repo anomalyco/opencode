@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test"
-import { Cause, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { gen, property } from "@anomaly/tear/pbt"
+import { Cause, Deferred, Effect, Fiber, Layer, Schema, type Scope } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -832,6 +833,129 @@ describe("Permission", () => {
     }),
   )
 
+  it.effect("deny and ask shell rules also match other spellings of a command, and never loosen", () =>
+    Effect.gen(function* () {
+      const rule = (effect: Permission.Rule["effect"], resource: string) => ({ action: "shell", resource, effect })
+      yield* setup([rule("allow", "*"), rule("deny", "git push *"), rule("ask", "rm *")])
+      const service = yield* Permission.Service
+      const check = (resource: string, shell = "bash") =>
+        Effect.map(
+          service.ask(assertion({ id: Permission.ID.create(), action: "shell", resources: [resource] }), { shell }),
+          (result) => result.effect,
+        )
+      const spelled =
+        'FOO=1 git push,git  push,"git" push,/usr/bin/git push,env A=1 git push,timeout -s KILL 5 git push,xargs -0n 1 git push,xargs --max-args 1 git push'
+      for (const command of spelled.split(",")) expect(yield* check(command), command).toBe("deny")
+      expect(yield* check("& 'C:\\Git\\git.exe' push", "pwsh")).toBe("deny")
+      expect(yield* check("xargs -n 1 rm")).toBe("ask")
+      expect(yield* check("command -v rm")).toBe("allow")
+      const saved = yield* PermissionSaved.Service
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["xargs *"] })
+      expect(yield* check("xargs rm")).toBe("allow")
+
+      yield* setRules([rule("allow", "*"), rule("deny", "git *"), rule("allow", "git status *")])
+      expect(yield* check("env git push")).toBe("deny")
+      expect(yield* check("env git status")).toBe("allow")
+      yield* setRules([rule("ask", "*"), rule("deny", "rm *"), rule("allow", "git status *")])
+      expect(yield* check("env git status")).toBe("ask")
+      yield* setRules([rule("deny", "FOO=1 *"), rule("allow", "git status *")])
+      expect(yield* check("FOO=1 git status")).toBe("deny")
+
+      yield* setRules([rule("allow", "*"), rule("deny", "python *"), rule("allow", "*/bin/python *")])
+      expect(yield* check("timeout 5 .venv/bin/python x")).toBe("allow")
+      expect(yield* check("timeout 5 python x")).toBe("deny")
+
+      yield* setRules([rule("allow", "*")])
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:git *", effect: "deny" },
+        { action: "tool.use", resource: "shell:git status *", effect: "allow" },
+      )
+      expect(yield* check("env git push")).toBe("deny")
+      expect(yield* check("env git status")).toBe("allow")
+      yield* setPolicies(
+        { action: "tool.use", resource: "shell:env *", effect: "deny" },
+        { action: "tool.use", resource: "shell:git *", effect: "allow" },
+      )
+      expect(yield* check("env git push")).toBe("deny")
+
+      yield* setPolicies()
+      yield* setRules([rule("ask", "*"), rule("ask", "git push *")])
+      const unattended = [rule("allow", "*"), rule("ask", "git push *")]
+      expect(yield* check("env git push").pipe(Effect.provideService(Permission.Unattended, unattended))).toBe("deny")
+    }),
+  )
+
+  it.effect("other shell spellings never give a looser outcome than the raw text", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const saved = yield* PermissionSaved.Service
+      const hooks = yield* PluginHooks.Service
+      const context = yield* Effect.context<Agent.Service | Config.Test | Scope.Scope>()
+      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["xargs *"] })
+      let approve = false
+      yield* hooks.register("permission", "evaluate", (event) =>
+        Effect.sync(() => {
+          if (approve) event.effect = "allow"
+        }),
+      )
+      const rank = { allow: 0, ask: 1, deny: 2 }
+      const resource = gen.constantFrom("*", "git *", "git push *", "git status*", "rm *", "env *", "xargs *")
+      const command = gen.constantFrom(
+        "git push",
+        "FOO=1 git push",
+        'git  "status"',
+        "/bin/rm x",
+        "env git push",
+        "xargs rm",
+        "& 'git' push",
+      )
+      const scenario = gen.record({
+        rules: gen.array(
+          gen.record({ action: gen.constant("shell"), resource, effect: gen.constantFrom("allow", "ask", "deny") }),
+          { maxLength: 5 },
+        ),
+        policies: gen.array(
+          gen.record({
+            action: gen.constantFrom("tool.use", "experimental.tool.auto", "experimental.permission.save"),
+            resource: resource.map((value) => `shell:${value}`),
+            effect: gen.constantFrom("allow", "deny"),
+          }),
+          { maxLength: 3 },
+        ),
+        resources: gen.array(command, { minLength: 1, maxLength: 2 }),
+        shell: gen.constantFrom("bash", "pwsh"),
+        mode: gen.constantFrom("plain", "plain", "hook", "unattended"),
+      })
+      const outcome = (input: { resources: string[]; rules: Permission.Ruleset; mode: string }, shell?: string) =>
+        Effect.gen(function* () {
+          const request = assertion({ id: Permission.ID.create(), action: "shell", resources: input.resources })
+          const result = yield* service.ask(request, { shell })
+          if (result.effect === "ask") yield* service.reply({ requestID: result.id, reply: "once" })
+          return rank[result.effect]
+        }).pipe(
+          Effect.provideService(
+            Permission.Unattended,
+            input.mode === "unattended"
+              ? [{ action: "shell", resource: "*", effect: "allow" }, ...input.rules]
+              : undefined,
+          ),
+        )
+      yield* Effect.promise(() =>
+        property(scenario, async (input) => {
+          approve = input.mode === "hook"
+          const [before, after] = await Effect.runPromiseWith(context)(
+            Effect.gen(function* () {
+              yield* setRules(input.rules)
+              yield* setPolicies(...input.policies)
+              return [yield* outcome(input), yield* outcome(input, input.shell)] as const
+            }),
+          )
+          expect(after).toBeGreaterThanOrEqual(before)
+        }).run({ seed: 20261230, maxRuns: 1000 }),
+      )
+    }),
+  )
   it.effect("lets an Allow always grant artifact_publish where a blanket allow doesn't", () =>
     Effect.gen(function* () {
       yield* setup([{ action: "*", resource: "*", effect: "allow" }])
