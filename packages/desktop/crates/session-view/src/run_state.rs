@@ -263,8 +263,63 @@ fn thought_folded_in_transcript(
     turn_diffs: &dyn Fn() -> bool,
     flatten_code_mode: &dyn Fn() -> bool,
 ) -> bool {
+    use crate::turns::{Block, Step, all_thoughts};
+    with_last_turn_blocks(session, t, detail, executing, turn_diffs, flatten_code_mode, |blocks| {
+        blocks.iter().rev().find_map(|b| match b {
+            Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
+            Block::Thought { .. } => Some(false),
+            _ => None,
+        }).unwrap_or(true)
+    }).unwrap_or(false)
+}
+
+/// Keeps a thought the reader opened open as a call starts right after it: the call folds the
+/// thought's own row into an activity group, which would otherwise mount shut over the words being
+/// read and drop the timeline to its end. Only the call's start joins them, so a group the reader
+/// shuts afterwards stays shut.
+#[inline]
+pub fn keep_thought_open<S: TimelineHost>(s: &mut S, session: &str) {
+    if s.expanded().is_empty() { return; }
+    let Some((thought, group)) = joined_thought(s, session) else { return };
+    let expanded = s.expanded_mut();
+    if expanded.contains(&thought) && expanded.get(&group).is_none() {
+        expanded.insert_for(Some(session), group);
+    }
+}
+
+/// The disclosure keys of the thoughts the turn's last call directly follows and of the group
+/// holding both, while that call ends the turn.
+#[inline(never)]
+fn joined_thought(s: &dyn ops::RunStateOps, session: &str) -> Option<(String, String)> {
+    use crate::turns::{Block, Step};
+    let detail = s.timeline_detail();
+    if detail.placement(crate::detail::Category::Thinking) != crate::detail::Placement::Grouped { return None; }
+    let executing = s.is_session_executing(session);
+    with_transcript(s, session, |t| {
+        with_last_turn_blocks(session, t, &detail, executing, &|| s.turn_diffs(), &|| s.flatten_code_mode(), |blocks| {
+            let Some(Block::Group { key, steps, .. }) = blocks.last() else { return None };
+            let (call, before) = steps.split_last()?;
+            call.tool_ref()?;
+            // Thoughts in a row share the first one's disclosure.
+            let Step::Thought { msg, index, .. } = before.iter().rev().take_while(|st| matches!(st, Step::Thought { .. })).last()? else { return None };
+            Some((crate::disclosure::with_thought_key(msg, *index, str::to_owned), key.clone()))
+        })
+    })??
+}
+
+/// The rows of `t`'s last turn; `None` while it holds no thought.
+#[inline(never)]
+fn with_last_turn_blocks<R>(
+    session: &str,
+    t: &Transcript,
+    detail: &crate::detail::Detail,
+    executing: bool,
+    turn_diffs: &dyn Fn() -> bool,
+    flatten_code_mode: &dyn Fn() -> bool,
+    f: impl FnOnce(&[crate::turns::Block<'_>]) -> R,
+) -> Option<R> {
     use crate::detail::{Placement, notice_placement};
-    use crate::turns::{Block, Entry, Step, all_thoughts, fold_with_flags, step_halted};
+    use crate::turns::{Entry, fold_with_flags, step_halted};
     use opencode_kit::model::NoticeKind;
     let start = t.messages.iter().enumerate().rposition(|(i, m)| match m {
         Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => true,
@@ -276,7 +331,7 @@ fn thought_folded_in_transcript(
     }).map_or(0, |i| i + 1);
     let turn = &t.messages[start..];
     if !turn.iter().any(|m| matches!(m, Message::Assistant(a) if a.parts.iter().any(|p| matches!(p, Part::Reasoning { .. })))) {
-        return false;
+        return None;
     }
     let entries = crate::timeline::entries_in(&t.messages, turn, detail);
     let live = entries.iter().rev().find_map(|e| match e {
@@ -285,11 +340,7 @@ fn thought_folded_in_transcript(
         Entry::Notice(_) | Entry::Skip => None,
     }).unwrap_or(false);
     let blocks = fold_with_flags((session, start), &entries, live, detail, flatten_code_mode());
-    blocks.iter().rev().find_map(|b| match b {
-        Block::Group { steps, .. } if steps.iter().any(|st| matches!(st, Step::Thought { .. })) => Some(!all_thoughts(steps)),
-        Block::Thought { .. } => Some(false),
-        _ => None,
-    }).unwrap_or(true)
+    Some(f(&blocks))
 }
 
 #[inline(never)]
