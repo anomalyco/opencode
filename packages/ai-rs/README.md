@@ -9,7 +9,7 @@ Add `opencode-ai` to `Cargo.toml` (lean default features enable only `rustls-rin
 
 ```toml
 [dependencies]
-opencode-ai = "0.1"
+opencode-ai = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
