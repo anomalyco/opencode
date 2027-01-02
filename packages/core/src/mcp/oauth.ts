@@ -13,6 +13,7 @@ import {
   parseErrorResponse,
   refreshAuthorization,
   resourceUrlFromServerUrl,
+  selectClientAuthMethod,
   UnauthorizedError,
   type AuthProvider,
   type FetchLike,
@@ -562,20 +563,12 @@ const exchange = (input: {
         : metadata.client
       if (!client) throw new RefreshRejected({ message: "no OAuth client information" })
       const saved = metadata.discovery
-      const configured = await configuredDiscovery({ target: input.target, fetchFn })
-      const server =
-        configured ??
-        (saved
-          ? {
-              authorizationServerUrl: saved.authorizationServer,
-              authorizationServerMetadata: await discoverMetadata(saved.authorizationServer, fetchFn),
-              resourceMetadata: undefined,
-            }
-          : await discover(input.target.url, { resourceMetadataUrl: input.resourceMetadataUrl, fetchFn }))
-      const found = server.authorizationServerMetadata?.issuer ?? server.authorizationServerUrl
-      const issuer = metadata.issuer
-      if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
-        throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
+      const { server, configured, found } = await discoverServer({
+        target: input.target,
+        metadata,
+        fetchFn,
+        resourceMetadataUrl: input.resourceMetadataUrl,
+      })
       const resource = saved?.resource ?? selectResource(input.target, server.resourceMetadata?.resource).toString()
       const scope = metadata.scope ?? oauth?.scope
       const refresh = (scope: string | undefined) =>
@@ -615,6 +608,105 @@ const exchange = (input: {
           ? new RefreshRejected({ message: error.message, client: clientRejections.has(error.code) })
           : error,
   }).pipe(Effect.flatMap((fields) => Effect.map(Clock.currentTimeMillis, (now) => toCredential({ ...fields, now }))))
+
+async function discoverServer(input: {
+  readonly target: McpTarget.Remote
+  readonly metadata: typeof Metadata.Type
+  readonly fetchFn: FetchLike
+  readonly resourceMetadataUrl?: URL
+}) {
+  const saved = input.metadata.discovery
+  const configured = await configuredDiscovery({ target: input.target, fetchFn: input.fetchFn })
+  const server =
+    configured ??
+    (saved
+      ? {
+          authorizationServerUrl: saved.authorizationServer,
+          authorizationServerMetadata: await discoverMetadata(saved.authorizationServer, input.fetchFn),
+          resourceMetadata: undefined,
+        }
+      : await discover(input.target.url, {
+          resourceMetadataUrl: input.resourceMetadataUrl,
+          fetchFn: input.fetchFn,
+        }))
+  const found = server.authorizationServerMetadata?.issuer ?? server.authorizationServerUrl
+  const issuer = input.metadata.issuer
+  if (issuer !== undefined && found.replace(/\/$/, "") !== issuer.replace(/\/$/, ""))
+    throw new IssuerChanged({ message: `issued by ${issuer}, but discovery names ${found}` })
+  return { server, configured, found }
+}
+
+function applyRevocationClientAuth(
+  client: typeof Client.Type,
+  supported: readonly string[],
+  headers: Headers,
+  body: URLSearchParams,
+) {
+  const method = selectClientAuthMethod(client, [...supported])
+  if (method === "client_secret_basic" && client.client_secret !== undefined) {
+    const encoded = btoa(`${encodeURIComponent(client.client_id)}:${encodeURIComponent(client.client_secret)}`)
+    headers.set("Authorization", `Basic ${encoded}`)
+    return
+  }
+  body.set("client_id", client.client_id)
+  if (method === "client_secret_post" && client.client_secret !== undefined)
+    body.set("client_secret", client.client_secret)
+}
+
+/**
+ * Revokes a remote MCP server's OAuth credential at the authorization server's RFC 7009 revocation endpoint
+ * before local removal, timing out quickly so an unreachable server never stalls logout.
+ */
+export const revoke = Effect.fn("McpOAuth.revoke")(function* (input: {
+  readonly name: string
+  readonly target: McpTarget.Remote
+  readonly credential: Credential.OAuth
+}) {
+  const token = input.credential.refresh || input.credential.access
+  if (Credential.isInvalidated(input.credential) || !token) return
+  const tokenTypeHint = input.credential.refresh ? "refresh_token" : "access_token"
+  const fetchFn = yield* loggedFetch({ server: input.name, target: input.target })
+  const oauth = input.target.config.oauth || undefined
+  const metadata = metadataOf(input.credential)
+  const client = oauth?.client_id ? { client_id: oauth.client_id, client_secret: oauth.client_secret } : metadata.client
+
+  yield* Effect.tryPromise({
+    try: async (signal) => {
+      const signaledFetch: FetchLike = (url, init) => fetchFn(url, { ...init, signal })
+      const { server } = await discoverServer({
+        target: input.target,
+        metadata,
+        fetchFn: signaledFetch,
+      })
+      const asMetadata = server.authorizationServerMetadata
+      const endpoint = asMetadata && "revocation_endpoint" in asMetadata ? asMetadata.revocation_endpoint : undefined
+      if (!endpoint) return
+      const endpointUrl = URL.parse(endpoint)
+      if (!endpointUrl || (endpointUrl.protocol !== "http:" && endpointUrl.protocol !== "https:"))
+        throw new Error(`Invalid OAuth revocation endpoint: ${endpoint}`)
+
+      const body = new URLSearchParams({ token, token_type_hint: tokenTypeHint })
+      const headers = new Headers({
+        "Content-Type": "application/x-www-form-urlencoded",
+        Accept: "application/json",
+      })
+      if (client) {
+        const supported =
+          asMetadata && "revocation_endpoint_auth_methods_supported" in asMetadata
+            ? (asMetadata.revocation_endpoint_auth_methods_supported ?? [])
+            : []
+        applyRevocationClientAuth(client, supported, headers, body)
+      }
+
+      const response = await signaledFetch(endpointUrl, { method: "POST", headers, body })
+      if (!response.ok) throw new Error(`MCP OAuth revocation failed (${response.status})`)
+    },
+    catch: toError,
+  }).pipe(
+    // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+    Effect.timeout("5 seconds"),
+  )
+})
 
 export const authorize = (input: {
   readonly name: string

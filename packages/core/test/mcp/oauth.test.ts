@@ -16,6 +16,8 @@ import { isRecord } from "@opencode/util/record"
 import { hostEnvironmentLayer } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
 import { drain } from "../lib/clock"
+import { testEffect } from "../lib/effect"
+import { world } from "./harness"
 
 // OAuth against one configurable server playing the MCP endpoint, its protected resource metadata and its
 // authorization server, each row one behavior the spec or a real server requires.
@@ -34,6 +36,7 @@ interface Options {
   /** What the authorization server calls itself, relative to the origin unless absolute; its own URL by default. */
   readonly issuer?: string
   readonly metadata?: Record<string, unknown>
+  readonly revocationStatus?: number
   /** Only a token of `a2` is accepted at /mcp; anything else gets a 401. */
   readonly guarded?: boolean
 }
@@ -56,6 +59,7 @@ interface State {
   tokenEndpoint: string | undefined
   readonly registrations: unknown[]
   readonly tokens: URLSearchParams[]
+  readonly revocations: { readonly params: URLSearchParams; readonly authorization: string | null }[]
   readonly paths: string[]
   readonly aborted: PromiseWithResolvers<true>
 }
@@ -109,6 +113,7 @@ const authServer = (options: Options = {}) => {
     tokenEndpoint: undefined,
     registrations: [],
     tokens: [],
+    revocations: [],
     paths: [],
     aborted: Promise.withResolvers<true>(),
   }
@@ -148,6 +153,13 @@ const authServer = (options: Options = {}) => {
       if (request.method === "POST" && url.pathname === `${as}/token`) {
         state.tokens.push(new URLSearchParams(await request.text()))
         return answerToken(state.token, request, state)
+      }
+      if (request.method === "POST" && url.pathname === `${as}/revoke`) {
+        state.revocations.push({
+          params: new URLSearchParams(await request.text()),
+          authorization: request.headers.get("authorization"),
+        })
+        return new Response(null, { status: options.revocationStatus ?? 200 })
       }
       return new Response(null, { status: 404 })
     },
@@ -1281,4 +1293,411 @@ describe("loggedFetch", () => {
     expect(sent[0]?.headers.get("accept")).toBe("application/json")
     expect(sent[1]?.headers.get("cf-access-client-id")).toBeNull()
   })
+})
+
+const it = testEffect(Layer.empty)
+
+describe("MCP OAuth revocation", () => {
+  const revoke = (input: {
+    readonly url: string
+    readonly oauth?: ConfigMCP.OAuth
+    readonly value: Credential.OAuth
+  }) => {
+    const config = new ConfigMCP.Remote({
+      type: "remote",
+      url: input.url,
+      ...(input.oauth ? { oauth: input.oauth } : {}),
+    })
+    return McpOAuth.revoke({
+      name: "test",
+      target: Result.getOrThrow(McpTarget.remote("test", config)),
+      credential: input.value,
+    }).pipe(Effect.provide(FetchHttpClient.layer))
+  }
+
+  test("revokes the refresh token at the published revocation_endpoint", async () => {
+    const revoked: { readonly params: URLSearchParams; readonly authorization: string | null }[] = []
+    const live = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+          return Response.json({
+            issuer: url.origin,
+            authorization_endpoint: `${url.origin}/authorize`,
+            token_endpoint: `${url.origin}/token`,
+            revocation_endpoint: `${url.origin}/revoke`,
+            revocation_endpoint_auth_methods_supported: ["none"],
+            response_types_supported: ["code"],
+          })
+        }
+        if (request.method === "POST" && url.pathname === "/revoke") {
+          revoked.push({
+            params: new URLSearchParams(await request.text()),
+            authorization: request.headers.get("authorization"),
+          })
+          return new Response(null, { status: 200 })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    try {
+      const value = Credential.OAuth.make({
+        type: "oauth",
+        methodID,
+        access: "access-1",
+        refresh: "refresh-1",
+        expires: Date.now() + 3_600_000,
+        metadata: {
+          serverUrl: `${live.url.origin}/mcp`,
+          issuer: live.url.origin,
+          discovery: { authorizationServer: live.url.origin, resource: `${live.url.origin}/mcp` },
+          client: { client_id: "client-1" },
+        },
+      })
+      await Effect.runPromise(revoke({ url: `${live.url.origin}/mcp`, value }))
+      expect(revoked).toHaveLength(1)
+      expect(revoked[0]?.authorization).toBeNull()
+      expect(revoked[0]?.params.get("token")).toBe("refresh-1")
+      expect(revoked[0]?.params.get("token_type_hint")).toBe("refresh_token")
+      expect(revoked[0]?.params.get("client_id")).toBe("client-1")
+    } finally {
+      live.stop(true)
+    }
+  })
+
+  test("authenticates confidential clients according to revocation_endpoint_auth_methods_supported", async () => {
+    for (const [methods, expectedAuth, expectedSecretInBody] of [
+      [["client_secret_basic", "client_secret_post"], "Basic Y2xpZW50LTElM0F4OnNlY3JldCUzQXlfMQ==", null],
+      [["client_secret_post"], null, "secret:y_1"],
+    ] as const) {
+      const revoked: { readonly params: URLSearchParams; readonly authorization: string | null }[] = []
+      const live = Bun.serve({
+        port: 0,
+        async fetch(request) {
+          const url = new URL(request.url)
+          if (url.pathname === "/.well-known/oauth-authorization-server") {
+            return Response.json({
+              issuer: url.origin,
+              authorization_endpoint: `${url.origin}/authorize`,
+              token_endpoint: `${url.origin}/token`,
+              revocation_endpoint: `${url.origin}/revoke`,
+              revocation_endpoint_auth_methods_supported: methods,
+              response_types_supported: ["code"],
+            })
+          }
+          if (request.method === "POST" && url.pathname === "/revoke") {
+            revoked.push({
+              params: new URLSearchParams(await request.text()),
+              authorization: request.headers.get("authorization"),
+            })
+            return new Response(null, { status: 200 })
+          }
+          return new Response(null, { status: 404 })
+        },
+      })
+      try {
+        const value = Credential.OAuth.make({
+          type: "oauth",
+          methodID,
+          access: "access-1",
+          refresh: "refresh-1",
+          expires: Date.now() + 3_600_000,
+          metadata: {
+            discovery: { authorizationServer: live.url.origin, resource: `${live.url.origin}/mcp` },
+            client: { client_id: "client-1:x", client_secret: "secret:y_1" },
+          },
+        })
+        await Effect.runPromise(revoke({ url: `${live.url.origin}/mcp`, value }))
+        expect(revoked).toHaveLength(1)
+        expect(revoked[0]?.authorization).toBe(expectedAuth)
+        expect(revoked[0]?.params.get("token")).toBe("refresh-1")
+        expect(revoked[0]?.params.get("client_secret")).toBe(expectedSecretInBody)
+      } finally {
+        live.stop(true)
+      }
+    }
+  })
+
+  test("falls back to access_token when no refresh token exists and skips when revocation_endpoint is absent or invalidated", async () => {
+    const server = authServer({ prm: "path" })
+    const revoking = Bun.serve({
+      port: 0,
+      async fetch(request) {
+        const url = new URL(request.url)
+        if (url.pathname === "/.well-known/oauth-authorization-server") {
+          return Response.json({
+            issuer: url.origin,
+            authorization_endpoint: `${url.origin}/authorize`,
+            token_endpoint: `${url.origin}/token`,
+            revocation_endpoint: `${url.origin}/revoke`,
+            response_types_supported: ["code"],
+          })
+        }
+        if (request.method === "POST" && url.pathname === "/revoke") {
+          calls.push(new URLSearchParams(await request.text()))
+          return new Response(null, { status: 200 })
+        }
+        return new Response(null, { status: 404 })
+      },
+    })
+    const calls: URLSearchParams[] = []
+    try {
+      // No revocation_endpoint in AS metadata: completes cleanly without POST.
+      await Effect.runPromise(
+        revoke({
+          url: server.url,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: "a1",
+            refresh: "r1",
+            expires: Date.now() + 3_600_000,
+            metadata: { discovery: { authorizationServer: server.origin, resource: server.url } },
+          }),
+        }),
+      )
+      expect(server.state.revocations).toEqual([])
+
+      // Invalidated credential: skips network completely.
+      await Effect.runPromise(
+        revoke({
+          url: `${revoking.url.origin}/mcp`,
+          value: Credential.invalidated(
+            Credential.OAuth.make({
+              type: "oauth",
+              methodID,
+              access: "a1",
+              refresh: "r1",
+              expires: Date.now() + 3_600_000,
+              metadata: {
+                discovery: { authorizationServer: revoking.url.origin, resource: `${revoking.url.origin}/mcp` },
+              },
+            }),
+          ),
+        }),
+      )
+      expect(calls).toEqual([])
+
+      // Access-token-only OAuth credential: revokes access token cleanly.
+      await Effect.runPromise(
+        revoke({
+          url: `${revoking.url.origin}/mcp`,
+          value: Credential.OAuth.make({
+            type: "oauth",
+            methodID,
+            access: "access-only",
+            refresh: "",
+            expires: Date.now() + 3_600_000,
+            metadata: {
+              discovery: { authorizationServer: revoking.url.origin, resource: `${revoking.url.origin}/mcp` },
+            },
+          }),
+        }),
+      )
+      expect(calls.map((p) => [p.get("token"), p.get("token_type_hint")])).toEqual([["access-only", "access_token"]])
+
+      // Discovers revocation_endpoint when saved discovery metadata is absent.
+      calls.length = 0
+      const undiscovered = Bun.serve({
+        port: 0,
+        async fetch(request) {
+          const url = new URL(request.url)
+          if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+            return Response.json({ resource: `${url.origin}/mcp`, authorization_servers: [url.origin] })
+          }
+          if (url.pathname === "/.well-known/oauth-authorization-server") {
+            return Response.json({
+              issuer: url.origin,
+              authorization_endpoint: `${url.origin}/authorize`,
+              token_endpoint: `${url.origin}/token`,
+              revocation_endpoint: `${url.origin}/revoke`,
+              response_types_supported: ["code"],
+            })
+          }
+          if (request.method === "POST" && url.pathname === "/revoke") {
+            calls.push(new URLSearchParams(await request.text()))
+            return new Response(null, { status: 200 })
+          }
+          return new Response(null, { status: 404 })
+        },
+      })
+      try {
+        await Effect.runPromise(
+          revoke({
+            url: `${undiscovered.url.origin}/mcp`,
+            oauth: new ConfigMCP.OAuth({ client_id: "legacy-client" }),
+            value: Credential.OAuth.make({
+              type: "oauth",
+              methodID,
+              access: "a-legacy",
+              refresh: "r-legacy",
+              expires: Date.now() + 3_600_000,
+              metadata: { serverUrl: `${undiscovered.url.origin}/mcp` },
+            }),
+          }),
+        )
+        expect(calls.map((p) => [p.get("token"), p.get("token_type_hint"), p.get("client_id")])).toEqual([
+          ["r-legacy", "refresh_token", "legacy-client"],
+        ])
+
+        // Mismatched issuer never receives the stored token.
+        calls.length = 0
+        const rejected = await Effect.runPromise(
+          Effect.exit(
+            revoke({
+              url: `${undiscovered.url.origin}/mcp`,
+              value: Credential.OAuth.make({
+                type: "oauth",
+                methodID,
+                access: "a-other",
+                refresh: "r-other",
+                expires: Date.now() + 3_600_000,
+                metadata: {
+                  issuer: "https://different-issuer.example.com",
+                  discovery: {
+                    authorizationServer: undiscovered.url.origin,
+                    resource: `${undiscovered.url.origin}/mcp`,
+                  },
+                },
+              }),
+            }),
+          ),
+        )
+        expect(Exit.isFailure(rejected)).toBe(true)
+        expect(calls).toEqual([])
+      } finally {
+        undiscovered.stop(true)
+      }
+    } finally {
+      server.server.stop(true)
+      revoking.stop(true)
+    }
+  })
+
+  it.live("revokes the MCP OAuth token when removing the integration connection, even if revocation returns 500", () =>
+    Effect.gen(function* () {
+      const revoked: URLSearchParams[] = []
+      const issued = { access: "access-1", refresh: "refresh-1" }
+      let status = 200
+      const server = Bun.serve({
+        port: 0,
+        async fetch(request) {
+          const url = new URL(request.url)
+          if (url.pathname === "/mcp") {
+            if (request.headers.get("authorization") === `Bearer ${issued.access}`) {
+              if (request.method !== "POST") return new Response(null, { status: 405 })
+              const body = (await request.json()) as {
+                id?: unknown
+                method?: string
+                params?: { protocolVersion?: string }
+              }
+              if (body.method === "server/discover")
+                return Response.json({
+                  jsonrpc: "2.0",
+                  id: body.id,
+                  error: { code: -32601, message: "Method not found" },
+                })
+              if (body.method !== "initialize") return new Response(null, { status: 202 })
+              return Response.json({
+                jsonrpc: "2.0",
+                id: body.id,
+                result: {
+                  protocolVersion: body.params?.protocolVersion,
+                  capabilities: {},
+                  serverInfo: { name: "demo", version: "1" },
+                },
+              })
+            }
+            return new Response(null, {
+              status: 401,
+              headers: {
+                "WWW-Authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource/mcp"`,
+              },
+            })
+          }
+          if (url.pathname === "/.well-known/oauth-protected-resource/mcp") {
+            return Response.json({ resource: `${url.origin}/mcp`, authorization_servers: [url.origin] })
+          }
+          if (url.pathname === "/.well-known/oauth-authorization-server") {
+            return Response.json({
+              issuer: url.origin,
+              authorization_endpoint: `${url.origin}/authorize`,
+              token_endpoint: `${url.origin}/token`,
+              revocation_endpoint: `${url.origin}/revoke`,
+              revocation_endpoint_auth_methods_supported: ["none"],
+              response_types_supported: ["code"],
+            })
+          }
+          if (url.pathname === "/authorize") {
+            const redirect = new URL(url.searchParams.get("redirect_uri") ?? "")
+            redirect.searchParams.set("code", "code-1")
+            const state = url.searchParams.get("state")
+            if (state) redirect.searchParams.set("state", state)
+            return Response.redirect(redirect.href, 302)
+          }
+          if (request.method === "POST" && url.pathname === "/token") {
+            return Response.json({
+              access_token: issued.access,
+              refresh_token: issued.refresh,
+              token_type: "Bearer",
+              expires_in: 3600,
+            })
+          }
+          if (request.method === "POST" && url.pathname === "/revoke") {
+            revoked.push(new URLSearchParams(await request.text()))
+            return new Response(null, { status })
+          }
+          return new Response(null, { status: 404 })
+        },
+      })
+      try {
+        const place = yield* (yield* world).open({
+          integration: "real",
+          servers: { demo: remote(`${server.url.origin}/mcp`, { client_id: "demo-client" }) },
+        })
+        expect(yield* place.settled("demo")).toMatchObject({ status: "needs_auth" })
+        const demoID = (yield* place.mcp.servers()).find((item) => item.name === "demo")?.integrationID
+        if (!demoID) throw new Error("Expected integrationID for demo MCP server")
+        const [method] = (yield* place.integrations.get(demoID))?.methods ?? []
+        if (method?.type !== "oauth") throw new Error("Expected OAuth method for demo MCP server")
+
+        const signInAndRemove = Effect.gen(function* () {
+          const attempt = yield* place.integrations.oauth.connect({ integrationID: demoID, methodID: method.id })
+          yield* Effect.promise(() => fetch(attempt.url))
+          const done = yield* Effect.promise(async () => {
+            for (let i = 0; i < 40; i++) {
+              const current = await Effect.runPromise(
+                place.integrations.oauth.status({ integrationID: demoID, attemptID: attempt.attemptID }),
+              )
+              if (current.status !== "pending") return current
+              await Bun.sleep(25)
+            }
+            throw new Error("Timed out waiting for MCP OAuth sign-in")
+          })
+          expect(done.status).toBe("complete")
+          const [connection] = (yield* place.integrations.get(demoID))?.connections ?? []
+          if (connection?.type !== "credential") throw new Error("Expected stored MCP OAuth credential")
+          yield* place.integrations.connection.remove(connection.id)
+          expect((yield* place.integrations.get(demoID))?.connections).toEqual([])
+        })
+
+        yield* signInAndRemove
+        expect(revoked.map((p) => [p.get("token"), p.get("token_type_hint"), p.get("client_id")])).toEqual([
+          ["refresh-1", "refresh_token", "demo-client"],
+        ])
+
+        status = 500
+        issued.access = "access-2"
+        issued.refresh = "refresh-2"
+        yield* signInAndRemove
+        expect(revoked.map((p) => [p.get("token"), p.get("token_type_hint"), p.get("client_id")])).toEqual([
+          ["refresh-1", "refresh_token", "demo-client"],
+          ["refresh-2", "refresh_token", "demo-client"],
+        ])
+      } finally {
+        server.stop(true)
+      }
+    }),
+  )
 })
