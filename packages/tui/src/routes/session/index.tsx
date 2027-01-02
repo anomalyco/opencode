@@ -217,6 +217,18 @@ export function Session(props: {
   const session = createMemo(() => data.session.get(currentSessionID()))
   const messages = () => data.session.message.list(currentSessionID())
   const messageIndexes = createMemo(() => new Map(messages().map((message, index) => [message.id, index])))
+  const messageAgents = createMemo(() => {
+    const list = messages()
+    const agents = new Map<string, string>()
+    const first = list.find((message) => message.type === "agent-switched")
+    if (!first) return agents
+    let agent = first.previous
+    for (const message of list) {
+      if (message.type === "agent-switched") agent = message.agent
+      if (message.type === "user" && agent) agents.set(message.id, agent)
+    }
+    return agents
+  })
   const legacy = createMemo(() => SessionTurn.legacy(messages()))
   const messagesBeforeRevert = () => {
     const messageID = session()?.revert?.messageID
@@ -1904,6 +1916,7 @@ export function Session(props: {
         diffWrapMode,
         models,
         messageIndex: (messageID) => messageIndexes().get(messageID),
+        messageAgent: (messageID) => messageAgents().get(messageID),
         legacyTurns: legacy,
         config,
         mutatePending,
@@ -3064,7 +3077,14 @@ function UserMessage(props: { message: SessionMessageUser }) {
   const theme = useTheme()
   const mode = themes.mode
   const [hover, setHover] = createSignal(false)
-  const color = createMemo(() => local.agent.color(data.session.get(ctx.sessionID)?.agent ?? "build"))
+  const color = createMemo(() =>
+    local.agent.color(
+      stringValue(props.message.metadata?.agent) ??
+        ctx.messageAgent?.(props.message.id) ??
+        data.session.get(ctx.sessionID)?.agent ??
+        "build",
+    ),
+  )
   const delivery = createMemo(() => ctx.pendingDelivery(props.message.id))
   const dialog = useDialog()
   const renderer = useRenderer()
