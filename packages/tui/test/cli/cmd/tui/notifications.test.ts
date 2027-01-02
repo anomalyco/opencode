@@ -126,6 +126,16 @@ function executionFailed(id: string, sessionID = "session"): OpenCodeEvent {
   }
 }
 
+function executionInterrupted(id: string, reason: "user" | "shutdown", sessionID = "session"): OpenCodeEvent {
+  return {
+    id,
+    created: 0,
+    type: "session.execution.interrupted",
+    durable: durable(sessionID),
+    data: { sessionID, reason },
+  }
+}
+
 const formNotification: AttentionNotifyOptions = {
   title: "Input requested",
   message: "Input needs response",
@@ -363,6 +373,48 @@ describe("internal notifications TUI plugin", () => {
         message: "boom",
         notification: { when: "blurred" },
         sound: { name: "error", when: "always" },
+      },
+    ])
+  })
+
+  test("does not announce interrupted executions as done", async () => {
+    const harness = await setup()
+
+    harness.emit(executionStarted("event-1"))
+    harness.emit(executionInterrupted("event-2", "user"))
+    // The interrupt ends the turn, so a late success for the same turn is ignored.
+    harness.emit(executionSucceeded("event-3"))
+
+    expect(harness.notifications).toEqual([])
+    expect(harness.toasts).toEqual([])
+  })
+
+  test("stays silent when sessions are interrupted by shutdown", async () => {
+    const harness = await setup()
+
+    harness.emit(executionStarted("event-1"))
+    harness.emit(executionStarted("event-2", "subagent"))
+    harness.emit(executionInterrupted("event-3", "shutdown"))
+    harness.emit(executionInterrupted("event-4", "shutdown", "subagent"))
+
+    expect(harness.notifications).toEqual([])
+    expect(harness.toasts).toEqual([])
+  })
+
+  test("plays done again after a new execution starts following an interrupt", async () => {
+    const harness = await setup()
+
+    harness.emit(executionStarted("event-1"))
+    harness.emit(executionInterrupted("event-2", "user"))
+    harness.emit(executionStarted("event-3"))
+    harness.emit(executionSucceeded("event-4"))
+
+    expect(harness.notifications).toEqual([
+      {
+        title: "Demo session",
+        message: "Session done",
+        notification: { when: "blurred" },
+        sound: { name: "done", when: "always" },
       },
     ])
   })
