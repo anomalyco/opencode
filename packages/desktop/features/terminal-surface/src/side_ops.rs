@@ -156,9 +156,14 @@ pub fn dispatch_terminal_leader_chrome(
         return true;
     }
     let m = ev.mods;
-    let primary = input::primary_mod(m, tx.key_platform());
-    let find_shift_fallback =
-        !overrides::is_overridden(Bind::Find) && primary && !m.alt && m.shift && ev.is_command('f');
+    let platform = tx.key_platform();
+    let primary = input::primary_mod(m, platform);
+    let find_shift_fallback = platform != KeyPlatform::Mac
+        && !overrides::is_overridden(Bind::Find)
+        && primary
+        && !m.alt
+        && m.shift
+        && ev.is_command('f');
     if Bind::Find.matches_tx(ev, tx) || find_shift_fallback {
         tx.instant();
         find::open(host, &wk, &id);
@@ -224,18 +229,12 @@ pub(crate) fn key_terminal_in(
         input::DispatchMode::Standard
     };
     let is_fired_chord = sequence::fired_is("").is_some();
-    let mac_legacy_logo = tx.key_platform() == KeyPlatform::Mac
-        && input::logo_held_on(ev.mods, KeyPlatform::Mac)
-        && host
-            .terminal()
-            .workspaces
-            .get(&wk)
-            .and_then(|ws| ws.tabs.iter().find(|t| t.id == id))
-            .is_some_and(|tab| tab.session.snapshot().kitty_keyboard_flags == 0);
+    let mac_logo = tx.key_platform() == KeyPlatform::Mac
+        && input::logo_held_on(ev.mods, KeyPlatform::Mac);
 
     // ⌘W closes the terminal (Desktop's scoped `terminal.close`); the strip's tab keys stay the strip's.
-    // With a terminal leader key active, let Ctrl+W (and Kitty ⌘W) pass straight to the PTY.
-    if mode != input::DispatchMode::ForceTerminal && (!leader_active || mac_legacy_logo || is_fired_chord) {
+    // With a terminal leader key active, let Ctrl+W pass straight to the PTY while keeping macOS ⌘W.
+    if mode != input::DispatchMode::ForceTerminal && (!leader_active || mac_logo || is_fired_chord) {
         if Bind::TabClose.matches_tx(ev, tx) {
             close_focused_terminal_tab(host, &id, tx);
             return true;

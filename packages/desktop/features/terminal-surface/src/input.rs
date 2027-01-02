@@ -34,8 +34,8 @@ pub enum ImeOutcome {
 pub enum DispatchMode {
     /// No terminal leader key configured (default behavior).
     Standard,
-    /// Terminal leader key is active: keep pure terminal/clipboard shortcuts, while letting
-    /// app/chrome Ctrl/Alt (and Kitty-protocol Cmd) shortcuts reach the PTY directly.
+    /// Terminal leader key is active: keep pure terminal/clipboard shortcuts (and macOS `⌘`
+    /// app/chrome shortcuts), while letting Ctrl/Alt shortcuts reach the PTY directly.
     LeaderActive,
     /// Double-tap `<leader>` `<leader>`: bypass app, chrome, and clipboard interception so the
     /// leader keystroke itself reaches the PTY directly.
@@ -288,36 +288,46 @@ pub fn dispatch_key(
         return KeyOutcome::ConsumedResetBlink;
     }
 
-    // Find: `Bind::Find` (default Ctrl+F / ⌘F). While unchanged, a program on the alternate screen
-    // keeps Ctrl+F (vim, less page with it) and Ctrl+Shift+F (⇧⌘F) still opens Find; once
-    // overridden or unbound, only `Bind::Find` triggers it. When a terminal leader key is active,
-    // `Bind::Find` goes straight to the shell off macOS (and on macOS under Kitty keyboard
-    // protocol); the default Shift+F fallback and `<leader> f` still open Find.
+    // Find: `Bind::Find` (default Ctrl+F / ⌘F). On macOS, ⌘F never collides with `vim`/`less`
+    // Ctrl+F, so ⌘F opens Find on both screens and ⇧⌘F stays `sessions.search`. Off macOS, an
+    // unchanged Find yields Ctrl+F on the alternate screen (and in `LeaderActive`) while
+    // Ctrl+Shift+F opens Find there. Once overridden or unbound, only `Bind::Find` triggers it.
     let primary = primary_mod(m, platform);
     let find_overridden = overrides::is_overridden(Bind::Find);
     let alt_screen = session.snapshot().alt_screen;
     let find_allowed = match mode {
-        DispatchMode::Standard => find_overridden || !alt_screen,
-        DispatchMode::LeaderActive => {
-            mac && session.snapshot().kitty_keyboard_flags == 0 && (find_overridden || !alt_screen)
-        }
+        DispatchMode::Standard => find_overridden || mac || !alt_screen,
+        DispatchMode::LeaderActive => mac && (!find_overridden || logo_held_on(m, platform)),
         DispatchMode::ForceTerminal => false,
     };
-    let find_shift_fallback =
-        !find_overridden && primary && !m.alt && m.shift && ev.is_command('f');
+    let find_shift_fallback = !mac
+        && !find_overridden
+        && (alt_screen || mode == DispatchMode::LeaderActive)
+        && primary
+        && !m.alt
+        && m.shift
+        && ev.is_command('f');
     if (find_allowed && Bind::Find.matches_tx(ev, tx)) || find_shift_fallback {
         tx.instant();
         return KeyOutcome::OpenFind;
     }
 
-    // Ctrl+Up / Ctrl+Down (⌘ on macOS) jump between the shell's prompts (OSC 133 marks).
-    // With a terminal leader key active, let Ctrl+Up/Down (and Kitty ⌘+Up/Down) reach the PTY.
+    // Ctrl+Up / Ctrl+Down (⌘ on macOS) jump between the shell's prompts (OSC 133 marks), unless
+    // bound to an app shortcut. With a terminal leader key active, let Ctrl+Up/Down reach the PTY.
     let prompt_jump_allowed = match mode {
         DispatchMode::Standard => true,
-        DispatchMode::LeaderActive => mac && session.snapshot().kitty_keyboard_flags == 0,
+        DispatchMode::LeaderActive => mac,
         DispatchMode::ForceTerminal => false,
     };
-    if prompt_jump_allowed && primary && !m.alt && !m.shift && matches!(ev.key, Key::Up | Key::Down) && !session.snapshot().alt_screen {
+    if prompt_jump_allowed
+        && primary
+        && !m.alt
+        && !m.shift
+        && matches!(ev.key, Key::Up | Key::Down)
+        && !session.snapshot().alt_screen
+        && !takes_from_pane(ev, tx)
+        && !plugin_takes_chord
+    {
         session.scroll(ScrollOp::Prompt(if ev.key == Key::Up { -1 } else { 1 }));
         return KeyOutcome::Consumed;
     }
@@ -345,8 +355,8 @@ pub fn dispatch_key(
     // Ctrl chord leaves only when it is one of the app's commands (Ctrl+T, Ctrl+K, Ctrl+`). Alt
     // chords do the same: Desktop's keymap listens on the document's capture phase, so its
     // Alt+Up and Alt+Down switch sessions before the terminal sees them.
-    // When a terminal leader key is active, let Ctrl/Alt (and Kitty-protocol ⌘) reach the PTY;
-    // keep legacy macOS ⌘ bubbling when Kitty keyboard protocol is off.
+    // When a terminal leader key is active, let Ctrl/Alt reach the PTY while still bubbling
+    // macOS ⌘ chords regardless of Kitty keyboard protocol flags.
     let keep_ctrl_f_for_pty = !find_overridden
         && alt_screen
         && m.ctrl
@@ -365,7 +375,7 @@ pub fn dispatch_key(
                         && takes_from_pane(ev, tx))
                     || plugin_takes_chord)
         }
-        DispatchMode::LeaderActive => mac && logo_held_on(m, platform) && session.snapshot().kitty_keyboard_flags == 0,
+        DispatchMode::LeaderActive => mac && logo_held_on(m, platform),
         DispatchMode::ForceTerminal => false,
     };
     if bubble_to_app {
