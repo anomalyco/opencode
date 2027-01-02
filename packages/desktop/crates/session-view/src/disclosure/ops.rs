@@ -119,12 +119,13 @@ fn apply_tail_effect(ends: &Ends, active_sid: Option<&str>, tx: Option<&mut Tx>,
                 }
                 return;
             }
-            if detached
-                && marks.group_spans_sticky_top(&group)
-                && let (Some(tx), Some(anchor)) = (tx, anchor)
-            {
+            if detached && let (Some(tx), Some(anchor)) = (tx, anchor) {
+                if marks.group_spans_sticky_top(&group) {
+                    marks.hold_group_trigger(&group);
+                } else {
+                    marks.release_group_trigger(&group);
+                }
                 // The first retained wrapper gains its predecessor's gap; anchor its inner content.
-                marks.hold_group_trigger(&group);
                 tx.keep_on_screen(format!(
                     "{}/content",
                     crate::turns::group_step_path(&group, &anchor)
@@ -671,35 +672,59 @@ pub(super) fn collapse_group(s: &mut dyn DisclosureOps, tx: &mut Tx, key: &str) 
 }
 
 #[inline(never)]
-fn poll_check_due(expanded: &Disclosures, ends: &Ends, now: f64, tx: &mut Tx) -> bool {
+fn poll_inspect(
+    expanded: &Disclosures,
+    active_sid: Option<&str>,
+    ends: &Ends,
+    now: f64,
+    tx: &mut Tx,
+) -> (bool, Vec<String>) {
     let Some(due) = expanded.next_due() else {
         expanded.3.sync_wake(Some(now), None, tx);
-        return false;
+        return (false, Vec::new());
     };
+    let mut detached = Vec::new();
     // drawn_rect_into follows springs every frame. on_drawn_layout only
     // reports once they rest, which is too late to brake at the sticky line.
     for (key, d) in &expanded.0 {
-        if let Disclosure::OpeningTail { session, .. } = d
-            && !super::scope::is_file_diff_key(key)
-            && let Some(m) = ends.recall.get(session)
-        {
+        let Disclosure::OpeningTail { session, until, .. } = d else {
+            continue;
+        };
+        if super::scope::is_file_diff_key(key) {
+            continue;
+        }
+        if active_sid == Some(&**session) && !ends.at_end(session) {
+            // Due tails settle in Event::Tick below; settle the rest now so rows never pop in below the header.
+            if *until > now + 1e-9 {
+                detached.push(key.clone());
+            }
+            continue;
+        }
+        if let Some(m) = ends.recall.get(session) {
             m.sample_group_trigger(key);
         }
     }
-    if now + 1e-9 < due {
+    let due_now = due <= now + 1e-9;
+    if !due_now && detached.is_empty() {
         expanded.3.sync_wake(Some(now), Some(due), tx);
-        return false;
     }
-    true
+    (due_now, detached)
 }
 
 #[inline(never)]
 pub(super) fn poll(s: &mut dyn DisclosureOps, now: f64, tx: &mut Tx) -> bool {
-    if !poll_check_due(s.expanded(), s.ends(), now, tx) {
+    let (due_now, detached) = poll_inspect(s.expanded(), s.active_session_id(), s.ends(), now, tx);
+    if !due_now && detached.is_empty() {
         return false;
     }
-    let effects = s.expanded_mut().step("", Event::Tick { now });
-    apply_effects(s, Some(tx), Some(now), effects);
+    if due_now {
+        let effects = s.expanded_mut().step("", Event::Tick { now });
+        apply_effects(s, Some(tx), Some(now), effects);
+    }
+    for key in detached {
+        let effects = s.expanded_mut().step(&key, Event::SettleTail { now });
+        apply_effects(s, Some(tx), Some(now), effects);
+    }
     s.expanded().sync_wake(Some(now), tx);
     true
 }
