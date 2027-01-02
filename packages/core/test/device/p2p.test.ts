@@ -7,17 +7,16 @@ import { P2p } from "@opencode/core/machine/p2p"
 import loadBinding, {
   CloseReason,
   MAX_FRAME_BYTES,
-  isPermanentMissingBindingError,
+  SigAlg,
   type Binding,
   type BindOptions,
   type CloseReasonCode,
-  type EnrollReq,
   type EnrollResp,
   type PeerConn,
   type PeerEndpoint,
   type PeerStream,
+  type TokenClaimResult,
   type TokenLookupKey,
-  type TokenPairId,
   type TokenPairTable,
 } from "@opencode/core/machine/p2p-binding"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -101,7 +100,7 @@ class MemoryPeerStream implements PeerStream {
 class MockPeerConn implements PeerConn {
   readonly remoteId: string
   readonly remoteKey: Uint8Array
-  readonly remotePeerKey: Uint8Array
+  readonly remotePeerId: Uint8Array
   readonly protocol: string | undefined
   readonly isInitiator = false
   readonly mode = "direct-lan" as const
@@ -118,7 +117,7 @@ class MockPeerConn implements PeerConn {
 
   constructor(remoteKey: Uint8Array, protocol: string | undefined) {
     this.remoteKey = remoteKey
-    this.remotePeerKey = remoteKey
+    this.remotePeerId = remoteKey
     this.remoteId = Buffer.from(remoteKey).toString("hex")
     this.protocol = protocol
   }
@@ -184,13 +183,16 @@ function makeMockLookupKey(): TokenLookupKey {
   return {
     lookupSeed: new Uint8Array(32),
     lookupIdentity: {
+      sigAlg: SigAlg.Ed25519,
       publicKey: new Uint8Array(32),
+      peerId: new Uint8Array(32),
       id: "00".repeat(32),
       sign: async () => new Uint8Array(64),
     },
     lookupPub: new Uint8Array(32),
     lookupPubHex: "00".repeat(32),
-    lookupHash: new Uint8Array(32),
+    lookupId: new Uint8Array(32),
+    lookupIdHex: "00".repeat(32),
     psk: new Uint8Array(32),
     wipe() {},
   }
@@ -205,7 +207,9 @@ function makeMockBinding(state: {
 }): Binding {
   const endpoint: PeerEndpoint = {
     id: "server-id",
+    sigAlg: SigAlg.Ed25519,
     publicKey: new Uint8Array(32).fill(7),
+    peerId: Identity.peerId(new Uint8Array(32).fill(7)),
     udpPort: 40000,
     udpPortV6: 40001,
     signal: {
@@ -217,7 +221,7 @@ function makeMockBinding(state: {
       async pairPublish(opts) {
         state.published.push({ seq: opts.seq, status: opts.status, ttlSecs: opts.ttlSecs })
         return {
-          lookupPubHex: "00".repeat(32),
+          lookupIdHex: "00".repeat(32),
           seq: opts.seq,
           status: opts.status,
           ttlSecs: opts.ttlSecs ?? 300,
@@ -262,7 +266,7 @@ function makeMockBinding(state: {
       },
     },
     pair: {
-      TOKEN_PAIR_PROTOCOL: "opencode-pair-token/1",
+      TOKEN_PAIR_PROTOCOL: "opencode-pair-token/2",
       PAIR_TOKEN_BYTES: 16,
       PAIR_TOKEN_LENGTH: 22,
       TOKEN_PAIR_DEFAULT_TTL_MS: 300_000,
@@ -284,10 +288,14 @@ function makeMockBinding(state: {
         async insert() {
           return { id: { slot: 0, gen: 1 }, keys: makeMockLookupKey() }
         }
-        async claim(): Promise<{ id: TokenPairId; req: EnrollReq }> {
+        async claim(): Promise<TokenClaimResult> {
+          const devicePub = new Uint8Array(32)
+          const devicePeerId = Identity.peerId(devicePub)
           return {
             id: { slot: 0, gen: 1 },
-            req: { ed25519Pub: new Uint8Array(32), role: "client", name: "test", platform: "darwin" },
+            req: { deviceSigAlg: SigAlg.Ed25519, devicePub, role: "client", name: "test", platform: "darwin" },
+            devicePeerId,
+            devicePeerIdHex: Buffer.from(devicePeerId).toString("hex"),
           }
         }
         async respond() {
@@ -324,25 +332,11 @@ describe("p2p-binding", () => {
     if (loaded !== undefined) {
       expect(typeof loaded.bun.bind).toBe("function")
       expect(typeof loaded.pair.TokenPairTable).toBe("function")
-      expect(loaded.pair.TOKEN_PAIR_PROTOCOL).toBe("opencode-pair-token/1")
+      expect(loaded.pair.TOKEN_PAIR_PROTOCOL).toBe("opencode-pair-token/2")
       expect(loaded.pair.generatePairToken()).toMatch(/^[A-Za-z0-9_-]{21}[AQgw]$/)
     } else {
       expect(loaded).toBeUndefined()
     }
-  })
-
-  test("identifies permanent missing-binding errors", () => {
-    const modNotFound = Object.assign(new Error("Cannot find module '@anomaly/p2p/bun'"), {
-      code: "MODULE_NOT_FOUND",
-    })
-    const dlopen = Object.assign(new Error("dlopen failed"), { code: "ERR_DLOPEN_FAILED" })
-    const bunFfi = new Error("Module bun:ffi is not available")
-    const transient = new Error("ECONNREFUSED")
-
-    expect(isPermanentMissingBindingError(modNotFound)).toBe(true)
-    expect(isPermanentMissingBindingError(dlopen)).toBe(true)
-    expect(isPermanentMissingBindingError(bunFfi)).toBe(true)
-    expect(isPermanentMissingBindingError(transient)).toBe(false)
   })
 })
 
@@ -531,14 +525,19 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
             }
             const id = { slot: 0, gen: nextGen++ }
             pairSteps.push(`claim:${id.slot}:${id.gen}`)
+            const devicePub = spoofEnrollPub ? new Uint8Array(32).fill(0xff) : joinerKey
+            const devicePeerId = spoofEnrollPub ? new Uint8Array(32).fill(0xee) : joinerKey
             return {
               id,
               req: {
-                ed25519Pub: spoofEnrollPub ? new Uint8Array(32).fill(0xff) : joinerKey,
+                deviceSigAlg: SigAlg.Ed25519,
+                devicePub,
                 role: "client",
                 name: "iPhone",
                 platform: "ios",
               },
+              devicePeerId,
+              devicePeerIdHex: Buffer.from(devicePeerId).toString("hex"),
             }
           },
           respond: async (id, serverKey, _resp) => {
@@ -564,6 +563,7 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         })
 
         const enrolledResp: EnrollResp = {
+          serverSigAlg: SigAlg.Ed25519,
           serverPub: new Uint8Array(32).fill(7),
           deviceId: "dev_paired1",
           assignedName: "iPhone",
@@ -591,7 +591,6 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           onEnroll: async () => ({
             ok: true,
             resp: enrolledResp,
-            publishUsed: { lookupSeed: new Uint8Array(32).fill(9), seq: 2, ttlSecs: 300 },
           }),
           onLink: (device) =>
             Effect.sync(() => {
@@ -658,7 +657,6 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
         })
         expect(seenServerKeyLen).toBe(32)
         expect(pairSteps).toEqual(["claim:junk", "claim:0:1", "respond:0:1"])
-        expect(mockState.published).toEqual([{ seq: 2, status: "used", ttlSecs: 300 }])
 
         // 2c. opencode-pair-token/1 cancels the claimed slot and aborts with IdentityMismatch if EnrollReq.ed25519Pub != conn.remotePeerKey.
         spoofEnrollPub = true
@@ -808,7 +806,9 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           insert: async () => ({ id: { slot: 0, gen: nextGen }, keys: makeMockLookupKey() }),
           claim: async () => ({
             id: { slot: 0, gen: nextGen++ },
-            req: { ed25519Pub: joinerKey, role: "client", name: "Phone", platform: "ios" },
+            req: { deviceSigAlg: SigAlg.Ed25519, devicePub: joinerKey, role: "client", name: "Phone", platform: "ios" },
+            devicePeerId: joinerKey,
+            devicePeerIdHex: Buffer.from(joinerKey).toString("hex"),
           }),
           respond: async () => new Uint8Array([0x33]),
           cancel: () => true,
@@ -829,12 +829,12 @@ describe("P2p.listen dispatch, authorization, pairing, revocation, and policy", 
           onEnroll: async () => ({
             ok: true,
             resp: {
+              serverSigAlg: SigAlg.Ed25519,
               serverPub: new Uint8Array(32).fill(7),
               deviceId: "dev_new",
               assignedName: "Phone",
               relayUrls: [],
             },
-            publishUsed: { lookupSeed: new Uint8Array(32).fill(1), seq: 2, ttlSecs: 300 },
             commit: async () => {
               commits += 1
               return commitResult

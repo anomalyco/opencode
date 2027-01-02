@@ -3,18 +3,26 @@
 mod unified;
 
 use std::borrow::Cow;
+use std::path::Path;
 use std::sync::Arc;
 
+use futures_util::stream::{self, StreamExt};
 use opencode_api::client::Client;
-use opencode_api::generated::{PermissionAskedData, PermissionReply, PermissionReplyInput};
+use opencode_api::generated::{
+    LocationGetInput, LocationQueryInput, PermissionAskedData, PermissionReply, PermissionReplyInput, SessionGetInput,
+    SessionID,
+};
 use opencode_api::tool::{ExternalDirectoryInput, SearchInput, ToolInput, ToolKind, WebFetchInput, WebSearchInput};
+use opencode_util::path::{Flavor, realpath};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::child;
-use crate::client::{check, is_declared};
+use crate::client::{check, decode_session_id, is_declared};
 use crate::connection::Connection;
+use crate::directories;
 use crate::error::Failure;
+use crate::paths::{fs_resolve, resolve_lexical, windows_path};
 use crate::tools::{DiffSource, absolute_path, locations, patch, patch_hunks, pending_tool_call, tool_kind};
 use crate::translate::Tool;
 use crate::update::{Diff, Kind, Location, Meta, ToolCall, ToolCallContent, Update};
@@ -47,10 +55,16 @@ pub async fn ask(input: &Input) -> Result<String, Failure> {
         .as_ref()
         .map_or_else(|| Arc::new(ask.metadata.clone().unwrap_or_default()), |tool| tool.input.clone());
     let fields = ToolInput::map(&tool_input);
-    let previews = permission_previews(tool_name, fields, ask.metadata.as_ref(), &input.cwd).await.unwrap_or_default();
+    // Previews read the target files from disk. An external_directory ask is the user deciding whether those files may be
+    // touched at all, so reading them for its preview would expose their contents before that approval.
+    let previews = if ask.action == "external_directory" {
+        Vec::new()
+    } else {
+        permission_previews(&PreviewContext::new(input), tool_name, fields, ask.metadata.as_ref()).await
+    };
     let tool_id = input.tool.as_ref().and(ask.source.as_ref()).map_or(ask.id.as_str(), |source| source.id.as_str());
     let tool_call_id = child::tool_call_id(input.child.as_deref(), tool_id);
-    let title = permission_title(tool_name, fields, &previews)
+    let title = permission_title(tool_name, fields, ask.metadata.as_ref(), &previews, &input.cwd)
         .filter(|title| !title.is_empty())
         .map(|title| child::prefix_title(input.child.as_deref(), &title))
         .or_else(|| input.child.as_ref().and_then(|child| child.title.clone()));
@@ -172,68 +186,203 @@ fn permission_content(message: Option<&str>, previews: Vec<Diff>) -> Vec<ToolCal
         .collect()
 }
 
+struct PreviewContext<'a> {
+    client: &'a Client,
+    client_session_id: &'a str,
+    cwd: &'a str,
+    roots: tokio::sync::OnceCell<Vec<String>>,
+}
+
+impl<'a> PreviewContext<'a> {
+    fn new(input: &'a Input) -> Self {
+        Self {
+            client: &input.client,
+            client_session_id: &input.client_session_id,
+            cwd: &input.cwd,
+            roots: tokio::sync::OnceCell::new(),
+        }
+    }
+
+    async fn roots(&self) -> &[String] {
+        self.roots.get_or_init(|| async { preview_roots(self.client, self.client_session_id, self.cwd).await }).await
+    }
+
+    async fn preview_text(&self, file: &str) -> Option<String> {
+        preview_text(file, self.roots().await).await
+    }
+}
+
 // Core trims the patch tool's diffs for display, which breaks `applyPatch`, so its previews come from its own hunks.
-// Any failure drops every preview, as the TS `Effect.forEach` does.
+// Each file or hunk fails on its own, so one skipped preview leaves the others.
 async fn permission_previews(
+    context: &PreviewContext<'_>,
     tool_name: &str,
     input: ToolInput<'_>,
     metadata: Option<&crate::update::Input>,
-    cwd: &str,
-) -> Option<Vec<Diff>> {
+) -> Vec<Diff> {
     if tool_kind(tool_name) == ToolKind::Patch {
-        return patch_previews(input, cwd).await;
+        return patch_previews(context, input).await;
     }
-    let mut previews = Vec::new();
-    for file in decode_files(metadata.and_then(|metadata| metadata.get("files"))) {
-        let path = absolute_path(&file.file, cwd);
-        let old_text = if file.status == FileStatus::Added { None } else { Some(read_text(&path).await?) };
-        let files = unified::parse(&file.patch)?;
-        // `applyPatch` throws on a patch of more than one file.
-        let [hunks] = files.as_slice() else { return None };
-        if let Some(new_text) = unified::apply(old_text.as_deref().unwrap_or_default(), hunks) {
-            previews.push(Diff { path, old_text, new_text });
+    let files = decode_files(metadata.and_then(|metadata| metadata.get("files")));
+    stream::iter(files)
+        .map(|file| async move { file_preview(context, file).await })
+        .buffered(PREVIEW_CONCURRENCY)
+        .filter_map(|preview| async move { preview })
+        .collect()
+        .await
+}
+
+async fn file_preview(context: &PreviewContext<'_>, file: FileDiff) -> Option<Diff> {
+    let path = absolute_path(&file.file, context.cwd);
+    let old_text = if file.status == FileStatus::Added { None } else { Some(context.preview_text(&path).await?) };
+    let files = unified::parse(&file.patch)?;
+    // `applyPatch` throws on a patch of more than one file.
+    let [hunks] = files.as_slice() else { return None };
+    let new_text = unified::apply(old_text.as_deref().unwrap_or_default(), hunks)?;
+    Some(Diff { path, old_text, new_text })
+}
+
+async fn patch_previews(context: &PreviewContext<'_>, input: ToolInput<'_>) -> Vec<Diff> {
+    stream::iter(patch_hunks(input))
+        .map(|hunk| async move { hunk_preview(context, hunk).await })
+        .buffered(PREVIEW_CONCURRENCY)
+        .filter_map(|preview| async move { preview })
+        .collect()
+        .await
+}
+
+async fn hunk_preview(context: &PreviewContext<'_>, hunk: patch::Hunk) -> Option<Diff> {
+    let path = absolute_path(hunk.path(), context.cwd);
+    match hunk {
+        patch::Hunk::Add { contents, .. } => Some(Diff { path, old_text: None, new_text: contents }),
+        patch::Hunk::Delete { .. } => {
+            let old_text = context.preview_text(&path).await?;
+            Some(Diff { old_text: Some(old_text), path, new_text: String::new() })
+        }
+        patch::Hunk::Update { path: from, move_path, chunks } => {
+            let old_text = context.preview_text(&path).await?;
+            let derived = patch::derive(&from, &chunks, &old_text).ok()?;
+            let target = move_path.map_or(path, |target| absolute_path(&target, context.cwd));
+            Some(Diff { path: target, old_text: Some(old_text), new_text: derived })
         }
     }
-    Some(previews)
 }
 
-async fn patch_previews(input: ToolInput<'_>, cwd: &str) -> Option<Vec<Diff>> {
-    let mut previews = Vec::new();
-    for hunk in patch_hunks(input) {
-        let path = absolute_path(hunk.path(), cwd);
-        let preview = match hunk {
-            patch::Hunk::Add { contents, .. } => Diff { path, old_text: None, new_text: contents },
-            patch::Hunk::Delete { .. } => {
-                Diff { old_text: Some(read_text(&path).await?), path, new_text: String::new() }
-            }
-            patch::Hunk::Update { path: from, move_path, chunks } => {
-                let old_text = read_text(&path).await?;
-                let derived = patch::derive(&from, &chunks, &old_text).ok()?;
-                let target = move_path.map_or(path, |target| absolute_path(&target, cwd));
-                Diff { path: target, old_text: Some(old_text), new_text: derived }
-            }
-        };
-        previews.push(preview);
+const PREVIEW_CONCURRENCY: usize = 8;
+const PREVIEW_MAX_BYTES: u64 = 1024 * 1024;
+
+// The directories core treats as inside the session, so their files never need an external_directory approval: the
+// session's cwd, the client's additional directories, and the project root unless it is a filesystem root. A lookup that
+// fails leaves its directories out, which only drops previews.
+async fn preview_roots(client: &Client, client_session_id: &str, cwd: &str) -> Vec<String> {
+    let (project, additional) = tokio::join!(
+        async {
+            let location = client
+                .location_get(&LocationGetInput {
+                    location: Some(LocationQueryInput { directory: Some(cwd.to_owned()) }),
+                })
+                .await
+                .ok()?;
+            let root = fs_resolve(&location.project.directory.0);
+            (root != Flavor::NATIVE.root(&root)).then_some(root)
+        },
+        async {
+            let session_id = decode_session_id(client_session_id).ok()?;
+            let session = client.session_get(&SessionGetInput { session_id: SessionID(session_id) }).await.ok()?;
+            Some(directories::list(&session))
+        },
+    );
+    let mut roots = vec![fs_resolve(cwd)];
+    roots.extend(additional.unwrap_or_default().iter().map(|directory| fs_resolve(directory)));
+    roots.extend(project);
+    roots
+}
+
+// Previews are built before the user answers, so they only read regular files of bounded size whose real path, after
+// symlinks, stays inside one of the session's directories. Anything else fails, and its preview is left out.
+async fn preview_text(file: &str, roots: &[String]) -> Option<String> {
+    let target = real_path(file)?;
+    if !roots.iter().any(|root| contains(root, &target)) {
+        return None;
     }
-    Some(previews)
+    let target = std::path::PathBuf::from(target);
+    tokio::task::spawn_blocking(move || read_preview(&target)).await.ok().flatten()
 }
 
-fn permission_title(tool_name: &str, fields: ToolInput, previews: &[Diff]) -> Option<String> {
-    if previews.len() > 1 {
-        return Some(format!("{} files", previews.len()));
+fn real_path(path: &str) -> Option<String> {
+    let resolved = resolve_lexical(&windows_path(Flavor::NATIVE, path));
+    let real = realpath(Path::new(&resolved))?;
+    Some(real.to_string_lossy().into_owned())
+}
+
+/// `FSUtil.contains`: whether `child` is `parent` or inside it.
+fn contains(parent: &str, child: &str) -> bool {
+    !Flavor::NATIVE.outside(&Flavor::NATIVE.relative(parent, child))
+}
+
+fn read_preview(path: &Path) -> Option<String> {
+    use std::io::Read;
+    let file = open_preview(path).ok()?;
+    let metadata = file.metadata().ok()?;
+    if !metadata.is_file() || metadata.len() > PREVIEW_MAX_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let mut limited = file.take(PREVIEW_MAX_BYTES + 1);
+    limited.read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > PREVIEW_MAX_BYTES {
+        return None;
+    }
+    Some(decode_text(&bytes))
+}
+
+#[cfg(unix)]
+fn open_preview(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+}
+
+#[cfg(not(unix))]
+fn open_preview(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().read(true).open(path)
+}
+
+fn permission_title(
+    tool_name: &str,
+    fields: ToolInput,
+    metadata: Option<&crate::update::Input>,
+    previews: &[Diff],
+    cwd: &str,
+) -> Option<String> {
+    // A skipped preview still counts: a patch touching two files is a two-file ask even when one has no preview.
+    let patched = if tool_kind(tool_name) == ToolKind::Patch { patch_hunks(fields).len() } else { 0 };
+    let listed = decode_files(metadata.and_then(|metadata| metadata.get("files"))).len();
+    let files = previews.len().max(patched).max(listed);
+    if files > 1 {
+        return Some(format!("{files} files"));
     }
     let dir = ExternalDirectoryInput(fields);
-    let text = match tool_kind(tool_name) {
-        ToolKind::ExternalDirectory => dir.description().str().or(dir.command().str()).or(dir.parent_dir().str()),
-        ToolKind::WebFetch => WebFetchInput(fields).url().str(),
-        ToolKind::WebSearch => WebSearchInput(fields).query().str(),
-        ToolKind::Grep | ToolKind::Glob => SearchInput(fields).pattern().str(),
-        ToolKind::Read | ToolKind::Edit | ToolKind::Write | ToolKind::Patch => {
-            fields.file_path().or(previews.first().map(|preview| preview.path.as_str()))
+    match tool_kind(tool_name) {
+        ToolKind::ExternalDirectory => {
+            dir.description().str().or(dir.command().str()).or(dir.parent_dir().str()).map(str::to_owned)
         }
+        ToolKind::WebFetch => WebFetchInput(fields).url().str().map(str::to_owned),
+        ToolKind::WebSearch => WebSearchInput(fields).query().str().map(str::to_owned),
+        ToolKind::Grep | ToolKind::Glob => SearchInput(fields).pattern().str().map(str::to_owned),
+        ToolKind::Read | ToolKind::Edit | ToolKind::Write | ToolKind::Patch => fields
+            .file_path()
+            .map(str::to_owned)
+            .or_else(|| previews.first().map(|preview| preview.path.clone()))
+            .or_else(|| {
+                let hunk = patch_hunks(fields).into_iter().next()?;
+                let target = match &hunk {
+                    patch::Hunk::Update { move_path: Some(move_path), .. } => move_path.clone(),
+                    _ => hunk.path().to_owned(),
+                };
+                Some(absolute_path(&target, cwd))
+            }),
         _ => None,
-    };
-    text.map(str::to_owned)
+    }
 }
 
 fn permission_locations(tool_name: &str, fields: ToolInput, input: &Input, cwd: &str) -> Vec<Location> {
@@ -254,8 +403,12 @@ fn permission_locations(tool_name: &str, fields: ToolInput, input: &Input, cwd: 
 /// `Bun.file(path).text()`: UTF-8 with replacement characters and without a leading BOM.
 async fn read_text(path: &str) -> Option<String> {
     let bytes = tokio::fs::read(path).await.ok()?;
-    let text = String::from_utf8_lossy(&bytes);
-    Some(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+    Some(decode_text(&bytes))
+}
+
+fn decode_text(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()
 }
 
 /// One `FileDiff.Info`.

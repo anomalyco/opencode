@@ -99,6 +99,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
     case "session.message.content.updated":
       return adapter.replaceAssistantParts(event.data.messageID, decodeAssistantContent(event.data.content))
     case "session.agent.selected":
+      if (event.data.previous === event.data.agent) return Effect.void
       return Effect.gen(function* () {
         const previous = event.data.previous ?? (yield* adapter.getAgent())
         yield* adapter.appendMessage(

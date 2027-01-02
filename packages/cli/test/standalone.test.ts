@@ -89,6 +89,16 @@ test.skipIf(process.platform === "win32")("server survives SIGUSR2", async () =>
   }
 })
 
+// https://github.com/anomalyco/opencode/issues/77972
+test("closing the scope lets the server finish shutting down", async () => {
+  await using root = await tmpdir("opencode-cli-standalone-")
+  const file = path.join(root.path, "stopped")
+  // No signal handler: a signal, or the forced kill on Windows, ends it before it can write the file.
+  const script = `process.stdin.on("end", () => setTimeout(() => { require("fs").writeFileSync(${JSON.stringify(file)}, ""); process.exit() }, 100)).resume(); console.log(JSON.stringify({ url: "http://127.0.0.1:1" }))`
+  await Effect.runPromise(Effect.scoped(Standalone.start({ command: [process.execPath, "-e", script] })))
+  expect(await Bun.file(file).exists()).toBe(true)
+})
+
 async function readLine(stream: ReadableStream<Uint8Array>, prefix: string) {
   const reader = stream.getReader()
   const decoder = new TextDecoder()

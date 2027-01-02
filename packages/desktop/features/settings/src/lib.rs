@@ -91,6 +91,10 @@ pub struct Settings {
     pub ui_font_name: String,
     pub code_font_name: String,
     pub terminal_font_name: String,
+    /// Built-in terminal font size in px (10..=22, default 14).
+    pub terminal_font_size: u8,
+    /// Built-in terminal line height as a percentage of the base cell height (100..=200, default 100).
+    pub terminal_line_height: u16,
     /// Rune records the last minute of frames for ⌘⇧⌥R (`glitch`); off by default.
     pub record_glitches: bool,
     /// One side panel open state for every session tab instead of one per tab (`general.sharedSidePanel`, #64950).
@@ -218,6 +222,8 @@ impl Default for Settings {
             ui_font_name: String::new(),
             code_font_name: String::new(),
             terminal_font_name: String::new(),
+            terminal_font_size: types::DEFAULT_TERMINAL_FONT_SIZE,
+            terminal_line_height: types::DEFAULT_TERMINAL_LINE_HEIGHT,
             record_glitches: false,
             shared_side_panel: false,
             smooth_timeline: None,
@@ -324,7 +330,7 @@ impl Settings {
         m.insert("terminalFontName".into(), json!(self.terminal_font_name));
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
-        m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
+        m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key, "fontSize": self.terminal_font_size, "lineHeight": f64::from(self.terminal_line_height) / 100.0 }));
         m.insert("language".into(), json!(self.language));
         m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
         m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
@@ -390,6 +396,8 @@ impl Settings {
             home_folder: v["homeFolder"].as_bool(),
             catalog_mentions: v["catalogMentions"].as_bool(),
             full_panel: v["fullPanel"].as_bool(),
+            terminal_font_size: types::parse_terminal_font_size(v["terminal"]["fontSize"].as_f64()),
+            terminal_line_height: types::parse_terminal_line_height(v["terminal"]["lineHeight"].as_f64()),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),

@@ -19,6 +19,12 @@ const SIGNATURE_BYTES = 64
 // PKCS8 and SPKI DER wrap an Ed25519 key with a fixed prefix each, so the file itself stays a raw 32-byte seed.
 const PKCS8 = Buffer.from("302e020100300506032b657004220420", "hex")
 const SPKI = Buffer.from("302a300506032b6570032100", "hex")
+// Canonical blood-p2p v2 peer_id prefix: "blood-p2p.v2.peer-id" || 0x00 || sig_alg (0x01 = Ed25519).
+const PEER_ID_PREFIX = Buffer.from("blood-p2p.v2.peer-id\0\x01", "latin1")
+
+/** Computes the canonical 32-byte blood-p2p v2 `peer_id` for a raw 32-byte Ed25519 public key. */
+export const peerId = (publicKey: Uint8Array): Uint8Array =>
+  new Uint8Array(crypto.createHash("sha256").update(PEER_ID_PREFIX).update(publicKey).digest())
 
 export class InvalidKey extends Schema.TaggedError<InvalidKey>()("Identity.InvalidKey", {
   file: Schema.String,

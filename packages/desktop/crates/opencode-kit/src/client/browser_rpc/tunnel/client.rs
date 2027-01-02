@@ -13,15 +13,14 @@ use std::time::Duration;
 use tungstenite::client::IntoClientRequest;
 use tungstenite::http::HeaderValue;
 use tungstenite::protocol::WebSocketConfig;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Error as WsError, HandshakeError, WebSocket};
+use tungstenite::{Error as WsError, HandshakeError};
 
 use super::super::stream_wire::MAX_WS_FRAME_BYTES;
 use super::super::types::{
     BROWSER_TUNNEL_PATH, STREAM_PROTOCOL_VERSION, TunnelTicket, TunnelUpgradeError,
     TunnelUpgradeFailureKind,
 };
-use crate::client::Server;
+use crate::client::{ClientWebSocket, Server, p2p};
 
 pub const TUNNEL_TICKET_HEADER: &str = "x-opencode-browser-ticket";
 pub const TUNNEL_CONNECTION_HEADER: &str = "x-opencode-browser-connection";
@@ -106,14 +105,15 @@ pub fn open_authenticated_websocket(
     server: &Server,
     connection_id: &str,
     ticket: &TunnelTicket,
-) -> Result<WebSocket<MaybeTlsStream<TcpStream>>, TunnelUpgradeError> {
+) -> Result<ClientWebSocket, TunnelUpgradeError> {
     if ticket.protocol != STREAM_PROTOCOL_VERSION {
         return Err(TunnelUpgradeError::new(
             TunnelUpgradeFailureKind::Protocol,
             format!("Unsupported browser stream tunnel protocol: {}.", ticket.protocol),
         ));
     }
-    let ws_url = resolve_browser_tunnel_url(&server.base, Some(&ticket.path))?;
+    let base = server.endpoint_url("");
+    let ws_url = resolve_browser_tunnel_url(&base, Some(&ticket.path))?;
     let mut req = ws_url.as_str().into_client_request().map_err(|e| {
         TunnelUpgradeError::new(
             TunnelUpgradeFailureKind::Protocol,
@@ -121,12 +121,6 @@ pub fn open_authenticated_websocket(
         )
     })?;
 
-    // Forward configured Authorization (for reverse proxies / authenticated servers), never cookies.
-    if let Some(auth) = server.auth_header()
-        && let Ok(val) = HeaderValue::from_str(auth)
-    {
-        req.headers_mut().insert("Authorization", val);
-    }
     insert_header(req.headers_mut(), TUNNEL_TICKET_HEADER, &ticket.ticket)?;
     insert_header(req.headers_mut(), TUNNEL_CONNECTION_HEADER, connection_id)?;
     insert_header(
@@ -134,6 +128,24 @@ pub fn open_authenticated_websocket(
         TUNNEL_PROTOCOL_HEADER,
         &ticket.protocol.to_string(),
     )?;
+
+    let mut cfg = WebSocketConfig::default();
+    cfg.max_message_size = Some(MAX_WS_FRAME_BYTES);
+    cfg.max_frame_size = Some(MAX_WS_FRAME_BYTES);
+    cfg.read_buffer_size = 64 * 1024;
+    cfg.write_buffer_size = 64 * 1024;
+
+    if server.is_p2p() {
+        return p2p::connect_websocket_request(server, req, Some(cfg), PREWARM_WAIT_TIMEOUT, false)
+            .map_err(classify_ws_handshake_error);
+    }
+
+    // Forward configured Authorization (for reverse proxies / authenticated servers), never cookies.
+    if let Some(auth) = server.auth_header()
+        && let Ok(val) = HeaderValue::from_str(auth)
+    {
+        req.headers_mut().insert("Authorization", val);
+    }
 
     let addrs = resolve_ws_addrs(&ws_url);
     if addrs.is_empty() {
@@ -164,15 +176,9 @@ pub fn open_authenticated_websocket(
     tcp.set_read_timeout(Some(PREWARM_WAIT_TIMEOUT)).ok();
     tcp.set_write_timeout(Some(PREWARM_WAIT_TIMEOUT)).ok();
 
-    let mut cfg = WebSocketConfig::default();
-    cfg.max_message_size = Some(MAX_WS_FRAME_BYTES);
-    cfg.max_frame_size = Some(MAX_WS_FRAME_BYTES);
-    cfg.read_buffer_size = 64 * 1024;
-    cfg.write_buffer_size = 64 * 1024;
-
     let tls = ws_url.starts_with("wss:");
     match tungstenite::client_tls_with_config(req, tcp, Some(cfg), tls.then(net_trust::rustls_client_config).flatten().map(tungstenite::Connector::Rustls)) {
-        Ok((ws, _resp)) => Ok(ws),
+        Ok((ws, _resp)) => Ok(ClientWebSocket::Tcp(Box::new(ws))),
         Err(HandshakeError::Failure(err)) => Err(classify_ws_handshake_error(err)),
         Err(HandshakeError::Interrupted(_)) => Err(TunnelUpgradeError::new(
             TunnelUpgradeFailureKind::Transport,

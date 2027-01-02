@@ -1436,7 +1436,7 @@ pub fn permission_reply(input: &PermissionReplyInput) -> Call<()> {
 
 /// `GET /api/fs/read/*` (`read`)
 pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
-    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404, 503]);
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 403, 404, 503]);
     call.path = format!("/api/fs/read/{}", path_wildcard(&input.path));
     if let Some(value) = &input.location {
         call.query("location", value);
@@ -1446,7 +1446,7 @@ pub fn file_read(input: &FileReadInput) -> Call<bytes::Bytes> {
 
 /// `GET /api/fs/list` (`list`)
 pub fn file_list(input: &FileListInput) -> Call<FileListOutput> {
-    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 404, 503]);
+    let mut call = Call::new("GET", "/api/fs/list".to_owned(), Reply::Json, 200, &[400, 401, 403, 404, 503]);
     if let Some(value) = &input.location {
         call.query("location", value);
     }
@@ -1485,7 +1485,8 @@ pub fn experimental_file_write(input: &ExperimentalFileWriteInput) -> Call<Exper
 
 /// `POST /api/experimental/fs/watch` (`watch`)
 pub fn experimental_file_watch(input: &ExperimentalFileWatchInput) -> Call<()> {
-    let mut call = Call::new("POST", "/api/experimental/fs/watch".to_owned(), Reply::Empty, 204, &[400, 401, 404, 503]);
+    let mut call =
+        Call::new("POST", "/api/experimental/fs/watch".to_owned(), Reply::Empty, 204, &[400, 401, 403, 404, 503]);
     call.object();
     if let Some(value) = &input.location {
         call.query("location", value);

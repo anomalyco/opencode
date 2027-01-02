@@ -142,7 +142,7 @@ export const DeviceEndpoints = [
     deviceAnnotations(
       "self.key",
       "Register caller's P2P client key",
-      "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, and active relay URLs.",
+      "Bind or enroll a 32-byte Ed25519 client public key (64-character lowercase hex) for the calling client to upgrade to P2P, returning the device ID, server public key, server v2 peer ID, and active relay URLs.",
     ),
   ),
   HttpApiEndpoint.post("pair.create", "/api/experimental/pair", {

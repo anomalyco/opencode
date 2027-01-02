@@ -26,6 +26,10 @@ test "cli parsing: join token, link, --no-install, start, stop, --no-udp, --stun
 
     let c = parse_cli(["version", "--json"])?
     assert c.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["--version", "--json"])?.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["-V", "--json"])?.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["--json", "--version"])?.cmd == CliCmd.Version { json: true }
+    assert parse_cli(["--version"])?.cmd == CliCmd.Version { json: false }
 
     let bad_stdio: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["stdio"])?) } catch { err => .Err(err) }
     assert bad_stdio is .Err(_)
@@ -157,17 +161,9 @@ test "rotating worker.log cap and UTC timestamp formatting" {
     assert format_utc_timestamp(0u64) == "1970-01-01T00:00:00Z"
 
     provide { std.sys.Host } {
-        let rand_b = std.sys.Random.bytes(6u64)?
-        let dir = "/tmp/opencode/worker-log-test-${std.enc.hex_str(rand_b.view_of())}"
-        std.sys.Fs.make_dir_all(dir)?
-        defer {
-            let _ = try {
-                std.sys.Fs.remove_tree(dir)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false
-            }
-        }
+        let td = std.r#test.TempDir.with_prefix("ocw-log-")?
+        let dir = td.path().clone()
+        defer std.r#test.TempDir.close_quiet(move td)
 
         let logger_a = WorkerLogger.open_with_cap(dir, 110u64, false)?
         let logger_b = WorkerLogger.open_with_cap(dir, 110u64, false)?
@@ -187,40 +183,45 @@ test "rotating worker.log cap and UTC timestamp formatting" {
     }
 }
 
-test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 + worker_engine dispatch" {
+test "in-process end-to-end: p2p_pair opencode-pair-token/2 + opencode-link-v1 + worker_engine dispatch" {
     provide { std.sys.Host, crypto.Unaudited } {
-        // 1. Run 1-RTT opencode-pair-token/1 pairing between TokenTable and TokenJoiner
-        assert PROTOCOL_PAIR == "opencode-pair-token/1"
+        // 1. Run 1-RTT opencode-pair-token/2 pairing between TokenTable and TokenJoiner
+        assert PROTOCOL_PAIR == "opencode-pair-token/2"
         let token = "ABEiM0RVZneImaq7zN3u_w"
         let host_seed: [u8; 32] = [1u8; 32]
         let worker_seed: [u8; 32] = [2u8; 32]
         let host_pub = crypto.Crypto.ed25519_public_key(host_seed)?
         let worker_pub = crypto.Crypto.ed25519_public_key(worker_seed)?
+        let host_peer_id = p2p_core.mc_ed25519_peer_id(host_pub)
+        let worker_peer_id = p2p_core.mc_ed25519_peer_id(worker_pub)
 
         let table = p2p_pair.mp_token_table_new(4u64)
         let (inserted_id, host_keys) = p2p_pair.mp_token_table_insert(mut table, token, 0u64, 1000u64)?
         let joiner_keys = p2p_pair.mp_derive_token_keys(token)?
-        assert p2p_pair.mp_ct_eq(joiner_keys.lookup_pub, host_keys.lookup_pub)
+        assert p2p_pair.mp_ct_eq(joiner_keys.lookup_id, host_keys.lookup_id)
 
         let (joiner, req_frame) = p2p_pair.mp_token_joiner_start_keys(
             joiner_keys,
             worker_seed,
             p2p_pair.EnrollReq {
-                ed25519_pub: worker_pub,
+                device_sig_alg: p2p_pair.MP_SIG_ALG_ED25519,
+                device_pub: worker_pub.to_vec(),
                 role: "worker",
                 name: "gpu",
                 platform: "linux/x64",
             },
             [4u8; 64],
         )?
-        let (claimed_id, got_req) = p2p_pair.mp_token_table_claim_and_verify(mut table, req_frame.view_of(), 1001u64)?
-        assert claimed_id == inserted_id
-        assert got_req.role == "worker"
-        assert got_req.name == "gpu"
-        assert p2p_pair.mp_ct_eq(got_req.ed25519_pub, worker_pub)
+        let claim = p2p_pair.mp_token_table_claim_and_verify(mut table, req_frame.view_of(), 1001u64)?
+        assert claim.id == inserted_id
+        assert claim.req.device_sig_alg == p2p_pair.MP_SIG_ALG_ED25519
+        assert claim.req.role == "worker"
+        assert claim.req.name == "gpu"
+        assert p2p_pair.mp_ct_eq(claim.req.device_pub.view_of(), worker_pub)
+        assert p2p_pair.mp_ct_eq(claim.device_peer_id, worker_peer_id)
 
         // Replay of the same TokenReq must be rejected once claimed
-        let replay: Result<(p2p_pair.TokenPairId, p2p_pair.EnrollReq), p2p_pair.PairErr> = try {
+        let replay: Result<p2p_pair.TokenClaim, p2p_pair.PairErr> = try {
             .Ok(p2p_pair.mp_token_table_claim_and_verify(mut table, req_frame.view_of(), 1002u64)?)
         } catch {
             err => .Err(err)
@@ -229,10 +230,11 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
 
         let resp_frame = p2p_pair.mp_token_table_finish_resp(
             mut table,
-            claimed_id,
+            claim.id,
             host_seed,
             p2p_pair.EnrollResp {
-                server_pub: host_pub,
+                server_sig_alg: p2p_pair.MP_SIG_ALG_ED25519,
+                server_pub: host_pub.to_vec(),
                 device_id: "gpu",
                 assigned_name: "gpu",
                 relay_urls: [DEFAULT_RELAY_URL],
@@ -242,9 +244,11 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
             [6u8; 64],
             1003u64,
         )?
-        let got_resp = p2p_pair.mp_token_joiner_finish(mut joiner, resp_frame.view_of())?
-        assert got_resp.assigned_name == "gpu"
-        assert p2p_pair.mp_ct_eq(got_resp.server_pub, host_pub)
+        let joined = p2p_pair.mp_token_joiner_finish(mut joiner, resp_frame.view_of())?
+        assert joined.resp.server_sig_alg == p2p_pair.MP_SIG_ALG_ED25519
+        assert joined.resp.assigned_name == "gpu"
+        assert p2p_pair.mp_ct_eq(joined.resp.server_pub.view_of(), host_pub)
+        assert p2p_pair.mp_ct_eq(joined.server_peer_id, host_peer_id)
         host_keys.wipe()
         joiner_keys.wipe()
         table.wipe()
@@ -253,10 +257,16 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
         // 2. Dispatch a real command through worker_app.dispatch_to_worker + worker_engine
         let pm = worker_engine.ProcessManager.new()
         defer worker_engine.ProcessManager.shutdown_all(move pm)
+        let e2e_argv: Vec<str> = if std.os.target() is .Windows {
+            ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", "[Console]::Out.Write('blood-worker-ok')"]
+        } else {
+            ["/bin/sh", "-c", "printf blood-worker-ok"]
+        }
+        let e2e_cwd = if std.os.target() is .Windows { "C:\\" } else { "/" }
         let cmd = worker_proto.ToWorker.Start {
             id: "e2e-1",
-            argv: ["/bin/sh", "-c", "printf blood-worker-ok"],
-            cwd: "/",
+            argv: e2e_argv,
+            cwd: e2e_cwd,
             env: [],
             stdin: false,
             output_file: .None,
@@ -264,14 +274,13 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
         let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
         assert replies.len() == 1u64
         assert replies[0] is .Started { .. }
-        let saw_ok = false
+        let out_bytes = Vec.new<u8>()
         let saw_exit = false
-        for _t: u64 in 0u64..100u64 {
+        for _t: u64 in 0u64..500u64 {
             let evs = pm.poll(10000000u64)
             for i: u64 in 0u64..evs.len() {
                 if evs[i] is .Output { data, .. } {
-                    let txt = std.text.from_utf8(data)?
-                    if txt == "blood-worker-ok" { saw_ok = true }
+                    std.Vec.push_bytes(mut out_bytes, data.view_of())
                 }
                 if evs[i] is .Exit { code, .. } {
                     assert code == .Some(0i32)
@@ -280,7 +289,7 @@ test "in-process end-to-end: p2p_pair opencode-pair-token/1 + opencode-link-v1 +
             }
             if saw_exit { break }
         }
-        assert saw_ok
+        assert std.text.from_utf8(out_bytes)? == "blood-worker-ok"
         assert saw_exit
     }
 }
@@ -307,17 +316,9 @@ test "address parsing, PID file round-trip, and stdio incremental frame pop" {
         let exe = resolve_current_exe()
         assert !exe.is_empty()
 
-        let rand_b = std.sys.Random.bytes(6u64)?
-        let dir = "/tmp/opencode/worker-pid-test-${std.enc.hex_str(rand_b.view_of())}"
-        std.sys.Fs.make_dir_all(dir)?
-        defer {
-            let _ = try {
-                std.sys.Fs.remove_tree(dir)?
-                true
-            } catch {
-                std.sys.IoError { .. } => false
-            }
-        }
+        let td = std.r#test.TempDir.with_prefix("ocw-pid-")?
+        let dir = td.path().clone()
+        defer std.r#test.TempDir.close_quiet(move td)
         write_pid_file(dir, 42424u32)?
         assert read_pid_file(dir) == .Some(42424u32)
         remove_pid_file_if_mine(dir, 11111u32)
@@ -435,44 +436,11 @@ test "StreamDriver: control framing, 200 KiB bulk-write, ranged bulk-read, and b
     }
 }
 
-test "cli parsing: pubkey, add-server, remove-server, serve, and join --install" {
-    let p1 = parse_cli(["pubkey"])?
-    assert p1.cmd == CliCmd.Pubkey { json: false }
-
-    let p2 = parse_cli(["pubkey", "--json"])?
-    assert p2.cmd == CliCmd.Pubkey { json: true }
-
+test "cli parsing: remove-server, serve, join --install, and removed subcommands" {
     let pub_hex = "1111111111111111111111111111111111111111111111111111111111111111"
-    let a1 = parse_cli([
-        "--state", "/tmp/w",
-        "add-server",
-        "--pub", pub_hex.clone(),
-        "--relay", "wss://relay.example/ws",
-        "--name", "mac-studio",
-        "--device-id", "dev_1",
-        "--reload",
-    ])?
-    assert a1.state == .Some("/tmp/w")
-    assert a1.cmd == CliCmd.AddServer {
-        pub_hex: pub_hex.clone(),
-        relay: "wss://relay.example/ws",
-        name: "mac-studio",
-        device_id: .Some("dev_1"),
-        reload: true,
-        json: false,
-    }
 
-    let a2 = parse_cli(["add-server", "--pub", pub_hex.clone(), "--name", "box", "--no-reload", "--json"])?
-    assert a2.cmd == CliCmd.AddServer {
-        pub_hex: pub_hex.clone(),
-        relay: DEFAULT_RELAY_URL,
-        name: "box",
-        device_id: .None,
-        reload: false,
-        json: true,
-    }
-
-    let r1 = parse_cli(["remove-server", "--pub", pub_hex.clone()])?
+    let r1 = parse_cli(["--state", "/tmp/w", "remove-server", "--pub", pub_hex.clone()])?
+    assert r1.state == .Some("/tmp/w")
     assert r1.cmd == CliCmd.RemoveServer { pub_hex: .Some(pub_hex), name: .None, server: .None, reload: true, json: false }
 
     let r2 = parse_cli(["remove-server", "--name", "box", "--no-reload"])?
@@ -502,25 +470,54 @@ test "cli parsing: pubkey, add-server, remove-server, serve, and join --install"
     let j1 = parse_cli(["join", "ABEiM0RVZneImaq7zN3u_w", "--install", "--name", "gpu"])?
     assert j1.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .Some("gpu"), relay: DEFAULT_RELAY_URL, server: .None }
 
+    let bad_pub: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["pubkey"])?) } catch { e => .Err(e) }
+    assert bad_pub is .Err(_)
     let bad_add: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["add-server", "--name", "x"])?) } catch { e => .Err(e) }
     assert bad_add is .Err(_)
     let bad_rm: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["remove-server"])?) } catch { e => .Err(e) }
     assert bad_rm is .Err(_)
 }
 
-test "pubkey json format contains only public key fields and never secret seed" {
-    let seed: [u8; 32] = [0x99u8; 32]
-    let pub_key = std.crypto.ed25519_public(seed)
-    let seed_hex = std.enc.hex_32(seed)
-    let pub_hex = std.enc.hex_32(pub_key)
+test "v2 verify_signal_authed checks peer_id_hex and all four relay limits" {
+    provide { crypto.Unaudited } {
+        let seed: [u8; 32] = [0x42u8; 32]
+        let pk = crypto.Crypto.ed25519_public_key(seed)?
+        let pid_hex = std.enc.hex_32(p2p_core.mc_ed25519_peer_id(pk))
+        let ok_txt = "{\"type\":\"authed\",\"peer_id_hex\":\"${pid_hex}\",\"max_relay_data_bytes\":65536,\"max_tx_buf_bytes\":458752,\"rate_per_sec\":60,\"rate_burst\":120}"
+        assert verify_signal_authed(ok_txt, seed) is .Some(_)
 
-    let out = format_pubkey_json(pub_key, "dev-host", "linux/x64", worker_proto.WORKER_VERSION)
-    assert out.contains(pub_hex)
-    assert !out.contains("pubkey_b64url")
-    assert out.contains("\"hostname\":\"dev-host\"")
-    assert out.contains("\"platform\":\"linux/x64\"")
-    assert out.contains("\"version\":\"${worker_proto.WORKER_VERSION}\"")
-    assert !out.contains(seed_hex)
+        let wrong_pid = "{\"type\":\"authed\",\"peer_id_hex\":\"${std.enc.hex_32(pk)}\",\"max_relay_data_bytes\":65536,\"max_tx_buf_bytes\":458752,\"rate_per_sec\":60,\"rate_burst\":120}"
+        assert verify_signal_authed(wrong_pid, seed) is .None
+
+        let missing_lim = "{\"type\":\"authed\",\"peer_id_hex\":\"${pid_hex}\",\"max_relay_data_bytes\":65536}"
+        assert verify_signal_authed(missing_lim, seed) is .None
+
+        let small_data = "{\"type\":\"authed\",\"peer_id_hex\":\"${pid_hex}\",\"max_relay_data_bytes\":4096,\"max_tx_buf_bytes\":458752,\"rate_per_sec\":60,\"rate_burst\":120}"
+        assert verify_signal_authed(small_data, seed) is .None
+    }
+}
+
+test "remove_server_by_pub_or_peer_id matches raw pub and derived v2 peer_id" {
+    provide { std.sys.Host, crypto.Unaudited } {
+        let rand_b = std.sys.Random.bytes(6u64)?
+        let dir = "/tmp/opencode/worker-rm-test-${std.enc.hex_str(rand_b.view_of())}"
+        worker_engine.ensure_state_dir(dir)?
+        defer { let _ = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false } }
+
+        let pub_a = crypto.Crypto.ed25519_public_key([0x11u8; 32])?
+        let pub_b = crypto.Crypto.ed25519_public_key([0x22u8; 32])?
+        let pid_a = p2p_core.mc_ed25519_peer_id(pub_a)
+        let _ = worker_engine.upsert_server(dir, worker_engine.SavedHome { home_pub: pub_a, relays: ["ws://127.0.0.1:1/ws"], machine: "a", device_id: .None })?
+        let _ = worker_engine.upsert_server(dir, worker_engine.SavedHome { home_pub: pub_b, relays: ["ws://127.0.0.1:1/ws"], machine: "b", device_id: .None })?
+
+        assert remove_server_by_pub_or_peer_id(dir, pid_a)?
+        assert !remove_server_by_pub_or_peer_id(dir, pid_a)?
+        let rem1 = worker_engine.load_servers(dir)?
+        assert rem1.len() == 1u64 && rem1[0].home_pub == pub_b
+
+        assert remove_server_by_pub_or_peer_id(dir, pub_b)?
+        assert worker_engine.load_servers(dir)?.is_empty()
+    }
 }
 
 test "pre-handshake signaling reject hardening (PR #77826)" {
@@ -597,10 +594,19 @@ test "cli parsing: -- prefixed 22-char base64url token and token redaction" {
     }
 }
 
-test "service path escaping: systemd ExecStart and launchd XML" {
+test "service path escaping: systemd ExecStart, launchd XML, and Windows Run" {
     assert systemd_quote_arg("/home/alice/.local/state/opencode-link") == "/home/alice/.local/state/opencode-link"
     assert systemd_quote_arg("/home/a b/100%/$$HOME/\"q\"\\x") == "\"/home/a b/100%%/$$$$HOME/\\\"q\\\"\\\\x\""
     assert xml_escape("/Users/a&b/<c>\"d\"'e'") == "/Users/a&amp;b/&lt;c&gt;&quot;d&quot;&apos;e&apos;"
+    assert win_quote_arg("C:\\Users\\alice\\opencode-link.exe") == "C:\\Users\\alice\\opencode-link.exe"
+    assert win_quote_arg("") == "\"\""
+    assert win_quote_arg("C:\\Users\\Alice Smith\\opencode-link\\") == "\"C:\\Users\\Alice Smith\\opencode-link\\\\\""
+    assert win_quote_arg("a\\\"b c") == "\"a\\\\\\\"b c\""
+    assert windows_run_command(
+        "C:\\Windows",
+        "C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link\\bin\\opencode-link.exe",
+        "C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link",
+    ) == "C:\\Windows\\System32\\conhost.exe --headless \"C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link\\bin\\opencode-link.exe\" --state \"C:\\Users\\Alice Smith\\AppData\\Local\\opencode-link\" run"
 }
 
 test "relay helpers: normalize_relays, ws_dial_config_for, routing, and duplicate_login" {
@@ -700,6 +706,147 @@ test "StreamDriver: failed bulk-write discards trailing bytes, rejects bad contr
 
         drv.ctrl_tx_bytes = MAX_CTRL_TX_BYTES
         assert !drv.queue_control(worker_proto.FromWorker.Started { id: "p2", pid: 2u32 }, 16384u64)
+    }
+}
+
+test "StreamDriver: incremental attach replay stays below watermark and drains > 32 MiB encoded" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-attach-wm-")?
+        let ring_dir = std.path.join(td.path(), "ring")
+        let pm = worker_engine.ProcessManager.with_output_dir(ring_dir.clone())
+        let drv = StreamDriver.new()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+        defer worker_engine.ProcessManager.shutdown_all(move pm)
+        defer StreamDriver.close(move drv)
+
+        // 25 MiB raw -> ~33.3 MiB base64 (> MAX_CTRL_TX_BYTES = 32 MiB).
+        let disk = worker_engine.DiskOutput.with_default_limit(std.path.join(ring_dir, "proc-0"))
+        let block = Vec.with_capacity<u8>(65536u64)
+        for _ in 0u64..65536u64 { block.push(66u8) }
+        for _ in 0u64..400u64 {
+            let _ = disk.append(worker_proto.OutputStream.Stdout, block.view_of())
+        }
+        let total_raw = disk.end_offset()
+        assert total_raw == 25u64 * 1024u64 * 1024u64
+        pm.procs.push(worker_engine.ManagedProcess {
+            id: "huge",
+            pid: 99u32,
+            child: Option.None,
+            stdin_open: false,
+            stdin_queue: Vec.new<worker_engine.PendingStdin>(),
+            stdin_queued_bytes: 0u64,
+            signaled: false,
+            exited: true,
+            exit_code: .Some(0i32),
+            exit_signal: .None,
+            total_bytes: total_raw,
+            buffered_bytes: 0u64,
+            chunks: Vec.new<worker_engine.OutputChunk>(),
+            disk_output: Option.Some(move disk),
+            attached: false,
+            replay_cursor: .None,
+            output_file_path: .None,
+            output_file_fd: Option.None,
+            output_lines: 0u64,
+            output_error: .None,
+        })
+
+        let attach_raw = std.bytes.of_str("{\"type\":\"attach\",\"id\":\"huge\",\"from\":0}")
+        let attach_frame = worker_proto.encode_length_prefixed(attach_raw.view_of(), worker_proto.LINK_MAX_MESSAGE)?
+        assert drv.on_control_bytes(mut pm, attach_frame.view_of(), 65497u64) == ControlStep.Ok
+        assert pm.has_pending_replay()
+
+        // Repeatedly pumping without draining must stall at the 4 MiB watermark, never hitting 32 MiB.
+        for _ in 0u64..10u64 {
+            assert drv.pump_replays(mut pm, 65497u64)
+            assert drv.ctrl_tx_bytes <= CTRL_REPLAY_WATERMARK_BYTES + 65536u64
+        }
+        assert pm.has_pending_replay()
+
+        // Draining ctrl_tx lets the full > 32 MiB encoded stream finish cleanly.
+        let total_wire: u64 = 0u64
+        for _ in 0u64..200u64 {
+            while drv.ctrl_tx_head < drv.ctrl_tx.len() {
+                let n = drv.ctrl_tx[drv.ctrl_tx_head].len()
+                total_wire += n
+                drv.ctrl_tx_head += 1u64
+                drv.ctrl_tx_bytes = drv.ctrl_tx_bytes.saturating_sub(n)
+            }
+            drv.compact_ctrl_tx()
+            if !pm.has_pending_replay() { break }
+            assert drv.pump_replays(mut pm, 65497u64)
+            assert drv.ctrl_tx_bytes <= CTRL_REPLAY_WATERMARK_BYTES + 65536u64
+        }
+        assert !pm.has_pending_replay()
+        assert total_wire > MAX_CTRL_TX_BYTES
+    }
+}
+
+test "service install: error paths, atomic copy_service_binary, and unchanged reload check" {
+    provide { std.sys.Host } {
+        let td = std.r#test.TempDir.with_prefix("ocw-svc-")?
+        let base = td.path().clone()
+        let flavor = std.path.host_flavor()
+        defer {
+            let _ = try { td.close()?; true } catch { std.sys.IoError { .. } => false }
+        }
+
+        let src_a = std.path.join_in(flavor, base, "src-a")
+        let src_b = std.path.join_in(flavor, base, "src-b")
+        let dst = std.path.join_in(flavor, base, "dst")
+        let missing = std.path.join_in(flavor, base, "missing")
+        std.sys.Fs.write(src_a, std.bytes.of_str("binary-v1"))?
+        std.sys.Fs.write(src_b, std.bytes.of_str("binary-v2-longer"))?
+
+        let staged = "${dst}.new.${std.sys.Process.pid()}"
+        assert stage_service_binary(src_a, staged)
+        assert publish_staged_binary(staged, dst)
+        assert !std.sys.Fs.exists(staged)?
+        assert files_equal_bytes(src_a, dst)
+        assert files_equal_bytes(dst, dst)
+        assert !files_equal_bytes(src_b, dst)
+        assert !files_equal_bytes(missing, dst)
+
+        // Failed staging must preserve existing dst and leave no staging file behind.
+        assert !stage_service_binary(missing, staged)
+        assert files_equal_bytes(src_a, dst)
+        assert !std.sys.Fs.exists(staged)?
+
+        // Unchanged reload predicate requires all three: installed, running, matching bytes.
+        assert should_reload_instead_of_reinstall(ServiceState { installed: true, running: true }, src_a, dst)
+        assert !should_reload_instead_of_reinstall(ServiceState { installed: false, running: true }, src_a, dst)
+        assert !should_reload_instead_of_reinstall(ServiceState { installed: true, running: false }, src_a, dst)
+        assert !should_reload_instead_of_reinstall(ServiceState { installed: true, running: true }, src_b, dst)
+
+        // install_service returns Err on missing binary (before touching any user service file).
+        let state1 = std.path.join_in(flavor, base, "state1")
+        assert install_service(state1, missing) is .Err(_)
+
+        // install_service returns Err when <state>/bin cannot be created (blocked by a file).
+        let state2 = std.path.join_in(flavor, base, "state2")
+        std.sys.Fs.make_dir_all(state2)?
+        std.sys.Fs.write(std.path.join_in(flavor, state2, "bin"), std.bytes.of_str("blocker"))?
+        assert install_service(state2, src_a) is .Err(_)
+    }
+}
+
+test "effective_stun_addr and classify_direct_close pre-auth vs authed" {
+    provide { std.sys.Host } {
+        let def = P2pRunOptions { enable_udp: true, stun_addr: DEFAULT_STUN_ADDR }
+        assert effective_stun_addr(def, DEFAULT_RELAY_URL) == DEFAULT_STUN_ADDR
+        assert effective_stun_addr(def, "wss://relay.internal/ws") == ""
+        let custom = P2pRunOptions { enable_udp: true, stun_addr: "stun.internal:3478" }
+        assert effective_stun_addr(custom, "wss://relay.internal/ws") == "stun.internal:3478"
+
+        let logger = WorkerLogger.stderr()
+        let rev = http.WsClosed.Clean(http.WsClose.try_new(DIRECT_CLOSE_REVOKED, "revoked")?)
+        let wr = http.WsClosed.Clean(http.WsClose.try_new(DIRECT_CLOSE_WRONG_ROLE, "wrong-role")?)
+        assert classify_direct_close(rev, false, "m1", logger) == DirectStepOutcome.Disconnected
+        assert classify_direct_close(wr, false, "m1", logger) == DirectStepOutcome.Disconnected
+        assert classify_direct_close(rev, true, "m1", logger) == DirectStepOutcome.Revoked { reason: "removed" }
+        assert classify_direct_close(wr, true, "m1", logger) == DirectStepOutcome.Revoked { reason: "wrong-role" }
     }
 }
 

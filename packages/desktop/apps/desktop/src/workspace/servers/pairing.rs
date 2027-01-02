@@ -66,7 +66,7 @@ fn step_redeem(url: &str, outcome: Result<SecretString, bool>, expired: &mut boo
 #[cfg(target_arch = "wasm32")]
 async fn redeem_in_turn(link: &Link) -> Redeemed {
     let mut expired = false;
-    for url in &link.urls {
+    for url in link.urls.iter().take(MAX_REDEEM_URLS) {
         let outcome = connect(url, &link.code).await;
         if let Some(redeemed) = step_redeem(url, outcome, &mut expired) {
             return redeemed;
@@ -78,7 +78,7 @@ async fn redeem_in_turn(link: &Link) -> Redeemed {
 #[cfg(not(target_arch = "wasm32"))]
 fn redeem_at_once(link: &Link) -> Redeemed {
     let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<SecretString, bool>)>();
-    for (i, url) in link.urls.iter().enumerate() {
+    for (i, url) in link.urls.iter().take(MAX_REDEEM_URLS).enumerate() {
         let (tx, url, code) = (tx.clone(), url.clone(), link.code.clone());
         std::thread::spawn(move || {
             tx.send((i, opencode_kit::async_task::block_on_fast(connect(&url, &code)))).ok();
@@ -131,6 +131,7 @@ fn redeem_at_once(link: &Link) -> Redeemed {
 }
 
 /// Maximum response body accepted from `/auth/connect/<code>` (matching `opencode_kit::pairing`).
+const MAX_REDEEM_URLS: usize = 16;
 const MAX_REDEEM_BYTES: u64 = 64 << 10;
 
 #[derive(serde::Deserialize)]
@@ -148,7 +149,7 @@ pub(super) fn is_loopback(base: &str) -> bool {
     };
     let host = host.strip_suffix('.').unwrap_or(host);
     host.eq_ignore_ascii_case("localhost")
-        || (host.len() > 10 && host[host.len() - 10..].eq_ignore_ascii_case(".localhost"))
+        || (host.len() > 10 && host.as_bytes()[host.len() - 10..].eq_ignore_ascii_case(b".localhost"))
         || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
             std::net::IpAddr::V4(v4) => v4.is_loopback(),
             std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
@@ -336,7 +337,11 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
             return P2pPairOutcome::Done(Event::SubmitFailed { attempt, error: Error::Redeem(msg) });
         }
     };
-    let relays = super::p2p_identity::default_relays();
+    let relays = if link.relays.is_empty() {
+        super::p2p_identity::default_relays()
+    } else {
+        link.relays.clone()
+    };
     let hostname = super::p2p_identity::local_hostname();
     let platform = super::p2p_identity::local_platform();
     let code = link.code.clone();
@@ -373,7 +378,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     };
 
     let p2p_srv = opencode_kit::client::Server::p2p(opencode_kit::client::P2pServerConfig::new(
-        enrolled.server_pub,
+        enrolled.server_peer_id,
         enrolled.relay_urls.clone(),
         seed,
     ));
@@ -399,7 +404,7 @@ async fn try_pair_p2p(attempt: u64, link: &Link) -> P2pPairOutcome {
     P2pPairOutcome::Done(Event::SubmitSucceeded {
         attempt,
         http: Http {
-            url: format!("p2p://{}", enrolled.server_pub_hex),
+            url: format!("p2p://{}", enrolled.server_peer_id_hex),
             username: None,
             password: None,
             relays: Some(enrolled.relay_urls),
@@ -474,7 +479,7 @@ pub(super) async fn pair(
         // link and never reuse a token redeemed at a different endpoint.
         match last.filter(|(c, p)| c == value && p.url == url) {
             Some((code, paired)) => PairPlan::Reuse(code, paired),
-            None => PairPlan::Redeem(Link { code: value.to_owned(), urls: vec![url], name: None }),
+            None => PairPlan::Redeem(Link { code: value.to_owned(), urls: vec![url], relays: Vec::new(), name: None }),
         }
     } else {
         match prepare_pair(value, last) {

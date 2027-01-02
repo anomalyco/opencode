@@ -34,7 +34,7 @@ priv fn close_signal_watcher_opt(move w_opt: Option<std.sys.SignalWatcher>) need
 
 pub fn main() fails { std.sys.IoError } {
     provide { std.sys.Host } {
-        provide { crypto.awslc.Sys, crypto.awslc.Live, tls.Unaudited, http.DnsLookup } {
+        provide { crypto.awslc.Sys, crypto.awslc.Live, dtls.awslc.Sys, dtls.awslc.Live, tls.Unaudited, http.DnsLookup } {
             let args = std.os.args()
             let parsed_res: Option<ParsedCli> = try { Option.Some(parse_cli(args.view_of())?) } catch {
                 CliError.BadArgs { message } => {
@@ -56,54 +56,6 @@ pub fn main() fails { std.sys.IoError } {
                     }
                     std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
                 }
-                .Pubkey { json } => {
-                    let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
-                    }
-                    let seed = try { worker_engine.load_or_create_identity(dir)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: failed to load or create identity.key"); std.sys.Process.exit(1u8); return () }
-                    }
-                    let pub_key = try { crypto.Crypto.ed25519_public_key(seed)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: failed to derive ed25519 public key"); std.sys.Process.exit(1u8); return () }
-                    }
-                    let out = if json {
-                        format_pubkey_json(pub_key, system_hostname(), platform_name(), worker_proto.WORKER_VERSION)
-                    } else {
-                        "${std.enc.hex_32(pub_key)}\n"
-                    }
-                    std.sys.Stdio.write_out(std.bytes.of_str(out).view_of())?
-                }
-                .AddServer { pub_hex, relay, name, device_id, reload, json } => {
-                    let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
-                    }
-                    let server_pub = try { worker_engine.parse_hex_32(pub_hex)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: invalid --pub (expected 64 hex characters)"); std.sys.Process.exit(1u8); return () }
-                    }
-                    let _ = try { worker_engine.load_or_create_identity(dir)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: failed to load or create identity.key"); std.sys.Process.exit(1u8); return () }
-                    }
-                    let entry = worker_engine.SavedHome {
-                        home_pub: server_pub,
-                        relays: [relay.clone()],
-                        machine: name.clone(),
-                        device_id: device_id.clone(),
-                    }
-                    let _ = try { worker_engine.upsert_server(dir, entry)? } catch {
-                        _ => { std.sys.Stdio.eprintln("error: failed to save servers.json"); std.sys.Process.exit(1u8); return () }
-                    }
-                    worker_engine.clear_refused(dir)
-                    let reloaded = if reload { signal_reload_daemon(dir) } else { false }
-                    let norm_pub = std.enc.hex_32(server_pub)
-                    if json {
-                        let rel_s = if reloaded { "true" } else { "false" }
-                        let s = "{\"ok\":true,\"pub\":${json_quote(norm_pub)},\"name\":${json_quote(name)},\"relay\":${json_quote(relay)},\"reloaded\":${rel_s}}\n"
-                        std.sys.Stdio.write_out(std.bytes.of_str(s).view_of())?
-                    } else {
-                        let suffix = if reloaded { " (daemon reloaded)" } else { "" }
-                        std.sys.Stdio.eprintln("Saved server ${name} (${norm_pub})${suffix}.")
-                    }
-                }
                 .RemoveServer { pub_hex, name, server, reload, json } => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
@@ -112,7 +64,7 @@ pub fn main() fails { std.sys.IoError } {
                         let server_pub = try { worker_engine.parse_hex_32(pk)? } catch {
                             _ => { std.sys.Stdio.eprintln("error: invalid --pub (expected 64 hex characters)"); std.sys.Process.exit(1u8); return () }
                         }
-                        try { worker_engine.remove_server_by_pub(dir, server_pub)? } catch {
+                        try { remove_server_by_pub_or_peer_id(dir, server_pub)? } catch {
                             _ => { std.sys.Stdio.eprintln("error: failed to update servers.json"); std.sys.Process.exit(1u8); return () }
                         }
                     } else if name is .Some(nm) {
@@ -171,10 +123,22 @@ pub fn main() fails { std.sys.IoError } {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
-                    install_service(dir, resolve_current_exe())
+                    if install_service(dir, resolve_current_exe()) is .Err(msg) {
+                        std.sys.Stdio.eprintln("error: ${msg}")
+                        std.sys.Process.exit(1u8)
+                    }
                 }
                 .Uninstall => {
-                    uninstall_service()
+                    let dir_opt: Option<str> = try {
+                        .Some(worker_engine.resolve_state_dir(parsed.state)?)
+                    } catch {
+                        worker_engine.StateError.NoStateDir
+                        | worker_engine.StateError.Io { .. }
+                        | worker_engine.StateError.InvalidIdentity
+                        | worker_engine.StateError.InvalidHome { .. }
+                        | worker_engine.StateError.Locked => .None
+                    }
+                    uninstall_service(dir_opt)
                 }
                 .Join { input, install, name, relay, server } => {
                     let raw_input = if input is .Some(s) {
@@ -256,7 +220,10 @@ pub fn main() fails { std.sys.IoError } {
                                 worker_engine.clear_refused(dir)
                                 std.sys.Stdio.eprintln("Paired as ${assigned}.")
                                 if install {
-                                    install_service(dir, resolve_current_exe())
+                                    if install_or_reload_service(dir, resolve_current_exe()) is .Err(msg) {
+                                        std.sys.Stdio.eprintln("error: ${msg}")
+                                        std.sys.Process.exit(1u8)
+                                    }
                                 } else {
                                     let _ = signal_reload_daemon(dir)
                                 }
@@ -297,13 +264,20 @@ pub fn main() fails { std.sys.IoError } {
                         }
                         return ()
                     }
-                    let logger = WorkerLogger.both(dir) catch {
+                    let logger = WorkerLogger.open_with_cap(dir, MAX_LOG_BYTES, !stderr_is_worker_log()) catch {
                         std.sys.IoError { .. } => WorkerLogger.stderr()
                     }
                     // Open signal watcher BEFORE writing worker.pid and spawning PoolTasks threads so SIGHUP
                     // cannot arrive before it is blocked/handled and Linux threads inherit the blocked mask.
+                    // Skip Hup on Windows: SetConsoleCtrlHandler maps CTRL_LOGOFF_EVENT to Hup, and reloads
+                    // use the 2s servers_file_stamp poll instead.
+                    let watched: Vec<std.sys.Signal> = if std.os.target() is .Windows {
+                        [std.sys.Signal.Int, std.sys.Signal.Term]
+                    } else {
+                        [std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup]
+                    }
                     let sig_res: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
-                        .Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?)
+                        .Ok(std.sys.Signals.open(watched)?)
                     } catch {
                         e => .Err(e)
                     }

@@ -1,4 +1,4 @@
-/// Native `blood-p2p` transport + `opencode-pair-token/1` joiner & multi-server `opencode-link/1` runner.
+/// Native `blood-p2p` transport + `opencode-pair-token/2` joiner & multi-server `opencode-link/1` runner.
 ///
 /// Imports `p2p_pair`, `p2p_conn`, `p2p_relay`, `p2p_ice`, `p2p_stun`, and `p2p_core` directly
 /// in pure Blood. Connects to Anomaly's `p2p-relay` (`wss://p2p.anoma.ly/ws`) via `http.WsConn`
@@ -41,6 +41,16 @@ pub const DUPLICATE_LOGIN_BACKOFF_MS: u64 = 5000u64
 pub const LINK_HEALTHY_NS: u64 = 10u64 * 1000000000u64
 pub const RELAY_HEALTHY_NS: u64 = 10u64 * 1000000000u64
 priv const MAX_RELAY_POLL_BURST: u64 = 16u64
+
+/// Skips `DEFAULT_STUN_ADDR` when dialing a custom relay so self-hosted/private deployments do not
+/// leak STUN probes to the default public server (matching `p2p_pair_join`). An explicit custom
+/// `--stun` address is still honored.
+pub fn effective_stun_addr(opts: P2pRunOptions, relay_url: str) -> str {
+    if relay_url != DEFAULT_RELAY_URL && opts.stun_addr == DEFAULT_STUN_ADDR {
+        return ""
+    }
+    opts.stun_addr.clone()
+}
 
 pub fn is_direct_path(mode: p2p_core.PathMode) -> bool {
     mode is .DirectV4 || mode is .DirectV6 || mode is .DirectLan
@@ -183,30 +193,83 @@ priv fn ws_poll_event(
     }
 }
 
-/// Signs `"blood-p2p.v1.sig-auth" || nonce` and returns the JSON `auth` frame for the relay.
+/// Removes a saved server matching either its raw 32-byte Ed25519 `home_pub` or its derived
+/// blood-p2p v2 hashed `peer_id`. Returns `true` if at least one entry was removed.
+pub fn remove_server_by_pub_or_peer_id(
+    state_dir: str,
+    target: [u8; 32],
+) -> bool needs { std.sys.Fs, crypto.Crypto } fails { worker_engine.StateError } {
+    let list = worker_engine.load_servers(state_dir)?
+    let kept = Vec.with_capacity<worker_engine.SavedHome>(list.len())
+    let removed = false
+    for i: u64 in 0u64..list.len() {
+        let s = list[i]
+        if s.home_pub == target || p2p_core.mc_ed25519_peer_id(s.home_pub) == target {
+            removed = true
+        } else {
+            kept.push(s.clone())
+        }
+    }
+    if removed {
+        worker_engine.save_servers(state_dir, kept.view_of())?
+    }
+    removed
+}
+
+/// Signs `"blood-p2p.v2.sig-auth" || 0x00 || 0x01 || nonce[32]` and returns the v2 JSON `auth` frame.
 priv fn build_signal_auth_json(
     nonce_hex: str,
     identity_seed: [u8; 32],
 ) -> str needs { crypto.Crypto } fails { P2pWorkerError } {
-    let nonce = try { std.enc.hex_decode_vec(nonce_hex)? } catch {
-        std.Malformed { .. } => {
-            fail P2pWorkerError.SignalAuth { message: "malformed relay nonce" }
-        }
+    if nonce_hex.len() != 64u64 {
+        fail P2pWorkerError.SignalAuth { message: "malformed relay nonce" }
     }
-    let pre = std.bytes.Bytes.with_capacity(21u64 + nonce.len())
-    pre.push_str("blood-p2p.v1.sig-auth")
-    pre.push_bytes(nonce.view_of())
-    let sig = try {
-        crypto.Crypto.ed25519_sign(identity_seed, pre.view_of())?
-    } catch {
-        _ => { fail P2pWorkerError.SignalAuth { message: "ed25519 sign failed" } }
+    let nonce: [u8; 32] = [0u8; 32]
+    let ok = try { std.enc.hex_decode(nonce_hex, mut nonce)? == 32u64 } catch {
+        std.Malformed { .. } => false
     }
+    if !ok {
+        fail P2pWorkerError.SignalAuth { message: "malformed relay nonce" }
+    }
+    defer p2p_core.mc_wipe(mut nonce)
+    let sig = p2p_relay.mr_sig_sign_challenge(identity_seed, nonce)
     let pub_key = try {
         crypto.Crypto.ed25519_public_key(identity_seed)?
     } catch {
         _ => { fail P2pWorkerError.SignalAuth { message: "ed25519 pubkey failed" } }
     }
-    "{\"type\":\"auth\",\"peer_key_hex\":\"${std.enc.hex_32(pub_key)}\",\"sig_hex\":\"${std.enc.hex_str(sig)}\"}"
+    let m = p2p_relay.mr_sig_msg("auth")
+    m.sig_alg = .Some(p2p_core.MC_SIG_ALG_ED25519.to_u64())
+    m.pub_key_hex = .Some(std.enc.hex_32(pub_key))
+    m.sig_hex = .Some(std.enc.hex_str(sig))
+    std.json.encode(m)
+}
+
+/// Strictly validates a v2 `authed` signaling reply: verifies `peer_id_hex` matches this
+/// identity's hashed v2 `peer_id` and that all four relay limit fields are present and in range.
+pub fn verify_signal_authed(
+    txt: str,
+    identity_seed: [u8; 32],
+) -> Option<p2p_relay.RelayLimits> needs { crypto.Crypto } {
+    if txt.len() > p2p_relay.MR_SIG_MAX_JSON_BYTES { return .None }
+    let msg: p2p_relay.SigMsg = std.json.decode<p2p_relay.SigMsg>(txt) catch {
+        std.json.Bad { .. } => return .None
+    }
+    if msg.kind != "authed" { return .None }
+    let .Some(pid_hex) = msg.peer_id_hex else { return .None }
+    if pid_hex.len() != 64u64 { return .None }
+    let pid: [u8; 32] = [0u8; 32]
+    let ok = try { std.enc.hex_decode(pid_hex, mut pid)? == 32u64 } catch {
+        std.Malformed { .. } => false
+    }
+    if !ok { return .None }
+    let pub_key = p2p_core.mc_ed25519_public(identity_seed)
+    let expected_pid = p2p_core.mc_ed25519_peer_id(pub_key)
+    if !p2p_core.mc_ct_eq(pid, expected_pid) { return .None }
+    match p2p_relay.mr_sig_parse_authed_limits(msg) {
+        .Ok(limits) => .Some(limits),
+        .Err(_) => .None,
+    }
 }
 
 /// Connects to a `p2p-relay` WebSocket and completes the Ed25519 challenge-auth handshake.
@@ -265,7 +328,11 @@ pub fn signal_connect_and_auth(
             if msg is .Text(txt) {
                 let .Some(doc) = decode_json_opt(txt) else { continue }
                 if doc.get_view("type") is .Some(tv) {
-                    if tv.as_str() == .Some("authed") { return ws }
+                    if tv.as_str() == .Some("authed") {
+                        if verify_signal_authed(txt, identity_seed) is .Some(_) { return ws }
+                        ws.abort()
+                        fail P2pWorkerError.SignalAuth { message: "relay returned invalid authed frame" }
+                    }
                     if tv.as_str() == .Some("error") {
                         ws.abort()
                         fail P2pWorkerError.SignalAuth { message: "relay rejected auth" }
@@ -284,32 +351,23 @@ pub fn signal_connect_and_auth(
 
 @derive(Copy, std.Eq)
 pub struct LookupHit {
-    pub host_pub: [u8; 32],
-    pub lookup_pub: [u8; 32],
+    pub peer_id: [u8; 32],
+    pub lookup_id: [u8; 32],
 }
 
-priv fn verify_pair_found_sig(
-    lookup_pub: [u8; 32],
-    seq: u64,
-    status_byte: u8,
-    host_pub: [u8; 32],
-    sig: [u8; 64],
-) -> bool needs { crypto.Crypto } {
-    let pre = std.bytes.Bytes.with_capacity(63u64)
-    pre.push_str("blood-p2p.v1.pair-pub")
-    pre.push_byte(0u8)
-    pre.push_u64_be(seq)
-    pre.push_byte(status_byte)
-    pre.push_bytes(host_pub)
-    crypto.Crypto.ed25519_verify(lookup_pub, pre.view_of(), sig)
+priv fn decode_hex_bounded(hex: str, max_bytes: u64) -> Option<Vec<u8>> {
+    if hex.is_empty() || (hex.len() & 1u64) != 0u64 || hex.len() > max_bytes * 2u64 { return .None }
+    let raw = try { std.enc.hex_decode_vec(hex)? } catch { std.Malformed { .. } => return .None }
+    if raw.is_empty() || raw.len() > max_bytes { return .None }
+    .Some(raw)
 }
 
-/// Queries `pair_lookup` on an authenticated relay WebSocket for a derived `lookup_pub`.
+/// Queries v2 `pair_lookup` on an authenticated relay WebSocket for a derived hashed `lookup_id`.
 pub fn signal_pair_lookup(
     mut ws: http.WsConn,
-    lookup_pub: [u8; 32],
+    lookup_id: [u8; 32],
 ) -> LookupHit needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
-    let req = "{\"type\":\"pair_lookup\",\"lookup_pub_hex\":\"${std.enc.hex_32(lookup_pub)}\"}"
+    let req = "{\"type\":\"pair_lookup\",\"lookup_id_hex\":\"${std.enc.hex_32(lookup_id)}\"}"
     let _ = try { ws.send_text(req, deadline_after_ms(5000u64))? } catch {
         _ => { fail P2pWorkerError.Disconnected { message: "failed to send pair_lookup" } }
     }
@@ -325,22 +383,45 @@ pub fn signal_pair_lookup(
                 let .Some(tv) = doc.get_view("type") else { continue }
                 if tv.as_str() == .Some("error") { break }
                 if tv.as_str() == .Some("pair_found") {
-                    let .Some(pk_v) = doc.get_view("peer_key_hex") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(li_v) = doc.get_view("lookup_id_hex") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(alg_v) = doc.get_view("sig_alg") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(lp_v) = doc.get_view("lookup_pub_hex") else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(pid_v) = doc.get_view("peer_id_hex") else { fail P2pWorkerError.BadLookupSig }
                     let .Some(st_v) = doc.get_view("status") else { fail P2pWorkerError.BadLookupSig }
                     let .Some(sq_v) = doc.get_view("seq") else { fail P2pWorkerError.BadLookupSig }
                     let .Some(sg_v) = doc.get_view("sig_hex") else { fail P2pWorkerError.BadLookupSig }
-                    let .Some(pk_s) = pk_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(li_s) = li_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(alg_raw) = alg_v.as_u64() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(lp_s) = lp_v.as_str() else { fail P2pWorkerError.BadLookupSig }
+                    let .Some(pid_s) = pid_v.as_str() else { fail P2pWorkerError.BadLookupSig }
                     let .Some(st_s) = st_v.as_str() else { fail P2pWorkerError.BadLookupSig }
                     let .Some(seq) = sq_v.as_u64() else { fail P2pWorkerError.BadLookupSig }
                     let .Some(sg_s) = sg_v.as_str() else { fail P2pWorkerError.BadLookupSig }
-                    let host_pub: [u8; 32] = [0u8; 32]
-                    let sig: [u8; 64] = [0u8; 64]
-                    let ok1 = try { std.enc.hex_decode(pk_s, mut host_pub)? == 32u64 } catch { std.Malformed { .. } => false }
-                    let ok2 = try { std.enc.hex_decode(sg_s, mut sig)? == 64u64 } catch { std.Malformed { .. } => false }
-                    if !ok1 || !ok2 { fail P2pWorkerError.BadLookupSig }
+                    if alg_raw > 255u64 || li_s.len() != 64u64 || pid_s.len() != 64u64 {
+                        fail P2pWorkerError.BadLookupSig
+                    }
+                    let sig_alg = alg_raw.to_u8()
+                    if !p2p_core.mc_sig_alg_supported(sig_alg) { fail P2pWorkerError.BadLookupSig }
+                    let got_li: [u8; 32] = [0u8; 32]
+                    let peer_id: [u8; 32] = [0u8; 32]
+                    let ok_li = try { std.enc.hex_decode(li_s, mut got_li)? == 32u64 } catch { std.Malformed { .. } => false }
+                    let ok_pid = try { std.enc.hex_decode(pid_s, mut peer_id)? == 32u64 } catch { std.Malformed { .. } => false }
+                    if !ok_li || !ok_pid { fail P2pWorkerError.BadLookupSig }
+                    if !p2p_core.mc_ct_eq(got_li, lookup_id) { fail P2pWorkerError.BadLookupSig }
+                    let .Some(lookup_pub) = decode_hex_bounded(lp_s, p2p_core.MC_MAX_PUBKEY_BYTES) else {
+                        fail P2pWorkerError.BadLookupSig
+                    }
+                    let .Some(sig) = decode_hex_bounded(sg_s, p2p_core.MC_MAX_SIG_BYTES) else {
+                        fail P2pWorkerError.BadLookupSig
+                    }
+                    let derived_li = p2p_core.mc_peer_id(sig_alg, lookup_pub.view_of())
+                    if !p2p_core.mc_ct_eq(derived_li, lookup_id) { fail P2pWorkerError.BadLookupSig }
                     let sb: u8 = if st_s == "open" { 1u8 } else if st_s == "used" { 2u8 } else if st_s == "closed" { 3u8 } else { fail P2pWorkerError.BadLookupSig }
-                    if !verify_pair_found_sig(lookup_pub, seq, sb, host_pub, sig) { fail P2pWorkerError.BadLookupSig }
-                    if sb == 1u8 { return LookupHit { host_pub, lookup_pub } }
+                    let pre = p2p_relay.mr_pair_sign_msg(sig_alg, seq, sb, peer_id)
+                    if !p2p_core.mc_verify_id_sig(sig_alg, lookup_pub.view_of(), pre, sig.view_of()) {
+                        fail P2pWorkerError.BadLookupSig
+                    }
+                    if sb == 1u8 { return LookupHit { peer_id, lookup_id } }
                     if sb == 2u8 { fail P2pWorkerError.LookupUsed }
                     if sb == 3u8 { fail P2pWorkerError.LookupClosed }
                 }
@@ -410,8 +491,8 @@ pub fn is_duplicate_login_text(txt: str) -> bool {
 
 priv fn format_signal_body(kind: str, peer_pub: [u8; 32], protocol: str, sdp_or_cand: str) -> str {
     let to_hex = std.enc.hex_32(peer_pub)
-    if kind == "offer" {
-        "{\"type\":\"offer\",\"to\":\"${to_hex}\",\"protocol\":${json_quote(protocol)},\"sdp\":${json_quote(sdp_or_cand)}}"
+    if kind == "offer" || kind == "ice_restart" {
+        "{\"type\":\"${kind}\",\"to\":\"${to_hex}\",\"protocol\":${json_quote(protocol)},\"sdp\":${json_quote(sdp_or_cand)}}"
     } else if kind == "answer" {
         "{\"type\":\"answer\",\"to\":\"${to_hex}\",\"sdp\":${json_quote(sdp_or_cand)}}"
     } else {
@@ -463,7 +544,7 @@ priv fn drain_udp_into_conn(
     peer_pub: [u8; 32],
     protocol: str,
     mut events_out: Vec<p2p_conn.ConnEvent>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, dtls.Dtls } fails { P2pWorkerError } {
     let .Some(u) = udp_opt else { return () }
     for _ in 0u64..WORKER_MAX_UDP_DRAIN {
         let got_res: Result<Option<(p2p_core.SocketAddr, u64)>, std.sys.IoError> = try {
@@ -521,7 +602,7 @@ priv fn init_udp_and_candidates(
     }
 }
 
-priv fn make_p2p_conn(identity_seed: [u8; 32], expected_peer: [u8; 32], protocol: str) -> Option<(p2p_conn.P2pConn, str)> needs { std.sys.Clock, std.sys.Random } {
+priv fn make_p2p_conn(identity_seed: [u8; 32], expected_peer_id: [u8; 32], protocol: str) -> Option<(p2p_conn.P2pConn, str)> needs { std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls } {
     let cid = p2p_core.ConnId { slot: 1u32, gen: 1u64 }
     let .Some(r1) = random_32() else { return .None }
     let .Some(r2) = random_32() else {
@@ -534,7 +615,7 @@ priv fn make_p2p_conn(identity_seed: [u8; 32], expected_peer: [u8; 32], protocol
         | (r1[20].to_u64() << 24) | (r1[21].to_u64() << 16) | (r1[22].to_u64() << 8) | r1[23].to_u64()
     for i: u64 in 0u64..32u64 { r1[i] = 0u8 }
     let cfg = p2p_conn.mn_config(cid, identity_seed, true, ufrag, pwd, tie)
-    cfg.expected_peer_key = .Some(expected_peer)
+    cfg.expected_peer_id = .Some(expected_peer_id)
     cfg.protocol = protocol.clone()
     let conn = p2p_conn.mn_new(cfg, r2, now_unix_secs(), now_mono_ns())
     for i: u64 in 0u64..32u64 { r2[i] = 0u8 }
@@ -552,7 +633,7 @@ priv fn signal_from_matches(doc: view std.json.Value, peer_pub: [u8; 32], requir
 
 /// Validates a pre-handshake signaling `reject` frame against the expected peer, protocol, and offer.
 ///
-/// The `p2p-relay` authenticates every peer's Ed25519 key during `"blood-p2p.v1.sig-auth"` and
+/// The `p2p-relay` authenticates every peer's Ed25519 key during `"blood-p2p.v2.sig-auth"` and
 /// overwrites `"from"` with the authenticated sender's public key before forwarding. Requiring
 /// `"from" == peer_pub` + matching `"protocol"` + matching optional `"nonce"`/`"ufrag"` + pre-handshake
 /// phase (`Init`/`Connecting` and `!dtls_authed`) blocks foreign peers, cross-protocol frames,
@@ -601,7 +682,7 @@ priv fn handle_signal_text(
     offer_ufrag: str,
     dtls_authed: bool,
     mut evs: Vec<p2p_conn.ConnEvent>,
-) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, dtls.Dtls } fails { P2pWorkerError } {
     let .Some(doc) = decode_json_opt(txt) else { return false }
     let .Some(tv) = doc.get_view("type") else { return false }
     if tv.as_str() == .Some("answer") {
@@ -641,7 +722,7 @@ priv fn close_p2p_conn_best_effort(
     peer_pub: [u8; 32],
     protocol: str,
     mut evs: Vec<p2p_conn.ConnEvent>,
-) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, dtls.Dtls } {
     let acts = p2p_conn.mn_abort(mut conn, reason)
     let close_res: Result<(), P2pWorkerError> = try {
         dispatch_p2p_actions(acts, mut ws, udp_opt, peer_pub, protocol, mut evs)?
@@ -652,13 +733,13 @@ priv fn close_p2p_conn_best_effort(
     let _ = close_res
 }
 
-/// Complete 1-RTT `opencode-pair-token/1` pairing over `blood-p2p` + `p2p-relay`, returning `SavedHome`.
+/// Complete 1-RTT `opencode-pair-token/2` pairing over `blood-p2p` + `p2p-relay`, returning `SavedHome`.
 pub fn p2p_pair_join(
     canon_token: str,
     identity_seed: [u8; 32],
     relay_url: str,
     proposed_name: str,
-) -> worker_engine.SavedHome needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, http.HostLookup, tls.Tls, crypto.Crypto } fails { P2pWorkerError } {
+) -> worker_engine.SavedHome needs { std.sys.Stdio, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, http.HostLookup, tls.Tls, crypto.Crypto, dtls.Dtls } fails { P2pWorkerError } {
     let keys = try {
         p2p_pair.mp_derive_token_keys(canon_token)?
     } catch {
@@ -669,7 +750,7 @@ pub fn p2p_pair_join(
     std.sys.Stdio.eprintln("Looking up server...")
     let ws = signal_connect_and_auth(relay_url, identity_seed)?
     let hit = try {
-        signal_pair_lookup(mut ws, keys.lookup_pub)?
+        signal_pair_lookup(mut ws, keys.lookup_id)?
     } catch {
         e => {
             ws.abort()
@@ -677,11 +758,16 @@ pub fn p2p_pair_join(
         }
     }
     std.sys.Stdio.eprintln("Verifying code...")
-    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, hit.host_pub, PROTOCOL_PAIR) else {
+    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, hit.peer_id, PROTOCOL_PAIR) else {
         ws.abort()
         fail P2pWorkerError.PairingFailed { message: "OS RNG failed" }
     }
-    let udp_opt = init_udp_and_candidates(mut conn, P2pRunOptions.default(), WorkerLogger.stderr())
+    defer p2p_conn.mn_wipe(mut conn)
+    let join_opts = P2pRunOptions {
+        enable_udp: true,
+        stun_addr: if relay_url == DEFAULT_RELAY_URL { DEFAULT_STUN_ADDR } else { "" },
+    }
+    let udp_opt = init_udp_and_candidates(mut conn, join_opts, WorkerLogger.stderr())
     defer close_worker_udp_opt(move udp_opt)
 
     let evs = Vec.new<p2p_conn.ConnEvent>()
@@ -689,8 +775,8 @@ pub fn p2p_pair_join(
     let (_, offer_acts) = p2p_conn.mn_create_offer(mut conn, now_mono_ns())
     let init_acts = p2p_conn.mn_set_relay_ready(mut conn, true, now_mono_ns())
     let ok_boot = try {
-        dispatch_p2p_actions(offer_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)?
-        dispatch_p2p_actions(init_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)?
+        dispatch_p2p_actions(offer_acts, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)?
+        dispatch_p2p_actions(init_acts, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)?
         true
     } catch {
         e => {
@@ -712,7 +798,8 @@ pub fn p2p_pair_join(
             keys,
             identity_seed,
             p2p_pair.EnrollReq {
-                ed25519_pub: worker_pub,
+                device_sig_alg: p2p_pair.MP_SIG_ALG_ED25519,
+                device_pub: worker_pub.to_vec(),
                 role: "worker",
                 name: proposed_name.clone(),
                 platform: platform_name(),
@@ -756,7 +843,7 @@ pub fn p2p_pair_join(
                         }
                         stream_id = .Some(sid)
                         let (_, s_acts) = p2p_conn.mn_send(mut conn, sid, req_frame.view_of(), now_mono_ns())
-                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+                        let _ = try { dispatch_p2p_actions(s_acts, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)? } catch {
                             e => { joiner.wipe(); ws.abort(); fail e }
                         }
                         stage = 1u8
@@ -765,22 +852,25 @@ pub fn p2p_pair_join(
                 .Frame { bytes, .. } => {
                     if stream_id is .None { continue }
                     if stage == 1u8 {
-                        let resp = try {
+                        let joined = try {
                             p2p_pair.mp_token_joiner_finish(mut joiner, bytes.view_of())?
                         } catch {
                             _ => { joiner.wipe(); ws.abort(); fail P2pWorkerError.PairingFailed { message: "pairing verification failed — check the code" } }
                         }
-                        if !p2p_pair.mp_ct_eq(resp.server_pub, hit.host_pub) {
+                        let resp = joined.resp
+                        if resp.server_sig_alg != p2p_pair.MP_SIG_ALG_ED25519 || resp.server_pub.len() != 32u64 || !p2p_pair.mp_ct_eq(joined.server_peer_id, hit.peer_id) {
                             joiner.wipe()
                             ws.abort()
                             fail P2pWorkerError.PairingFailed { message: "server identity mismatch during pairing" }
                         }
+                        let server_pub: [u8; 32] = [0u8; 32]
+                        let _ = std.slice.copy_bytes(mut server_pub, resp.server_pub.view_of())
                         joiner.wipe()
-                        close_p2p_conn_best_effort(mut conn, p2p_conn.CloseReason.LocalClose, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)
+                        close_p2p_conn_best_effort(mut conn, p2p_conn.CloseReason.LocalClose, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)
                         ws.close(http.WsClose.normal(), 1000u64)
                         let relays: Vec<str> = if resp.relay_urls.is_empty() { [relay_url.clone()] } else { resp.relay_urls }
                         return worker_engine.SavedHome {
-                            home_pub: resp.server_pub,
+                            home_pub: server_pub,
                             relays,
                             machine: resp.assigned_name,
                             device_id: .Some(resp.device_id),
@@ -798,11 +888,11 @@ pub fn p2p_pair_join(
         evs.clear()
 
         // Drain incoming UDP datagrams + pump P2P timer + next WS frame (25ms slice)
-        let _ = try { drain_udp_into_conn(mut conn, udp_opt, mut rx_udp, mut ws, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+        let _ = try { drain_udp_into_conn(mut conn, udp_opt, mut rx_udp, mut ws, hit.peer_id, PROTOCOL_PAIR, mut evs)? } catch {
             e => { joiner.wipe(); ws.abort(); fail e }
         }
         let t_acts = p2p_conn.mn_on_timer(mut conn, now_mono_ns())
-        let _ = try { dispatch_p2p_actions(t_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+        let _ = try { dispatch_p2p_actions(t_acts, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)? } catch {
             e => { joiner.wipe(); ws.abort(); fail e }
         }
         let ws_ev = try { ws_poll_event(mut ws, 25u64)? } catch {
@@ -812,16 +902,21 @@ pub fn p2p_pair_join(
             if e is .Message(msg) {
                 match msg {
                     .Binary(raw) => {
-                        if relay_bin_matches_peer(raw.view_of(), hit.host_pub) {
+                        if relay_bin_matches_peer(raw.view_of(), hit.peer_id) {
                             let r_acts = p2p_conn.mn_on_relay_data(mut conn, raw.view_of()[33..raw.len()], now_mono_ns())
-                            let _ = try { dispatch_p2p_actions(r_acts, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, mut evs)? } catch {
+                            let _ = try { dispatch_p2p_actions(r_acts, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)? } catch {
+                                e => { joiner.wipe(); ws.abort(); fail e }
+                            }
+                        } else if p2p_relay.mr_sig_decode_relay_bp(raw.view_of()) is .Ok(bp) && bp.peer_id == hit.peer_id {
+                            let bp_acts = p2p_conn.mn_on_relay_backpressure(mut conn, bp.flags, bp.avail_bytes, now_mono_ns())
+                            let _ = try { dispatch_p2p_actions(bp_acts, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, mut evs)? } catch {
                                 e => { joiner.wipe(); ws.abort(); fail e }
                             }
                         }
                     }
                     .Text(txt) => {
                         let _ = try {
-                            let _ = handle_signal_text(txt, mut conn, mut ws, udp_opt, hit.host_pub, PROTOCOL_PAIR, offer_ufrag, dtls_authed, mut evs)?
+                            let _ = handle_signal_text(txt, mut conn, mut ws, udp_opt, hit.peer_id, PROTOCOL_PAIR, offer_ufrag, dtls_authed, mut evs)?
                             true
                         } catch {
                             e => { joiner.wipe(); ws.abort(); fail e }
@@ -866,6 +961,7 @@ priv enum RelayOutbound {
 priv enum RelayInbound {
     Text { relay_url: str, from_pub: [u8; 32], txt: str },
     Binary { relay_url: str, from_pub: [u8; 32], payload: Vec<u8> },
+    Backpressure { relay_url: str, bp: p2p_relay.RelayBp },
 }
 
 priv fn dispatch_link_actions(
@@ -915,7 +1011,7 @@ priv fn drain_udp_into_link(
     peer_pub: [u8; 32],
     mut relay_out: Vec<RelayOutbound>,
     mut events_out: Vec<p2p_conn.ConnEvent>,
-) needs { std.sys.Net, std.sys.Clock, crypto.Crypto } {
+) needs { std.sys.Net, std.sys.Clock, crypto.Crypto, dtls.Dtls } {
     let .Some(u) = udp_opt else { return () }
     for _ in 0u64..WORKER_MAX_UDP_DRAIN {
         let got_res: Result<Option<(p2p_core.SocketAddr, u64)>, std.sys.IoError> = try {
@@ -951,26 +1047,26 @@ priv fn handle_link_signal_text(
     dtls_authed: bool,
     mut relay_out: Vec<RelayOutbound>,
     mut evs: Vec<p2p_conn.ConnEvent>,
-) -> bool needs { std.sys.Net, std.sys.Clock, crypto.Crypto } {
-    let .Some(doc) = decode_json_opt(txt) else { return false }
-    let .Some(tv) = doc.get_view("type") else { return false }
+) needs { std.sys.Net, std.sys.Clock, crypto.Crypto, dtls.Dtls } {
+    let .Some(doc) = decode_json_opt(txt) else { return () }
+    let .Some(tv) = doc.get_view("type") else { return () }
     let kind = tv.as_str()
-    if kind == .Some("offer") {
-        if !signal_from_matches(doc, peer_pub, true) { return false }
+    if kind == .Some("offer") || kind == .Some("ice_restart") {
+        if !signal_from_matches(doc, peer_pub, true) { return () }
         if doc.get_view("sdp") is .Some(sv) && sv.as_str() is .Some(sdp) {
             if p2p_conn.mn_on_offer(mut conn, sdp, now_mono_ns()) is .Ok((_, o_acts)) {
                 dispatch_link_actions(o_acts, udp_opt, relay_url, peer_pub, mut relay_out, mut evs)
             }
         }
     } else if kind == .Some("answer") {
-        if !signal_from_matches(doc, peer_pub, true) { return false }
+        if !signal_from_matches(doc, peer_pub, true) { return () }
         if doc.get_view("sdp") is .Some(sv) && sv.as_str() is .Some(sdp) {
             if p2p_conn.mn_on_answer(mut conn, sdp, now_mono_ns()) is .Ok(a_acts) {
                 dispatch_link_actions(a_acts, udp_opt, relay_url, peer_pub, mut relay_out, mut evs)
             }
         }
     } else if kind == .Some("candidate") {
-        if !signal_from_matches(doc, peer_pub, true) { return false }
+        if !signal_from_matches(doc, peer_pub, true) { return () }
         if doc.get_view("candidate") is .Some(cv) && cv.as_str() is .Some(cand) {
             let c_acts = p2p_conn.mn_on_remote_candidate(mut conn, cand, now_mono_ns())
             dispatch_link_actions(c_acts, udp_opt, relay_url, peer_pub, mut relay_out, mut evs)
@@ -978,13 +1074,10 @@ priv fn handle_link_signal_text(
     } else if kind == .Some("reject") {
         let phase = p2p_conn.mn_phase(conn)
         if parse_unauth_signal_reject(doc, phase, dtls_authed, peer_pub, PROTOCOL_LINK, offer_ufrag) is .Some(reason) {
-            let is_rev = reason is .Revoked || reason is .WrongRole
             let r_acts = p2p_conn.mn_abort(mut conn, reason)
             dispatch_link_actions(r_acts, udp_opt, relay_url, peer_pub, mut relay_out, mut evs)
-            return is_rev
         }
     }
-    false
 }
 
 /// Flushes control frames (prioritized), bulk stream frames, and finally pending resets into `link.conn`,
@@ -996,7 +1089,7 @@ priv fn flush_stream_driver(
     relay_url: str,
     peer_pub: [u8; 32],
     mut relay_out: Vec<RelayOutbound>,
-) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, crypto.Crypto } {
+) -> bool needs { std.sys.Fs, std.sys.Net, std.sys.Clock, crypto.Crypto, dtls.Dtls } {
     if link.control_sid is .Some(csid) {
         while link.drv.ctrl_tx_head < link.drv.ctrl_tx.len() {
             let frame_len = link.drv.ctrl_tx[link.drv.ctrl_tx_head].len()
@@ -1126,6 +1219,7 @@ priv fn poll_daemon_signals(sig_opt: Option<std.sys.SignalWatcher>) -> SignalPol
 /// multiple servers share a single relay login and relay drops do not kill direct-UDP links.
 priv struct ServerLink {
     conn: p2p_conn.P2pConn,
+    peer_id: [u8; 32],
     offer_ufrag: str,
     udp_opt: Option<WorkerUdp>,
     drv: StreamDriver,
@@ -1135,13 +1229,13 @@ priv struct ServerLink {
     live: bool,
     live_since_ns: u64,
     dtls_authed: bool,
-    relay_reject_revoked: bool,
     current_path: p2p_core.PathMode,
     relay_ready_gen: u64,
 }
 
-priv fn ServerLink.close_abort(move link: ServerLink) needs { std.sys.Fs, std.sys.Net } {
-    let ServerLink { udp_opt, drv, .. } = move link
+priv fn ServerLink.close_abort(move link: ServerLink) needs { std.sys.Fs, std.sys.Net, dtls.Dtls } {
+    let ServerLink { conn, udp_opt, drv, .. } = move link
+    p2p_conn.mn_wipe(mut conn)
     close_worker_udp_opt(move udp_opt)
     StreamDriver.close(move drv)
 }
@@ -1149,19 +1243,19 @@ priv fn ServerLink.close_abort(move link: ServerLink) needs { std.sys.Fs, std.sy
 priv fn ServerLink.close_graceful(
     move link: ServerLink,
     relay_url: str,
-    peer_pub: [u8; 32],
     mut relay_out: Vec<RelayOutbound>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, crypto.Crypto } {
-    let ServerLink { conn, udp_opt, drv, evs, .. } = move link
+) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, crypto.Crypto, dtls.Dtls } {
+    let ServerLink { conn, peer_id, udp_opt, drv, evs, .. } = move link
     // Reset active bulk streams before closing the connection so shutdown never looks like a clean EOF.
     let active_sids = drv.active_bulk_sids()
     let cancel_code = worker_proto.ResetCode.Cancel.to_u16()
     for i: u64 in 0u64..active_sids.len() {
         let r_acts = p2p_conn.mn_reset_stream(mut conn, active_sids[i], cancel_code, now_mono_ns())
-        dispatch_link_actions(r_acts, udp_opt, relay_url, peer_pub, mut relay_out, mut evs)
+        dispatch_link_actions(r_acts, udp_opt, relay_url, peer_id, mut relay_out, mut evs)
     }
     let c_acts = p2p_conn.mn_abort(mut conn, p2p_conn.CloseReason.LocalClose)
-    dispatch_link_actions(c_acts, udp_opt, relay_url, peer_pub, mut relay_out, mut evs)
+    dispatch_link_actions(c_acts, udp_opt, relay_url, peer_id, mut relay_out, mut evs)
+    p2p_conn.mn_wipe(mut conn)
     close_worker_udp_opt(move udp_opt)
     StreamDriver.close(move drv)
 }
@@ -1174,8 +1268,9 @@ priv fn ServerLink.start(
     relay_ready_gen: u64,
     identity_seed: [u8; 32],
     mut relay_out: Vec<RelayOutbound>,
-) -> Option<ServerLink> needs { std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto } {
-    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, saved.home_pub, PROTOCOL_LINK) else {
+) -> Option<ServerLink> needs { std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls } {
+    let peer_id = p2p_core.mc_ed25519_peer_id(saved.home_pub)
+    let .Some((conn, offer_ufrag)) = make_p2p_conn(identity_seed, peer_id, PROTOCOL_LINK) else {
         close_worker_udp_opt(move udp_opt)
         return Option.None
     }
@@ -1185,12 +1280,13 @@ priv fn ServerLink.start(
     let drv = StreamDriver.new()
     let evs = Vec.new<p2p_conn.ConnEvent>()
     let (_, offer_acts) = p2p_conn.mn_create_offer(mut conn, now_mono_ns())
-    dispatch_link_actions(offer_acts, udp_opt, relay_url, saved.home_pub, mut relay_out, mut evs)
+    dispatch_link_actions(offer_acts, udp_opt, relay_url, peer_id, mut relay_out, mut evs)
     let ready_acts = p2p_conn.mn_set_relay_ready(mut conn, true, now_mono_ns())
-    dispatch_link_actions(ready_acts, udp_opt, relay_url, saved.home_pub, mut relay_out, mut evs)
+    dispatch_link_actions(ready_acts, udp_opt, relay_url, peer_id, mut relay_out, mut evs)
 
     Option.Some(ServerLink {
         conn,
+        peer_id,
         offer_ufrag,
         udp_opt,
         drv,
@@ -1200,7 +1296,6 @@ priv fn ServerLink.start(
         live: false,
         live_since_ns: 0u64,
         dtls_authed: false,
-        relay_reject_revoked: false,
         current_path: .None,
         relay_ready_gen,
     })
@@ -1225,12 +1320,13 @@ priv fn step_server_link(
     instance: str,
     logger: WorkerLogger,
     proc_poll_ns: u64,
-) -> StepOutcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, crypto.Crypto } {
+) -> StepOutcome needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Random, crypto.Crypto, dtls.Dtls } {
+    let peer_id = link.peer_id
     // Track shared relay socket readiness without tearing down an active direct-UDP connection.
     if cur_ready_gen != link.relay_ready_gen {
         if cur_ready_gen == 0u64 {
             let acts = p2p_conn.mn_set_relay_ready(mut link.conn, false, now_mono_ns())
-            dispatch_link_actions(acts, link.udp_opt, relay_url, saved.home_pub, mut relay_out, mut link.evs)
+            dispatch_link_actions(acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
             link.relay_ready_gen = 0u64
             if !link.live && !link.dtls_authed && !is_direct_path(link.current_path) {
                 return .Disconnected
@@ -1240,11 +1336,11 @@ priv fn step_server_link(
             }
         } else if link.relay_ready_gen == 0u64 {
             let acts = p2p_conn.mn_set_relay_ready(mut link.conn, true, now_mono_ns())
-            dispatch_link_actions(acts, link.udp_opt, relay_url, saved.home_pub, mut relay_out, mut link.evs)
+            dispatch_link_actions(acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
             link.relay_ready_gen = cur_ready_gen
         } else {
             let acts = p2p_conn.mn_update_relay(mut link.conn, true, now_mono_ns())
-            dispatch_link_actions(acts, link.udp_opt, relay_url, saved.home_pub, mut relay_out, mut link.evs)
+            dispatch_link_actions(acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
             link.relay_ready_gen = cur_ready_gen
         }
     }
@@ -1253,34 +1349,39 @@ priv fn step_server_link(
     for ii: u64 in 0u64..inbound.len {
         match inbound[ii] {
             .Binary { relay_url: rurl, from_pub, payload } => {
-                if rurl == relay_url && from_pub == saved.home_pub {
+                if rurl == relay_url && from_pub == peer_id {
                     let r_acts = p2p_conn.mn_on_relay_data(mut link.conn, payload.view_of(), now_mono_ns())
-                    dispatch_link_actions(r_acts, link.udp_opt, relay_url, saved.home_pub, mut relay_out, mut link.evs)
+                    dispatch_link_actions(r_acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
+                }
+            }
+            .Backpressure { relay_url: rurl, bp } => {
+                if rurl == relay_url && bp.peer_id == peer_id {
+                    let bp_acts = p2p_conn.mn_on_relay_backpressure(mut link.conn, bp.flags, bp.avail_bytes, now_mono_ns())
+                    dispatch_link_actions(bp_acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
                 }
             }
             .Text { relay_url: rurl, from_pub, txt } => {
-                if rurl == relay_url && from_pub == saved.home_pub {
-                    let is_rev = handle_link_signal_text(
+                if rurl == relay_url && from_pub == peer_id {
+                    handle_link_signal_text(
                         txt,
                         mut link.conn,
                         link.udp_opt,
                         relay_url,
-                        saved.home_pub,
+                        peer_id,
                         link.offer_ufrag,
                         link.dtls_authed,
                         mut relay_out,
                         mut link.evs,
                     )
-                    if is_rev { link.relay_reject_revoked = true }
                 }
             }
         }
     }
 
     // Drain incoming UDP datagrams + pump P2P timer.
-    drain_udp_into_link(mut link.conn, link.udp_opt, mut link.rx_udp, relay_url, saved.home_pub, mut relay_out, mut link.evs)
+    drain_udp_into_link(mut link.conn, link.udp_opt, mut link.rx_udp, relay_url, peer_id, mut relay_out, mut link.evs)
     let t_acts = p2p_conn.mn_on_timer(mut link.conn, now_mono_ns())
-    dispatch_link_actions(t_acts, link.udp_opt, relay_url, saved.home_pub, mut relay_out, mut link.evs)
+    dispatch_link_actions(t_acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
 
     let ei: u64 = 0u64
     while ei < link.evs.len() {
@@ -1341,13 +1442,16 @@ priv fn step_server_link(
                 link.drv.on_bulk_reset(stream_id)
             }
             .Closed { reason, .. } => {
-                // Honour Revoked / WrongRole after DTLS peer auth, or from a relay-authenticated
-                // `from == peer_pub` pre-handshake signaling `reject` for servers rejecting in `onAuthorize`.
-                if link.dtls_authed || link.relay_reject_revoked {
+                // Only treat Revoked / WrongRole as permanent after DTLS peer authentication;
+                // pre-DTLS relay `reject` frames are retried with backoff so an untrusted relay
+                // cannot permanently unpair a worker.
+                if link.dtls_authed {
                     if reason is .Revoked { return .Revoked { reason: "removed" } }
                     if reason is .WrongRole { return .Revoked { reason: "wrong-role" } }
                 }
-                if reason is .PolicyDenied {
+                if !link.dtls_authed && (reason is .Revoked || reason is .WrongRole) {
+                    logger.log("Disconnected (${saved.machine}): pre-auth ${reason} (retrying with backoff)")
+                } else if reason is .PolicyDenied {
                     logger.log("Disconnected (${saved.machine}): policy-blocked by server")
                 } else if reason is .Shutdown {
                     logger.log("Disconnected (${saved.machine}): server restarting (will reconnect)")
@@ -1358,23 +1462,38 @@ priv fn step_server_link(
                 }
                 return .Disconnected
             }
+            .NeedIceRestart => {
+                if random_32() is .Some(r) {
+                    let ufrag = std.enc.hex_str(r[0..4])
+                    let pwd = std.enc.hex_str(r[4..16])
+                    let tie: u64 = (r[16].to_u64() << 56) | (r[17].to_u64() << 48) | (r[18].to_u64() << 40) | (r[19].to_u64() << 32)
+                        | (r[20].to_u64() << 24) | (r[21].to_u64() << 16) | (r[22].to_u64() << 8) | r[23].to_u64()
+                    let (_, ice_acts) = p2p_conn.mn_on_network_change(mut link.conn, ufrag, pwd, tie, now_mono_ns())
+                    dispatch_link_actions(ice_acts, link.udp_opt, relay_url, peer_id, mut relay_out, mut link.evs)
+                }
+            }
             _ => (),
         }
     }
     link.evs.clear()
 
-    // Poll running child processes, pump non-backpressured bulk-read streams, and flush pending TX.
+    // Poll running child processes, pump incremental attach replays and non-backpressured bulk-read
+    // streams, and flush pending TX.
     if link.live {
         let mf = link_max_frame(link.conn)
         let pevs = pm.poll(proc_poll_ns)
-        for pi: u64 in 0u64..pevs.len() {
-            if !link.drv.queue_control(pevs[pi], mf) {
+        for pev in move pevs {
+            if !link.drv.queue_control(pev, mf) {
                 logger.log("Control stream TX buffer full for ${saved.machine}; reconnecting.")
                 return .Disconnected
             }
         }
+        if !link.drv.pump_replays(mut pm, mf) {
+            logger.log("Control stream TX buffer full for ${saved.machine}; reconnecting.")
+            return .Disconnected
+        }
         link.drv.pump_bulk_reads(link_bulk_chunk(link.conn, link.current_path))
-        if !flush_stream_driver(mut link, relay_url, saved.home_pub, mut relay_out) {
+        if !flush_stream_driver(mut link, relay_url, peer_id, mut relay_out) {
             return .Disconnected
         }
     } else if pm.running_count() > 0u64 {
@@ -1687,12 +1806,11 @@ priv fn make_server_slot(
 priv fn close_slot_phase(
     move phase: SlotPhase,
     relay_url: str,
-    peer_pub: [u8; 32],
     mut relay_out: Vec<RelayOutbound>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, dtls.Dtls } {
     match move phase {
         .NoRelay | .Backoff { .. } | .WaitRelay { .. } | .GatheringUdp { .. } | .DialingDirect { .. } | .Revoked { .. } => (),
-        .Live { link } => ServerLink.close_graceful(move link, relay_url, peer_pub, mut relay_out),
+        .Live { link } => ServerLink.close_graceful(move link, relay_url, mut relay_out),
         .Direct { link } => DirectLink.close(move link),
     }
 }
@@ -1700,9 +1818,9 @@ priv fn close_slot_phase(
 priv fn ServerSlot.shutdown(
     move slot: ServerSlot,
     mut relay_out: Vec<RelayOutbound>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
-    let ServerSlot { server, relay_url, pm, phase, .. } = move slot
-    close_slot_phase(move phase, relay_url, server.home_pub, mut relay_out)
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto, dtls.Dtls } {
+    let ServerSlot { relay_url, pm, phase, .. } = move slot
+    close_slot_phase(move phase, relay_url, mut relay_out)
     worker_engine.ProcessManager.shutdown_all(move pm)
 }
 
@@ -1776,7 +1894,7 @@ priv fn drain_pm_if_running(mut pm: worker_engine.ProcessManager, proc_poll_ns: 
 priv fn is_routable_signal_type(doc: view std.json.Value) -> bool {
     let .Some(tv) = doc.get_view("type") else { return false }
     let .Some(t) = tv.as_str() else { return false }
-    t == "offer" || t == "answer" || t == "candidate" || t == "reject"
+    t == "offer" || t == "answer" || t == "candidate" || t == "reject" || t == "ice_restart"
 }
 
 /// Runs the multi-server `opencode-link` daemon loop.
@@ -1786,7 +1904,7 @@ priv fn is_routable_signal_type(doc: view std.json.Value) -> bool {
 /// upgrade and UDP/STUN probes run off-thread in `std.tasks.PoolTasks` so an unresponsive relay
 /// never blocks healthy servers, process output, live `SIGHUP` / `servers.json` reloads, or `SIGTERM`.
 ///
-/// Note on `opencode-link join` while the daemon is running: `opencode-pair-token/1` requires the
+/// Note on `opencode-link join` while the daemon is running: `opencode-pair-token/2` requires the
 /// joiner's relay/DTLS peer key to equal `identity.key`, so `join` briefly evicts the daemon's relay
 /// socket with `duplicate_login`. The daemon backs off (at least 5s) so `join` can complete without
 /// a reconnect war, keeps any active direct-UDP links alive, and reconnects promptly when `join`
@@ -1799,7 +1917,7 @@ pub fn p2p_run_daemon(
     opts: P2pRunOptions,
     logger: WorkerLogger,
     sig_opt: Option<std.sys.SignalWatcher>,
-) needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks, http.HostLookup, tls.Tls, crypto.Crypto } {
+) needs { std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.sys.Signals, std.tasks.Tasks, http.HostLookup, tls.Tls, crypto.Crypto, dtls.Dtls } {
     let out_dir_opt: Option<str> = try {
         Option.Some(worker_engine.DiskOutput.prepare_output_dir(state_dir)?)
     } catch {
@@ -1808,8 +1926,12 @@ pub fn p2p_run_daemon(
 
     let relay_dial_ch = std.sync.Channel.unbounded<RelayDialRequest>()
     defer std.sync.Channel.release<RelayDialRequest>(move relay_dial_ch)
+    // Results return via channels instead of Task<T> because Blood v0.0.30's
+    // std.tasks.task_slot_cell rejects non-copyable/linear T during monomorphization.
+    let relay_done_ch = std.sync.Channel.unbounded<RelayDialResult>()
     let udp_gather_ch = std.sync.Channel.unbounded<UdpGatherRequest>()
     defer std.sync.Channel.release<UdpGatherRequest>(move udp_gather_ch)
+    let udp_done_ch = std.sync.Channel.unbounded<UdpGatherResult>()
     let bulk_ch = std.sync.Channel.unbounded<str>()
     defer std.sync.Channel.release<str>(move bulk_ch)
 
@@ -1820,13 +1942,15 @@ pub fn p2p_run_daemon(
             slots.push(make_server_slot(initial_servers[i], out_dir_opt, logger))
         }
         let relays = Vec.new<RelaySlot>()
-        let relay_tasks = Vec.new<std.tasks.Task<RelayDialResult, std.tasks.NoError>>()
-        let udp_tasks = Vec.new<std.tasks.Task<UdpGatherResult, std.tasks.NoError>>()
+        let relay_tasks = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
+        let udp_tasks = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
         let bulk_tasks = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
+        let pending_bulk_urls = Vec.new<str>()
         let next_dial_id: u64 = 1u64
         let next_gather_id: u64 = 1u64
         let last_stamp = worker_engine.servers_file_stamp(state_dir)
         let next_watch_ns = now_mono_ns() + 2000000000u64
+        let any_ready_readers = false
 
         while true {
             let reload_needed = false
@@ -1869,6 +1993,19 @@ pub fn p2p_run_daemon(
                             if find_desired_by_pub(desired.view_of(), server.home_pub) is .Some(di) {
                                 let d = desired[di]
                                 let is_revoked = phase is .Revoked { .. }
+                                if is_revoked && d == server {
+                                    // Keep a revoked slot pinned if removing it from servers.json failed earlier.
+                                    next_slots.push(ServerSlot {
+                                        server,
+                                        relays: old_relays,
+                                        relay_idx,
+                                        relay_url,
+                                        pm,
+                                        phase,
+                                        backoff_ms,
+                                    })
+                                    continue
+                                }
                                 let old_direct = server.url is .Some(_)
                                 if d.url is .Some(nu) {
                                     let new_ws = direct_ws_url(nu)
@@ -1884,7 +2021,8 @@ pub fn p2p_run_daemon(
                                         })
                                     } else {
                                         logger.log("Server URL changed for ${d.machine} (${short_pub_hex(d.home_pub)}); reconnecting that server...")
-                                        close_slot_phase(move phase, relay_url, server.home_pub, mut relay_out)
+                                        close_slot_phase(move phase, relay_url, mut relay_out)
+                                        pm.detach_all()
                                         next_slots.push(ServerSlot {
                                             server: d.clone(),
                                             relays: Vec.new<str>(),
@@ -1928,7 +2066,8 @@ pub fn p2p_run_daemon(
                                             logger.log("Relay changed for ${d.machine} (${short_pub_hex(d.home_pub)}); reconnecting that server...")
                                         }
                                     }
-                                    close_slot_phase(move phase, relay_url, server.home_pub, mut relay_out)
+                                    close_slot_phase(move phase, relay_url, mut relay_out)
+                                    pm.detach_all()
                                     let next_phase = if new_url.is_empty() {
                                         SlotPhase.NoRelay
                                     } else {
@@ -1947,7 +2086,7 @@ pub fn p2p_run_daemon(
                             } else {
                                 let name = server.machine.clone()
                                 let pshort = short_pub_hex(server.home_pub)
-                                close_slot_phase(move phase, relay_url, server.home_pub, mut relay_out)
+                                close_slot_phase(move phase, relay_url, mut relay_out)
                                 worker_engine.ProcessManager.shutdown_all(move pm)
                                 logger.log("Removed server ${name} (${pshort}); disconnected.")
                             }
@@ -1995,37 +2134,29 @@ pub fn p2p_run_daemon(
             bulk_tasks = move still_bulk
 
             // Reap finished off-thread relay dials and UDP/STUN gathers.
-            let done_dials = Vec.new<RelayDialResult>()
-            let still_dials = Vec.with_capacity<std.tasks.Task<RelayDialResult, std.tasks.NoError>>(relay_tasks.len())
+            let still_dials = Vec.with_capacity<std.tasks.Task<(), std.tasks.NoError>>(relay_tasks.len())
             for t in move relay_tasks {
                 if std.tasks.Task.is_finished(t) {
-                    done_dials.push(std.tasks.Task.join_ok<RelayDialResult>(move t))
+                    let _ = std.tasks.Task.join_ok<()>(move t)
                 } else {
                     still_dials.push(move t)
                 }
             }
             relay_tasks = move still_dials
+            let done_dials = Vec.new<RelayDialResult>()
+            let _ = std.sync.Channel.drain<RelayDialResult>(relay_done_ch, mut done_dials)
 
-            let done_udp = Vec.new<UdpGatherResult>()
-            let still_udp = Vec.with_capacity<std.tasks.Task<UdpGatherResult, std.tasks.NoError>>(udp_tasks.len())
+            let still_udp = Vec.with_capacity<std.tasks.Task<(), std.tasks.NoError>>(udp_tasks.len())
             for t in move udp_tasks {
                 if std.tasks.Task.is_finished(t) {
-                    done_udp.push(std.tasks.Task.join_ok<UdpGatherResult>(move t))
+                    let _ = std.tasks.Task.join_ok<()>(move t)
                 } else {
                     still_udp.push(move t)
                 }
             }
             udp_tasks = move still_udp
-
-            let any_ready_readers = for i: u64 in 0u64..slots.len() {
-                if slots[i].phase is .Live { link } {
-                    if link.live && link.drv.has_ready_readers() {
-                        break true
-                    }
-                }
-            } else {
-                false
-            }
+            let done_udp = Vec.new<UdpGatherResult>()
+            let _ = std.sync.Channel.drain<UdpGatherResult>(udp_done_ch, mut done_udp)
 
             let relay_count = relays.len()
             let ws_slice_ms: u64 = if any_ready_readers { 1u64 } else if relay_count <= 1u64 { 20u64 } else { 5u64 }
@@ -2049,9 +2180,13 @@ pub fn p2p_run_daemon(
                                 } catch {
                                     e => .Err(e)
                                 }
-                                match got_res {
+                                let out = match got_res {
                                     .Ok(r) => run_offthread_relay_dial(r),
                                     .Err(_) => RelayDialResult { dial_id: 0u64, ws: Option.None },
+                                }
+                                match std.sync.Channel.send<RelayDialResult>(relay_done_ch, move out) {
+                                    .Ok(()) => (),
+                                    .Err(.Full { item }) | .Err(.Closed { item }) => relay_dial_result_close(move item),
                                 }
                             }
                             relay_tasks.push(move t)
@@ -2189,8 +2324,14 @@ pub fn p2p_run_daemon(
                                             dup = true
                                         } else if decode_json_opt(txt) is .Some(doc) {
                                             if doc.get_view("type") is .Some(tv) {
-                                                if tv.as_str() == .Some("authed") { authed = true }
-                                                else if tv.as_str() == .Some("error") { failed = true }
+                                                if tv.as_str() == .Some("authed") {
+                                                    if verify_signal_authed(txt, identity_seed) is .Some(_) {
+                                                        authed = true
+                                                    } else {
+                                                        logger.log("Relay ${url} returned invalid authed frame; disconnecting.")
+                                                        failed = true
+                                                    }
+                                                } else if tv.as_str() == .Some("error") { failed = true }
                                             }
                                         }
                                     }
@@ -2257,6 +2398,11 @@ pub fn p2p_run_daemon(
                                                         from_pub,
                                                         payload,
                                                     })
+                                                } else if p2p_relay.mr_sig_decode_relay_bp(raw.view_of()) is .Ok(bp) {
+                                                    inbound.push(RelayInbound.Backpressure {
+                                                        relay_url: url.clone(),
+                                                        bp,
+                                                    })
                                                 }
                                             }
                                             .Text(txt) => {
@@ -2306,6 +2452,7 @@ pub fn p2p_run_daemon(
 
             let slot_count = slots.len()
             let any_live = false
+            any_ready_readers = false
             let all_revoked = slot_count > 0u64
             let last_revoked_reason = "removed"
             let proc_poll_ns: u64 = if slot_count <= 1u64 { 5000000u64 } else { 1000000u64 }
@@ -2339,9 +2486,13 @@ pub fn p2p_run_daemon(
                                     } catch {
                                         e => .Err(e)
                                     }
-                                    match got_res {
+                                    let out = match got_res {
                                         .Ok(r) => run_offthread_relay_dial(r),
                                         .Err(_) => RelayDialResult { dial_id: 0u64, ws: Option.None },
+                                    }
+                                    match std.sync.Channel.send<RelayDialResult>(relay_done_ch, move out) {
+                                        .Ok(()) => (),
+                                        .Err(.Full { item }) | .Err(.Closed { item }) => relay_dial_result_close(move item),
                                     }
                                 }
                                 relay_tasks.push(move t)
@@ -2350,7 +2501,7 @@ pub fn p2p_run_daemon(
                                 if opts.enable_udp {
                                     let gid = next_gather_id
                                     next_gather_id += 1u64
-                                    let req = UdpGatherRequest { gather_id: gid, stun_addr: opts.stun_addr.clone(), logger: logger.clone() }
+                                    let req = UdpGatherRequest { gather_id: gid, stun_addr: effective_stun_addr(opts, relay_url), logger: logger.clone() }
                                     let _ = std.sync.Channel.send<UdpGatherRequest>(udp_gather_ch, move req)
                                     let t = fork {
                                         let got_res: Result<UdpGatherRequest, std.sync.ChannelClosed> = try {
@@ -2358,9 +2509,13 @@ pub fn p2p_run_daemon(
                                         } catch {
                                             e => .Err(e)
                                         }
-                                        match got_res {
+                                        let out = match got_res {
                                             .Ok(r) => run_offthread_udp_gather(r),
                                             .Err(_) => UdpGatherResult { gather_id: 0u64, udp_opt: Option.None, cands: Vec.new<p2p_ice.Candidate>() },
+                                        }
+                                        match std.sync.Channel.send<UdpGatherResult>(udp_done_ch, move out) {
+                                            .Ok(()) => (),
+                                            .Err(.Full { item }) | .Err(.Closed { item }) => udp_gather_result_close(move item),
                                         }
                                     }
                                     udp_tasks.push(move t)
@@ -2391,7 +2546,7 @@ pub fn p2p_run_daemon(
                             if opts.enable_udp {
                                 let gid = next_gather_id
                                 next_gather_id += 1u64
-                                let req = UdpGatherRequest { gather_id: gid, stun_addr: opts.stun_addr.clone(), logger: logger.clone() }
+                                let req = UdpGatherRequest { gather_id: gid, stun_addr: effective_stun_addr(opts, relay_url), logger: logger.clone() }
                                 let _ = std.sync.Channel.send<UdpGatherRequest>(udp_gather_ch, move req)
                                 let t = fork {
                                     let got_res: Result<UdpGatherRequest, std.sync.ChannelClosed> = try {
@@ -2399,9 +2554,13 @@ pub fn p2p_run_daemon(
                                     } catch {
                                         e => .Err(e)
                                     }
-                                    match got_res {
+                                    let out = match got_res {
                                         .Ok(r) => run_offthread_udp_gather(r),
                                         .Err(_) => UdpGatherResult { gather_id: 0u64, udp_opt: Option.None, cands: Vec.new<p2p_ice.Candidate>() },
+                                    }
+                                    match std.sync.Channel.send<UdpGatherResult>(udp_done_ch, move out) {
+                                        .Ok(()) => (),
+                                        .Err(.Full { item }) | .Err(.Closed { item }) => udp_gather_result_close(move item),
                                     }
                                 }
                                 udp_tasks.push(move t)
@@ -2491,9 +2650,7 @@ pub fn p2p_run_daemon(
                         }
                     }
                     .Direct { link } => {
-                        all_revoked = false
                         any_live = true
-                        let was_live = link.live
                         let outcome = step_direct_link(
                             mut link,
                             server,
@@ -2506,31 +2663,32 @@ pub fn p2p_run_daemon(
                         )
                         let bulk_urls = link.take_bulk_urls()
                         for bi: u64 in 0u64..bulk_urls.len() {
-                            let _ = std.sync.Channel.send<str>(bulk_ch, bulk_urls[bi].clone())
-                            let bt = fork {
-                                let got: Result<str, std.sync.ChannelClosed> = try {
-                                    .Ok(std.sync.Channel.recv<str>(bulk_ch)?)
-                                } catch {
-                                    e => .Err(e)
-                                }
-                                if got is .Ok(u) {
-                                    run_direct_bulk(u)
-                                }
+                            if pending_bulk_urls.len() < DIRECT_MAX_QUEUED_BULKS {
+                                pending_bulk_urls.push(bulk_urls[bi].clone())
+                            } else {
+                                logger.log("warning: dropping direct bulk request for ${server.machine} (queue full)")
                             }
-                            bulk_tasks.push(move bt)
                         }
                         match outcome {
                             .Alive => {
-                                let next_bo = if link.live && !was_live { BACKOFF_MIN_MS } else { backoff_ms }
+                                all_revoked = false
+                                if link.has_ready_work(pm) {
+                                    any_ready_readers = true
+                                }
+                                let next_bo = if link.is_healthy(now_mono_ns()) { BACKOFF_MIN_MS } else { backoff_ms }
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.Direct { link }, backoff_ms: next_bo })
                             }
                             .Disconnected => {
+                                all_revoked = false
                                 DirectLink.close_abort(move link)
+                                pm.detach_all()
                                 let (next_p, next_bo) = next_backoff_phase(backoff_ms)
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: next_bo })
                             }
                             .HelloRefused => {
+                                all_revoked = false
                                 DirectLink.close_abort(move link)
+                                pm.detach_all()
                                 let next_p = SlotPhase.Backoff { next_retry_ns: now_mono_ns() + DIRECT_HELLO_REFUSED_BACKOFF_MS * 1000000u64 }
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: DIRECT_HELLO_REFUSED_BACKOFF_MS })
                             }
@@ -2538,14 +2696,23 @@ pub fn p2p_run_daemon(
                                 DirectLink.close_abort(move link)
                                 last_revoked_reason = reason.clone()
                                 worker_engine.ProcessManager.shutdown_all(move pm)
-                                let fresh_pm = make_server_pm(server.home_pub, out_dir_opt)
                                 logger.log("Server ${server.machine} removed this worker.")
-                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm: move fresh_pm, phase: SlotPhase.Revoked { reason }, backoff_ms })
+                                let rm_res: Result<bool, worker_engine.StateError> = try {
+                                    .Ok(worker_engine.remove_server_by_pub(state_dir, server.home_pub)?)
+                                } catch {
+                                    e => .Err(e)
+                                }
+                                if rm_res is .Ok(_) {
+                                    last_stamp = worker_engine.servers_file_stamp(state_dir)
+                                } else {
+                                    logger.log("warning: failed to remove revoked server ${server.machine} from servers.json")
+                                    let fresh_pm = make_server_pm(server.home_pub, out_dir_opt)
+                                    stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm: move fresh_pm, phase: SlotPhase.Revoked { reason }, backoff_ms })
+                                }
                             }
                         }
                     }
                     .Live { link } => {
-                        all_revoked = false
                         any_live = true
                         let outcome = step_server_link(
                             mut link,
@@ -2561,15 +2728,21 @@ pub fn p2p_run_daemon(
                         )
                         match outcome {
                             .Alive => {
+                                all_revoked = false
                                 // Only reset backoff once hello is confirmed (valid control message received)
                                 // or the link has stayed up past LINK_HEALTHY_NS without refusal/close.
+                                if link.live && (link.drv.has_ready_readers() || (pm.has_pending_replay() && link.drv.ctrl_tx_bytes < CTRL_REPLAY_WATERMARK_BYTES)) {
+                                    any_ready_readers = true
+                                }
                                 let healthy = link.live && (link.drv.saw_valid_control || now_mono_ns().saturating_sub(link.live_since_ns) >= LINK_HEALTHY_NS)
                                 let next_bo = if healthy { BACKOFF_MIN_MS } else { backoff_ms }
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.Live { link }, backoff_ms: next_bo })
                             }
                             .Disconnected => {
+                                all_revoked = false
                                 let was_live = link.live
                                 ServerLink.close_abort(move link)
+                                pm.detach_all()
                                 let next_idx = relay_idx
                                 let next_url = relay_url
                                 if srv_relays.len() > 1u64 && (!was_live || cur_ready_gen == 0u64) {
@@ -2582,7 +2755,9 @@ pub fn p2p_run_daemon(
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx: next_idx, relay_url: next_url, pm, phase: move next_p, backoff_ms: next_bo })
                             }
                             .HelloRefused { reason } => {
+                                all_revoked = false
                                 ServerLink.close_abort(move link)
+                                pm.detach_all()
                                 logger.log("Home refused hello for ${server.machine} (${reason}); retrying in 60s (ensure opencode-link and server both speak protocol v${worker_proto.WIRE_PROTOCOL}).")
                                 let next_p = SlotPhase.Backoff { next_retry_ns: now_mono_ns() + BACKOFF_MAX_MS * 1000000u64 }
                                 stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: BACKOFF_MAX_MS })
@@ -2591,15 +2766,42 @@ pub fn p2p_run_daemon(
                                 ServerLink.close_abort(move link)
                                 last_revoked_reason = reason.clone()
                                 worker_engine.ProcessManager.shutdown_all(move pm)
-                                let fresh_pm = make_server_pm(server.home_pub, out_dir_opt)
                                 logger.log("Server ${server.machine} removed this worker.")
-                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm: move fresh_pm, phase: SlotPhase.Revoked { reason }, backoff_ms })
+                                let rm_res: Result<bool, worker_engine.StateError> = try {
+                                    .Ok(worker_engine.remove_server_by_pub(state_dir, server.home_pub)?)
+                                } catch {
+                                    e => .Err(e)
+                                }
+                                if rm_res is .Ok(_) {
+                                    last_stamp = worker_engine.servers_file_stamp(state_dir)
+                                } else {
+                                    logger.log("warning: failed to remove revoked server ${server.machine} from servers.json")
+                                    let fresh_pm = make_server_pm(server.home_pub, out_dir_opt)
+                                    stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm: move fresh_pm, phase: SlotPhase.Revoked { reason }, backoff_ms })
+                                }
                             }
                         }
                     }
                 }
             }
             slots = move stepped
+
+            while bulk_tasks.len() < DIRECT_MAX_CONCURRENT_BULKS && !pending_bulk_urls.is_empty() {
+                let next_url = pending_bulk_urls[0].clone()
+                std.Vec.drop_front(mut pending_bulk_urls, 1u64)
+                let _ = std.sync.Channel.send<str>(bulk_ch, next_url)
+                let bt = fork {
+                    let got: Result<str, std.sync.ChannelClosed> = try {
+                        .Ok(std.sync.Channel.recv<str>(bulk_ch)?)
+                    } catch {
+                        e => .Err(e)
+                    }
+                    if got is .Ok(u) {
+                        run_direct_bulk(u)
+                    }
+                }
+                bulk_tasks.push(move bt)
+            }
 
             for leftover in move done_dials {
                 relay_dial_result_close(move leftover)
@@ -2649,15 +2851,21 @@ pub fn p2p_run_daemon(
             RelaySlot.close(move rs)
         }
         for t in move relay_tasks {
-            let res = std.tasks.Task.join_ok<RelayDialResult>(move t)
-            relay_dial_result_close(move res)
+            let _ = std.tasks.Task.join_ok<()>(move t)
         }
         for t in move udp_tasks {
-            let res = std.tasks.Task.join_ok<UdpGatherResult>(move t)
-            udp_gather_result_close(move res)
+            let _ = std.tasks.Task.join_ok<()>(move t)
         }
         for bt in move bulk_tasks {
             let _ = std.tasks.Task.join_ok<()>(move bt)
         }
+    }
+    let rem_dials = std.sync.Channel.into_vec<RelayDialResult>(move relay_done_ch)
+    for res in move rem_dials {
+        relay_dial_result_close(move res)
+    }
+    let rem_udp = std.sync.Channel.into_vec<UdpGatherResult>(move udp_done_ch)
+    for res in move rem_udp {
+        udp_gather_result_close(move res)
     }
 }

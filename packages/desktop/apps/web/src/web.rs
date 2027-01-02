@@ -230,6 +230,8 @@ pub fn start(server: Option<String>, password: Option<String>) {
         let wake = web_api::launch_inbox_waker(handle.clone());
         let i18n_wake = wake.clone();
         opencode_i18n::on_loaded(move || i18n_wake());
+        let storage_wake = wake.clone();
+        opencode_storage::on_write_trouble(move || storage_wake());
         let syntax_handle = handle.clone();
         rune_kit::syntax::set_web_waker(move || {
             syntax_handle.update(|_, tx| tx.wake_after(std::time::Duration::ZERO));
@@ -404,10 +406,19 @@ fn flush_on_pagehide() {
     });
     window.add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref()).ok();
     on_hide.forget();
+    let on_show = Closure::<dyn FnMut()>::new(|| {
+        if opencode_storage::write_trouble().is_some() {
+            web_api::storage_flush(opencode_storage::FlushReason::Hide, false);
+        }
+    });
+    window.add_event_listener_with_callback("pageshow", on_show.as_ref().unchecked_ref()).ok();
+    on_show.forget();
     if let Some(doc) = window.document() {
         let on_vis = Closure::<dyn FnMut()>::new(|| {
             if web_sys::window().and_then(|w| w.document()).is_some_and(|d| d.hidden()) {
                 web_api::terminal_flush();
+                web_api::storage_flush(opencode_storage::FlushReason::Hide, false);
+            } else if opencode_storage::write_trouble().is_some() {
                 web_api::storage_flush(opencode_storage::FlushReason::Hide, false);
             }
         });

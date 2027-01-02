@@ -94,7 +94,10 @@ impl AuthVideoDownloads {
                 };
                 // Paired-machine videos on password-protected servers stream via signed ticket URLs
                 // when supported, falling back to full authenticated download on failure (`opencode#68279`).
+                // Native OS media players cannot resolve synthetic `*.p2p` virtual hosts, so
+                // `p2p://` servers always download into a private temp file via `srv.agent()`.
                 let res = if is_machine
+                    && !srv.is_p2p()
                     && let Ok(ticket) = opencode_kit::async_task::block_on_fast(srv.machine_file_ticket(&guard.path))
                     && let Some(server_now_ms) = srv.head_ticket(&ticket.url)
                 {

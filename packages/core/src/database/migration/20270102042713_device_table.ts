@@ -108,7 +108,7 @@ const migration: DatabaseMigration.Migration = {
       `,
     `DROP TABLE \`device_client\`;`,
     `DROP TABLE \`device_legacy_token\`;`,
-    `DROP TABLE \`machine\`;`,
+    // Keep `machine` so downgrading to v2.7.0 (which reads it on startup) still boots; drop with IF EXISTS later.
     `CREATE UNIQUE INDEX \`device_worker_name_idx\` ON \`device\` (\`worker_name\`);`,
     `CREATE UNIQUE INDEX \`device_client_key_idx\` ON \`device\` (\`client_key\`);`,
     `CREATE UNIQUE INDEX \`device_worker_key_idx\` ON \`device\` (\`worker_key\`);`,

@@ -4,7 +4,7 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Pty } from "@opencode/core/pty"
 import { PtyProtocol } from "@opencode/core/pty/protocol"
 import { PtyTicket } from "@opencode/core/pty/ticket"
-import { Effect, Option, Queue } from "effect"
+import { Deferred, Effect, Exit, Option, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -195,16 +195,25 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
               attachment.activate()
             }
 
+            const revoked = yield* Deferred.make<void>()
             if (streamTracker && trackedPrincipal !== undefined) {
               yield* streamTracker.track(trackedPrincipal, {
                 close: () => {
-                  Queue.offerUnsafe(outbox, new Socket.CloseEvent(1008, "revoked"))
+                  Deferred.doneUnsafe(revoked, Exit.void)
                 },
               })
+              const rejected = yield* validateTicketPrincipal(trackedPrincipal, {
+                auth,
+                devices,
+                policyDenied,
+                devicesEnabled: enabled,
+              })
+              if (rejected !== undefined) Deferred.doneUnsafe(revoked, Exit.void)
             }
             yield* runPtySocket({
               socket,
               outbox,
+              revoked,
               onMessage: (message) =>
                 Effect.sync(() => {
                   if (!attachment) return

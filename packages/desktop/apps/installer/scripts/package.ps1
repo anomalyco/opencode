@@ -263,6 +263,13 @@ if ($Payload) {
     } else {
         Write-Warning "package.ps1: blood_p2p.dll not found for win32-$Arch; skipping"
     }
+    if ($env:OPENCODE_LINK_BIN -and (Test-Path -LiteralPath $env:OPENCODE_LINK_BIN -PathType Leaf)) {
+        Copy-Item -LiteralPath $env:OPENCODE_LINK_BIN -Destination (Join-Path $stage 'opencode-link.exe')
+    } elseif ($env:OPENCODE_REQUIRE_LINK_BIN -eq '1') {
+        throw "package.ps1: opencode-link.exe not found for win32-$Arch"
+    } else {
+        Write-Warning "package.ps1: opencode-link.exe not set for win32-$Arch; skipping"
+    }
     $toastIcon = if ($channel -eq 'stable') { 'apps/desktop/assets/icon-prod/art-512.png' } else { 'apps/desktop/assets/icon-dev/art-512.png' }
     Copy-Item (Join-Path $root $toastIcon) (Join-Path $stage 'notification-icon.png')
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE')

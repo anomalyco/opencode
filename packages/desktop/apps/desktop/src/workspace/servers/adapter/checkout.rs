@@ -157,7 +157,7 @@ pub(super) fn visit_session_tab_snaps(
         by_id
     });
     for (idx, id) in ids.iter().enumerate() {
-        let status = App::tab_status_with(s, id, &marks_snap);
+        let status = s.status_from_marks(id, marks_snap.marks_for_root(id));
         let dir = match &tab_index {
             Some(by_id) => by_id.get(id.as_str()).copied(),
             None => tabs.iter().find(|t| t.id == *id && t.server == *key),
@@ -166,7 +166,7 @@ pub(super) fn visit_session_tab_snaps(
         let info = App::session(s, id);
         let project = info
             .and_then(|i| App::project_for_session(s, i))
-            .or_else(|| App::project_at(s, dir));
+            .or_else(|| (!dir.is_empty()).then(|| App::project_at(s, dir)).flatten());
         let root = App::root_of(s, id);
         let has_parent = root != id.as_str();
         let root_info = if has_parent {

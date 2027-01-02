@@ -20,9 +20,9 @@ $ opencode pair
 
 Opening a link in a browser signs it in with a session cookie and loads the web
 UI. Scanning the QR code from the OpenCode app, or pasting the link into its
-server address field, connects the app the same way. Paired sessions stay signed
-in until you change the server password, which signs every session out (browser
-cookies expire after 400 days).
+server address field, connects the app the same way. Paired Link devices stay signed
+in until you remove them in **Settings › Link** or with `opencode link remove`
+(changing the server password only signs out older password-derived sessions).
 
 ### Over SSH
 

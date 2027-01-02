@@ -111,12 +111,13 @@ export const make = Effect.fn("Session.make")(function* () {
     input: { agent: Agent.ID },
   ) {
     const session = yield* get(sessionID)
-    // Without a stored agent the Session runs as its Location's default, which its last step records.
-    const current =
+    if (session.agent === input.agent) return
+    // Without a stored agent the Session runs as its Location's default, which can change, so an explicit selection is
+    // stored even when it matches the agent of the last step. `previous` then equals `agent`, which shows no notice.
+    const previous =
       session.agent ??
       (yield* store.lastAssistantAfter({ sessionID }).pipe(Effect.orElseSucceed(() => undefined)))?.agent
-    if (current === input.agent) return
-    yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous: session.agent })
+    yield* bus.publish(SessionEvent.AgentSelected, { sessionID, agent: input.agent, previous })
   })
   const switchModel = Effect.fn("Session.switchModel")(function* (
     sessionID: SessionSchema.ID,

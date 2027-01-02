@@ -450,8 +450,9 @@ pub fn adopt_terminal(host: &mut dyn TerminalSurfaceHost, sid: &str, info: Persi
 
 /// The grid a new terminal starts at, before the pane first measures itself.
 fn estimated_terminal_grid(host: &dyn TerminalSurfaceHost, session_id: Option<&str>) -> (u16, u16) {
-    let (font_choice, style) = grid::terminal_font_style(host.knobs());
+    let (font_choice, style) = grid::terminal_font_style(host.knobs(), host.terminal_font_size());
     let (cell_w, cell_h) = grid::cell_metrics(font_choice, style);
+    let cell_h = grid::scale_cell_height(cell_h, host.terminal_line_height(), 1.0);
     let (pane_w, pane_h) = host.terminal_pane_estimate(session_id);
     let est_w = (pane_w - grid::PAD_X * 2.0 - 8.0).max(cell_w * 10.0);
     let est_h = (pane_h - grid::BAR_H - grid::PAD_Y * 2.0).max(cell_h * 2.0);

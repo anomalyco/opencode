@@ -228,9 +228,27 @@ describe("device output formatting", () => {
     expect(formatDeviceError({ _tag: "InvalidRequestError", kind: "invalid_name", message: "bad" }, "Bad")).toContain(
       "2 to 63",
     )
-    const conflict = formatDeviceError({ _tag: "ConflictError", resource: "gpu", message: "paired" }, "gpu")
-    expect(conflict).not.toContain("--replace")
-    expect(conflict).toContain("opencode link remove gpu")
+    const pending = formatDeviceError(
+      { _tag: "ConflictError", resource: "gpu", message: 'Device "gpu" already has a pending pairing invitation.' },
+      "gpu",
+    )
+    expect(pending).toBe('Device "gpu" already has a pending pairing invitation.')
+    expect(pending).not.toContain("opencode link remove")
+    const fallback = formatDeviceError({ _tag: "ConflictError", resource: "gpu", message: "" }, "gpu")
+    expect(fallback).not.toContain("--replace")
+    expect(fallback).toContain("opencode link remove gpu")
+    expect(
+      formatDeviceList([
+        {
+          id: "dev_studio",
+          name: "Mac Studio",
+          workerName: "studio",
+          capability: "worker",
+          current: false,
+          status: { type: "online" },
+        },
+      ]),
+    ).toBe("dev_studio  Mac Studio (studio)  worker  online")
     expect(formatDeviceError({ _tag: "DeviceNotFoundError", device: "x", message: "missing" }, "x")).toBe(
       'No device "x".',
     )

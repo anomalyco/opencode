@@ -8,6 +8,10 @@ namespace worker_app
 /// Maximum unsent bytes buffered on the control stream before disconnecting a stalled link.
 /// Must stay above `LINK_MAX_MESSAGE` (16 MiB) so any single valid control frame fits.
 pub const MAX_CTRL_TX_BYTES: u64 = 32u64 * 1024u64 * 1024u64
+/// High-water mark on `ctrl_tx_bytes` for incremental `attach` replay pumping (4 MiB).
+pub const CTRL_REPLAY_WATERMARK_BYTES: u64 = 4u64 * 1024u64 * 1024u64
+/// Maximum raw output bytes pulled per incremental `attach` replay step (256 KiB -> ~342 KiB base64).
+pub const CTRL_REPLAY_STEP_BYTES: u64 = 256u64 * 1024u64
 /// Safety cap on tombstoned bulk stream IDs waiting for remote FIN/RST.
 pub const MAX_FINISHED_BULK_SIDS: u64 = 4096u64
 
@@ -272,16 +276,55 @@ pub fn StreamDriver.on_control_bytes(
                     return .Refused { reason: reason.clone() }
                 }
                 d.saw_valid_control = true
-                let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
-                for ri: u64 in 0u64..replies.len() {
-                    if !d.queue_control(replies[ri].clone(), max_frame) {
+                if cmd is .Attach { id, from } {
+                    let immediate = pm.attach_with_budget(id, from, 0u64)
+                    for rep in move immediate {
+                        if !d.queue_control(rep, max_frame) {
+                            return .BadFrame
+                        }
+                    }
+                    if !d.pump_replays(mut pm, max_frame) {
                         return .BadFrame
+                    }
+                } else {
+                    let replies = dispatch_to_worker(mut pm, cmd, worker_proto.LINK_MAX_MESSAGE)
+                    for rep in move replies {
+                        if !d.queue_control(rep, max_frame) {
+                            return .BadFrame
+                        }
                     }
                 }
             }
         }
     }
     .Ok
+}
+
+/// Pumps incremental `attach` replay chunks from `pm` into `ctrl_tx` while `ctrl_tx_bytes` stays
+/// below `CTRL_REPLAY_WATERMARK_BYTES`, capping work to at most 4 steps (1 MiB raw) per call.
+pub fn StreamDriver.pump_replays(
+    mut d: StreamDriver,
+    mut pm: worker_engine.ProcessManager,
+    max_frame: u64,
+) -> bool needs { std.sys.Fs } {
+    for _step: u64 in 0u64..4u64 {
+        if d.ctrl_tx_bytes >= CTRL_REPLAY_WATERMARK_BYTES || !pm.has_pending_replay() {
+            break
+        }
+        let wire_rem = CTRL_REPLAY_WATERMARK_BYTES - d.ctrl_tx_bytes
+        if wire_rem <= 1024u64 { break }
+        let raw_room = ((wire_rem - 1024u64) / 4u64) * 3u64
+        let step = if raw_room < CTRL_REPLAY_STEP_BYTES { raw_room } else { CTRL_REPLAY_STEP_BYTES }
+        if step == 0u64 { break }
+        let evs = pm.pump_replay(step)
+        if evs.is_empty() { break }
+        for ev in move evs {
+            if !d.queue_control(ev, max_frame) {
+                return false
+            }
+        }
+    }
+    true
 }
 
 priv fn write_bulk_payload(mut d: StreamDriver, sid: u16, data: [u8], max_frame: u64) needs { std.sys.Fs } {

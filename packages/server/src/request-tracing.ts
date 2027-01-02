@@ -1,6 +1,6 @@
 export { withoutParentSpan } from "@opencode/util/observability/tracing"
 
-import { DEVICE_FILE_TICKET_QUERY } from "@opencode/protocol/groups/device"
+import { DEVICE_DIRECT_BULK_QUERY, DEVICE_FILE_TICKET_QUERY } from "@opencode/protocol/groups/device"
 import { Effect, Tracer } from "effect"
 import { UrlParams } from "effect/http"
 import { ServerAuth } from "./auth"
@@ -15,6 +15,7 @@ export const REDACTED_URL_PARAMS = Array.from(
     ...UrlParams.CurrentRedactedNames.defaultValue(),
     AUTH_TOKEN_QUERY,
     DEVICE_FILE_TICKET_QUERY,
+    DEVICE_DIRECT_BULK_QUERY,
   ]),
 )
 
