@@ -40,3 +40,28 @@ test("leaves a failed request to the read that follows", async () => {
   )
   expect(Exit.isSuccess(exit)).toBe(true)
 })
+
+test("omits location when directory is omitted and formats default location error", async () => {
+  const inputs: unknown[] = []
+  const error = await Effect.runPromise(
+    Effect.flip(
+      waitForPlugins(
+        {
+          plugin: {
+            list: async (input: unknown) => {
+              inputs.push(input)
+              return { data: [] }
+            },
+          },
+        } as unknown as OpenCodeClient,
+        undefined,
+        "100 millis",
+      ),
+    ),
+  )
+  expect(inputs[0]).toEqual({})
+  expect(error).toBeInstanceOf(PluginsNotLoadedError)
+  expect(error.message).toBe(
+    "No plugins were active in the default location after 100ms, so the result would be incomplete",
+  )
+})

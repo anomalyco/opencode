@@ -2,10 +2,22 @@ import { EOL } from "node:os"
 import { Effect, Option } from "effect"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
+import { OpenCode } from "@opencode/client"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
+import { reportPluginsNotLoaded, waitForPlugins } from "../../services/plugin-startup"
 import { ServerConnection } from "../../services/server-connection"
 
 const methods = new Set(["delete", "get", "head", "options", "patch", "post", "put"])
+const pluginBackedPrefixes = [
+  "/api/agent",
+  "/api/command",
+  "/api/experimental/skill",
+  "/api/integration",
+  "/api/mcp",
+  "/api/model",
+  "/api/provider",
+  "/api/skill",
+]
 
 type Operation = {
   operationId?: string
@@ -17,35 +29,47 @@ type OpenApi = {
 
 export default Runtime.handler(
   Commands.commands.api,
-  Effect.fn("cli.api")(function* (input) {
-    const server = yield* ServerConnection.resolve({
-      mismatch: "ignore",
-    })
-    const endpoint = server.endpoint
-    const params = Option.getOrElse(input.param, () => ({}))
-    const request = yield* resolveRequest(endpoint, input.request, params)
-    const headers = new Headers(Service.headers(endpoint))
-    for (const header of input.header) {
-      const index = header.indexOf(":")
-      if (index < 1) return yield* Effect.fail(new Error("Invalid header, expected name:value"))
-      headers.set(header.slice(0, index).trim(), header.slice(index + 1).trim())
-    }
-    const body = Option.getOrUndefined(input.data)
-    if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
+  Effect.fn("cli.api")(
+    function* (input) {
+      const server = yield* ServerConnection.resolve({
+        mismatch: "ignore",
+      })
+      const endpoint = server.endpoint
+      const params = Option.getOrElse(input.param, () => ({}))
+      const request = yield* resolveRequest(endpoint, input.request, params)
+      const headers = new Headers(Service.headers(endpoint))
+      for (const header of input.header) {
+        const index = header.indexOf(":")
+        if (index < 1) return yield* Effect.fail(new Error("Invalid header, expected name:value"))
+        headers.set(header.slice(0, index).trim(), header.slice(index + 1).trim())
+      }
+      const body = Option.getOrUndefined(input.data)
+      if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
-    const response = yield* Effect.tryPromise(() =>
-      fetch(new URL(request.path, endpoint.url), {
-        method: request.method,
-        headers,
-        body,
-      }),
-    )
-    yield* Effect.promise(() => writeBody(response.body, process.stdout, process.stdout.isTTY === true))
-    if (!response.ok) {
-      process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
-      process.exitCode = 1
-    }
-  }),
+      const url = new URL(request.path, endpoint.url)
+      const waitTarget = pluginWaitTarget(url, headers, request.method)
+      if (waitTarget) {
+        yield* waitForPlugins(
+          OpenCode.make({ baseUrl: endpoint.url, headers: Service.headers(endpoint) }),
+          waitTarget.directory,
+        )
+      }
+
+      const response = yield* Effect.tryPromise(() =>
+        fetch(url, {
+          method: request.method,
+          headers,
+          body,
+        }),
+      )
+      yield* Effect.promise(() => writeBody(response.body, process.stdout, process.stdout.isTTY === true))
+      if (!response.ok) {
+        process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
+        process.exitCode = 1
+      }
+    },
+    Effect.catchTag("PluginsNotLoadedError", reportPluginsNotLoaded),
+  ),
 )
 
 // Write each chunk as it arrives so streaming responses such as `/api/event` show up before they end. A stream like that
@@ -85,6 +109,26 @@ export function resolveOperation(spec: OpenApi, operationID: string, params: Rec
 export function rawRequest(input: readonly string[]) {
   if (input.length !== 2 || !methods.has(input[0].toLowerCase()) || !input[1].startsWith("/")) return
   return { method: input[0].toUpperCase(), path: input[1] }
+}
+
+export function pluginWaitTarget(url: URL, headers: Headers, method = "GET") {
+  const upper = method.toUpperCase()
+  if (upper !== "GET" && upper !== "HEAD") return
+  if (!pluginBackedPrefixes.some((prefix) => url.pathname === prefix || url.pathname.startsWith(`${prefix}/`))) {
+    return
+  }
+  const query = url.searchParams.get("location[directory]")
+  if (query) return { directory: query }
+  const header = headers.get("x-opencode-directory")
+  return { directory: header ? decodeDirectory(header) : undefined }
+}
+
+function decodeDirectory(input: string) {
+  try {
+    return decodeURIComponent(input)
+  } catch {
+    return input
+  }
 }
 
 function resolveRequest(endpoint: Endpoint, input: readonly string[], params: Record<string, string>) {
