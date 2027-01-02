@@ -94,6 +94,7 @@ const layer = Layer.effect(
           if (taken) return yield* new MessageConflictError({ sessionID })
         }
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
+        const revert = importedRevert(input.data.info.revert, new Set(messageIDs))
         const project = yield* projects.resolve(input.location.directory, {
           local: input.location.workspaceID === undefined,
           workspaceID: input.location.workspaceID,
@@ -175,6 +176,7 @@ const layer = Layer.effect(
                     .set({
                       fork_session_id: input.data.info.fork?.sessionID ?? null,
                       fork_boundary: input.data.info.fork?.boundary ?? null,
+                      revert,
                       cost: input.data.info.cost,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,
@@ -227,6 +229,16 @@ export const node = makeGlobalNode({
   layer,
   deps: [App.node, Bus.node, Database.node, Instance.node, Project.node, Session.node],
 })
+
+/**
+ * Only the staged boundary carries over, so continuing the imported session still commits the undo. Its snapshot
+ * and file diffs belong to the source workspace, and a boundary the import doesn't carry has nothing to hide.
+ */
+function importedRevert(revert: Session.Info["revert"], messageIDs: ReadonlySet<SessionMessage.ID>) {
+  if (!revert || !messageIDs.has(revert.messageID)) return null
+  if (revert.partID === undefined) return { messageID: revert.messageID }
+  return { messageID: revert.messageID, partID: revert.partID }
+}
 
 function isSettled(message: SessionMessage.Info) {
   if (message.type === "assistant") return message.time.completed !== undefined
