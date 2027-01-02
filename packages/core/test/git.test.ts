@@ -696,6 +696,39 @@ const traced = (file: string) =>
   )
 
 describe("Git capture recovery", () => {
+  it.live("keeps a nested repository when restoring a snapshot from before its first commit", () =>
+    Effect.gen(function* () {
+      const { project, repository, service, capture } = yield* captureSetup
+      const nested = path.join(project, "nested repo")
+      const saved = path.join(nested, "keep.txt")
+      yield* Effect.promise(async () => {
+        await initGit(nested)
+        await Bun.write(saved, "keep\n")
+      })
+      const before = yield* capture()
+      const head = yield* Effect.promise(async () => {
+        await Bun.write(path.join(project, "a.txt"), "changed\n")
+        await Bun.write(path.join(project, "added.txt"), "added\n")
+        await $`git add keep.txt && git commit -q -m first`.cwd(nested).quiet()
+        return $`git rev-parse HEAD`.cwd(nested).text()
+      })
+      const after = yield* capture()
+      const files = yield* service.tree.files({ repository, from: before, to: after })
+      expect(files).toEqual([
+        RelativePath.make("a.txt"),
+        RelativePath.make("added.txt"),
+        RelativePath.make("nested repo"),
+      ])
+
+      yield* service.tree.restore({ repository, files: new Map(files.map((file) => [file, before])) })
+
+      expect(yield* read(saved)).toBe("keep\n")
+      expect(yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(nested).text())).toBe(head)
+      expect(yield* read(path.join(project, "a.txt"))).toBe("a\n")
+      expect(yield* Effect.promise(() => Bun.file(path.join(project, "added.txt")).exists())).toBe(false)
+    }),
+  )
+
   const setup = Effect.gen(function* () {
     const root = yield* tmpdirScoped()
     const project = path.join(root.path, "project")
