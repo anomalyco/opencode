@@ -96,7 +96,7 @@ const LAYERS: [&[Crate]; 6] = [
         ("store", &["api", "util"], &["local", "service"]),
     ],
     &[
-        ("acp", &["api", "service", "util"], &[]),
+        ("acp", &["api", "local", "service", "util"], &[]),
         ("mini", &["api", "local", "store", "tui-ui", "util"], &[]),
         (
             "tui",

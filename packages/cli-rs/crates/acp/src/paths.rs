@@ -1,8 +1,8 @@
 //! Node's `path.resolve` and `FSUtil.resolve`, by the rules of this platform's `path` (`path.win32` on Windows,
 //! where ACP clients such as Zed send `C:\` paths).
 
-pub use opencode_util::path::windows_path;
 use opencode_util::path::{Flavor, strip_verbatim};
+pub use opencode_util::path::{expand_home, windows_path};
 
 /// `path.resolve(path)`: absolute against the working directory, with `.` and `..` folded.
 pub fn resolve_lexical(path: &str) -> String {
@@ -27,6 +27,12 @@ pub fn fs_resolve(path: &str) -> String {
 /// `path.isAbsolute`.
 pub fn is_absolute(path: &str) -> bool {
     Flavor::NATIVE.is_absolute(path)
+}
+
+/// `Global.Path.home`: `OPENCODE_TEST_HOME` when set, else `os.homedir()`.
+pub fn home() -> String {
+    std::env::var_os("OPENCODE_TEST_HOME")
+        .map_or_else(opencode_local::paths::home, |home| home.to_string_lossy().into_owned())
 }
 
 // `path.resolve(base, path)` from `cwd`, rooted at `/` (or `\`) when nothing is.

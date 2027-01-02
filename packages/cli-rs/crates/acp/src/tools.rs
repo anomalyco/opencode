@@ -170,11 +170,17 @@ pub fn locations(tool_name: &str, fields: ToolInput, cwd: &str) -> Vec<Location>
                 [Some(hunk.path().to_owned()), target]
             })
             .collect(),
-        ToolKind::ExternalDirectory => vec![owned(ExternalDirectoryInput(fields).filepath().str())],
+        // Core already resolved metadata.filepath; do not expand a literal leading ~ again.
+        ToolKind::ExternalDirectory => {
+            return location_from(cwd, [owned(ExternalDirectoryInput(fields).filepath().str())]);
+        }
         ToolKind::Grep | ToolKind::Glob | ToolKind::Context => vec![owned(fields.path().str())],
         _ => Vec::new(),
     };
-    location_from(cwd, values)
+    location_from(
+        cwd,
+        values.into_iter().flatten().filter(|value| !value.is_empty()).map(|value| Some(input_path(&value, cwd))),
+    )
 }
 
 /// Unique, non-empty paths as ACP locations, in order.
@@ -201,6 +207,13 @@ pub fn absolute_path(path: &str, cwd: &str) -> String {
         return path.to_owned();
     }
     paths::resolve_from(cwd, path)
+}
+
+/// `inputPath`: expands a leading `~` on model-supplied tool inputs (matching core's `FileAccess.resolvePath`) before
+/// resolving against `cwd`. Core-resolved paths (`FileDiff.Info.file`, permission resources) use [`absolute_path`] so a
+/// literal `~` directory is not redirected.
+pub fn input_path(path: &str, cwd: &str) -> String {
+    absolute_path(&paths::expand_home(path, &paths::home()), cwd)
 }
 
 fn tool_title(tool_name: &str, input: &Input, fallback: Option<&str>) -> String {

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { OpenCodeEvent, type OpenCodeEventEncoded } from "@opencode/protocol/groups/event"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
+import { Global } from "@opencode/util/global"
 import { Schema } from "effect"
 import path from "node:path"
 import { ACPReplay } from "../../src/acp/replay"
@@ -385,6 +386,21 @@ const rows: Row[] = [
     ),
     expected: {
       updates: [{}, { locations: [{ path: "/workspace/b.ts" }] }, { locations: [{ path: "/workspace/b.ts" }] }],
+    },
+  },
+  {
+    name: "expands a leading tilde in tool locations against the home directory (#66975)",
+    events: live(
+      toolStarted(root, "call_tilde", "write"),
+      toolCalled(root, "call_tilde", { path: "~/opencode-acp-tilde-probe.txt", content: "hi" }),
+      toolSucceeded(root, "call_tilde", {}, "written"),
+    ),
+    expected: {
+      updates: [
+        {},
+        { locations: [{ path: path.join(Global.Path.home, "opencode-acp-tilde-probe.txt") }] },
+        { locations: [{ path: path.join(Global.Path.home, "opencode-acp-tilde-probe.txt") }] },
+      ],
     },
   },
   {

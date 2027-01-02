@@ -20,6 +20,7 @@ import {
   absolutePath,
   canonicalName,
   filePath,
+  inputPath,
   patchHunks,
   pendingToolCall,
   stringValue,
@@ -128,7 +129,7 @@ export const withCompletedDiffs = Effect.fnUntraced(function* (
         if (oldText !== false) return [diff(path, oldText, newText)]
         // Core trims indentation from patch-tool diffs, so rebuild those from its hunks and keep them if the ranges agree.
         const hunk = hunks.find(
-          (item) => item.type === "update" && absolutePath(item.movePath ?? item.path, cwd) === path,
+          (item) => item.type === "update" && inputPath(item.movePath ?? item.path, cwd) === path,
         )
         if (hunk?.type !== "update" || hunk.chunks.some((chunk) => !chunk.oldLines.length || !chunk.newLines.length))
           return []
@@ -176,12 +177,12 @@ function patchPreviews(input: ToolInput, cwd: string, roots: Effect.Effect<reado
     patchHunks(input),
     (hunk) =>
       Effect.gen(function* () {
-        const path = absolutePath(hunk.path, cwd)
+        const path = inputPath(hunk.path, cwd)
         if (hunk.type === "add") return [diff(path, null, hunk.contents)]
         const oldText = yield* previewText(path, yield* roots)
         if (hunk.type === "delete") return [diff(path, oldText, "")]
         const derived = yield* Effect.try(() => Patch.derive(hunk.path, hunk.chunks, oldText))
-        return [diff(hunk.movePath ? absolutePath(hunk.movePath, cwd) : path, oldText, derived.content)]
+        return [diff(hunk.movePath ? inputPath(hunk.movePath, cwd) : path, oldText, derived.content)]
       }).pipe(Effect.orElseSucceed((): Preview[] => [])),
     { concurrency: PreviewConcurrency },
   ).pipe(Effect.map((items) => items.flat()))
@@ -277,7 +278,9 @@ function permissionTitle(
     case "write":
     case "patch": {
       const hunk = hunks[0]
-      const fallback = hunk ? absolutePath(hunk.type === "update" ? (hunk.movePath ?? hunk.path) : hunk.path, cwd) : undefined
+      const fallback = hunk
+        ? inputPath(hunk.type === "update" ? (hunk.movePath ?? hunk.path) : hunk.path, cwd)
+        : undefined
       return filePath(input) ?? previews[0]?.path ?? fallback
     }
     default:

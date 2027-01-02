@@ -573,6 +573,9 @@ fn tool_location_and_compaction_rows() {
     );
     let (write_events, write_expected) =
         edit("call_write", "write", json!({ "path": "/workspace/b.ts", "content": "b" }), "/workspace/b.ts");
+    let tilde_path = opencode_acp::paths::expand_home("~/opencode-acp-tilde-probe.txt", &opencode_acp::paths::home());
+    let (tilde_events, tilde_expected) =
+        edit("call_tilde", "write", json!({ "path": "~/opencode-acp-tilde-probe.txt", "content": "hi" }), &tilde_path);
     let (patch_events, patch_expected) = edit(
         "call_patch",
         "patch",
@@ -588,6 +591,7 @@ fn tool_location_and_compaction_rows() {
     let rows: Vec<(&str, bool, bool, Vec<Value>, Value)> = vec![
         ("locates the file of an edit tool", false, false, edit_events, edit_expected),
         ("locates the file of a write tool", false, false, write_events, write_expected),
+        ("expands a leading tilde in tool locations (#66975)", false, false, tilde_events, tilde_expected),
         ("locates the files of a patch tool", false, false, patch_events, patch_expected),
         (
             "cancels the compaction a cancelled turn left open",
