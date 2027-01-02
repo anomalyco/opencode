@@ -613,6 +613,9 @@ impl session_view::TimelineHost for App {
     fn shell_running(&self, shell: &str) -> bool {
         state::shell_running(self, shell)
     }
+    fn shell_started(&self, session: &str, call: &str, command: &str) -> Option<i64> {
+        state::shell_started(self, session, call, command)
+    }
     fn prefetch_subagent(&self, child: &str) {
         self.prefetch_session(child);
     }

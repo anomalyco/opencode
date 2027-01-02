@@ -482,7 +482,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     b.schedule(stage::INGEST_DISPATCH, "deep_links.drain", |s, _, tx| crate::deep_links::drain(s, tx))
         .after("panels.sync_composer");
 
-    b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx));
+    b.schedule(stage::DERIVE_TIMELINE, "turn_errors.poll", |s, _, tx| crate::turn_errors::poll(s, tx) | session_view::working::poll_shell_wait(s, tx));
     b.register_slot(&crate::session::media::INDEX);
     b.schedule(stage::DERIVE_TIMELINE, "session_media.poll", |s, _, _| crate::session::media::poll(s));
     b.schedule(stage::INGEST_SESSION_PRE, "flags.poll", |s, _, tx| crate::session::meta::flags::poll(s, tx));

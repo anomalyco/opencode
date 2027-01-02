@@ -195,6 +195,7 @@ pub(super) struct Lane {
     pub words: &'static str,
     pub heading: Option<String>,
     pub retry: Option<(String, String)>,
+    pub shell: Option<crate::working::ShellNote>,
 }
 
 /// Whether `turns::fold_turn` projects a trailing live `Block::Thought` under `Placement::Separate`:
@@ -377,6 +378,9 @@ fn lane_state_inner(
     let retry = (state.status() == Some(LiveActivity::Retrying))
         .then(|| s.open_retry_copy(t, s.session_revert(session)))
         .flatten();
+    let shell = (working && state.status() == Some(LiveActivity::WaitingShell))
+        .then(|| s.working_state().shell_wait.note(session).cloned())
+        .flatten();
     let words = s.working_status(run);
     let mask = (s.active_session_id() == Some(session)).then(|| {
         let w = s.working_state();
@@ -389,7 +393,7 @@ fn lane_state_inner(
         f.note_track_owner(session);
         f.visible_mask(tk)
     });
-    Lane { state, working, thought_row, copy, mask, words, heading, retry }
+    Lane { state, working, thought_row, copy, mask, words, heading, retry, shell }
 }
 
 /// A nonblank trailing thought owns a measured Thought row, even when grouped.
@@ -442,7 +446,7 @@ fn turn_tail_inner(
     } else { TailFold::Actions };
     let drawn = state.mask.map_or(state.working, |m| m[0]);
     let delay = state.mask.is_some_and(|m| m[1] || m[2]);
-    let mut activity = Activity::Label { words: state.words, heading: state.heading, retry: state.retry };
+    let mut activity = Activity::Label { words: state.words, heading: state.heading, retry: state.retry, shell: state.shell };
     let hint = fades.and_then(|f| {
         if state.working {
             *f.activity.borrow_mut() = std::mem::take(&mut activity);
@@ -545,20 +549,25 @@ fn status_row_inner(
     wipe: Option<&Fades>, pair: Option<(El, El)>, tracks: bool, quiet: bool,
 ) -> El {
     use crate::working::{H, LANE, ROW_TOP};
-    let (words, heading, retry) = match activity {
-        Activity::Label { words, heading, retry } => (*words, heading.as_deref(), retry.as_ref()),
-        Activity::Empty => ("", None, None),
+    let (words, heading, retry, shell) = match activity {
+        Activity::Label { words, heading, retry, shell } => (*words, heading.as_deref(), retry.as_ref(), shell.as_ref()),
+        Activity::Empty => ("", None, None, None),
     };
     // Sealed and live tails can share a run. Their drums must never share a reel.
     let mut status_pair = row().key("status-pair").h(H).center_y().gap(0.0);
     if let Some((word_el, heading_el)) = pair {
-        if heading.is_some_and(|h| !h.is_empty()) || retry.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
+        if heading.is_some_and(|h| !h.is_empty()) || retry.is_some() || shell.is_some() { status_pair = status_pair.shrink().min_w(0.0); }
         if !quiet { status_pair = status_pair.animate_layout().animated_changes().motion(opencode_ui::roll::SLIDE); }
         status_pair = status_pair.child(word_el);
         let mut extra = row().key("status-extra").h(H).center_y().shrink().min_w(0.0)
-            .transition(rune::Transition::none()).instant_entrances().child(heading_el);
+            .transition(rune::Transition::none()).instant_entrances();
+        // An empty heading's edge would push the background hint away from the note.
+        if shell.is_none() { extra = extra.child(heading_el); }
         if let Some((message, info)) = retry {
             extra = extra.child(retry_note(p, message, info).ml(8.0));
+        }
+        if let Some(note) = shell {
+            extra = extra.child(crate::working::shell_note(p, note).ml(8.0));
         }
         if let Some(f) = wipe { extra = extra.live_opacity(f.binding_pending()); }
         status_pair = status_pair.child(extra);

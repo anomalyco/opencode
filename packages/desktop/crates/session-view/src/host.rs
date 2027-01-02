@@ -421,6 +421,10 @@ pub trait TimelineHost: Sized + 'static {
     fn shell_running(&self, _shell: &str) -> bool {
         false
     }
+    /// When the running shell that call `call` started with `command` began, epoch ms.
+    fn shell_started(&self, _session: &str, _call: &str, _command: &str) -> Option<i64> {
+        None
+    }
     /// A live job owns this shell independently of its launching call.
     fn shell_job_running(&self, _shell: &str) -> bool { false }
     fn prefetch_subagent(&self, _child: &str) {}

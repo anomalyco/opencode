@@ -53,6 +53,6 @@ impl Working {
                 }
             }
         }
-        total.saturating_add(self.landings.bytes()).saturating_add(self.fades.activity_bytes())
+        total.saturating_add(self.shell_wait.bytes()).saturating_add(self.landings.bytes()).saturating_add(self.fades.activity_bytes())
     }
 }
