@@ -6,6 +6,8 @@ import { boundMedia, unsupportedParts } from "@opencode/core/session/model-reque
 const capabilities = (input: string[]) => ({ tools: true, input, output: ["text"] })
 
 describe("SessionModelRequest.unsupportedParts", () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
   test("replaces unsupported user media with a visible error", () => {
     const messages = unsupportedParts(
       [
@@ -266,6 +268,43 @@ describe("SessionModelRequest.unsupportedParts", () => {
         { type: "file", mime: "application/pdf" },
       ],
     })
+  })
+
+  test("omits truncated PNGs from later requests without changing the saved attachments", () => {
+    const bytes = Buffer.from(png, "base64")
+    const cut = bytes.subarray(0, -4) // IEND is present, but its CRC is missing.
+    const uri = `data:image/png;base64,${bytes.subarray(0, 46).toString("base64")}` // EOF inside IDAT
+    const saved = Message.user([
+      { type: "media", media: Media.bytes(cut, "image/png"), filename: "cut.png" },
+      { type: "media", media: Media.base64(png, "image/png"), filename: "ok.png" },
+    ])
+    const read = Message.tool(
+      ToolResultPart.make({
+        id: "call_1",
+        name: "read",
+        result: { type: "content", value: [{ type: "file", uri, mime: "image/png", name: "cut.png" }] },
+      }),
+    )
+    const next = Message.user("Continue without the broken image")
+    const result = unsupportedParts([saved, read, next], capabilities(["text", "image"]))
+    const error = 'ERROR: Cannot read "cut.png" (the PNG is truncated). Inform the user.'
+    expect(result[0]?.content).toEqual([TextPart.make(error), saved.content[1]])
+    expect(result[1]?.content[0]).toMatchObject({ result: { value: [{ type: "text", text: error }] } })
+    expect(result[2]).toBe(next)
+    expect(saved.content[0]).toMatchObject({ type: "media", media: { source: { data: cut } } })
+    expect(read.content[0]).toMatchObject({ result: { value: [{ type: "file", uri }] } })
+  })
+
+  test("keeps complete PNGs with unpadded or wrapped base64 and trailing data", () => {
+    const extra = Buffer.concat([Buffer.from(png, "base64"), Buffer.alloc(20)])
+    const messages = [
+      Message.user([
+        { type: "media", media: Media.base64(png.slice(0, -1), "image/png") },
+        { type: "media", media: Media.base64(png.slice(0, 80) + "\n" + png.slice(80), "image/png") },
+        { type: "media", media: Media.base64(extra.toString("base64"), "image/png") },
+      ]),
+    ]
+    expect(unsupportedParts(messages, capabilities(["image"]))).toBe(messages)
   })
 
   test("repairs mismatched image MIME from magic bytes and rejects empty, invalid base64, or unsupported formats", () => {
