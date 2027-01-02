@@ -29,6 +29,12 @@
       "bun": "./src/runtime/import.bun.ts",
       "node": "./src/runtime/import.node.ts",
       "default": "./src/runtime/import.bun.ts"
+    },
+    "#fetch-pool": {
+      "workerd": "./src/runtime/fetch-pool.workerd.ts",
+      "bun": "./src/runtime/fetch-pool.bun.ts",
+      "node": "./src/runtime/fetch-pool.node.ts",
+      "default": "./src/runtime/fetch-pool.bun.ts"
     }
   },
   "scripts": {
