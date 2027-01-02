@@ -102,6 +102,7 @@ mod ops {
 
     pub(super) trait PlanOps: 'static {
         fn flatten_code_mode(&self) -> bool;
+        fn awaiting_approval(&self, session: &str) -> bool;
         fn step_foot(
             &self,
             session: &str,
@@ -120,6 +121,7 @@ mod ops {
 
     impl<S: TimelineHost> PlanOps for S {
         fn flatten_code_mode(&self) -> bool { <S as TimelineHost>::flatten_code_mode(self) }
+        fn awaiting_approval(&self, session: &str) -> bool { crate::working::awaiting_approval(self, session) }
         fn step_foot(
             &self,
             session: &str,
@@ -147,7 +149,7 @@ impl GroupPlan {
         s: &dyn ops::PlanOps, session: &str, steps: &[Step<'_>], at: Rc<GroupLocs>, live: bool,
         extra: &HashSet<&str>, prefix: &[(usize, usize)],
     ) -> Self {
-        let heading = Heading::new(steps, activity::activity(steps));
+        let heading = Heading::new(steps, activity::activity(steps, s.awaiting_approval(session)));
         let mut placement = super::script_output_for_steps(steps, !s.flatten_code_mode());
         placement.after_changes.extend(extra.iter().copied());
         let runs = plan(steps, prefix).into_boxed_slice();

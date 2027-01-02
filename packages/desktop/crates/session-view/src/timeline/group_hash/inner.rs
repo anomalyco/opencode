@@ -31,6 +31,7 @@ pub(super) trait Host {
     fn record_cache_lookup(&self, hit: bool);
     fn timeline_tiles(&self) -> bool;
     fn is_session_executing(&self, session: &str) -> bool;
+    fn awaiting_approval(&self, session: &str) -> bool;
     fn width_for(&self, session: Option<&str>) -> f32;
     fn table_width_for(&self, session: Option<&str>) -> f32;
     fn diagram_width_for(&self, session: Option<&str>) -> f32;
@@ -76,6 +77,9 @@ impl<S: TimelineHost> Host for S {
     }
     fn is_session_executing(&self, session: &str) -> bool {
         <S as TimelineHost>::is_session_executing(self, session)
+    }
+    fn awaiting_approval(&self, session: &str) -> bool {
+        crate::working::awaiting_approval(self, session)
     }
     fn width_for(&self, session: Option<&str>) -> f32 {
         crate::genui::width_for(self, session)
@@ -212,6 +216,13 @@ pub(super) fn with_entry<R>(
     f(entry)
 }
 
+/// An open permission changes which running commands a group's heading counts before any part
+/// changes. Keep this bit outside the transcript cache too.
+fn approval_bit(s: &dyn Host, t: &Transcript, range: &Range<usize>) -> u64 {
+    let unfinished = matches!(t.messages[range.clone()].last(), Some(Message::Assistant(a)) if a.completed.is_none());
+    u64::from(unfinished && s.awaiting_approval(&t.session)) << 1
+}
+
 #[inline(never)]
 pub(super) fn of(
     s: &dyn Host,
@@ -228,8 +239,9 @@ pub(super) fn of(
         && s.timeline_tiles()
         && matches!(t.messages[range.clone()].last(), Some(Message::Assistant(a)) if a.completed.is_none())
         && s.is_session_executing(&t.session);
+    let live_bits = u64::from(executing) | if group { approval_bit(s, t, &range) } else { 0 };
     let Some(version) = s.transcript_version(&t.session) else {
-        return hash_uncached(&t.messages[range], group) ^ u64::from(executing);
+        return hash_uncached(&t.messages[range], group) ^ live_bits;
     };
     CACHE.with_borrow_mut(|cache| {
         let key = CacheKey {
@@ -276,7 +288,7 @@ pub(super) fn of(
                 combined
             },
         )
-    }) ^ u64::from(executing)
+    }) ^ live_bits
 }
 
 #[inline(never)]
@@ -288,13 +300,14 @@ pub(super) fn detail_of(
     flatten_cm: bool,
 ) -> u64 {
     let edits = detail.placement(Category::Edit) != Placement::Hidden;
+    let approval = approval_bit(s, t, &range);
     let Some(version) = s.transcript_version(&t.session) else {
         let mut h = DefaultHasher::new();
         range.len().hash(&mut h);
         for m in &t.messages[range] {
             detail_message_hash(m, None).hash(&mut h);
         }
-        return h.finish();
+        return h.finish() ^ approval;
     };
     CACHE.with_borrow_mut(|cache| {
         let key = CacheKey {
@@ -334,7 +347,7 @@ pub(super) fn detail_of(
                 combined
             },
         )
-    })
+    }) ^ approval
 }
 
 fn hash_uncached(messages: &[Message], group: bool) -> u64 {

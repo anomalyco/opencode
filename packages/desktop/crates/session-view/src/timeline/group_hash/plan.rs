@@ -38,6 +38,7 @@ mod host {
         fn transcript_version(&self, session: &str) -> Option<u64>;
         fn transcript_change_since(&self, session: &str, since: u64) -> Option<(usize, usize)>;
         fn flatten_code_mode(&self) -> bool;
+        fn awaiting_approval(&self, session: &str) -> bool;
         fn timeline_detail(&self) -> Detail;
         fn transcript_media(&self) -> bool;
         fn reply_index_non_empty(&self, session: &str) -> bool;
@@ -94,6 +95,9 @@ mod host {
         }
         fn flatten_code_mode(&self) -> bool {
             <S as TimelineHost>::flatten_code_mode(self)
+        }
+        fn awaiting_approval(&self, session: &str) -> bool {
+            crate::working::awaiting_approval(self, session)
         }
         fn timeline_detail(&self) -> Detail {
             <S as TimelineHost>::timeline_detail(self)
@@ -686,7 +690,7 @@ fn resolve_in<'a>(
     let version = s.transcript_version(session);
     let start_key = t.messages.get(start).map(Message::id).filter(|id| !id.is_empty()).ok_or(start);
     let mut h = DefaultHasher::new();
-    (key, start_key, live, after, detail, opencode_i18n::locale().id(),
+    (key, start_key, live, live && s.awaiting_approval(session), after, detail, opencode_i18n::locale().id(),
         opencode_ui::readability::stamp(), rune::text::font_epoch(), s.wrap_code_blocks(), s.session_directory(session)).hash(&mut h);
     let id = h.finish();
     let mut prefix = None;

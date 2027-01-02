@@ -121,6 +121,11 @@ pub enum Waiting {
     Answer,
 }
 
+/// Whether `session` waits on a permission: a running call may not have started yet.
+pub(crate) fn awaiting_approval<S: TimelineHost>(s: &S, session: &str) -> bool {
+    s.session_waiting(session) == Some(Waiting::Approval)
+}
+
 /// The status line's words under a working turn (`timeline-next/status.ts`'s `timelineStatus`,
 /// [`LiveActivity::words`]): the host's while it starts the session, then the storybook's label
 /// (its L), then the activity's as [`Steady`] holds it.

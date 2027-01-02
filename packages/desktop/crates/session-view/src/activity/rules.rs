@@ -91,10 +91,12 @@ pub fn rule_summary(name: &str, summary: &ToolSummary) -> Rule {
     rule_bg(name, summary.input.input_background == Some(true))
 }
 
-/// `session.tool.called` sets `time.ran` before permission is granted. The shell reports
-/// its ID only after spawn; a final result can replace that progress metadata.
-pub(super) fn shell_started(status: &ToolStatus, summary: &ToolSummary) -> bool {
+/// `session.tool.called` sets `time.ran` before permission is granted, so a running call only
+/// counts while its session is not `awaiting_approval`. The built-in shell reports its ID only
+/// after spawn and a plugin's may never report one; a final result can replace that metadata.
+pub(super) fn shell_started(status: &ToolStatus, summary: &ToolSummary, awaiting_approval: bool) -> bool {
     *status == ToolStatus::Completed
+        || (*status == ToolStatus::Running && !awaiting_approval)
         || summary.shell_id().is_some()
         || summary.exit().is_some()
         || summary.timeout
