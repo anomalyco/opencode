@@ -1073,5 +1073,6 @@
   "rune.settings.devices.removeConfirm.currentBody": "You're using this device. Unlinking it disconnects this session now.",
   "rune.settings.devices.removeConfirm.legacyBody": "This older client disconnects now and must be linked again.",
   "rune.settings.devices.removeConfirm.processOne": "1 running process will stop immediately.",
-  "rune.settings.devices.removeConfirm.processMany": "{{count}} running processes will stop immediately."
+  "rune.settings.devices.removeConfirm.processMany": "{{count}} running processes will stop immediately.",
+  "rune.tray.quit": "Quit and stop server"
 }

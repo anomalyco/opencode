@@ -25,7 +25,7 @@ mod settings_sync;
 pub mod tear;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) mod tear_stories;
-#[cfg(windows)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tray;
 
 /// Scheduled `windows.persist` system adapter (`stage::PERSIST_FLUSH`).

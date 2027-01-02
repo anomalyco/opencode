@@ -119,6 +119,10 @@ enum ExitKind {
 static EXIT_KIND: AtomicU8 = AtomicU8::new(ExitKind::Quit as u8);
 #[cfg(not(target_arch = "wasm32"))]
 static KEEP_SERVICE_RUNNING: AtomicBool = AtomicBool::new(true);
+/// Set by the tray's quit action so it stops the managed local service even when the user left
+/// "Keep running in the background" enabled.
+#[cfg(not(target_arch = "wasm32"))]
+static STOP_SERVICE_ON_QUIT: AtomicBool = AtomicBool::new(false);
 
 /// Records that the upcoming exit is a relaunch (App/Restart, updater restart, trace relaunch).
 #[cfg(not(target_arch = "wasm32"))]
@@ -168,10 +172,18 @@ pub fn ends_app() -> bool {
     true
 }
 
+/// Makes the upcoming quit stop the managed local background service regardless of the
+/// "Keep running in the background" setting (the tray's quit action).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn stop_service_on_quit() {
+    STOP_SERVICE_ON_QUIT.store(true, Ordering::Release);
+}
+
 /// Whether quit_last should stop the local background service (background-service.ts:51-53).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn should_stop_service_on_quit() -> bool {
-    ends_app() && !KEEP_SERVICE_RUNNING.load(Ordering::Acquire)
+    ends_app()
+        && (STOP_SERVICE_ON_QUIT.load(Ordering::Acquire) || !KEEP_SERVICE_RUNNING.load(Ordering::Acquire))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
