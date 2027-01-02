@@ -6767,6 +6767,20 @@ interface MarkdownHighlight {
     kind?: "match" | "current";
 }
 
+/** Proposed input to the Markdown task checkbox renderer. */
+interface MarkdownTaskBox {
+    /** Task state for `[ ]`, `[~]` or `[x]`. */
+    state: "open" | "active" | "done";
+    /** Whether the host allows toggling this task. */
+    interactive: boolean;
+}
+
+/** Custom renderers for Markdown elements. */
+interface MarkdownComponents {
+    /** Proposed: return a presentation-only checkbox. The host owns the label, layout, focus and toggle handling. */
+    taskBox?: (task: MarkdownTaskBox) => UiNode;
+}
+
 /** `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host. */
 interface UiMarkdownProps {
     /** Identity among siblings across renders, and the anchor key for popovers and menus. */
@@ -6841,6 +6855,8 @@ interface UiMarkdownProps {
     cursor?: "default" | "pointer" | "text" | "grab" | "grabbing" | "not-allowed" | "move" | "col-resize" | "row-resize" | "ew-resize" | "ns-resize" | "nwse-resize" | "nesw-resize" | "crosshair" | "cell" | "zoom-in" | "zoom-out";
     /** The Markdown. */
     source: string;
+    /** Proposed Markdown component overrides. Not implemented in Desktop yet. See the [Rune task checkbox proposal](https://github.com/davesnx/rune/pull/1). */
+    components?: MarkdownComponents;
     /** Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. */
     size?: number | ControlSize;
     /** Body line height in points. */

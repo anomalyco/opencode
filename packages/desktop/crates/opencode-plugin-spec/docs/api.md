@@ -3178,6 +3178,23 @@ A highlighted source range in `ui.markdown`.
 | `end` | `number` | 0-based exclusive UTF-8 byte end offset (clamped to character boundaries). Since 1.22. |
 | `kind` | `"match" \| "current" \| undefined` | Highlight style. Defaults to `"match"`. Since 1.22. |
 
+### MarkdownTaskBox
+
+Proposed input to the Markdown task checkbox renderer.
+
+| Field | Type | Description |
+|---|---|---|
+| `state` | `"open" \| "active" \| "done"` | Task state for `[ ]`, `[~]` or `[x]`. |
+| `interactive` | `boolean` | Whether the host allows toggling this task. |
+
+### MarkdownComponents
+
+Custom renderers for Markdown elements.
+
+| Field | Type | Description |
+|---|---|---|
+| `taskBox` | `((task: MarkdownTaskBox) => UiNode) \| undefined` | Proposed: return a presentation-only checkbox. The host owns the label, layout, focus and toggle handling. |
+
 ### UiMarkdownProps
 
 `ui.markdown` props. Native: parsing, shaping, code fences and Mermaid diagrams stay in the host.
@@ -3187,6 +3204,7 @@ Also takes every field of [`UiLayoutProps`](#uilayoutprops).
 | Field | Type | Description |
 |---|---|---|
 | `source` | `string` | The Markdown. |
+| `components` | `MarkdownComponents \| undefined` | Proposed Markdown component overrides. Not implemented in Desktop yet. See the [Rune task checkbox proposal](https://github.com/davesnx/rune/pull/1). |
 | `size` | `number \| ControlSize \| undefined` | Body font size in points or preset (`"small"` 12/18, `"normal"` 13/20, `"large"` 14/22). Defaults to 14. |
 | `lineHeight` | `number \| undefined` | Body line height in points. |
 | `highlights` | `(string \| MarkdownHighlight)[] \| undefined` | Words or explicit `{ start, end, kind? }` ranges to highlight. |
