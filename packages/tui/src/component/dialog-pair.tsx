@@ -19,10 +19,22 @@ function isLoopback(hostname: string) {
   )
 }
 
+const DEFAULT_RELAY_URL = "wss://p2p.anoma.ly/ws"
+
+function customRelays(relays?: ReadonlyArray<string>) {
+  if (!relays) return undefined
+  const cleaned = relays.map((url) => url.trim()).filter(Boolean)
+  if (cleaned.length === 0) return undefined
+  if (cleaned.length === 1 && cleaned[0]?.replace(/\/+$/, "") === DEFAULT_RELAY_URL) return undefined
+  return cleaned
+}
+
 export function buildPairView(
   server: {
     readonly urls: ReadonlyArray<string>
-    readonly experimental?: { readonly devices?: { readonly p2pPairing?: boolean } }
+    readonly experimental?: {
+      readonly devices?: { readonly p2pPairing?: boolean; readonly relays?: ReadonlyArray<string> }
+    }
   },
   pairing: {
     readonly code: string
@@ -31,6 +43,7 @@ export function buildPairView(
   },
 ) {
   const devices = server.experimental?.devices?.p2pPairing === true
+  const relays = customRelays(server.experimental?.devices?.relays)
   const link = (url: string) => new URL(`/auth/connect/${pairing.code}`, url).href
   const local = server.urls[0] ? new URL(server.urls[0]) : undefined
   if (local) local.hostname = "localhost"
@@ -39,7 +52,7 @@ export function buildPairView(
   const qrUrls = remote.length > 0 ? remote : server.urls
   const qrPayload = devices
     ? qrUrls.length > 0
-      ? JSON.stringify({ code: pairing.code, urls: qrUrls })
+      ? JSON.stringify(relays ? { code: pairing.code, urls: qrUrls, relays } : { code: pairing.code, urls: qrUrls })
       : undefined
     : links[0]
   return {

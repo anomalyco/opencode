@@ -249,6 +249,15 @@ function render(v, ctrl) {
             if (d.hostname) {
                 qrPayload.name = d.hostname;
             }
+            const relays = Array.isArray(d.relays)
+                ? d.relays.map((r) => (typeof r === "string" ? r.trim() : "")).filter((r) => r.length > 0)
+                : [];
+            if (
+                relays.length > 0 &&
+                !(relays.length === 1 && relays[0].replace(/\/+$/, "") === "wss://p2p.anoma.ly/ws")
+            ) {
+                qrPayload.relays = relays;
+            }
             if (links.length > 0) {
                 body.push(
                     ui.col(
