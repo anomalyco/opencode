@@ -295,7 +295,9 @@ impl App {
             return pickers.attachment_input(&model);
         }
         let health = crate::servers::health::get(crate::servers::runtime::active(self));
-        let version = opencode_servers::health::version(health.as_ref()).unwrap_or_default();
-        pickers.attachment_input_for_server(&model, Some(version))
+        // No health answer yet is unknown, not an old server: pass `None` so declared
+        // audio on a forwarding route still inlines instead of degrading to a path.
+        let version = opencode_servers::health::version(health.as_ref());
+        pickers.attachment_input_for_server(&model, version)
     }
 }
