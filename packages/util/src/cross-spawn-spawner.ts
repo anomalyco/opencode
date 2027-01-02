@@ -75,6 +75,21 @@ const findNulCharacter = (command: ChildProcess.StandardCommand): string | undef
   return undefined
 }
 
+/**
+ * `cmd.exe /c` reads the rest of the command line as it stands, so the Win32 argv quoting Node applies escapes the
+ * quotes a shell command carries and cmd runs them as text (`echo "hi"` prints `\"hi\"`). A shell builds that command
+ * line already complete, so it has to arrive verbatim. Only a lone argument after `/c` is a command line; separate
+ * arguments after it, or a payload that still needs quoting, are left to Node. Exported for tests; the spawner applies
+ * it on Windows alone.
+ */
+export const isCmdCommandLine = (file: string, args: ReadonlyArray<string>) => {
+  const name = file.slice(Math.max(file.lastIndexOf("\\"), file.lastIndexOf("/")) + 1).toLowerCase()
+  if (name !== "cmd" && name !== "cmd.exe") return false
+  const index = args.findIndex((arg) => /^\/c$/i.test(arg))
+  // cmd accepts `/d` and `/s` ahead of `/c`; anything else before it is not one of our shell invocations.
+  return index !== -1 && args.length === index + 2 && args.slice(0, index).every((arg) => /^\/[ds]$/i.test(arg))
+}
+
 // Buffered writes can fail after the sink has been interrupted and removed its error listener. Keep a fallback until
 // close, without replacing the sink listener that propagates errors while it is active.
 const handleInputErrors = (writable: NodeJS.WritableStream) => {
@@ -404,7 +419,11 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
       // which can't pass it on.
-      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      const args = command.args.map(unwrap)
+      const verbatim = globalThis.process.platform === "win32" && isCmdCommandLine(file, args)
+      const launched = Result.try(() =>
+        launch(file, args, verbatim ? { ...opts, windowsVerbatimArguments: true } : opts),
+      )
       if (Result.isFailure(launched)) {
         resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
         return
