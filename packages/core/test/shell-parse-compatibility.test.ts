@@ -90,19 +90,19 @@ describe("portable shell parser compatibility", () => {
       {},
       { commands: [], directories: ["$HOME", path.join(os.homedir(), "outside")] },
     ],
-    ["bash", 'g""it status', {}, { commands: [{ resource: 'g""it status', save: 'g""it *' }], directories: [] }],
+    ["bash", 'g""it status', {}, { commands: [{ resource: 'g""it status', save: 'g""it status *' }], directories: [] }],
     [
       "bash",
       'npm "run" test',
       {},
-      { commands: [{ resource: 'npm "run" test', save: 'npm "run" *' }], directories: [] },
+      { commands: [{ resource: 'npm "run" test', save: 'npm "run" test *' }], directories: [] },
     ],
-    ["bash", "git '*'", {}, { commands: [{ resource: "git '*'", save: "git '*' *" }], directories: [] }],
+    ["bash", "git '*'", {}, { commands: [{ resource: "git '*'", save: undefined }], directories: [] }],
     [
       "bash",
       "FOO=bar git status",
       {},
-      { commands: [{ resource: "FOO=bar git status", save: "git status *" }], directories: [] },
+      { commands: [{ resource: "FOO=bar git status", save: undefined }], directories: [] },
     ],
     [
       "bash",
@@ -288,8 +288,8 @@ describe("portable shell parser compatibility", () => {
       {},
       {
         commands: [
-          { resource: "command cd /outside", save: "command *" },
-          { resource: "builtin cd /elsewhere", save: "builtin *" },
+          { resource: "command cd /outside", save: "command cd *" },
+          { resource: "builtin cd /elsewhere", save: "builtin cd *" },
         ],
         directories: ["/outside", "/elsewhere"],
       },
@@ -509,7 +509,7 @@ describe("scanner behavior on former tree-sitter gaps", () => {
       name: "preserves complete PowerShell flag=value resources",
       shell: "pwsh",
       command: "git --flag=value",
-      expected: { commands: [{ resource: "git --flag=value", save: "git --flag=value *" }], directories: [] },
+      expected: { commands: [{ resource: "git --flag=value", save: "git --flag=value" }], directories: [] },
     },
     {
       name: "does not split comma-separated PowerShell directory operands",

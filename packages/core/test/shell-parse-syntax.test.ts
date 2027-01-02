@@ -23,7 +23,7 @@ describe("native shell syntax compatibility", () => {
     "Where-Object { Write-Output value }",
   ])("PowerShell scriptblock callers preserve permission resources and usable approvals: %s", async (command) => {
     const native = await Effect.runPromise(ShellParse.scan(command, "pwsh", "/workspace"))
-    for (const item of native.commands) expect(Wildcard.match(item.resource, item.save), item.resource).toBe(true)
+    for (const item of native.commands) expect(Wildcard.match(item.resource, item.save ?? ""), item.resource).toBe(true)
   })
 
   for (const shell of ["bash", "zsh"]) {
@@ -144,7 +144,7 @@ describe("native shell syntax compatibility", () => {
       commands: [
         { resource: 'echo "${(P)f}"', save: "echo *" },
         { resource: "ls -d src/**/target(N/) *.ts(.OL[1,3])", save: "ls *" },
-        { resource: "nohup sleep 1 >/dev/null 2>&1", save: "nohup *" },
+        { resource: "nohup sleep 1 >/dev/null 2>&1", save: "nohup sleep *" },
         { resource: "echo started", save: "echo *" },
       ],
       directories: [],
@@ -196,6 +196,7 @@ describe("native shell syntax compatibility", () => {
     "git st`atus",
   ])("PowerShell extracts commands without rejecting ordinary syntax: %s", async (command) => {
     const scanned = await Effect.runPromise(ShellParse.scan(command, "pwsh", "/workspace"))
-    for (const item of scanned.commands) expect(Wildcard.match(item.resource, item.save), item.resource).toBe(true)
+    for (const item of scanned.commands)
+      expect(Wildcard.match(item.resource, item.save ?? ""), item.resource).toBe(true)
   })
 })

@@ -15,7 +15,7 @@ describe("ShellParse native parity", () => {
       const parsed = await Effect.runPromise(ShellParse.scan(command, shell, "/workspace"))
       for (const item of parsed.commands) {
         if (!/^[A-Za-z_][A-Za-z0-9_]*=/.test(item.resource)) {
-          expect(Wildcard.match(item.resource, item.save), context).toBe(true)
+          expect(Wildcard.match(item.resource, item.save ?? ""), context).toBe(true)
         }
       }
     }
@@ -69,7 +69,7 @@ describe("ShellParse native parity", () => {
   ] as const)("retains commandless redirects with matching saved prefixes: %s", async (command, commands) => {
     const parsed = await Effect.runPromise(ShellParse.scan(command, "bash", "/workspace"))
     expect(parsed).toEqual({ commands: [...commands], directories: [] })
-    for (const item of parsed.commands) expect(Wildcard.match(item.resource, item.save)).toBe(true)
+    for (const item of parsed.commands) expect(Wildcard.match(item.resource, item.save ?? "")).toBe(true)
   })
 })
 
