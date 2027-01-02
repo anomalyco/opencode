@@ -1,6 +1,6 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, readlink, realpath, rename, writeFile } from "node:fs/promises"
 import { Effect } from "effect"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 import { Global } from "@opencode/util/global"
@@ -88,11 +88,36 @@ export async function writePluginConfig(configPath: string, spec: string) {
       ? modify(text, ["plugins"], [...plugins, spec], { formattingOptions: { tabSize: 2, insertSpaces: true } })
       : modify(text, typeof plugins[index] === "string" ? ["plugins", index] : ["plugins", index, "package"], spec, {}),
   )
-  await mkdir(path.dirname(configPath), { recursive: true })
-  const temporary = configPath + ".tmp"
+  // Rename onto the file a symlinked config points to, so the link (e.g. into a dotfiles repo) is kept.
+  const target = await resolveConfigTarget(configPath)
+  await mkdir(path.dirname(target), { recursive: true })
+  const temporary = target + ".tmp"
   await writeFile(temporary, updated.endsWith("\n") ? updated : updated + "\n", { mode: 0o600 })
-  await rename(temporary, configPath)
+  await rename(temporary, target)
   return true
+}
+
+// Follow a chain of symlinks to the file to write, stopping at a dangling link's target or a missing config path.
+async function resolveConfigTarget(configPath: string) {
+  let current = configPath
+  for (let hops = 0; hops < 40; hops++) {
+    const resolved = await realpath(current).catch((error) => {
+      if (hasErrorCode(error, "ENOENT")) return undefined
+      throw error
+    })
+    if (resolved !== undefined) return resolved
+    const link = await readlink(current).catch((error) => {
+      if (hasErrorCode(error, "ENOENT") || hasErrorCode(error, "EINVAL")) return undefined
+      throw error
+    })
+    if (link === undefined) return current
+    current = path.resolve(await realpath(path.dirname(current)), link)
+  }
+  throw new Error(`Could not resolve symlinked configuration: ${configPath}`)
+}
+
+function hasErrorCode(error: unknown, code: string) {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code
 }
 
 function targetOf(entry: unknown) {
