@@ -10,6 +10,7 @@ import { Cause, Clock, Data, Deferred, Duration, Effect, FiberMap, Option, Schem
 import { Config } from "../config.js"
 import { LocationServiceMap } from "../location-service-map.js"
 import { ModelResolver } from "../model-resolver.js"
+import { PluginHooks } from "./hooks.js"
 import { resolveModel } from "./optimize.js"
 
 const decodeWarming = Schema.decodeUnknownOption(ConfigWarming.Warming)
@@ -147,6 +148,7 @@ export const Plugin = define({
 
     const hook = (tracked: boolean) => (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
+        if (yield* PluginHooks.ReadOnly) return
         const session = yield* ctx.session.get({ sessionID: event.sessionID }).pipe(Effect.orDie)
         if (session.parentID) return
         if (session.time.archived) {
