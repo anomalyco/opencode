@@ -161,6 +161,7 @@ fn list_section_inner(
                                 drag,
                                 offered: &offered,
                                 offer: offer.as_ref(),
+                                budget: None,
                                 pos: slot,
                                 total: total_rows,
                             }));
@@ -256,6 +257,7 @@ pub(super) fn list_section<S: PickerHost>(
             if !numbers {
                 data.number = None;
             }
+            data.budget = s.model_budget(&data.r.model.key);
             memo_preset_row::<S>(p, pk, data)
         },
     );

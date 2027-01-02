@@ -189,8 +189,9 @@ pub struct PluginHost {
     /// Plugins whose start ran out of time, waiting for their one restart.
     pub(crate) restarts: runtime::lifecycle::Restarts,
     /// Per-plugin model-picker row annotations (`Models:SetBadges`), keyed by plugin id and tagged
-    /// with the VM id that set them so reload/stop drops stale entries.
-    pub(crate) model_badges: BTreeMap<String, (u64, ModelBadgeMap)>,
+    /// with the VM id that set them so reload/stop drops stale entries. `Tracked` on its own, as
+    /// pickers read the host untracked, so an open picker redraws when its badges change.
+    pub(crate) model_badges: rune::Tracked<BTreeMap<String, (u64, ModelBadgeMap)>>,
     /// Per-plugin OpenCode Go usage windows for the model picker header (`Models:SetGoUsage`).
     pub(crate) go_usage: BTreeMap<String, (u64, opencode_pickers::GoUsage)>,
     pub overlay: Overlay,
