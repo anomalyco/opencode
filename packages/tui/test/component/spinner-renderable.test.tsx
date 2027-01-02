@@ -98,11 +98,12 @@ test.each([
   { frames: ["-", "abc", "ab"], width: 3 },
   { frames: ["界"], width: 2 },
   { frames: ["a", "界界"], width: 4 },
-  { frames: ["👍🏽"], width: 2 },
+  { frames: ["👍🏽"], width: 2, wcwidth: 4 },
 ])("measures the widest frame by display width: $frames", async (item) => {
   let node: SpinnerRenderable | undefined
-  await using _ = await mount(() => <spinner ref={(value) => (node = value)} frames={[...item.frames]} />)
-  expect(node?.width).toBe(item.width)
+  await using spinner = await mount(() => <spinner ref={(value) => (node = value)} frames={[...item.frames]} />)
+  // tmux and some terminals, such as VS Code's, count each codepoint of an emoji sequence.
+  expect(node?.width).toBe(spinner.renderer.widthMethod === "wcwidth" ? (item.wcwidth ?? item.width) : item.width)
   expect(node?.height).toBe(1)
 })
 
@@ -124,6 +125,19 @@ test("paints per-character generator colors over the parent background", async (
     ["👍🏽b", false, true],
   ])
   expect(spans.slice(0, 2).every((span) => span.bg.equals(BLUE))).toBe(true)
+})
+
+test("keeps an emoji visible before the next character when widths follow wcwidth", async () => {
+  const previous = process.env.OPENTUI_FORCE_WCWIDTH
+  process.env.OPENTUI_FORCE_WCWIDTH = "1"
+  try {
+    await using spinner = await mount(() => <spinner frames={["a👍🏽b"]} />)
+    expect(spinner.renderer.widthMethod).toBe("wcwidth")
+    expect(spinner.captureCharFrame()).toStartWith("a👍🏽b|")
+  } finally {
+    if (previous === undefined) delete process.env.OPENTUI_FORCE_WCWIDTH
+    if (previous !== undefined) process.env.OPENTUI_FORCE_WCWIDTH = previous
+  }
 })
 
 test("paints a static color and an explicit background", async () => {
