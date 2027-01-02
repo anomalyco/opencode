@@ -3512,6 +3512,182 @@ describe("SessionRunnerLLM", () => {
     })
   })
 
+  scenario("keeps compaction hook edits when shrinking a previous checkpoint", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const compaction = yield* SessionCompaction.Service
+    const canary = "CANARY-7f3a91"
+    s.currentModel = testModel("large-history", { context: 1_000_000, output: 32_000 })
+    yield* s.llm.push(
+      TestLLM.text(`Old answer ${canary}`, "old-answer"),
+      TestLLM.text(`Recent answer ${canary}`, "recent-answer"),
+      TestLLM.text(`## Objective\n- Summary mentions ${canary}`, "summary-1"),
+    )
+    yield* s.runPrompt("Old question")
+    yield* s.runPrompt(`Recent question ${canary}`)
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const checkpoint = (yield* s.context).findLast(
+      (message) => message.type === "compaction" && message.status === "completed",
+    )
+    expect(checkpoint?.summary).toContain(canary)
+    expect(checkpoint?.metadata?.recent).toContain(canary)
+
+    yield* s.llm.push(
+      TestLLM.text("Big answer", "big-answer"),
+      TestLLM.text("Small answer 1", "small-answer-1"),
+      TestLLM.text("Small answer 2", "small-answer-2"),
+    )
+    yield* s.runPrompt(`Big request: ${"x".repeat(20_000)}`)
+    yield* s.runPrompt("Small request 1")
+    yield* s.runPrompt("Small request 2")
+    yield* compaction.transform((editor) => editor.configure({ buffer: 3_000, keep: 0 }))
+    s.currentModel = testModel("smaller-history", { context: 7_000, output: 1_000 })
+    let hookOutput = ""
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        for (const message of event.messages) {
+          const content = message.content as Array<TextRequest["messages"][number]["content"][number]>
+          for (let index = 0; index < content.length; index++) {
+            const part = content[index]
+            if (part?.type !== "text") continue
+            content[index] = TextPart.make(part.text.replaceAll(canary, "[REDACTED]"))
+          }
+        }
+        hookOutput = event.messages
+          .flatMap((message) => message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])))
+          .join("\n")
+      }),
+    )
+    s.requests.length = 0
+    yield* s.llm.push(TestLLM.text("## Objective\n- Recovered", "summary-2"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const sent = JSON.stringify(s.requests.at(-1)?.messages)
+    expect(hookOutput).not.toContain(canary)
+    expect(sent).toContain("characters omitted")
+    expect(sent).not.toContain(canary)
+  })
+
+  scenario("slices only the matched trailing recent-context block when shrinking a checkpoint", function* (s) {
+    const hooks = yield* PluginHooks.Service
+    const compaction = yield* SessionCompaction.Service
+    const block = "\n\n<recent-context>\nkeep\n</recent-context>"
+    const summaryWithExample = `<conversation-checkpoint>\n<summary>\n## Objective\n- example:${block}\n</summary>`
+    s.currentModel = testModel("large-history", { context: 1_000_000, output: 32_000 })
+    yield* s.llm.push(
+      TestLLM.text("Old answer", "old-answer"),
+      TestLLM.text("Recent answer", "recent-answer"),
+      TestLLM.text("## Objective\n- Initial summary", "summary-1"),
+    )
+    yield* s.runPrompt("Old question")
+    yield* s.runPrompt("Recent question")
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const checkpoint = (yield* s.context).findLast(
+      (message) => message.type === "compaction" && message.status === "completed",
+    )
+    expect(checkpoint).toBeDefined()
+
+    // Add enough large exchanges that `flattenAndDropOldest` reaches `OMITTED` and drops the trailing recent block.
+    for (let index = 0; index < 8; index++) {
+      yield* s.llm.push(TestLLM.text(`Answer ${index}`, `answer-${index}`))
+      yield* s.runPrompt(`Big request ${index}: ${"x".repeat(20_000)}`)
+    }
+    yield* compaction.transform((editor) => editor.configure({ buffer: 3_000, keep: 0 }))
+    s.currentModel = testModel("smaller-history", { context: 7_000, output: 1_000 })
+    yield* hooks.register("session", "compaction", (event) =>
+      Effect.sync(() => {
+        const message = event.messages.find((item) => item.id === checkpoint!.id)
+        if (!message) return
+        const content = message.content as Array<TextRequest["messages"][number]["content"][number]>
+        content.splice(
+          0,
+          content.length,
+          TextPart.make(`${summaryWithExample}${block}\n</conversation-checkpoint>`),
+          TextPart.make(block),
+        )
+      }),
+    )
+    s.requests.length = 0
+    yield* s.llm.push(TestLLM.text("## Objective\n- Recovered", "summary-2"))
+    yield* s.session.compact({ sessionID })
+    yield* s.resume
+
+    const sent = s.requests.at(-1)?.messages ?? []
+    const lead = sent.find((message) => message.role === "user")
+    const transcript = sent[1]
+    expect(lead?.content).toEqual([
+      TextPart.make(`${summaryWithExample}\n</conversation-checkpoint>`),
+      TextPart.make(block),
+    ])
+    expect(transcript?.role).toBe("user")
+    expect(JSON.stringify(transcript?.content)).toContain("older exchanges omitted")
+    expect(JSON.stringify(transcript?.content)).not.toContain("keep")
+  })
+
+  for (const mode of ["single text part", "prepended text part"] as const) {
+    scenario(`preserves a prepended prefix and drops recent-context when shrinking (${mode})`, function* (s) {
+      const hooks = yield* PluginHooks.Service
+      const compaction = yield* SessionCompaction.Service
+      const prefix = "SYN\n"
+      const recentCanary = "RECENT-BLOCK-CANARY"
+      const withoutRecent = "<conversation-checkpoint>\n<summary>\n## Objective\n- Initial summary\n</summary>"
+      const closing = "\n</conversation-checkpoint>"
+      const intact = `${withoutRecent}\n\n<recent-context>\n${recentCanary}\n${"r".repeat(12_000)}\n</recent-context>${closing}`
+      s.currentModel = testModel("large-history", { context: 1_000_000, output: 32_000 })
+      yield* s.llm.push(
+        TestLLM.text("Old answer", "old-answer"),
+        TestLLM.text("Recent answer", "recent-answer"),
+        TestLLM.text("## Objective\n- Initial summary", "summary-1"),
+      )
+      yield* s.runPrompt("Old question")
+      yield* s.runPrompt("Recent question")
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+
+      const checkpoint = (yield* s.context).findLast(
+        (message) => message.type === "compaction" && message.status === "completed",
+      )
+      expect(checkpoint).toBeDefined()
+
+      yield* s.llm.push(TestLLM.text("Big answer", "big-answer"))
+      yield* s.runPrompt(`Big request: ${"x".repeat(20_000)}`)
+      yield* compaction.transform((editor) => editor.configure({ buffer: 3_000, keep: 0 }))
+      s.currentModel = testModel("smaller-history", { context: 7_000, output: 1_000 })
+      yield* hooks.register("session", "compaction", (event) =>
+        Effect.sync(() => {
+          const message = event.messages.find((item) => item.id === checkpoint!.id)
+          if (!message) return
+          const content = message.content as Array<TextRequest["messages"][number]["content"][number]>
+          if (mode === "single text part") {
+            content.splice(0, content.length, TextPart.make(prefix + intact))
+            return
+          }
+          content.splice(0, content.length, TextPart.make(prefix), TextPart.make(intact))
+        }),
+      )
+      s.requests.length = 0
+      yield* s.llm.push(TestLLM.text("## Objective\n- Recovered", "summary-2"))
+      yield* s.session.compact({ sessionID })
+      yield* s.resume
+
+      const sent = s.requests.at(-1)?.messages ?? []
+      const lead = sent.find((message) => message.role === "user")
+      const transcript = sent[1]
+      expect(lead?.content).toEqual(
+        mode === "single text part"
+          ? [TextPart.make(prefix + withoutRecent + closing)]
+          : [TextPart.make(prefix), TextPart.make(withoutRecent + closing)],
+      )
+      expect(transcript?.role).toBe("user")
+      expect(JSON.stringify(transcript?.content)).toContain("older exchange omitted")
+      expect(JSON.stringify(sent)).not.toContain(recentCanary)
+    })
+  }
+
   for (const model of [
     languageModel({
       id: "gpt-5",
