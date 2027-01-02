@@ -109,6 +109,14 @@ export const connect = Effect.fnUntraced(function* (client: OpenCodeClient, stre
     "session/set_mode",
     handle((service, ctx) => service.setSessionMode(ctx.params)),
   )
+  // The pinned ACP SDK predates the standard session/set_title method.
+  app.onRequest(
+    "session/set_title",
+    parseSetTitle,
+    handle<ACPService.SetTitleRequest, ACPService.SetTitleResponse>((service, ctx) => service.setTitle(ctx.params))(
+      spanName("session/set_title"),
+    ),
+  )
   request(
     "session/prompt",
     handle((service, ctx) => service.prompt(ctx.params, ctx.signal)),
@@ -141,6 +149,14 @@ const Steering = Schema.Struct({ sessionId: Schema.String, prompt: Schema.mutabl
 
 function parseSteering(params: unknown) {
   return Schema.decodeUnknownResult(Steering)(params).pipe(
+    Result.getOrThrowWith((error) => RequestError.invalidParams({ details: error.message })),
+  )
+}
+
+const SetTitle = Schema.Struct({ sessionId: Schema.String, title: Schema.String })
+
+function parseSetTitle(params: unknown) {
+  return Schema.decodeUnknownResult(SetTitle)(params).pipe(
     Result.getOrThrowWith((error) => RequestError.invalidParams({ details: error.message })),
   )
 }

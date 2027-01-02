@@ -6,7 +6,7 @@ use opencode_api::client::Client;
 use opencode_api::generated::{
     AbsolutePath, LocationGetInput, LocationPublicRef, LocationQueryInput, MessageListInput, SessionCreateInput,
     SessionForkInput, SessionGetInput, SessionID, SessionInfo, SessionListInput, SessionListInputOrder,
-    SessionRemoveInput, SessionsCursor,
+    SessionRemoveInput, SessionUpdateInput, SessionsCursor,
 };
 use opencode_util::{json_object, lock};
 use serde_json::{Value, json};
@@ -83,6 +83,7 @@ impl Service {
                     "fork": {},
                     "list": {},
                     "resume": {},
+                    "title": {},
                 },
                 "_meta": { (CHILD_SESSION_UPDATES): true },
             },
@@ -274,6 +275,24 @@ impl Service {
         let attached = self.sessions.require(session_id)?;
         self.with_reload(&attached, "mode", mode_id).await?;
         Ok(json!({}))
+    }
+
+    pub async fn set_title(&self, session_id: &str, title: String) -> Result<Value, Failure> {
+        let session_id = decode_session_id(session_id)?;
+        let title = title.trim().to_owned();
+        if title.is_empty() {
+            return Err(Failure::invalid_request("Title must not be empty", Some("title")));
+        }
+        check(
+            self.client
+                .session_update(&SessionUpdateInput {
+                    session_id: SessionID(session_id),
+                    title: Some(title.clone()),
+                    ..SessionUpdateInput::default()
+                })
+                .await,
+        )?;
+        Ok(json!({ "title": title }))
     }
 
     /// Sends a prompt; the turn registered before this future runs.

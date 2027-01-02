@@ -58,6 +58,11 @@ impl Handler for Agent {
                 let value = config_value(params)?;
                 Ok(boxed(async move { service.set_config_option(&id, &config_id, &value).await }))
             }),
+            "session/set_title" => object(&params).and_then(|params| {
+                let id = string(params, "sessionId")?;
+                let title = string(params, "title")?;
+                Ok(boxed(async move { service.set_title(&id, title).await }))
+            }),
             "session/prompt" => object(&params).and_then(|params| {
                 let id = string(params, "sessionId")?;
                 let prompt = content_blocks(params)?;

@@ -101,7 +101,8 @@ OpenCode's `initialize` response includes these agent capabilities:
     "delete": {},
     "fork": {},
     "list": {},
-    "resume": {}
+    "resume": {},
+    "title": {}
   }
 }
 ```
@@ -127,6 +128,10 @@ including its models, agents, commands, skills, instructions, plugins, and MCP s
   `cwd` with an invalid params error whose `data.directory` is the session's directory.
 - `session/list` returns up to 100 sessions per page. It accepts a `cwd` filter and a `cursor`. Each subagent
   session carries `_meta["opencode/child-session"]` with its `id`, `parentID`, and `title`.
+- ACP clients can use [`session/set_title`](https://agentclientprotocol.com/protocol/v1/session-titles) to rename
+  any session from `session/list`, loaded or not. The response carries the stored
+  `title`, trimmed of surrounding whitespace. OpenCode rejects an empty title and an unknown session with an
+  invalid params error, and it generates no title over one the client set.
 - When OpenCode renames a session, for example after it generates a title, it sends `session_info_update` with the new
   `title`.
 - `session/close` interrupts active work and detaches the session from the ACP process. OpenCode keeps the saved
