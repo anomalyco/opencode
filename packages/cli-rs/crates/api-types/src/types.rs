@@ -7915,6 +7915,14 @@ pub struct ExperimentalMcpAddInputConfigLocal {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct McpTls {
+    pub cert: String,
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct ExperimentalMcpAddInputConfigRemoteOauthObject {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
@@ -7963,6 +7971,8 @@ pub struct ExperimentalMcpAddInputConfigRemote {
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub headers: Option<IndexMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls: Option<McpTls>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth: Option<ExperimentalMcpAddInputConfigRemoteOauth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

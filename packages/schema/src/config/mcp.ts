@@ -20,6 +20,8 @@ export const Server = Mcp.ServerConfig
 export const Entry = Schema.Union([Server, Disabled])
 export const Protocol = Mcp.Protocol
 export type Protocol = Mcp.Protocol
+export const Tls = Mcp.Tls
+export type Tls = Mcp.Tls
 
 export class Info extends Schema.Class<Info>("Config.MCP")({
   timeout: Timeout.pipe(optional),

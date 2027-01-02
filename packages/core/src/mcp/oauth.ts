@@ -25,6 +25,7 @@ import { OAuthMetadataSchema, OpenIdProviderDiscoveryMetadataSchema } from "@mod
 import { Cause, Clock, Data, Deferred, Duration, Effect, Exit, Option, Result, Schema } from "effect"
 import { FetchHttpClient } from "effect/http"
 import type { IncomingMessage, ServerResponse } from "node:http"
+import { ClientTls } from "#client-tls"
 import { Credential } from "../credential.js"
 import type { Identity } from "../identity.js"
 import { OauthLoopback } from "../oauth/loopback.js"
@@ -72,16 +73,37 @@ export const loggedFetch = ({
     const run = Effect.runPromiseWith(yield* Effect.context())
     const fetch = yield* FetchHttpClient.Fetch
     const configured = target?.config.headers
+    const tls = target?.config.tls
+    const certificate = tls?.cert && tls.key ? tls : undefined
+    const sender = certificate ? ClientTls.sender(certificate) : undefined
     // Bun's idle deadline is off because a tool call can stay silent for minutes; the MCP execution timeout still
-    // applies. Requests use `FetchHttpClient.Fetch`, which an embedder can replace, rather than the global fetch.
-    // OAuth requests to the server's own origin carry its configured headers, which a gateway in front of it
-    // (Cloudflare Access) may require; other origins never receive them.
+    // applies. Without a client certificate, requests use `FetchHttpClient.Fetch`, which an embedder can replace,
+    // rather than the global fetch. OAuth requests to the server's own origin carry its configured headers and client
+    // certificate, which a gateway in front of it (Cloudflare Access, mTLS) may require; other origins never receive
+    // them.
     const send: FetchLike = (url, init) => {
-      if (!configured || (url instanceof URL ? url : URL.parse(url))?.origin !== target?.url.origin)
-        return fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
-      const headers = new Headers(configured)
-      new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
-      return fetch(url, { ...init, headers, timeout: false } as BunFetchRequestInit)
+      const sameOrigin = target !== undefined && (url instanceof URL ? url : URL.parse(url))?.origin === target.url.origin
+      if (!sameOrigin) return fetch(url, { ...init, timeout: false } as BunFetchRequestInit)
+      const headers = configured ? new Headers(configured) : undefined
+      if (headers) new Headers(init?.headers).forEach((value, key) => headers.set(key, value))
+      const requestHeaders = headers ?? init?.headers
+      if (certificate) {
+        if (!sender) return Promise.reject(new Error("Client certificates aren't supported on this runtime"))
+        return sender.fetch(url, {
+          ...init,
+          ...(requestHeaders ? { headers: requestHeaders } : {}),
+          ...sender.init,
+          timeout: false,
+          // A followed redirect keeps the TLS options, so it would present the certificate to whatever host the
+          // server names.
+          redirect: init?.redirect === "manual" ? "manual" : "error",
+        } as BunFetchRequestInit)
+      }
+      return fetch(url, {
+        ...init,
+        ...(requestHeaders ? { headers: requestHeaders } : {}),
+        timeout: false,
+      } as BunFetchRequestInit)
     }
     const annotations = (url: string | URL, init: RequestInit | undefined, operation?: "refresh" | "exchange") => ({
       ...fields,

@@ -109,6 +109,15 @@ export const key = (input: RemoteKey | LocalKey) => {
       credential: input.credential ?? null,
       url: input.config.url,
       headers: fingerprint(input.config.headers),
+      tls: input.config.tls
+        ? fingerprint(
+            canonicalJson({
+              cert: input.config.tls.cert,
+              key: input.config.tls.key,
+              passphrase: input.config.tls.passphrase ?? null,
+            }),
+          )
+        : null,
       oauth:
         oauth === false
           ? false

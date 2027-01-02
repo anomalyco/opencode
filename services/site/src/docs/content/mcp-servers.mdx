@@ -171,6 +171,7 @@ Use configuration for other options. Store secrets in environment variables rath
 | `type` | Yes | Must be `"remote"`. |
 | `url` | Yes | Absolute Streamable HTTP endpoint. |
 | `headers` | No | String HTTP headers sent to the endpoint. |
+| `tls` | No | Client certificate for an endpoint that requires mutual TLS. |
 | `oauth` | No | OAuth settings, or `false` to disable OAuth. |
 | `disabled` | No | Prevents connection when `true`. Defaults to `false`. |
 | `codemode` | No | Set to `false` to expose tools directly instead of through Code Mode. Defaults to `true`. |
@@ -188,6 +189,36 @@ Use `oauth: false` only when the server exclusively uses an API key or another h
   "headers": { "Authorization": "Bearer {env:MCP_API_KEY}" },
 }
 ```
+
+### Client certificates
+
+A remote server behind a reverse proxy that requires mutual TLS can present a client certificate with `tls`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "homeassistant": {
+        "type": "remote",
+        "url": "https://homeassistant.example.com/mcp",
+        "tls": {
+          "cert": "{file:/etc/opencode/mcp-client.pem}",
+          "key": "{file:/etc/opencode/mcp-client.key}",
+          "passphrase": "{env:MCP_CLIENT_KEY_PASSPHRASE}",
+        },
+      },
+    },
+  },
+}
+```
+
+- `cert` and `key` are PEM text. Use `{file:...}` to read them from files. Both must be present when `tls` is set,
+  and the server URL must use `https://`.
+- `passphrase` is only needed for an encrypted key.
+- The certificate is sent only to the configured server's origin, including its OAuth discovery and token requests.
+  Redirects to another origin aren't followed, so the certificate isn't presented to another host.
+- Works on the Bun and Node builds. A server on Cloudflare Workers can't present a client certificate through `fetch`.
 
 ## OAuth
 

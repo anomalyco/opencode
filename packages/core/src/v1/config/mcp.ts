@@ -59,6 +59,9 @@ export const Remote = Schema.Struct({
   headers: Schema.optional(Schema.Record(Schema.String, Schema.String)).annotate({
     description: "Headers to send with the request",
   }),
+  tls: Schema.optional(ConfigMCP.Tls).annotate({
+    description: "Client certificate for remote endpoints that require mutual TLS",
+  }),
   oauth: Schema.optional(Schema.Union([OAuth, Schema.Literal(false)])).annotate({
     description: "OAuth authentication configuration for the MCP server. Set to false to disable OAuth auto-detection.",
   }),

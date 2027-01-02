@@ -7,6 +7,7 @@ import { Clock, Effect, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
 import { KVTable } from "../kv/sql.js"
+import { SharedCache } from "../shared-cache.js"
 import { canonicalJson } from "../util/canonical-json.js"
 import type { McpClient } from "./client.js"
 
@@ -68,6 +69,15 @@ export const savedKey = (input: {
             url: input.config.url,
             credential: input.credential ?? null,
             headers: nonEmpty(input.config.headers),
+            tls: input.config.tls
+              ? SharedCache.fingerprint(
+                  canonicalJson({
+                    cert: input.config.tls.cert,
+                    key: input.config.tls.key,
+                    passphrase: input.config.tls.passphrase ?? null,
+                  }),
+                )
+              : null,
             codemode: input.config.codemode !== false,
             // Transport and enablement settings do not change which tools a server lists.
             timeout: null,

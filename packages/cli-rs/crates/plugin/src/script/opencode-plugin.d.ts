@@ -2612,6 +2612,7 @@ declare module "opencode:plugin" {
     type: "remote"
     url: string
     headers?: Record<string, string>
+    tls?: McpTls
     oauth?: McpOAuthConfigEncoded | false
     identity?: string
     disabled?: boolean
@@ -2701,6 +2702,12 @@ declare module "opencode:plugin" {
 
   export type McpStatusPending = {
     status: "pending"
+  }
+
+  export type McpTls = {
+    cert: string
+    key: string
+    passphrase?: string
   }
 
   export type ModelCacheFormat = "anthropic" | "alibaba"

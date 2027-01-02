@@ -37,6 +37,10 @@ export const remote = (
 ): Result.Result<Remote, McpError.InvalidConfigError> => {
   const url = URL.parse(config.url)
   if (!url) return invalid(server, `Invalid MCP server URL: ${config.url}`)
+  if (config.tls && (!config.tls.cert || !config.tls.key))
+    return invalid(server, "MCP client certificate and key are required when tls is configured")
+  if (config.tls && url.protocol !== "https:")
+    return invalid(server, "MCP client certificates require an https:// server URL")
   const oauth = config.oauth || undefined
   // An empty value counts as unset, as an unset `{env:VAR}` substitutes one.
   const redirect = oauth?.redirect_uri ? URL.parse(oauth.redirect_uri) : undefined
