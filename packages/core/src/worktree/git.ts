@@ -26,7 +26,11 @@ export const make = Effect.gen(function* () {
     }),
     list: Effect.fn("Worktree.Git.list")(function* (directory) {
       const repository = yield* git.repo.discover(directory)
-      if (!repository) return yield* new DirectoryUnavailableError({ directory })
+      if (!repository) {
+        // Refresh lists every project root; an existing non-Git directory simply has no Git worktrees.
+        if (!(yield* fs.isDir(directory))) return yield* new DirectoryUnavailableError({ directory })
+        return []
+      }
       const entries = yield* git.worktree.list(repository)
       return yield* Effect.forEach(entries, (entry) =>
         canonical(fs, entry.directory).pipe(
