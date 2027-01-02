@@ -138,7 +138,7 @@ pub fn poll(host: &mut dyn SwitcherHost, tx: &mut Tx, local_answers: bool) -> bo
 /// Gives the sources a query they haven't heard. Typed session searches wait for a pause,
 /// and a newer keystroke cancels the last.
 fn query_step(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -> bool {
-    if crate::scope::picking(host) {
+    if crate::scope::picking(host) || host.switcher().is_command_mode(host.unified_search()) {
         return false;
     }
     let q = host.switcher().query().to_owned();

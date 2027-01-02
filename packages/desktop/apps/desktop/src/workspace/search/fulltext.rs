@@ -112,6 +112,7 @@ impl FulltextHost for App {
             Surface::Palette
                 if self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
                     && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_picking_project(self.settings.unified_search())
+                    && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_command_mode(self.settings.unified_search())
                     && match self.kernel.slots.get(&crate::switcher::SWITCHER).mode {
                         crate::switcher::SwitcherMode::Commands => false,
                         // The unified dialog's Projects tab lists projects alone.
