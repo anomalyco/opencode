@@ -6,6 +6,8 @@ import { APICallError, UnsupportedFunctionalityError } from "@ai-sdk/provider"
 import type {
   JSONSchema7,
   JSONValue,
+  LanguageModelV2FinishReason,
+  LanguageModelV2Usage,
   LanguageModelV3,
   LanguageModelV3CallOptions,
   LanguageModelV3FinishReason,
@@ -14,6 +16,7 @@ import type {
   LanguageModelV3Prompt,
   LanguageModelV3StreamPart,
   LanguageModelV3ToolChoice,
+  LanguageModelV3Usage,
   SharedV3ProviderOptions,
 } from "@ai-sdk/provider"
 import { Api } from "@opencode/ai"
@@ -824,15 +827,17 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
           native: nativeMetadata(event.providerMetadata),
         }),
       ]
-    case "finish":
+    case "finish": {
+      const finish = finishDetails(event.finishReason)
       return [
         StreamEvent.finish({
-          reason: finishReason(event.finishReason),
-          raw: event.finishReason.raw,
+          reason: finish.reason,
+          raw: finish.raw,
           usage: usage(event.usage),
           native: nativeMetadata(event.providerMetadata),
         }),
       ]
+    }
     case "error":
       return failure(event.error)
   }
@@ -860,27 +865,63 @@ function fragmentEnd(kind: Fragment, id: string, native?: NativeMetadata) {
   return kind === "text" ? StreamEvent.textEnd({ id, native }) : StreamEvent.reasoningEnd({ id, native })
 }
 
-function usage(input: Extract<LanguageModelV3StreamPart, { type: "finish" }>["usage"]): UsageInput | undefined {
+function usage(input: LanguageModelV3Usage | LanguageModelV2Usage | undefined): UsageInput | undefined {
+  if (!input) return undefined
+  if (isV3Usage(input)) {
+    const output = {
+      inputTokens: input.inputTokens.total,
+      nonCachedInputTokens: input.inputTokens.noCache,
+      cacheReadInputTokens: input.inputTokens.cacheRead,
+      cacheWriteInputTokens: input.inputTokens.cacheWrite,
+      outputTokens: input.outputTokens.total,
+      reasoningTokens: input.outputTokens.reasoning,
+      totalTokens:
+        input.inputTokens.total === undefined || input.outputTokens.total === undefined
+          ? undefined
+          : input.inputTokens.total + input.outputTokens.total,
+      cost: Option.getOrUndefined(
+        Option.map(decodeReportedCost(input.raw), (raw) => ({ usd: raw.cost, source: "provider" as const })),
+      ),
+    }
+    return Object.values(output).some((value) => value !== undefined) ? output : undefined
+  }
+  const inputTokens = input.inputTokens
+  const cacheReadInputTokens = input.cachedInputTokens
+  const nonCachedInputTokens =
+    inputTokens === undefined
+      ? undefined
+      : cacheReadInputTokens === undefined
+        ? inputTokens
+        : Math.max(0, inputTokens - cacheReadInputTokens)
+  const outputTokens = input.outputTokens
   const output = {
-    inputTokens: input.inputTokens.total,
-    nonCachedInputTokens: input.inputTokens.noCache,
-    cacheReadInputTokens: input.inputTokens.cacheRead,
-    cacheWriteInputTokens: input.inputTokens.cacheWrite,
-    outputTokens: input.outputTokens.total,
-    reasoningTokens: input.outputTokens.reasoning,
+    inputTokens,
+    nonCachedInputTokens,
+    cacheReadInputTokens,
+    cacheWriteInputTokens: undefined,
+    outputTokens,
+    reasoningTokens: input.reasoningTokens,
     totalTokens:
-      input.inputTokens.total === undefined || input.outputTokens.total === undefined
-        ? undefined
-        : input.inputTokens.total + input.outputTokens.total,
-    cost: Option.getOrUndefined(
-      Option.map(decodeReportedCost(input.raw), (raw) => ({ usd: raw.cost, source: "provider" as const })),
-    ),
+      input.totalTokens ??
+      (inputTokens === undefined || outputTokens === undefined ? undefined : inputTokens + outputTokens),
   }
   return Object.values(output).some((value) => value !== undefined) ? output : undefined
 }
 
-function finishReason(value: LanguageModelV3FinishReason): FinishReason {
-  return value.unified === "other" ? "unknown" : value.unified
+function isV3Usage(input: LanguageModelV3Usage | LanguageModelV2Usage): input is LanguageModelV3Usage {
+  return isRecord(input.inputTokens) && isRecord(input.outputTokens)
+}
+
+function finishDetails(value: LanguageModelV3FinishReason | LanguageModelV2FinishReason | undefined): {
+  readonly reason: FinishReason
+  readonly raw: string | undefined
+} {
+  if (typeof value === "string") return { reason: normalizeFinishReason(value), raw: undefined }
+  return { reason: normalizeFinishReason(value?.unified), raw: value?.raw }
+}
+
+function normalizeFinishReason(value: unknown): FinishReason {
+  return Schema.is(FinishReason)(value) ? value : "unknown"
 }
 
 function nativeMetadata(value: unknown) {
