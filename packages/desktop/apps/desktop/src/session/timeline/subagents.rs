@@ -345,14 +345,37 @@ pub mod marks {
 }
 
 pub mod reply {
-    use rune::{El, Key, KeyEvent, Tx};
+    use rune::El;
     use session_view::palette::Pal;
     use super::split;
     use crate::App;
 
-    pub fn esc(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-        let m = ev.mods;
-        ev.key == Key::Escape && !m.cmd && !m.ctrl && !m.alt && !m.shift && s.subagent_page().is_some() && s.open_parent(tx)
+    /// Whether bare Escape on a subagent page may return to its parent once higher layers,
+    /// queue-edit cancel, and Stop have passed. An unsent draft or active IME composition keeps
+    /// Escape on the composer so typing never loses its place; the bar's button still goes back.
+    pub fn can_escape_to_parent(s: &App) -> bool {
+        s.subagent_page().is_some()
+            && s.has_parent()
+            && (!s.has_composer()
+                || crate::location_missing::replaces_composer(s)
+                || (s.composer_draft_is_empty()
+                    && s.composer_ext.attach.context.is_empty()
+                    && !s.composer.is_composing()))
+    }
+
+    /// Whether `SubagentBar` shows its `ESC` keycap beside `Main session`: hidden below `sm:`,
+    /// while a request dock owns `Escape`, or while a busy/stopping child's composer uses `Escape`
+    /// to stop the run. Read untracked so `composer-child-*` never subscribes to `route` or
+    /// `composer`; `dock.rs` hashes the result into `status_hash`.
+    pub fn shows_esc_keycap(s: &App) -> bool {
+        if !s.layout.narrow.sm() { return false; }
+        let _paused = rune::tracked::Paused::new();
+        if s.dock_shown() { return false; }
+        let esc = rune::KeyEvent { key: rune::Key::Escape, mods: rune::Mods::default() };
+        let crate::Route::Session { id, .. } = rune::Tracked::untracked(&s.route) else { return true };
+        !(session_view::composer::is_stop_shortcut(&esc)
+            && s.has_composer() && !crate::location_missing::replaces_composer(s)
+            && (s.busy(id) || s.stopping(id)))
     }
 
     pub fn status_line(s: &App, p: &Pal, id: &str) -> Option<El> {
@@ -409,7 +432,7 @@ impl SubagentsHost for App {
     fn run_started(&self, child: &str, call: Option<i64>) -> i64 { App::run_started(self, child, call) }
     fn background_activity_enabled(&self) -> bool { self.settings.background_activity != crate::settings::BackgroundActivity::Off }
     fn software_decorative_reduced(&self) -> bool { session_view::TimelineHost::software_decorative_reduced(self) }
-    fn shows_esc_keycap(&self) -> bool { self.layout.narrow.sm() }
+    fn shows_esc_keycap(&self) -> bool { reply::shows_esc_keycap(self) }
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
         Some(SubagentModel {
@@ -618,14 +641,19 @@ impl Feature<App> for SubagentsFeature {
             .bind_id(Bind::Background.id())
             .when(|s| s.active_session_id().is_some_and(|id| !crate::background::blocking(s, id).is_empty())),
         );
-        builder.register_escape_layer(
-            EscapeLayer::<App>::new(
-                "escape.child_session", crate::overlays::escape_band::FALLBACK,
-                |s| (s.subagent_page().is_some() && s.has_parent()) || crate::session_state::can_return_to_parent(s),
-                |s, _, tx| { if !crate::session_state::try_return_to_parent(s, tx) { s.open_parent(tx); } },
-            )
-            .after("escape.tool_step"),
-        );
+        let child_escape = EscapeLayer::<App>::new(
+            "escape.child_session", crate::overlays::escape_band::FALLBACK,
+            |s| reply::can_escape_to_parent(s) || crate::session_state::can_return_to_parent(s),
+            |s, ev, tx| {
+                if crate::keys::is_bare_escape(ev, tx) && !crate::session_state::try_return_to_parent(s, tx) {
+                    s.open_parent(tx);
+                }
+            },
+        )
+        .after("escape.tool_step");
+        #[cfg(not(target_arch = "wasm32"))]
+        let child_escape = child_escape.after("escape.dictation_error");
+        builder.register_escape_layer(child_escape);
         #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
         builder.add_setup("subagent_shells.eager", |_, _| shells_split::install_eager());
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

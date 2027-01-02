@@ -199,7 +199,7 @@ pub(super) mod lazy {
                 else { s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open()) };
             if !bg_enabled || !self.origin.matches_server(s) || !same_route || nav_index != self.nav_index || settings_open != self.settings_open { return false; }
             if let Some(sid) = self.origin.session.as_deref()
-                && (!self.origin.matches_target_session(s, sid) || s.session_untracked(sid).is_some_and(|i| i.parent.is_some())) { return false; }
+                && (!self.origin.matches_target_session(s, sid) || s.session_untracked(sid).is_some_and(|i| i.closed)) { return false; }
             let location_ok = if tracked { !crate::location_missing::replaces_composer(s) }
                 else { let _paused = rune::tracked::Paused::new(); !crate::location_missing::replaces_composer(s) };
             if !location_ok { return false; }
@@ -502,7 +502,7 @@ pub(super) mod lazy {
     pub(in super::super) fn request_open(s: &mut App, tx: Option<&mut Tx>) {
         let Route::Session { id, .. } = Tracked::untracked(&s.route) else { return };
         if Tracked::untracked(&s.settings).background_activity == crate::settings::BackgroundActivity::Off
-            || s.session_untracked(id).is_some_and(|i| i.parent.is_some()) || crate::location_missing::replaces_composer(s) { return; }
+            || s.session_untracked(id).is_some_and(|i| i.closed) || crate::location_missing::replaces_composer(s) { return; }
         let return_focus = tx.as_deref().and_then(|t| t.focused()).map(str::to_owned)
             .filter(|k| !matches!(k.as_str(), "subagents-split-retry" | "subagents-split-reload" | "subagents-split-close"));
         let composer_focused = Tracked::untracked(&s.composer).focused;
