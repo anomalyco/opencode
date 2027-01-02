@@ -577,7 +577,7 @@ jobs:
       engine_digest_linux_x64: ${{ needs.build-engines.outputs.digest_linux_x64 }}
       engine_digest_linux_arm64: ${{ needs.build-engines.outputs.digest_linux_arm64 }}
 
-  # Builds the 4 pure-Blood opencode-link binaries (dev and latest), version-synced with OpenCode.
+  # Builds the 5 pure-Blood opencode-link binaries (dev and latest), version-synced with OpenCode.
   build-worker:
     needs: [plan, plan-engines, tag]
     if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && needs.plan-engines.result == 'success' && (needs.plan.outputs.channel != 'latest' || needs.tag.result == 'success') }}

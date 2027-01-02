@@ -174,7 +174,16 @@ pub fn main() fails { std.sys.IoError } {
                     install_service(dir, resolve_current_exe())
                 }
                 .Uninstall => {
-                    uninstall_service()
+                    let dir_opt: Option<str> = try {
+                        .Some(worker_engine.resolve_state_dir(parsed.state)?)
+                    } catch {
+                        worker_engine.StateError.NoStateDir
+                        | worker_engine.StateError.Io { .. }
+                        | worker_engine.StateError.InvalidIdentity
+                        | worker_engine.StateError.InvalidHome { .. }
+                        | worker_engine.StateError.Locked => .None
+                    }
+                    uninstall_service(dir_opt)
                 }
                 .Join { input, install, name, relay, server } => {
                     let raw_input = if input is .Some(s) {
@@ -302,8 +311,15 @@ pub fn main() fails { std.sys.IoError } {
                     }
                     // Open signal watcher BEFORE writing worker.pid and spawning PoolTasks threads so SIGHUP
                     // cannot arrive before it is blocked/handled and Linux threads inherit the blocked mask.
+                    // Skip Hup on Windows: SetConsoleCtrlHandler maps CTRL_LOGOFF_EVENT to Hup, and reloads
+                    // use the 2s servers_file_stamp poll instead.
+                    let watched: Vec<std.sys.Signal> = if std.os.target() is .Windows {
+                        [std.sys.Signal.Int, std.sys.Signal.Term]
+                    } else {
+                        [std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup]
+                    }
                     let sig_res: Result<std.sys.SignalWatcher, std.sys.IoError> = try {
-                        .Ok(std.sys.Signals.open([std.sys.Signal.Int, std.sys.Signal.Term, std.sys.Signal.Hup])?)
+                        .Ok(std.sys.Signals.open(watched)?)
                     } catch {
                         e => .Err(e)
                     }

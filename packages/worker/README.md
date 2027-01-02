@@ -8,8 +8,16 @@ Pure-Blood OpenCode Link daemon for [OpenCode](https://github.com/anomalyco/open
 
 Run `opencode link` on your OpenCode server, then install and join with the 22-character pairing code:
 
+Linux (x64, arm64) and macOS (arm64, x64):
+
 ```sh
 curl -fsSL https://opencode.ai/link/install | sh -s -- ABEiM0RVZneImaq7zN3u_w
+```
+
+Windows (x64 only; Windows ARM64 is not yet supported):
+
+```powershell
+& ([scriptblock]::Create((irm https://opencode.ai/link/install.ps1))) ABEiM0RVZneImaq7zN3u_w
 ```
 
 Or if `opencode-link` is already installed:
@@ -22,7 +30,9 @@ opencode-link join
 ```
 
 `join` installs the background login service by default (`systemd --user` on Linux, `launchd`
-LaunchAgent on macOS); pass `--no-install` to pair without installing a service.
+LaunchAgent on macOS, and a per-user `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` entry on
+Windows with no admin prompt, storing state in `%LOCALAPPDATA%\opencode-link`); pass `--no-install`
+to pair without installing a service.
 
 If you are upgrading from an earlier dev build of `opencode-worker`, run `opencode-worker uninstall`
 before installing `opencode-link` and pair again, since the service name and state directory changed.
@@ -56,6 +66,16 @@ blood check --all-errors
 blood lint
 blood test
 blood build worker_app.main --release -o ./opencode-link
+```
+
+On Windows x64 (requires LLVM `clang.exe` 16+):
+
+```powershell
+$env:PATH = "$(& .\scripts\install-toolchain.ps1);$env:PATH"
+blood check --all-errors
+blood lint
+blood test
+blood build worker_app.main --release -o .\opencode-link.exe
 ```
 
 Live cross-language E2E against Bun `@anomaly/p2p`:

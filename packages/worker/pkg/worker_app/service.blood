@@ -1,10 +1,13 @@
-/// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS),
-/// background daemon start/stop (`worker.pid`), reload signaling (`SIGHUP`),
+/// OS service registration (`systemd --user` on Linux, `launchd` LaunchAgent on macOS,
+/// per-user `HKCU\...\Run` entry on Windows), background daemon start/stop (`worker.pid`),
+/// reload signaling (`SIGHUP` on POSIX; `servers.json` polling on Windows),
 /// executable resolution, and status.
 namespace worker_app
 
 pub const PID_FILE: str = "worker.pid"
 pub const LAUNCHD_LABEL: str = "ai.opencode.link"
+pub const WINDOWS_RUN_KEY: str = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+pub const WINDOWS_RUN_VALUE: str = "OpenCodeLink"
 
 /// Resolves the running executable path (`std.sys.Process.self_path`, `/proc/self/exe` on Linux,
 /// or `argv[0]` fallback).
@@ -99,8 +102,11 @@ pub fn running_under_service_manager() -> bool needs { std.sys.Env } {
 }
 
 /// Sends `SIGHUP` to a running `opencode-link` daemon for `state_dir`.
-/// Returns `true` if `SIGHUP` was delivered; returns `false` if no daemon is running.
+/// Returns `true` if `SIGHUP` was delivered; returns `false` if no daemon is running or on Windows
+/// (where `std.sys.Process.kill` maps every non-zero signal to `TerminateProcess`, so reloads rely
+/// on the daemon's 2s `servers_file_stamp` poll instead).
 pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if std.os.target() is .Windows { return false }
     if !is_worker_locked(state_dir) { return false }
     let .Some(pid) = read_pid_file(state_dir) else { return false }
     try {
@@ -108,6 +114,69 @@ pub fn signal_reload_daemon(state_dir: str) -> bool needs { std.sys.Fs, std.sys.
         true
     } catch {
         std.os.Errno { .. } => false
+    }
+}
+
+priv fn spawn_detached_worker(
+    exe: str,
+    state_dir: str,
+    no_udp: bool,
+    stun: str,
+) -> Result<u32, str> needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let mk_res: Result<(), std.sys.IoError> = try {
+        std.sys.Fs.make_dir_all(state_dir)?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    if mk_res is .Err(_) {
+        return .Err("cannot create state directory ${state_dir}")
+    }
+    let log_path = std.path.join_in(std.path.host_flavor(), state_dir, LOG_FILE)
+    let cmd = std.sys.command(exe)
+    cmd.args.push("--state")
+    cmd.args.push(state_dir.clone())
+    cmd.args.push("run")
+    if no_udp {
+        cmd.args.push("--no-udp")
+    }
+    if stun != DEFAULT_STUN_ADDR && !stun.is_empty() {
+        cmd.args.push("--stun")
+        cmd.args.push(stun.clone())
+    }
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .File { path: log_path, append: true },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
+        .Ok(std.sys.spawn_io(cmd, opts)?)
+    } catch {
+        e => .Err(e)
+    }
+    match move child_res {
+        .Err(_) => .Err("failed to spawn background worker"),
+        .Ok(child) => {
+            let det = std.sys.IoChild.detach(move child)
+            match move det {
+                .Ok(pid) => {
+                    // Wait briefly for the child to acquire worker.lock and record its pid.
+                    for _ in 0u64..40u64 {
+                        if is_worker_locked(state_dir) { break }
+                        std.sys.Clock.sleep(std.time.millis(25i64))
+                    }
+                    .Ok(pid)
+                }
+                .Err(det_err) => {
+                    let std.sys.IoDetachError { child: ch, .. } = move det_err
+                    std.sys.IoChild.abort(move ch)
+                    .Err("failed to detach background worker")
+                }
+            }
+        }
     }
 }
 
@@ -140,61 +209,7 @@ pub fn start_background(
     if exe.is_empty() {
         return .Err("cannot determine current executable path")
     }
-    let mk_res: Result<(), std.sys.IoError> = try {
-        std.sys.Fs.make_dir_all(state_dir)?
-        .Ok(())
-    } catch {
-        e => .Err(e)
-    }
-    if mk_res is .Err(_) {
-        return .Err("cannot create state directory ${state_dir}")
-    }
-    let log_path = std.path.join(state_dir, LOG_FILE)
-    let cmd = std.sys.command(exe)
-    cmd.args.push("--state")
-    cmd.args.push(state_dir.clone())
-    cmd.args.push("run")
-    if no_udp {
-        cmd.args.push("--no-udp")
-    }
-    if stun != DEFAULT_STUN_ADDR && !stun.is_empty() {
-        cmd.args.push("--stun")
-        cmd.args.push(stun.clone())
-    }
-    let opts = std.sys.SpawnOptions {
-        stdin: .Null,
-        stdout: .Null,
-        stderr: .File { path: log_path, append: true },
-        own_group: true,
-        reset_sigpipe: true,
-        detached: true,
-    }
-    let child_res: Result<std.sys.IoChild, std.sys.IoError> = try {
-        .Ok(std.sys.spawn_io(cmd, opts)?)
-    } catch {
-        e => .Err(e)
-    }
-    match move child_res {
-        .Err(_) => .Err("failed to spawn background worker"),
-        .Ok(child) => {
-            let det = std.sys.IoChild.detach(move child)
-            match move det {
-                .Ok(pid) => {
-                    // Wait briefly for the child to acquire worker.lock and record its pid.
-                    for _ in 0u64..20u64 {
-                        if is_worker_locked(state_dir) { break }
-                        std.sys.Clock.sleep(std.time.millis(25i64))
-                    }
-                    .Ok(pid)
-                }
-                .Err(det_err) => {
-                    let std.sys.IoDetachError { child: ch, .. } = move det_err
-                    std.sys.IoChild.abort(move ch)
-                    .Err("failed to detach background worker")
-                }
-            }
-        }
-    }
+    spawn_detached_worker(exe, state_dir, no_udp, stun)
 }
 
 /// Signals the running worker in `state_dir` (`SIGTERM`, escalating to `SIGKILL` after 5s)
@@ -375,9 +390,130 @@ pub fn xml_escape(s: str) -> str {
     out.to_str() catch { std.Malformed { .. } => s.clone() }
 }
 
+/// Quotes a single argument using Windows `CommandLineToArgvW` / MSVCRT rules.
+pub fn win_quote_arg(s: str) -> str {
+    let needs_quote = s.is_empty()
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 11u8 || c == 13u8 || c == 34u8 {
+            needs_quote = true
+            break
+        }
+    }
+    if !needs_quote { return s.clone() }
+    let out = std.bytes.Bytes.with_capacity(s.len() + 8u64)
+    out.push_byte(34u8)
+    let slashes: u64 = 0u64
+    for i: u64 in 0u64..s.len() {
+        let c = s.byte(i)
+        if c == 92u8 {
+            slashes += 1u64
+        } else if c == 34u8 {
+            for _ in 0u64..(slashes * 2u64 + 1u64) { out.push_byte(92u8) }
+            out.push_byte(34u8)
+            slashes = 0u64
+        } else {
+            for _ in 0u64..slashes { out.push_byte(92u8) }
+            out.push_byte(c)
+            slashes = 0u64
+        }
+    }
+    for _ in 0u64..(slashes * 2u64) { out.push_byte(92u8) }
+    out.push_byte(34u8)
+    out.to_str() catch { std.Malformed { .. } => "\"\"" }
+}
+
+/// Builds the `HKCU\...\Run` command line that starts `opencode-link.exe` hidden at user logon via
+/// `conhost.exe --headless` (no console window flash, no admin privileges, no VBScript).
+pub fn windows_run_command(system_root: str, stable_bin: str, state_dir: str) -> str {
+    let root = if system_root.is_empty() { "C:\\Windows" } else { system_root }
+    let conhost = std.path.join_in(std.path.PathFlavor.Windows, std.path.join_in(std.path.PathFlavor.Windows, root, "System32"), "conhost.exe")
+    "${win_quote_arg(conhost)} --headless ${win_quote_arg(stable_bin)} --state ${win_quote_arg(state_dir)} run"
+}
+
+priv fn same_exe_path(a: str, b: str) -> bool {
+    if !(std.os.target() is .Windows) { return a == b }
+    if a.len() != b.len() { return false }
+    for i: u64 in 0u64..a.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(i)
+        let na = if ca == 47u8 { 92u8 } else if ca >= 65u8 && ca <= 90u8 { ca + 32u8 } else { ca }
+        let nb = if cb == 47u8 { 92u8 } else if cb >= 65u8 && cb <= 90u8 { cb + 32u8 } else { cb }
+        if na != nb { return false }
+    }
+    true
+}
+
+priv fn remove_quiet(path: str) needs { std.sys.Fs } {
+    let _ = try {
+        std.sys.Fs.remove(path)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+}
+
+/// Copies `src` to `dst`, replacing a potentially locked running `.exe` on Windows by staging to
+/// `<dst>.new` and renaming any locked `<dst>` aside to `<dst>.old` before swapping.
+priv fn copy_service_binary(src: str, dst: str) -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Windows) {
+        return try {
+            let _ = std.sys.Fs.copy_file(src, dst)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false
+        }
+    }
+    let staged = "${dst}.new"
+    let backup = "${dst}.old"
+    remove_quiet(staged)
+    remove_quiet(backup)
+    let copied = try {
+        let _ = std.sys.Fs.copy_file(src, staged)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !copied {
+        remove_quiet(staged)
+        return false
+    }
+    let direct_ok = try {
+        std.sys.Fs.rename(staged, dst)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if direct_ok { return true }
+    let moved_aside = try {
+        std.sys.Fs.rename(dst, backup)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !moved_aside {
+        remove_quiet(staged)
+        return false
+    }
+    let swapped = try {
+        std.sys.Fs.rename(staged, dst)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    if !swapped {
+        let _ = try { std.sys.Fs.rename(backup, dst)?; true } catch { std.sys.IoError { .. } => false }
+        remove_quiet(staged)
+        return false
+    }
+    remove_quiet(backup)
+    true
+}
+
 pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     let real_exe = if exe_path.is_empty() { resolve_current_exe() } else { exe_path.clone() }
-    let bin_dir = std.path.join(state_dir, "bin")
+    let flavor = std.path.host_flavor()
+    let bin_dir = std.path.join_in(flavor, state_dir, "bin")
     let mk_bin: Result<(), std.sys.IoError> = try {
         std.sys.Fs.make_dir_all(bin_dir)?
         .Ok(())
@@ -388,16 +524,17 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         std.sys.Stdio.eprintln("error: cannot create ${bin_dir}")
         return ()
     }
-    let stable_bin = std.path.join(bin_dir, "opencode-link")
+    // On Windows, stop any running worker before replacing the executable because Windows locks
+    // running `.exe` images against direct overwrite.
+    if std.os.target() is .Windows && is_worker_locked(state_dir) {
+        let _ = stop_background(state_dir)
+    }
+    let bin_name = "opencode-link${std.os.EXE_SUFFIX}"
+    let stable_bin = std.path.join_in(flavor, bin_dir, bin_name)
     if real_exe.is_empty() {
         std.sys.Stdio.eprintln("warning: could not determine current binary path; service will point to ${stable_bin}")
-    } else if real_exe != stable_bin {
-        let cp_res: Result<u64, std.sys.IoError> = try {
-            .Ok(std.sys.Fs.copy_file(real_exe, stable_bin)?)
-        } catch {
-            e => .Err(e)
-        }
-        if cp_res is .Err(_) {
+    } else if !same_exe_path(real_exe, stable_bin) {
+        if !copy_service_binary(real_exe, stable_bin) {
             std.sys.Stdio.eprintln("error: failed to copy ${real_exe} to ${stable_bin}")
             return ()
         }
@@ -470,12 +607,23 @@ pub fn install_service(state_dir: str, exe_path: str) needs { std.sys.Fs, std.sy
         }
         launchctl_install_and_start(plist_path)
         std.sys.Stdio.eprintln("Installed LaunchAgent: ${plist_path}")
+    } else if std.os.target() is .Windows {
+        let sys_root = std.sys.Env.var("SystemRoot") ?? "C:\\Windows"
+        let run_cmd = windows_run_command(sys_root, stable_bin, state_dir)
+        if run_cmd_checked("reg.exe", ["add", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/t", "REG_SZ", "/d", run_cmd, "/f"]) is .Err(msg) {
+            std.sys.Stdio.eprintln("error: failed to register logon entry: ${msg}")
+            return ()
+        }
+        if spawn_detached_worker(stable_bin, state_dir, false, DEFAULT_STUN_ADDR) is .Err(msg) {
+            std.sys.Stdio.eprintln("warning: ${msg}")
+        }
+        std.sys.Stdio.eprintln("Installed Windows user logon entry: ${WINDOWS_RUN_KEY}\\${WINDOWS_RUN_VALUE}")
     } else {
         std.sys.Stdio.eprintln("Service install is not yet automated on this OS; run `${stable_bin} --state ${state_dir} run`.")
     }
 }
 
-pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+pub fn uninstall_service(state_dir: Option<str>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     if std.os.target() is .Linux {
         if run_cmd_checked("systemctl", ["--user", "disable", "--now", "opencode-link.service"]) is .Err(msg) {
             std.sys.Stdio.eprintln("warning: ${msg}")
@@ -504,6 +652,18 @@ pub fn uninstall_service() needs { std.sys.Fs, std.sys.Env, std.sys.Process, std
             std.sys.Stdio.eprintln("warning: failed to remove ${plist_path}")
         }
         std.sys.Stdio.eprintln("Uninstalled LaunchAgent.")
+    } else if std.os.target() is .Windows {
+        if run_cmd_quiet("reg.exe", ["query", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE]) {
+            if run_cmd_checked("reg.exe", ["delete", WINDOWS_RUN_KEY, "/v", WINDOWS_RUN_VALUE, "/f"]) is .Err(msg) {
+                std.sys.Stdio.eprintln("warning: ${msg}")
+            }
+        }
+        if state_dir is .Some(dir) && is_worker_locked(dir) {
+            if stop_background(dir) is .Err(msg) {
+                std.sys.Stdio.eprintln("warning: ${msg}")
+            }
+        }
+        std.sys.Stdio.eprintln("Uninstalled Windows user logon entry.")
     }
 }
 
@@ -527,7 +687,7 @@ pub fn print_status(state_dir: str) needs { std.sys.Fs, std.sys.Stdio } {
             out.push_str("pid: ${pid}\n")
         }
     }
-    out.push_str("state: ${state_dir}\nlog: ${std.path.join(state_dir, LOG_FILE)}\n")
+    out.push_str("state: ${state_dir}\nlog: ${std.path.join_in(std.path.host_flavor(), state_dir, LOG_FILE)}\n")
     if servers.is_empty() {
         out.push_str("device: unpaired\n")
     } else if servers.len() == 1u64 {

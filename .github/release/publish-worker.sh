@@ -9,6 +9,7 @@ binaries=(
   "$dir/opencode-link-linux-aarch64"
   "$dir/opencode-link-darwin-arm64"
   "$dir/opencode-link-darwin-x86_64"
+  "$dir/opencode-link-windows-x86_64.exe"
 )
 
 files=$(upload_files "${binaries[@]}")
