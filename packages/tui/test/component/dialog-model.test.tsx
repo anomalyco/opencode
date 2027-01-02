@@ -315,6 +315,30 @@ test.each([true, false])(
   },
 )
 
+test("finds OpenCode's free models by their provider name", async () => {
+  await using setup = await renderLocal({
+    config: { experimental: { "new-designs": true } },
+    models: [
+      { ...model("free"), providerID: "opencode", name: "Free Model", cost: [freeCost] },
+      { ...model("proxy-model"), providerID: "litellm", name: "Proxy Model" },
+    ],
+    fetch: (url) => {
+      if (url.pathname === "/api/integration") return json({ location: { directory }, data: [litellm] })
+      if (url.pathname === "/api/provider")
+        return json({
+          location: { directory },
+          data: [{ id: "opencode", name: "OpenCode", activation: "auto", package: "opencode" }, litellmProvider],
+        })
+    },
+  })
+  setup.dialog.replace(() => <DialogModel />)
+  await renderUntil(setup, () => setup.captureCharFrame().includes("Proxy Model"))
+  await setup.mockInput.typeText("opencode")
+  await renderUntil(setup, () => !setup.captureCharFrame().includes("Proxy Model"))
+  expect(setup.captureCharFrame()).toContain("Free Model")
+  expect(setup.captureCharFrame()).not.toContain("No results found")
+})
+
 test("lists every model once an integration that serves none has had time to discover them", async () => {
   const clock = new ManualClock()
   await using setup = await renderLocal({

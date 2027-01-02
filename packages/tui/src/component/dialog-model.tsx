@@ -167,7 +167,8 @@ function DialogConnectedModels(props: {
     if (needle)
       return prioritizeFavorites(
         sortModelOptions(
-          fuzzysort.go(needle, modelOptions(), { keys: ["title", "category"] }).map((item) => item.obj),
+          // The provider name is searched too: a model in the "Free" group shows it only as its result subtitle.
+          fuzzysort.go(needle, modelOptions(), { keys: ["title", "category", "providerName"] }).map((item) => item.obj),
           false,
         ),
         favoritePriority,
