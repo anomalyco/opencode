@@ -25,8 +25,6 @@ pub(super) struct PaneLayout {
     pub pad_y: f32,
     pub cw_px: u32,
     pub ch_px: u32,
-    pub pane_w: f32,
-    pub pane_h: f32,
     pub body_h: f32,
 }
 
@@ -114,8 +112,6 @@ pub(super) fn compute_pane_layout(
         pad_y,
         cw_px,
         ch_px,
-        pane_w,
-        pane_h,
         body_h,
     }
 }

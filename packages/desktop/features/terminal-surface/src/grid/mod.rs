@@ -591,8 +591,6 @@ fn render_viewport_inner(
     let edge_cfg = EdgeIslandCfg {
         ws_key: ws_key.to_owned(),
         tab_id: tab.id.clone(),
-        pane_w: layout.pane_w,
-        pane_h: layout.pane_h,
         pad_x: PAD_X,
         pad_y: layout.pad_y,
         cell_w: layout.cell_w,
@@ -604,13 +602,11 @@ fn render_viewport_inner(
     };
     let edge = if a11y_active {
         padding::build_edge_el("terminal-edge-a11y", snap, &edge_cfg, prep.row_offset)
-            .absolute(0.0, 0.0)
+            .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
     } else {
         ops.attach_edge_island(
             el().key("terminal-edge-region")
-                .absolute(0.0, 0.0)
-                .w(layout.pane_w)
-                .h(layout.pane_h)
+                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .a11y_hidden()
                 .inert(),
             &tab.retained.edge,

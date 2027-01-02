@@ -1,10 +1,12 @@
 //! Edge-to-edge background extension for full-screen (`alt_screen`) terminal apps.
 //!
 //! Paints outer cell background colors from full-width rows into the viewport's fixed inset
-//! (`PAD_X` / `pad_y`) and any leftover sub-cell space (including transient resize gaps before the
-//! PTY catches up). Runs inside its own fixed-footprint `RetainedRegion` (`terminal-edge-region`)
-//! mounted beneath `marks`, `canvas_layer`, and `scrollbar`, so it never overflows the screen
-//! island's bounds and skips rebuilding when edge colors are unchanged.
+//! (`PAD_X` / `pad_y`) and any leftover sub-cell space, including live splitter-drag growth while
+//! `terminal_drag_exempt` holds the grid's `pane_size` at the drag-start dimensions and transient
+//! resize gaps before the PTY catches up. Runs inside its own `RetainedRegion`
+//! (`terminal-edge-region`) pinned to `terminal-viewport` beneath `marks`, `canvas_layer`, and
+//! `scrollbar`, using `El::shape_with` so right/bottom fills track the live laid-out viewport size
+//! with zero view rebuilds during drags and skip rebuilding when edge colors are unchanged.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -17,8 +19,6 @@ use crate::TerminalSurfaceHost;
 pub(super) struct EdgeIslandCfg {
     pub ws_key: String,
     pub tab_id: String,
-    pub pane_w: f32,
-    pub pane_h: f32,
     pub pad_x: f32,
     pub pad_y: f32,
     pub cell_w: f32,
@@ -27,6 +27,94 @@ pub(super) struct EdgeIslandCfg {
     pub fit_cols: u16,
     pub vis_rows: u16,
     pub shown: bool,
+}
+
+/// Coalesced outer-edge background runs captured by `shape_with` (without retaining the full
+/// `TerminalSnapshot`).
+struct EdgeRuns {
+    pad_x: f32,
+    pad_y: f32,
+    cell_w: f32,
+    cell_h: f32,
+    scale: f32,
+    cols: u16,
+    row_count: usize,
+    left: Box<[(u16, u16, Rgb)]>,
+    right: Box<[(u16, u16, Rgb)]>,
+    top: Box<[(u16, u16, Rgb)]>,
+    bottom: Box<[(u16, u16, Rgb)]>,
+}
+
+impl EdgeRuns {
+    fn is_empty(&self) -> bool {
+        self.left.is_empty()
+            && self.right.is_empty()
+            && self.top.is_empty()
+            && self.bottom.is_empty()
+    }
+
+    fn to_shape(&self, pane_w: f32, pane_h: f32, paint_scale: f32) -> Shape {
+        if !(pane_w > 0.0 && pane_h > 0.0) {
+            return Shape::default();
+        }
+        let scale = if paint_scale > 0.0 {
+            paint_scale
+        } else if self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        // Tuck 1 device pixel beneath the opaque grid edge to prevent hairline seams at fractional DPI.
+        let seam_x = (1.0 / scale).min(self.cell_w * 0.5);
+        let seam_y = (1.0 / scale).min(self.cell_h * 0.5);
+        let grid_right = self.pad_x + f32::from(self.cols) * self.cell_w;
+        let grid_bottom = self.pad_y + (self.row_count as f32) * self.cell_h;
+        let cap = self.left.len() + self.right.len() + self.top.len() + self.bottom.len();
+        let mut shape = Shape::with_capacity(cap);
+        let mut push_rect = |x: f32, y: f32, w: f32, h: f32, color: Rgb| {
+            if w > 0.0 && h > 0.0 {
+                shape = std::mem::take(&mut shape).rect([x, y, w, h], color.to_rune());
+            }
+        };
+
+        if self.pad_x > 0.0 {
+            let left_w = self.pad_x + seam_x;
+            for &(start, end, c) in &self.left {
+                let y0 = self.pad_y + f32::from(start) * self.cell_h;
+                let y1 = self.pad_y + f32::from(end) * self.cell_h;
+                push_rect(0.0, y0, left_w, y1 - y0, c);
+            }
+        }
+        if pane_w > grid_right {
+            let right_x = (grid_right - seam_x).max(0.0);
+            let right_w = pane_w - right_x;
+            for &(start, end, c) in &self.right {
+                let y0 = self.pad_y + f32::from(start) * self.cell_h;
+                let y1 = self.pad_y + f32::from(end) * self.cell_h;
+                push_rect(right_x, y0, right_w, y1 - y0, c);
+            }
+        }
+
+        let far_right = pane_w.max(grid_right);
+        if self.pad_y > 0.0 {
+            let h = self.pad_y + seam_y;
+            for &(start, end, c) in &self.top {
+                let x0 = if start == 0 { 0.0 } else { self.pad_x + f32::from(start) * self.cell_w };
+                let x1 = if end == self.cols { far_right } else { self.pad_x + f32::from(end) * self.cell_w };
+                push_rect(x0, 0.0, x1 - x0, h, c);
+            }
+        }
+        if pane_h > grid_bottom {
+            let y = (grid_bottom - seam_y).max(0.0);
+            let h = pane_h - y;
+            for &(start, end, c) in &self.bottom {
+                let x0 = if start == 0 { 0.0 } else { self.pad_x + f32::from(start) * self.cell_w };
+                let x1 = if end == self.cols { far_right } else { self.pad_x + f32::from(end) * self.cell_w };
+                push_rect(x0, y, x1 - x0, h, c);
+            }
+        }
+        shape
+    }
 }
 
 /// Content digest of the outer cell backgrounds that [`build_edge_el`] paints.
@@ -74,7 +162,7 @@ pub(super) fn build_edge_island_dyn(host: &dyn TerminalSurfaceHost, cfg: &EdgeIs
         .get(&cfg.ws_key)
         .and_then(|ws| ws.tabs.iter().find(|t| t.id == cfg.tab_id))
     else {
-        return empty_el("terminal-edge-live", cfg);
+        return empty_el("terminal-edge-live");
     };
     // Match `build_screen_island_dyn`'s `snapshot()` call when shown: this island precedes the
     // screen island in tree order, so pulling a pending `Show` frame here keeps both in sync.
@@ -98,7 +186,7 @@ pub(super) fn build_edge_el(
     cfg: &EdgeIslandCfg,
     row_offset: u16,
 ) -> El {
-    let base = empty_el(key, cfg);
+    let base = empty_el(key);
     if !snap.alt_screen {
         return base;
     }
@@ -108,32 +196,14 @@ pub(super) fn build_edge_el(
         return base;
     }
 
-    let scale = if cfg.scale > 0.0 { cfg.scale } else { 1.0 };
-    // Tuck 1 device pixel beneath the opaque grid edge to prevent hairline seams at fractional DPI.
-    let seam_x = (1.0 / scale).min(cfg.cell_w * 0.5);
-    let seam_y = (1.0 / scale).min(cfg.cell_h * 0.5);
-    let grid_right = cfg.pad_x + f32::from(cols) * cfg.cell_w;
-    let grid_bottom = cfg.pad_y + (rows.len() as f32) * cfg.cell_h;
-    let draw_left = cfg.pad_x > 0.0;
-    let draw_right = cfg.pane_w > grid_right;
-    let left_w = cfg.pad_x + seam_x;
-    let right_x = (grid_right - seam_x).max(0.0);
-    let right_w = cfg.pane_w - right_x;
-
-    let mut shape = Shape::with_capacity(8);
-    let mut count = 0usize;
-    let mut left_run: Option<(usize, Rgb)> = None;
-    let mut right_run: Option<(usize, Rgb)> = None;
+    let mut left = Vec::new();
+    let mut right = Vec::new();
+    let mut left_run: Option<(u16, Rgb)> = None;
+    let mut right_run: Option<(u16, Rgb)> = None;
     let mut top_covered = false;
     let mut bottom_covered = false;
     let last_idx = rows.len() - 1;
-
-    let mut push_rect = |x: f32, y: f32, w: f32, h: f32, color: Rgb| {
-        if w > 0.0 && h > 0.0 {
-            shape = std::mem::take(&mut shape).rect([x, y, w, h], color.to_rune());
-            count += 1;
-        }
-    };
+    let row_count_u16 = rows.len() as u16;
 
     for (i, row) in rows.iter().enumerate() {
         let edges = row_edge_colors(row, cols);
@@ -143,67 +213,55 @@ pub(super) fn build_edge_el(
         if i == last_idx {
             bottom_covered = edges.is_some();
         }
-        let (left, right) = match edges {
+        let (l, r) = match edges {
             Some((l, r)) => (Some(l), Some(r)),
             None => (None, None),
         };
-        if draw_left {
-            step_vert_run(&mut left_run, i, left, |start, end, c| {
-                let y0 = cfg.pad_y + (start as f32) * cfg.cell_h;
-                let y1 = cfg.pad_y + (end as f32) * cfg.cell_h;
-                push_rect(0.0, y0, left_w, y1 - y0, c);
-            });
+        let row_u16 = i as u16;
+        if cfg.pad_x > 0.0 {
+            step_vert_run(&mut left_run, row_u16, l, |s, e, c| left.push((s, e, c)));
         }
-        if draw_right {
-            step_vert_run(&mut right_run, i, right, |start, end, c| {
-                let y0 = cfg.pad_y + (start as f32) * cfg.cell_h;
-                let y1 = cfg.pad_y + (end as f32) * cfg.cell_h;
-                push_rect(right_x, y0, right_w, y1 - y0, c);
-            });
-        }
+        step_vert_run(&mut right_run, row_u16, r, |s, e, c| right.push((s, e, c)));
     }
-    if draw_left && let Some((start, c)) = left_run {
-        let y0 = cfg.pad_y + (start as f32) * cfg.cell_h;
-        push_rect(0.0, y0, left_w, grid_bottom - y0, c);
+    if cfg.pad_x > 0.0 && let Some((start, c)) = left_run {
+        left.push((start, row_count_u16, c));
     }
-    if draw_right && let Some((start, c)) = right_run {
-        let y0 = cfg.pad_y + (start as f32) * cfg.cell_h;
-        push_rect(right_x, y0, right_w, grid_bottom - y0, c);
+    if let Some((start, c)) = right_run {
+        right.push((start, row_count_u16, c));
     }
 
-    let far_right = cfg.pane_w.max(grid_right);
+    let mut top = Vec::new();
     if top_covered && cfg.pad_y > 0.0 {
-        let h = cfg.pad_y + seam_y;
-        for_each_horiz_run(&rows[0], cols, |start, end, c| {
-            let x0 = if start == 0 { 0.0 } else { cfg.pad_x + f32::from(start) * cfg.cell_w };
-            let x1 = if end == cols { far_right } else { cfg.pad_x + f32::from(end) * cfg.cell_w };
-            push_rect(x0, 0.0, x1 - x0, h, c);
-        });
+        for_each_horiz_run(&rows[0], cols, |s, e, c| top.push((s, e, c)));
     }
-    if bottom_covered && cfg.pane_h > grid_bottom {
-        let y = (grid_bottom - seam_y).max(0.0);
-        let h = cfg.pane_h - y;
-        for_each_horiz_run(&rows[last_idx], cols, |start, end, c| {
-            let x0 = if start == 0 { 0.0 } else { cfg.pad_x + f32::from(start) * cfg.cell_w };
-            let x1 = if end == cols { far_right } else { cfg.pad_x + f32::from(end) * cfg.cell_w };
-            push_rect(x0, y, x1 - x0, h, c);
-        });
+    let mut bottom = Vec::new();
+    if bottom_covered {
+        for_each_horiz_run(&rows[last_idx], cols, |s, e, c| bottom.push((s, e, c)));
     }
 
-    if count == 0 {
+    let runs = EdgeRuns {
+        pad_x: cfg.pad_x,
+        pad_y: cfg.pad_y,
+        cell_w: cfg.cell_w,
+        cell_h: cfg.cell_h,
+        scale: cfg.scale,
+        cols,
+        row_count: rows.len(),
+        left: left.into_boxed_slice(),
+        right: right.into_boxed_slice(),
+        top: top.into_boxed_slice(),
+        bottom: bottom.into_boxed_slice(),
+    };
+    if runs.is_empty() {
         return base;
     }
     base.instant_changes()
         .transition(Transition::none())
-        .shape(shape)
+        .shape_with(move |[w, h], scale| runs.to_shape(w, h, scale))
 }
 
-fn empty_el(key: &'static str, cfg: &EdgeIslandCfg) -> El {
-    el().key(key)
-        .w(cfg.pane_w)
-        .h(cfg.pane_h)
-        .a11y_hidden()
-        .inert()
+fn empty_el(key: &'static str) -> El {
+    el().key(key).w_full().h_full().a11y_hidden().inert()
 }
 
 fn visible_rows(
@@ -240,10 +298,10 @@ fn row_edge_colors(row: &TerminalRow, cols: u16) -> Option<(Rgb, Rgb)> {
 }
 
 fn step_vert_run(
-    run: &mut Option<(usize, Rgb)>,
-    row: usize,
+    run: &mut Option<(u16, Rgb)>,
+    row: u16,
     color: Option<Rgb>,
-    mut emit: impl FnMut(usize, usize, Rgb),
+    mut emit: impl FnMut(u16, u16, Rgb),
 ) {
     match (*run, color) {
         (Some((_, prev)), Some(next)) if prev == next => {}
