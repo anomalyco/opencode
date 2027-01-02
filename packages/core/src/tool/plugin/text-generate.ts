@@ -2,7 +2,7 @@ export * as TextGenerateTool from "./text-generate.js"
 
 import { AI, ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import { Effect, Result, Schema } from "effect"
+import { Clock, Effect, Result, Schema } from "effect"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
 import { CodeModeAgents } from "../../codemode/agents.js"
@@ -35,6 +35,14 @@ export const Input = Schema.Struct({
   }),
 })
 
+const CodeModeInput = Schema.Struct({
+  ...Input.fields,
+  metrics: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "Return { value, tokens, durationMs } instead of the bare result. tokens is { input, output, reasoning, cache: { read, write } } across attempts in this execution; durationMs is elapsed ms.",
+  }),
+})
+
 export const Output = Schema.Unknown
 
 export const Plugin = {
@@ -55,7 +63,7 @@ export const Plugin = {
         })
         editor.add({
           name: "text",
-          options: { namespace: "generate", codemode: { pinned: true, idempotent: true } },
+          options: { namespace: "generate", codemode: { pinned: true, idempotent: true, input: CodeModeInput } },
           description,
           input: Input,
           output: Output,
@@ -132,40 +140,52 @@ export const Plugin = {
                     message: `generate.text response from ${modelLabel} ended with an error (${detail}).`,
                   })
                 }
-                return { ...result, tokens: recorded.tokens }
+                return { ...result, recorded }
               })
+              // Start after permission.assert so approval waits do not count as call duration.
+              const startedAt =
+                "metrics" in input && input.metrics === true ? yield* Clock.currentTimeMillis : undefined
+              const respond = (value: unknown, recorded: SessionUsage.Recorded) =>
+                Effect.gen(function* () {
+                  const content = typeof value === "string" ? value : JSON.stringify(value)
+                  const metadata = { model: modelLabel }
+                  if (startedAt === undefined) return { output: value, content, metadata }
+                  const durationMs = Math.max(0, (yield* Clock.currentTimeMillis) - startedAt)
+                  return { output: { value, tokens: recorded.tokens, durationMs }, content, metadata }
+                })
               if (output === undefined) {
                 const result = yield* run(input.prompt)
                 if (result.text.trim() === "")
                   return yield* new ToolFailure({
-                    message: `generate.text returned an empty response from ${modelLabel} (finish=${result.finish.reason}, output=${result.tokens.output}, reasoning=${result.tokens.reasoning}).`,
+                    message: `generate.text returned an empty response from ${modelLabel} (finish=${result.finish.reason}, output=${result.recorded.tokens.output}, reasoning=${result.recorded.tokens.reasoning}).`,
                   })
-                return { output: result.text, content: result.text, metadata: { model: modelLabel } }
+                return yield* respond(result.text, result.recorded)
               }
               // Each attempt tells the model what was wrong with the last answer.
-              const attempt = (issues: string | undefined, remaining: number): Effect.Effect<unknown, unknown> =>
+              const attempt = (
+                issues: string | undefined,
+                remaining: number,
+                total?: SessionUsage.Recorded,
+              ): Effect.Effect<{ readonly value: unknown; readonly recorded: SessionUsage.Recorded }, unknown> =>
                 Effect.gen(function* () {
                   const result = yield* run(
                     issues === undefined
                       ? input.prompt
                       : `${input.prompt}\n\nYour previous answer did not match the required schema:\n${issues}\nAnswer again, fixing these.`,
                   )
+                  const recorded = total ? SessionUsage.add(total, result.recorded) : result.recorded
                   const checked =
                     result.output === undefined
                       ? Result.fail("- the answer did not use the required output tool")
                       : CodeModeAgents.check(output, result.output)
-                  if (Result.isSuccess(checked)) return checked.success
-                  if (remaining > 1) return yield* attempt(checked.failure, remaining - 1)
+                  if (Result.isSuccess(checked)) return { value: checked.success, recorded }
+                  if (remaining > 1) return yield* attempt(checked.failure, remaining - 1, recorded)
                   return yield* new ToolFailure({
                     message: `generate.text did not return a value that matches the schema after ${SCHEMA_ATTEMPTS} attempts:\n${checked.failure}`,
                   })
                 })
-              const value = yield* attempt(undefined, SCHEMA_ATTEMPTS)
-              return {
-                output: value,
-                content: typeof value === "string" ? value : JSON.stringify(value),
-                metadata: { model: modelLabel },
-              }
+              const done = yield* attempt(undefined, SCHEMA_ATTEMPTS)
+              return yield* respond(done.value, done.recorded)
             }).pipe(
               Effect.mapError((error) =>
                 error instanceof ToolFailure

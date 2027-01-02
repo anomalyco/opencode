@@ -5,7 +5,7 @@ export * as CodeModeAgentsPlugin from "./codemode-agents.js"
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
-import { Cause, Deferred, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
+import { Cause, Clock, DateTime, Deferred, Effect, Exit, Option, Result, type Schema, Scope } from "effect"
 import { and, eq } from "drizzle-orm"
 import { Agent } from "../../agent.js"
 import { Bus } from "../../bus.js"
@@ -555,6 +555,19 @@ export const Plugin = {
       // Close and tear down the child on success or terminal failure, never when interrupted (e.g. program.suspend()).
       // Real aborts run cancelAgent below.
       return yield* attempt().pipe(
+        Effect.flatMap((value) => {
+          if (input.metrics !== true) return Effect.succeed(value)
+          return Effect.gen(function* () {
+            const endedAt = yield* Clock.currentTimeMillis
+            const child = yield* sessions.get(childID)
+            return {
+              value,
+              tokens: child.tokens,
+              // Derived from the durable creation timestamp so elapsed time survives suspend/resume without changing AgentData.
+              durationMs: Math.max(0, endedAt - DateTime.toEpochMillis(child.time.created)),
+            }
+          })
+        }),
         Effect.onExit((exit) =>
           Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause) ? Effect.void : closeAgent(childID),
         ),
@@ -633,7 +646,7 @@ export const Plugin = {
               return last
             }).pipe(Effect.mapError(callError))
 
-          const runAsk = (
+          const executeAsk = (
             askInput: CodeModeAgents.AskInput,
             isClosing: () => boolean,
           ): Effect.Effect<unknown, CodeModeAgents.CallError> =>
@@ -690,6 +703,35 @@ export const Plugin = {
               )
             }).pipe(Effect.mapError(callError))
 
+          const runAsk = (
+            askInput: CodeModeAgents.AskInput,
+            isClosing: () => boolean,
+          ): Effect.Effect<unknown, CodeModeAgents.CallError> => {
+            const gated = input.gate(executeAsk(askInput, isClosing), askInput.retries ?? 0)
+            if (askInput.metrics !== true) return gated
+            // Snapshot once outside gate() so retries count toward the same ask, and after dequeue so queued asks stay isolated.
+            return Effect.gen(function* () {
+              const before = (yield* sessions.get(child.id)).tokens
+              const startedAt = yield* Clock.currentTimeMillis
+              const value = yield* gated
+              const endedAt = yield* Clock.currentTimeMillis
+              const after = (yield* sessions.get(child.id)).tokens
+              return {
+                value,
+                tokens: {
+                  input: Math.max(0, after.input - before.input),
+                  output: Math.max(0, after.output - before.output),
+                  reasoning: Math.max(0, after.reasoning - before.reasoning),
+                  cache: {
+                    read: Math.max(0, after.cache.read - before.cache.read),
+                    write: Math.max(0, after.cache.write - before.cache.write),
+                  },
+                },
+                durationMs: Math.max(0, endedAt - startedAt),
+              }
+            }).pipe(Effect.mapError(callError))
+          }
+
           const listJobs = (): Effect.Effect<ReadonlyArray<CodeModeAgents.WorkerJob>, CodeModeAgents.CallError> =>
             jobs.backgroundJobs.pipe(
               Effect.map((items) =>
@@ -727,7 +769,6 @@ export const Plugin = {
           const worker = yield* CodeModeWorker.make({
             id: child.id,
             scope: workerScope,
-            gate: input.gate,
             runAsk,
             listJobs,
             onStop: () => stopTree(child.id),

@@ -23,6 +23,7 @@ Options (anything else is an error):
 - `model`: `"providerID/modelID"`, or `"providerID/modelID#variant"` to pick a variant (for example `#low` for fast mechanical workers). Look ids and variants up with `tools.opencode.models`. Omit it to use the agent's or the session's model.
 - `label`: a short title for the child session and the progress row, not part of the prompt.
 - `retries`: 0 to 3 extra attempts after a failure that is not a usage or rate limit. Default 0.
+- `metrics`: when `true`, return `{ value, tokens, durationMs }` instead of the bare result. See Metrics.
 
 The child starts with no context: put everything it needs in the prompt (paths, what to look for, what to return). It gets the project's instructions files itself. Its result goes to your script, not to a person, so ask for data, not prose.
 
@@ -59,7 +60,7 @@ Start options (anything else is an error): `agent`, `model`, `label`.
 Handle properties and methods:
 
 - `worker.id`: the child session ID.
-- `await worker.ask(message, { schema?, retries? })`: runs a turn on the worker's transcript and returns its reply (or a value checked against `schema`, scoped to that turn only). Multiple `ask()` calls on the same handle run one at a time in FIFO order.
+- `await worker.ask(message, { schema?, retries?, metrics? })`: runs a turn on the worker's transcript and returns its reply (or a value checked against `schema`, scoped to that turn only). Multiple `ask()` calls on the same handle run one at a time in FIFO order.
 - `await worker.jobs()`: returns currently running background `shell` and `codemode` jobs owned by the worker (`{ id, kind, title, command?, status: "running", startedAt }`).
 - `await worker.stop()`: cancels the worker's active `ask()` turn and any queued `ask()` calls without closing the handle, so you can call `worker.ask()` again afterwards.
 - `await worker.close()`: idempotently closes the worker, cancels any background jobs and child sessions it started, and leaves its transcript readable in history and the UI, not promptable.
@@ -99,6 +100,14 @@ const Findings = {
 - A root that is not an object works: `{ type: "array", items: { type: "string" } }` returns an array directly.
 
 Describe fields whose meaning is not obvious from the name: the model reads the descriptions.
+
+## Metrics
+
+Pass `metrics: true` to `agent()`, `worker.ask()`, or `tools.generate.text()` to get `{ value, tokens, durationMs }` instead of the bare result:
+
+- `value`: the normal text or schema-validated return value.
+- `tokens`: `{ input, output, reasoning, cache: { read, write } }` summed across attempts, including retries and schema repair. `agent()` reports only that child session's own recorded usage (including its own `tools.generate.text()` calls and compaction, excluding nested subagents it spawns); `worker.ask()` reports the usage delta recorded on the worker session while that `ask()` runs.
+- `durationMs`: elapsed milliseconds (measured from child creation for `agent()`, while the `ask()` runs after dequeue for `worker.ask()`, and after permission approval for `tools.generate.text()`). If a script suspends mid-`tools.generate.text()` and replays it on resume, `tokens` and `durationMs` cover only the resumed execution; any completed pre-suspend attempt remains recorded on the session.
 
 ## Running calls together
 

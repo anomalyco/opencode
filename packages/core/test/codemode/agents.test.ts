@@ -142,9 +142,10 @@ describe("agent() and agent.start() arguments", () => {
     expect(await failure(`await agent("x")`)).toContain("not available in this session")
     expect(await failure(`await agent("")`)).toContain("non-empty prompt")
     expect(await failure(`await agent("x", { shema: {} })`)).toContain(
-      "valid options: agent, model, label, schema, retries",
+      "valid options: agent, model, label, schema, retries, metrics",
     )
-    const startInvalid = await failure(`await agent.start({ unknown: true })`)
+    expect(await failure(`await agent("x", { metrics: "yes" })`)).toContain("agent() options are invalid")
+    const startInvalid = await failure(`await agent.start({ metrics: true })`)
     expect(startInvalid).toContain("agent.start() options are invalid")
     expect(startInvalid).toContain("valid options: agent, model, label")
   })
@@ -173,8 +174,9 @@ describe("agent() and agent.start() arguments", () => {
       return result.error.message
     }
     expect(await checkFail(`await w.ask("")`)).toContain("non-empty prompt")
-    expect(await checkFail(`await w.ask("x", { bogus: 1 })`)).toContain("valid options: schema, retries")
-    expect(await checkFail(`await w.ask("x", { retries: 4 })`)).toContain("valid options: schema, retries")
+    expect(await checkFail(`await w.ask("x", { bogus: 1 })`)).toContain("valid options: schema, retries, metrics")
+    expect(await checkFail(`await w.ask("x", { retries: 4 })`)).toContain("valid options: schema, retries, metrics")
+    expect(await checkFail(`await w.ask("x", { metrics: 1 })`)).toContain("valid options: schema, retries, metrics")
     expect(await checkFail(`await w.ask("x", { schema: "bad" })`)).toContain("schema must be a JSON Schema object")
   })
 })
@@ -598,7 +600,7 @@ describe("durable agent()", () => {
     const run = background(
       implementation,
       runtime.program(
-        `return await agent("find bugs", { schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } })`,
+        `return await agent("find bugs", { metrics: true, schema: { type: "object", properties: { bugs: { type: "array", items: { type: "string" } } }, required: ["bugs"], additionalProperties: false } })`,
         undefined,
         { runId: "agent-schema" },
       ),
@@ -611,6 +613,7 @@ describe("durable agent()", () => {
     const resumed = resumeWith(implementation, suspended.state)
     await waits.waiting()
     expect(starts).toHaveLength(1)
+    expect(waits.attempts[1]!.input.metrics).toBe(true)
     expect(waits.attempts[1]!.input.output?.json).toEqual({
       type: "object",
       properties: { bugs: { type: "array", items: { type: "string" } } },
