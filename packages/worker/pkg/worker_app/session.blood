@@ -141,11 +141,12 @@ pub fn dispatch_to_worker(
             out.push(pm.start(id, argv, cwd, env, stdin, output_file))
         }
         .Stdin { id, req, data } => {
-            out.push(pm.write_stdin(id, req, data))
+            let replies = pm.write_stdin(id, req, data)
+            for r in move replies { out.push(move r) }
         }
         .Attach { id, from } => {
             let replayed = pm.attach(id, from)
-            for i: u64 in 0u64..replayed.len() { out.push(replayed[i].clone()) }
+            for ev in move replayed { out.push(move ev) }
         }
         .Kill { id, signal } => {
             if pm.kill(id, signal) is .Some(ev) { out.push(ev) }

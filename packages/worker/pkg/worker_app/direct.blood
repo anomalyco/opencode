@@ -11,6 +11,11 @@ pub const DIRECT_CLOSE_POLICY: u16 = 4403u16
 pub const DIRECT_CLOSE_HELLO_REFUSED: u16 = 4409u16
 pub const DIRECT_CLOSE_BULK_RESET: u16 = 4410u16
 pub const DIRECT_HELLO_REFUSED_BACKOFF_MS: u64 = 60000u64
+pub const DIRECT_PING_INTERVAL_NS: u64 = 20u64 * 1000000000u64
+pub const DIRECT_PONG_TIMEOUT_NS: u64 = 45u64 * 1000000000u64
+pub const DIRECT_BULK_IDLE_TIMEOUT_MS: u64 = 60000u64
+pub const DIRECT_MAX_CONCURRENT_BULKS: u64 = 16u64
+pub const DIRECT_MAX_QUEUED_BULKS: u64 = 64u64
 
 priv const PAIR_JOIN_DOMAIN: str = "opencode-link-direct.v1.pair-join"
 priv const WORKER_AUTH_DOMAIN: str = "opencode-link-direct.v1.worker-auth"
@@ -304,16 +309,36 @@ pub enum DirectStepOutcome {
     Revoked { reason: str },
 }
 
-priv fn classify_direct_close(
+priv fn direct_send_ping(
+    mut ws: http.WsConn,
+    timeout_ms: u64,
+) -> bool needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let res: Result<(), http.WsConnError> = try {
+        ws.send_ping([], direct_deadline_ms(timeout_ms))?
+        .Ok(())
+    } catch {
+        e => .Err(e)
+    }
+    res is .Ok(())
+}
+
+/// Classifies a direct WebSocket close frame. Only treats `4401`/`4402` as permanent revocation
+/// after `saved.home_pub` has been cryptographically verified (`authed == true`).
+pub fn classify_direct_close(
     closed: http.WsClosed,
+    authed: bool,
     machine: str,
     logger: WorkerLogger,
 ) -> DirectStepOutcome needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     if closed is .Clean(c) && c is .Status { code, reason } {
-        if code == DIRECT_CLOSE_REVOKED {
-            return .Revoked { reason: "removed" }
-        }
-        if code == DIRECT_CLOSE_WRONG_ROLE {
+        if code == DIRECT_CLOSE_REVOKED || code == DIRECT_CLOSE_WRONG_ROLE {
+            if !authed {
+                logger.log("Direct server closed before authentication (${machine}, code ${code}); retrying with backoff.")
+                return .Disconnected
+            }
+            if code == DIRECT_CLOSE_REVOKED {
+                return .Revoked { reason: "removed" }
+            }
             return .Revoked { reason: "wrong-role" }
         }
         if code == DIRECT_CLOSE_HELLO_REFUSED {
@@ -347,17 +372,35 @@ pub struct DirectLink {
     priv drv: StreamDriver,
     priv pending_bulks: Vec<str>,
     pub live: bool,
+    pub live_since_ns: u64,
+    priv last_rx_ns: u64,
+    priv last_ping_ns: u64,
 }
 
 pub fn DirectLink.new(move ws: http.WsConn, base_url: str) -> DirectLink needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
     DirectLink {
         ws,
         base_url: base_url.clone(),
-        phase: DirectPhase.WaitChallenge { deadline_ns: direct_deadline_ms(10000u64) },
+        phase: DirectPhase.WaitChallenge { deadline_ns: now + 10000u64 * 1000000u64 },
         drv: StreamDriver.new(),
         pending_bulks: Vec.new<str>(),
         live: false,
+        live_since_ns: 0u64,
+        last_rx_ns: now,
+        last_ping_ns: now,
     }
+}
+
+/// Whether this direct link has proven healthy enough to reset reconnect backoff (either received
+/// a valid control frame or stayed live for `LINK_HEALTHY_NS`).
+pub fn DirectLink.is_healthy(link: DirectLink, now_ns: u64) -> bool {
+    link.live && (link.drv.saw_valid_control || now_ns.saturating_sub(link.live_since_ns) >= LINK_HEALTHY_NS)
+}
+
+/// Whether this direct link has pending incremental `attach` replay work below the TX watermark.
+pub fn DirectLink.has_ready_work(link: DirectLink, pm: worker_engine.ProcessManager) -> bool {
+    link.live && pm.has_pending_replay() && link.drv.ctrl_tx_bytes < CTRL_REPLAY_WATERMARK_BYTES
 }
 
 pub fn DirectLink.close(move link: DirectLink) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
@@ -416,7 +459,7 @@ pub fn step_direct_link(
                 .Eof => return .Disconnected,
                 .Event { ev } => {
                     if ev is .Closed(closed) {
-                        return classify_direct_close(closed, saved.machine, logger)
+                        return classify_direct_close(closed, false, saved.machine, logger)
                     }
                     let .Message(.Text(txt)) = ev else { return .Alive }
                     let .Some(doc) = direct_decode_json(txt) else { return .Disconnected }
@@ -462,7 +505,7 @@ pub fn step_direct_link(
                 .Eof => return .Disconnected,
                 .Event { ev } => {
                     if ev is .Closed(closed) {
-                        return classify_direct_close(closed, saved.machine, logger)
+                        return classify_direct_close(closed, false, saved.machine, logger)
                     }
                     let .Message(.Text(txt)) = ev else { return .Alive }
                     let .Some(doc) = direct_decode_json(txt) else { return .Disconnected }
@@ -483,29 +526,52 @@ pub fn step_direct_link(
                     if !flush_direct_control(mut link) {
                         return .Disconnected
                     }
+                    let now = std.sys.Clock.now()
                     link.phase = DirectPhase.Live
                     link.live = true
+                    link.live_since_ns = now
+                    link.last_rx_ns = now
+                    link.last_ping_ns = now
                     logger.log("Connected to home as ${saved.machine} (direct, ${link.base_url}, v4)")
                     return .Alive
                 }
             }
         }
         .Live => {
-            let pevs = pm.poll(proc_poll_ns)
-            for pi: u64 in 0u64..pevs.len() {
-                if !link.drv.queue_control(pevs[pi], DIRECT_MAX_FRAME) {
+            let now = std.sys.Clock.now()
+            if now.saturating_sub(link.last_rx_ns) >= DIRECT_PONG_TIMEOUT_NS {
+                logger.log("Direct WebSocket idle timeout for ${saved.machine}; reconnecting...")
+                return .Disconnected
+            }
+            if now.saturating_sub(link.last_rx_ns) >= DIRECT_PING_INTERVAL_NS
+                && now.saturating_sub(link.last_ping_ns) >= DIRECT_PING_INTERVAL_NS
+            {
+                if !direct_send_ping(mut link.ws, 5000u64) {
                     return .Disconnected
                 }
+                link.last_ping_ns = now
+            }
+            let pevs = pm.poll(proc_poll_ns)
+            for pev in move pevs {
+                if !link.drv.queue_control(pev, DIRECT_MAX_FRAME) {
+                    return .Disconnected
+                }
+            }
+            if !link.drv.pump_replays(mut pm, DIRECT_MAX_FRAME) {
+                return .Disconnected
             }
             if !flush_direct_control(mut link) {
                 return .Disconnected
             }
-            match direct_poll_ws(mut link.ws, ws_slice_ms) {
+            let poll_ms = if pm.has_pending_replay() { 1u64 } else { ws_slice_ms }
+            match direct_poll_ws(mut link.ws, poll_ms) {
                 .Timeout => return .Alive,
                 .Eof => return .Disconnected,
                 .Event { ev } => {
+                    // WsConn auto-replies to server Ping frames; any received frame proves liveness.
+                    link.last_rx_ns = std.sys.Clock.now()
                     if ev is .Closed(closed) {
-                        return classify_direct_close(closed, saved.machine, logger)
+                        return classify_direct_close(closed, true, saved.machine, logger)
                     }
                     if ev is .Message(msg) {
                         match msg {
@@ -525,7 +591,7 @@ pub fn step_direct_link(
                                 if direct_decode_json(txt) is .Some(doc) {
                                     if doc.get_view("type") is .Some(tv) && tv.as_str() == .Some("bulk") {
                                         if doc.get_view("token") is .Some(tkv) && tkv.as_str() is .Some(tok) {
-                                            if is_lower_hex(tok, 64u64) {
+                                            if is_lower_hex(tok, 64u64) && link.pending_bulks.len() < DIRECT_MAX_QUEUED_BULKS {
                                                 link.pending_bulks.push(direct_bulk_ws_url(link.base_url, tok))
                                             }
                                         }
@@ -762,8 +828,9 @@ pub fn run_direct_bulk(
                             return ()
                         }
                     }
+                    let idle_dl = direct_deadline_ms(DIRECT_BULK_IDLE_TIMEOUT_MS)
                     while !got_fin {
-                        if std.tasks.scope_cancelled() {
+                        if std.tasks.scope_cancelled() || std.sys.Clock.now() >= idle_dl {
                             worker_engine.BulkWriter.abort(move writer)
                             ws.abort()
                             return ()
@@ -776,6 +843,7 @@ pub fn run_direct_bulk(
                                 return ()
                             }
                             .Event { ev } => {
+                                idle_dl = direct_deadline_ms(DIRECT_BULK_IDLE_TIMEOUT_MS)
                                 if ev is .Closed(_) {
                                     worker_engine.BulkWriter.abort(move writer)
                                     ws.abort()

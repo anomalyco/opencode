@@ -104,15 +104,24 @@ pub fn load_or_create_identity(state_dir: str) -> [u8; 32] needs { std.sys.Fs, s
 }
 
 priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
+    let hex = "0123456789abcdef"
     out.push_byte(34u8)
     for i: u64 in 0u64..s.len() {
         let c = s.byte(i)
         if c == 34u8 { out.push_str("\\\"") }
         else if c == 92u8 { out.push_str("\\\\") }
+        else if c == 8u8 { out.push_str("\\b") }
+        else if c == 12u8 { out.push_str("\\f") }
         else if c == 10u8 { out.push_str("\\n") }
         else if c == 13u8 { out.push_str("\\r") }
         else if c == 9u8 { out.push_str("\\t") }
-        else { out.push_byte(c) }
+        else if c < 32u8 {
+            out.push_str("\\u00")
+            out.push_byte(hex.byte((c >> 4).to_u64()))
+            out.push_byte(hex.byte((c & 15u8).to_u64()))
+        } else {
+            out.push_byte(c)
+        }
     }
     out.push_byte(34u8)
 }

@@ -49,6 +49,7 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
     let install = true // default --install per Dax Dec 24; --no-install opts out
     let reload = true // default reload running daemon on remove-server
     let json = false
+    let want_version = false
     let no_udp = false
     let name: Option<str> = .None
     let pub_hex: Option<str> = .None
@@ -65,7 +66,9 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
             return ParsedCli { state, cmd: CliCmd.Help }
         }
         if a == "-V" || a == "--version" {
-            return ParsedCli { state, cmd: CliCmd.Version { json } }
+            want_version = true
+            i += 1u64
+            continue
         }
         if a == "--json" { json = true; i += 1u64; continue }
         if a == "--install" { install = true; i += 1u64; continue }
@@ -138,6 +141,7 @@ pub fn parse_cli(args: [str]) -> ParsedCli fails { CliError } {
         i += 1u64
     }
 
+    if want_version { return ParsedCli { state, cmd: CliCmd.Version { json } } }
     if pos.is_empty() { return ParsedCli { state, cmd: CliCmd.Help } }
     let sub = pos[0]
     if sub == "help" { return ParsedCli { state, cmd: CliCmd.Help } }

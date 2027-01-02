@@ -230,8 +230,8 @@ function Install-OpenCodeLink {
     $binPath = Join-Path $installDir 'opencode-link.exe'
     $artifact = "opencode-link-windows-$arch.exe"
 
-    $channel = if (-not [string]::IsNullOrWhiteSpace($env:CHANNEL)) { $env:CHANNEL } else { 'latest' }
-    if ($channel -notin @('latest', 'dev', 'beta', 'canary')) {
+    $channel = if (-not [string]::IsNullOrWhiteSpace($env:CHANNEL)) { $env:CHANNEL.Trim().ToLowerInvariant() } else { 'latest' }
+    if ($channel -cnotin @('latest', 'dev', 'beta', 'canary')) {
         Fail-Install "Invalid CHANNEL: $channel"
     }
 
@@ -385,30 +385,48 @@ function Install-OpenCodeLink {
         $isJoin = $false
         $prependJoin = $false
         $hasInstallFlag = $false
-        $hasServerFlag = $false
+        $hasJoinFlag = $false
         $hasMetaFlag = $false
         $skipNext = $false
+        $afterDoubleDash = $false
         $foundSubcmd = $false
-        $otherSubcmds = @('remove-server', 'run', 'serve', 'start', 'stop', 'status', 'install', 'uninstall', 'stdio', 'version', 'help')
-        $valueFlags = @('--state', '--name', '--relay', '--stun', '--pub', '--device-id')
+        $otherSubcmds = @('remove-server', 'run', 'serve', 'start', 'stop', 'status', 'install', 'uninstall', 'version', 'help')
+        $valueFlags = @('--state', '--name', '--stun', '--pub')
+        $boolFlags = @('--json', '--reload', '--no-reload', '--no-udp')
 
         foreach ($arg in $forward) {
             if ($skipNext) {
                 $skipNext = $false
                 continue
             }
-            if ($arg -ceq '--') { break }
-            if ($arg -cin @('-h', '--help', '-V', '--version')) {
+            if ($afterDoubleDash) {
+                if (-not $foundSubcmd) {
+                    $foundSubcmd = $true
+                    $isJoin = $true
+                    $prependJoin = $true
+                }
+                break
+            }
+            if ($arg -ceq '--') {
+                $afterDoubleDash = $true
+            } elseif ($arg -cin @('-h', '--help', '-V', '--version')) {
                 $hasMetaFlag = $true
             } elseif ($arg -cin @('--install', '--no-install')) {
                 $hasInstallFlag = $true
-            } elseif ($arg -ceq '--server') {
-                $hasServerFlag = $true
+            } elseif ($arg -cin @('--server', '--relay')) {
+                $hasJoinFlag = $true
                 $skipNext = $true
             } elseif ($arg -cin $valueFlags) {
                 $skipNext = $true
+            } elseif ($arg -cin $boolFlags) {
+                # Known boolean flag
             } elseif ($arg.StartsWith('-')) {
-                # Other flag
+                # Unpadded 22-char base64url pairing tokens can start with '-' or '--'.
+                if (-not $foundSubcmd -and ($arg -cmatch '^-[A-Za-z0-9_-]{21}$')) {
+                    $foundSubcmd = $true
+                    $isJoin = $true
+                    $prependJoin = $true
+                }
             } elseif (-not $foundSubcmd) {
                 $foundSubcmd = $true
                 if ($arg -ceq 'join') {
@@ -420,7 +438,10 @@ function Install-OpenCodeLink {
             }
         }
 
-        if (-not $hasMetaFlag -and -not $foundSubcmd -and $hasServerFlag) {
+        if ($hasMetaFlag) {
+            $isJoin = $false
+            $prependJoin = $false
+        } elseif (-not $foundSubcmd -and $hasJoinFlag) {
             $isJoin = $true
             $prependJoin = $true
         }
