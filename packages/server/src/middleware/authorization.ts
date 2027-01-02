@@ -2,7 +2,13 @@ import { NodeHttpServerRequest } from "@effect/platform-node"
 import { Devices } from "@opencode/core/device"
 import { P2p } from "@opencode/core/machine/p2p"
 import { UnauthorizedError } from "@opencode/protocol/errors"
-import { DEVICE_FILE_READ_PATH, DEVICE_FILE_TICKET_QUERY } from "@opencode/protocol/groups/device"
+import {
+  DEVICE_DIRECT_PATH,
+  DEVICE_FILE_READ_PATH,
+  DEVICE_FILE_TICKET_QUERY,
+  hasDeviceDirectUpgrade,
+  PAIR_JOIN_PATH,
+} from "@opencode/protocol/groups/device"
 import { BROWSER_TUNNEL_PATH, hasBrowserTunnelUpgrade } from "@opencode/protocol/groups/experimental/browser-tunnel"
 import { MCP_CLIENT_PATH } from "@opencode/protocol/groups/mcp"
 import { PERSISTENT_PTY_CONNECT_PATH } from "@opencode/protocol/groups/persistent-pty"
@@ -321,6 +327,10 @@ export const authorizationLayer = Layer.effect(
         // Browser stream tunnel upgrades authenticate with a short-lived, single-use connection-bound ticket
         // in the x-opencode-browser-ticket header, consumed atomically by the handler.
         if (route.route.path === BROWSER_TUNNEL_PATH && hasBrowserTunnelUpgrade(request)) return yield* effect
+        // Direct worker pairing validates the single-use pairing code and Ed25519 signature; direct worker
+        // WebSocket upgrades authenticate with a mutual Ed25519 challenge-response or a one-time bulk token.
+        if (request.method === "POST" && route.route.path === PAIR_JOIN_PATH) return yield* effect
+        if (route.route.path === DEVICE_DIRECT_PATH && hasDeviceDirectUpgrade(request)) return yield* effect
         if (yield* authorizedRequest(request, config, devices, devicesFlag?.enabled)) return yield* effect
         if (challengeRequest(request))
           yield* HttpEffect.appendPreResponseHandler((_request, response) =>

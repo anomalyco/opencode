@@ -318,6 +318,8 @@ import type {
   ExperimentalDeviceSelfKeyOutput,
   ExperimentalPairCreateInput,
   ExperimentalPairCreateOutput,
+  ExperimentalPairJoinInput,
+  ExperimentalPairJoinOutput,
   ExperimentalPairCancelInput,
   ExperimentalPairCancelOutput,
   ExperimentalPairStatusInput,
@@ -2101,6 +2103,22 @@ const EndpointExperimentalPairCreate =
       ),
     )
 
+const EndpointExperimentalPairJoin = (raw: RawClient["server.experimental"]) => (input: ExperimentalPairJoinInput) =>
+  preserveEffect<ExperimentalPairJoinOutput>()(
+    raw["pair.join"]({
+      payload: {
+        code: input["code"],
+        key: input["key"],
+        sig: input["sig"],
+        name: input["name"],
+        platform: input["platform"],
+      },
+    }).pipe(
+      Effect.mapError(mapClientError),
+      Effect.map((value) => value.data),
+    ),
+  )
+
 const EndpointExperimentalPairCancel =
   (raw: RawClient["server.experimental"]) => (input: ExperimentalPairCancelInput) =>
     preserveEffect<ExperimentalPairCancelOutput>()(
@@ -2340,6 +2358,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
   },
   pair: {
     create: EndpointExperimentalPairCreate(raw),
+    join: EndpointExperimentalPairJoin(raw),
     cancel: EndpointExperimentalPairCancel(raw),
     status: EndpointExperimentalPairStatus(raw),
   },

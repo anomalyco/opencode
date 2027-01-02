@@ -1388,6 +1388,7 @@ priv fn step_server_link(
 priv struct RelayDialRequest {
     dial_id: u64,
     relay_url: str,
+    direct: bool,
 }
 
 priv struct RelayDialResult {
@@ -1406,7 +1407,11 @@ priv fn relay_dial_result_close(move res: RelayDialResult) needs { std.sys.Net, 
 priv fn run_offthread_relay_dial(
     req: RelayDialRequest,
 ) -> RelayDialResult needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, http.HostLookup, tls.Tls } {
-    let dial_cfg = ws_dial_config_for(req.relay_url, 10000u64)
+    let dial_cfg = if req.direct {
+        direct_ws_dial_config(req.relay_url, 10000u64)
+    } else {
+        ws_dial_config_for(req.relay_url, 10000u64)
+    }
     let ws_res: Result<http.WsConn, http.WsConnError> = try {
         .Ok(http.WsConn.connect(req.relay_url, [], .None, dial_cfg)?)
     } catch {
@@ -1620,6 +1625,8 @@ priv enum SlotPhase {
     WaitRelay { seen_fail_gen: u64 },
     GatheringUdp { gather_id: u64 },
     Live { link: ServerLink },
+    DialingDirect { dial_id: u64 },
+    Direct { link: DirectLink },
     Revoked { reason: str },
 }
 
@@ -1645,6 +1652,18 @@ priv fn make_server_slot(
     out_dir_opt: Option<str>,
     logger: WorkerLogger,
 ) -> ServerSlot needs { std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    if server.url is .Some(u) {
+        let pm = make_server_pm(server.home_pub, out_dir_opt)
+        return ServerSlot {
+            server: server.clone(),
+            relays: Vec.new<str>(),
+            relay_idx: 0u64,
+            relay_url: direct_ws_url(u),
+            pm,
+            phase: SlotPhase.Backoff { next_retry_ns: 0u64 },
+            backoff_ms: BACKOFF_MIN_MS,
+        }
+    }
     let relays = normalize_relays(server.relays.view_of())
     let relay_url = active_relay_url(relays.view_of(), 0u64)
     let phase = if relay_url.is_empty() {
@@ -1670,17 +1689,18 @@ priv fn close_slot_phase(
     relay_url: str,
     peer_pub: [u8; 32],
     mut relay_out: Vec<RelayOutbound>,
-) needs { std.sys.Fs, std.sys.Net, std.sys.Clock, crypto.Crypto } {
+) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
     match move phase {
-        .NoRelay | .Backoff { .. } | .WaitRelay { .. } | .GatheringUdp { .. } | .Revoked { .. } => (),
+        .NoRelay | .Backoff { .. } | .WaitRelay { .. } | .GatheringUdp { .. } | .DialingDirect { .. } | .Revoked { .. } => (),
         .Live { link } => ServerLink.close_graceful(move link, relay_url, peer_pub, mut relay_out),
+        .Direct { link } => DirectLink.close(move link),
     }
 }
 
 priv fn ServerSlot.shutdown(
     move slot: ServerSlot,
     mut relay_out: Vec<RelayOutbound>,
-) needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net, crypto.Crypto } {
+) needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls, crypto.Crypto } {
     let ServerSlot { server, relay_url, pm, phase, .. } = move slot
     close_slot_phase(move phase, relay_url, server.home_pub, mut relay_out)
     worker_engine.ProcessManager.shutdown_all(move pm)
@@ -1702,6 +1722,7 @@ priv fn slots_contain_pub(slots: [ServerSlot], pub_key: [u8; 32]) -> bool {
 
 priv fn slots_need_relay(slots: [ServerSlot], url: str) -> bool {
     for i: u64 in 0u64..slots.len {
+        if slots[i].server.url is .Some(_) { continue }
         if slots[i].relay_url == url {
             if !(slots[i].phase is .Revoked { .. }) && !(slots[i].phase is .NoRelay) {
                 return true
@@ -1731,6 +1752,7 @@ priv fn reconcile_relays(
         }
     }
     for i: u64 in 0u64..slots.len {
+        if slots[i].server.url is .Some(_) { continue }
         let u = slots[i].relay_url
         if u.is_empty() { continue }
         if slots[i].phase is .Revoked { .. } || slots[i].phase is .NoRelay { continue }
@@ -1788,6 +1810,8 @@ pub fn p2p_run_daemon(
     defer std.sync.Channel.release<RelayDialRequest>(move relay_dial_ch)
     let udp_gather_ch = std.sync.Channel.unbounded<UdpGatherRequest>()
     defer std.sync.Channel.release<UdpGatherRequest>(move udp_gather_ch)
+    let bulk_ch = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release<str>(move bulk_ch)
 
     scope {
         let tok = std.tasks.scope_token()
@@ -1798,6 +1822,7 @@ pub fn p2p_run_daemon(
         let relays = Vec.new<RelaySlot>()
         let relay_tasks = Vec.new<std.tasks.Task<RelayDialResult, std.tasks.NoError>>()
         let udp_tasks = Vec.new<std.tasks.Task<UdpGatherResult, std.tasks.NoError>>()
+        let bulk_tasks = Vec.new<std.tasks.Task<(), std.tasks.NoError>>()
         let next_dial_id: u64 = 1u64
         let next_gather_id: u64 = 1u64
         let last_stamp = worker_engine.servers_file_stamp(state_dir)
@@ -1843,9 +1868,37 @@ pub fn p2p_run_daemon(
                             let ServerSlot { server, relays: old_relays, relay_idx, relay_url, pm, phase, backoff_ms } = move slot
                             if find_desired_by_pub(desired.view_of(), server.home_pub) is .Some(di) {
                                 let d = desired[di]
-                                let new_relays = normalize_relays(d.relays.view_of())
                                 let is_revoked = phase is .Revoked { .. }
-                                let same_list = relays_equal(old_relays.view_of(), new_relays.view_of())
+                                let old_direct = server.url is .Some(_)
+                                if d.url is .Some(nu) {
+                                    let new_ws = direct_ws_url(nu)
+                                    if !is_revoked && old_direct && new_ws == relay_url {
+                                        next_slots.push(ServerSlot {
+                                            server: d.clone(),
+                                            relays: old_relays,
+                                            relay_idx: 0u64,
+                                            relay_url,
+                                            pm,
+                                            phase,
+                                            backoff_ms,
+                                        })
+                                    } else {
+                                        logger.log("Server URL changed for ${d.machine} (${short_pub_hex(d.home_pub)}); reconnecting that server...")
+                                        close_slot_phase(move phase, relay_url, server.home_pub, mut relay_out)
+                                        next_slots.push(ServerSlot {
+                                            server: d.clone(),
+                                            relays: Vec.new<str>(),
+                                            relay_idx: 0u64,
+                                            relay_url: new_ws,
+                                            pm,
+                                            phase: SlotPhase.Backoff { next_retry_ns: 0u64 },
+                                            backoff_ms: BACKOFF_MIN_MS,
+                                        })
+                                    }
+                                    continue
+                                }
+                                let new_relays = normalize_relays(d.relays.view_of())
+                                let same_list = !old_direct && relays_equal(old_relays.view_of(), new_relays.view_of())
                                 if !is_revoked && same_list {
                                     next_slots.push(ServerSlot {
                                         server: d.clone(),
@@ -1856,7 +1909,7 @@ pub fn p2p_run_daemon(
                                         phase,
                                         backoff_ms,
                                     })
-                                } else if !is_revoked && !relay_url.is_empty() && find_relay_in_list(new_relays.view_of(), relay_url) is .Some(ni) {
+                                } else if !old_direct && !is_revoked && !relay_url.is_empty() && find_relay_in_list(new_relays.view_of(), relay_url) is .Some(ni) {
                                     next_slots.push(ServerSlot {
                                         server: d.clone(),
                                         relays: new_relays,
@@ -1931,6 +1984,15 @@ pub fn p2p_run_daemon(
             }
 
             relays = reconcile_relays(move relays, slots.view_of())
+            let still_bulk = Vec.with_capacity<std.tasks.Task<(), std.tasks.NoError>>(bulk_tasks.len())
+            for bt in move bulk_tasks {
+                if std.tasks.Task.is_finished(bt) {
+                    let _ = std.tasks.Task.join_ok<()>(move bt)
+                } else {
+                    still_bulk.push(move bt)
+                }
+            }
+            bulk_tasks = move still_bulk
 
             // Reap finished off-thread relay dials and UDP/STUN gathers.
             let done_dials = Vec.new<RelayDialResult>()
@@ -1979,7 +2041,7 @@ pub fn p2p_run_daemon(
                         if now_mono_ns() >= next_retry_ns {
                             let did = next_dial_id
                             next_dial_id += 1u64
-                            let req = RelayDialRequest { dial_id: did, relay_url: url.clone() }
+                            let req = RelayDialRequest { dial_id: did, relay_url: url.clone(), direct: false }
                             let _ = std.sync.Channel.send<RelayDialRequest>(relay_dial_ch, move req)
                             let t = fork {
                                 let got_res: Result<RelayDialRequest, std.sync.ChannelClosed> = try {
@@ -2236,10 +2298,6 @@ pub fn p2p_run_daemon(
             }
             relays = move stepped_relays
 
-            for leftover in move done_dials {
-                relay_dial_result_close(move leftover)
-            }
-
             let snaps = Vec.with_capacity<RelaySnapshot>(relays.len())
             for i: u64 in 0u64..relays.len() {
                 let rgen = if relays[i].phase is .Ready { .. } { relays[i].ready_gen } else { 0u64 }
@@ -2270,7 +2328,25 @@ pub fn p2p_run_daemon(
                         all_revoked = false
                         drain_pm_if_running(mut pm, proc_poll_ns)
                         if now_mono_ns() >= next_retry_ns {
-                            if cur_ready_gen > 0u64 {
+                            if server.url is .Some(_) {
+                                let did = next_dial_id
+                                next_dial_id += 1u64
+                                let req = RelayDialRequest { dial_id: did, relay_url: relay_url.clone(), direct: true }
+                                let _ = std.sync.Channel.send<RelayDialRequest>(relay_dial_ch, move req)
+                                let t = fork {
+                                    let got_res: Result<RelayDialRequest, std.sync.ChannelClosed> = try {
+                                        .Ok(std.sync.Channel.recv<RelayDialRequest>(relay_dial_ch)?)
+                                    } catch {
+                                        e => .Err(e)
+                                    }
+                                    match got_res {
+                                        .Ok(r) => run_offthread_relay_dial(r),
+                                        .Err(_) => RelayDialResult { dial_id: 0u64, ws: Option.None },
+                                    }
+                                }
+                                relay_tasks.push(move t)
+                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.DialingDirect { dial_id: did }, backoff_ms })
+                            } else if cur_ready_gen > 0u64 {
                                 if opts.enable_udp {
                                     let gid = next_gather_id
                                     next_gather_id += 1u64
@@ -2384,6 +2460,90 @@ pub fn p2p_run_daemon(
                             }
                         }
                     }
+                    .DialingDirect { dial_id } => {
+                        all_revoked = false
+                        drain_pm_if_running(mut pm, proc_poll_ns)
+                        match take_relay_dial_result(mut done_dials, dial_id) {
+                            .Some(dres) => {
+                                let RelayDialResult { ws: ws_opt, .. } = move dres
+                                match move ws_opt {
+                                    .Some(ws) => {
+                                        if server.url is .Some(base_url) {
+                                            any_live = true
+                                            let next_p = SlotPhase.Direct { link: DirectLink.new(move ws, base_url) }
+                                            stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms })
+                                        } else {
+                                            ws.abort()
+                                            let (next_p, next_bo) = next_backoff_phase(backoff_ms)
+                                            stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: next_bo })
+                                        }
+                                    }
+                                    .None => {
+                                        logger.log("Could not connect to server ${relay_url} for ${server.machine}; retrying...")
+                                        let (next_p, next_bo) = next_backoff_phase(backoff_ms)
+                                        stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: next_bo })
+                                    }
+                                }
+                            }
+                            .None => {
+                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.DialingDirect { dial_id }, backoff_ms })
+                            }
+                        }
+                    }
+                    .Direct { link } => {
+                        all_revoked = false
+                        any_live = true
+                        let was_live = link.live
+                        let outcome = step_direct_link(
+                            mut link,
+                            server,
+                            identity_seed,
+                            mut pm,
+                            instance,
+                            logger,
+                            ws_slice_ms,
+                            proc_poll_ns,
+                        )
+                        let bulk_urls = link.take_bulk_urls()
+                        for bi: u64 in 0u64..bulk_urls.len() {
+                            let _ = std.sync.Channel.send<str>(bulk_ch, bulk_urls[bi].clone())
+                            let bt = fork {
+                                let got: Result<str, std.sync.ChannelClosed> = try {
+                                    .Ok(std.sync.Channel.recv<str>(bulk_ch)?)
+                                } catch {
+                                    e => .Err(e)
+                                }
+                                if got is .Ok(u) {
+                                    run_direct_bulk(u)
+                                }
+                            }
+                            bulk_tasks.push(move bt)
+                        }
+                        match outcome {
+                            .Alive => {
+                                let next_bo = if link.live && !was_live { BACKOFF_MIN_MS } else { backoff_ms }
+                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: SlotPhase.Direct { link }, backoff_ms: next_bo })
+                            }
+                            .Disconnected => {
+                                DirectLink.close_abort(move link)
+                                let (next_p, next_bo) = next_backoff_phase(backoff_ms)
+                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: next_bo })
+                            }
+                            .HelloRefused => {
+                                DirectLink.close_abort(move link)
+                                let next_p = SlotPhase.Backoff { next_retry_ns: now_mono_ns() + DIRECT_HELLO_REFUSED_BACKOFF_MS * 1000000u64 }
+                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm, phase: move next_p, backoff_ms: DIRECT_HELLO_REFUSED_BACKOFF_MS })
+                            }
+                            .Revoked { reason } => {
+                                DirectLink.close_abort(move link)
+                                last_revoked_reason = reason.clone()
+                                worker_engine.ProcessManager.shutdown_all(move pm)
+                                let fresh_pm = make_server_pm(server.home_pub, out_dir_opt)
+                                logger.log("Server ${server.machine} removed this worker.")
+                                stepped.push(ServerSlot { server, relays: srv_relays, relay_idx, relay_url, pm: move fresh_pm, phase: SlotPhase.Revoked { reason }, backoff_ms })
+                            }
+                        }
+                    }
                     .Live { link } => {
                         all_revoked = false
                         any_live = true
@@ -2441,6 +2601,9 @@ pub fn p2p_run_daemon(
             }
             slots = move stepped
 
+            for leftover in move done_dials {
+                relay_dial_result_close(move leftover)
+            }
             for leftover in move done_udp {
                 udp_gather_result_close(move leftover)
             }
@@ -2473,6 +2636,7 @@ pub fn p2p_run_daemon(
         // shutdown frames to relays, close relays, and join all background tasks.
         std.sync.Channel.close<RelayDialRequest>(relay_dial_ch)
         std.sync.Channel.close<UdpGatherRequest>(udp_gather_ch)
+        std.sync.Channel.close<str>(bulk_ch)
         tok.cancel()
         let shutdown_out = Vec.new<RelayOutbound>()
         for slot in move slots {
@@ -2491,6 +2655,9 @@ pub fn p2p_run_daemon(
         for t in move udp_tasks {
             let res = std.tasks.Task.join_ok<UdpGatherResult>(move t)
             udp_gather_result_close(move res)
+        }
+        for bt in move bulk_tasks {
+            let _ = std.tasks.Task.join_ok<()>(move bt)
         }
     }
 }

@@ -295,7 +295,10 @@ fi
 
 if [ "$#" -gt 0 ]; then
     is_join=false
+    prepend_join=false
     has_install_flag=false
+    has_server_flag=false
+    has_meta_flag=false
     skip_next=false
     found_subcmd=false
     for arg in "$@"; do
@@ -307,8 +310,15 @@ if [ "$#" -gt 0 ]; then
             --)
                 break
                 ;;
+            -h|--help|-V|--version)
+                has_meta_flag=true
+                ;;
             --install|--no-install)
                 has_install_flag=true
+                ;;
+            --server)
+                has_server_flag=true
+                skip_next=true
                 ;;
             --state|--name|--relay|--stun|--pub|--device-id)
                 skip_next=true
@@ -318,14 +328,32 @@ if [ "$#" -gt 0 ]; then
             *)
                 if [ "$found_subcmd" = "false" ]; then
                     found_subcmd=true
-                    if [ "$arg" = "join" ]; then
-                        is_join=true
-                    fi
+                    case "$arg" in
+                        join)
+                            is_join=true
+                            ;;
+                        pubkey|add-server|remove-server|run|serve|start|stop|status|install|uninstall|stdio|version|help)
+                            ;;
+                        *)
+                            is_join=true
+                            prepend_join=true
+                            ;;
+                    esac
                 fi
                 ;;
         esac
     done
-    if [ "$is_join" = "true" ] && [ "$has_install_flag" = "false" ]; then
+    if [ "$has_meta_flag" = "false" ] && [ "$found_subcmd" = "false" ] && [ "$has_server_flag" = "true" ]; then
+        is_join=true
+        prepend_join=true
+    fi
+    if [ "$prepend_join" = "true" ]; then
+        if [ "$has_install_flag" = "false" ]; then
+            set -- join --install "$@"
+        else
+            set -- join "$@"
+        fi
+    elif [ "$is_join" = "true" ] && [ "$has_install_flag" = "false" ]; then
         set -- --install "$@"
     fi
     exec "$BIN_PATH" "$@"

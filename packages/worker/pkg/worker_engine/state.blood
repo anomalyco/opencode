@@ -21,6 +21,7 @@ pub struct SavedHome {
     pub relays: Vec<str>,
     pub machine: str,
     pub device_id: Option<str>,
+    pub url: Option<str> = .None,
 }
 
 pub fn resolve_state_dir(override_dir: Option<str>) -> str needs { std.sys.Env } fails { StateError } {
@@ -126,6 +127,10 @@ priv fn push_saved_home_json(mut out: std.bytes.Bytes, home: SavedHome) {
         out.push_str(",\"deviceId\":")
         push_json_str(mut out, did)
     }
+    if home.url is .Some(u) {
+        out.push_str(",\"url\":")
+        push_json_str(mut out, u)
+    }
     out.push_byte(125u8)
 }
 
@@ -161,7 +166,12 @@ priv fn decode_saved_home(doc: view std.json.Value) -> SavedHome fails { StateEr
     } else {
         .None
     }
-    SavedHome { home_pub, relays, machine, device_id }
+    let url: Option<str> = if doc.get_view("url") is .Some(uv) {
+        if uv.as_str() is .Some(us) && !us.is_empty() { .Some(us.clone()) } else { .None }
+    } else {
+        .None
+    }
+    SavedHome { home_pub, relays, machine, device_id, url }
 }
 
 /// Atomically writes `servers.json` via sibling temp file + fsync + rename (`std.sys.Fs.write`).
@@ -219,6 +229,7 @@ pub fn upsert_server(state_dir: str, server: SavedHome) -> Vec<SavedHome> needs 
                 relays: server.relays.clone(),
                 machine: server.machine.clone(),
                 device_id: server.device_id.clone(),
+                url: server.url.clone(),
             })
             replaced = true
         } else {
@@ -258,6 +269,24 @@ pub fn remove_server_by_name(state_dir: str, name: str) -> u64 needs { std.sys.F
     let removed: u64 = 0u64
     for i: u64 in 0u64..list.len() {
         if list[i].machine == name {
+            removed += 1u64
+        } else {
+            kept.push(list[i].clone())
+        }
+    }
+    if removed == 0u64 { return 0u64 }
+    save_servers(state_dir, kept.view_of())?
+    removed
+}
+
+/// Atomically removes direct server entries from `servers.json` matching `url`.
+/// Returns the number of entries removed.
+pub fn remove_server_by_url(state_dir: str, url: str) -> u64 needs { std.sys.Fs } fails { StateError } {
+    let list = load_servers(state_dir)?
+    let kept = Vec.with_capacity<SavedHome>(list.len())
+    let removed: u64 = 0u64
+    for i: u64 in 0u64..list.len() {
+        if list[i].url == .Some(url.clone()) {
             removed += 1u64
         } else {
             kept.push(list[i].clone())

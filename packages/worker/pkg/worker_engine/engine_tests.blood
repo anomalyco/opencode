@@ -843,6 +843,23 @@ test "servers.json multi-server upsert, dedup, remove, pub-only format, and stam
             assert st_exists
             assert st_len > 0u64
 
+            // Direct server persists url with empty relays and can be removed by url
+            let pub_c: [u8; 32] = [0x33u8; 32]
+            let srv_c = SavedHome {
+                home_pub: pub_c,
+                relays: Vec.new<str>(),
+                machine: "gamma",
+                device_id: .Some("dev_c"),
+                url: .Some("http://127.0.0.1:4096"),
+            }
+            let _ = upsert_server(dir, srv_c)?
+            let loaded_c = load_servers(dir)?
+            assert loaded_c.len() == 3u64
+            assert loaded_c[2].url == .Some("http://127.0.0.1:4096")
+            assert loaded_c[2].relays.is_empty()
+            assert remove_server_by_url(dir, "http://127.0.0.1:4096")? == 1u64
+            assert load_servers(dir)?.len() == 2u64
+
             // Remove by pubkey removes only A
             assert remove_server_by_pub(dir, pub_a)?
             assert !remove_server_by_pub(dir, pub_a)?

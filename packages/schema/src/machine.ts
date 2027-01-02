@@ -34,16 +34,19 @@ export const Refusal = Schema.Union([
 export type Refusal = typeof Refusal.Type
 
 /** How an online machine's worker is connected to this server. */
-export const Transport = Schema.Struct({
-  type: Schema.Literal("p2p"),
-  /** The path selected, once it has one. */
-  route: Schema.optionalKey(
-    Schema.Struct({
-      path: Schema.Literals(["direct", "relayed"]),
-      rtt: Schema.Number.annotate({ description: "Round-trip time in milliseconds" }),
-    }),
-  ),
-}).annotate({ identifier: "Machine.Transport" })
+export const Transport = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("p2p"),
+    /** The path selected, once it has one. */
+    route: Schema.optionalKey(
+      Schema.Struct({
+        path: Schema.Literals(["direct", "relayed"]),
+        rtt: Schema.Number.annotate({ description: "Round-trip time in milliseconds" }),
+      }),
+    ),
+  }),
+  Schema.Struct({ type: Schema.Literal("http") }),
+]).annotate({ identifier: "Machine.Transport" })
 export type Transport = typeof Transport.Type
 
 export const Status = Schema.Union([

@@ -12935,6 +12935,27 @@ pub struct DevicePairResult {
 /// Output of `Client::experimental_pair_create`.
 pub type ExperimentalPairCreateOutput = DevicePairResult;
 
+/// Input of `Client::experimental_pair_join`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalPairJoinInput {
+    pub code: String,
+    pub key: String,
+    pub sig: String,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct DevicePairJoinResult {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "serverPub")]
+    pub server_pub: String,
+}
+
+/// Output of `Client::experimental_pair_join`.
+pub type ExperimentalPairJoinOutput = DevicePairJoinResult;
+
 /// Input of `Client::experimental_pair_cancel`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalPairCancelInput {

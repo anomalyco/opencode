@@ -2,16 +2,16 @@ namespace worker_app
 
 test "cli parsing: join token, link, --no-install, start, stop, --no-udp, --stun, stdio, version" {
     let a = parse_cli(["join", "ABEiM0RVZneImaq7zN3u_w"])?
-    assert a.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .None, relay: DEFAULT_RELAY_URL }
+    assert a.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .None, relay: DEFAULT_RELAY_URL, server: .None }
 
     let a_dash = parse_cli(["join", "-_79_Pv6-fj39vX08_Lx8g", "--no-install"])?
-    assert a_dash.cmd == CliCmd.Join { input: .Some("-_79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL }
+    assert a_dash.cmd == CliCmd.Join { input: .Some("-_79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL, server: .None }
 
     let a_dd = parse_cli(["join", "--no-install", "--", "--79_Pv6-fj39vX08_Lx8g"])?
-    assert a_dd.cmd == CliCmd.Join { input: .Some("--79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL }
+    assert a_dd.cmd == CliCmd.Join { input: .Some("--79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL, server: .None }
 
     let a_none = parse_cli(["join"])?
-    assert a_none.cmd == CliCmd.Join { input: .None, install: true, name: .None, relay: DEFAULT_RELAY_URL }
+    assert a_none.cmd == CliCmd.Join { input: .None, install: true, name: .None, relay: DEFAULT_RELAY_URL, server: .None }
 
     let bad_join: Result<ParsedCli, CliError> = try {
         .Ok(parse_cli(["join", "violin", "garden", "tiger", "lamp"])?)
@@ -22,7 +22,7 @@ test "cli parsing: join token, link, --no-install, start, stop, --no-udp, --stun
 
     let b = parse_cli(["--state", "/tmp/w", "join", "https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w", "--no-install", "--name", "gpu"])?
     assert b.state == .Some("/tmp/w")
-    assert b.cmd == CliCmd.Join { input: .Some("https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w"), install: false, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
+    assert b.cmd == CliCmd.Join { input: .Some("https://opencode.ai/pair#ABEiM0RVZneImaq7zN3u_w"), install: false, name: .Some("gpu"), relay: DEFAULT_RELAY_URL, server: .None }
 
     let c = parse_cli(["version", "--json"])?
     assert c.cmd == CliCmd.Version { json: true }
@@ -473,16 +473,34 @@ test "cli parsing: pubkey, add-server, remove-server, serve, and join --install"
     }
 
     let r1 = parse_cli(["remove-server", "--pub", pub_hex.clone()])?
-    assert r1.cmd == CliCmd.RemoveServer { pub_hex: .Some(pub_hex), name: .None, reload: true, json: false }
+    assert r1.cmd == CliCmd.RemoveServer { pub_hex: .Some(pub_hex), name: .None, server: .None, reload: true, json: false }
 
     let r2 = parse_cli(["remove-server", "--name", "box", "--no-reload"])?
-    assert r2.cmd == CliCmd.RemoveServer { pub_hex: .None, name: .Some("box"), reload: false, json: false }
+    assert r2.cmd == CliCmd.RemoveServer { pub_hex: .None, name: .Some("box"), server: .None, reload: false, json: false }
+
+    let r3 = parse_cli(["remove-server", "--server", "http://10.0.0.5:4096/"])?
+    assert r3.cmd == CliCmd.RemoveServer { pub_hex: .None, name: .None, server: .Some("http://10.0.0.5:4096"), reload: true, json: false }
+
+    let jd = parse_cli(["join", "--server", "https://box.example:4096///", "--no-install", "ABEiM0RVZneImaq7zN3u_w"])?
+    assert jd.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: false, name: .None, relay: DEFAULT_RELAY_URL, server: .Some("https://box.example:4096") }
+    assert direct_ws_url("http://127.0.0.1:4096") == "ws://127.0.0.1:4096/api/experimental/device/direct"
+    assert direct_ws_url("https://box.example/oc") == "wss://box.example/oc/api/experimental/device/direct"
+
+    let bad_both: Result<ParsedCli, CliError> = try {
+        .Ok(parse_cli(["join", "--server", "http://127.0.0.1:4096", "--relay", "wss://p2p.anoma.ly/ws", "ABEiM0RVZneImaq7zN3u_w"])?)
+    } catch { e => .Err(e) }
+    assert bad_both is .Err(_)
+
+    let bad_scheme: Result<ParsedCli, CliError> = try {
+        .Ok(parse_cli(["join", "--server", "ws://127.0.0.1:4096", "ABEiM0RVZneImaq7zN3u_w"])?)
+    } catch { e => .Err(e) }
+    assert bad_scheme is .Err(_)
 
     let sv = parse_cli(["serve", "--no-udp"])?
     assert sv.cmd == CliCmd.Run { no_udp: true, stun: DEFAULT_STUN_ADDR }
 
     let j1 = parse_cli(["join", "ABEiM0RVZneImaq7zN3u_w", "--install", "--name", "gpu"])?
-    assert j1.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .Some("gpu"), relay: DEFAULT_RELAY_URL }
+    assert j1.cmd == CliCmd.Join { input: .Some("ABEiM0RVZneImaq7zN3u_w"), install: true, name: .Some("gpu"), relay: DEFAULT_RELAY_URL, server: .None }
 
     let bad_add: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["add-server", "--name", "x"])?) } catch { e => .Err(e) }
     assert bad_add is .Err(_)
@@ -552,7 +570,7 @@ test "pre-handshake signaling reject hardening (PR #77826)" {
 
 test "cli parsing: -- prefixed 22-char base64url token and token redaction" {
     let dd = parse_cli(["join", "--79_Pv6-fj39vX08_Lx8g", "--no-install"])?
-    assert dd.cmd == CliCmd.Join { input: .Some("--79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL }
+    assert dd.cmd == CliCmd.Join { input: .Some("--79_Pv6-fj39vX08_Lx8g"), install: false, name: .None, relay: DEFAULT_RELAY_URL, server: .None }
 
     let bad_sub: Result<ParsedCli, CliError> = try { .Ok(parse_cli(["ABEiM0RVZneImaq7zN3u_w"])?) } catch { e => .Err(e) }
     match bad_sub {

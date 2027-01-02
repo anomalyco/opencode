@@ -104,7 +104,7 @@ pub fn main() fails { std.sys.IoError } {
                         std.sys.Stdio.eprintln("Saved server ${name} (${norm_pub})${suffix}.")
                     }
                 }
-                .RemoveServer { pub_hex, name, reload, json } => {
+                .RemoveServer { pub_hex, name, server, reload, json } => {
                     let dir = try { worker_engine.resolve_state_dir(parsed.state)? } catch {
                         _ => { std.sys.Stdio.eprintln("error: cannot resolve state directory"); std.sys.Process.exit(1u8); return () }
                     }
@@ -120,8 +120,13 @@ pub fn main() fails { std.sys.IoError } {
                             _ => { std.sys.Stdio.eprintln("error: failed to update servers.json"); std.sys.Process.exit(1u8); return () }
                         }
                         count > 0u64
+                    } else if server is .Some(su) {
+                        let count = try { worker_engine.remove_server_by_url(dir, su)? } catch {
+                            _ => { std.sys.Stdio.eprintln("error: failed to update servers.json"); std.sys.Process.exit(1u8); return () }
+                        }
+                        count > 0u64
                     } else {
-                        std.sys.Stdio.eprintln("error: remove-server requires --pub or --name")
+                        std.sys.Stdio.eprintln("error: remove-server requires --pub, --name, or --server")
                         std.sys.Process.exit(1u8)
                         false
                     }
@@ -171,7 +176,7 @@ pub fn main() fails { std.sys.IoError } {
                 .Uninstall => {
                     uninstall_service()
                 }
-                .Join { input, install, name, relay } => {
+                .Join { input, install, name, relay, server } => {
                     let raw_input = if input is .Some(s) {
                         s
                     } else if read_stdin_line_prompt() is .Some(line) {
@@ -211,7 +216,11 @@ pub fn main() fails { std.sys.IoError } {
                             }
                             let prop = proposed_device_name(name)
                             let paired_res: Option<worker_engine.SavedHome> = try {
-                                Option.Some(p2p_pair_join(canonical, seed, relay, prop)?)
+                                if server is .Some(server_url) {
+                                    Option.Some(direct_pair_join(server_url, canonical, seed, prop)?)
+                                } else {
+                                    Option.Some(p2p_pair_join(canonical, seed, relay, prop)?)
+                                }
                             } catch {
                                 P2pWorkerError.LookupNotFound => {
                                     std.sys.Stdio.eprintln("error: pairing code not found or expired — check the code")

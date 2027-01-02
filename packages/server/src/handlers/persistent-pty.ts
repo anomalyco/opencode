@@ -38,6 +38,7 @@ import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
 import { devicesEnabled, makeDevice } from "./device"
+import { makeDeviceDirect } from "./device-direct"
 import { makeJob } from "./job"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
@@ -79,6 +80,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const blob = yield* makeBlob
     const automation = yield* makeAutomation
     const device = yield* makeDevice
+    const deviceDirect = yield* makeDeviceDirect
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
 
@@ -99,6 +101,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("device.remove", (ctx) => device.remove(ctx.params.id))
       .handle("device.self.key", (ctx) => device.registerSelfKey(ctx.payload, ctx.request))
       .handle("pair.create", (ctx) => device.pairCreate(ctx.payload))
+      .handle("pair.join", (ctx) => deviceDirect.pairJoin(ctx.payload))
+      .handleRaw("device.direct", (ctx) => deviceDirect.connect(ctx.request))
       .handle("pair.cancel", (ctx) => device.pairCancel(ctx.params.id))
       .handle("pair.status", (ctx) => device.pairStatus(ctx.params.id))
       .handle("device.file.ticket", (ctx) => device.fileTicket(ctx.query.path, ctx.request))
