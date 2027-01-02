@@ -29,12 +29,26 @@ export const Model = Schema.Struct({
       output: Schema.Finite,
       cache_read: Schema.optional(Schema.Finite),
       cache_write: Schema.optional(Schema.Finite),
+      // Accept the current nested cache shape in legacy provider configs too;
+      // cache_read/cache_write remain canonical when both are present.
+      cache: Schema.optional(
+        Schema.Struct({
+          read: Schema.optional(Schema.Finite),
+          write: Schema.optional(Schema.Finite),
+        }),
+      ),
       context_over_200k: Schema.optional(
         Schema.Struct({
           input: Schema.Finite,
           output: Schema.Finite,
           cache_read: Schema.optional(Schema.Finite),
           cache_write: Schema.optional(Schema.Finite),
+          cache: Schema.optional(
+            Schema.Struct({
+              read: Schema.optional(Schema.Finite),
+              write: Schema.optional(Schema.Finite),
+            }),
+          ),
         }),
       ),
     }),
