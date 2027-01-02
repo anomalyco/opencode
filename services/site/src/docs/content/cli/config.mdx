@@ -268,6 +268,23 @@ Enable system notifications and attention sounds independently:
 
 An invalid or unreadable override falls back to the built-in sound for that event.
 
+The built-in notifications plugin displays the following messages:
+
+<div class="docs-table-scroll" role="region" aria-label="Notification messages" tabIndex={0}>
+
+| Event                                 | Message                                           |
+| ------------------------------------- | ------------------------------------------------- |
+| Question awaiting an answer           | `Input needs response`                            |
+| Permission awaiting approval          | `Permission needs input`                          |
+| Execution turn ends or is interrupted | `Session done`                                    |
+| Execution fails                       | Error message (excluding certain provider errors) |
+
+</div>
+
+`Session done` indicates the end of the current execution turn, not necessarily the
+completion of all work. Background shells may continue running and resume the session
+when they finish. Subagent completions do not trigger desktop notifications.
+
 Some stable releases embed release highlights, which the TUI shows once on the home screen after an update. Releases
 without them, preview builds, and default local builds omit `/highlights`. Set `"highlights": false` to turn off
 automatic opening; the command still works manually when available.
