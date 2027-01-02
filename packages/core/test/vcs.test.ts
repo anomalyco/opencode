@@ -886,6 +886,28 @@ describe.concurrent("Vcs", () => {
     ),
   )
 
+  it.live("keeps repository paths and line counts when Git config makes diffs relative", () =>
+    withGit(
+      (directory) =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.writeFile(path.join(directory, "nested/keep.txt"), "one\ntwo\n")
+            await commitAll(directory, "initial")
+            await fs.appendFile(path.join(directory, ".git", "config"), "[diff]\n\trelative = true\n")
+            await fs.writeFile(path.join(directory, "nested/keep.txt"), "one\nthree\n")
+          })
+          const vcs = yield* Vcs.Service
+          expect(yield* vcs.status()).toEqual([
+            { file: "nested/keep.txt", status: "modified", additions: 1, deletions: 1 },
+          ])
+          const diff = yield* vcs.diff("working")
+          expect(diff).toMatchObject([{ file: "nested/keep.txt", additions: 1, deletions: 1 }])
+          expect(diff[0].patch).toContain("--- a/nested/keep.txt\n+++ b/nested/keep.txt\n")
+        }),
+      { scope: "nested" },
+    ),
+  )
+
   it.live("respects the repository's line-ending conversion", () =>
     withGit((directory) =>
       Effect.gen(function* () {
