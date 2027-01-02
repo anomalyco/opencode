@@ -1,5 +1,6 @@
 export * as InstructionBuiltIns from "./builtins.js"
 
+import os from "os"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { Global } from "@opencode/util/global"
@@ -105,7 +106,8 @@ function environment(
 
 const box = (lines: ReadonlyArray<string>) => ["<env>", ...lines, "</env>"].join("\n")
 
-const preferTemporary = (path: string) =>
-  `Prefer ${path} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`
+/** Windows has no /tmp, so name its own temp directory there. */
+export const preferTemporary = (path: string, platform: NodeJS.Platform = process.platform) =>
+  `Prefer ${path} over generic system temporary directories such as ${platform === "win32" ? os.tmpdir() : "/tmp"}; it is pre-created and approved for external access.`
 
 export const node = makeLocationNode({ service: Service, layer, deps: [Global.node, Location.node] })
