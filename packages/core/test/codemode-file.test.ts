@@ -208,6 +208,7 @@ describe("Code Mode file(path)", () => {
       [path.join(tmp.path, "big.txt"), "big-link.txt"],
       [path.join(tmp.path, "locked.txt"), "plan/escape.txt"],
       [path.join(outside.path, "ext.txt"), "ext-link.txt"],
+      [path.join(outside.path, "new-ext.txt"), "ext-dangling.txt"],
     ]
     await Promise.all(links.map(([to, name]) => fs.symlink(to, path.join(tmp.path, name))))
     const bigReads: Array<string> = []
@@ -254,9 +255,31 @@ describe("Code Mode file(path)", () => {
         input.action === "edit" && !input.resources.every((r) => r.startsWith("plan/")) ? block(input) : Effect.void,
       assertNotDenied: () => Effect.void,
     }
-    expect(await checkDenied(tmp.path, planOnly, [`file("plan/escape.txt").write(file("src.txt"))`])).toEqual([true])
-    expect(await checkDenied(tmp.path, deny(["external_directory"]), [`file("ext-link.txt").write(file("src.txt"))`])).toEqual([true])
-    expect([await Bun.file(path.join(tmp.path, "locked.txt")).text(), await Bun.file(path.join(outside.path, "ext.txt")).text()]).toEqual(["keep", "ext"])
+    expect(
+      await checkDenied(tmp.path, planOnly, [
+        `file("plan/escape.txt").write(file("src.txt"))`,
+        `file("plan/escape.txt").write("x")`,
+        `file("plan/escape.txt").append("x")`,
+        `file("plan/escape.txt").append(file("src.txt"))`,
+      ]),
+    ).toEqual([true, true, true, true])
+    expect(
+      await checkDenied(tmp.path, deny(["external_directory"]), [
+        `file("ext-link.txt").write(file("src.txt"))`,
+        `file("ext-link.txt").write("x")`,
+        `file("ext-link.txt").append("x")`,
+        `file("ext-link.txt").append(file("src.txt"))`,
+        `file("ext-dangling.txt").write("x")`,
+        `file("ext-dangling.txt").append("x")`,
+        `file("ext-dangling.txt").write(file("src.txt"))`,
+        `file("ext-dangling.txt").append(file("src.txt"))`,
+      ]),
+    ).toEqual([true, true, true, true, true, true, true, true])
+    expect([
+      await Bun.file(path.join(tmp.path, "locked.txt")).text(),
+      await Bun.file(path.join(outside.path, "ext.txt")).text(),
+      await Bun.file(path.join(outside.path, "new-ext.txt")).exists(),
+    ]).toEqual(["keep", "ext", false])
   })
 
   test("slice clamps at read time, matches Blob.slice on seeded chains, and rejects mutations", async () => {
