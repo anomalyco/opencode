@@ -212,6 +212,36 @@ type BashState = {
   dangling: boolean
   // Receives each word's literal text when the list is a command substitution, whose output it stands in for.
   outer: BashText | undefined
+  // Incremental command analysis so long argument lists scan in linear time.
+  cache: BashCommandCache
+}
+
+type BashCommandCache = {
+  builtinIndex: number
+  builtinDone: boolean
+  precommand: string | undefined
+  summaryBuiltin: number
+  summaryScanned: number
+  setA: boolean
+  bindingFlag: boolean
+  plain: boolean
+  printfFlag: boolean
+  printFlag: boolean
+}
+
+function bashCommandCache(): BashCommandCache {
+  return {
+    builtinIndex: -1,
+    builtinDone: false,
+    precommand: undefined,
+    summaryBuiltin: -1,
+    summaryScanned: 0,
+    setA: false,
+    bindingFlag: false,
+    plain: true,
+    printfFlag: false,
+    printFlag: false,
+  }
 }
 
 // A word's cooked text, the literal text it decodes to apart from its expansions, and the literal text of its
@@ -326,16 +356,15 @@ function bashWordEvaluation(state: BashState): BashEvaluation | undefined {
   if (command === undefined) return undefined
   if (command === "let" || (state.context.dialect !== "bash" && ZSH_ARITHMETIC_BUILTINS.has(command)))
     return "arithmetic"
-  if (command === "set")
-    return state.words.slice(name + 1).some((word) => /^[-+][A-Za-z0-9]*A/.test(word)) ? "binding" : "deferred"
+  if (command === "set") return scanBashArguments(state, name).setA ? "binding" : "deferred"
   if (BASH_BINDING_BUILTINS.has(command)) {
-    const options = state.words.slice(name + 1)
-    if (options.some((word) => word.startsWith("-") && /[EFin]/.test(word))) return "arithmetic"
+    const args = scanBashArguments(state, name)
+    if (args.bindingFlag) return "arithmetic"
     // A plain `name=value` declaration without options binds a scalar unless Bash re-parses an existing array.
     if (
       state.assignmentWord &&
       BASH_ASSIGNMENT_DECLARATIONS.has(command) &&
-      options.every((word) => !word.startsWith("-")) &&
+      args.plain &&
       (command === "export" ||
         command === "readonly" ||
         state.context.dialect === "zsh" ||
@@ -345,9 +374,10 @@ function bashWordEvaluation(state: BashState): BashEvaluation | undefined {
     return "binding"
   }
   if (command === "printf" || command === "print") {
-    const options = [...state.words.slice(name + 1), state.word]
-    const flag = command === "print" ? /^-[A-Za-z]*v/ : /^-v/
-    return options.some((word) => flag.test(word)) ? "binding" : undefined
+    const args = scanBashArguments(state, name)
+    if (command === "print")
+      return args.printFlag || /^-[A-Za-z]*v/.test(state.word) ? "binding" : undefined
+    return args.printfFlag || /^-v/.test(state.word) ? "binding" : undefined
   }
   if (command === "wait")
     return /^-[nf]*p/.test(state.word) || /^-[nf]*p$/.test(state.words.at(-1) ?? "") ? "binding" : undefined
@@ -360,18 +390,52 @@ function bashWordEvaluation(state: BashState): BashEvaluation | undefined {
 
 // Index of the word naming the builtin that runs, skipping precommand wrappers and their options.
 function bashBuiltinIndex(state: BashState) {
-  let name = state.commandWordIndex
-  while (
-    BASH_PRECOMMANDS.has(state.words[name] ?? "") ||
-    (state.context.dialect !== "bash" && ZSH_PRECOMMANDS.has(state.words[name] ?? ""))
-  ) {
-    const precommand = state.words[name++]
-    while (precommand !== "-" && state.words[name]?.startsWith("-")) {
-      if (precommand === "exec" && /^-[cl]*a$/.test(state.words[name])) name++
-      name++
+  const cache = state.cache
+  if (cache.builtinDone) return cache.builtinIndex
+  if (cache.builtinIndex < 0) cache.builtinIndex = state.commandWordIndex
+  while (cache.builtinIndex < state.words.length) {
+    const word = state.words[cache.builtinIndex]!
+    if (cache.precommand !== undefined) {
+      if (cache.precommand !== "-" && word.startsWith("-")) {
+        if (cache.precommand === "exec" && /^-[cl]*a$/.test(word)) cache.builtinIndex++
+        cache.builtinIndex++
+        continue
+      }
+      cache.precommand = undefined
     }
+    if (BASH_PRECOMMANDS.has(word) || (state.context.dialect !== "bash" && ZSH_PRECOMMANDS.has(word))) {
+      cache.precommand = word
+      cache.builtinIndex++
+      continue
+    }
+    cache.builtinDone = true
+    return cache.builtinIndex
   }
-  return name
+  return cache.builtinIndex
+}
+
+// Summarizes a builtin's arguments once as words are appended, so each lookup is amortized constant time.
+function scanBashArguments(state: BashState, builtin: number) {
+  const cache = state.cache
+  if (cache.summaryBuiltin !== builtin || cache.summaryScanned > state.words.length) {
+    cache.summaryBuiltin = builtin
+    cache.summaryScanned = builtin + 1
+    cache.setA = false
+    cache.bindingFlag = false
+    cache.plain = true
+    cache.printfFlag = false
+    cache.printFlag = false
+  }
+  for (let index = cache.summaryScanned; index < state.words.length; index++) {
+    const word = state.words[index]!
+    if (/^[-+][A-Za-z0-9]*A/.test(word)) cache.setA = true
+    if (word.startsWith("-") && /[EFin]/.test(word)) cache.bindingFlag = true
+    if (word.startsWith("-")) cache.plain = false
+    if (/^-v/.test(word)) cache.printfFlag = true
+    if (/^-[A-Za-z]*v/.test(word)) cache.printFlag = true
+  }
+  cache.summaryScanned = Math.max(cache.summaryScanned, state.words.length)
+  return cache
 }
 
 function finishBashCommand(state: BashState, boundary = false, newline = false) {
@@ -478,6 +542,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   state.words.length = 0
   state.rawWords.length = 0
   state.commandWordIndex = -1
+  state.cache = bashCommandCache()
   state.commandStart = undefined
   state.dupRedirect = false
   state.hasRedirect = false
@@ -531,6 +596,7 @@ function scanBash(
     compoundEnd: false,
     dangling: false,
     outer,
+    cache: bashCommandCache(),
   }
   for (let index = start; index < input.length; index++) {
     if (--context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
