@@ -47,15 +47,24 @@ const normalizeForMatch = (value: string) =>
     .replace(/[‐‑‒–—―−]/g, "-")
     .replace(/[\u00A0\u2002-\u200A\u202F\u205F\u3000]/g, " ")
 
+// Collect every distinct start, including overlapping ones, so a single edit can detect ambiguity.
 const findOccurrences = (content: string, search: string) => {
   const result: Match[] = []
   let offset = 0
   while ((offset = content.indexOf(search, offset)) !== -1) {
     result.push({ start: offset, end: offset + search.length })
-    offset += search.length
+    offset += 1
   }
   return result
 }
+
+// ReplaceAll still applies non-overlapping matches left to right, so overlapping starts are dropped there.
+const nonOverlapping = (matches: Match[]) =>
+  matches.reduce<Match[]>((result, match) => {
+    if ((result.at(-1)?.end ?? -1) > match.start) return result
+    result.push(match)
+    return result
+  }, [])
 
 const findLineOccurrences = (content: string, search: string) => {
   const trailingNewline = search.endsWith("\n")
@@ -89,11 +98,7 @@ const findLineOccurrences = (content: string, search: string) => {
     if (trailingNewline && !last.newline) return []
     return [{ start: line.start, end: trailingNewline ? last.end : last.contentEnd }]
   })
-  return candidates.reduce<Match[]>((result, candidate) => {
-    if (result.some((match) => match.end > candidate.start && match.start < candidate.end)) return result
-    result.push(candidate)
-    return result
-  }, [])
+  return candidates
 }
 
 const hasBareLf = (text: string) => {
@@ -449,8 +454,9 @@ export const Plugin = {
               const { matches, replace } = endingsOnly
                 ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
                 : matchView(source, input.oldString, input.newString)
-              const replacements = matches.length
-              const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
+              // Single edits require a unique start; replaceAll keeps only non-overlapping matches.
+              const selected = input.replaceAll === true ? nonOverlapping(matches) : matches.slice(0, 1)
+              const replacements = input.replaceAll === true ? selected.length : matches.length
               const replaced = [
                 ...selected.flatMap((match, index) => [
                   source.slice(selected[index - 1]?.end ?? 0, match.start),

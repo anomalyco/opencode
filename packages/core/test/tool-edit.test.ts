@@ -676,6 +676,68 @@ describe("EditTool", () => {
     }),
   )
 
+  it.live("rejects overlapping matches for single edits and keeps them non-overlapping for replaceAll", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const guards = path.join(tmp.path, "guards.h")
+      const trailing = path.join(tmp.path, "trailing.txt")
+      const content = "#ifdef OUTER\n#ifdef MIDDLE\n#ifdef INNER\n#endif\n#endif\n#endif\n"
+      return Effect.promise(() =>
+        Promise.all([fs.writeFile(guards, content), fs.writeFile(trailing, "a  \na  \na  \n")]),
+      ).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            Effect.gen(function* () {
+              const ambiguous = yield* executeTool(
+                registry,
+                call({ path: "guards.h", oldString: "#endif\n#endif", newString: "#endif\nvoid audit(void);\n#endif" }),
+              )
+              expect(ambiguous).toMatchObject({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message:
+                    "Found 2 matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.",
+                },
+              })
+              const trailingAmbiguous = yield* executeTool(
+                registry,
+                call({ path: "trailing.txt", oldString: "a\na", newString: "x" }),
+              )
+              expect(trailingAmbiguous).toMatchObject({
+                status: "error",
+                error: {
+                  type: "tool.execution",
+                  message:
+                    "Found 2 matches for oldString, but expected exactly one. Add more surrounding context to make oldString unique, or set replaceAll to true to replace every occurrence.",
+                },
+              })
+              const replaced = yield* executeTool(
+                registry,
+                call({
+                  path: "guards.h",
+                  oldString: "#endif\n#endif",
+                  newString: "#endif\nvoid audit(void);\n#endif",
+                  replaceAll: true,
+                }),
+              )
+              expect(replaced).toMatchObject({ status: "completed", output: "Edited guards.h (1 replacement)" })
+            }),
+          ),
+        ),
+        Effect.andThen(Effect.promise(() => Promise.all([fs.readFile(guards, "utf8"), fs.readFile(trailing, "utf8")]))),
+        Effect.tap(([guardsContent, trailingContent]) =>
+          Effect.sync(() => {
+            expect(guardsContent).toBe(
+              "#ifdef OUTER\n#ifdef MIDDLE\n#ifdef INNER\n#endif\nvoid audit(void);\n#endif\n#endif\n",
+            )
+            expect(trailingContent).toBe("a  \na  \na  \n")
+          }),
+        ),
+      )
+    }),
+  )
+
   it.live("normalizes Unicode typography only after exact matching fails", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
