@@ -10,6 +10,7 @@ import type { Photon } from "../image/photon.js"
 import type { KV } from "../kv.js"
 import { ProjectTable, visibleProject } from "./sql.js"
 import { ProjectSchema } from "./schema.js"
+import { WorktreeTable } from "../worktree/sql.js"
 
 export const DISCOVERY_VERSION = 2
 
@@ -203,15 +204,40 @@ export const refresh = Effect.fn("ProjectIcon.refresh")(function* (
 ) {
   const project = yield* db.select().from(ProjectTable).where(eq(ProjectTable.id, id)).get()
   if (!project || id === ProjectSchema.ID.global) return
-  // Probe canonical first so concurrent sessions in linked worktrees never ping-pong icon_url;
-  // fall back to the active worktree only when canonical has no icon.
+  // Probe canonical first so concurrent sessions in linked worktrees never ping-pong icon_url.
+  // When canonical has no icon, fall back to the project's other known checkouts in a stable
+  // order (oldest first), so loading a checkout without an icon never clears one another
+  // checkout provides. The active directory joins the list even before it is recorded.
   const primary = yield* scan(fs, project.worktree)
-  const fallback =
-    !primary.image && directory && directory !== project.worktree ? yield* scan(fs, directory) : undefined
-  const image = primary.image ?? fallback?.image
+  let image = primary.image
+  let complete = primary.complete
+  if (!image) {
+    const known = yield* db
+      .select({ directory: WorktreeTable.directory })
+      .from(WorktreeTable)
+      .where(eq(WorktreeTable.project_id, id))
+      .orderBy(asc(WorktreeTable.time_created), asc(WorktreeTable.directory))
+      .all()
+    const candidates = [...known.map((row) => row.directory), ...(directory ? [directory] : [])].filter(
+      (candidate, index, all) => candidate !== project.worktree && all.indexOf(candidate) === index,
+    )
+    for (const candidate of candidates) {
+      // Without a stored icon only the active checkout is probed, as before; scanning every
+      // known checkout on each resolve would tax projects that simply have no icon.
+      if (!project.icon_url && candidate !== directory) continue
+      // A checkout that is gone cannot provide an icon and must not block clearing a stale one.
+      if (!(yield* fs.exists(candidate).pipe(Effect.orElseSucceed(() => true)))) continue
+      const result = yield* scan(fs, candidate)
+      complete = complete && result.complete
+      if (result.image) {
+        image = result.image
+        break
+      }
+    }
+  }
   if (!image) {
     if (!project.icon_url || project.icon_url_override) return
-    if (!primary.complete || (fallback && !fallback.complete)) return
+    if (!complete) return
     return yield* db.update(ProjectTable).set({ icon_url: null }).where(eq(ProjectTable.id, id)).returning().get()
   }
   if (project.icon_url === image.url) return
