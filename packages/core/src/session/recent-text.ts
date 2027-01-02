@@ -2,6 +2,7 @@ export * as SessionRecentText from "./recent-text.js"
 
 import type { SessionMessage } from "./message.js"
 import type { SessionStored } from "./stored.js"
+import { isLegacyPlanReminder } from "../instructions/legacy-plan.js"
 
 const TOOL_OUTPUT_MAX_CHARS = 1_250
 
@@ -55,7 +56,7 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
         .join("\n")
 
     case "synthetic":
-      return `[Synthetic context]: ${message.text}`
+      return isLegacyPlanReminder(message.text) ? "" : `[Synthetic context]: ${message.text}`
 
     case "skill":
       return `[Skill activated: ${message.name}]\n${message.text}`
