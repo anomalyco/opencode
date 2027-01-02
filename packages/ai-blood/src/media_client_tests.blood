@@ -135,7 +135,7 @@ test "ai.image inline, multipart edit, binary response, and queued polling" {
         let reqs = http.ClientStubCtrl.requests()
         assert reqs.len() == 6u64
         assert reqs[0u64].url == "https://api.openai.com/v1/images/generations"
-        assert reqs[0u64].max_response_bytes == 67_108_864u64
+        assert reqs[0u64].max_response_bytes == std.sys.MAX_FILE_LEN
         assert reqs[1u64].url == "https://api.openai.com/v1/images/edits"
         assert aimct_contains(reqs[1u64].headers.get("Content-Type") ?? "", "multipart/form-data; boundary=")
         assert aimct_contains(aimct_body_str(reqs[1u64].body), "name=\"image[]\"")
@@ -180,7 +180,7 @@ test "ai.video queued polling forwards Alibaba X-DashScope-Async header and canc
         assert reqs.len() == 5u64
         assert reqs[0u64].url.starts_with("https://dashscope-intl.aliyuncs.com/api/v1/")
         assert reqs[0u64].headers.get("X-DashScope-Async") == .Some("enable")
-        assert reqs[0u64].max_response_bytes == 67_108_864u64
+        assert reqs[0u64].max_response_bytes == std.sys.MAX_FILE_LEN
         assert reqs[1u64].url == "https://dashscope-intl.aliyuncs.com/api/v1/tasks/t-1"
         assert reqs[1u64].headers.get("X-DashScope-Async") == .None
         assert reqs[3u64].url == "https://dashscope-intl.aliyuncs.com/api/v1/tasks/t-1/cancel"
@@ -219,7 +219,7 @@ test "ai.speech.generate returns raw audio bytes across providers" {
         let reqs = http.ClientStubCtrl.requests()
         assert reqs.len() == 5u64
         assert reqs[0u64].url == "https://api.openai.com/v1/audio/speech"
-        assert reqs[0u64].max_response_bytes == 67_108_864u64
+        assert reqs[0u64].max_response_bytes == std.sys.MAX_FILE_LEN
         assert reqs[1u64].url == "https://api.elevenlabs.io/v1/text-to-speech/voice_1?output_format=mp3_44100_128"
         assert reqs[1u64].headers.get("xi-api-key") == .Some("elk")
         assert reqs[2u64].url == "https://api.deepgram.com/v1/speak?model=aura-test&encoding=linear16&container=wav"
