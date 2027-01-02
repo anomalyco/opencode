@@ -18,6 +18,9 @@ export type Options = { readonly interval?: Duration.Input; readonly force?: boo
  * to load.
  */
 export interface Interface {
+  /** Track a local provider's initial discovery until the returned effect runs or its scope closes. */
+  readonly beginDiscovery: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>
+  readonly discovering: Effect.Effect<boolean>
   /** Registers how to reload `integrationID`'s provider config, until the scope closes. */
   readonly register: (integrationID: string, refresh: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>
   /** Runs the registered reload in the background, or does nothing while no plugin has registered one. */
@@ -31,7 +34,17 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const scope = yield* Effect.scope
     const refreshes = new Map<string, Effect.Effect<void>>()
+    const pending = new Set<symbol>()
     return Service.of({
+      beginDiscovery: Effect.acquireRelease(
+        Effect.sync(() => {
+          const key = Symbol()
+          pending.add(key)
+          return Effect.sync(() => void pending.delete(key))
+        }),
+        (done) => done,
+      ),
+      discovering: Effect.sync(() => pending.size > 0),
       register: (integrationID, refresh) =>
         Effect.acquireRelease(
           Effect.sync(() => {

@@ -16,7 +16,12 @@ export const ModelGroup = HttpApiGroup.make("server.model")
   .add(
     HttpApiEndpoint.get("model.list", "/api/model", {
       query: ListQuery,
-      success: Location.response(Schema.Array(Model.Info)),
+      success: Schema.Struct({
+        ...Location.response(Schema.Array(Model.Info)).fields,
+        discovering: Schema.optionalKey(Schema.Boolean).annotate({
+          description: "A local provider is still discovering its initial models for this location.",
+        }),
+      }),
       error: ServiceUnavailableError,
     })
       .annotateMerge(locationQueryOpenApi)

@@ -16,8 +16,19 @@ export default Runtime.handler(
         baseUrl: server.endpoint.url,
         headers: Service.headers(server.endpoint),
       })
-      yield* waitForPlugins(client, process.cwd())
-      const response = yield* Effect.promise(() => client.model.list({ location: { directory: process.cwd() } }))
+      const location = { directory: process.cwd() }
+      yield* waitForPlugins(client, location.directory)
+      const read = Effect.promise((signal) => client.model.list({ location }, { signal }))
+      let response = yield* read
+      // A plugin can be active before its first discovery finishes. Keep the latest snapshot on timeout.
+      if (response.discovering) {
+        yield* Effect.gen(function* () {
+          while (response.discovering) {
+            yield* Effect.sleep("50 millis")
+            response = yield* read
+          }
+        }).pipe(Effect.timeoutOption("2 seconds"))
+      }
       const models = response.data
         .map((model) => `${model.providerID}/${model.id}`)
         .toSorted((a, b) => a.localeCompare(b))

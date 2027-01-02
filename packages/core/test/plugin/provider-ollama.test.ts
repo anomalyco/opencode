@@ -5,6 +5,7 @@ import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { OllamaPlugin, make } from "@opencode/core/plugin/provider/ollama"
+import { ProviderRefresh } from "@opencode/core/plugin/provider/refresh"
 import { ProviderPlugins } from "@opencode/core/plugin/provider"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
@@ -40,8 +41,10 @@ describe("OllamaPlugin", () => {
     Effect.acquireUseRelease(
       Effect.sync(() => {
         const requests: Array<{ method: string; path: string; model?: string }> = []
+        const gate = Promise.withResolvers<void>()
         return {
           requests,
+          gate,
           server: Bun.serve({
             port: 0,
             fetch: async (request) => {
@@ -59,6 +62,7 @@ describe("OllamaPlugin", () => {
               }
               const body = decodeShowRequest(await request.json())
               requests.push({ method: request.method, path, model: body.model })
+              await gate.promise
               if (body.model === "removed-model") return new Response("Not found", { status: 404 })
               return Response.json(
                 body.model === "gemma3:4b"
@@ -74,18 +78,19 @@ describe("OllamaPlugin", () => {
           }),
         }
       }),
-      ({ requests, server }) =>
+      ({ requests, server, gate }) =>
         Effect.gen(function* () {
           const providers = yield* Provider.Service
+          const refreshes = yield* ProviderRefresh.Service
           const modelState = yield* Model.Service
           const providerID = Provider.ID.make("ollama")
           expect(OllamaPlugin.id).toBe("opencode.provider.ollama")
           expect(ProviderPlugins.map((item) => item.id)).toContain("opencode.provider.ollama")
           yield* addPlugin(server.url.origin)
-          const model = yield* eventually(
-            modelState.get(providerID, Model.ID.make("gemma3:4b")),
-            (item) => item !== undefined,
-          )
+          expect(yield* refreshes.discovering).toBe(true)
+          gate.resolve()
+          yield* eventually(refreshes.discovering, (pending) => !pending)
+          const model = yield* modelState.get(providerID, Model.ID.make("gemma3:4b"))
 
           expect(yield* providers.get(providerID)).toEqual({
             id: providerID,

@@ -6054,6 +6054,8 @@ pub struct ModelInfo {
 pub struct ModelListOutput {
     pub location: LocationPublicRef,
     pub data: Vec<ModelInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub discovering: Option<bool>,
 }
 
 /// Input of `Client::model_default`.

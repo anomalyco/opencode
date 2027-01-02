@@ -1,6 +1,6 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
-import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, FiberHandle, FiberSet, Option, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
@@ -150,17 +150,16 @@ export function createLocalProviderPlugin<Discovered>(input: {
             }),
           )
         })
+        const refreshes = yield* ProviderRefresh.Service
+        const done = source.current.endpoint ? yield* refreshes.beginDiscovery : Effect.void
         const polling = yield* FiberHandle.make<void, never>()
+        const poll = Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever)
         const syncPolling = (immediate: boolean) =>
           Effect.suspend(() =>
             source.current.endpoint
-              ? FiberHandle.run(
-                  polling,
-                  immediate
-                    ? attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
-                    : Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever),
-                  { onlyIfMissing: true },
-                )
+              ? FiberHandle.run(polling, immediate ? attempt.pipe(Effect.ensuring(done), Effect.andThen(poll)) : poll, {
+                  onlyIfMissing: true,
+                })
               : FiberHandle.clear(polling),
           )
         yield* syncPolling(true)
