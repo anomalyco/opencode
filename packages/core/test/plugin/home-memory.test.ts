@@ -70,6 +70,7 @@ const instances = makeGlobalNode({
               follows: () => Effect.succeed(false),
               reject: () => Effect.succeed(false),
               which: () => Effect.undefined,
+              prune: () => Effect.void,
             }),
           ),
         ),
