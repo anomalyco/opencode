@@ -409,7 +409,8 @@ fn default_posix_shell() -> &'static str {
 
 /// Probes Nushell with separate short flags (Nushell does not combine `-il`) and explicit external
 /// `printf`/`env -0` framed by NUL sentinels so older versions where bare `env` was a built-in
-/// still emit NUL-delimited pairs and startup/logout output is ignored. Falls back once to the
+/// still emit NUL-delimited pairs and startup/logout output is ignored. Falls back to a
+/// non-interactive login Nushell probe on failure or timeout (`opencode#62732`), then once to the
 /// platform default POSIX login shell while preserving `SHELL`.
 #[cfg(unix)]
 fn load_nushell_env(shell: String) -> Option<BTreeMap<String, String>> {
@@ -419,27 +420,48 @@ fn load_nushell_env(shell: String) -> Option<BTreeMap<String, String>> {
     let nu_cmd = format!(
         "{printf} '\\000__OPENCODE_%s__\\000' SHELL_ENV_START; {env_bin} -0; let c = $env.LAST_EXIT_CODE; if $c == 0 {{ {printf} '\\000__OPENCODE_%s__\\000' SHELL_ENV_END }}; exit $c"
     );
-    let nu_probe = match probe_shell(&shell, &["-i", "-l", "-c", &nu_cmd]) {
-        Probe::Unavailable => probe_shell(&shell, &["-l", "-c", &nu_cmd]),
-        other => other,
-    };
-    if let Probe::Loaded(env) = nu_probe {
-        return Some(env);
+    match probe_shell(&shell, &["-i", "-l", "-c", &nu_cmd]) {
+        Probe::Loaded(env) => return Some(env),
+        Probe::Timeout => {
+            eprintln!(
+                "opencode-rune: interactive Nushell env probe timed out ({shell}); falling back to login shell probe"
+            );
+        }
+        Probe::Unavailable => {}
     }
+    match probe_shell(&shell, &["-l", "-c", &nu_cmd]) {
+        Probe::Loaded(env) => return Some(env),
+        Probe::Timeout => {
+            eprintln!(
+                "opencode-rune: login Nushell env probe timed out ({shell}); falling back to POSIX login shell probe"
+            );
+        }
+        Probe::Unavailable => {}
+    }
+    let posix_shell = default_posix_shell();
     let posix_cmd = if has_usr_bin_env { POSIX_PROBE_CMD_ABS } else { POSIX_PROBE_CMD };
-    let Probe::Loaded(mut env) = probe_shell(default_posix_shell(), &["-l", "-c", posix_cmd])
-    else {
-        return None;
-    };
-    env.insert("SHELL".into(), shell);
-    Some(env)
+    match probe_shell(posix_shell, &["-l", "-c", posix_cmd]) {
+        Probe::Loaded(mut env) => {
+            env.insert("SHELL".into(), shell);
+            Some(env)
+        }
+        Probe::Timeout => {
+            eprintln!(
+                "opencode-rune: POSIX login shell env probe timed out ({posix_shell}); using inherited environment"
+            );
+            None
+        }
+        Probe::Unavailable => None,
+    }
 }
 
-/// `loadShellEnv` (`packages/desktop/src/main/service/shell-env.ts:99-129`): tries `-il` first,
-/// returns `None` on timeout without falling back, falls back to `-l` on non-zero/error.
-/// Unlike the legacy Electron implementation, probes frame output with NUL-delimited sentinels
-/// (`opencode#67777`) and Nushell is probed via [`load_nushell_env`] instead of returning `None`
-/// immediately (`opencode#70716`).
+/// `loadShellEnv` (`packages/desktop/src/main/service/shell-env.ts:99-129`): tries `-il` first
+/// and falls back to `-l` on failure or timeout. Unlike the legacy Electron implementation (which
+/// returned `None` on `-il` timeout without retrying), timing out during an interactive probe
+/// still falls back to a non-interactive login shell (`-l`) so slow interactive rc files do not
+/// drop login-shell `PATH` and tool configuration (`opencode#62732`). Also frames probe output
+/// with NUL-delimited sentinels (`opencode#67777`) and probes Nushell via [`load_nushell_env`]
+/// instead of returning `None` immediately (`opencode#70716`).
 #[cfg(unix)]
 fn load_unix_shell_env() -> Option<BTreeMap<String, String>> {
     let env_shell = std::env::var_os("SHELL").and_then(|s| s.into_string().ok());
@@ -448,12 +470,31 @@ fn load_unix_shell_env() -> Option<BTreeMap<String, String>> {
     if is_nushell(&shell) {
         return load_nushell_env(shell);
     }
-    match probe_shell(&shell, &["-il", "-c", POSIX_PROBE_CMD]) {
+    let interactive_timed_out = match probe_shell(&shell, &["-il", "-c", POSIX_PROBE_CMD]) {
+        Probe::Loaded(env) => return Some(env),
+        Probe::Timeout => {
+            eprintln!(
+                "opencode-rune: interactive shell env probe timed out ({shell}); falling back to login shell probe"
+            );
+            true
+        }
+        Probe::Unavailable => false,
+    };
+    match probe_shell(&shell, &["-l", "-c", POSIX_PROBE_CMD]) {
         Probe::Loaded(env) => Some(env),
-        Probe::Timeout => None,
-        Probe::Unavailable => match probe_shell(&shell, &["-l", "-c", POSIX_PROBE_CMD]) {
-            Probe::Loaded(env) => Some(env),
-            Probe::Timeout | Probe::Unavailable => None,
-        },
+        Probe::Timeout => {
+            eprintln!(
+                "opencode-rune: login shell env probe timed out ({shell}); using inherited environment"
+            );
+            None
+        }
+        Probe::Unavailable => {
+            if interactive_timed_out {
+                eprintln!(
+                    "opencode-rune: login shell env probe failed ({shell}); using inherited environment"
+                );
+            }
+            None
+        }
     }
 }
